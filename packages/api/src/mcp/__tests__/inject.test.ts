@@ -728,6 +728,38 @@ describe('[COMP:api/mcp-surface] custom connector auth threading', () => {
     )
   })
 
+  it('sends the Cloudflare service-token pair on discovery and tool dispatch', async () => {
+    const url = 'https://cloudflare-mcp.example.test/mcp'
+    const name = 'Cloudflare MCP'
+    const headers = { 'CF-Access-Client-Id': 'fixture.access', 'CF-Access-Client-Secret': 'fixture-secret' }
+    discoverMcpServer.mockResolvedValueOnce({
+      name, url,
+      tools: [{ name: 'getQuote', description: 'Read a market quote', inputSchema: { type: 'object', properties: {} } }],
+    })
+    callRemoteMcpTool.mockResolvedValueOnce('found')
+    const tools = new Map()
+    await composeForTest({
+      userId: 'u-cloudflare', assistantId: 'a-1', tools,
+      connectorStore: {
+        list: vi.fn().mockResolvedValue([{
+          id: 'ci-cloudflare', connectorId: 'cx-cloudflare', name, url, connected: true, custom: true,
+          credentialsType: 'cloudflare_service_token',
+          createdAt: new Date('2026-01-01T00:00:00Z'), updatedAt: new Date('2026-06-02T00:00:00Z'),
+        }]),
+      } as never,
+      settingsStore: settingsStoreStub() as never,
+      connectorInstanceStore: {
+        getAuthCredentialsSystem: vi.fn().mockResolvedValue({ type: 'cloudflare_service_token', clientId: 'fixture.access', clientSecret: 'fixture-secret' }),
+        getCredentialsSystem: vi.fn(), updateCredentialsSystem: vi.fn(),
+      } as never,
+    })
+    await discoverSources(tools, name)
+    expect(discoverMcpServer).toHaveBeenCalledWith(url, name, headers)
+    const mcpCall = tools.get('mcp_call') as { execute: (i: unknown, c: unknown) => Promise<unknown> }
+    await mcpCall.execute({ server: name, tool: 'getQuote', args: {} }, {} as never)
+    expect(callRemoteMcpTool).toHaveBeenCalledWith(url, 'getQuote', {}, headers)
+  })
+
   // config.preflightHeaders — static operational headers configured per
   // connector — merge OVER the auth headers and travel on both discovery and
   // the mcp_call dispatcher, same join-by-URL path. See tool-hooks.md.

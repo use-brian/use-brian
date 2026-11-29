@@ -97,6 +97,7 @@ export type ConnectorCredentials =
   | { type: 'oauth'; client_id: string; client_secret: string }
   | { type: 'bearer'; token: string }
   | { type: 'custom_header'; header: string; value: string }
+  | { type: 'cloudflare_service_token'; clientId: string; clientSecret: string }
   | ({ type: 'imap' } & ImapMailboxCredentials)
   | { type: 'gcs'; serviceAccountKey: GcsCredentialKey; bucket: string; projectId?: string }
   | {
@@ -124,6 +125,10 @@ export function normalizeStoredCredentials(raw: unknown): ConnectorCredentials |
     case 'custom_header':
       return typeof obj.header === 'string' && typeof obj.value === 'string'
         ? { type: 'custom_header', header: obj.header, value: obj.value }
+        : null
+    case 'cloudflare_service_token':
+      return typeof obj.clientId === 'string' && typeof obj.clientSecret === 'string'
+        ? { type: 'cloudflare_service_token', clientId: obj.clientId, clientSecret: obj.clientSecret }
         : null
     case 'gcs': {
       const key = obj.serviceAccountKey
