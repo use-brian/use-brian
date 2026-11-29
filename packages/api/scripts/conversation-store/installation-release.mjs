@@ -45,6 +45,7 @@ import * as release8353 from './installation-authentication-8353.mjs'
 import * as release8354 from './installation-authentication-8354.mjs'
 import * as release8358 from './installation-authentication-8358.mjs'
 import * as release8359 from './installation-authentication-8359.mjs'
+import * as release8360 from './installation-authentication-8360.mjs'
 import * as release8339 from './installation-authentication-8339.mjs'
 import * as release8338 from './installation-authentication-8338.mjs'
 
@@ -96,6 +97,7 @@ const profiles=new Map([
  [release8354.migration,release8354],
  [release8358.migration,release8358],
  [release8359.migration,release8359],
+ [release8360.migration,release8360],
 ])
 export const hasInstallationRelease=head=>profiles.has(head)
 function profileForRelease(head){

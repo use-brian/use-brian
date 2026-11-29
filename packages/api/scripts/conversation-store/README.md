@@ -252,7 +252,7 @@ generated against a fresh shipped chain owned by the disposable fixture:
 
 ```sh
 node scripts/crm/local-fixture.mjs --pg-bin <PG18> --ordinary-owner -- \
-  node packages/api/scripts/conversation-store/build-portable-restore-roster.mjs --inventory <classification.json> [--check]
+  node packages/api/scripts/conversation-store/build-portable-restore-roster.mjs --current-head [--check]
 node packages/api/scripts/conversation-store/build-portable-restore-roster.mjs --markdown <platform>/docs/architecture/platform/portable-brain-restore.md [--check]
 ```
 
@@ -275,7 +275,17 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (835 entries, `8359_conversation_lineage_dispatch.sql`). The installation
+head (836 entries, `8360_connector_credentials_type_cloudflare_service_token.sql`).
+`--current-head` composes the reviewed classification from the immutable 8334
+roster through the registered 8360 classification successor; it never adopts
+membership or ledger counts from the live catalog. Explicit `--inventory` and
+historical `--cohort` generation remain available.
+
+The constraint-only 8360 release preserves the 8359 executable verifier, pins
+the migration bytes and receipt, and separately authenticates the exact
+`connector_instance` catalog (including the credential CHECK definition and
+validation state). Missing or weakened constraints refuse authentication.
+Historical release profiles and cohort rosters remain unchanged. The installation
 verifier reconstructs the ordinal-edge evaluator, bounded derivation lookup,
 and compiled lineage dispatch from reviewed source. It checks the lineage
 fingerprint against the installed catalog and private display registry. It also
