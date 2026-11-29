@@ -331,7 +331,7 @@ function projectionAtom(name: string, label: string, labelAttrs: string[], extra
 const OfficeImage = Node.create({
   addOptions: () => ({artifactId:null as string|null}),
   name: "officeImage", group: "officeFlow", atom: true, selectable: true,
-  addAttributes: () => attrs("id", "resourceId", "altText", "decorative", "widthPt", "heightPt", "crop"),
+  addAttributes: () => attrs("id", "resourceId", "altText", "decorative", "widthPt", "heightPt", "crop", "alignment"),
   parseHTML: () => [{ tag: "figure[data-office-image]" }],
   renderHTML: atomRender("figure", "office-document-image"),
   addNodeView: () => ReactNodeViewRenderer(OfficeImageView),
@@ -341,7 +341,7 @@ function OfficeImageView({ node, extension }: NodeViewProps) {
   const artifactId = extension.options.artifactId as string|null;
   const {url:src} = useOfficeResourceMedia(artifactId,typeof node.attrs.resourceId==='string'?node.attrs.resourceId:null);
   const alt = node.attrs.decorative ? "" : String(node.attrs.altText ?? "");
-  return createElement(NodeViewWrapper, { as: "figure", "data-office-image": "true", className: "office-document-image", style: { width: `${Number(node.attrs.widthPt ?? 240)}pt`, maxWidth: "100%" } },
+  return createElement(NodeViewWrapper, { as: "figure", "data-office-image": "true", className: "office-document-image", style: { width: `${Number(node.attrs.widthPt ?? 240)}pt`, maxWidth: "100%", marginInlineStart: node.attrs.alignment === "center" || node.attrs.alignment === "end" ? "auto" : "0", marginInlineEnd: node.attrs.alignment === "center" ? "auto" : "0" } },
     src
       ? createElement("img", { src, alt, draggable: false, style: { width: "100%", height: `${Number(node.attrs.heightPt ?? 160)}pt`, objectFit: "contain" } })
       : createElement("span", { role: "img", "aria-label": alt || undefined, className: "flex min-h-20 items-center justify-center rounded border bg-muted text-xs text-muted-foreground" }, alt),

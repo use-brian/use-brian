@@ -51,13 +51,16 @@ describe("[COMP:app-web/office-home] Office home", () => {
     expect(html).not.toContain("templates?intent=use");
     expect(html).not.toContain("General presentation");
     expect(html).not.toContain("Letterhead");
-    expect(html).not.toContain(">Import<");
+    expect(html).toContain('href="/w/11111111-1111-4111-8111-111111111111/office/import"');
+    expect(html).toContain(en.office.importOffice);
   });
 
   it("keeps lifecycle-specific empty collections compact", () => {
     navigation.search = "view=trash";
     const html = renderToStaticMarkup(<I18nProvider locale="en" dict={en as unknown as Dictionary}><OfficeHome workspaceId="11111111-1111-4111-8111-111111111111" initialArtifacts={[]} /></I18nProvider>);
-    expect(html).toContain("No Office artifacts yet");
+    expect(html).toContain(en.office.trashEmptyTitle);
+    expect(html).toContain(en.office.trashEmptyBody);
+    expect(html).not.toContain(en.office.emptyTitle);
     expect(html).not.toContain("Choose a template to create your first file");
     expect(html).not.toContain("starter=");
   });

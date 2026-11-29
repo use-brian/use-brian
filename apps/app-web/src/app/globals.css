@@ -3268,7 +3268,7 @@ button.doc-comment-card:hover {
 .office-document-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 .office-document-table td { min-width: 0; }
 .office-document-table td p { white-space: inherit; }
-.office-document-image { display: block; margin-inline: auto; }
+.office-document-image { display: block; margin-inline: 0; }
 .office-document-page-break { display: block; border-top: 2px dashed var(--border); }
 .office-document-section-break { display: block; border-top: 2px double var(--muted-foreground); }
 .office-document-chart::after,

@@ -14,6 +14,7 @@ import {
 } from "react";
 import {
   snapPresentationGeometry,
+  officeTableResolvedColumnWidthsPt,
   type PresentationObject,
   type PresentationSnapshot,
   type OfficeRichTextRun,
@@ -484,6 +485,46 @@ function PresentationChartVisual({ object, slideSize, renderScale }: { object: E
   </div>;
 }
 
+function PresentationTableVisual({ object, slideSize, renderScale }: { object: Extract<PresentationObject, { kind: "table" }>; slideSize: SlideSize; renderScale: PresentationRenderScale }) {
+  const size = (pt: number) => scaledPointSize(pt, slideSize, renderScale);
+  const widths = officeTableResolvedColumnWidthsPt(object, object.geometry.widthPt);
+  const totalWidth = widths.reduce((sum, width) => sum + width, 0);
+  // Let table layout fit the grid and collapsed borders inside the frame;
+  // absolute track sizes otherwise add outer border extent beyond its clip.
+  return <table data-presentation-object-visual="table" style={{ width: "100%", height: "100%", boxSizing: "border-box", tableLayout: "fixed", borderCollapse: "collapse", backgroundColor: "white", fontSize: size(12), lineHeight: 1.15 }}>
+    <colgroup>{widths.map((width, index) => <col key={index} style={{ width: `${width / totalWidth * 100}%` }} />)}</colgroup>
+    <tbody>{object.rows.map((row) => <tr key={row.id} style={{ height: row.minHeightPt === undefined ? undefined : `${row.minHeightPt / object.geometry.heightPt * 100}%` }}>{row.cells.map((cell) => {
+      const margins = cell.margins ?? object.margins;
+      const borders: CSSProperties = {};
+      for (const side of ["Top", "Right", "Bottom", "Left"] as const) {
+        const key = side.toLowerCase() as "top" | "right" | "bottom" | "left";
+        const border = cell.borders?.[key] ?? object.borders?.[key];
+        borders[`border${side}Style`] = border?.style ?? "solid";
+        borders[`border${side}Color`] = border?.color ?? "#94A3B8";
+        borders[`border${side}Width`] = size(border?.widthPt ?? 1);
+      }
+      return <td key={cell.id} rowSpan={cell.rowSpan} colSpan={cell.colSpan} style={{
+        // The cell itself must carry scaled typography: scaling only inline runs
+        // leaves the inherited (often 24px) line-box strut clipping later rows.
+        ...richTextRunStyle(cell.runs[0], slideSize, renderScale),
+        fontSize: size(cell.runs[0]?.style.fontSizePt ?? 12),
+        lineHeight: 1.15,
+        ...borders,
+        overflow: "hidden",
+        backgroundColor: cell.fill,
+        textAlign: cell.alignment ?? "start",
+        verticalAlign: cell.verticalAlignment ?? "top",
+        paddingTop: size(margins?.topPt ?? 0),
+        paddingRight: size(margins?.rightPt ?? 0),
+        paddingBottom: size(margins?.bottomPt ?? 0),
+        paddingLeft: size(margins?.leftPt ?? 0),
+        whiteSpace: cell.wrapText === false ? "pre" : "pre-wrap",
+        overflowWrap: "break-word",
+      }}><RichTextRuns runs={cell.runs} slideSize={slideSize} renderScale={renderScale} /></td>;
+    })}</tr>)}</tbody>
+  </table>;
+}
+
 export function PresentationObjectVisual({ artifactId, object, slideSize, renderScale = "responsive" }: { artifactId: string; object: PresentationObject; slideSize: SlideSize; renderScale?: PresentationRenderScale }) {
   const t = useT().office;
   if (object.kind === "text") {
@@ -494,10 +535,10 @@ export function PresentationObjectVisual({ artifactId, object, slideSize, render
     if (object.shape === "triangle") return <div data-presentation-object-visual="shape" className="relative h-full w-full" style={{ backgroundColor: object.fill, clipPath: "polygon(50% 0, 100% 100%, 0 100%)" }} />;
     if (object.shape === "line") return <div data-presentation-object-visual="shape" className="relative h-full w-full"><span className="absolute left-0 top-1/2 w-full" style={{ borderTopColor: object.stroke, borderTopStyle: "solid", borderTopWidth: scaledPointSize(object.strokeWidthPt, slideSize, renderScale) }} /></div>;
     const justifyContent = object.verticalAlignment === "top" ? "flex-start" : object.verticalAlignment === "bottom" ? "flex-end" : "center";
-    return <div data-presentation-object-visual="shape" style={{ backgroundColor: object.fill, borderColor: object.stroke, borderRadius: object.shape === "ellipse" ? "50%" : object.shape === "roundedRectangle" ? "8%" : undefined, borderStyle: object.stroke ? "solid" : undefined, borderWidth: object.stroke ? scaledPointSize(object.strokeWidthPt, slideSize, renderScale) : undefined, justifyContent, textAlign: object.alignment ?? "center" }} className="flex h-full w-full flex-col whitespace-pre-wrap"><RichTextRuns runs={object.text} slideSize={slideSize} renderScale={renderScale} /></div>;
+    return <div data-presentation-object-visual="shape" style={{ backgroundColor: object.fill, borderColor: object.stroke, borderRadius: object.shape === "ellipse" ? "50%" : object.shape === "roundedRectangle" ? scaledPointSize(Math.min(object.geometry.widthPt, object.geometry.heightPt) / 6, slideSize, renderScale) : undefined, borderStyle: object.stroke ? "solid" : undefined, borderWidth: object.stroke ? scaledPointSize(object.strokeWidthPt, slideSize, renderScale) : undefined, justifyContent, textAlign: object.alignment ?? "center" }} className="flex h-full w-full flex-col whitespace-pre-wrap"><RichTextRuns runs={object.text} slideSize={slideSize} renderScale={renderScale} /></div>;
   }
   if (object.kind === "connector") return <div data-presentation-object-visual="connector" aria-label={t.connector} className="relative h-full w-full"><span className="absolute left-0 top-1/2 w-full border-t" style={{ borderColor: object.stroke }} /></div>;
-  if (object.kind === "table") return <table data-presentation-object-visual="table" className="h-full w-full table-fixed border-collapse bg-white"><tbody>{object.rows.map((row) => <tr key={row.id}>{row.cells.map((cell) => <td key={cell.id} rowSpan={cell.rowSpan} colSpan={cell.colSpan} className="overflow-hidden border border-slate-400 align-middle"><RichTextRuns runs={cell.runs} slideSize={slideSize} renderScale={renderScale} /></td>)}</tr>)}</tbody></table>;
+  if (object.kind === "table") return <PresentationTableVisual object={object} slideSize={slideSize} renderScale={renderScale} />;
   if (object.kind === "chart") return <PresentationChartVisual object={object} slideSize={slideSize} renderScale={renderScale} />;
   if (object.kind === "image") return <OfficeResourceImage artifactId={artifactId} resourceId={object.resourceId} alt={object.decorative ? "" : object.altText} fallback={object.altText || t.image} />;
   return <div data-presentation-object-visual="video" className="relative h-full w-full bg-slate-900"><OfficeResourceImage artifactId={artifactId} resourceId={object.posterResourceId} alt={object.altText} fallback={t.video} /><span aria-hidden className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 border-y-[0.6rem] border-l-[1rem] border-y-transparent border-l-white/90" /></div>;

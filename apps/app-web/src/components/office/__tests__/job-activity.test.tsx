@@ -14,7 +14,7 @@ import type { Dictionary } from "@/lib/i18n/dictionaries";
 import { OfficeJobActivity, OfficeJobActivityView, officeBrianScope } from "../job-activity";
 import { conversationRegistry } from "@/lib/chat/conversation-registry";
 import { presentationFixture, uid } from "./editor-fixtures";
-import { getOfficeConversation, resumeOfficeGeneration, startOfficeConversation, steerOfficeJob, type OfficeJob, type OfficeJobEvent } from "@/lib/office/api";
+import { getOfficeConversation, OfficeApiError, retryOfficeImport, resumeOfficeGeneration, startOfficeConversation, steerOfficeJob, type OfficeJob, type OfficeJobEvent } from "@/lib/office/api";
 
 const net = vi.hoisted(() => ({ chatBodies: [] as unknown[], chatFrames: [] as Array<[string, unknown]>, sessionRows: [] as unknown[], keepOpen: false,
   follows: [] as ReadableStreamDefaultController<Uint8Array>[],
@@ -49,6 +49,7 @@ vi.mock("@/lib/office/api", async (importOriginal) => ({
   getOfficeConversation: vi.fn(async () => ({ sessionId: null, canSend: true, role: "edit", assistant: { id: "assistant-a", name: "Brian" } })),
   startOfficeConversation: vi.fn(async () => ({ sessionId: "session-a", assistant: { id: "assistant-a", name: "Brian" } })),
   steerOfficeJob: vi.fn(async () => undefined),
+  retryOfficeImport: vi.fn(async () => ({ artifactId: "draft", jobId: "job" })),
   resumeOfficeGeneration: vi.fn(async () => ({ artifactId: "draft", jobId: "job" })),
 }));
 
@@ -59,6 +60,7 @@ vi.mock("@/lib/office/job-stream", async () => {
   const idle = { job: null, events: [], connection: "live", ended: null };
   const read = (id?: string | null) => (id && streams.map.get(id)) || idle;
   return {
+    refreshOfficeJobStream: vi.fn((id: string) => { streams.map.delete(id); for (const listener of streams.listeners) listener(); }),
     readOfficeJobStream: read,
     useOfficeJobStream: (id?: string | null) => React.useSyncExternalStore((listener: () => void) => { streams.listeners.add(listener); return () => { streams.listeners.delete(listener); }; }, () => read(id)),
   };
@@ -100,6 +102,7 @@ beforeEach(() => {
   net.follows = [];
   net.status = { status: "idle", turnId: null };
   net.statusRead = null;
+  vi.mocked(retryOfficeImport).mockReset().mockImplementation(async id => ({ artifactId: ARTIFACT, jobId: id }));
   vi.mocked(steerOfficeJob).mockClear();
   vi.mocked(startOfficeConversation).mockClear();
   vi.mocked(resumeOfficeGeneration).mockClear();
@@ -229,6 +232,77 @@ describe("[COMP:app-web/office-iteration-panel] generation status as Brian's mes
     const resume = Array.from(host.querySelectorAll("button")).find((node) => node.textContent === en.office.resumeGeneration)!;
     await act(async () => resume.click());
     expect(resumeOfficeGeneration).toHaveBeenCalledWith({ artifactId: paused.artifactId, jobId: paused.id, templateVersionId: "template-version" });
+  });
+
+  it("retries a failed import once, refreshes its same-ID stream and artifact cache", async () => {
+    const failed = job("failed", "import");
+    setStream(failed.id, failed);
+    const refresh = vi.fn();
+    let resolve!: (result: { artifactId: string; jobId: string }) => void;
+    vi.mocked(retryOfficeImport).mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    await mount({ jobId: failed.id, onRevisionCompleted: refresh });
+    const button = [...host.querySelectorAll("button")].find(node => node.textContent === en.office.importRetry)!;
+    expect(button).toBeDefined();
+    await act(async () => { button.click(); button.click(); });
+    expect(retryOfficeImport).toHaveBeenCalledExactlyOnceWith(failed.id);
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    await act(async () => resolve({ artifactId: ARTIFACT, jobId: failed.id }));
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(host.textContent).not.toContain(en.office.importRetry);
+    expect(host.querySelector('[data-office-job-skeleton="true"]')).not.toBeNull();
+    await act(async () => setStream(failed.id, { ...failed, status: "running", stage: "running" }));
+    expect(host.textContent).not.toContain(en.office.generationFailedBody);
+  });
+
+  it.each([401, 403, 404, 409, 503, 500])("localizes import retry error %s and allows another attempt", async status => {
+    const failed = job("failed", "import");
+    setStream(failed.id, failed);
+    vi.mocked(retryOfficeImport).mockRejectedValueOnce(new OfficeApiError("server_detail", status));
+    await mount({ jobId: failed.id });
+    const button = [...host.querySelectorAll("button")].find(node => node.textContent === en.office.importRetry)!;
+    await act(async () => button.click());
+    expect(host.textContent).toContain(status < 405 ? en.office.importRetryAccessDenied : status === 409 ? en.office.importRetryConflict : status === 503 ? en.office.importUnavailable : en.office.importRetryFailed);
+    expect(host.textContent).not.toContain("server_detail");
+    expect(button.disabled).toBe(false);
+  });
+
+  it.each(["view", "comment"] as const)("hides retry for %s callers even if chat is available", async role => {
+    const failed = job("failed", "import");
+    setStream(failed.id, failed);
+    vi.mocked(getOfficeConversation).mockResolvedValueOnce({ sessionId: null, canSend: true, role, assistant: null });
+    await mount({ jobId: failed.id });
+    expect(host.textContent).not.toContain(en.office.importRetry);
+  });
+
+  it("does not expose import retry on a PDF surface or while editing is disabled", async () => {
+    const failed = job("failed", "import");
+    setStream(failed.id, failed);
+    await mount({ jobId: failed.id, snapshot: { ...presentationFixture(), family: "pdf" } as unknown as NonNullable<Parameters<typeof OfficeJobActivity>[0]["snapshot"]> });
+    expect(host.textContent).not.toContain(en.office.importRetry);
+    await mount({ jobId: failed.id, sendDisabledReason: "Offline" });
+    expect(host.textContent).not.toContain(en.office.importRetry);
+  });
+
+  it.each(["queued", "running", "completed", "cancelled", "needs_input"] as const)("never retries a %s import", async status => {
+    const state = job(status, "import");
+    setStream(state.id, state);
+    await mount({ jobId: state.id });
+    expect(host.textContent).not.toContain(en.office.importRetry);
+  });
+
+  it.each(["conditional_format", "workbook_protection", "worksheet_protection", "unsupported_content", "invalid_file"] as const)("hides retry for source correction diagnostic %s", async reason => {
+    const failed = { ...job("failed", "import"), importDiagnostics: [{ reason }] };
+    setStream(failed.id, failed);
+    await mount({ jobId: failed.id });
+    expect(host.textContent).not.toContain(en.office.importRetry);
+  });
+
+  it.each(["create", "revise", "export", "template_compile", "derivative"] as const)("never retries an unrelated %s job", async kind => {
+    const failed = job("failed", kind);
+    setStream(failed.id, failed);
+    await mount({ jobId: failed.id });
+    expect(host.textContent).not.toContain(en.office.importRetry);
   });
 
   it("explains typed failures with an actionable reason and one alert", () => {

@@ -370,12 +370,12 @@ function OfficeTemplateLibraryForViewer({ workspaceId, templateId }: { workspace
           <button type="button" disabled={list.revalidating} onClick={() => void list.refresh()} className={buttonVariants({ variant: "outline", size: "sm", className: "mt-3" })}>{copy.chat.retry}</button>
         </div> : <GridSurfaceSkeleton chrome={false} padded={false} /> : visibleTemplates.length === 0 ? (
           <section className="mt-8 rounded-xl border border-dashed p-8 text-center">
-            <h2 className="font-medium">{t.noTemplates}</h2>
-            <p className="mt-1 text-sm text-muted-foreground">{t.templateEmptyBody}</p>
-            <div className="mt-5 flex flex-wrap justify-center gap-2">
+            <h2 className="font-medium">{trashView ? t.trashEmptyTitle : t.noTemplates}</h2>
+            <p className="mt-1 text-sm text-muted-foreground">{trashView ? t.trashEmptyBody : t.templateEmptyBody}</p>
+            {!trashView ? <div className="mt-5 flex flex-wrap justify-center gap-2">
               <button type="button" onClick={openTemplateUpload} className={buttonVariants({ variant: "outline" })}><Upload className="size-4" aria-hidden />{t.uploadTemplateAction}</button>
               <button type="button" onClick={openGenerate} aria-label={t.generateTemplateAction} className={buttonVariants({ variant: "default" })}><Sparkles className="size-4" aria-hidden />{t.generateTemplateAction}</button>
-            </div>
+            </div> : null}
           </section>
         ) : (
           <div className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">{visibleTemplates.map((template) => <div key={template.id} className="relative">{eligibleIds.includes(template.id) ? <label className={officeCardSelectionTargetClassName}><Checkbox className={officeSelectionCheckboxClassName} aria-label={format(t.selectItem, { name: template.name })} checked={selection.selected.includes(template.id)} disabled={selection.pending} onCheckedChange={checked => selection.toggle(template.id, checked)} /></label> : null}<OfficeTemplateCard workspaceId={workspaceId} template={template} /></div>)}</div>

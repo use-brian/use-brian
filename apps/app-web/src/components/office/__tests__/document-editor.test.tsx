@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from "react";
+import * as Y from "yjs";
 import { createRoot } from "react-dom/client";
 import { Editor } from "@tiptap/core";
 import { Collaboration } from "@tiptap/extension-collaboration";
@@ -50,6 +51,65 @@ describe("[COMP:app-web/office-document-editor] Document editor", () => {
     act(() => root.unmount());
     doc.destroy();
     container.remove();
+  });
+
+  it.each(["view", "comment"] as const)("preserves every rich run when collaboration disconnects into %s rendering", async role => {
+    const snapshot = documentFixture();
+    const paragraph = snapshot.sections[0].nodes[1];
+    if (paragraph.kind !== "paragraph") throw new Error("paragraph required");
+    const style = paragraph.runs[0].style;
+    paragraph.runs = [
+      { id: uid(901), text: "Client: ", style: { ...style, bold: true } },
+      { id: uid(902), text: "Fictional Delta Ltd", style },
+      { id: uid(903), text: " | Budget: ", style: { ...style, bold: true } },
+      { id: uid(904), text: "12,345.67", style: { ...style, color: "#FF0000" } },
+    ];
+    const canonical = structuredClone(snapshot);
+    // A provider receives types authored by another client, unlike the local
+    // snapshot fallback. Keep that distinction from the reproduced lifecycle.
+    const seed = snapshotToYDoc(snapshot);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed));
+    seed.destroy();
+    const container = document.createElement("div");
+    document.body.append(container);
+    const root = createRoot(container);
+    const render = async (live: boolean) => {
+      act(() => root.render(<I18nProvider locale="en" dict={en as unknown as Dictionary}><DocumentEditor snapshot={snapshot} baseVersion={1} role={live ? "edit" : role} suggestMode={false} doc={live ? doc : null} synced onCommand={vi.fn()} /></I18nProvider>));
+      await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)); });
+    };
+    try {
+      await render(true);
+      // The live document can have its own collaboration history. Detaching it
+      // must not rewrite that history just to display a canonical snapshot.
+      expect(container.querySelector('[role="textbox"]')?.textContent).toContain("Client: Fictional Delta Ltd | Budget: 12,345.67");
+      const liveState = Y.encodeStateAsUpdate(doc);
+      await render(false);
+      const textbox = container.querySelector<HTMLElement>('[role="textbox"]')!;
+      expect(textbox.textContent).toContain("Client: Fictional Delta Ltd | Budget: 12,345.67");
+      expect(textbox.getAttribute("contenteditable")).toBe("false");
+      const runs = [...textbox.querySelectorAll<HTMLElement>("[data-office-run]")];
+      expect(runs.find(run => run.textContent === " | Budget: ")?.style.fontWeight).toBe("700");
+      expect(runs.find(run => run.textContent === "12,345.67")?.style.color).toBe("rgb(255, 0, 0)");
+      for (const run of paragraph.runs) expect(textbox.innerHTML).toContain(run.id);
+      expect(snapshot).toEqual(canonical);
+      expect(Y.encodeStateAsUpdate(doc)).toEqual(liveState);
+      expect(yDocToSnapshot(doc)).toEqual(canonical);
+      // The detached view must also follow new admitted snapshots for the same
+      // artifact, rather than reuse the first locally seeded Y.Doc forever.
+      const updated = structuredClone(snapshot);
+      const updatedParagraph = updated.sections[0].nodes[1];
+      if (updatedParagraph.kind !== "paragraph") throw new Error("paragraph required");
+      updatedParagraph.runs[3].text = "98,765.43";
+      act(() => root.render(<I18nProvider locale="en" dict={en as unknown as Dictionary}><DocumentEditor snapshot={updated} baseVersion={2} role={role} suggestMode={false} onCommand={vi.fn()} /></I18nProvider>));
+      await act(async () => { await new Promise(resolve => window.setTimeout(resolve, 10)); });
+      expect(container.querySelector('[role="textbox"]')?.textContent).toContain("Client: Fictional Delta Ltd | Budget: 98,765.43");
+      expect(Y.encodeStateAsUpdate(doc)).toEqual(liveState);
+    } finally {
+      act(() => root.unmount());
+      doc.destroy();
+      container.remove();
+    }
   });
 
   it("places visual page starts at overflow and explicit break boundaries", () => {

@@ -9,6 +9,12 @@ beforeEach(async()=>{host=document.createElement('div');document.body.append(hos
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 const button=(label:string)=>[...document.querySelectorAll('button')].find(x=>x.textContent===label)!;
 describe('[COMP:app-web/prompt-dialog] protected prompt cancellation',()=>{
+  it.each([false,true])('names the %s multiline copy-title field from the localized dialog purpose',async(multiline)=>{
+    const owner=new AbortController();let result!:Promise<string|null>;
+    await act(async()=>{result=promptDialog({title:'Make a copy',defaultValue:'QA original copy',multiline,signal:owner.signal});});
+    expect(document.querySelector(multiline?'textarea':'input')!.getAttribute('aria-label')).toBe('Make a copy');
+    await act(async()=>owner.abort());expect(await result).toBeNull();
+  });
   it('clears active private text and advances the next prompt without returning the private value',async()=>{
     const owner=new AbortController();let first!:Promise<string|null>,second!:Promise<string|null>;
     await act(async()=>{first=promptDialog({title:'First',defaultValue:'Protected name',signal:owner.signal});second=promptDialog({title:'Next',defaultValue:'Next name',confirmLabel:'Save next'});});

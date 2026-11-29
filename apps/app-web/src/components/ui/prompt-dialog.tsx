@@ -168,6 +168,7 @@ export function PromptDialogProvider() {
           ) : null}
           {active?.multiline ? (
             <textarea
+              aria-label={active?.placeholder || active?.title}
               ref={(el) => {
                 inputRef.current = el;
               }}
@@ -186,6 +187,7 @@ export function PromptDialogProvider() {
             />
           ) : (
             <input
+              aria-label={active?.placeholder || active?.title}
               ref={(el) => {
                 inputRef.current = el;
               }}
