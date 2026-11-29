@@ -67,6 +67,9 @@ export function officeCollaborationRoutes(deps: OfficeCollaborationRouteDeps): R
       ...body.data.command,
       actor: { type: 'user', id: userId },
       origin: body.data.command.origin === 'offline' ? 'offline' : 'manual',
+      ...(body.data.command.kind === 'batch' ? { commands: body.data.command.commands.map(command => ({
+        ...command, actor: { type: 'user', id: userId }, origin: command.origin === 'offline' ? 'offline' : 'manual',
+      })) } : {}),
     })
     if (body.data.mode === 'suggest' || !access.canEdit) {
       if (!access.canComment || !artifact.headVersionId) return void res.status(403).json({ error: 'comment_access_required' })

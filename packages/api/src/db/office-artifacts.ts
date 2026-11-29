@@ -326,6 +326,31 @@ export function createOfficeArtifactStore(db: OfficeDbQuery = defaultOfficeDbQue
       return result.rows
     },
 
+    /** Locate only this user's immutable initial import publication; not live-state authority. */
+    async getImportPublication(params: {
+      userId: string; jobId: string; artifactId: string
+      sourceFileId: string; sourceVersion: string; sourceHash: string
+    }): Promise<{ snapshotFileId: string; snapshotHash: string; version: number } | null> {
+      const result = await db<{ snapshotFileId: string; snapshotHash: string; version: number }>(params.userId, `
+        SELECT v.snapshot_file_id AS "snapshotFileId", v.snapshot_hash AS "snapshotHash",
+               v.version::int AS version
+          FROM office_artifacts a
+          JOIN office_artifact_versions v ON v.artifact_id=a.id AND v.workspace_id=a.workspace_id
+          JOIN office_generation_jobs j ON j.artifact_id=a.id AND j.workspace_id=a.workspace_id
+          JOIN office_artifact_sources s ON s.artifact_id=a.id AND s.artifact_version_id=v.id
+            AND s.workspace_id=a.workspace_id
+         WHERE a.id=$1 AND a.creator_user_id=$2 AND a.lifecycle_state='active'
+           AND v.origin='import' AND v.version=1
+           AND j.id=$3 AND j.job_kind='import' AND j.initiated_by_user_id=$2
+           AND j.brief->>'sourceFileId'=$4
+           AND s.source_kind='upload' AND s.source_id=$4
+           AND s.source_version=$5 AND s.source_hash=$6
+           AND (SELECT count(*) FROM office_generation_jobs other
+                 WHERE other.artifact_id=a.id AND other.job_kind='import')=1
+      `, [params.artifactId, params.userId, params.jobId, params.sourceFileId, params.sourceVersion, params.sourceHash])
+      return result.rows.length === 1 ? result.rows[0]! : null
+    },
+
     async commitVersion(params: {
       userId: string
       artifactId: string
@@ -342,11 +367,19 @@ export function createOfficeArtifactStore(db: OfficeDbQuery = defaultOfficeDbQue
       authorAssistantId?: string
       summary: string
       checkpointKind?: 'named' | 'export' | 'release' | 'generation' | 'revision' | 'restore' | 'template_migration'
+      importSource?: { fileId: string; scopeVersion: string; sizeBytes: number; mime: string; hash: string }
     }): Promise<{ id: string; version: number } | null> {
       const result = await db<{ id: string; version: number }>(params.userId, `
-        WITH current_head AS (
+        WITH import_source AS (
+          SELECT * FROM workspace_files WHERE id=$15::uuid
+            AND scope_version::text=$16 AND size_bytes=$17::bigint AND mime=$18
+            AND user_id IS NULL AND assistant_id IS NULL
+            AND retracted_at IS NULL AND superseded_by IS NULL
+            AND valid_from<=now() AND (valid_to IS NULL OR valid_to>now())
+        ), current_head AS (
           SELECT * FROM office_artifacts
            WHERE id = $1 AND head_version = $2 AND lifecycle_state = 'active'
+             AND ($15::uuid IS NULL OR EXISTS(SELECT 1 FROM import_source s WHERE s.workspace_id=office_artifacts.workspace_id))
            FOR UPDATE
         ), inserted AS (
           INSERT INTO office_artifact_versions
@@ -364,8 +397,16 @@ export function createOfficeArtifactStore(db: OfficeDbQuery = defaultOfficeDbQue
             FROM inserted i WHERE a.id = i.artifact_id
           RETURNING i.id, i.version
         )
+        , imported_source AS (
+          INSERT INTO office_artifact_sources
+            (artifact_id,artifact_version_id,workspace_id,source_kind,source_id,source_version,source_hash,sensitivity,required_compartments)
+          SELECT i.artifact_id,i.id,s.workspace_id,'upload',s.id::text,s.scope_version::text||':'||s.size_bytes::text,$19,s.sensitivity,s.compartments
+          FROM inserted i JOIN import_source s ON TRUE
+          RETURNING id
+        )
         SELECT id, version::int AS version FROM advanced
-      `, [params.artifactId, params.expectedVersion, params.snapshotFileId, params.snapshotHash, Buffer.from(params.operationClock), params.schemaVersion, params.capabilityVersion, params.authorType, params.authorUserId ?? null, params.authorAssistantId ?? null, params.origin, params.summary, params.checkpointKind ?? null, params.snapshotTitle])
+      `, [params.artifactId, params.expectedVersion, params.snapshotFileId, params.snapshotHash, Buffer.from(params.operationClock), params.schemaVersion, params.capabilityVersion, params.authorType, params.authorUserId ?? null, params.authorAssistantId ?? null, params.origin, params.summary, params.checkpointKind ?? null, params.snapshotTitle,
+        params.importSource?.fileId ?? null, params.importSource?.scopeVersion ?? null, params.importSource?.sizeBytes ?? null, params.importSource?.mime ?? null, params.importSource?.hash ?? null])
       return result.rows[0] ?? null
     },
 

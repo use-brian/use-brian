@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import * as Y from 'yjs'
 import type { DocumentSnapshot } from '@use-brian/office-model'
-import { applyOfficeSuggestion, officeSnapshotPreconditionHash, SpreadsheetSnapshotSchema, documentSuggestionWasApplied, getDocumentFragment, yDocToSnapshot } from '@use-brian/office-model'
+import { appendOfficeCommand, applyOfficeSuggestion, officeSnapshotPreconditionHash, SpreadsheetSnapshotSchema, documentSuggestionWasApplied, getDocumentFragment, yDocToSnapshot } from '@use-brian/office-model'
 import { parseSyncDocumentName } from '../document-router.js'
 import { loadOfficeUpdate, officeCanonicalSnapshotHash, readOfficeSuggestionStatus, officeSnapshotUpdate, replaceLiveOfficeSnapshot, storeOfficeSnapshot, verifyOfficeCommittedHead } from '../office-collab.js'
 import type { SysQuery } from '../persistence.js'
@@ -48,6 +48,55 @@ describe('[COMP:doc-sync/office-collab] Generic Office collaboration routing', (
     expect(Y.encodeStateAsUpdate(restored)).toEqual(before)
     expect(() => applyOfficeSuggestion(restored, { ...command, commandId: id(36) }, id(35))).toThrow(/precondition changed/)
     expect(Y.encodeStateAsUpdate(restored)).toEqual(before)
+  })
+
+  it.each(['normal', 'racing', 'denied'] as const)('reconciles same-base REST commands without overwrites (%s)', async state => {
+    const { sections: _sections, ...common } = snapshot
+    const sheet = SpreadsheetSnapshotSchema.parse({ ...common, family: 'spreadsheet', activeSheetId: id(30), worksheets: [{
+      id: id(30), name: 'Concurrent edits', cells: [
+        { id: id(31), address: 'A1', valueType: 'string', value: 'Original A', style: {}, locked: false },
+        { id: id(32), address: 'B1', valueType: 'string', value: 'Original B', style: {}, locked: false },
+      ], merges: [], rowDimensions: [], columnDimensions: [], freeze: { rows: 0, columns: 0 }, images: [], validations: [], conditionalFormats: [],
+      print: { margins: { leftIn: 0, rightIn: 0, topIn: 0, bottomIn: 0, headerIn: 0, footerIn: 0 } },
+    }] })
+    const initial = officeSnapshotUpdate(sheet), browser = new Y.Doc(), rest = new Y.Doc()
+    Y.applyUpdate(browser, initial); Y.applyUpdate(rest, initial)
+    const envelope = { artifactId: sheet.artifactId, baseVersion: 0, actor: { type: 'user' as const, id: id(20) }, origin: 'manual' as const }
+    appendOfficeCommand(browser, { ...envelope, commandId: id(61), kind: 'setSpreadsheetCell', sheetId: id(30), cellId: id(31), address: 'A1', valueType: 'string', value: 'Browser edit' })
+    appendOfficeCommand(rest, { ...envelope, commandId: id(62), kind: 'setSpreadsheetCell', sheetId: id(30), cellId: id(32), address: 'B1', valueType: 'string', value: 'REST edit' })
+    let persisted: Buffer = Buffer.from(Y.encodeStateAsUpdate(rest)), seq = 2, writes = 0
+    const query: SysQuery = async (sql, params) => {
+      if (sql.trimStart().startsWith('SELECT')) return [{ ydoc: persisted, baseVersion: 0, seq }] as never[]
+      expect(sql).toContain('office_collab_documents.seq = $9::bigint')
+      expect(params[8]).toBe(seq)
+      if (++writes === 1 && state === 'racing') {
+        appendOfficeCommand(rest, { ...envelope, commandId: id(63), kind: 'setSpreadsheetCell', sheetId: id(30), cellId: id(33), address: 'C1', valueType: 'string', value: 'Racing REST edit' })
+        persisted = Buffer.from(Y.encodeStateAsUpdate(rest)); seq++
+        return [] as never[]
+      }
+      persisted = params[2] as Buffer
+      return [{ baseVersion: 0, seq: ++seq }] as never[]
+    }
+    const beforeMerge = vi.fn(async () => { if (state === 'denied') throw new Error('audience_denied') })
+    try {
+      if (state === 'denied') {
+        const before = Y.encodeStateAsUpdate(browser)
+        await expect(storeOfficeSnapshot({ artifactId: sheet.artifactId, ydoc: browser, expectedBaseVersion: 0, query, beforeMerge })).rejects.toThrow('audience_denied')
+        expect(Y.encodeStateAsUpdate(browser)).toEqual(before)
+        expect(writes).toBe(0)
+        return
+      }
+      const receipt = await storeOfficeSnapshot({ artifactId: sheet.artifactId, ydoc: browser, expectedBaseVersion: 0, query, beforeMerge })
+      expect(beforeMerge).toHaveBeenCalledTimes(state === 'racing' ? 2 : 1)
+      if (receipt.snapshot.family !== 'spreadsheet') throw new Error('Expected spreadsheet')
+      expect(receipt.snapshot.worksheets[0].cells.map(cell => cell.value)).toEqual(state === 'racing' ? ['Browser edit', 'REST edit', 'Racing REST edit'] : ['Browser edit', 'REST edit'])
+      const restored = new Y.Doc()
+      try {
+        Y.applyUpdate(restored, persisted)
+        expect(yDocToSnapshot(restored)).toEqual(receipt.snapshot)
+        expect(yDocToSnapshot(browser)).toEqual(receipt.snapshot)
+      } finally { restored.destroy() }
+    } finally { browser.destroy(); rest.destroy() }
   })
 
   it('reads receipt status without transactions, updates, or writes; prefers live state', async () => {
@@ -166,8 +215,8 @@ describe('[COMP:doc-sync/office-collab] Generic Office collaboration routing', (
   it('fails a stale-base settle instead of adopting a newer immutable head', async () => {
     const doc = new Y.Doc()
     Y.applyUpdate(doc, officeSnapshotUpdate(snapshot))
-    const query: SysQuery = async (_sql, params) => {
-      expect(params[5]).toBe(3)
+    const query: SysQuery = async (sql, params) => {
+      if (!sql.trimStart().startsWith('SELECT')) expect(params[5]).toBe(3)
       return [] as never[]
     }
     await expect(storeOfficeSnapshot({ artifactId: snapshot.artifactId, ydoc: doc, query, expectedBaseVersion: 3 })).rejects.toThrow(/base no longer matches/)

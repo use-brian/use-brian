@@ -4,6 +4,15 @@ import { orderMigrationFiles } from '../migration-order.js'
 import { findAppliedMigrationRenames, previousMigrationNames } from '../../src/migrations/renames.js'
 
 describe('[COMP:api/migration-order] Migration filename compatibility', () => {
+  it('preserves the Office QA migration identity without skipping the developed conversation migration', () => {
+    const previousName = '8354_office_observation_content_identity.sql', currentName = '8358_office_observation_content_identity.sql'
+    const neighbour = '8354_conversation_evidence_collect.sql'
+    expect(findAppliedMigrationRenames(new Set([neighbour]))).toEqual([])
+    expect(findAppliedMigrationRenames(new Set([previousName, neighbour]))).toEqual([{ previousName, currentName }])
+    expect(findAppliedMigrationRenames(new Set([previousName, currentName, neighbour]))).toEqual([])
+    expect(previousMigrationNames(currentName)).toEqual([previousName])
+  })
+
   it('preserves released decision identities without skipping installed native neighbours', () => {
     const pairs = [
       ['8259_workspace_decision_shadow_sampling.sql', '8264_workspace_decision_shadow_sampling.sql'],

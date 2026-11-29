@@ -572,7 +572,7 @@ describe('[COMP:api/office-generation] Office generation worker', () => {
   it('consumes import and template-admission jobs through bounded workers', async () => {
     const base = { id: '30000000-0000-4000-8000-000000000011', workspaceId: '30000000-0000-4000-8000-000000000002', artifactId: '30000000-0000-4000-8000-000000000003', initiatedByUserId: '30000000-0000-4000-8000-000000000004', assistantId: null, status: 'queued', stage: 'queued', brief: {}, authorityProjection: {}, templateVersionId: null, baseArtifactVersion: 0, checkpoint: {}, checkpointVersion: 0, leaseToken: null, leaseExpiresAt: null, cancelRequestedAt: null, errorCode: null, createdAt: new Date(), updatedAt: new Date() }
     const importStore = { claim: vi.fn(async () => ({ ...base, jobKind: 'import' as const } as OfficeGenerationJobRow)), appendEvent: vi.fn(async () => ({})), finish: vi.fn(async () => true) }
-    const importWorker = createOfficeImportWorker({ store: importStore as never, readSource: vi.fn(), initialize: vi.fn(), context: vi.fn() })
+    const importWorker = createOfficeImportWorker({ store: importStore as never, readSource: vi.fn(), publish: vi.fn(), context: vi.fn() })
     await expect(importWorker(base.initiatedByUserId)).resolves.toBe(true)
     expect(importStore.finish).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed', errorCode: 'import_failed' }))
 

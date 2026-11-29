@@ -82,6 +82,19 @@ export function createOfficeGenerationStore(db: OfficeDbQuery = defaultOfficeDbQ
       return result.rows[0]
     },
 
+    async retryImport(userId: string, jobId: string): Promise<OfficeGenerationJobRow | null> {
+      const result = await db<OfficeGenerationJobRow>(userId, `
+        UPDATE office_generation_jobs j
+           SET status='queued',stage='queued',lease_token=NULL,lease_expires_at=NULL,
+               error_code=NULL,error_detail=NULL,updated_at=now()
+         WHERE j.id=$1 AND j.initiated_by_user_id=$2 AND j.job_kind='import'
+           AND j.status='failed' AND j.cancel_requested_at IS NULL
+           AND EXISTS(SELECT 1 FROM office_artifacts a WHERE a.id=j.artifact_id AND a.lifecycle_state='active')
+         RETURNING ${JOB_COLUMNS}
+      `, [jobId,userId])
+      return result.rows[0] ?? null
+    },
+
     async retryTemplateImport(params: import('../office/template-import-recovery.js').TemplateImportRetry): Promise<OfficeGenerationJobRow | null> {
       const result = await db<OfficeGenerationJobRow>(params.userId, `
         INSERT INTO office_generation_jobs
