@@ -92,12 +92,23 @@ function createAuthorityState(starting:AccessCeiling,resolveCurrent:()=>Promise<
       return result
     },
   }
-  return {lease,verify,assertValid}
+  return {lease,verify,assertValid,invalidate:()=>{invalid=true}}
 }
 
-type SessionReadOwner={assertCurrent:CurrentAuthorityBoundary['assertCurrent'];input:SessionAuthorityFactsInput;assertValid():void;verify(facts:unknown):Promise<void>}
+type SessionReadOwner={assertCurrent:CurrentAuthorityBoundary['assertCurrent'];input:SessionAuthorityFactsInput;assertValid():void;invalidate():void;verify(facts:unknown):Promise<void>}
 const sessionReadOwners=new WeakMap<CurrentAuthorityBoundary,SessionReadOwner>()
 const sessionTurnOwners=new WeakMap<CurrentAuthorityBoundary,Readonly<{token:string}>>()
+/** Host-only capability, not an authorization receipt. Opaque callback leases
+ * retain their existing bounded read owner and its fresh before/after fences. */
+export function supportsSessionAuthorityCapture(lease:CurrentAuthorityBoundary):boolean{
+ const owner=sessionReadOwners.get(lease)
+ if(!owner)return false
+ // An activated owner cannot become an optional fallback by replacing its
+ // guard. Poison the lease permanently, including after method restoration.
+ if(owner.assertCurrent!==lease.assertCurrent)owner.invalidate()
+ owner.assertValid()
+ return true
+}
 /** Only the original kernel adoption binds this value. SQL still checks the
  * actual durable row and all principal/source facts at every record frame. */
 export function bindSessionTurnAuthority(lease:CurrentAuthorityBoundary,turn:{sessionId:string;assistantId:string;token:string}):()=>void{
@@ -242,7 +253,7 @@ export function createSessionAuthorityLease(input: {
   })
   const lease=state.lease
   if(!input.credentialCurrent&&!input.maximumAccessCurrent)sessionReadOwners.set(lease,{
-    input:factsInput,assertCurrent:lease.assertCurrent,assertValid:state.assertValid,
+    input:factsInput,assertCurrent:lease.assertCurrent,assertValid:state.assertValid,invalidate:state.invalidate,
     verify:raw=>state.verify(()=>resolveFacts(decodeSessionAuthorityFacts(factsInput,raw))),
   })
   const invocation = lease.snapshotSource!()

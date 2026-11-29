@@ -84,9 +84,20 @@ export class AttachmentCollector {
 
   /** Register an attachment. Dedup by fileId; capped per turn. */
   note(att: OutboundAttachment): 'added' | 'duplicate' | 'cap_reached' {
-    if (this.items.some((i) => i.fileId === att.fileId)) return 'duplicate'
-    if (this.items.length >= MAX_ATTACHMENTS_PER_TURN) return 'cap_reached'
-    this.items.push(att)
+    return this.noteBatch([att])
+  }
+
+  /** Preflight the whole group; a capacity failure never registers a prefix. */
+  noteBatch(attachments: readonly OutboundAttachment[]): 'added' | 'duplicate' | 'cap_reached' {
+    const ids = new Set(this.items.map(item => item.fileId))
+    const additions = attachments.filter(attachment => {
+      if (ids.has(attachment.fileId)) return false
+      ids.add(attachment.fileId)
+      return true
+    })
+    if (additions.length === 0) return 'duplicate'
+    if (this.items.length + additions.length > MAX_ATTACHMENTS_PER_TURN) return 'cap_reached'
+    this.items.push(...additions)
     return 'added'
   }
 

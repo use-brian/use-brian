@@ -6,7 +6,7 @@ import { resolveDocSyncHttp, type DocGatewayOptions } from '../doc/doc-gateway.j
 
 export async function replaceLiveOfficeSnapshot(
   snapshot: OfficeArtifactSnapshot,
-  binding: { expectedVersion: number; canonicalHash: string },
+  binding: { expectedVersion: number; canonicalHash: string; initialImport?: boolean },
   options: DocGatewayOptions = {},
 ): Promise<'disabled' | 'replaced'> {
   const resolved = resolveDocSyncHttp(options)

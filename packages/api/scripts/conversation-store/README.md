@@ -275,12 +275,13 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (831 entries, `8355_conversation_lineage_dispatch.sql`). The installation
+head (835 entries, `8359_conversation_lineage_dispatch.sql`). The installation
 verifier reconstructs the ordinal-edge evaluator, bounded derivation lookup,
 and compiled lineage dispatch from reviewed source. It checks the lineage
-fingerprint against the installed catalog and private display registry. It checks
-the installed packed Memory observation routines and their execution grants against the
-reviewed catalog. It checks the bounded recording channel lock against the
+fingerprint against the installed catalog and private display registry. It also
+checks the four preceding Office migrations and their five exact routine
+definitions. It checks the installed packed Memory observation routines and
+their execution grants against the reviewed catalog. It checks the bounded recording channel lock against the
 exact predecessor and successor bodies. The 8276 witness is
 installation-derived (D7): a head import ends with the owner-only refresh, and an
 8273-cohort transfer is refreshed by 8276 itself as the runner moves forward.

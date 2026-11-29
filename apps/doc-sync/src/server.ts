@@ -62,8 +62,9 @@ import {
 } from './brief-guard.js'
 import { createRunRegistry, type RunRegistry } from './run-registry.js'
 import { parseSyncDocumentName } from './document-router.js'
+import { handleOfficeCommand } from './office-command-handler.js'
 import { loadOfficeUpdate, officeCanonicalSnapshotHash, officeSnapshotUpdate, readOfficeSuggestionStatus, replaceLiveOfficeSnapshot, storeOfficeSnapshot, verifyOfficeCommittedHead } from './office-collab.js'
-import { OfficeArtifactSnapshotSchema, OfficeUuidSchema, OfficeCommandSchema, applyOfficeSuggestion } from '@use-brian/office-model'
+import { OfficeArtifactSnapshotSchema, OfficeUuidSchema, OfficeCommandSchema, applyOfficeSuggestion, yDocToSnapshot as yDocToOfficeSnapshot } from '@use-brian/office-model'
 import { revalidateOfficeRoom, sweepOfficeRooms, type OfficeAuthorityDeps, type OfficeRoomDocument } from './office-authority.js'
 
 // Local dev: load the monorepo-root .env (the service runs from
@@ -308,6 +309,7 @@ const hocuspocus = new Hocuspocus({
         ydoc: doc,
         query: sysQuery,
         expectedBaseVersion: officeDocumentBaseVersions.get(doc),
+        beforeMerge: async () => { await revalidateOfficeRoom({ artifactId: target.id, document: data.document as unknown as OfficeRoomDocument, deps: officeAuthorityDeps }) },
       })
       officeDocumentBaseVersions.set(doc, stored.baseVersion)
       const replacementHash = officeReplacementSettleHashes.get(doc)
@@ -565,7 +567,7 @@ async function handleInternalOfficeReplace(
     res.end()
     return
   }
-  let payload: { artifactId?: unknown; snapshot?: unknown; expectedVersion?: unknown; canonicalHash?: unknown }
+  let payload: { artifactId?: unknown; snapshot?: unknown; expectedVersion?: unknown; canonicalHash?: unknown; initialImport?: unknown }
   try {
     payload = (await readJsonBody(req)) as typeof payload
   } catch {
@@ -588,6 +590,42 @@ async function handleInternalOfficeReplace(
   if (!await verifyOfficeCommittedHead(binding)) {
     res.writeHead(409, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ error: 'office_head_conflict' }))
+    return
+  }
+  if (payload.initialImport === true) {
+    // Resume an import saga without replaying a replacement over later edits.
+    const expectedVersion = payload.expectedVersion as number
+    const [current] = await sysQuery<{ baseVersion: number }>('SELECT base_version::int AS "baseVersion" FROM office_collab_documents WHERE artifact_id=$1', [payload.artifactId])
+    if (!current || current.baseVersion < expectedVersion) {
+      const initial = new Y.Doc()
+      try {
+        Y.applyUpdate(initial, officeSnapshotUpdate(parsed.data))
+        await storeOfficeSnapshot({ artifactId: payload.artifactId as string, ydoc: initial, query: sysQuery,
+          committedHead: { version: expectedVersion, snapshotHash: payload.canonicalHash as string, onlyIfUnedited: true } })
+      } catch {
+        res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'office_head_conflict' })); return
+      } finally { initial.destroy() }
+    }
+    const name = `office:${payload.artifactId}`
+    const existingRoom = hocuspocus.documents.get(name)
+    if (existingRoom) await revalidateOfficeRoom({ artifactId: payload.artifactId as string, document: existingRoom as unknown as OfficeRoomDocument, deps: officeAuthorityDeps })
+    const connection = await hocuspocus.openDirectConnection(name, { service: true })
+    try {
+      if (!connection.document || !await verifyOfficeCommittedHead(binding)) {
+        res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'office_head_conflict' })); return
+      }
+      await revalidateOfficeRoom({ artifactId: payload.artifactId as string, document: connection.document as unknown as OfficeRoomDocument, deps: officeAuthorityDeps })
+      const document = connection.document as unknown as Y.Doc
+      if ((officeDocumentBaseVersions.get(document) ?? 0) < expectedVersion) {
+        if (officeCanonicalSnapshotHash(yDocToOfficeSnapshot(document)) !== payload.canonicalHash) {
+          res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'office_head_conflict' })); return
+        }
+        officeDocumentBaseVersions.set(document, expectedVersion)
+      }
+      // Opening the authoritative current room is the acknowledgement. Its
+      // newer accepted content and Yjs history are intentionally untouched.
+      res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true }))
+    } finally { await connection.disconnect() }
     return
   }
   const staged = new Y.Doc()
@@ -631,6 +669,13 @@ async function handleInternalOfficeReplace(
     await connection.transact((doc) => {
       replaceLiveOfficeSnapshot(doc as unknown as Y.Doc, parsed.data)
     })
+    if (connection.document) {
+      // The staged replacement has a different Yjs history. Persist the exact
+      // room history under the same immutable-head proof before acknowledging.
+      await storeOfficeSnapshot({ artifactId: payload.artifactId, ydoc: connection.document as unknown as Y.Doc, query: sysQuery,
+        committedHead: { version: payload.expectedVersion as number, snapshotHash: payload.canonicalHash },
+      })
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ ok: true }))
   } finally {
@@ -845,6 +890,23 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
       console.error('[doc-sync] /internal/office/replace error', err)
       if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'Office replace failed' }))
+    })
+    return
+  }
+  if (req.method === 'POST' && req.url === '/internal/office/command') {
+    handleOfficeCommand(req, res, {
+      authorized: isInternalAuthorized, readJson: readJsonBody, resolveAccess: resolveOfficeAccess, query: sysQuery,
+      async open(artifactId) {
+        const connection = await hocuspocus.openDirectConnection(`office:${artifactId}`, { service: true })
+        if (!connection.document) { await connection.disconnect(); throw new Error('Office room unavailable') }
+        const doc = connection.document as unknown as Y.Doc
+        return { doc, baseVersion: officeDocumentBaseVersions.get(doc), setBaseVersion: version => officeDocumentBaseVersions.set(doc, version), close: () => connection.disconnect() }
+      },
+      async revalidate(artifactId, doc) { await revalidateOfficeRoom({ artifactId, document: doc as unknown as OfficeRoomDocument, deps: officeAuthorityDeps }) },
+    }).catch(err => {
+      console.error('[doc-sync] /internal/office/command error', err)
+      if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Office command failed' }))
     })
     return
   }

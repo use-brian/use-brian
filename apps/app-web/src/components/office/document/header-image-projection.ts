@@ -36,9 +36,11 @@ export function findDocumentHeaderImage(editor: Editor, sectionId: string): Docu
     if (!canonical) return false;
     const page = node.attrs.page;
     const margin = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? Math.max(0, value) : 72;
-    const availableHeight = margin(page?.marginTopPt);
-    // The paper has two 1px borders (1.5pt total); reserve the 8pt text gap.
-    const availableWidth = Math.max(0, positivePointValue(page?.widthPt, 612) - margin(page?.marginLeftPt) - margin(page?.marginRightPt) - 1.5 - 8);
+    const topMargin = margin(page?.marginTopPt);
+    const headerDistance = typeof page?.headerDistancePt === "number" ? Math.min(topMargin, Math.max(0, page.headerDistancePt)) : 0;
+    const availableHeight = Math.max(0, topMargin - headerDistance);
+    // Paper chrome is outside canonical geometry; reserve only the text gap.
+    const availableWidth = Math.max(0, positivePointValue(page?.widthPt, 612) - margin(page?.marginLeftPt) - margin(page?.marginRightPt) - 8);
     // Projection only: never resize the canonical image or consume body space.
     const scale = Math.min(1, availableHeight / canonical.heightPt, availableWidth / canonical.widthPt);
     image = { ...canonical, displayWidthPt: canonical.widthPt * scale, displayHeightPt: canonical.heightPt * scale };

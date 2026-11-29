@@ -1,5 +1,5 @@
 /** Reviewed portable-restore roster and pre-database archive refusals. [COMP:api/portable-restore] */
-import {mkdtemp,mkdir,readFile,rm} from 'node:fs/promises'
+import {mkdtemp,mkdir,readFile,rm,writeFile} from 'node:fs/promises'
 import {randomBytes,createHash} from 'node:crypto'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -125,7 +125,7 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
  })
  it('authenticates the compiled lineage dispatch and preserves the preceding release', { timeout: 15_000 }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
-  const previous='8354_conversation_evidence_collect.sql',head='8355_conversation_lineage_dispatch.sql'
+  const previous='8358_office_observation_content_identity.sql',head='8359_conversation_lineage_dispatch.sql'
   const [oldSource,newSource,roster]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head),restore.loadPortableRoster()])
   expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,head])
   expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
@@ -134,6 +134,38 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
   expect(newSource.sql).toContain('conversation_fields AS NOT MATERIALIZED')
   expect(oldSource.sql).not.toContain('conversation_fields AS NOT MATERIALIZED')
   expect(roster.inventory.ledgerHead).toBe(head)
+  expect(roster.inventory.ledgerCount).toBe(835)
+ })
+})
+
+describe('[COMP:api/portable-restore] reviewed Office successors',()=>{
+ it('authenticates exact Office routines without replacing the preceding release', {timeout:15_000}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const office=await import(new URL('installation-authentication-8358.mjs',directory).href)
+  expect(releases.hasInstallationRelease('8354_conversation_evidence_collect.sql')).toBe(true)
+  expect(releases.hasInstallationRelease(office.migration)).toBe(true)
+  const source=await releases.currentReleaseSource(office.migration)
+  expect(source.portableSuccessor.migrations.slice(-4)).toEqual(office.officeFunctionSuccessors)
+  expect(source.sql).toContain('immutable:=array_append(immutable,source)')
+  expect(source.additionalCatalogs.at(-1)).toEqual({scope:{
+   functions:['pdf_intake_source_version','pdf_intake_sources_current','lift_pdf_session_scope','office_canonical_file_scope_allows','read_office_observation'],
+   tables:[],types:[],triggers:[],
+  },sha256:'6e0ef8d6126d228077852d8a8b1a03534ba762678ed3bedae838d9522f59589f'})
+ })
+ it('pins every successor migration and retains the reviewed finite classification',async()=>{
+  const office=await import(new URL('installation-authentication-8358.mjs',directory).href)
+  const prior=await import(new URL('installation-authentication-8354.mjs',directory).href)
+  const review=await import(new URL('portable-harness-review.mjs',directory).href)
+  const classification=review.harnessClassificationFrom8334(await readFile(new URL('portable-restore-roster-8334.json',directory),'utf8'))
+  const previous=prior.conversationEvidenceCollectionClassification(classification),current=office.officeFunctionClassification(classification)
+  expect(current.ledgerCount).toBe(834)
+  expect({...current,ledgerCount:previous.ledgerCount}).toEqual(previous)
+  const root=await mkdtemp(join(tmpdir(),'office-release-pins-'));scratch.push(root)
+  await mkdir(join(root,'migrations'))
+  for(const name of office.officeFunctionSuccessors)await writeFile(join(root,'migrations',name),await readFile(new URL('../../migrations/'+name,directory)))
+  await expect(office.readPinnedOfficeMigrations(root)).resolves.toBeUndefined()
+  await writeFile(join(root,'migrations',office.officeFunctionSuccessors[0]),'-- unreviewed source')
+  await expect(office.readPinnedOfficeMigrations(root)).rejects.toThrow('office_function_migration_changed')
  })
 })
 

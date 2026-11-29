@@ -1,0 +1,21 @@
+.editor {
+  container-name: office-pdf;
+  container-type: inline-size;
+}
+
+.compactPages { display: none; }
+
+@media (min-width: 768px) {
+  @container office-pdf (max-width: 639px) {
+    .compactPages { display: flex; }
+  }
+}
+
+/* The workspace and inspector rails can leave a desktop editor phone-sized. */
+@container office-pdf (max-width: 639px) {
+  .pages { display: none; }
+}
+
+@container office-pdf (max-width: 959px) {
+  .fields { display: none; }
+}

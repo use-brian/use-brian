@@ -10,7 +10,7 @@ import {parseArgs} from 'node:util'
 import {createLocalFixture,assertLocalFixture} from '../../../../scripts/crm/local-fixture.mjs'
 import {harnessMigrationPins,readPinnedHarnessScope} from './installation-authentication-8337.mjs'
 import {authenticateConversationInstallation} from './installation-release.mjs'
-import { conversationLineageDispatchClassification } from './installation-authentication-8355.mjs'
+import {conversationLineageDispatchClassification,lineageDispatchSuccessors} from './installation-authentication-8359.mjs'
 import {readReviewedCrmCatalog} from './crm-release-catalog.mjs'
 import {currentInstallationAuthenticationSource as predecessor} from './installation-authentication-8334.mjs'
 import {authenticateCrmSuccessor} from './crm-release-catalog.mjs'
@@ -29,8 +29,8 @@ if(scope.functions.length!==23||scope.tables.length!==8||scope.types.length!==0|
 const classification=JSON.parse(await readFile(new URL('portable-harness-classification-8337.json',here),'utf8'))
 const reviewed=harnessClassificationFrom8334(await readFile(new URL('portable-restore-roster-8334.json',here),'utf8'))
 if(JSON.stringify(classification)!==JSON.stringify(reviewed))throw Error('portable_harness_classification_changed')
-// Record the harness artifact at its own release boundary. The following
-// function-only migration changes the current roster's ledger, not its tables.
+// Record the harness artifact at its own release boundary; do not repin it to
+// the later function-only successors that advance the current roster's ledger.
 let artifact
 const fixture=await createLocalFixture({pgBin:values['pg-bin'],ordinaryOwner:true,
  beforeApplyFile:'8338_native_workspace_skill_receipts.sql',beforeApply:async({adminUrl,env})=>{
@@ -54,6 +54,8 @@ try{
  await assertLocalFixture(fixture.env)
  const owner=new pg.Client({connectionString:fixture.adminUrl});await owner.connect()
  try{
+  const successors=(await owner.query('SELECT name FROM public._migrations WHERE name>$1 ORDER BY name COLLATE "C"',['8354_conversation_evidence_collect.sql'])).rows.map(row=>row.name)
+  if(JSON.stringify(successors)!==JSON.stringify(lineageDispatchSuccessors))throw Error('portable_lineage_dispatch_successor_chain_changed')
   const roster=await buildRoster(owner,conversationLineageDispatchClassification(classification))
   // Compute everything before changing either committed output.
   for(const [name,value] of [['portable-harness-catalog-8337.json',artifact],['portable-restore-roster.json',roster]]){

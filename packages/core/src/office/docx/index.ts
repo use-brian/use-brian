@@ -29,6 +29,8 @@ import {
   officeSemanticHash,
   preflightOfficePackage,
   readCanonicalOfficePart,
+  readCanonicalOfficeResources,
+  applyOfficeImportContext,
   stableOfficeUuid,
   type OfficeImportContext,
   type OfficeImportResult,
@@ -248,7 +250,7 @@ async function nodeChildren(node: DocumentFlowNode, resolveResource: OfficeResou
     if (!payload) throw new Error(`Missing or unsupported image resource ${node.resourceId}`)
     const normalized = payload.mime === 'image/svg+xml' ? { type: 'png' as const, data: await (await loadSharp())(payload.bytes).png().toBuffer() } : { type: imageType(payload.mime), data: payload.bytes }
     if (!normalized.type) throw new Error(`Missing or unsupported image resource ${node.resourceId}`)
-    return [new Paragraph({ children: [new ImageRun({ type: normalized.type, data: normalized.data, altText: { title: node.altText || 'Decorative image', description: node.altText, name: node.altText || 'Decorative image' }, transformation: { width: Math.round(node.widthPt * 96 / 72), height: Math.round(node.heightPt * 96 / 72) } })] })]
+    return [new Paragraph({ alignment: paragraphAlignment(node.alignment ?? 'start'), children: [new ImageRun({ type: normalized.type, data: normalized.data, altText: { title: node.altText || 'Decorative image', description: node.altText, name: node.altText || 'Decorative image' }, transformation: { width: Math.round(node.widthPt * 96 / 72), height: Math.round(node.heightPt * 96 / 72) } })] })]
   }
   if (node.kind === 'video') {
     if (!node.recipientAccessibleUrl) throw new Error(`DOCX video ${node.id} requires a recipient-accessible HTTPS link`)
@@ -761,7 +763,7 @@ function parseWordTable(fragment: string, id: string, styles: WordStyles, number
   }
 }
 
-async function headerImageFromWordXml(zip: JSZip, partPath: string, xml: string, context: OfficeImportContext): Promise<{ image?: NonNullable<DocumentSnapshot['sections'][number]['headerImage']>; resource?: OfficeImportResult['resources'][number] }> {
+async function headerImageFromWordXml(zip: JSZip, partPath: string, xml: string, context: OfficeImportContext, fallbackAlt = 'Header image'): Promise<{ image?: NonNullable<DocumentSnapshot['sections'][number]['headerImage']>; resource?: OfficeImportResult['resources'][number] }> {
   const relationshipId = xml.match(/<a:blip[^>]*r:embed="([^"]+)"/)?.[1]
   if (!relationshipId) return {}
   const slash = partPath.lastIndexOf('/')
@@ -779,10 +781,10 @@ async function headerImageFromWordXml(zip: JSZip, partPath: string, xml: string,
   const extension = target.toLowerCase().split('.').pop()
   const mime = extension === 'png' ? 'image/png' : extension === 'jpg' || extension === 'jpeg' ? 'image/jpeg' : extension === 'svg' ? 'image/svg+xml' : 'application/octet-stream'
   const extent = xml.match(/<wp:extent[^>]*cx="(\d+)"[^>]*cy="(\d+)"/)
-  const altText = xml.match(/<wp:docPr[^>]*(?:descr|title)="([^"]*)"/)?.[1] ?? 'Header image'
+  const altText = decodeXmlText(xmlValue(xml, 'wp:docPr', 'descr') || xmlValue(xml, 'wp:docPr', 'title') || fallbackAlt)
   const ref: OfficeResourceRef = { id, kind: 'image', hash, mime, sensitivity: 'internal' }
   return {
-    image: { resourceId: id, altText, decorative: !altText, widthPt: Number(extent?.[1] ?? 381_000) / 12_700, heightPt: Number(extent?.[2] ?? 381_000) / 12_700 },
+    image: { resourceId: id, altText, decorative: /<adec:decorative\b[^>]*val="1"/.test(xml), widthPt: Number(extent?.[1] ?? 381_000) / 12_700, heightPt: Number(extent?.[2] ?? 381_000) / 12_700 },
     resource: { ref, bytes, sourcePart: target },
   }
 }
@@ -845,6 +847,8 @@ async function externalDocumentSnapshot(zip: JSZip, xml: string, context: Office
   let nodes: DocumentFlowNode[] = []
   const sectionBodies: Array<{ nodes: DocumentFlowNode[]; properties: string }> = []
   let ordinal = 0
+  const resources: OfficeImportResult['resources'] = []
+  const diagnostics: OfficePreflightDiagnostic[] = []
   for (const match of body.matchAll(/<(w:p|w:tbl|w:sectPr)(?:\s[^>]*)?>[\s\S]*?<\/\1>|<w:p\s*\/>|<w:sectPr\s*\/>/g)) {
     const fragment = match[0]
     const sectionProperties = match[1] === 'w:tbl' ? undefined : fragment.match(/<w:sectPr\b[^>]*>([\s\S]*?)<\/w:sectPr>|<w:sectPr\s*\/>/)
@@ -857,6 +861,7 @@ async function externalDocumentSnapshot(zip: JSZip, xml: string, context: Office
     const id = stableOfficeUuid(`${context.artifactId}:docx:${ordinal}`)
     ordinal += 1
     if (match[1] === 'w:tbl') {
+      if (/<w:(?:drawing|pict)\b/.test(fragment)) diagnostics.push({ severity: 'error', code: 'docx.image.layout', path: 'word/document.xml', message: 'Images inside table cells are not supported; the source was not imported.' })
       nodes.push(parseWordTable(fragment, id, styles, numbering))
       continue
     }
@@ -866,6 +871,25 @@ async function externalDocumentSnapshot(zip: JSZip, xml: string, context: Office
       continue
     }
     const text = textFromWordXml(fragment)
+    if (/<w:(?:drawing|pict)\b/.test(fragment)) {
+      const drawings = [...fragment.matchAll(/<w:drawing\b[^>]*>[\s\S]*?<\/w:drawing>/g)]
+      const unsupported = text.trim() || /<wp:anchor\b|<w:pict\b|<a:xfrm\b[^>]*(?:rot|flipH|flipV)=/.test(fragment)
+        || ['l', 't', 'r', 'b'].some(attribute => Number(xmlValue(fragment, 'a:srcRect', attribute) ?? 0) !== 0)
+      if (unsupported || !drawings.length) {
+        diagnostics.push({ severity: 'error', code: 'docx.image.layout', path: 'word/document.xml', message: 'Mixed inline, floating, rotated or cropped image layout is not supported; the source was not imported.' })
+      } else for (const [imageIndex, drawing] of drawings.entries()) {
+        const imported = await headerImageFromWordXml(zip, 'word/document.xml', drawing[0], context, '')
+        if (!imported.image || !imported.resource || !['image/png', 'image/jpeg'].includes(imported.resource.ref.mime)) {
+          diagnostics.push({ severity: 'error', code: 'docx.image.layout', path: 'word/document.xml', message: 'The drawing is not a supported embedded raster image; the source was not imported.' })
+          continue
+        }
+        if (!resources.some(resource => resource.ref.id === imported.resource!.ref.id)) resources.push(imported.resource)
+        const alignment = alignmentFromWordXml(paragraphProperties(fragment) + paragraphInheritance(fragment, styles))
+        nodes.push({ id: stableOfficeUuid(`${id}:image:${imageIndex}`), kind: 'image', ...imported.image, alignment: alignment === 'justify' ? 'start' : alignment })
+      }
+      finishSection()
+      continue
+    }
     if (sectionProperties && !text && !/<w:(?:drawing|pict)\b/.test(fragment)) { finishSection(); continue }
     if (!text && !/<w:p\b/.test(fragment)) continue
     const styleName = xmlValue(paragraphProperties(fragment), 'w:pStyle') ?? (styles.defaultParagraph || 'Body')
@@ -879,8 +903,6 @@ async function externalDocumentSnapshot(zip: JSZip, xml: string, context: Office
   if (nodes.length || sectionBodies.length === 0) sectionBodies.push({ nodes, properties: '' })
   const documentRels = await zip.file('word/_rels/document.xml.rels')?.async('string') ?? ''
   const sections: DocumentSnapshot['sections'] = []
-  const resources: OfficeImportResult['resources'] = []
-  const diagnostics: OfficePreflightDiagnostic[] = []
   const headerPaths: Partial<Record<'first' | 'default', string | null>> = {}
   const footerPaths: Partial<Record<'first' | 'default', string | null>> = {}
   let allPartsXml = xml
@@ -944,7 +966,7 @@ async function externalDocumentSnapshot(zip: JSZip, xml: string, context: Office
   }
   diagnostics.push(...formattingDiagnostics(allPartsXml, stylesXml + numberingXml))
   const references = [...(xml + stylesXml).matchAll(/<w:numPr\b[^>]*>([\s\S]*?)<\/w:numPr>/g)]
-  if (references.some(m => xmlValue(m[1], 'w:numId') !== '0' && (!numbering.has(xmlValue(m[1], 'w:numId') ?? '') || Number(xmlValue(m[1], 'w:ilvl') ?? 0) !== 0))) diagnostics.push({ severity: 'warning', code: 'docx.formatting.numbering', path: 'word/numbering.xml', message: 'Only single-level decimal, Roman and letter numbering without level overrides is supported; unsupported markers were omitted.' })
+  if (references.some(m => xmlValue(m[1], 'w:numId') !== '0' && (!numbering.has(xmlValue(m[1], 'w:numId') ?? '') || Number(xmlValue(m[1], 'w:ilvl') ?? 0) !== 0))) diagnostics.push({ severity: 'warning', code: 'docx.formatting.numbering', path: 'word/numbering.xml', message: 'Only single-level supported bullets, decimal, Roman and letter numbering without level overrides is supported; unsupported markers were omitted.' })
   return { snapshot, resources, diagnostics }
 }
 
@@ -954,10 +976,10 @@ export async function importOfficeDocument(bytes: Uint8Array, context: OfficeImp
   try {
     const canonical = await readCanonicalOfficePart(packageResult.zip, 'document')
     const external = canonical ? null : await externalDocumentSnapshot(packageResult.zip, await packageResult.zip.file('word/document.xml')!.async('string'), context)
-    const snapshot = canonical ?? external!.snapshot
+    const snapshot = applyOfficeImportContext(canonical ?? external!.snapshot, context)
     const model = preflightOfficeCandidate(snapshot)
     const diagnostics = [...packageResult.diagnostics, ...(external?.diagnostics ?? []), ...model.diagnostics]
-    return { ok: diagnostics.every((diagnostic) => diagnostic.severity !== 'error'), snapshot, resources: external?.resources ?? [], diagnostics }
+    return { ok: diagnostics.every((diagnostic) => diagnostic.severity !== 'error'), snapshot, resources: canonical ? await readCanonicalOfficeResources(packageResult.zip, canonical) : external!.resources, diagnostics }
   } catch (cause) {
     return { ok: false, resources: [], diagnostics: [...packageResult.diagnostics, { severity: 'error', code: 'docx.import_failed', path: 'word/document.xml', message: cause instanceof Error ? cause.message : 'DOCX import failed' }] }
   }

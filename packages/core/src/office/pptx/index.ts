@@ -15,12 +15,15 @@ import {
   officeSemanticHash,
   preflightOfficePackage,
   readCanonicalOfficePart,
+  readCanonicalOfficeResources,
+  applyOfficeImportContext,
   type OfficeImportContext,
   type OfficeImportResult,
   type OfficeResourceResolver,
 } from '../package.js'
 import type { OfficeExportReceipt } from '../docx/index.js'
 import { importExternalPresentation } from './external.js'
+import { presentationTableCellOptions, patchPresentationTableBorders } from './table.js'
 
 export * from './pdf.js'
 
@@ -85,7 +88,12 @@ async function writeObject(slide: Slide, object: PresentationObject, resolveReso
     return
   }
   if (object.kind === 'table') {
-    slide.addTable(object.rows.map((row) => row.cells.map((cell) => ({ text: richText(cell.runs), options: { fill: cell.fill ? { color: hex(cell.fill) } : undefined, align: cell.alignment === 'start' ? 'left' : cell.alignment === 'end' ? 'right' : cell.alignment, valign: cell.verticalAlignment } }))), { ...box, border: { color: '888888', pt: 1 }, fontSize: 11 })
+    slide.addTable(object.rows.map(row => row.cells.map(cell => ({ text: richText(cell.runs), options: presentationTableCellOptions(object, cell) }))), {
+      ...box, border: { color: '888888', pt: 1 }, fontSize: 11,
+      colW: object.columnWidthsPt?.map(inch),
+      rowH: object.rows.some(row => row.minHeightPt !== undefined) ? object.rows.map(row => inch(row.minHeightPt ?? object.geometry.heightPt / object.rows.length)) : undefined,
+      autoPage: false,
+    })
     return
   }
   if (object.kind === 'chart') {
@@ -123,7 +131,7 @@ export async function exportOfficePresentation(
     if (sourceSlide.notes.length) slide.addNotes(sourceSlide.notes.map((run) => run.text).join(''))
   }
   const raw = await pptx.write({ outputType: 'nodebuffer' }) as Buffer
-  return { bytes: await attachCanonicalOfficePart(raw, snapshot), semanticHash: officeSemanticHash(snapshot), layoutSerialization: layout.serialization, diagnostics }
+  return { bytes: await attachCanonicalOfficePart(raw, snapshot, zip => patchPresentationTableBorders(zip, snapshot)), semanticHash: officeSemanticHash(snapshot), layoutSerialization: layout.serialization, diagnostics }
 }
 
 export async function importOfficePresentation(bytes: Uint8Array, context: OfficeImportContext): Promise<OfficeImportResult> {
@@ -132,10 +140,10 @@ export async function importOfficePresentation(bytes: Uint8Array, context: Offic
   try {
     const canonical = await readCanonicalOfficePart(packageResult.zip, 'presentation')
     const external = canonical ? null : await importExternalPresentation(packageResult.zip, context)
-    const snapshot = canonical ?? external!.snapshot
+    const snapshot = applyOfficeImportContext(canonical ?? external!.snapshot, context)
     const model = preflightOfficeCandidate(snapshot)
     const diagnostics = [...packageResult.diagnostics, ...model.diagnostics]
-    return { ok: diagnostics.every((diagnostic) => diagnostic.severity !== 'error'), snapshot, resources: external?.resources ?? [], diagnostics }
+    return { ok: diagnostics.every((diagnostic) => diagnostic.severity !== 'error'), snapshot, resources: canonical ? await readCanonicalOfficeResources(packageResult.zip, canonical) : external!.resources, diagnostics }
   } catch (cause) {
     // The XML parser failing to load is unavailable, not a defect of the file.
     if (isImplementationUnavailable(cause)) throw cause

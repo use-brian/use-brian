@@ -9,6 +9,7 @@ import { CollaborationCursor } from "@tiptap/extension-collaboration-cursor";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import {
   ensureDocumentFragment,
+  documentSnapshotToEditorJson,
   attachDocumentResource,
   getDocumentFragment,
   snapshotToYDoc,
@@ -59,6 +60,14 @@ export function DocumentEditor({ snapshot, baseVersion, role, suggestMode, doc, 
   const t = useT().office;
   const localDoc = useMemo(() => snapshotToYDoc(snapshot), [snapshot.artifactId]);
   const activeDoc = doc ?? localDoc;
+  // A detached read-only view is a projection, not a collaboration client.
+  // The snapshot codec emits adjacent XmlTexts (one per source run). Binding
+  // those locally authored types through y-prosemirror can merge/delete runs
+  // while constructing the view. Render validated editor JSON instead, without
+  // touching either the canonical snapshot or the disconnected Yjs history.
+  const snapshotProjection = useMemo(() => !doc && role !== "edit"
+    ? documentSnapshotToEditorJson(snapshot)
+    : null, [doc, role, snapshot]);
   const admissionOwner = useRef(`${snapshot.workspaceId}:${snapshot.artifactId}:${baseVersion}`);
   admissionOwner.current = `${snapshot.workspaceId}:${snapshot.artifactId}:${baseVersion}`;
   const [fragmentReady, setFragmentReady] = useState(() => !doc);
@@ -79,9 +88,9 @@ export function DocumentEditor({ snapshot, baseVersion, role, suggestMode, doc, 
   const extensions = useMemo(() => {
     const configured = [
       ...officeDocumentEditorExtensions(snapshot.artifactId),
-      Collaboration.configure({ fragment }),
+      ...(snapshotProjection ? [] : [Collaboration.configure({ fragment })]),
     ];
-    if (provider) configured.push(CollaborationCursor.configure({
+    if (provider && !snapshotProjection) configured.push(CollaborationCursor.configure({
       provider,
       user: {
         id: currentUser?.id ?? "guest",
@@ -90,11 +99,12 @@ export function DocumentEditor({ snapshot, baseVersion, role, suggestMode, doc, 
       },
     }));
     return configured;
-  }, [currentUser?.email, currentUser?.id, currentUser?.name, fragment, provider, t.collaborator, snapshot.artifactId]);
+  }, [currentUser?.email, currentUser?.id, currentUser?.name, fragment, provider, t.collaborator, snapshot.artifactId, snapshotProjection]);
 
   const editable = fragmentReady && role === "edit" && !suggestMode;
   const editor = useEditor({
     extensions,
+    content: snapshotProjection ?? undefined,
     editable,
     immediatelyRender: false,
     editorProps: {
@@ -131,7 +141,7 @@ export function DocumentEditor({ snapshot, baseVersion, role, suggestMode, doc, 
       onSelectCommentAnchor?.(captureDocumentCommentAnchor(current));
       onSelectSuggestionRange?.(captureDocumentSuggestionRange(current));
     },
-  }, [activeDoc.clientID, fragmentReady, provider]);
+  }, [activeDoc.clientID, fragmentReady, provider, snapshotProjection]);
 
   useEffect(() => { editor?.setEditable(editable); }, [editable, editor]);
   useEffect(() => { if (editor) updateDocumentReviewDecorations(editor, commentThreads, suggestions); }, [commentThreads, editor, suggestions]);

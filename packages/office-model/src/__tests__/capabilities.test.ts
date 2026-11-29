@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { officeCapabilityManifest, preflightOfficeCandidate, validateOfficeCapabilityManifest } from '../capabilities.js'
-import { documentFixture, id } from './fixtures.js'
+import { documentFixture, presentationFixture, id } from './fixtures.js'
 
 describe('[COMP:office/capabilities] Office capability and admission contract', () => {
   it('declares every editable path and a reason for every rejection', () => {
@@ -13,6 +13,21 @@ describe('[COMP:office/capabilities] Office capability and admission contract', 
     expect(officeCapabilityManifest.capabilities.find((capability) => capability.id === 'video')?.browserAuthoring).toBe('projection-only')
     expect(officeCapabilityManifest.capabilities.filter((capability) => capability.disposition === 'editable' && capability.assistantAuthoring === 'command')).toHaveLength(36)
     expect(officeCapabilityManifest.capabilities.find((capability) => capability.id === 'spreadsheetPdf')?.assistantAuthoring).toBe('action-only')
+  })
+
+  it.each(['document', 'presentation'] as const)('still requires alt text or an explicit decorative flag for %s images', family => {
+    const candidate = family === 'document' ? documentFixture() : presentationFixture()
+    candidate.resources.push({ id: id(932), kind: 'image', hash: 'b'.repeat(64), mime: 'image/png', sensitivity: 'internal' })
+    const image = { id: id(931), resourceId: id(932), altText: '', decorative: false }
+    if (candidate.family === 'document') candidate.sections[0].nodes.push({ ...image, kind: 'image', widthPt: 100, heightPt: 50 })
+    else if (candidate.family === 'presentation') {
+      candidate.slides[0].objects.push({ ...image, kind: 'image', locked: false, geometry: { xPt: 0, yPt: 0, widthPt: 100, heightPt: 50, rotationDeg: 0 } })
+      candidate.slides[0].readingOrder.push(image.id)
+    }
+    const before = JSON.stringify(candidate), result = preflightOfficeCandidate(candidate)
+    expect(result.ok).toBe(false)
+    expect(result.diagnostics).toContainEqual(expect.objectContaining({ code: 'accessibility.alt_text' }))
+    expect(JSON.stringify(candidate)).toBe(before)
   })
 
   it('returns object-specific missing-resource diagnostics without mutation', () => {

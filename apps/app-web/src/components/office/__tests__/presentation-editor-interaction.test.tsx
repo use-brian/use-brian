@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { OfficeCommand } from "@use-brian/office-model";
+import { applyOfficeCommand, clonePresentationSlide, type OfficeCommand, type PresentationSnapshot } from "@use-brian/office-model";
 import { I18nProvider } from "@/lib/i18n/client";
 import { en } from "@/lib/i18n/dictionaries/en";
 import type { Dictionary } from "@/lib/i18n/dictionaries";
@@ -44,8 +44,13 @@ describe("[COMP:app-web/office-presentation-editor] Presentation interaction loo
     const onSelectTargets = vi.fn<(ids: string[]) => void>();
     const root = createRoot(host);
     roots.push(root);
-    act(() => root.render(<I18nProvider locale="en" dict={en as unknown as Dictionary}><PresentationEditor snapshot={snapshot} baseVersion={1} role="edit" suggestMode={false} onCommand={onCommand} onSelectTargets={onSelectTargets} /></I18nProvider>));
-    return { root, onCommand, onSelectTargets };
+    const render = () => act(() => root.render(<I18nProvider locale="en" dict={en as unknown as Dictionary}><PresentationEditor snapshot={snapshot} baseVersion={1} role="edit" suggestMode={false} onCommand={onCommand} onSelectTargets={onSelectTargets} /></I18nProvider>));
+    render();
+    const publish = (command: OfficeCommand) => {
+      snapshot = applyOfficeCommand(snapshot, command) as PresentationSnapshot;
+      render();
+    };
+    return { root, onCommand, onSelectTargets, publish };
   }
 
   function enter(field: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -124,11 +129,13 @@ describe("[COMP:app-web/office-presentation-editor] Presentation interaction loo
     roots.splice(roots.indexOf(first.root), 1);
 
     const snapshot = presentationFixture();
-    snapshot.slides.push({ ...structuredClone(snapshot.slides[0]), id: crypto.randomUUID(), title: "Second" });
-    const { onCommand, onSelectTargets } = mount(snapshot);
+    snapshot.slides.push({ ...clonePresentationSlide(snapshot.slides[0], () => crypto.randomUUID()).slide, objects: [], readingOrder: [], title: "Second" });
+    const { onCommand, onSelectTargets, publish } = mount(snapshot);
     const deleteButton = host.querySelector<HTMLButtonElement>(`button[aria-label="${en.office.deleteSlide}"]`)!;
     await act(async () => { deleteButton.click(); await Promise.resolve(); });
     expect(onCommand).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "deleteSlide", slideId: snapshot.slides[0].id }));
+    expect(onSelectTargets).toHaveBeenLastCalledWith([snapshot.slides[0].id]);
+    publish(onCommand.mock.lastCall![0]);
     expect(onSelectTargets).toHaveBeenLastCalledWith([snapshot.slides[1].id]);
   });
 
@@ -145,11 +152,13 @@ describe("[COMP:app-web/office-presentation-editor] Presentation interaction loo
 
   it("shift-selects and copies multiple slides through one remapped paste batch", async () => {
     const snapshot = presentationFixture();
+    snapshot.slides[0].objects = snapshot.slides[0].objects.slice(0, 3);
+    snapshot.slides[0].readingOrder = snapshot.slides[0].objects.map(object => object.id);
     snapshot.slides.push(
-      { ...structuredClone(snapshot.slides[0]), id: "00000000-0000-4000-8000-000000000260", title: "Second" },
-      { ...structuredClone(snapshot.slides[0]), id: "00000000-0000-4000-8000-000000000261", title: "Third" },
+      { ...clonePresentationSlide(snapshot.slides[0], () => crypto.randomUUID()).slide, title: "Second" },
+      { ...clonePresentationSlide(snapshot.slides[0], () => crypto.randomUUID()).slide, title: "Third" },
     );
-    const { onCommand } = mount(snapshot);
+    const { onCommand, onSelectTargets, publish } = mount(snapshot);
     const thumbnails = [...host.querySelectorAll<HTMLElement>("[data-slide-thumbnail] button")];
     act(() => thumbnails[1].dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, shiftKey: true })));
     await act(async () => { thumbnails[1].dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true })); await Promise.resolve(); });
@@ -160,10 +169,18 @@ describe("[COMP:app-web/office-presentation-editor] Presentation interaction loo
     expect(paste.commands.map((command) => command.kind === "addSlide" && command.slide.id)).not.toContain(snapshot.slides[0].id);
     expect(paste.commands[0].slide.objects[0].id).not.toBe(snapshot.slides[0].objects[0].id);
 
+    expect(onSelectTargets).toHaveBeenLastCalledWith(snapshot.slides.slice(0, 2).map(slide => slide.id));
+    publish(paste);
+    const pastedIds = [paste.commands[0].slide.id, paste.commands[1].slide.id];
+    expect(onSelectTargets).toHaveBeenLastCalledWith(pastedIds);
     onCommand.mockClear();
-    act(() => thumbnails[1].dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, shiftKey: true })));
-    await act(async () => { thumbnails[1].dispatchEvent(new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true })); await Promise.resolve(); });
-    expect(onCommand).toHaveBeenLastCalledWith(expect.objectContaining({ kind: "batch", commands: [expect.objectContaining({ kind: "deleteSlide" }), expect.objectContaining({ kind: "deleteSlide" })] }));
+    const pastedThumbnail = host.querySelector<HTMLElement>('[data-slide-rail] button[aria-pressed="true"]')!;
+    await act(async () => { pastedThumbnail.dispatchEvent(new KeyboardEvent("keydown", { key: "x", ctrlKey: true, bubbles: true, cancelable: true })); await Promise.resolve(); });
+    const cut = onCommand.mock.lastCall?.[0];
+    expect(cut).toMatchObject({ kind: "batch", commands: pastedIds.map(slideId => ({ kind: "deleteSlide", slideId })) });
+    expect(onSelectTargets).toHaveBeenLastCalledWith(pastedIds);
+    publish(cut!);
+    expect(onSelectTargets).toHaveBeenLastCalledWith([snapshot.slides[2].id]);
   });
 
   it("nudges every selected object in one batch and refuses a partly locked mutation", () => {

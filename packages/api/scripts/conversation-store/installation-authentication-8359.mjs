@@ -5,16 +5,17 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { authenticateCrmSuccessor } from './crm-release-catalog.mjs'
 import { assertAuthenticationReadOnly } from './installation-authentication-8315.mjs'
-import { conversationEvidenceCollectionClassification, currentInstallationAuthenticationSource as predecessor } from './installation-authentication-8354.mjs'
+import { officeFunctionClassification, officeFunctionSuccessors, currentInstallationAuthenticationSource as predecessor } from './installation-authentication-8358.mjs'
 
-export const migration = '8355_conversation_lineage_dispatch.sql'
+export const migration = '8359_conversation_lineage_dispatch.sql'
+export const lineageDispatchSuccessors = Object.freeze([...officeFunctionSuccessors, migration])
 const migrationSha = '18775d6e3ea683af6b391d06720e4d481712efd1f2b8fb371ad89657529019d8'
 const signature = 'application_scope_lineage(uuid,text[],uuid[],text[])'
 const sha = value => createHash('sha256').update(value).digest('hex')
 const literal = value => "'" + value.replaceAll("'", "''") + "'"
 
 export function conversationLineageDispatchClassification(classification) {
-  const previous = conversationEvidenceCollectionClassification(classification)
+  const previous = officeFunctionClassification(classification)
   return { ...previous, ledgerCount: previous.ledgerCount + 1 }
 }
 

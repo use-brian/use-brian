@@ -71,6 +71,20 @@ export function createOfficeLiveStore(db: OfficeDbQuery = defaultOfficeDbQuery) 
       if (params.expectedSeq !== undefined && result.rows.length !== 1) throw new Error('office_import_draft_changed')
     },
 
+    /** Disabled-transport import recovery: lift an identical draft without
+     * replacing its bytes, state vector or history. Never a room fallback. */
+    async promoteImportedDraft(params: { userId: string; artifactId: string; expectedSeq: number; version: number; snapshotHash: string }): Promise<boolean> {
+      const result = await db<{ artifactId: string }>(params.userId, `
+        UPDATE office_collab_documents d SET base_version=$4,updated_at=now()
+         FROM office_artifacts a JOIN office_artifact_versions v ON v.id=a.head_version_id
+         WHERE d.artifact_id=$1 AND a.id=d.artifact_id AND a.lifecycle_state='active'
+           AND d.seq=$2 AND d.canonical_hash=$3 AND d.base_version<$4
+           AND a.head_version=$4 AND v.snapshot_hash=$3
+         RETURNING d.artifact_id AS "artifactId"
+      `, [params.artifactId,params.expectedSeq,params.snapshotHash,params.version])
+      return result.rows.length === 1
+    },
+
     async initializeIfMissing(params: { userId: string; artifactId: string; snapshot: OfficeArtifactSnapshot }): Promise<boolean> {
       if (params.snapshot.artifactId !== params.artifactId) throw new Error('Office live snapshot artifact mismatch')
       const preflight = preflightOfficeCandidate(params.snapshot)

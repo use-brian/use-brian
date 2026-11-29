@@ -4,14 +4,15 @@ import request from 'supertest'
 import { describe, expect, it, vi } from 'vitest'
 import { officeArtifactRoutes } from '../office-artifacts.js'
 import { officeJobRoutes } from '../office-jobs.js'
-import { officeTemplateRoutes } from '../office-templates.js'
+import { officeTemplateRoutes, type OfficeTemplatesRouteDeps } from '../office-templates.js'
 import { internalOfficeCheckpointRoutes } from '../internal-office-checkpoint.js'
 import { officeOfflineRoutes } from '../office-offline.js'
 import { officeResourceRoutes } from '../office-resources.js'
 import { officeCollaborationRoutes } from '../office-collaboration.js'
 import { OfficeGenerationUnavailableError } from '../../office/service.js'
 import { guidedTemplateSnapshot } from '../office-templates.js'
-import { OfficeArtifactSnapshotSchema, preflightOfficeCandidate } from '@use-brian/office-model'
+import { inferOfficeTemplateRouting, officeTemplateRoutingDiagnostics } from '@use-brian/core/office/templates/routing.js'
+import { OfficeArtifactSnapshotSchema, OfficeTemplateRoutingDraftSchema, preflightOfficeCandidate } from '@use-brian/office-model'
 import {readOfficeGenerationRecovery,resumeOfficeGeneration} from '../../office/generation-recovery.js'
 
 vi.mock('../../office/generation-recovery.js',()=>({
@@ -71,9 +72,9 @@ function app() {
     getSnapshot: vi.fn(async () => null),
     createDraft: vi.fn(async () => ({ id: 'template-1' })),
     createTemplateShell: vi.fn(async () => ({ id: ARTIFACT })),
-    initializeDraft: vi.fn(async () => true),
+    initializeDraft: vi.fn(async (_params: Parameters<OfficeTemplatesRouteDeps['initializeDraft']>[0]) => true),
     getDraftRouting: vi.fn(async () => null),
-    saveDraftRouting: vi.fn(async () => true),
+    saveDraftRouting: vi.fn(async (_params: Parameters<OfficeTemplatesRouteDeps['saveDraftRouting']>[0]) => true),
     deleteEmptyDraft: vi.fn(async () => true),
     deleteEmptyShell: vi.fn(async () => true),
     createCompileJob: vi.fn(async () => ({ id: JOB })),
@@ -203,7 +204,7 @@ describe('[COMP:api/office-routes] Office API routes', () => {
     expect(preflightOfficeCandidate(document).ok).toBe(true)
     expect(document.family).toBe('document')
     if (document.family === 'document') {
-      expect(document.sections[0].nodes).toMatchObject([{ kind: 'heading' }, { kind: 'paragraph' }, { kind: 'heading' }, { kind: 'paragraph' }])
+      expect(document.sections[0].nodes).toMatchObject([{ kind: 'heading' }, { kind: 'heading' }, { kind: 'paragraph' }])
       expect(document.sections[0].footer[0]?.text).toBe('https://example.com')
     }
 
@@ -211,7 +212,14 @@ describe('[COMP:api/office-routes] Office API routes', () => {
     expect(() => OfficeArtifactSnapshotSchema.parse(presentation)).not.toThrow()
     expect(preflightOfficeCandidate(presentation).ok).toBe(true)
     expect(presentation.family).toBe('presentation')
-    if (presentation.family === 'presentation') expect(presentation.slides.map((slide) => slide.title)).toEqual(['Title', 'Content'])
+    if (presentation.family === 'presentation') {
+      expect(presentation.slides.map((slide) => slide.title)).toEqual(['Title', 'Content'])
+      const routing = inferOfficeTemplateRouting(presentation, 'guided')
+      const optionalTargets = new Set(routing.fields.filter(field => !field.required).flatMap(field => field.targetIds))
+      const optionalText = presentation.slides.flatMap(slide => slide.objects).filter(object => optionalTargets.has(object.id)).flatMap(object => object.kind === 'text' ? object.runs.map(run => run.text) : [])
+      expect(optionalText).toHaveLength(2)
+      expect(optionalText.every(text => text === '')).toBe(true)
+    }
 
     const spreadsheet = guidedTemplateSnapshot({ artifactId: ARTIFACT, workspaceId: WORKSPACE, family: 'spreadsheet', title: 'Operating tracker', guidance: 'Use for recurring company operations.' })
     expect(() => OfficeArtifactSnapshotSchema.parse(spreadsheet)).not.toThrow()
@@ -220,6 +228,31 @@ describe('[COMP:api/office-routes] Office API routes', () => {
     if (spreadsheet.family === 'spreadsheet') {
       expect(spreadsheet.worksheets[0].cells).toContainEqual(expect.objectContaining({ address: 'B6', value: '{{CONTENT}}', locked: false }))
     }
+  })
+
+  it.each(['document', 'presentation', 'spreadsheet'] as const)('keeps %s usage instructions out of visible starter content', (family) => {
+    const guidance = 'Use only for internal quarterly reports. Never include these authoring instructions in the deliverable.'
+    const snapshot = guidedTemplateSnapshot({ artifactId: ARTIFACT, workspaceId: WORKSPACE, family, title: 'Company template', guidance })
+    expect(JSON.stringify(snapshot)).not.toContain(guidance)
+    expect(preflightOfficeCandidate(snapshot).ok).toBe(true)
+  })
+
+  it.each(['document', 'presentation', 'spreadsheet'] as const)('saves valid guided %s routing without a website', async (family) => {
+    const test = app()
+    await request(test.server).post('/api/office/templates').send({ workspaceId: WORKSPACE, family, name: 'Company template', description: 'Use for internal updates.', creationMethod: 'guided', companyHasNoWebsite: true }).expect(201)
+    const snapshot = test.templates.initializeDraft.mock.calls[0]![0]!.snapshot
+    const routing = OfficeTemplateRoutingDraftSchema.parse(test.templates.saveDraftRouting.mock.calls[0]![0]!.routing)
+    expect(routing).toEqual(inferOfficeTemplateRouting(snapshot, 'guided'))
+    expect(officeTemplateRoutingDiagnostics(snapshot, routing)).toEqual([])
+    expect(routing.fields.length).toBeGreaterThan(0)
+    if (family !== 'presentation') {
+      expect(routing.fields).toEqual([expect.objectContaining({ name: 'CONTENT', type: 'plainText', targetIds: [expect.any(String)] })])
+    }
+    test.templates.getTemplate.mockResolvedValue({ id: 'template-1', workspaceId: WORKSPACE, family, name: 'Company template', lifecycleState: 'draft', draftArtifactId: ARTIFACT } as never)
+    test.templates.getArtifact.mockResolvedValue({ id: ARTIFACT, workspaceId: WORKSPACE, family, mode: 'template', lifecycleState: 'active' } as never)
+    test.templates.getSnapshot.mockResolvedValue({ snapshot, seq: 1, baseVersion: 0 } as never)
+    await request(test.server).put('/api/office/templates/template-1/routing').send({ routing }).expect(200)
+    expect(test.templates.saveDraftRouting).toHaveBeenLastCalledWith({ userId: USER, templateId: 'template-1', routing })
   })
 
   it('accepts an explicit no-website choice during guided template setup', async () => {
@@ -354,6 +387,17 @@ describe('[COMP:api/office-suggestions] Office comment and suggestion workflow',
     editor.deps.appendCommand.mockResolvedValue({ snapshot: {}, seq: 2, baseVersion: 1 })
     await request(editor.server).post(`/api/office/artifacts/${ARTIFACT}/commands`).send({ expectedSeq: 1, mode: 'apply', command: editor.suggestion.commandBatch }).expect(200)
     expect(editor.deps.appendCommand).toHaveBeenCalledOnce()
+  })
+
+  it.each(['apply', 'suggest'] as const)('binds every nested %s command to the authenticated manual actor', async mode => {
+    const test = collaboration()
+    test.deps.appendCommand.mockResolvedValue({ snapshot: {}, seq: 2, baseVersion: 1 })
+    const atom = { ...test.suggestion.commandBatch, actor: { type: 'assistant', id: RESOURCE }, origin: 'ai' }
+    const { kind: _kind, targetId: _targetId, ...base } = atom
+    const batch = { ...base, commandId: JOB, kind: 'batch', commands: [atom] }
+    await request(test.server).post(`/api/office/artifacts/${ARTIFACT}/commands`).send({ expectedSeq: 1, mode, command: batch }).expect(mode === 'apply' ? 200 : 202)
+    const authorized = expect.objectContaining({ actor: { type: 'user', id: USER }, origin: 'manual', commands: [expect.objectContaining({ actor: { type: 'user', id: USER }, origin: 'manual' })] })
+    expect(mode === 'apply' ? test.deps.appendCommand : test.deps.createSuggestion).toHaveBeenCalledWith(expect.objectContaining({ [mode === 'apply' ? 'command' : 'commandBatch']: authorized }))
   })
 
   it('requires Edit to accept or reject a suggestion', async () => {

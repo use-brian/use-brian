@@ -22,6 +22,7 @@ import { OfficeTemplateRoutingDraftSchema, type OfficeImportDiagnostic, type Off
 import type { OfficeGenerationJobRow } from '../db/office-generation.js'
 import type { OfficeArtifactRow } from '../db/office-artifacts.js'
 import { classifyOfficeOutput, officeFileBindingRevision, sameOfficeFileBinding, type OfficeFileBinding, type OfficeOutputScope } from './file-binding.js'
+import { remapSnapshotResources } from './import-resources.js'
 
 type BoundTemplateResourceAdmission = OfficeTemplateResourceAdmission & { sourceBinding: OfficeFileBinding }
 
@@ -64,25 +65,6 @@ const compileInputRevision = (input: {
     sourceBinding: officeFileBindingRevision(sourceBinding),
   })),
 })
-
-function remapSnapshotResources(snapshot: OfficeArtifactSnapshot, admissions: readonly OfficeTemplateResourceAdmission[], extracted: readonly ExtractedOfficeResource[]): OfficeArtifactSnapshot {
-  const ids = new Map(extracted.map((resource, index) => [resource.ref.id, admissions[index]?.id ?? resource.ref.id]))
-  if (ids.size === 0) return snapshot
-  const remapped = structuredClone(snapshot) as OfficeArtifactSnapshot
-  remapped.resources = remapped.resources.map((resource) => ({ ...resource, id: ids.get(resource.id) ?? resource.id }))
-  const visit = (value: unknown): void => {
-    if (!value || typeof value !== 'object') return
-    if (!Array.isArray(value)) {
-      const object = value as Record<string, unknown>
-      for (const key of ['resourceId', 'posterResourceId', 'captionsResourceId']) {
-        if (typeof object[key] === 'string') object[key] = ids.get(object[key] as string) ?? object[key]
-      }
-    }
-    for (const child of Object.values(value)) visit(child)
-  }
-  visit(remapped)
-  return remapped
-}
 
 export function createOfficeTemplateCompileWorker(deps: OfficeTemplateCompileWorkerDeps) {
   return async function runOne(userId: string): Promise<boolean> {

@@ -1,0 +1,42 @@
+/* Adapt to the actual editor width, not just the browser viewport. Both
+   workspace navigation and an Office side panel can leave a narrow canvas on
+   an otherwise desktop-sized screen. Keep selection controls below that canvas. */
+.editor {
+  container: office-presentation / inline-size;
+}
+
+@container office-presentation (max-width: 900px) {
+  .mainToolbar {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    flex-shrink: 0;
+  }
+
+  .mainToolbar > [role="group"] {
+    max-width: none;
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+  }
+
+  .formatStrip {
+    display: flex;
+    flex-direction: row;
+    order: 2;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--border);
+    background: var(--background);
+  }
+
+  .formatStrip > * {
+    flex-shrink: 0;
+    flex-wrap: nowrap;
+    border-bottom: 0;
+  }
+
+  .formatStrip [role="group"] {
+    flex-wrap: nowrap;
+  }
+
+  .canvasStage { order: 1; }
+  .notes { order: 3; }
+}
