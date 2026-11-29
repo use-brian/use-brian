@@ -12,6 +12,7 @@ import {
   encodeOfficeState,
   officeSnapshotPreconditionHash,
   pdfEditingCapabilityManifest,
+  preflightOfficeCandidate,
   snapshotToYDoc,
   yDocToSnapshot,
   type OfficeCommand,
@@ -170,6 +171,16 @@ const commandBase = (ordinal: number, actor: 'user' | 'assistant' = 'user') => (
 })
 
 describe('[COMP:office/pdf-model] canonical PDF model and commands', () => {
+  it('admits canonical PDF image overlays without requiring unsupported durable-image attributes', () => {
+    const source = pdfFixture()
+    source.pages[0].overlays.push({ id: id(500), pageId: pageOneId, kind: 'image', resourceId: signatureResourceId,
+      rect: { x: 72, y: 90, width: 160, height: 56 }, rotation: 0, zOrder: Math.max(...source.pages[0].overlays.map(overlay => overlay.zOrder)) + 1, creator: { type: 'user', id: userId },
+    })
+    expect(preflightOfficeCandidate(source)).toMatchObject({ ok: true, diagnostics: [] })
+    source.resources = []
+    expect(preflightOfficeCandidate(source).ok).toBe(false)
+  })
+
   it('admits a strict session snapshot and hashes every source anchor', () => {
     const snapshot = pdfFixture()
     expect(OfficeArtifactSnapshotSchema.parse(snapshot).family).toBe('pdf')

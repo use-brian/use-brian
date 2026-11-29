@@ -28,6 +28,8 @@ import {
   officeSemanticHash,
   preflightOfficePackage,
   readCanonicalOfficePart,
+  readCanonicalOfficeResources,
+  applyOfficeImportContext,
   stableOfficeUuid,
   parseSimpleSpreadsheetTableXml,
   type ExtractedOfficeResource,
@@ -258,7 +260,7 @@ async function normalizeWorkbook(workbook: ExcelJS.Workbook, context: OfficeImpo
       }
     }
     const rowDimensions = Array.from({ length: maxRow }, (_, index) => worksheet.getRow(index + 1)).filter((row) => row.height !== undefined || row.hidden).map((row) => ({ index: row.number, heightPt: row.height ?? 15, hidden: Boolean(row.hidden) }))
-    const columnDimensions = Array.from({ length: maxColumn }, (_, index) => worksheet.getColumn(index + 1)).filter((column) => column.width !== undefined || column.hidden).map((column) => ({ index: column.number, widthChars: column.width ?? 8.43, hidden: Boolean(column.hidden) }))
+    const columnDimensions = Array.from({ length: Math.min(16_384, Math.max(maxColumn, worksheet.columns?.length ?? 0)) }, (_, index) => worksheet.getColumn(index + 1)).filter((column) => column.width !== undefined || column.hidden).map((column) => ({ index: column.number, widthChars: column.width ?? 8.43, hidden: Boolean(column.hidden) }))
     const images: SpreadsheetWorksheet['images'] = []
     for (const [imageIndex, image] of worksheet.getImages().entries()) {
       const media = workbook.getImage(Number(image.imageId)) as ExcelJS.Image & { buffer?: Buffer; base64?: string; extension?: string }
@@ -464,7 +466,7 @@ export async function importOfficeSpreadsheet(bytes: Uint8Array, context: Office
   const DOMParser = officeXmlDomParser()
   try {
     const canonical = await readCanonicalOfficePart(packageResult.zip, 'spreadsheet')
-    if (canonical?.family === 'spreadsheet') return { ok: true, snapshot: canonical, resources: [], diagnostics: packageResult.diagnostics }
+    if (canonical?.family === 'spreadsheet') return { ok: true, snapshot: applyOfficeImportContext(canonical, context), resources: await readCanonicalOfficeResources(packageResult.zip, canonical), diagnostics: packageResult.diagnostics }
     const workbook = new ExcelJSEngine.Workbook()
     await workbook.xlsx.load(await excelJsCompatiblePackage(bytes) as unknown as Parameters<typeof workbook.xlsx.load>[0])
     const normalized = await normalizeWorkbook(workbook, context)

@@ -183,7 +183,7 @@ function nodePrimitive(node: DocumentFlowNode, xPt: number, yPt: number, widthPt
   if (node.kind === 'pageBreak' || node.kind === 'sectionBreak') return null
   if (node.kind === 'paragraph' || node.kind === 'heading') return { id: node.id, kind: 'text', xPt, yPt, widthPt, heightPt, text: textOf(node.runs), runs: node.runs, alignment: node.alignment, lineSpacingPt: node.lineSpacingPt, lineSpacingRule: node.lineSpacingRule, lineSpacingMultiple: node.lineSpacingMultiple, sourceKind: node.kind, paragraphFormat: Object.fromEntries(Object.entries(node).filter(([key]) => key in OfficeParagraphFormatSchema.shape)), z }
   if (node.kind === 'list') return { id: node.id, kind: 'text', xPt, yPt, widthPt, heightPt, text: node.items.map((item, index) => `${node.ordered ? `${index + 1}.` : '•'} ${textOf(item.runs)}`).join('\n'), sourceKind: node.kind, z }
-  if (node.kind === 'image') return { id: node.id, kind: 'image', xPt, yPt, widthPt: Math.min(widthPt, node.widthPt), heightPt, resourceId: node.resourceId, sourceKind: node.kind, z }
+  if (node.kind === 'image') return { id: node.id, kind: 'image', xPt: xPt + (node.alignment === 'end' ? widthPt - Math.min(widthPt, node.widthPt) : node.alignment === 'center' ? (widthPt - Math.min(widthPt, node.widthPt)) / 2 : 0), yPt, widthPt: Math.min(widthPt, node.widthPt), heightPt, resourceId: node.resourceId, sourceKind: node.kind, z }
   if (node.kind === 'table') {
     const declaredWidth = node.widthPt ?? node.columnWidthsPt?.reduce((sum, width) => sum + width, 0) ?? widthPt
     const tableWidth = Math.min(widthPt, declaredWidth)

@@ -4,6 +4,8 @@ import type JSZip from 'jszip'
 import { officeXmlDomParser } from '../xml-dom.js'
 import type {
   OfficeRichTextRun,
+  OfficeTableCell,
+  OfficeTableBorder,
   OfficeTextStyleSchema,
   PresentationObject,
   PresentationSnapshot,
@@ -250,20 +252,45 @@ async function pictureObject(params: {
   }
 }
 
+function tableCellProperties(cell: XmlElement, theme: Record<string, string>): Partial<OfficeTableCell> {
+  const properties = child(cell, 'a:tcPr')
+  if (!properties) return {}
+  const border = (tag: string): OfficeTableBorder | undefined => {
+    const line = child(properties, tag)
+    if (!line) return undefined
+    const dash = child(line, 'a:prstDash')?.getAttribute('val')
+    return { color: colorFrom(child(line, 'a:solidFill'), theme, '#000000')!, widthPt: point(line.getAttribute('w')),
+      style: child(line, 'a:noFill') ? 'none' : line.getAttribute('cmpd') === 'dbl' ? 'double' : dash === 'dot' || dash === 'sysDot' ? 'dotted' : dash && dash !== 'solid' ? 'dashed' : 'solid' }
+  }
+  const alignment = first(cell, 'a:pPr')?.getAttribute('algn')
+  const anchor = properties.getAttribute('anchor')
+  const margin = (side: string) => point(properties.getAttribute(`mar${side}`))
+  return {
+    fill: colorFrom(child(properties, 'a:solidFill'), theme),
+    borders: { top: border('a:lnT'), right: border('a:lnR'), bottom: border('a:lnB'), left: border('a:lnL') },
+    margins: { topPt: margin('T'), rightPt: margin('R'), bottomPt: margin('B'), leftPt: margin('L') },
+    alignment: alignment === 'ctr' ? 'center' : alignment === 'r' ? 'end' : alignment === 'just' ? 'justify' : 'start',
+    verticalAlignment: anchor === 'ctr' ? 'middle' : anchor === 'b' ? 'bottom' : 'top',
+  }
+}
+
 function tableObject(owner: XmlElement, seed: string, partPath: string, theme: Record<string, string>): PresentationObject {
   const table = first(owner, 'a:tbl')
   if (!table) throw new Error(`${partPath}: table frame has no table payload`)
   const rows = directChildren(table, 'a:tr').map((row, rowIndex) => ({
     id: stableOfficeUuid(`${seed}:row:${rowIndex}`),
+    minHeightPt: row.getAttribute('h') ? point(row.getAttribute('h')) : undefined,
     cells: directChildren(row, 'a:tc').map((cell, cellIndex) => ({
       id: stableOfficeUuid(`${seed}:row:${rowIndex}:cell:${cellIndex}`),
       runs: textRuns(cell, `${seed}:row:${rowIndex}:cell:${cellIndex}`, theme),
       rowSpan: Math.max(1, Number(cell.getAttribute('rowSpan') ?? 1)),
       colSpan: Math.max(1, Number(cell.getAttribute('gridSpan') ?? 1)),
+      ...tableCellProperties(cell, theme),
     })),
   }))
   if (rows.length === 0 || rows.some((row) => row.cells.length === 0)) throw new Error(`${partPath}: table has no canonical rows or cells`)
-  return { id: stableOfficeUuid(seed), kind: 'table', geometry: geometry(owner, partPath), locked: false, headerRows: 1, rows }
+  return { id: stableOfficeUuid(seed), kind: 'table', geometry: geometry(owner, partPath), locked: false, headerRows: 1, rows,
+    columnWidthsPt: first(table, 'a:tblGrid') ? directChildren(first(table, 'a:tblGrid')!, 'a:gridCol').map(column => point(column.getAttribute('w'))) : undefined }
 }
 
 function pointValues(parent: XmlElement | undefined): string[] {
