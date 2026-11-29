@@ -95,9 +95,10 @@ describe('[COMP:api/channel-billing-identity] Channel billing identity', () => {
       ts.forEachChild(node, visit)
     }
     visit(tree)
-    // Both recovery outcomes share the one usage recording callback.
-    expect(pipelineCode).toContain("await recoverMessage('empty')")
-    expect(pipelineCode).toContain("await recoverMessage('failed')")
+    // Empty and failed turns use the same recovery and billing callback.
+    expect(pipelineCode).toContain("await deliverIncompleteTurn('empty')")
+    expect(pipelineCode).toContain("await deliverIncompleteTurn('failed',")
+    expect(pipelineCode).toContain('await recoverMessage(reason)')
     const recordUsage = vi.fn(async () => {}), usage = { inputTokens: 2, outputTokens: 3 }
     const reported = { model: 'fixture-model', usage }
     const scope = { usageStore: { recordUsage }, billingUserId: 'workspace-payer', userId: 'channel-actor',

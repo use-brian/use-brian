@@ -334,6 +334,11 @@ class AssistantTurnOwner {
   private preparedBackgroundModel: PreparedBackgroundModel | undefined
   private recoveryContext: ToolContext | undefined
   private recoveryMessage: Promise<ComposeRecoveryMessageResult | null> | undefined
+  private recoveryPreparationReceipts = new Set<string>()
+  private potentialToolEffect = false
+  private pendingToolEffects = 0
+  private interactiveToolDispatchClosed = false
+  get toolEffectMayHaveExecuted(): boolean { return this.potentialToolEffect || this.pendingToolEffects > 0 }
   bindModelPreparation(invocation: TurnModelInvocation, services: TurnModelServices): void {
     if (this.modelPreparation || this.ran || this.closed) throw new Error('Model preparation must bind once before running.')
     this.disposeSessionTurnAuthority=bindSessionTurnAuthority(invocation.execution.security.authority,
@@ -356,9 +361,17 @@ class AssistantTurnOwner {
 
     this.modelPreparation = captureTurnModelPreparation(invocation, services,
       { sessionId: this.params.sessionId, assistantId: this.params.assistantId, signal: this.params.abortController.signal,
-        effect: operation => {
+        notePotentialEffect: () => {
+          if (this.interactiveToolDispatchClosed) throw new Error('The interactive turn no longer accepts tool effects.')
+          this.potentialToolEffect = true
+        },
+        effect: (operation, mayMutate) => {
           if (this.didRelease || this.closed && (!this.ran || this.runDrained)) return Promise.reject(new Error('The original turn is closed.'))
-          const effect = this.frame('tool_effect', () => Promise.resolve().then(operation))
+          if (mayMutate && this.interactiveToolDispatchClosed) return Promise.reject(new Error('The interactive turn no longer accepts tool effects.'))
+          if (mayMutate) this.pendingToolEffects++
+          const effect = this.frame('tool_effect', () => Promise.resolve().then(operation)).finally(() => {
+            if (mayMutate) this.pendingToolEffects--
+          })
           this.modelPreparations.push(effect)
           return effect
         } })
@@ -685,7 +698,7 @@ class AssistantTurnOwner {
           })
           await loading
           signal.throwIfAborted()
-          return { data: 'The permitted conversation context and available tools are ready.' }
+          return { data: 'The permitted conversation context and available tools are ready.', meta: { recoveryPreparationOnly: true } }
         },
       }
       const ownerTools = [discoveryTool,
@@ -814,12 +827,27 @@ class AssistantTurnOwner {
     const collector = createTurnOutputCollector({ format: params.outputFormat })
     this.outputCollector = collector
     // Install the drain promise before a synchronous budget/host hook can finish.
+    const interactiveSink = params.sink.kind === 'adapter' || params.sink.kind === 'sse'
+    const observeInteractiveEvent = (event: QueryEvent) => {
+      if (event.type === 'tool_result' && event.metaByToolUseId) {
+        for (const [id, meta] of Object.entries(event.metaByToolUseId)) {
+          if (meta.recoveryPreparationOnly === true) this.recoveryPreparationReceipts.add(id)
+        }
+      }
+    }
     this.running = Promise.resolve().then(() => runAssistantTurnLoop(collector, { ...params,
       model: { provider: model.provider, model: model.model, configuredProviders: model.configuredProviders, customLlm: model.customLlm },
       loop, sessionId: this.params.sessionId,
       policy: this.params.policy, abortController: this.params.abortController },
       result => { this.results.add(result); this.lastResult = result }, snapshot => { this.usageSnapshot = structuredClone(snapshot) },
-      () => { this.producerTerminal = true }, this.frame)).finally(() => { this.runDrained = true })
+      outcome => {
+        if (outcome === 'completed') this.producerTerminal = true
+        else if (interactiveSink) this.interactiveToolDispatchClosed = true
+      }, this.frame, interactiveSink ? observeInteractiveEvent : undefined))
+      .catch(error => {
+        if (interactiveSink) this.interactiveToolDispatchClosed = true
+        throw error
+      }).finally(() => { this.runDrained = true })
     return this.running
   }
 
@@ -855,8 +883,8 @@ class AssistantTurnOwner {
   }): Promise<ComposeRecoveryMessageResult | null> {
     const { reason, pendingAssistantTurns, userText, channelType, authorizeDestination, recordUsage } = request
     const signal = this.params.abortController.signal
-    const model = this.preparedBackgroundModel, context = this.recoveryContext
-    if (this.closed || this.abortKind || this.recoveryMessage || !model || !context
+    const model = this.preparedBackgroundModel, modelId = model?.model, context = this.recoveryContext
+    if (this.closed || this.abortKind || this.recoveryMessage || !model || !modelId || !context
       || (this.sinkKind !== 'sse' && this.sinkKind !== 'adapter')) return Promise.resolve(null)
     if (reason === 'empty') {
       const selection = this.selectedOutput()
@@ -869,7 +897,10 @@ class AssistantTurnOwner {
       signal.throwIfAborted()
     }
     this.recoveryMessage = this.frame('follow_up', () => composeRecoveryMessage({
-      provider: model.provider, pendingAssistantTurns, userText, channelType, signal,
+      provider: model.provider, model: modelId, pendingAssistantTurns, userText, channelType, signal,
+      maxTokens: model.maxTokens, inputTokenLimit: model.inputTokenLimit,
+      toolEffectMayHaveExecuted: this.toolEffectMayHaveExecuted,
+      preparationReceipts: this.recoveryPreparationReceipts,
       beforeDispatch: () => this.frame('model_input', async () => {
         signal.throwIfAborted()
         await admitModelSourceEvidence(context, 'context')
@@ -1039,8 +1070,8 @@ export async function openAssistantTurn(params: OpenAssistantTurnParams): Promis
   return owner
 }
 
-async function runAssistantTurnLoop(collector: TurnOutputCollector, params: AssistantTurnLoopInput,onResult?:(result:TurnLoopResult)=>void,observeUsage?:(snapshot:QueryUsageSnapshot)=>void,onProducerTerminal?:()=>void,
-  frame: TurnSqlFrame = (_id, fn) => fn()): Promise<TurnLoopResult> {
+async function runAssistantTurnLoop(collector: TurnOutputCollector, params: AssistantTurnLoopInput,onResult?:(result:TurnLoopResult)=>void,observeUsage?:(snapshot:QueryUsageSnapshot)=>void,onProducerTerminal?:(outcome: 'completed' | 'failed')=>void,
+  frame: TurnSqlFrame = (_id, fn) => fn(), onAdmittedEvent?: (event: QueryEvent) => void): Promise<TurnLoopResult> {
   const original = {
     execution: params.loop.context.executionContext,
     authority: params.loop.context.authority,
@@ -1138,6 +1169,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
         await assertInitialReadEvidenceCurrent(current.executionContext)
       }),admitModelOutput: admitOutput }
     const deliver = (current: ToolContext, event?: QueryEvent, provenance?: QueryOutputProvenance): Promise<void> => frame('output_admission', async () => {
+      if (event?.type === 'error') onProducerTerminal?.('failed')
       if (params.abortController.signal.aborted) return
       const callback = params.sink.admitOutput
       const sink = params.sink.onEvent
@@ -1163,7 +1195,8 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
         dispatch() {
           if (!event || params.abortController.signal.aborted) return
           collector.observe(event, provenance)
-          if (event.type === 'turn_complete') onProducerTerminal?.()
+          onAdmittedEvent?.(event)
+          if (event.type === 'turn_complete') onProducerTerminal?.('completed')
           return Promise.resolve(sink?.(event, provenance)).then(() => {
             if (event.type === 'text_delta') deliveredRoundText += event.text
             else if (event.type === 'assistant_turn' || event.type === 'tool_start') deliveredRoundText = ''

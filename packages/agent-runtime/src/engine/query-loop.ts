@@ -558,7 +558,7 @@ const MAX_TERMINAL_EVIDENCE = 12
 const MAX_TERMINAL_EVIDENCE_INPUT_CHARS = 750
 const MAX_TERMINAL_EVIDENCE_CHARS = 1_500
 const MAX_TERMINAL_MESSAGE_CHARS = 4_000
-const TERMINAL_FINALIZER_MAX_TOKENS = 2_048
+export const TERMINAL_FINALIZER_MAX_TOKENS = 2_048
 
 const TERMINAL_FINALIZER_SYSTEM_PROMPT = `Write one direct user-facing status reply from the supplied visible conversation and successful tool evidence.
 Use only the supplied evidence for specific names, URLs, handles, email addresses, dates, quantities, and other externally verifiable facts. If the evidence is insufficient, say what could not be verified.

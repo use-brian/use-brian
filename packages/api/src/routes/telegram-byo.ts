@@ -85,10 +85,10 @@ import type { ChannelIntegrationStore, ChannelIntegrationConfig, DeliveryAudienc
 import type { ConnectorStore } from '../db/connector-store.js'
 import type { AssistantConnectorStore } from '../db/assistant-connector-store.js'
 import { humanizeToolName, describeToolInput } from '@use-brian/shared'
-import { processChannelMessage } from './channel-pipeline.js'
+import { ChannelReplyWithheldError, processChannelMessage } from './channel-pipeline.js'
 import { PreActionConversationHistoryUnavailableError } from '../turn/kernel.js'
 import { admitChannelMessage } from './channel-message-admission.js'
-import { channelUserErrorText } from './_channel-error-text.js'
+import { CHANNEL_INCOMPLETE_TURN_NOTICE, channelUserErrorText } from './_channel-error-text.js'
 import { isDeliveryAudienceUnverifiedError } from '../context-scope/delivery-authority.js'
 import { isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { deliveryAudienceFailureKind, deliveryFailureAnalytics } from '../context-scope/delivery-failure.js'
@@ -2499,7 +2499,10 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
         await adapter.sendMessage(incoming.channelId, telegramDispatch ? {...response, telegramDispatch} : response)
       },
       async sendResponse(text, documents, _question, actions, telegramDispatch) {
-        if (conversationContext) await assertTelegramConversationCurrent(conversationContext)
+        if (conversationContext) {
+          try { await assertTelegramConversationCurrent(conversationContext) }
+          catch (error) { throw new ChannelReplyWithheldError(error) }
+        }
         await cleanupStatus()
         // Strip zero-width spaces (U+200B, U+FEFF) that some models emit as "empty" responses
         const cleaned = text.replace(/[\u200B\uFEFF]/g, '').trim()
@@ -2549,17 +2552,14 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
           const text = isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err)
             ? telegramIncomingFailureText(incoming.channelId, err)
             : err instanceof PreActionConversationHistoryUnavailableError
-              ? TELEGRAM_HISTORY_UNAVAILABLE_NOTICE : TELEGRAM_GUARDED_FAILURE_NOTICE
+              ? TELEGRAM_HISTORY_UNAVAILABLE_NOTICE : CHANNEL_INCOMPLETE_TURN_NOTICE
           await adapter.sendMessage(incoming.channelId, {text, telegramDispatch}).catch(error => {
             if (!isTelegramThreadNotFoundError(error)) throw error
           })
           return
         }
-        // Server-authored messages (usage limit, custom-model image refusal)
-        // surface verbatim; arbitrary provider/runtime wording stays hidden.
-        // The whitelist lives in _channel-error-text.ts — shared, because a
-        // route-local copy here left every other channel masking the image
-        // refusal until the 2026-08-19 Slack repeat.
+        // Preserve Telegram's audience guidance and share the remaining
+        // channel error copy with the other messaging adapters.
         await adapter.sendMessage(incoming.channelId, {
           text: isDeliveryAudienceUnverifiedError(err)
             ? telegramIncomingFailureText(incoming.channelId, err)
@@ -2572,9 +2572,6 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
 
 const TELEGRAM_HISTORY_UNAVAILABLE_NOTICE =
   'I couldn’t load this conversation’s history. I stopped before taking any action on your request.'
-
-const TELEGRAM_GUARDED_FAILURE_NOTICE =
-  'I could not finish this reply. If you asked me to take an action, check whether it went through before asking again.'
 
 const TELEGRAM_RETRY_NOTICE =
   'Sorry, something went wrong while handling that message. Please send it again.'

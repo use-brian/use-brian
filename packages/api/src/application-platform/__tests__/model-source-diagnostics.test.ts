@@ -38,7 +38,8 @@ describe('[COMP:api/external-source-access] private source failure diagnostics',
       expect(inspect(error)).toContain('57014')
       expect(Object.getOwnPropertyDescriptor(error, 'cause')?.enumerable).toBe(false)
       expect(JSON.stringify(error)).not.toContain('Fictional')
-      expect(chatTurnErrorEvent(error)).toEqual({ code: 'authority_changed', error: 'source_unavailable', operationMayHaveExecuted: undefined })
+      expect(chatTurnErrorEvent(error)).toEqual({ code: 'source_unavailable',
+        error: 'Could not verify the source needed for this reply.', retrySafe: false, operationMayHaveExecuted: false })
       expect(JSON.stringify(chatTurnErrorEvent(error))).not.toContain('Fictional')
       await expect(guard(f.context)).rejects.toMatchObject({ code: 'source_access_denied', retrySafe: false })
       expect(f.assertCurrent).toHaveBeenCalledTimes(1)
@@ -51,5 +52,7 @@ describe('[COMP:api/external-source-access] private source failure diagnostics',
     const f = fixture(original)
     await expect(admitModelInput(f.context)).rejects.toBe(original)
     expect(original.cause).toBeInstanceOf(Error)
+    expect(chatTurnErrorEvent(original)).toEqual({ code: 'source_access_denied',
+      error: 'This chat does not have access to the source needed for this reply.', retrySafe: false, operationMayHaveExecuted: false })
   })
 })

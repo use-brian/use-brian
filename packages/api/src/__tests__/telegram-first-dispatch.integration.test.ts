@@ -1011,6 +1011,12 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         }
       } else {
         backgroundCalls.push(elapsedMs)
+        if (untrustedKnowledgeError && JSON.stringify(body.contents).includes('confirmedResults')) {
+          // These cases exercise fixed Telegram notices when both the primary
+          // reply and the bounded recovery provider are unavailable.
+          res.status(400).json({ error: { status: 'INVALID_ARGUMENT', message: 'Fictional recovery provider unavailable' } })
+          return
+        }
         const properties = body.generationConfig?.responseJsonSchema?.properties?.answers?.properties
         const classification = properties ? {
           answers: Object.fromEntries(Object.entries(properties).map(([name, field]) => {

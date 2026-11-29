@@ -507,12 +507,14 @@ describe('[COMP:api/room-mechanics] Assistant-row attribution (source guard)', (
   }
 
   it('finds the call sites it means to guard', () => {
-    // A parser that silently matches nothing would make every assertion
-    // below vacuously pass — the failure mode this whole guard exists to
-    // prevent. Pin a floor instead of trusting the scan.
-    const calls = [...addSessionMessageCalls(source), ...addSessionMessageCalls(source, 'ownedTurn.publish({')]
-    expect(calls.length).toBeGreaterThanOrEqual(8)
-    expect(calls.filter((c) => /role: 'assistant'/.test(c)).length).toBeGreaterThanOrEqual(3)
+    // Check the actual write shapes so consolidating call sites is safe.
+    const direct = addSessionMessageCalls(source)
+    const published = addSessionMessageCalls(source, 'ownedTurn.publish({')
+    expect(direct.some(call => call.includes("role: 'user'"))).toBe(true)
+    expect(published.some(call => call.includes("disposition: 'reply'") && call.includes('rows: assembled.rows'))).toBe(true)
+    const closings = published.filter(call => call.includes("disposition: 'closing'"))
+    expect(closings.length).toBeGreaterThan(0)
+    for (const closing of closings) expect(closing).toContain("role: 'assistant'")
     // The buffered reply's rows come from the shared assembly, stamped once.
     expect(addSessionMessageCalls(source, 'assembleTurnPublication(pendingAssistantTurns, {')).toHaveLength(1)
   })

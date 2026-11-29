@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
+import { z } from 'zod'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const leaseCalls: string[] = []
@@ -55,7 +56,7 @@ import { calculateCost } from '@use-brian/agent-runtime/billing/cost-tracker.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { createExecutionContext, executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
-import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
+import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import type { Session } from '../../db/sessions.js'
 import { createTurnDeliveryAdmission } from '../../context-scope/admission.js'
 import { admitAttendedAudienceEvidence, createAttendedDeliveryAudienceAuthorizer } from '../../context-scope/attended-audience.js'
@@ -124,6 +125,53 @@ function recoveryFixture(kind: TurnSinkKind) {
 }
 
 describe('[COMP:api/turn-kernel] interactive recovery owner', () => {
+  it('fences a pending mutation which has not reached the tool body when the provider fails', async () => {
+    let blockAuthority = false
+    let enterAuthority!: () => void, releaseAuthority!: () => void
+    const entered = new Promise<void>(resolve => { enterAuthority = resolve })
+    const hold = new Promise<void>(resolve => { releaseAuthority = resolve })
+    const assertCurrent = async () => {
+      if (blockAuthority) {
+        enterAuthority()
+        await hold
+      }
+    }
+    const write = vi.fn(async () => ({ data: 'Unexpected effect' }))
+    const tool = buildTool({ name: 'fictionalWrite', description: 'Record a fictional effect',
+      inputSchema: z.object({}), isReadOnly: false, execute: write })
+    const input = params('adapter')
+    input.loop.context = { assistantKind: 'standard', authority: { assertCurrent, async execute(operation) {
+      await assertCurrent()
+      return operation()
+    } } } as ToolContext
+    input.loop.tools = new Map([[tool.name, tool]])
+    const owner = await openAssistantTurn(input)
+    const failure = new Error('Fictional provider failure')
+    loopThrows = failure
+    let invocation: ReturnType<Tool['execute']> | undefined
+    loopCleanup = async () => {
+      const current = loopOptions.at(-1)!
+      const tools = current.tools as Map<string, Tool>
+      blockAuthority = true
+      invocation = tools.get(tool.name)!.execute({}, current.context as ToolContext)
+      void invocation.catch(() => {})
+      await entered
+      expect(owner.toolEffectMayHaveExecuted).toBe(true)
+      expect(write).not.toHaveBeenCalled()
+      blockAuthority = false
+    }
+    try {
+      await expect(owner.run(input)).rejects.toBe(failure)
+      releaseAuthority()
+      await expect(invocation).rejects.toThrow('no longer accepts tool effects')
+      expect(owner.toolEffectMayHaveExecuted).toBe(false)
+      expect(write).not.toHaveBeenCalled()
+    } finally {
+      releaseAuthority()
+      await owner.finish('failed')
+    }
+  })
+
   it.each([['sse', 'failed'], ['adapter', 'empty']] as const)('uses the original %s background provider and settles recovery once', async (kind, reason) => {
     const f = recoveryFixture(kind)
     const owner = await openAssistantTurn(f.input)

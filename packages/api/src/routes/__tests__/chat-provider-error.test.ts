@@ -115,4 +115,11 @@ describe('provider-error closing response', () => {
     expect(rows[0]).not.toContain('credentials')
   })
 
+  it('asks the user to verify an action started before a tool round was recorded', async () => {
+    const { options, rows } = setup()
+    await closeProviderError({ ...options, operationMayHaveExecuted: true })
+    expect(rows[0]).toContain('check whether it went through before asking again')
+    expect(rows[0]).not.toMatch(/results already recorded|Please try again/)
+  })
+
 })

@@ -109,6 +109,13 @@ describe("[COMP:app-web/chat-surface] controller notice copy", () => {
       .toBe(en.chatApp.deliveryAudienceBlocked);
   });
 
+  it("keeps verify-first copy when the server withholds the shared-chat resend hint", () => {
+    const copy = { chatApp: en.chatApp, chat: en.chat };
+    const message = "The current destination is not authorized for this response. If you asked me to take an action, check whether it went through before asking again.";
+    expect(pageNoticeCopy({ code: "error", errorCode: "delivery_audience_unverified", message }, copy, quiet))
+      .toEqual({ slot: "error", text: message });
+  });
+
   it.each([["en", en], ["ja", ja], ["zh", zh], ["zh-cn", zhCN]] as const)("every notice has %s copy without em dashes", (_locale, dictionary) => {
     const copy = { chatApp: dictionary.chatApp, chat: dictionary.chat };
     for (const notice of notices) {

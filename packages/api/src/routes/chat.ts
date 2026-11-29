@@ -36,9 +36,12 @@ import { summarizeProviderError } from '@use-brian/agent-runtime/providers/provi
 import { markProviderStreamPhase, withProviderStreamTiming } from '@use-brian/agent-runtime/providers/stream-timing.js'
 import { pinAccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
-import { closeProviderError } from './chat-provider-error.js'
+import { CHECK_TURN_ACTION_OUTCOME, closeProviderError } from './chat-provider-error.js'
 import type { FeedGenerationService } from '../content-planning/generation.js'
 import { admitFeedTurnContext, formatFeedTurnContext } from '../content-planning/collaboration-service.js'
+import { FeedCollaborationError } from '../db/feed-collaboration-store.js'
+import { FeedCompositionError } from '@use-brian/doc-model/feed.js'
+import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import { loadFeedReviewContext, recordFeedContextApplication } from '../content-planning/review-context.js'
 import { buildFeedCollaborationTools } from '../content-planning/collaboration-tools.js'
 import { createHash } from 'node:crypto'
@@ -240,7 +243,7 @@ import {
   type OfficeLane,
   type OfficeLaneDeps,
 } from './office-chat-lane.js'
-import { isAuthorityChangedError } from '../context-scope/authority-lease.js'
+import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { deliveryFailureAnalytics, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
 import { beginResearchActivity, captureResearchFollowupForMessage, createResearchDeliveryDeps } from '../research/runtime.js'
@@ -1642,6 +1645,27 @@ export class ChatTurnRefusal extends Error {
   }
 }
 
+function feedChatRefusalText(error: unknown): string | undefined {
+  if (error instanceof z.ZodError) return 'The attached draft context is invalid. Reopen the draft and try again.'
+  if (error instanceof FeedCompositionError && error.code === 'invalid_target') {
+    return 'The selected part of the draft is unavailable. Reopen the draft and select it again.'
+  }
+  if (!(error instanceof FeedCollaborationError)) return
+  switch (error.code) {
+    case 'revision_conflict':
+      return 'The draft has changed. Reload it and send your message again.'
+    case 'upgrade_required':
+      return 'Open the draft in Feed and upgrade it before chatting about it.'
+    case 'draft_not_found':
+    case 'thread_not_found':
+    case 'draft_access_required':
+    case 'draft_source_access_required':
+    case 'feed_context_mismatch':
+    case 'thread_scope_mismatch':
+      return 'This draft or discussion is unavailable in this chat.'
+  }
+}
+
 /**
  * The `error` SSE payload for whatever reached the outer catch.
  *
@@ -1651,19 +1675,35 @@ export class ChatTurnRefusal extends Error {
  */
 export function chatTurnErrorEvent(
   err: unknown,
-  turn: { sharedAudience?: boolean } = {},
+  turn: { sharedAudience?: boolean; operationMayHaveExecuted?: boolean; customEndpoint?: boolean } = {},
 ): Record<string, unknown> {
+  if (err instanceof SourceProtocolError) {
+    const operationMayHaveExecuted = turn.operationMayHaveExecuted === true || err.code === 'source_effect_uncertain'
+    const message = err.code === 'source_access_denied'
+      ? 'This chat does not have access to the source needed for this reply.'
+      : 'Could not verify the source needed for this reply.'
+    return { code: err.code, error: operationMayHaveExecuted ? `${message} ${CHECK_TURN_ACTION_OUTCOME}` : message,
+      retrySafe: false, operationMayHaveExecuted }
+  }
   if (isAuthorityChangedError(err)) {
+    // The authority guard also recognizes cross-package, reason-only errors.
+    // Use the server's copy and accept only a definite boolean outcome flag.
+    const operationMayHaveExecuted = turn.operationMayHaveExecuted === true || err.operationMayHaveExecuted === true
     return {
       code: 'authority_changed',
-      error: err.message,
-      operationMayHaveExecuted: err.operationMayHaveExecuted,
+      error: new AuthorityChangedError(operationMayHaveExecuted).message,
+      operationMayHaveExecuted,
     }
   }
   if (isDeliveryAudienceUnverifiedError(err)) {
+    const error = new DeliveryAudienceUnverifiedError().message
+    if (turn.operationMayHaveExecuted === true) {
+      return { code: 'delivery_audience_unverified', error: `${error} ${CHECK_TURN_ACTION_OUTCOME}`, operationMayHaveExecuted: true }
+    }
     // `sharedChat` lets the client say what to do (ask in a personal chat)
     // without learning which hidden axis refused: the diagnostic stays here.
-    return { code: err.reason, error: err.message, ...(turn.sharedAudience ? { sharedChat: true } : {}) }
+    return { code: 'delivery_audience_unverified', error,
+      ...(turn.sharedAudience ? { sharedChat: true } : {}) }
   }
   if (isContextVerificationReadFailure(err)) {
     return { code: err.code, error: err.message, retrySafe: err.retrySafe }
@@ -1672,7 +1712,7 @@ export function chatTurnErrorEvent(
     return { code: err.code, error: 'The source context changed or is no longer available.', retrySafe: false }
   }
   if (err instanceof ChatTurnRefusal) {
-    return { code: err.code, error: err.message, ...err.detail }
+    return { ...err.detail, code: err.code, error: err.message }
   }
   if (err instanceof ContextNotAvailableError) {
     return {
@@ -1680,6 +1720,22 @@ export function chatTurnErrorEvent(
       error: err.message,
       axis: err.axis,
       reason: err.reason,
+    }
+  }
+  if (err instanceof FeedCollaborationError || err instanceof FeedCompositionError) {
+    const error = feedChatRefusalText(err)
+    if (error) return { code: 'feed_context_invalid', error }
+  }
+  if (turn.operationMayHaveExecuted) {
+    return { code: 'turn_effects_unverified', error: `I could not finish this reply. ${CHECK_TURN_ACTION_OUTCOME}`,
+      operationMayHaveExecuted: true }
+  }
+  if (turn.customEndpoint !== undefined) {
+    if (isEndpointUnreachableError(err)) {
+      return { code: 'upstream_unreachable', error: 'The model endpoint could not be reached.', customEndpoint: turn.customEndpoint }
+    }
+    if (isConnectionDropError(err)) {
+      return { code: 'upstream_connection_reset', error: 'The connection to the model was interrupted. Please try again.', customEndpoint: turn.customEndpoint }
     }
   }
   return { error: 'Something went wrong' }
@@ -2037,6 +2093,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
   const router = Router()
 
   const runFramedTurn = async (req: NativeChatRequest, res: NativeChatSink, programmatic: WorkspaceTurnBinding | undefined, sqlScope: TurnSqlScope, providerTraceId: string) => {
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(400).json({ code: 'invalid_chat_input', error: 'Send chat input as a JSON object.' })
+      return
+    }
     const maximum = programmatic ? new Set(programmatic.consent.operationNames) : undefined
     const options = maximum ? { ...baseOptions, tools: new Map([...baseOptions.tools].filter(([name]) => maximum.has(name))) } : baseOptions
     // Inference wiring through the turn kernel's boot registration.
@@ -2234,6 +2294,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     // turn. A recording-only send is the clarification UX after upload.
     const hasFiles = Array.isArray(fileIds) && fileIds.length > 0
     const hasRecordings = Array.isArray(attachedRecordingIds) && attachedRecordingIds.length > 0
+    if (message != null && typeof message !== 'string') {
+      res.status(400).json({ code: 'invalid_chat_input', error: 'Chat message must be text.' })
+      return
+    }
     if (!reuseGroupInput && !message?.trim() && !hasFiles && !hasRecordings) {
       res.status(400).json({ error: 'Missing message or attachments' })
       return
@@ -2276,6 +2340,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     let assistantIdForError: string | null = null
     let sessionIdForError: string | null = null
     let sharedAudienceForError = false
+    // Defined only for an unrecovered error already logged by the query loop.
+    let customEndpointForProviderError: boolean | undefined
     // Set by the inner catch when a context-aware recovery message was
     // successfully composed + delivered after a queryLoop bail. Tells
     // the outer catch to send a clean `done` event instead of the
@@ -2864,7 +2930,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       try {
         discoverFeedTurn = await admitFeedTurnContext(user.id, assistant.id, session, (req.body as { feedTarget?: unknown }).feedTarget)
       } catch (error) {
-        sendEvent('error', { code: 'feed_context_invalid', error: error instanceof Error ? error.message : 'Invalid draft context' })
+        const refusalText = feedChatRefusalText(error)
+        if (!refusalText) console.error('[chat] Feed context admission failed:', error)
+        sendEvent('error', { code: 'feed_context_invalid', error: refusalText ?? 'Could not load the draft context.' })
         options.analytics?.logEvent({
           userId: user.id,
           assistantId: assistant.id,
@@ -4583,8 +4651,46 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       }
       let flushed = false
       let queryLoopError: Error | null = null
-      let queryLoopErrorEvent: Record<string, unknown> | null = null
       let hasDeliveredText = false
+      const recoverUsefulReply = async (): Promise<string | null> => {
+        try {
+          const { backgroundUsageAttribution } = await getBackground()
+          const recovered = await ownedTurn.recoverInteractiveReply({
+            reason: 'failed', pendingAssistantTurns, userText: userMessageText, channelType: 'web',
+            authorizeDestination: assertDeliveryAudience,
+            recordUsage: ({ model, usage }) => recordOverheadUsage({
+              usageStore: options.usageStore, userId: user.id, assistantId: assistant.id,
+              sessionId: session.id, userMessageId: storedUserMsg.id, model, usage,
+              source: 'overhead:recovery-message', ...backgroundUsageAttribution,
+            }),
+          })
+          return recovered ? sanitizeDeliveryText(recovered.text) : null
+        } catch (error) {
+          if (abortController.signal.aborted || isAuthorityChangedError(error) || isDeliveryAudienceUnverifiedError(error) || isContextVerificationReadFailure(error)) throw error
+          console.warn('[chat] recovery synthesis failed:', error)
+          return null
+        }
+      }
+      const saveClosingReply = async (text: string) => {
+        abortController.signal.throwIfAborted()
+        await assertDeliveryAudience()
+        const [saved] = await ownedTurn.publish({ disposition: 'closing', write: publicationWrite(),
+          native: nativeTranscriptAuthority, execute: operation => authority.execute(operation),
+          rows: [{ role: 'assistant', content: [{ type: 'text', text }], senderAssistantId: assistant.id }] })
+        await assertDeliveryAudience()
+        lastAssistantMessageId = saved.id
+        return saved
+      }
+      const announceClosingReply = (saved: SessionMessage) => {
+        sendEvent('assistant_message_saved', { id: saved.id })
+        publishSessionEvent({ kind: 'assistant_message_saved', sessionId: session.id,
+          payload: { id: saved.id, sequenceNum: saved.sequenceNum, content: saved.content } })
+      }
+      const deliverClosingReply = (text: string) => {
+        const delta = hasDeliveredText ? `\n\n${text}` : text
+        sendEvent('text_delta', { text: delta })
+        turnStream.onTextDelta(delta)
+      }
       // Grounding-gate claim ledger — stashed from the claim_ledger event,
       // persisted once the final assistant message id is known. See
       // docs/architecture/engine/grounding-gate.md → "Claim ledger".
@@ -4885,7 +4991,12 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           && isAdaptiveResearchEligible({ requestedMode, workspaceId: assistant.workspaceId, userPlan, assistantKind: assistant.kind })
         const researchQuotaAvailable = !checkAdaptiveQuota || !assistant.workspaceId
           || (await getWorkspaceResearchUsed(assistant.workspaceId)) < FREE_RESEARCH_QUOTA
-        const feedTurnContext = discoverFeedTurn ? await authority.execute(discoverFeedTurn) : null
+        const feedTurnContext = discoverFeedTurn ? await authority.execute(discoverFeedTurn).catch(error => {
+          if (isAuthorityChangedError(error) || isDeliveryAudienceUnverifiedError(error) || isContextVerificationReadFailure(error)) throw error
+          const refusalText = feedChatRefusalText(error)
+          if (refusalText) throw new ChatTurnRefusal('feed_context_invalid', refusalText)
+          throw new Error('Could not load the draft context.', { cause: error })
+        }) : null
         if (!readsNativePdf(preparedModel)) {
           for (const preparePdf of prepareAttachedPdfs) {
             signal.throwIfAborted()
@@ -8363,11 +8474,6 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // flushed and the deterministic closing response has had a chance
             // to be persisted/delivered; never stream an invisible reply after it.
             queryLoopError = event.error
-            queryLoopErrorEvent = isEndpointUnreachableError(event.error)
-              ? { code: 'upstream_unreachable', error: 'The model endpoint could not be reached.', customEndpoint: Boolean(customLlmRuntime) }
-              : isConnectionDropError(event.error)
-                ? { code: 'upstream_connection_reset', error: 'The connection to the model was interrupted. Please try again.', customEndpoint: Boolean(customLlmRuntime) }
-                : { error: event.error.message }
             const errorCode = streamErrorCode(event.error)
             console.error('[chat] query loop failed', { sessionId: session.id, ...summarizeProviderError(event.error) })
             options.analytics?.logEvent({
@@ -8408,41 +8514,36 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           let closingMirrored = false
           let closingDelivered = false
           try {
-            recoveryDelivered = await closeProviderError({
-              error: queryLoopError,
-              turns: pendingAssistantTurns,
-              hasDeliveredText,
-              alreadyDelivered: recoveryDelivered,
-              signal: abortController.signal,
-              canWrite: async () => {
-                await assertDeliveryAudience()
-                if (!ownedTurn.token) return false
-                const { held, cancelRequested } = await touchTurnLease(session.id, ownedTurn.token)
-                if (!held || cancelRequested) abortController.abort()
-                return held && !cancelRequested
-              },
-              persist: async (text) => {
-                await assertDeliveryAudience()
-                const [saved] = await ownedTurn.publish({ disposition: 'closing', write: publicationWrite(),
-                  native: nativeTranscriptAuthority, execute: operation => authority.execute(operation),
-                  rows: [{ role: 'assistant', content: [{ type: 'text', text }], senderAssistantId: assistant.id }] })
-                await assertDeliveryAudience()
-                closingPersisted = true
-                lastAssistantMessageId = saved.id
-                sendEvent('assistant_message_saved', { id: saved.id })
-                publishSessionEvent({
-                  kind: 'assistant_message_saved', sessionId: session.id,
-                  payload: { id: saved.id, sequenceNum: saved.sequenceNum, content: saved.content },
-                })
-                closingMirrored = true
-              },
-              deliver: (text) => {
-                const delta = hasDeliveredText ? `\n\n${text}` : text
-                sendEvent('text_delta', { text: delta })
-                turnStream.onTextDelta(delta)
-                closingDelivered = true
-              },
-            })
+            const persist = async (text: string) => {
+              const saved = await saveClosingReply(text)
+              closingPersisted = true
+              announceClosingReply(saved)
+              closingMirrored = true
+            }
+            const deliver = (text: string) => {
+              deliverClosingReply(text)
+              closingDelivered = true
+            }
+            const recovered = await recoverUsefulReply()
+            if (recovered) {
+              await persist(recovered)
+              recoveryDelivered = true
+              if (!abortController.signal.aborted) deliver(recovered)
+            } else {
+              recoveryDelivered = await closeProviderError({
+                error: queryLoopError, turns: pendingAssistantTurns,
+                operationMayHaveExecuted: ownedTurn.toolEffectMayHaveExecuted,
+                hasDeliveredText, alreadyDelivered: recoveryDelivered, signal: abortController.signal,
+                canWrite: async () => {
+                  await assertDeliveryAudience()
+                  if (!ownedTurn.token) return false
+                  const { held, cancelRequested } = await touchTurnLease(session.id, ownedTurn.token)
+                  if (!held || cancelRequested) abortController.abort()
+                  return held && !cancelRequested
+                },
+                persist, deliver,
+              })
+            }
           } finally {
             console.info('[chat] provider-error closing outcome', {
               sessionId: session.id,
@@ -8455,11 +8556,6 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               aborted: abortController.signal.aborted,
               outcome: closingDelivered ? 'closed' : closingPersisted ? 'persisted_not_delivered' : abortController.signal.aborted ? 'cancelled_or_lease_lost' : 'failed',
             })
-          }
-          // A persisted partial-failure reply finishes with the normal `done`,
-          // not an error banner inviting a blind retry of completed actions.
-          if (!recoveryDelivered && !abortController.signal.aborted) {
-            sendEvent('error', queryLoopErrorEvent)
           }
         }
 
@@ -8628,48 +8724,26 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           }
         }
 
-        // Try to compose a context-aware recovery message naming any
-        // tools that already shipped, so the operator doesn't blindly
-        // retry the original instruction and trigger a duplicate side
-        // effect (the documented Meta-flake / Gemini-stall failure
-        // mode after tool calls). Best-effort; if Flash hiccups we
-        // fall through to the outer catch's generic `error` event.
-        try {
-          const { backgroundUsageAttribution } = await getBackground()
-          const recovered = !queryLoopError && !recoveryDelivered
-            ? await ownedTurn.recoverInteractiveReply({
-                reason: 'failed', pendingAssistantTurns, userText: userMessageText, channelType: 'web',
-                authorizeDestination: assertDeliveryAudience,
-                recordUsage: ({ model, usage }) => recordOverheadUsage({
-                  usageStore: options.usageStore, userId: user.id, assistantId: assistant.id,
-                  sessionId: session.id, userMessageId: storedUserMsg.id, model, usage,
-                  source: 'overhead:recovery-message', ...backgroundUsageAttribution,
-                }),
-              }) : null
+        // A yielded failure already attempted recovery. A throw can use the
+        // same guarded recovery from paired results once the buffer is saved.
+        if (!queryLoopError && !recoveryDelivered) {
+          const recovered = await recoverUsefulReply()
           if (recovered) {
-            await assertDeliveryAudience()
-            await assertInitialReadEvidenceCurrent(executionContext)
-            sendEvent('text_delta', { text: recovered.text })
-            // Persist as a real assistant message so the recovery is
-            // part of the conversation history on next page load —
-            // without this the chat scroll-back would show
-            // tool_use + tool_result with no narration, exactly the
-            // ambiguous state the helper was added to avoid.
-            await ownedTurn.publish({ disposition: 'closing', write: publicationWrite(),
-              native: nativeTranscriptAuthority, execute: operation => authority.execute(operation), rows: [{
-              role: 'assistant',
-              content: [{ type: 'text', text: recovered.text }],
-              // Same attribution contract as the empty-turn synthesis above.
-              senderAssistantId: assistant.id,
-            }] })
+            const saved = await saveClosingReply(recovered)
             recoveryDelivered = true
+            announceClosingReply(saved)
+            if (!abortController.signal.aborted) deliverClosingReply(recovered)
           }
-        } catch (recoverErr) {
-          if (isAuthorityChangedError(recoverErr) || isDeliveryAudienceUnverifiedError(recoverErr)) throw recoverErr
-          console.warn('[chat] recovery message delivery failed:', recoverErr)
         }
 
         throw err
+      }
+
+      // The common failure path settles the lease and tells reconnecting
+      // viewers. A persisted closing reply already explains the outcome.
+      if (queryLoopError && !recoveryDelivered && !abortController.signal.aborted) {
+        customEndpointForProviderError = Boolean(customLlmRuntime)
+        throw queryLoopError
       }
 
       // Suppress unused-var warning — lastAssistantMessageId is populated
@@ -9021,6 +9095,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       sendEvent('done', {})
       res.end()
     } catch (err) {
+      const yieldedProviderFailure = customEndpointForProviderError !== undefined
       const postReplyNotice = turnOwner?.notice(err) ?? null
       // A confirmed Stop is an outcome, never a failure (chat-app.md "Stopping
       // a turn", M5Q-1): whatever the aborted preparation threw (the kernel's
@@ -9043,7 +9118,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       if (postReplyNotice) console.info('[chat] post-reply processing stopped: authority_changed')
       else if (stoppedByUser) console.info('[chat] turn stopped by user before completion')
       else if (interruptedVerification) console.warn('[chat] context verification interrupted', verificationAnalytics)
-      else if (!refusal) console.error('Chat error:', err)
+      else if (!refusal && !yieldedProviderFailure) console.error('Chat error:', err)
       // When the inner catch already delivered a context-aware recovery
       // message, surface a clean `done` so the client treats the turn
       // as complete (it is — the user already saw the recovery text).
@@ -9059,12 +9134,14 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       } else if (stoppedByUser) {
         sendEvent('done', { stopped: true, reason: 'stopped_by_user', turnId: turnOwner?.turnId ?? null })
       } else {
-        sendEvent('error', chatTurnErrorEvent(err, { sharedAudience: sharedAudienceForError }))
+        sendEvent('error', chatTurnErrorEvent(err, { sharedAudience: sharedAudienceForError,
+          operationMayHaveExecuted: turnOwner?.toolEffectMayHaveExecuted, customEndpoint: customEndpointForProviderError }))
       }
       // Only a confirmed exact-owner settlement emits lifecycle completion.
       if(sessionIdForError&&userIdForError){
         try{
-          await turnOwner?.finish(stoppedByUser?'stopped_by_user':!postReplyNotice&&!recoveryDelivered&&(err as Error)?.name!=='AbortError'?'failed':'completed')
+          const failed = !postReplyNotice && !recoveryDelivered && (yieldedProviderFailure || (err as Error)?.name !== 'AbortError')
+          await turnOwner?.finish(stoppedByUser ? 'stopped_by_user' : failed ? 'failed' : 'completed')
           if(turnOwner?.released&&!turnCompletionPublished){
             publishSessionEvent({kind:'turn_completed',sessionId:sessionIdForError,payload:{senderUserId:userIdForError,
               turnId:turnOwner.turnId,...turnOwner.completionReason&&turnOwner.completionReason!=='completed'?{reason:turnOwner.completionReason}:{}}})
@@ -9097,7 +9174,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           eventName: 'chat_turn_refused', channelType: 'web',
           metadata: { reason: sanitize(refusal.code) },
         })
-      } else if (userIdForError && !stoppedByUser) {
+      } else if (userIdForError && !stoppedByUser && !yieldedProviderFailure) {
         options.analytics?.logEvent({
           userId: userIdForError,
           assistantId: assistantIdForError ?? undefined,

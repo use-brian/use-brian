@@ -91,6 +91,28 @@ describe('[COMP:api/chat-route] post-SSE turn refusals', () => {
     })
   })
 
+  it('renders canonical copy for reason-only errors and accepts only a boolean effect flag', () => {
+    const privateMarker = 'Fictional backend response from restricted.example'
+    const authority = Object.assign(new Error(privateMarker), { reason: 'authority_changed', operationMayHaveExecuted: privateMarker })
+    expect(chatTurnErrorEvent(authority)).toEqual({ code: 'authority_changed',
+      error: 'Access changed. Start a new request with the current permissions.', operationMayHaveExecuted: false })
+    const delivery = Object.assign(new Error(privateMarker), { reason: 'delivery_audience_unverified', diagnostic: privateMarker })
+    expect(chatTurnErrorEvent(delivery, { sharedAudience: true })).toEqual({ sharedChat: true,
+      code: 'delivery_audience_unverified', error: 'The current destination is not authorized for this response.' })
+  })
+
+  it('offers a reset retry only when no action may have run', () => {
+    const reset = Object.assign(new Error('Fictional provider diagnostics'), { code: 'ECONNRESET' })
+    expect(chatTurnErrorEvent(reset, { customEndpoint: true })).toMatchObject({
+      code: 'upstream_connection_reset', customEndpoint: true,
+      error: 'The connection to the model was interrupted. Please try again.',
+    })
+    expect(chatTurnErrorEvent(reset, { customEndpoint: true, operationMayHaveExecuted: true })).toEqual({
+      code: 'turn_effects_unverified', operationMayHaveExecuted: true,
+      error: 'I could not finish this reply. If you asked me to take an action, check whether it went through before asking again.',
+    })
+  })
+
   it('distinguishes interrupted context verification from a genuine source change', () => {
     const timeout = new ContextVerificationUnavailableError('statement_timeout', new Error('PRIVATE SQL'), 'native_proof')
     expect(chatTurnErrorEvent(timeout)).toEqual({ code: 'context_verification_unavailable',
@@ -112,6 +134,14 @@ describe('[COMP:api/chat-route] post-SSE turn refusals', () => {
       sharedChat: true,
     })
     expect(JSON.stringify(event)).not.toContain('user_visibility')
+  })
+
+  it('omits the shared-chat resend hint when an action may have already run', () => {
+    expect(chatTurnErrorEvent(new DeliveryAudienceUnverifiedError(undefined, 'user_visibility'), {
+      sharedAudience: true, operationMayHaveExecuted: true,
+    })).toEqual({ code: 'delivery_audience_unverified', operationMayHaveExecuted: true,
+      error: 'The current destination is not authorized for this response. If you asked me to take an action, check whether it went through before asking again.',
+    })
   })
 
   // A tier route captures every built-in in the model picker, so the old copy
@@ -156,13 +186,14 @@ describe('[COMP:api/chat-route] detached failure outcome', () => {
   }
   visit(tree)
   if (!branch) throw new Error('Missing chat catch settlement publisher')
-  const evaluate = async (notice: unknown, recovered: boolean, released = true, stoppedByUser = false) => {
+  const evaluate = async (notice: unknown, recovered: boolean, released = true, stoppedByUser = false,
+    yieldedProviderFailure = false, err = new Error('private exception detail')) => {
     const events: unknown[] = []
     const turnOwner = { released: false, turnId: 'a'.repeat(64), completionReason: 'completed', finish: vi.fn(async (reason: string) => {
       turnOwner.completionReason = reason; turnOwner.released = released; return released
     }) }
     const scope = { sessionIdForError: 'session', userIdForError: 'actor', postReplyNotice: notice, recoveryDelivered: recovered, stoppedByUser,
-      turnOwner, err: new Error('private exception detail'), publishSessionEvent: (event: unknown) => events.push(event) }
+      yieldedProviderFailure, turnOwner, err, publishSessionEvent: (event: unknown) => events.push(event) }
     await new Function(...Object.keys(scope), ts.transpileModule(`return (async () => { let turnCompletionPublished=false; ${branch} })()`,
       { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText)(...Object.values(scope))
     return { events, turnOwner }
@@ -170,6 +201,13 @@ describe('[COMP:api/chat-route] detached failure outcome', () => {
 
   it('publishes only a confirmed failed outcome, never exception details or a success', async () => {
     const actual = await evaluate(null, false)
+    expect(actual.turnOwner.finish).toHaveBeenCalledExactlyOnceWith('failed')
+    expect(actual.events).toEqual([{ kind: 'turn_completed', sessionId: 'session', payload: { senderUserId: 'actor', turnId: 'a'.repeat(64), reason: 'failed' } }])
+  })
+
+  it('records an upstream AbortError as a failure when the model yielded it without a confirmed Stop', async () => {
+    const upstream = Object.assign(new Error('private exception detail'), { name: 'AbortError' })
+    const actual = await evaluate(null, false, true, false, true, upstream)
     expect(actual.turnOwner.finish).toHaveBeenCalledExactlyOnceWith('failed')
     expect(actual.events).toEqual([{ kind: 'turn_completed', sessionId: 'session', payload: { senderUserId: 'actor', turnId: 'a'.repeat(64), reason: 'failed' } }])
   })

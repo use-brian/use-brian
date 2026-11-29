@@ -7,6 +7,7 @@ import type { ConfirmationResolver } from '@use-brian/agent-runtime/mcp/types.js
 import type { Message } from '@use-brian/agent-runtime/providers/types.js'
 import type { Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import type { PendingApproval, PendingApprovalsStore } from '../../db/pending-approvals-store.js'
+import { createInProcessRequester, createTestApp } from './helpers.js'
 
 describe('[COMP:api/brain-entry-edit] transient Brain tool policy', () => {
   const tool = (name: string, isReadOnly: boolean) => ({
@@ -107,6 +108,26 @@ describe('[COMP:api/chat-route] personal-only session admission', () => {
     const validation = source.slice(source.indexOf("if (requestedSessionAudience !== undefined"), source.indexOf('let requestedRoomResponseGroup:'))
     expect(validation).toContain("requestedSessionAudience !== 'personal'")
     expect(validation).toContain('!req.userId || !req.authSessionId || req.authVersion === undefined')
+  })
+})
+
+describe('[COMP:api/chat-route] input errors before the stream starts', () => {
+  it('returns a coded JSON refusal when the chat body or message has the wrong shape', async () => {
+    const request = createInProcessRequester(createTestApp('/api/chat', chatRoutes({} as never)))
+    const body = { message: { trim: 'Fictional private request marker' } }
+    for (const payload of [[], body]) {
+      const response = await request('/api/chat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+      expect(response.status).toBe(400)
+      expect(response.headers.get('content-type')).toContain('application/json')
+      expect(await response.json()).toEqual({
+        code: 'invalid_chat_input',
+        error: payload === body ? 'Chat message must be text.' : 'Send chat input as a JSON object.',
+      })
+    }
   })
 })
 
