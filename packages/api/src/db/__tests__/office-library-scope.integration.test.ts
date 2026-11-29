@@ -68,6 +68,21 @@ async function fixture(grantLifetimeMs=86_400_000,fieldSchema:unknown={}) {
 afterAll(async()=>{await getAppPool().end();await pool.end()})
 
 describe('[COMP:api/office-access] current Office library scopes (PG18)',()=>{
+  it('grants a current peer without widening self-only membership visibility',async()=>{
+    const f=await fixture(),foreign=randomUUID()
+    await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)',[foreign])
+    const hidden=()=>queryWithRLS(f.owner,'SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND user_id=$2',[f.workspaceId,f.editor])
+    expect((await hidden()).rows).toEqual([])
+    const grant={userId:f.owner,artifactId:f.artifact.id,workspaceId:f.workspaceId,targetUserId:f.editor,role:'edit' as const}
+    expect(await artifacts.setGrant(grant)).toBe(true)
+    expect((await artifacts.listGrants(f.owner,f.artifact.id)).find(row=>row.userId===f.editor)?.role).toBe('edit')
+    expect((await resolveOfficeAccess(f.editor,f.artifact.id))?.canEdit).toBe(true)
+    expect((await hidden()).rows).toEqual([])
+    expect(await artifacts.setGrant({...grant,targetUserId:foreign})).toBe(false)
+    await pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2',[f.workspaceId,f.editor])
+    expect(await artifacts.setGrant({...grant,role:'view'})).toBe(false)
+    expect(await resolveOfficeAccess(f.editor,f.artifact.id)).toBeNull()
+  })
   it('edits admitted template draft routing and appends a new version without changing the prior field schema',async()=>{
     const fields=Array.from({length:18},(_,index)=>({id:randomUUID(),name:`FIELD_${index}`,type:'plainText',targetIds:[randomUUID()],required:false,locked:false,repeating:false,minItems:0,maxItems:1,maxLength:100_000}))
     const f=await fixture(86_400_000,fields)

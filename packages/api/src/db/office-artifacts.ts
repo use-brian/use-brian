@@ -469,13 +469,16 @@ export function createOfficeArtifactStore(db: OfficeDbQuery = defaultOfficeDbQue
     },
 
     async setGrant(params: { userId: string; artifactId: string; workspaceId: string; targetUserId: string; role: 'view' | 'comment' | 'edit' | 'deny'; reason?: string }): Promise<boolean> {
+      // Membership rows are self-only. The existing credential-aware reference
+      // predicate checks a peer's current membership without exposing their row;
+      // artifact/grant mutation RLS still owns permission to grant the role.
       const result=await db<{artifactId:string}>(params.userId, `
         INSERT INTO office_artifact_grants
           (artifact_id, workspace_id, user_id, role, granted_by, elevation_reason)
-        SELECT a.id,a.workspace_id,target.user_id,$4,$5,$6
+        SELECT a.id,a.workspace_id,$3::uuid,$4,$5,$6
           FROM office_artifacts a
-          JOIN workspace_members target ON target.workspace_id=a.workspace_id AND target.user_id=$3
-         WHERE a.id=$1 AND a.workspace_id=$2 AND a.owner_user_id<>target.user_id
+         WHERE a.id=$1 AND a.workspace_id=$2 AND a.owner_user_id<>$3::uuid
+           AND application_member_reference_exists(a.workspace_id,$3::uuid)
         ON CONFLICT (artifact_id, user_id) DO UPDATE SET
           role = EXCLUDED.role, granted_by = EXCLUDED.granted_by,
           elevation_reason = EXCLUDED.elevation_reason,
