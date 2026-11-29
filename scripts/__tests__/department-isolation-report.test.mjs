@@ -24,7 +24,8 @@ function receipts(profile = 'full', calendarWorkload = 'extended') {
     const shard = parseShard(`${index}/${total}`)
     const suites = suitesForShard(shard, profile).map(suite => ({ id: suite.id, testFiles: [...suite.testFiles], executionError: null }))
     const assertions = suites.flatMap(suite => suite.testFiles.flatMap(testFile => {
-      const titles = testFile === TELEGRAM_DISPATCH_ACCEPTANCE.testFile ? TELEGRAM_DISPATCH_ACCEPTANCE.titles : [
+      const titles = testFile === TELEGRAM_DISPATCH_ACCEPTANCE.testFile
+        ? TELEGRAM_DISPATCH_ACCEPTANCE.scenarioIds.map(id => `fixture coverage [scenario:${id}]`) : [
         suite.id === 'recovered-calendar-history' && calendarWorkload === 'compact'
           ? 'recovered Telegram Calendar continuation (compact) fixture coverage' : 'fixture coverage',
       ]
@@ -138,6 +139,11 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
       writeFileSync(join(root, path), data)
       sourceHashes[path] = createHash('sha256').update(data).digest('hex')
     }
+    const baseTool = 'packages/core/src/tools/base/future-public-reader.ts'
+    const baseToolContent = 'export const fixtureReader = true\n'
+    mkdirSync(dirname(join(root, baseTool)), { recursive: true })
+    writeFileSync(join(root, baseTool), baseToolContent)
+    sourceHashes[baseTool] = createHash('sha256').update(baseToolContent).digest('hex')
     mkdirSync(join(root, 'packages/api/migrations'), { recursive: true })
     const options = { cwd: root, env: cleanRuntimeEnvironment(process.env), encoding: 'utf8' }
     const git = args => execFileSync('git', args, options).trim()
@@ -160,6 +166,11 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
     assert.equal(merged.calendarWorkload, 'compact')
     assert.equal(merged.profileAccepted, true)
     assert.deepEqual(merged.shardTimings, acceptanceShards('current').map(shard => ({ shard, ...timing })))
+    writeFileSync(join(root, baseTool), 'export const fixtureReader = false\n')
+    const changedTool = spawnSync(process.execPath, args, options)
+    assert.equal(changedTool.status, 1)
+    assert.match(changedTool.stderr, /Acceptance sourceHashes mismatch/)
+    writeFileSync(join(root, baseTool), baseToolContent)
     rmSync(join(directory, 'department-isolation-1.json'))
     const missing = spawnSync(process.execPath, args, options)
     assert.equal(missing.status, 1)
@@ -266,6 +277,8 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
     owner.assertions.push(selected, selected)
     assert.throws(() => mergeAcceptanceReports(reports, metadata, 'current'), /incomplete or failed/)
     owner.assertions.pop()
+    selected.title = selected.title.replace('fixture coverage', 'New wording for the same case')
+    selected.fullName = selected.title
     assert.equal(mergeAcceptanceReports(reports, metadata, 'current').profileAccepted, true)
   })
 

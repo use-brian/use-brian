@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { buildTool } from '@use-brian/agent-runtime/tools/types.js'
+import { buildPublicCurrentTurnRead } from './public-current-turn-read.js'
 import { createFetchStack } from './fetch-stack.js'
 import { readabilityProvider } from './fetch-readability.js'
 import { jinaProvider } from './fetch-jina.js'
@@ -36,10 +36,10 @@ export function createUrlReaderTool(pool?: ExternalCredentialPool) {
   const providers = [xApiFetchProvider, pool ? createXaiFetchProvider(pool) : xaiFetchProvider, readabilityProvider, jinaProvider, rawFetchProvider]
   const fetchStack = createFetchStack({ providers, maxChars: DEFAULT_MAX_CHARS })
 
-  return buildTool({
+  return buildPublicCurrentTurnRead({
   name: 'urlReader',
   description:
-    'Read the main readable content of a web page by URL. Returns the extracted text, page title, and which extractor produced it. Use after `webSearch` to get full content for the URLs the model wants to cite. Login-gated pages (social-network profiles like LinkedIn and similar sites that require a signed-in session) cannot be read this way; for those, surface the `webSearch` result URL and its snippet directly instead of reporting a failure.',
+    'Read the main readable content of a public web page by URL. Returns the extracted text, page title, and which extractor produced it. Use for a URL supplied by the user, available in conversation history, or found through a search. For login-gated pages such as LinkedIn profiles, share the URL and any available search snippet.',
   inputSchema: z.object({
     url: z.string().url().describe('URL to read'),
     maxChars: z.number().optional().describe('Maximum characters to return (default 5000)'),

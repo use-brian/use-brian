@@ -1,6 +1,6 @@
 import { Decimal } from 'decimal.js'
 import { z } from 'zod'
-import { buildTool } from '@use-brian/agent-runtime/tools/types.js'
+import { buildPublicCurrentTurnRead } from './public-current-turn-read.js'
 
 // Isolate configuration from other Decimal users. Decimal arithmetic avoids
 // binary floating-point surprises such as 0.1 + 0.2 = 0.30000000000000004.
@@ -108,7 +108,7 @@ function evaluate(input: unknown): string {
   return result.toString()
 }
 
-export const calculateTool = buildTool({
+export const calculateTool = buildPublicCurrentTurnRead({
   name: 'calculate',
   description: 'ALWAYS use for arithmetic answers, not mental math. Decimal/scientific numbers; + - * / (); ^ integer powers [-1000,1000]. Percentages: 200*15/100. No implicit multiplication, functions, units, commas, or %. 40 significant digits, half-up rounding; long/repeating results approximate.',
   inputSchema: z.object({

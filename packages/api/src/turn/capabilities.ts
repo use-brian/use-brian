@@ -30,6 +30,7 @@ import type { ConnectorResumeTarget, Tool, ToolContext } from '@use-brian/agent-
 import { missingToolCapability } from '@use-brian/agent-runtime/tools/capability-gate.js'
 import { mailboxGetMessageInput, mailboxSearchInput } from '@use-brian/core/tools/base/mailbox.js'
 import { knowledgeSearchInput } from '@use-brian/core/tools/base/knowledge.js'
+import { ownsPublicCurrentTurnRead } from '@use-brian/core/tools/base/public-current-turn-read.js'
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_SEARCH_TOOL } from '../chat-archive/tool-catalog.js'
 import { retainInitialReadEvidence } from './initial-read-authority.js'
@@ -63,23 +64,31 @@ export type InitialReadCapabilities = () => Promise<TurnCapabilityRequest | null
 export type InitialMailboxCapabilities = InitialReadCapabilities
 export type InitialChatArchiveReads = { assertRecipientCurrent: () => Promise<void>; onRead: () => void }
 
-const CURRENT_TURN_TOOLS = ['webSearch', 'urlReader', 'calculate']
 const INITIAL_CHAT_ARCHIVE_TOOLS = [CHAT_ARCHIVE_CHANNELS_TOOL.name, CHAT_ARCHIVE_SEARCH_TOOL.name]
+
+function allowsInitialDirectRead(tool: Tool): boolean {
+  return tool.isReadOnly && !tool.hiddenFromModel && !tool.deferredSchemaOnly
+    && !missingToolCapability(tool) && !tool.requiresConfirmation
+    && !tool.resolveConfirmation && !tool.resolveToolCall
+}
 
 function initialDirectReads(candidates: ReadonlyMap<string, Tool>, names: readonly string[]): Tool[] {
   const tools: Tool[] = []
   for (const name of names) {
     const tool = candidates.get(name)
-    if (tool && tool.name === name && tool.isReadOnly && !tool.hiddenFromModel
-      && !tool.deferredSchemaOnly && !missingToolCapability(tool)
-      && !tool.requiresConfirmation && !tool.resolveConfirmation && !tool.resolveToolCall) tools.push(tool)
+    if (tool && tool.name === name && allowsInitialDirectRead(tool)) tools.push(tool)
   }
   return tools
 }
 
 /** Select the already registered reads that need no private context or capability lookup. */
 export function initialCurrentTurnTools(candidates: ReadonlyMap<string, Tool>): Tool[] {
-  return initialDirectReads(candidates, CURRENT_TURN_TOOLS)
+  const reads: Tool[] = []
+  for (const [name, tool] of candidates) {
+    if (tool.name === name && ownsPublicCurrentTurnRead(tool) && allowsInitialDirectRead(tool)
+      && !tool.confirmationMode && !tool.acceptsToolCatalog) reads.push(tool)
+  }
+  return reads
 }
 
 /** The channel adapter has bound this direct destination to the verified speaker. */

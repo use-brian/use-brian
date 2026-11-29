@@ -20,6 +20,9 @@ export function parseShard(value) {
   return { index, total }
 }
 
+// Vitest's JSON reporter carries the fixture's scenario ID in its display title.
+export const telegramDispatchAcceptancePattern = `\\[scenario:(${TELEGRAM_DISPATCH_ACCEPTANCE.scenarioIds.join('|')})\\]$`
+
 const nativeGroups = [
   ['derived-store', 'kernel', 'runtime-kernel', 'strict-intake', 'ui', 'compatibility'],
   ['access-store', 'entrypoints', 'ingest-application-replay'],
@@ -143,7 +146,8 @@ export function createAcceptanceReport({ metadata, suites, assertions, foundatio
         && suite.testFiles.every(file => actual.some(assertion => assertion.testFile === file))
         && (!suite.testFiles.includes(TELEGRAM_DISPATCH_ACCEPTANCE.testFile)
           || isDeepStrictEqual(actual.filter(assertion => assertion.testFile === TELEGRAM_DISPATCH_ACCEPTANCE.testFile)
-            .map(assertion => assertion.title).sort(), [...TELEGRAM_DISPATCH_ACCEPTANCE.titles].sort()))
+            .map(assertion => assertion.title?.match(telegramDispatchAcceptancePattern)?.[1]).sort(),
+          [...TELEGRAM_DISPATCH_ACCEPTANCE.scenarioIds].sort()))
     })
   return {
     ...metadata,

@@ -11,6 +11,8 @@ import { z } from 'zod'
 import type { LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
 import { createExecutionContext, executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { buildTool, type CurrentAuthorityBoundary, type Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { createBaseTools } from '@use-brian/core/tools/base/index.js'
+import { buildPublicCurrentTurnRead } from '@use-brian/core/tools/base/public-current-turn-read.js'
 const mocks = vi.hoisted(() => ({ surface: vi.fn(), resume: vi.fn(), bind: vi.fn() }))
 vi.mock('../lease.js', async importOriginal => ({ ...await importOriginal<typeof import('../lease.js')>(),
   takeTurnLease: vi.fn(async () => ({ taken: true, token: 'roster-token', turnId: 'd'.repeat(64) })),
@@ -23,6 +25,7 @@ vi.mock('../../context-scope/agent-access-tools.js', async importOriginal => {
     mocks.bind([...args[0].keys()]); return real.bindToolsToAgentAccess(...args) } }
 })
 import { openAssistantTurn, type AssistantTurn } from '../kernel.js'
+import { initialCurrentTurnTools } from '../capabilities.js'
 import { CONNECTOR_PREPARATION_UNAVAILABLE } from '../../mcp/discovery-diagnostics.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
 
@@ -44,6 +47,53 @@ function readTool(name = 'baseRead') {
   return buildTool({ name, description: `Fictional ${name}`, inputSchema: z.object({}).passthrough(), isReadOnly: true,
     async execute() { calls.push(name); return { data: name } } })
 }
+
+describe('initial current-turn reads', () => {
+  function publicRead(name: string) {
+    return buildPublicCurrentTurnRead({ name, description: 'Fictional public read', inputSchema: z.object({}),
+      isReadOnly: true, async execute() { return { data: 'public' } } })
+  }
+
+  it('selects the original built-ins and a newly declared public read from the available roster', () => {
+    const roster = createBaseTools({})
+    const futureReader = publicRead('fixturePublicRead')
+    roster.set(futureReader.name, futureReader)
+    expect(initialCurrentTurnTools(roster)).toEqual([roster.get('webSearch'), roster.get('urlReader'), roster.get('calculate'), futureReader])
+    expect(initialCurrentTurnTools(new Map([['getTime', roster.get('getTime')!]]))).toEqual([])
+  })
+
+  it('refuses a same-name replacement, copied or changed implementations, and registration under an alias', () => {
+    const original = publicRead('calculate')
+    const lookalike = { ...readTool('webSearch'), publicCurrentTurnRead: true }
+    const changedImplementation = publicRead('changedImplementation')
+    changedImplementation.execute = async () => ({ data: 'private' })
+    const changedSchema = publicRead('changedSchema')
+    changedSchema.inputSchema = z.object({ privateId: z.string() })
+    const renamed = publicRead('beforeRename')
+    renamed.name = 'afterRename'
+    expect(initialCurrentTurnTools(new Map<string, Tool>([
+      [lookalike.name, lookalike], [original.name, { ...original }],
+      [changedImplementation.name, changedImplementation], [changedSchema.name, changedSchema],
+      [renamed.name, renamed], ['alias', publicRead('actualName')],
+    ]))).toEqual([])
+  })
+
+  it.each<Partial<Tool>>([
+    { isReadOnly: false },
+    { hiddenFromModel: true },
+    { deferredSchemaOnly: true },
+    { acceptsToolCatalog: true },
+    { requiresCapability: 'fixture_grant' },
+    { requiresConfirmation: true },
+    { resolveConfirmation: async () => false },
+    { confirmationMode: 'durable_attended' },
+    { resolveToolCall: () => undefined },
+  ])('keeps the ordinary gate for %o on a declared public read', metadata => {
+    const tool = Object.assign(publicRead('fixturePublicRead'), metadata)
+    expect(initialCurrentTurnTools(new Map([[tool.name, tool]]))).toEqual([])
+  })
+})
+
 async function fixture() {
   const abort = new AbortController()
   const authority: CurrentAuthorityBoundary = { assertCurrent: vi.fn(async () => {}), execute: vi.fn(async operation => operation()) }

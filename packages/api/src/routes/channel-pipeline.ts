@@ -3082,27 +3082,15 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const initialPrompt = buildSplitSystemPrompt({ ...channelPrompt, memoryContext: '' })
     const initialContext = [initialPrompt.privateRuntimeContext, ...channelPolicy]
     const historyRecipientCurrent = params.telegramHistoryRecipientCurrent
-    const topicMarker = (replyRaw as { reply_to_message?: { forum_topic_created?: unknown } } | null | undefined)
-      ?.reply_to_message?.forum_topic_created
-    const telegramQuoteId = channelType === 'telegram' && replyToMessageId != null && !topicMarker ? String(replyToMessageId) : undefined
-    const hasConversationReference = questionAnswer !== undefined || (channelType === 'telegram' ? telegramQuoteId !== undefined : replyToMessageId != null)
-      || params.realtimeThreadTarget || params.providerVisibleContext
-    if (hasConversationReference) {
-      initialContext.push(channelType === 'telegram'
-        ? `This message has a conversation reference. Call ${CONVERSATION_CONTEXT_TOOL} to read the retained reply before answering. Use the retained quote to identify the source, then use any available lookup tools. Request full mode for attachments, additional history context, or tools still missing.`
-        : 'This message has a conversation reference. Request conversation context to resolve it before answering.')
-    }
-    const currentMessage = bindScopeSources<Message>({ role: 'user', content: userContentBlocks },
-      storedUserSource && enrollAuthoredSource ? [storedUserSource] : [])
-    const runtimeSystemContext = formatPrivateRuntimeContext(initialContext.filter(Boolean).join('\n\n'))
-    const userVisibleContext = initialPrompt.userVisibleContext
     let telegramHistory: TurnRunPreparationInput['telegramHistory']
     if (channelType === 'telegram') {
+      const topicMarker = (replyRaw as { reply_to_message?: { forum_topic_created?: unknown } } | null | undefined)
+        ?.reply_to_message?.forum_topic_created
       let source: TelegramHistorySource
       if (privateRecording) {
         source = { kind: 'unavailable' }
       } else if (nativeTranscriptAuthority) {
-        source = { kind: 'native', authority: nativeTranscriptAuthority, verifyGroupContinuation: !!telegramKnowledgeGroup(executionContext) }
+        source = { kind: 'native', authority: nativeTranscriptAuthority, groupCredential: telegramKnowledgeGroup(executionContext) }
       } else {
         source = {
           kind: 'stored', sessionId: session.id,
@@ -3113,28 +3101,37 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       }
       const isSameRecipientDirect = !isGroupChat && !room && session.userId === userId
         && turnPolicy.deliveryCeiling.recipientType === 'individual'
-      const canUseQuotedReads = telegramQuoteId !== undefined && senderIsWorkspaceMember && isIdentified && !isolatedAudience
-        && questionAnswer === undefined && !params.realtimeThreadTarget && !params.providerVisibleContext
-        && (isGroupChat ? !!telegramKnowledgeGroup(executionContext) : isSameRecipientDirect && !!historyRecipientCurrent)
       telegramHistory = {
-        source,
-        quotedReadCandidates: canUseQuotedReads ? tools : undefined,
+        source: { ...source, linkedSpeaker: historyRecipientCurrent ? {
+          isCurrent: historyRecipientCurrent, isRecipient: isSameRecipientDirect && isIdentified,
+        } : undefined },
         window: {
           beforeSequence: userMessageRow.sequenceNum,
-          quoteId: telegramQuoteId,
+          quoteId: replyToMessageId != null && !topicMarker ? String(replyToMessageId) : undefined,
           includeUnaddressedDialogue: isSameRecipientDirect,
         },
-        assertRecipient: historyRecipientCurrent ? async () => {
-          if (!await historyRecipientCurrent()) throw new AuthorityChangedError(false)
-        } : undefined,
         bindSelection: selection => { recentTextSelection = selection },
         onReadTiming: ms => timing.add('context_recent_text', ms),
       }
     }
+    const requiresFullContext = questionAnswer !== undefined || params.realtimeThreadTarget || params.providerVisibleContext
+      || (!telegramHistory && replyToMessageId != null)
+    const conversationReference = requiresFullContext ? 'context'
+      : telegramHistory?.window.quoteId !== undefined ? 'message' : undefined
+    if (conversationReference) {
+      initialContext.push(telegramHistory
+        ? `This message has a conversation reference. Call ${CONVERSATION_CONTEXT_TOOL} to read the retained reply before answering. Use the retained quote to identify the source, then use any available lookup tools. Request full mode for attachments, additional history context, or tools still missing.`
+        : 'This message has a conversation reference. Request conversation context to resolve it before answering.')
+    }
+    const currentMessage = bindScopeSources<Message>({ role: 'user', content: userContentBlocks },
+      storedUserSource && enrollAuthoredSource ? [storedUserSource] : [])
+    const runtimeSystemContext = formatPrivateRuntimeContext(initialContext.filter(Boolean).join('\n\n'))
+    const userVisibleContext = initialPrompt.userVisibleContext
     await turnOwner.prepareRun({
       systemPrompt: initialPrompt.stablePrompt,
       messages: [currentMessage],
-      candidateTools: senderIsWorkspaceMember && !isolatedAudience && !hasConversationReference ? tools : new Map(),
+      candidateTools: senderIsWorkspaceMember && !isolatedAudience ? tools : new Map(),
+      conversationReference,
       trustedContributions: [{ name: 'runtime', content: runtimeSystemContext }],
       userVisibleContributions: [{ name: 'turn', content: userVisibleContext }],
       initialChatArchiveReads: channelType === 'telegram' && !isGroupChat && isIdentified
@@ -3145,7 +3142,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
         : undefined,
       initialKnowledgeCapabilities: createConnectorCapabilityRequest && knowledgeStore && senderIsWorkspaceMember
-        && isIdentified && !isolatedAudience && !hasConversationReference
+        && isIdentified && !isolatedAudience && !conversationReference
         && executionContext.ownership.kind === 'workspace' && executionContext.identity.kind === 'attended'
         && executionContext.identity.principal.kind === 'workspace_member'
         && executionContext.identity.principal.authenticationKind === 'verified_channel'

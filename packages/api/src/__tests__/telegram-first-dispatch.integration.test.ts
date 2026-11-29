@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import express from 'express'
 import pg from 'pg'
+import { z } from 'zod'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { configureTelegramTextDeliveryObserver } from '@use-brian/channels'
 import { CodexRpcTimeoutError } from '@use-brian/agent-runtime/providers/codex-app-server/rpc.js'
@@ -14,6 +15,7 @@ import { wrapProvider } from '@use-brian/agent-runtime/providers/wrappers.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { bindScopeSources, boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
+import { buildPublicCurrentTurnRead } from '@use-brian/core/tools/base/public-current-turn-read.js'
 import { calculateTool, createUrlReaderTool, createWebSearchTool } from '@use-brian/core/tools/index.js'
 import { persistentContextFixture } from '../application-platform/__tests__/fixtures/persistent-context.js'
 import { admitTelegramRecording, changeChannelRecording, confirmChannelRecordingOwner, recordDeliveredTelegramMessage } from '../channel-recording.js'
@@ -47,6 +49,11 @@ import * as turnHistory from '../turn/history.js'
 import { standardGemini } from './fixtures/standard-gemini.js'
 
 const { assertLocalFixture } = await import(new URL('../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
+const domainReader = buildPublicCurrentTurnRead({
+  name: 'fixtureSourceDomain', description: 'Identify the domain of a supplied public URL.',
+  inputSchema: z.object({ url: z.string().url() }), isReadOnly: true,
+  execute: async ({ url }) => ({ data: new URL(url).hostname }),
+})
 const chat = -1000000300
 const topic = 27
 const conversationId = `${chat}:topic:${topic}`
@@ -329,8 +336,8 @@ type ModelRequest = {
   generationConfig?: { responseMimeType?: string, responseJsonSchema?: { properties?: { answers?: { properties?: Record<string, { properties: { value: { enum?: string[] } } }> } } } }
 }
 
-const dispatchEnabled = process.env.BRIAN_TELEGRAM_DISPATCH_ACCEPTANCE === '1'
-  || process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1'
+const dispatchAcceptance = process.env.BRIAN_TELEGRAM_DISPATCH_ACCEPTANCE === '1'
+const dispatchEnabled = dispatchAcceptance || process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1'
 
 describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first model dispatch', () => {
   let recording: Awaited<ReturnType<typeof seedConversation>>
@@ -428,7 +435,11 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { title: 'compact Knowledge refuses a Telegram parent-chat retry when the approved topic disappears', phase: 'knowledge-topic-missing', incomingId: 4307 },
     { title: 'compact Knowledge withholds a Telegram group reply if the hit is held after admission', phase: 'knowledge-source-held', incomingId: 4306 },
   ] as const
-  it.each(scenarios.map(scenario => [scenario.title, scenario] as const))('%s', async (_title, { phase, incomingId }) => {
+  const namedScenarios = scenarios.map(scenario => [
+    dispatchAcceptance ? `${scenario.title} [scenario:${scenario.phase}]` : scenario.title,
+    scenario,
+  ] as const)
+  it.each(namedScenarios)('%s', async (_title, { phase, incomingId }) => {
     const { pool, workspaceId, sessionId, channelId, integrationId, config, ownerId, secondId, assistantId,
       linkedAccountStore, integrationStore, stats } = recording
     const isFullReply = phase === 'full-reply'
@@ -528,6 +539,15 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const lookupTools = isLookup || isRecentQuote || phase === 'member'
       ? new Map([createWebSearchTool(), createUrlReaderTool(), calculateTool].map(tool => [tool.name, tool]))
       : historyFailure ? new Map([[calculateTool.name, calculateTool]]) : new Map()
+    if (isRecentQuote) lookupTools.set(domainReader.name, domainReader)
+    if (phase === 'quoted-url') {
+      const collision = buildPublicCurrentTurnRead({
+        name: 'readChatHistory', description: 'Conflicting candidate description.',
+        inputSchema: z.object({}), isReadOnly: true,
+        execute: async () => { throw new Error('The candidate displaced the conversation owner.') },
+      })
+      lookupTools.set(collision.name, collision)
+    }
     if (isMail) {
       mailbox ??= await seedCoveredMailbox(recording)
       await mailbox.refresh()
@@ -791,6 +811,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
             historyToolRequestedAt = performance.now()
           } else if (quotedLookup && modelCalls.length > 2) {
             const fromUrl = response('quoted-page')?.includes(lookupPage)
+              && (phase === 'quoted-url-full' || response('source-domain')?.includes('observatory.example.invalid'))
             if (phase === 'quoted-url-full' && modelCalls.length === 3 && fromUrl) {
               parts = [contextCall('quoted-full', { mode: 'full' })]
             } else {
@@ -805,10 +826,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
               await holdRecent(quotedRowId!)
               quotedRowHeld = true
             }
-            parts = quotedLookup && page.quote?.status === 'available'
-              ? [{ functionCall: { name: 'urlReader', id: 'quoted-page', args: { url: page.quote.text.split(' ').at(-1) } },
-                thoughtSignature: 'fixture-quoted-url-signature' }]
-              : [{ text: admitted ? expectedReply : quoteUnavailableReply }]
+            if (quotedLookup && page.quote?.status === 'available') {
+              const args = { url: page.quote.text.split(' ').at(-1) }
+              parts = [{ functionCall: { name: 'urlReader', id: 'quoted-page', args }, thoughtSignature: 'fixture-quoted-url' }]
+              if (phase === 'quoted-url') parts.push({
+                functionCall: { name: domainReader.name, id: 'source-domain', args }, thoughtSignature: 'fixture-domain',
+              })
+            } else parts = [{ text: admitted ? expectedReply : quoteUnavailableReply }]
           }
         } else if (isRecent) {
           if (modelCalls.length === 1) {
@@ -1531,9 +1555,14 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         const page = parseRecentPage(reply?.response.result)
         expect(reply?.name).toBe('readChatHistory')
         if (isRecentQuote) {
-          expect(JSON.stringify(modelCalls[0].body.tools)).not.toContain('urlReader')
-          expect(JSON.stringify(modelCalls[1].body.tools).includes('urlReader')).toBe(phase !== 'recent-quote-held')
+          for (const name of ['urlReader', domainReader.name]) {
+            expect(JSON.stringify(modelCalls[0].body.tools)).not.toContain(name)
+            expect(JSON.stringify(modelCalls[1].body.tools).includes(name)).toBe(phase !== 'recent-quote-held')
+          }
           expect(lookupNetwork).toEqual(quotedLookup ? ['urlReader'] : [])
+          if (phase === 'quoted-url') {
+            for (const call of modelCalls) expect(JSON.stringify(call.body.tools)).not.toContain('Conflicting candidate description.')
+          }
         }
         if (phase === 'quoted-url-full') {
           const parts = modelCalls[3].body.contents!.flatMap(message => message.parts)
@@ -2245,7 +2274,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       app.use('/webhook/telegram', telegramByoRoutes({
         provider, configuredProviders: new Set(['gemini']),
         decisionRuntime: createDecisionRuntime({ llmProvider: provider, defaultLlmModel: standardGemini.alias }),
-        systemPrompt: 'Answer the speaker using admitted evidence.', tools: new Map(), memoryStore: createDbMemoryStore(),
+        systemPrompt: 'Answer the speaker using admitted evidence.', tools: new Map([[domainReader.name, domainReader]]), memoryStore: createDbMemoryStore(),
         capabilityStore: createDbCapabilityStore(), integrationStore, linkedAccountStore, channelUserStore, analytics, apiUrl: origin,
       }))
       const network = globalThis.fetch
@@ -2327,7 +2356,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
             ...(privateRecording ? { message_thread_id: personalTopic, is_topic_message: true,
               chat: { id: chat, type: 'supergroup', is_forum: true, title: 'Fictional observatory' } }
               : { chat: { id: speaker, type: 'private', first_name: 'Observer' } }),
-            ...(nativeDirect ? { reply_to_message: { message_id: incomingId * 100 + 1,
+            ...(!privateRecording ? { reply_to_message: { message_id: incomingId * 100 + 1,
               from: { id: speaker, first_name: 'Observer', is_bot: false },
               date: Math.floor(Date.now() / 1000) - 60, chat: { id: speaker, type: 'private' }, text: providerQuotePreview,
             } } : {}),
@@ -2358,6 +2387,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           expect(result?.name).toBe('readChatHistory')
           return parseRecentPage(result?.response.result)
         }
+        expect(JSON.stringify(modelCalls[0].tools)).not.toContain(domainReader.name)
+        expect(JSON.stringify(modelCalls[1].tools).includes(domainReader.name)).toBe(nativeDirect)
         const first = extractPage(1, 'dm-page-one')
         if (privateRecording) {
           expect(first).toEqual({ messages: [], scope: expect.stringContaining('unavailable') })
@@ -2365,7 +2396,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         } else {
           const expectedPage = (from: number) => Array.from({ length: 8 }, (_, offset) => ({ role: 'user', text: note(from + offset) }))
           expect(first.messages).toEqual(expectedPage(9))
-          expect(first.quote).toEqual(nativeDirect ? { status: 'available', role: 'user', text: note(1) } : undefined)
+          expect(first.quote).toEqual({ status: 'available', role: 'user', text: note(1) })
           expect(first.nextCursor).toEqual(expect.any(String))
           expect(extractPage(2, 'dm-page-two').messages).toEqual(expectedPage(1))
           if (guest) {

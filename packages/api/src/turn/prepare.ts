@@ -40,12 +40,11 @@ export type BoundTelegramHistorySelection = {
 export type TurnRunPreparationInput = TurnRunFrame & {
   /** With discovery, only the current-turn reads eligible on this surface enter the initial roster. */
   contextDiscovery?: (signal: AbortSignal) => Promise<DiscoveredTurnFrame>
+  /** A retained message can satisfy its own reference. Other context requires full discovery. */
+  conversationReference?: 'message' | 'context'
   telegramHistory?: {
     source: TelegramHistorySource
-    /** Current-turn reads to offer once the exact quoted message is admitted. */
-    quotedReadCandidates?: ReadonlyMap<string, Tool>
     window: TelegramTextWindow
-    assertRecipient?(): Promise<void>
     bindSelection(selection: BoundTelegramHistorySelection): void
     onReadTiming?(milliseconds: number): void
   }

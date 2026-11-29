@@ -51,6 +51,7 @@ import { configureBriefTurnContext, type BriefTurn, type BriefTurnResolver } fro
 import { createWorkspaceCustomLlmResolver, type ResolvedWorkspaceCustomLlm, type WorkspaceCustomLlmResolver } from '../../custom-llm-runtime.js'
 import type { WorkspaceCustomLlmEndpointStore } from '../../db/workspace-custom-llm-endpoints.js'
 import { createWorkerManager } from '@use-brian/core/workers/worker.js'
+import { buildPublicCurrentTurnRead } from '@use-brian/core/tools/base/public-current-turn-read.js'
 
 const identity = { workspace: '00000000-0000-4000-8000-000000000040', assistant: 'fixture-assistant', user: 'fixture-user', session: 'fixture-run-session' }
 const owners: AssistantTurn[] = [], pending: (() => void)[] = []
@@ -123,9 +124,15 @@ async function fixture(options: { assertCurrent?: () => Promise<void>; lane?: 'w
   return { owner, abort, authority, assertCurrent, execution, context, captured, main }
 }
 const readCalls: string[] = []
+function readToolDefinition(name: string, label: string) {
+  return { name, description: `Fictional ${label} read`, inputSchema: z.object({}).passthrough(), isReadOnly: true as const,
+    async execute() { readCalls.push(label); return { data: { from: label } } } }
+}
 function readTool(name = 'readThing', label = 'original') {
-  return buildTool({ name, description: `Fictional ${label} read`, inputSchema: z.object({}).passthrough(), isReadOnly: true,
-    async execute() { readCalls.push(label); return { data: { from: label } } } })
+  return buildTool(readToolDefinition(name, label))
+}
+function publicReadTool(name: string, label = name) {
+  return buildPublicCurrentTurnRead(readToolDefinition(name, label))
 }
 function writeTool() {
   return buildTool({ name: 'writeThing', description: 'Fictional write', inputSchema: z.object({}).passthrough(), isReadOnly: false,
@@ -189,22 +196,22 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
   })
 
   it.each(['web', 'channel'] as const)('uses admitted current-turn tools on %s before history is needed', async lane => {
-    const scripted = capturingProvider(['webSearch', 'urlReader', 'calculate'], undefined, 'end_turn')
+    const publicReads = ['webSearch', 'urlReader', 'calculate', 'publicFixtureReader']
+    const scripted = capturingProvider(publicReads, undefined, 'end_turn')
     const f = await fixture({ lane, provider: scripted.provider })
     const message: Message = { role: 'user', content: 'Use current public figures to calculate the difference.' }
     const discover = vi.fn(async () => { throw new Error('Unexpected history load') })
-    const candidates = [readTool('webSearch', 'public search'), readTool('urlReader', 'public page'),
-      readTool('calculate', 'calculation'), readTool('privateWorkspaceRead'), writeTool()]
+    const candidates = [...publicReads.map(name => publicReadTool(name)), readTool('privateWorkspaceRead'), writeTool()]
     await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [message],
       candidateTools: new Map(candidates.map(tool => [tool.name, tool])), contextDiscovery: discover })
-    await expect(f.owner.run({ loop: { ...owned(f.context), maxTurns: 4 }, sink: { kind: 'adapter' } }))
+    await expect(f.owner.run({ loop: { ...owned(f.context), maxTurns: publicReads.length + 1 }, sink: { kind: 'adapter' } }))
       .resolves.toMatchObject({ finalText: 'Fictional prepared answer.' })
     expect(discover).not.toHaveBeenCalled()
     expect(scripted.captured).toHaveLength(1)
     const [session] = scripted.captured
-    expect(toolNames(session)).toEqual(['readChatHistory', 'webSearch', 'urlReader', 'calculate'])
+    expect(toolNames(session)).toEqual(['readChatHistory', ...publicReads])
     expect(session.sends[0]).toEqual([message])
-    expect(session.sends.slice(1)).toMatchObject(['webSearch', 'urlReader', 'calculate'].map((name, index) => [
+    expect(session.sends.slice(1)).toMatchObject(publicReads.map((name, index) => [
       { role: 'user', content: [{ type: 'tool_result', name,
         toolUseId: index ? `fixture-call-${index}` : 'fixture-call' }] },
     ]))
@@ -215,7 +222,7 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     const discover = vi.fn(async () => { throw new Error('Unexpected history load') })
     await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'Check the room search form at the supplied URL.' }],
       candidateTools: new Map([
-        ['urlReader', readTool('urlReader')],
+        ['urlReader', publicReadTool('urlReader')],
         ['browserNavigate', { ...writeTool(), name: 'browserNavigate', requiresCapability: 'computer' }],
       ]), contextDiscovery: discover })
     await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
@@ -231,9 +238,9 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     const discover = vi.fn(async () => { throw new Error('Unexpected history load') })
     await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'Answer from this request.' }],
       candidateTools: new Map([
-        ['webSearch', { ...readTool('webSearch'), requiresCapability: 'fixture-grant' }],
-        ['urlReader', { ...readTool('urlReader'), hiddenFromModel: true }],
-        ['calculate', { ...readTool('calculate'), resolveConfirmation: async () => true }],
+        ['webSearch', buildPublicCurrentTurnRead({ ...readToolDefinition('webSearch', 'search'), requiresCapability: 'fixture-grant' })],
+        ['urlReader', buildPublicCurrentTurnRead({ ...readToolDefinition('urlReader', 'page'), hiddenFromModel: true })],
+        ['calculate', buildPublicCurrentTurnRead({ ...readToolDefinition('calculate', 'arithmetic'), resolveConfirmation: async () => true })],
       ]), contextDiscovery: discover })
     await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
     expect(toolNames(f.captured[0])).toEqual(['readChatHistory'])
@@ -348,7 +355,7 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     const bindSelection = vi.fn(), discover = vi.fn()
     await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'Continue our discussion.' }],
       candidateTools: new Map(), contextDiscovery: discover,
-      telegramHistory: { source:{kind:'native',authority:{execution:f.execution,accumulator:scopeAccumulator},verifyGroupContinuation:false},
+      telegramHistory: { source:{kind:'native',authority:{execution:f.execution,accumulator:scopeAccumulator}},
         window:{beforeSequence:3},bindSelection } })
 
     const receipts: Extract<ContentBlock, { type: 'tool_result' }>[] = []
