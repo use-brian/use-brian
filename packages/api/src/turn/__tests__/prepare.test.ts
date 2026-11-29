@@ -330,6 +330,59 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     expect(scripted.captured[0].sends).toHaveLength(1)
   })
 
+  it.each([
+    { need: 'missing_tool' },
+    { need: 'attachment', target: ' ' },
+    { target: 'Earlier meeting agenda' },
+    { mode: 'full', need: 'conversation_text' },
+    { need: 'referenced_material', target: 'Full meeting agenda', cursor: '00000000-0000-4000-8000-000000000007' },
+  ])('returns validation feedback before any Telegram expansion for %j', async rejectedInput => {
+    const tool = 'readChatHistory'
+    const expansion = { need: 'referenced_material', target: 'Full meeting agenda' }
+    const scripted = capturingProvider([tool, tool], undefined, 'tool_use', [rejectedInput, expansion].map(value => JSON.stringify(value)))
+    const scopeAccumulator = new ContextScopeAccumulator()
+    const f = await fixture({ lane: 'channel', provider: scripted.provider, scopeAccumulator })
+    const initial: Message = { role: 'user', content: 'Use the full meeting agenda to identify action items.' }
+    const discover = vi.fn(async () => {
+      expect(scripted.captured[0].sends[1]).toMatchObject([{ role: 'user', content: [{
+        type: 'tool_result', name: tool, isError: true, content: expect.stringContaining('Validation failed'),
+      }] }])
+      return { systemPrompt: 'Full agenda', messages: [initial], candidateTools: new Map() }
+    })
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [initial], candidateTools: new Map(), contextDiscovery: discover,
+      telegramHistory: { source: { kind: 'native', authority: { execution: f.execution, accumulator: scopeAccumulator } },
+        window: { beforeSequence: 3 }, bindSelection: vi.fn() } })
+
+    await expect(f.owner.run({ loop: owned({ ...f.context, scopeAccumulator }), sink: { kind: 'adapter' } }))
+      .resolves.toMatchObject({ finalText: 'Fictional prepared answer.' })
+
+    expect(discover).toHaveBeenCalledOnce()
+    expect(selectRecentText).not.toHaveBeenCalled()
+    expect(scripted.captured[1].config.systemPrompt).toBe('Full agenda')
+  })
+
+  it('accepts the hidden legacy full mode where bounded transcript text is unavailable', async () => {
+    const tool = 'readChatHistory'
+    const scripted = capturingProvider([tool], undefined, 'tool_use', ['{"mode":"full"}'])
+    const f = await fixture({ lane: 'channel', provider: scripted.provider })
+    const initial: Message = { role: 'user', content: 'Summarize the supplied meeting agenda.' }
+    const discover = vi.fn(async () => ({ systemPrompt: 'Full agenda', messages: [initial], candidateTools: new Map() }))
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [initial], candidateTools: new Map(), contextDiscovery: discover,
+      telegramHistory: { source: { kind: 'unavailable' }, window: { beforeSequence: 3 }, bindSelection: vi.fn() } })
+
+    await expect(f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } }))
+      .resolves.toMatchObject({ finalText: 'Fictional prepared answer.' })
+
+    expect(discover).toHaveBeenCalledOnce()
+    expect(scripted.captured[0].config.tools).toMatchObject([{ name: tool, parameters: { properties: {
+      need: { enum: ['conversation_text', 'attachment', 'referenced_material', 'missing_tool', 'conversation_wide'] },
+      target: { type: 'string' },
+    } } }])
+    const [declaration] = scripted.captured[0].config.tools as Array<{ parameters: { properties: Record<string, unknown> } }>
+    expect(Object.keys(declaration.parameters.properties)).toEqual(['need', 'target'])
+    expect(scripted.captured[1].config.systemPrompt).toBe('Full agenda')
+  })
+
   it('terminates discovery when a rejected call precedes a recent text read failure in the same batch', async () => {
     const tool = 'readChatHistory'
     const send = vi.fn(async function* (): AsyncGenerator<StreamChunk> {

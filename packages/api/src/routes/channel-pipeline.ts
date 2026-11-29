@@ -73,7 +73,7 @@ import { buildWorkspaceFilesContext, selectWorkspaceFilesContextRows } from '@us
 import { buildUploadPolicyBlock } from '@use-brian/core/workspace-files/upload-policy-block.js'
 import { calculateCost } from '@use-brian/agent-runtime/billing/cost-tracker.js'
 import { modelToCompactionTier } from '@use-brian/agent-runtime/compaction/compact.js'
-import { CONVERSATION_CONTEXT_TOOL, type QueryEvent } from '@use-brian/agent-runtime/engine/query-loop.js'
+import type { QueryEvent } from '@use-brian/agent-runtime/engine/query-loop.js'
 import {
   matchesDisputedFigure,
   buildDisputeContextNote,
@@ -3118,11 +3118,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       || (!telegramHistory && replyToMessageId != null)
     const conversationReference = requiresFullContext ? 'context'
       : telegramHistory?.window.quoteId !== undefined ? 'message' : undefined
-    if (conversationReference) {
-      initialContext.push(telegramHistory
-        ? `This message has a conversation reference. Call ${CONVERSATION_CONTEXT_TOOL} to read the retained reply before answering. Use the retained quote to identify the source, then use any available lookup tools. Request full mode for attachments, additional history context, or tools still missing.`
-        : 'This message has a conversation reference. Request conversation context to resolve it before answering.')
-    }
     const currentMessage = bindScopeSources<Message>({ role: 'user', content: userContentBlocks },
       storedUserSource && enrollAuthoredSource ? [storedUserSource] : [])
     const runtimeSystemContext = formatPrivateRuntimeContext(initialContext.filter(Boolean).join('\n\n'))
