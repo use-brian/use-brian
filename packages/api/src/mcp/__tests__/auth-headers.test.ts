@@ -22,6 +22,22 @@ describe('[COMP:api/mcp-auth-headers] buildConnectorAuthHeaders', () => {
     })
   })
 
+  it('returns both Cloudflare Access headers from encrypted service-token credentials', () => {
+    expect(buildConnectorAuthHeaders({ type: 'cloudflare_service_token', clientId: 'fixture.access', clientSecret: 'fixture-secret' })).toEqual({
+      'CF-Access-Client-Id': 'fixture.access',
+      'CF-Access-Client-Secret': 'fixture-secret',
+    })
+  })
+
+  it.each(['clientId', 'clientSecret'] as const)('rejects malformed Cloudflare %s without sending a partial pair or logging credentials', field => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const value of ['', 'fixture\r\ninjected', 'x'.repeat(8193), undefined, 42]) {
+      const creds = { type: 'cloudflare_service_token' as const, clientId: 'fixture.access', clientSecret: 'fixture-secret', [field]: value }
+      expect(buildConnectorAuthHeaders(creds as Parameters<typeof buildConnectorAuthHeaders>[0])).toEqual({})
+    }
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('fixture')
+  })
+
   it('returns the named header for custom_header credentials', () => {
     expect(buildConnectorAuthHeaders({ type: 'custom_header', header: 'X-Api-Key', value: 'k1' })).toEqual({
       'X-Api-Key': 'k1',

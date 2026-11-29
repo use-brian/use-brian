@@ -21,6 +21,20 @@ import type { ConnectorAuthType } from "@use-brian/shared/builtin-connectors";
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 
+/** Write-only credentials for POST/PATCH /api/connectors/custom. Never cache this payload. */
+export type CustomConnectorPayload = {
+  name: string;
+  url: string;
+  authType: ConnectorAuthType;
+  oauthClientId?: string;
+  oauthClientSecret?: string;
+  bearerToken?: string;
+  headerName?: string;
+  headerValue?: string;
+  cloudflareClientId?: string;
+  cloudflareClientSecret?: string;
+};
+
 export type Connector = {
   id: string;
   /**
@@ -63,7 +77,7 @@ export type Connector = {
   scopeVersion?: number;
   /** Managed Picker access or customer-owned full-Drive read access. */
   driveAccessMode?: "picked_files" | "full_drive_readonly";
-  /** Custom connectors only - how outbound MCP calls authenticate. */
+  /** Custom connectors only - how outbound MCP calls authenticate. Cloudflare ID and secret are never returned. */
   authType?: ConnectorAuthType;
   /** Custom-header connectors only - the non-secret header name. */
   authHeaderName?: string;

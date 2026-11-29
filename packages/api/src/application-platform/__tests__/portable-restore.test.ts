@@ -126,15 +126,13 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
  it('authenticates the compiled lineage dispatch and preserves the preceding release', { timeout: 15_000 }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
   const previous='8358_office_observation_content_identity.sql',head='8359_conversation_lineage_dispatch.sql'
-  const [oldSource,newSource,roster]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head),restore.loadPortableRoster()])
+  const [oldSource,newSource]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head)])
   expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,head])
   expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
   expect(newSource.additionalCatalogs).toEqual(oldSource.additionalCatalogs)
   expect(newSource.sql).toContain('conversation_context_cost_display_pin_changed')
   expect(newSource.sql).toContain('conversation_fields AS NOT MATERIALIZED')
   expect(oldSource.sql).not.toContain('conversation_fields AS NOT MATERIALIZED')
-  expect(roster.inventory.ledgerHead).toBe(head)
-  expect(roster.inventory.ledgerCount).toBe(835)
  })
 })
 
@@ -166,6 +164,40 @@ describe('[COMP:api/portable-restore] reviewed Office successors',()=>{
   await expect(office.readPinnedOfficeMigrations(root)).resolves.toBeUndefined()
   await writeFile(join(root,'migrations',office.officeFunctionSuccessors[0]),'-- unreviewed source')
   await expect(office.readPinnedOfficeMigrations(root)).rejects.toThrow('office_function_migration_changed')
+ })
+})
+
+describe('[COMP:api/portable-restore] constraint-only connector release',()=>{
+ it('authenticates the constraint without changing the 8359 executable verifier', {timeout:15_000}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const connector=await import(new URL('installation-authentication-8360.mjs',directory).href)
+  const previous='8359_conversation_lineage_dispatch.sql'
+  expect(releases.hasInstallationRelease(previous)).toBe(true)
+  expect(releases.hasInstallationRelease(connector.migration)).toBe(true)
+  const [oldSource,newSource,roster]=await Promise.all([
+   releases.currentReleaseSource(previous),releases.currentReleaseSource(connector.migration),restore.loadPortableRoster(),
+  ])
+  expect(newSource.sql).toBe(oldSource.sql)
+  expect(newSource.cleanup).toBe(oldSource.cleanup)
+  expect(newSource.functions).toBe(oldSource.functions)
+  expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
+  expect(newSource.portableSuccessor).toEqual({...oldSource.portableSuccessor,migrations:[...oldSource.portableSuccessor.migrations,connector.migration]})
+  expect(newSource.additionalCatalogs.slice(0,-1)).toEqual(oldSource.additionalCatalogs)
+  expect(newSource.additionalCatalogs.at(-1)).toEqual({scope:{functions:[],tables:['connector_instance'],types:[],triggers:[]},sha256:'dd6b387c166605d72a4d8e4c9d7f3d4008ba078c39069d5c02de22081684bd96'})
+  expect(roster.inventory).toMatchObject({ledgerCount:836,ledgerHead:connector.migration})
+  const classification=await builder.currentHeadClassification()
+  expect(classification.ledgerCount).toBe(836)
+  expect(classification.tables.map((entry:{table:string})=>entry.table).sort()).toEqual(Object.keys(roster.tables).sort())
+ })
+ it('refuses altered constraint migration bytes',async()=>{
+  const connector=await import(new URL('installation-authentication-8360.mjs',directory).href)
+  const root=await mkdtemp(join(tmpdir(),'connector-release-pins-'));scratch.push(root)
+  await mkdir(join(root,'migrations'))
+  const bytes=await readFile(new URL('../../migrations/'+connector.migration,directory))
+  await writeFile(join(root,'migrations',connector.migration),bytes)
+  await expect(connector.readPinnedConnectorCredentialsMigration(root)).resolves.toBeUndefined()
+  await writeFile(join(root,'migrations',connector.migration),Buffer.concat([bytes,Buffer.from('\n-- changed')]))
+  await expect(connector.readPinnedConnectorCredentialsMigration(root)).rejects.toThrow('connector_credentials_migration_changed')
  })
 })
 
