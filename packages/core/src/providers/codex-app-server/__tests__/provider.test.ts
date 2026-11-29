@@ -343,7 +343,7 @@ describe('[COMP:providers/codex-app-server] Codex app-server provider bridge', (
     } finally { harness.peer.close() }
   })
 
-  it.each([false, true])('replays a replacement session with a native matched tool result (queued input=%s)', async queued => {
+  it.each([false, true])('replays a replacement session with the quoted source, page read and full discovery receipts (queued input=%s)', async queued => {
     const harness = createHarness()
     try {
       const provider = createCodexAppServerProvider({ transport: { rpc: harness.peer, cwd: '/tmp/brian-codex-test' }, models: [MODEL] })
@@ -351,16 +351,24 @@ describe('[COMP:providers/codex-app-server] Codex app-server provider bridge', (
       const session = provider.createSession({ model: MODEL, systemPrompt: 'Expanded context' })
       const chunks = collect(session.send([
         { role: 'user', content: 'Continue earlier work.' },
-        { role: 'assistant', content: [{ type: 'tool_use', id: 'lookup-1', name: 'requestConversationContext', input: {} }] },
-        { role: 'user', content: [{ type: 'tool_result', toolUseId: 'lookup-1', name: 'requestConversationContext', content: 'Ready' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'lookup-1', name: 'readChatHistory', input: {} }] },
+        { role: 'user', content: [{ type: 'tool_result', toolUseId: 'lookup-1', name: 'readChatHistory', content: 'Source URL' }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'page-1', name: 'urlReader', input: { url: 'https://example.invalid/' } }] },
+        { role: 'user', content: [{ type: 'tool_result', toolUseId: 'page-1', name: 'urlReader', content: 'Source text' }] },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'full-1', name: 'readChatHistory', input: { mode: 'full' } }] },
+        { role: 'user', content: [{ type: 'tool_result', toolUseId: 'full-1', name: 'readChatHistory', content: 'Ready' },
           ...(queued ? [{ type: 'text' as const, text: input }] : [])] },
       ]))
       respondToThreadStart(harness, await waitForMethod(harness, 'thread/start'))
       const injected = await waitForMethod(harness, 'thread/inject_items')
       expect(injected.params).toMatchObject({ items: [
         { type: 'message', role: 'user' },
-        { type: 'function_call', call_id: 'lookup-1', name: 'requestConversationContext' },
-        { type: 'function_call_output', call_id: 'lookup-1', output: 'Ready' },
+        { type: 'function_call', call_id: 'lookup-1', name: 'readChatHistory' },
+        { type: 'function_call_output', call_id: 'lookup-1', output: 'Source URL' },
+        { type: 'function_call', call_id: 'page-1', name: 'urlReader' },
+        { type: 'function_call_output', call_id: 'page-1', output: 'Source text' },
+        { type: 'function_call', call_id: 'full-1', name: 'readChatHistory' },
+        { type: 'function_call_output', call_id: 'full-1', output: 'Ready' },
       ] })
       respond(harness, injected, {})
       const start = await waitForMethod(harness, 'turn/start')

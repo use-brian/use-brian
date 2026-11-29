@@ -39,6 +39,15 @@ export type DepartmentIsolationSuite = {
   processIsolation?: 'file'
 }
 
+export const TELEGRAM_DISPATCH_ACCEPTANCE = {
+  testFile: 'src/__tests__/telegram-first-dispatch.integration.test.ts',
+  titles: [
+    'finishes a mixed Telegram lookup after the public page read times out',
+    'opens a public URL from an admitted older Telegram quote without full discovery',
+    'retains the quoted lookup exchange on a subsequent full Telegram discovery',
+  ],
+} as const
+
 export const DEPARTMENT_ISOLATION_SUITES: readonly DepartmentIsolationSuite[] = Object.freeze([
   {id:'kernel',packageDir:'packages/core',integration:false,testFiles:[
     'src/consolidation/__tests__/department-isolation.test.ts','src/consolidation/__tests__/consolidation.test.ts',
@@ -54,7 +63,8 @@ export const DEPARTMENT_ISOLATION_SUITES: readonly DepartmentIsolationSuite[] = 
     'src/application-platform/__tests__/native-recording-file-ancestry.integration.test.ts']},
   {id:'recovered-topic-history',packageDir:'packages/api',integration:true,testFiles:[
     'src/__tests__/channel-recording-recovery.integration.test.ts',
-    'src/__tests__/channel-connector-operational-state.integration.test.ts']},
+    'src/__tests__/channel-connector-operational-state.integration.test.ts',
+    TELEGRAM_DISPATCH_ACCEPTANCE.testFile]},
   {id:'recovered-calendar-history',packageDir:'packages/api',integration:true,testFiles:[
     'src/__tests__/channel-calendar-recovery.integration.test.ts']},
   // Retained query graph capacity owns a runner: serial full-history proofs

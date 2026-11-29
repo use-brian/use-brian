@@ -311,11 +311,13 @@ export type DiscoveredQueryContext = Pick<QueryLoopOptions,
   'provider' | 'model' | 'systemPrompt' | 'runtimeSystemContext' | 'messages' | 'tools' |
   'maxTokens' | 'inputTokenLimit' | 'maxTurns' | 'maxToolCalls' | 'suppressIntermediateText' |
   'routineCalendarRead' | 'toolSelection' | 'workerDrainPrompt' | 'planNudgeCap' | 'groundingGate'> & {
+    /** The host advanced only the initial tool roster. Full discovery remains available. */
+    keepDiscovery?: true
     context?: Pick<ToolContext, 'activeCapabilities' | 'preferredChannel' | 'workflowProposalReceipt' | 'workerRuntime' | 'researchMode' | 'requestTools'>
   }
 
 export type QueryLoopOptions = {
-  /** Host-only, one-shot handoff. Neither the model nor nested tools can install a frame. */
+  /** Host-only frame handoff. Neither the model nor nested tools can install a frame. */
   takeDiscoveredContext?: (proof: { firstAndOnlyCallFailed: boolean }) => DiscoveredQueryContext | undefined
   /** Complete host output operation, including admission and physical handoff.
    * When supplied, events go to this operation instead of being yielded.
@@ -922,7 +924,7 @@ async function* queryLoopCore(
   await assertModelInputPreparation(context, provider, model, options.messages)
   // Stateful drivers can park native tool calls between sends. End the initial
   // session when its immutable prompt/catalog is replaced.
-  const initialSession = options.takeDiscoveredContext ? new AbortController() : undefined
+  let initialSession = options.takeDiscoveredContext ? new AbortController() : undefined
   const createPreparedSession = () => provider.createSession({
     assertInputAuthority,
     model,
@@ -934,7 +936,7 @@ async function* queryLoopCore(
     inputTokenLimit: options.inputTokenLimit,
     signal: initialSession && options.takeDiscoveredContext ? AbortSignal.any([context.abortSignal, initialSession.signal]) : context.abortSignal,
   })
-  if (initialSession) context.registerInvocationFinalizer?.('initial-context-session', () => initialSession.abort())
+  if (initialSession) context.registerInvocationFinalizer?.('initial-context-session', () => initialSession?.abort())
   let session = !options.routineCalendarRead && !options.stateless ? createPreparedSession() : null
 
   // Turn-ledger trace for this invocation. Fire-and-forget by contract; a
@@ -965,9 +967,10 @@ async function* queryLoopCore(
   // full conversation history. In stateful mode, only the new turn is sent.
   let nextMessages: Message[] = inheritScopeSources([...options.messages], options.messages)
   let nextRequestReplacesSession = false
-  // The model may request context after a retry or inbox steer. Keep every
-  // already-completed round for the one transition to the expanded session.
+  // A provider session can be replaced after reading a quote and again when
+  // full context is requested. Retain each matched exchange once for replay.
   const initialExchange: Message[] = []
+  let admittedExchange: Message[] = []
   const initialResultDiagnostics = new Map<ContentBlock, ContentBlock>()
   const initialMessageCount = options.messages.length
   // Full history for stateless mode — rebuilt each turn with assistant + tool results
@@ -1501,6 +1504,11 @@ async function* queryLoopCore(
       const steerBlock = yield* drainTurnInbox()
       if (steerBlock) {
         nextMessages = appendUserBlock(nextMessages, steerBlock)
+        // The first send after a staged replacement replays this exchange.
+        // Carry a steer on that send into a later full-context replay too.
+        if (admittedExchange.length && !initialExchange.length) {
+          admittedExchange = appendUserBlock(admittedExchange, steerBlock)
+        }
         if (options.stateless) {
           statelessHistory = appendUserBlock(statelessHistory, steerBlock)
         }
@@ -2400,7 +2408,8 @@ async function* queryLoopCore(
     if (discovery) {
       context.abortSignal.throwIfAborted()
       initialSession?.abort()
-      const { context: enrichment, ...frame } = discovery
+      const { context: enrichment, keepDiscovery, ...frame } = discovery
+      initialSession = keepDiscovery ? new AbortController() : undefined
       Object.assign(context, enrichment)
       maxTurns = frame.maxTurns ?? maxTurns
       maxToolCalls = frame.maxToolCalls ?? maxToolCalls
@@ -2410,7 +2419,7 @@ async function* queryLoopCore(
       context.requestTools = enrichment?.requestTools
         ? filterToolsByCapabilities(enrichment.requestTools, context.activeCapabilities ?? new Set())
         : tools
-      options = { ...options, ...frame, tools, takeDiscoveredContext: undefined,
+      options = { ...options, ...frame, tools, takeDiscoveredContext: keepDiscovery ? options.takeDiscoveredContext : undefined,
         planNudgeCap: frame.planNudgeCap ?? options.planNudgeCap, groundingGate: frame.groundingGate ?? options.groundingGate,
         workerDrainPrompt: frame.workerDrainPrompt ?? options.workerDrainPrompt, maxTurns, maxToolCalls }
       model = frame.model
@@ -2428,7 +2437,9 @@ async function* queryLoopCore(
         const content = message.content.map(block => initialResultDiagnostics.get(block) ?? block)
         return inheritScopeSources({ ...message, content }, message)
       }) : initialExchange
-      nextMessages = inheritScopeSources([...frame.messages, ...replay], frame.messages)
+      const exchange = [...admittedExchange, ...replay]
+      nextMessages = inheritScopeSources([...frame.messages, ...exchange], frame.messages)
+      admittedExchange = keepDiscovery ? exchange : []
       initialResultDiagnostics.clear()
       initialExchange.length = 0
       statelessHistory = options.stateless ? inheritScopeSources([...nextMessages], nextMessages) : []

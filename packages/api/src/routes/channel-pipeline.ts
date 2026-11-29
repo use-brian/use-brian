@@ -3089,7 +3089,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       || params.realtimeThreadTarget || params.providerVisibleContext
     if (hasConversationReference) {
       initialContext.push(channelType === 'telegram'
-        ? `This message has a conversation reference. Call ${CONVERSATION_CONTEXT_TOOL} to read the retained reply before answering. Use mode full if you need referenced material or another capability.`
+        ? `This message has a conversation reference. Call ${CONVERSATION_CONTEXT_TOOL} to read the retained reply before answering. Use the retained quote to identify the source, then use any available lookup tools. Request full mode for attachments, additional history context, or tools still missing.`
         : 'This message has a conversation reference. Request conversation context to resolve it before answering.')
     }
     const currentMessage = bindScopeSources<Message>({ role: 'user', content: userContentBlocks },
@@ -3113,8 +3113,12 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       }
       const isSameRecipientDirect = !isGroupChat && !room && session.userId === userId
         && turnPolicy.deliveryCeiling.recipientType === 'individual'
+      const canUseQuotedReads = telegramQuoteId !== undefined && senderIsWorkspaceMember && isIdentified && !isolatedAudience
+        && questionAnswer === undefined && !params.realtimeThreadTarget && !params.providerVisibleContext
+        && (isGroupChat ? !!telegramKnowledgeGroup(executionContext) : isSameRecipientDirect && !!historyRecipientCurrent)
       telegramHistory = {
         source,
+        quotedReadCandidates: canUseQuotedReads ? tools : undefined,
         window: {
           beforeSequence: userMessageRow.sequenceNum,
           quoteId: telegramQuoteId,

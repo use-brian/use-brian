@@ -5,6 +5,7 @@ import {
   DEPARTMENT_ISOLATION_CASE_IDS,
   DEPARTMENT_ISOLATION_MANIFEST_REVISION,
   DEPARTMENT_ISOLATION_SUITES,
+  TELEGRAM_DISPATCH_ACCEPTANCE,
   departmentIsolationManifestCoverage,
 } from '../../packages/shared/src/department-isolation-coverage.ts'
 
@@ -140,6 +141,9 @@ export function createAcceptanceReport({ metadata, suites, assertions, foundatio
         && isDeepStrictEqual(result.testFiles, [...suite.testFiles])
         && actual.every(assertion => suite.testFiles.includes(assertion.testFile))
         && suite.testFiles.every(file => actual.some(assertion => assertion.testFile === file))
+        && (!suite.testFiles.includes(TELEGRAM_DISPATCH_ACCEPTANCE.testFile)
+          || isDeepStrictEqual(actual.filter(assertion => assertion.testFile === TELEGRAM_DISPATCH_ACCEPTANCE.testFile)
+            .map(assertion => assertion.title).sort(), [...TELEGRAM_DISPATCH_ACCEPTANCE.titles].sort()))
     })
   return {
     ...metadata,

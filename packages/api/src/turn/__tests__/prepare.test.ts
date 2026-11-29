@@ -843,6 +843,77 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     expect(releaseTurn).toHaveBeenCalledExactlyOnceWith(identity.session, 'run-token', 'stopped_by_user', expect.any(Function))
   })
 
+  it.each([
+    { readOnly: true, result: { data: 'The read was cancelled.', isError: true }, uncertain: false },
+    { readOnly: false, result: { data: { sent: true } }, uncertain: false },
+    { readOnly: false, result: { data: 'The action outcome is unknown.', isError: true }, uncertain: true },
+  ])('retains a settled tool result or stops an uncertain write after the tool timer', async ({ readOnly, result, uncertain }) => {
+    const f = await fixture()
+    const deadline = new AbortController()
+    const execute = vi.fn(async () => {
+      deadline.abort(new DOMException('Tool deadline', 'TimeoutError'))
+      return result
+    })
+    const tool = buildTool({ name: 'settledTool', description: 'Fictional settled tool', inputSchema: z.object({}), isReadOnly: readOnly, execute })
+    const adopted = f.owner.prepareTools(new Map([[tool.name, tool]])).get(tool.name)!
+    const outcome = adopted.execute({}, { ...f.context, abortSignal: deadline.signal })
+    if (uncertain) await expect(outcome).rejects.toMatchObject({ reason: 'authority_changed', operationMayHaveExecuted: true })
+    else await expect(outcome).resolves.toEqual(result)
+    expect(execute).toHaveBeenCalledOnce()
+  })
+
+  it('checks a started read against the original invocation even when its timer has elapsed', async () => {
+    const f = await fixture()
+    const deadline = new AbortController()
+    const tool = buildTool({ name: 'staleRead', description: 'Fictional stale read', inputSchema: z.object({}), isReadOnly: true,
+      async execute() {
+        deadline.abort(new DOMException('Tool deadline', 'TimeoutError'))
+        f.authority.assertCurrent = async () => {}
+        return { data: 'Withhold this read.' }
+      } })
+    const adopted = f.owner.prepareTools(new Map([[tool.name, tool]])).get(tool.name)!
+    const outcome = adopted.execute({}, { ...f.context, abortSignal: deadline.signal })
+    await expect(outcome).rejects.toMatchObject({ reason: 'authority_changed', message: 'The original turn-preparation invocation changed.' })
+    await expect(outcome).rejects.not.toMatchObject({ operationMayHaveExecuted: true })
+  })
+
+  it.each([
+    { readOnly: true, authorityDenied: false },
+    { readOnly: false, authorityDenied: false },
+    { readOnly: false, authorityDenied: true },
+  ])('settles a cancelled tool rejection under its original authority', async ({ readOnly, authorityDenied }) => {
+    const f = await fixture()
+    const deadline = new AbortController()
+    const authorityRefusal = Object.assign(new Error('Fictional destination withdrawn.'), {
+      reason: 'authority_changed', retrySafe: false, operationMayHaveExecuted: true,
+    })
+    const sdkError = new Error('The fictional SDK was interrupted.')
+    const execute = vi.fn(async () => {
+      deadline.abort(new DOMException('Tool deadline', 'TimeoutError'))
+      throw authorityDenied ? authorityRefusal : sdkError
+    })
+    const tool = buildTool({ name: 'cancelledTool', description: 'Fictional interrupted tool', inputSchema: z.object({}), isReadOnly: readOnly, execute })
+    const adopted = f.owner.prepareTools(new Map([[tool.name, tool]])).get(tool.name)!
+    const refusal = adopted.execute({}, { ...f.context, abortSignal: deadline.signal })
+    if (authorityDenied) await expect(refusal).rejects.toBe(authorityRefusal)
+    else if (readOnly) await expect(refusal).rejects.toBe(sdkError)
+    else await expect(refusal).rejects.toMatchObject({ reason: 'authority_changed', operationMayHaveExecuted: true })
+    expect(execute).toHaveBeenCalledOnce()
+  })
+
+  it('preserves the turn Stop reason while withholding a late read result', async () => {
+    const f = await fixture()
+    const tool = buildTool({ name: 'stoppedRead', description: 'Fictional stopped read', inputSchema: z.object({}), isReadOnly: true,
+      async execute() {
+        abortLocalTurn(identity.session, 'run-token')
+        return { data: 'Withhold this read.' }
+      } })
+    const adopted = f.owner.prepareTools(new Map([[tool.name, tool]])).get(tool.name)!
+    const refusal = await adopted.execute({}, f.context).catch(error => error)
+    expect(refusal).toBe(f.abort.signal.reason)
+    expect(f.owner.abortKind).toBe('stop')
+  })
+
   it('reports an uncertain adopted effect when authority changes while it runs and never replays it', async () => {
     readCalls.length = 0
     const effectGate = deferred(), started = deferred()

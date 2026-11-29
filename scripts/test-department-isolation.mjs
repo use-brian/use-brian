@@ -9,6 +9,7 @@ import {
   DEPARTMENT_ISOLATION_BOUNDARIES,
   DEPARTMENT_ISOLATION_CASES,
   DEPARTMENT_ISOLATION_SUITES,
+  TELEGRAM_DISPATCH_ACCEPTANCE,
   departmentIsolationManifestCoverage,
 } from '../packages/shared/src/department-isolation-coverage.ts'
 import { runCalendarIsolation } from './testing/calendar-isolation.mjs'
@@ -58,6 +59,12 @@ const relevantPaths = new Set([
   'packages/shared/src/department-isolation-coverage.ts',
   'packages/shared/src/model-registry.ts',
   'packages/api/src/__tests__/fixtures/standard-gemini.ts',
+  'packages/agent-runtime/src/engine/query-loop.ts',
+  'packages/api/src/context-scope/agent-access-tools.ts',
+  'packages/api/src/routes/channel-pipeline.ts',
+  'packages/api/src/turn/kernel.ts',
+  'packages/api/src/turn/prepare.ts',
+  'packages/core/src/tools/base/url-reader.ts',
   ...DEPARTMENT_ISOLATION_BOUNDARIES.flatMap(boundary => boundary.sourcePaths),
   ...DEPARTMENT_ISOLATION_SUITES.flatMap(suite => suite.testFiles.map(file => relTest(suite,file))),
 ])
@@ -256,6 +263,10 @@ async function run() {
           try {
             if (calendarShard && calendarWorkload === 'extended') {
               actual.push(...await runCalendarIsolation(env,runTests))
+            } else if (testFiles[0] === TELEGRAM_DISPATCH_ACCEPTANCE.testFile) {
+              const pattern = `(?:${TELEGRAM_DISPATCH_ACCEPTANCE.titles.join('|')})$`
+              await runTests({ ...env, BRIAN_TELEGRAM_DISPATCH_ACCEPTANCE: '1', BRIAN_TELEGRAM_HISTORY_ROWS: '40' }, pattern)
+              actual.push(...captured)
             } else {
               actual.push(...await runTests(env))
             }

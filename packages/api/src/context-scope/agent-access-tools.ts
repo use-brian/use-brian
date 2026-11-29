@@ -3,12 +3,13 @@ import { intersectScopeGrants } from '@use-brian/agent-runtime/security/context-
 import type { DepartmentReadGrant } from '@use-brian/agent-runtime/security/department-read.js'
 import type { Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { runWithAgentAccess, currentAgentAccess } from '../db/client.js'
-import { executeWithCurrentAuthority } from './authority-lease.js'
+import { AuthorityChangedError, executeWithCurrentAuthority, isAuthorityChangedError } from './authority-lease.js'
 
 /** Captured by the turn preparation owner, never selected by a surface tool context. */
+export type ToolInvocationEffect = { started: boolean; readonly mayMutate: boolean }
 export type ToolInvocationBinding = {
-  assertContext(context: ToolContext, operationMayHaveExecuted?: boolean): void
-  execute<T>(operation: () => Promise<T>, effect: { started: boolean }): Promise<T>
+  assertContext(context: ToolContext, effect: ToolInvocationEffect): void
+  execute<T>(operation: () => Promise<T>, effect: ToolInvocationEffect): Promise<T>
 }
 
 /**
@@ -34,11 +35,12 @@ export function bindToolsToAgentAccess(
   const assertContext = invocation?.assertContext, dispatch = invocation?.execute
   for (const [name, tool] of tools) {
     const execute = tool.execute.bind(tool)
+    const mayMutate = !tool.isReadOnly
     scoped.set(name, {
       ...tool,
       execute: (input, context) => {
-        assertContext?.(context)
-        const effect = { started: false }
+        const effect = { started: false, mayMutate }
+        assertContext?.(context, effect)
         const canonical = context.executionContext?.security.access
         if (canonical && (canonical.userId !== context.userId
           || canonical.workspaceId !== (context.workspaceId ?? '')
@@ -54,7 +56,7 @@ export function bindToolsToAgentAccess(
             context.assistantKind === 'primary' ? null : [context.assistantId],
           ),
         }, () => executeWithCurrentAuthority(() => {
-          assertContext?.(context)
+          assertContext?.(context, effect)
           const active = currentAgentAccess()
           const derived = { ...context, ...(active ? { clearance: active.clearance, compartments: active.compartments,
             projectIds: active.projectIds, visibilityAssistantIds: active.visibilityAssistantIds,
@@ -63,17 +65,24 @@ export function bindToolsToAgentAccess(
           return withRoutineCalendarContext(context, derived, async () => {
             effect.started = true
             try { return await execute(input, derived) }
-            finally { assertContext?.(context, true) }
+            finally { assertContext?.(context, effect) }
           })
         }))
         if (dispatch) return dispatch(() => {
-          assertContext!(context)
+          assertContext!(context, effect)
           return invoke()
         }, effect).then(result => {
-          assertContext!(context, effect.started)
+          assertContext!(context, effect)
+          // A cancelled write without a successful receipt may have committed.
+          if (effect.started && mayMutate && context.abortSignal.aborted && result.isError === true) {
+            throw new AuthorityChangedError(true)
+          }
           return result
         }, error => {
-          assertContext!(context, effect.started)
+          assertContext!(context, effect)
+          if (effect.started && mayMutate && context.abortSignal.aborted && !isAuthorityChangedError(error)) {
+            throw new AuthorityChangedError(true)
+          }
           throw error
         })
         return canonical
