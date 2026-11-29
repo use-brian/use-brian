@@ -99,11 +99,11 @@ const OfficeHeader = Node.create({
   addOptions: () => ({artifactId:null as string|null}),
   name: "officeHeader", content: "inline*", group: "block", addAttributes: () => attrs("id"),
   parseHTML: () => [{ tag: "header[data-office-header]" }],
-  renderHTML: ({ HTMLAttributes }) => ["header", mergeAttributes(HTMLAttributes, { class: "office-document-header", "data-office-header": "true" }), 0],
+  renderHTML: ({ node, HTMLAttributes }) => ["header", mergeAttributes(HTMLAttributes, { class: "office-document-header", "data-office-header": "true", style: blockStyle(HTMLAttributes, node) }), 0],
   addNodeView: () => ReactNodeViewRenderer(OfficeHeaderView),
 });
 const OfficeBody = Node.create({ name: "officeBody", content: "officeFlow*", group: "block", addAttributes: () => attrs("id"), parseHTML: () => [{ tag: "main[data-office-body]" }], renderHTML: render("main", "office-document-body") });
-const OfficeFooter = Node.create({ name: "officeFooter", content: "inline*", group: "block", addAttributes: () => attrs("id"), parseHTML: () => [{ tag: "footer[data-office-footer]" }], renderHTML: ({ HTMLAttributes }) => ["footer", mergeAttributes(HTMLAttributes, { class: "office-document-footer", "data-office-footer": "true" }), 0] });
+const OfficeFooter = Node.create({ name: "officeFooter", content: "inline*", group: "block", addAttributes: () => attrs("id"), parseHTML: () => [{ tag: "footer[data-office-footer]" }], renderHTML: ({ node, HTMLAttributes }) => ["footer", mergeAttributes(HTMLAttributes, { class: "office-document-footer", "data-office-footer": "true", style: blockStyle(HTMLAttributes, node) }), 0] });
 
 function OfficeHeaderView({ node, editor, extension }: NodeViewProps) {
   const sectionId = typeof node.attrs.id === "string" ? node.attrs.id.split(":header")[0] : "";
@@ -113,11 +113,20 @@ function OfficeHeaderView({ node, editor, extension }: NodeViewProps) {
   });
   const artifactId = extension.options.artifactId as string|null;
   const {url:src} = useOfficeResourceMedia(artifactId,headerImage?.resourceId??null);
-  const style = headerImage ? {
-    "--office-header-image-width": `${headerImage.displayWidthPt}pt`,
-    "--office-header-image-height": `${headerImage.displayHeightPt}pt`,
-    backgroundImage: src ? `url("${src.replaceAll('"', '%22')}")` : undefined,
-  } as CSSProperties : undefined;
+  const font = largestRunStyle(node);
+  const style = {
+    fontFamily: `${JSON.stringify(font.fontFamily)}${font.eastAsianFontFamily ? `,${JSON.stringify(font.eastAsianFontFamily)}` : ""}`,
+    fontSize: `${font.fontSizePt}pt`,
+    fontWeight: font.bold ? 700 : 400,
+    fontStyle: font.italic ? "italic" : "normal",
+    color: font.color,
+    lineHeight: 1.15,
+    ...(headerImage ? {
+      "--office-header-image-width": `${headerImage.displayWidthPt}pt`,
+      "--office-header-image-height": `${headerImage.displayHeightPt}pt`,
+      backgroundImage: src ? `url("${src.replaceAll('"', '%22')}")` : undefined,
+    } : {}),
+  } as CSSProperties;
   return createElement(NodeViewWrapper, {
     as: "header",
     className: "office-document-header",
@@ -146,7 +155,7 @@ const OfficeList = Node.create({
   parseHTML: () => [{ tag: "ul[data-office-list]" }, { tag: "ol[data-office-list]" }],
   renderHTML: ({ node, HTMLAttributes }) => [node.attrs.ordered ? "ol" : "ul", mergeAttributes(HTMLAttributes, { "data-office-list": "true", style: `padding-inline-start:${24 + Number(node.attrs.level ?? 0) * 20}px` }), 0],
 });
-const OfficeListItem = Node.create({ name: "officeListItem", content: "inline*", addAttributes: () => attrs("id"), parseHTML: () => [{ tag: "li[data-office-list-item]" }], renderHTML: render("li") });
+const OfficeListItem = Node.create({ name: "officeListItem", content: "inline*", addAttributes: () => attrs("id"), parseHTML: () => [{ tag: "li[data-office-list-item]" }], renderHTML: ({ node, HTMLAttributes }) => ["li", mergeAttributes(HTMLAttributes, { style: blockStyle(HTMLAttributes, node) }), 0] });
 function tableProjection(node: import("@tiptap/pm/model").Node): OfficeTable {
   return { ...node.attrs, id: String(node.attrs.id), headerRows: Number(node.attrs.headerRows ?? 0), kind: "table", rows: Array.from({ length: node.childCount }, (_, index) => {
     const row = node.child(index);
@@ -235,16 +244,17 @@ const OfficeTableFormatting = Extension.create({
   } } })],
 });
 
-// Parent DOM is reused for inline mark changes. Recompute the at-least strut
-// from live runs rather than leaving the initial renderHTML font-size estimate.
+// Parent DOM is reused for inline mark changes. Its line-box strut must follow
+// current canonical runs, not the surrounding app's font/1.5 leading. Keep this
+// derived styling out of the collaborative document, including remote changes.
 const OfficeParagraphSpacing = Extension.create({
   name: "officeParagraphSpacing",
   addProseMirrorPlugins: () => [new Plugin({ props: { decorations(state) {
     const decorations: Decoration[] = [];
     state.doc.descendants((node, position) => {
-      if (!["paragraph", "heading", "officeTableCellText"].includes(node.type.name) || node.attrs.lineSpacingRule !== "atLeast" || typeof node.attrs.lineSpacingPt !== "number" || node.attrs.lineSpacingMultiple != null) return;
+      if (!richTextBlocks.has(node.type.name)) return;
       decorations.push(Decoration.node(position, position + node.nodeSize, {
-        style: officeParagraphCss({ lineSpacingPt: node.attrs.lineSpacingPt, lineSpacingRule: "atLeast" }, "pt", maxRunFontSize(node)),
+        style: blockStyle(node.attrs, node)!,
       }));
     });
     return DecorationSet.create(state.doc, decorations);
@@ -389,24 +399,29 @@ export function officeDocumentEditorExtensions(artifactId:string|null=null): Any
 function sectionStyle(page: unknown): string | undefined {
   if (!page || typeof page !== "object") return undefined;
   const value = page as Record<string, unknown>;
-  return [`--office-page-width:${Number(value.widthPt)}pt`, `--office-page-height:${Number(value.heightPt)}pt`, `--office-margin-top:${Number(value.marginTopPt)}pt`, `--office-margin-right:${Number(value.marginRightPt)}pt`, `--office-margin-bottom:${Number(value.marginBottomPt)}pt`, `--office-margin-left:${Number(value.marginLeftPt)}pt`, ...(typeof value.footerDistancePt === "number" ? [`--office-footer-bottom:${value.footerDistancePt}pt`, "--office-footer-height:auto", "--office-footer-min-height:0"] : [])].join(";");
+  const marginTop = typeof value.marginTopPt === "number" ? Math.max(0, value.marginTopPt) : 72;
+  const headerTop = typeof value.headerDistancePt === "number" ? Math.min(marginTop, Math.max(0, value.headerDistancePt)) : undefined;
+  return [...(headerTop === undefined ? [] : [`--office-header-top:${headerTop}pt`, "--office-header-bottom:auto", `--office-header-space:${marginTop - headerTop}pt`]), `--office-page-width:${Number(value.widthPt)}pt`, `--office-page-height:${Number(value.heightPt)}pt`, `--office-margin-top:${Number(value.marginTopPt)}pt`, `--office-margin-right:${Number(value.marginRightPt)}pt`, `--office-margin-bottom:${Number(value.marginBottomPt)}pt`, `--office-margin-left:${Number(value.marginLeftPt)}pt`, ...(typeof value.footerDistancePt === "number" ? [`--office-footer-bottom:${value.footerDistancePt}pt`, "--office-footer-height:auto", "--office-footer-min-height:0"] : [])].join(";");
 }
 
 function withoutObjectAttributes(value: Record<string, unknown>, names: string[]): Record<string, unknown> {
   return Object.fromEntries(Object.entries(value).filter(([key, field]) => !names.includes(key) && (typeof field !== "object" || field === null)));
 }
 
-function maxRunFontSize(node: import("@tiptap/pm/model").Node): number {
-  let maxRunFontSizePt = 1;
+function largestRunStyle(node: import("@tiptap/pm/model").Node): OfficeRichTextRun["style"] {
+  let largest: OfficeRichTextRun["style"] | undefined;
   node.forEach((child) => {
     const style = child.type.name === "officeEmptyRun" ? child.attrs.style : child.marks.find((mark) => mark.type.name === "officeRun")?.attrs.style;
-    if (typeof style?.fontSizePt === "number") maxRunFontSizePt = Math.max(maxRunFontSizePt, style.fontSizePt);
+    if (typeof style?.fontSizePt === "number" && (!largest || style.fontSizePt > largest.fontSizePt)) largest = style;
   });
-  return maxRunFontSizePt;
+  return largest ?? EMPTY_RUN_STYLE;
 }
 
 function blockStyle(value: Record<string, unknown>, node: import("@tiptap/pm/model").Node): string | undefined {
-  return officeParagraphCss(Object.fromEntries(Object.entries(value).filter(([, field]) => field != null)) as OfficeParagraphFormat, "pt", maxRunFontSize(node)) || undefined;
+  const font = largestRunStyle(node);
+  // Single-leading defaults match the native renderer; explicit exact/at-least
+  // and multiple spacing below override this default without changing runs.
+  return `${officeRunFontCss(font, "pt")};line-height:1.15;${officeParagraphCss(Object.fromEntries(Object.entries(value).filter(([, field]) => field != null)) as OfficeParagraphFormat, "pt", font.fontSizePt)}`;
 }
 
 function tableStyle(value: Record<string, unknown>): string | undefined {

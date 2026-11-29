@@ -226,7 +226,7 @@ describe("[COMP:app-web/office-document-editor] Document editor", () => {
       /\.office-document-prosemirror\s*\{[^}]*width:\s*100%;[^}]*align-items:\s*center;/,
     );
     expect(css).toMatch(
-      /\.office-document-section\s*\{[^}]*border:\s*1px solid[^;]*;[^}]*box-shadow:\s*[^;]*,/,
+      /\.office-document-section\s*\{[^}]*outline:\s*1px solid[^;]*;[^}]*box-shadow:\s*[^;]*,/,
     );
     expect(css).toMatch(
       /\.office-document-prosemirror:focus-visible[^{]*\{[^}]*outline:\s*none\s*!important;[^}]*box-shadow:\s*none\s*!important;/,
@@ -271,7 +271,7 @@ describe("[COMP:app-web/office-document-editor] Document editor", () => {
       "utf8",
     );
     expect(css).toMatch(
-      /\.office-document-header\[data-office-header-image="true"\]\s*\{[^}]*min-height:\s*min\(var\(--office-margin-top, 72pt\), max\(1\.5rem, var\(--office-header-image-height\)\)\);[^}]*padding-inline-start:\s*calc\(var\(--office-header-image-width\) \+ 8pt\);[^}]*background-size:/,
+      /\.office-document-header\[data-office-header-image="true"\]\s*\{[^}]*min-height:\s*min\(var\(--office-header-space, var\(--office-margin-top, 72pt\)\), max\(1\.5rem, var\(--office-header-image-height\)\)\);[^}]*padding-inline-start:\s*calc\(var\(--office-header-image-width\) \+ 8pt\);[^}]*background-size:/,
     );
 
     act(() => root.unmount());
@@ -281,7 +281,7 @@ describe("[COMP:app-web/office-document-editor] Document editor", () => {
 
   it.each([
     { width: 120, height: 180, margin: 24, expectedWidth: 16, expectedHeight: 24 },
-    { width: 920, height: 20, margin: 72, expectedWidth: 458.5, expectedHeight: 458.5 / 920 * 20 },
+    { width: 920, height: 20, margin: 72, expectedWidth: 460, expectedHeight: 460 / 920 * 20 },
     { width: 21, height: 24, margin: 72, expectedWidth: 21, expectedHeight: 24 },
     { width: 120, height: 180, margin: 0, expectedWidth: 0, expectedHeight: 0 },
   ])("bounds header display without changing canonical dimensions: $width x $height, margin $margin", async ({ width, height, margin, expectedWidth, expectedHeight }) => {
@@ -310,7 +310,7 @@ describe("[COMP:app-web/office-document-editor] Document editor", () => {
       expect(yDocToSnapshot(doc)).toEqual(snapshot);
     }
     const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../../../app/globals.css'), 'utf8');
-    expect(css).toMatch(/\.office-document-header \{[^}]*max-height: var\(--office-margin-top, 72pt\);[^}]*overflow: hidden;/);
+    expect(css).toMatch(/\.office-document-header \{[^}]*max-height: var\(--office-header-space, var\(--office-margin-top, 72pt\)\);[^}]*overflow: hidden;/);
     act(() => root.unmount()); doc.destroy(); container.remove();
   });
 
