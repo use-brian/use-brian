@@ -401,7 +401,20 @@ function FieldControl({ field, widget, disabled, onChange, onFocus, t }: { field
     <SelectTrigger className="h-full max-sm:min-h-11 w-full rounded-none bg-white/90 px-1 text-[16px] md:text-sm" aria-label={field.label} onFocus={onFocus}><SelectValue placeholder={field.label} /></SelectTrigger>
     <SelectContent>{(field.allowedOptions ?? []).map((option) => <SelectItem value={option} key={option}>{option}</SelectItem>)}</SelectContent>
   </Select>;
-  if (field.kind === "option-list") return <select multiple aria-label={field.label} required={field.required} disabled={disabled || field.readOnly} className="size-full min-h-8 max-sm:min-h-11 overflow-auto border bg-white/90 px-1 text-[10px]" onFocus={onFocus} value={Array.isArray(field.value) ? field.value : []} onChange={event => onChange(Array.from(event.currentTarget.selectedOptions, option => option.value))}>{(field.allowedOptions ?? []).map(option => <option key={option} value={option}>{option}</option>)}</select>;
+  if (field.kind === "option-list") {
+    const options = field.allowedOptions ?? [];
+    const unavailable = disabled || field.readOnly || options.length === 0;
+    const selected = Array.isArray(field.value) ? field.value : [];
+    return <Select multiple items={options.map(option => ({ value: option, label: option }))} value={selected}
+      required={field.required} disabled={unavailable} onValueChange={value => onChange(options.filter(option => value.includes(option)))}>
+      <SelectTrigger className="h-full w-full min-w-0 rounded-none bg-white/90 px-1 text-[16px] md:text-sm" aria-label={field.label} onFocus={onFocus}>
+        <SelectValue className="min-w-0 truncate" placeholder={field.label} />
+      </SelectTrigger>
+      <SelectContent alignItemWithTrigger={false}>
+        {options.map(option => <SelectItem key={option} value={option} disabled={unavailable}>{option}</SelectItem>)}
+      </SelectContent>
+    </Select>;
+  }
   return <PdfTextFieldControl field={field} disabled={disabled} onChange={onChange} onFocus={onFocus} />;
 }
 

@@ -54,6 +54,9 @@ plane into the rotated bounding box. The same centered plane applies to native
 form widgets. PDF.js leaves form appearances to these canonical HTML controls,
 rather than repainting old source values underneath them. Radio controls use
 explicit widget export values, and option lists admit arbitrary allowed subsets.
+The shared multiple Select exposes the current choices and allows toggling them
+by touch or keyboard. Each edit saves the selected subset in source option order.
+Read-only, expired, pending and empty controls cannot write.
 Shared fields may declare widgets on several pages; render and index every widget
 page, not just the page containing its field declaration. Clean text drafts follow
 canonical refreshes; merely focusing/blurring must not

@@ -85,6 +85,11 @@ monthly numbering requires existing records or an explicit user-supplied number.
 
 ## Native import identity
 
+The existing-file picker uses the shared Select and keeps its label visible.
+Each admitted choice shows its source classification. The picker is disabled
+while choices load, when they are unavailable, and while import is submitted.
+Device upload remains available when there are no existing choices.
+
 DOCX/XLSX/PPTX imports with a Brian canonical part must adopt the host's new
 artifact, workspace, template binding and title. Embedded source identity is not
 an import destination. Preserve content, formatting, formulas, notes and source

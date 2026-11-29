@@ -18,11 +18,19 @@ const source = { id: "source", name: "Budget.xlsx", title: "Budget", mime: "appl
 async function render(workspaceId = "workspace") {
   await act(async () => root.render(<I18nProvider locale="en" dict={en}><OfficeImport workspaceId={workspaceId} /></I18nProvider>));
 }
+function sourcePicker() {
+  return host.querySelector<HTMLButtonElement>('#office-import-source[role="combobox"]')!;
+}
 async function selectSource() {
+  const trigger = sourcePicker();
   await act(async () => {
-    const select = host.querySelector("select")!;
-    select.value = source.id;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+  });
+  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent === "Budget (Confidential)")!;
+  await act(async () => option.focus());
+  await act(async () => {
+    option.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
   });
 }
 async function submit() {
@@ -44,13 +52,16 @@ beforeEach(() => {
 });
 afterEach(() => { act(() => root.unmount()); host.remove(); });
 
-describe("Office import", () => {
+describe("[COMP:app-web/office-import] Office import", () => {
   it("uses source MIME, the primary assistant, inherited classification and returned artifact", async () => {
     await render();
     expect(host.textContent).toContain(en.office.importDeviceNotice);
-    expect(host.textContent).toContain("Confidential");
+    expect(sourcePicker().getAttribute("aria-labelledby")).toBe("office-import-source-label");
+    expect(host.querySelector("#office-import-source-label")!.textContent).toBe(en.office.importExisting);
     expect(host.querySelector<HTMLButtonElement>('[type="submit"]')!.disabled).toBe(true);
-    await selectSource(); await submit();
+    await selectSource();
+    expect(sourcePicker().querySelector('[data-slot="select-value"]')?.textContent).toBe("Budget (Confidential)");
+    await submit();
     expect(mocks.upload).not.toHaveBeenCalled();
     expect(mocks.import).toHaveBeenCalledWith({ workspaceId: "workspace", assistantId: APP_LEVEL_ASSISTANT_ID, family: "spreadsheet", sourceFileId: "source", title: "Budget", idempotencyKey: expect.any(String) });
     expect(mocks.push).toHaveBeenCalledWith("/w/workspace/office/created");
@@ -58,7 +69,7 @@ describe("Office import", () => {
   });
   it("uploads a shared Internal copy without inventing classification controls", async () => {
     await render(); await selectSource(); await upload(); await submit();
-    expect(host.querySelector("select")!.value).toBe("");
+    expect(sourcePicker().querySelector('[data-slot="select-value"]')?.textContent).toBe(en.office.importChooseSource);
     expect(mocks.upload).toHaveBeenCalledWith("workspace", expect.any(File));
     expect(mocks.import).toHaveBeenCalledWith(expect.objectContaining({ family: "document", sourceFileId: "uploaded", title: "Device" }));
     expect(mocks.import.mock.calls[0][0]).not.toHaveProperty("sensitivity");
@@ -74,6 +85,7 @@ describe("Office import", () => {
     });
     expect(mocks.import).toHaveBeenCalledTimes(1);
     expect(host.querySelector("fieldset")!.disabled).toBe(true);
+    expect(sourcePicker().disabled).toBe(true);
     await act(async () => reject(new Error("offline")));
     expect(host.querySelector('[role="alert"]')!.textContent).toBe(en.office.importFailed);
     expect(host.querySelector("fieldset")!.disabled).toBe(false);
@@ -94,6 +106,15 @@ describe("Office import", () => {
     const retry = [...host.querySelectorAll("button")].find(button => button.textContent === en.office.importRetrySources)!;
     await act(async () => retry.click());
     await selectSource(); expect(host.querySelector<HTMLInputElement>('#office-import-title')!.value).toBe("Budget");
+  });
+  it("leaves device upload available when there are no existing files", async () => {
+    mocks.list.mockResolvedValue([]);
+    await render();
+    expect(sourcePicker().disabled).toBe(true);
+    expect(host.textContent).toContain(en.office.importNoSources);
+    expect(host.querySelector<HTMLInputElement>('[type="file"]')!.disabled).toBe(false);
+    await upload(); await submit();
+    expect(mocks.import).toHaveBeenCalledWith(expect.objectContaining({ sourceFileId: "uploaded" }));
   });
   it("does not navigate after unmount or leak a pending import into a different workspace", async () => {
     let resolve!: (value: { artifactId: string }) => void;

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { APP_LEVEL_ASSISTANT_ID } from "@use-brian/shared";
 import { buttonVariants } from "@/components/ui/button";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { officeInputClassName } from "./office-chrome";
 import { OfficeTopbar } from "./office-topbar";
 import { useT } from "@/lib/i18n/client";
@@ -26,11 +27,16 @@ function OfficeImportForm({ workspaceId }: { workspaceId: string }) {
   const [title, setTitle] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const alive = useRef(false);
   const locked = useRef(false);
   const uploaded = useRef<{ file: File; source: Awaited<ReturnType<typeof uploadOfficeSource>> } | null>(null);
   const attempt = useRef<{ signature: string; key: string } | null>(null);
   const source = sources?.find(item => item.id === sourceId);
+  const sourceOptions = (sources ?? []).map(item => {
+    const sensitivity = item.sensitivity === "public" ? t.sensitivityPublic : item.sensitivity === "confidential" ? t.sensitivityConfidential : t.sensitivityInternal;
+    return { value: item.id, label: `${item.title || item.name} (${sensitivity})` };
+  });
   const valid = Boolean((file || source) && title.trim() && title.length <= 1000);
 
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -83,22 +89,26 @@ function OfficeImportForm({ workspaceId }: { workspaceId: string }) {
         <fieldset disabled={busy} className="min-w-0 space-y-5">
           <legend className="mb-3 font-medium">{t.importSource}</legend>
           <div className="space-y-2">
-            <label htmlFor="office-import-source" className="block text-sm font-medium">{t.importExisting}</label>
-            <select id="office-import-source" className={`${officeInputClassName} w-full`} value={sourceId} disabled={sources === null} aria-describedby="office-import-existing-notice" onChange={event => {
-              const selected = sources?.find(item => item.id === event.target.value);
-              setSourceId(event.target.value); setFile(null); setTitle(selected?.title || selected?.name || ""); setError(null);
-              const input = document.getElementById("office-import-file") as HTMLInputElement | null;
-              if (input) input.value = "";
+            <label id="office-import-source-label" htmlFor="office-import-source" className="block text-sm font-medium">{t.importExisting}</label>
+            <Select items={sourceOptions} value={sourceId || null} disabled={busy || sourceOptions.length === 0} onValueChange={value => {
+              const selected = sources?.find(item => item.id === value);
+              setSourceId(value ?? ""); setFile(null); setTitle(selected?.title || selected?.name || ""); setError(null);
+              if (fileInput.current) fileInput.current.value = "";
             }}>
-              <option value="">{sources === null && !loadFailed ? t.loading : t.importChooseSource}</option>
-              {sources?.map(item => <option key={item.id} value={item.id}>{item.title || item.name} — {item.sensitivity === "public" ? t.sensitivityPublic : item.sensitivity === "confidential" ? t.sensitivityConfidential : t.sensitivityInternal}</option>)}
-            </select>
+              <SelectTrigger id="office-import-source" className={`${officeInputClassName} w-full`} aria-labelledby="office-import-source-label" aria-describedby="office-import-existing-notice">
+                <SelectValue className="min-w-0 truncate" placeholder={sources === null && !loadFailed ? t.loading : t.importChooseSource} />
+              </SelectTrigger>
+              <SelectContent alignItemWithTrigger={false}>
+                <SelectItem value="">{t.importChooseSource}</SelectItem>
+                {sourceOptions.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}
+              </SelectContent>
+            </Select>
             <p id="office-import-existing-notice" className="text-sm text-muted-foreground">{t.importExistingNotice}</p>
             {loadFailed ? <div role="alert" className="text-sm"><p>{t.importSourcesFailed}</p><button type="button" className={buttonVariants({ variant: "outline", size: "sm" })} onClick={() => setReload(value => value + 1)}>{t.importRetrySources}</button></div> : sources?.length === 0 ? <p className="text-sm text-muted-foreground">{t.importNoSources}</p> : null}
           </div>
           <div className="space-y-2">
             <label htmlFor="office-import-file" className="block text-sm font-medium">{t.importDevice}</label>
-            <input id="office-import-file" type="file" accept=".docx,.xlsx,.pptx" className={`${officeInputClassName} h-auto w-full py-2`} aria-describedby="office-import-device-notice" onChange={event => {
+            <input ref={fileInput} id="office-import-file" type="file" accept=".docx,.xlsx,.pptx" className={`${officeInputClassName} h-auto w-full py-2`} aria-describedby="office-import-device-notice" onChange={event => {
               const selected = event.target.files?.[0] ?? null;
               setFile(selected); setSourceId(""); setTitle(selected?.name.replace(/\.(docx|xlsx|pptx)$/i, "") ?? ""); setError(null);
             }} />

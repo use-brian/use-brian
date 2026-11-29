@@ -212,24 +212,31 @@ describe("[COMP:app-web/office-pdf-editor] protected responsive PDF editor", () 
 
   function optionListFixture(readOnly = false) {
     const snapshot = fixture();
-    snapshot.pages[0].fields.push({ id: id(90), originalName: "options", label: "Options", kind: "option-list", readOnly, required: false, value: ["one"], allowedOptions: ["one", "two", "three"], widgets: [{ id: id(91), pageId: id(10), rect: { x: 40, y: 540, width: 180, height: 48 } }] });
+    snapshot.pages[0].fields.push({ id: id(90), originalName: "options", label: "Options", kind: "option-list", readOnly, required: true, value: ["three"], allowedOptions: ["one", "two", "three"], widgets: [{ id: id(91), pageId: id(10), rect: { x: 40, y: 540, width: 180, height: 48 } }] });
     return snapshot;
   }
 
   it("allows arbitrary option-list selections rather than cycling through prefixes", async () => {
     const { onCommand } = await mount({ snapshot: optionListFixture() });
-    const select = host.querySelector<HTMLSelectElement>('select[multiple][aria-label="Options"]');
-    expect(select).not.toBeNull();
-    select!.options[0].selected = false;
-    select!.options[1].selected = true;
-    select!.options[2].selected = true;
-    await act(async () => select!.dispatchEvent(new Event("change", { bubbles: true })));
+    const trigger = host.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Options"]')!;
+    expect(trigger.getAttribute("aria-required")).toBe("true");
+    expect(trigger.querySelector('[data-slot="select-value"]')?.textContent).toBe("three");
+    await act(async () => {
+      trigger.focus();
+      trigger.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }));
+    });
+    const list = document.querySelector('[role="listbox"][aria-multiselectable="true"]')!;
+    const option = [...list.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent === "two")!;
+    await act(async () => option.focus());
+    await act(async () => {
+      option.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
     expect(onCommand).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ kind: "setPdfFieldValue", fieldId: id(90), value: ["two", "three"] }));
   });
 
   it.each(["view", "expired", "field"] as const)("keeps option lists non-editable for %s authority", async state => {
     await mount({ snapshot: optionListFixture(state === "field"), ...(state === "view" ? { role: "view" as const } : state === "expired" ? { expiresAt: "2000-01-01T00:00:00.000Z" } : {}) });
-    expect(host.querySelector<HTMLSelectElement>('select[multiple]')?.disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('[role="combobox"][aria-label="Options"]')?.disabled).toBe(true);
   });
 
   function radioFixture(readOnly = false) {
