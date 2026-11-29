@@ -297,6 +297,59 @@ describe('[COMP:providers/openai-compat] request construction', () => {
     ])
   })
 
+  it.each([false, true])('retains the discovery exchange across a staged tool roster (stateless=%s)', async stateless => {
+    const name = CONVERSATION_CONTEXT_TOOL
+    const user = { role: 'user' as const, content: 'Open my quoted reference.' }
+    const read = buildTool({ name, description: 'Read permitted history', inputSchema: z.object({ mode: z.string() }),
+      execute: async ({mode}) => ({ data: mode }) })
+    const lookup = buildTool({ name: 'urlReader', description: 'Open the public page', inputSchema: z.object({}),
+      execute: async () => ({ data: 'Source text' }) })
+    const initial = new Map([[name, read]])
+    const rounds = [
+      { id: 'quote', tool: name, args: { mode: 'recent' } },
+      { id: 'previous', tool: name, args: { mode: 'cursor' } },
+      { id: 'lookup', tool: lookup.name, args: {} },
+      { id: 'full', tool: name, args: { mode: 'full' } },
+    ]
+    for (const {id, tool, args} of rounds) fetchMock.mockResolvedValueOnce(sseResponse([{
+      choices: [{ finish_reason: 'tool_calls', delta: { tool_calls: [{ index: 0, id, type: 'function',
+        function: { name: tool, arguments: JSON.stringify(args) } }] } }],
+    }, '[DONE]']))
+    fetchMock.mockResolvedValueOnce(sseResponse([{ choices: [{ delta: { content: 'Finished.' }, finish_reason: 'stop' }] }, '[DONE]']))
+    const open = vi.spyOn(provider, 'createSession')
+    const signal = new AbortController()
+    let reads = 0
+    try {
+      const events = await collect(queryLoop({
+        provider, model: 'fixture', messages: [user], systemPrompt: 'Initial', tools: initial, stateless,
+        maxTurns: 5, maxToolCalls: 5, ledger: NOOP_TURN_LEDGER,
+        context: { userId: 'fixture-user', assistantId: 'fixture-assistant', sessionId: 'fixture-session',
+          appId: 'fixture', channelType: 'telegram', channelId: 'fixture', abortSignal: signal.signal },
+        takeDiscoveredContext: () => {
+          reads++
+          if (reads === 2) return undefined
+          return { provider, model: 'fixture', messages: [user], systemPrompt: reads === 1 ? 'Initial' : 'Expanded',
+            tools: new Map([read, lookup].map(tool => [tool.name, tool])), keepDiscovery: reads === 1 ? true : undefined }
+        },
+      }))
+      expect(events.at(-1)).toMatchObject({ type: 'turn_complete', response: { content: [{ type: 'text', text: 'Finished.' }] } })
+      const wire = fetchMock.mock.calls.map(([, init]) => JSON.parse(init.body as string))
+      expect(wire).toHaveLength(5)
+      expect(wire[0].tools.map((t: {function: {name: string}}) => t.function.name)).toEqual([name])
+      for (const req of wire.slice(1)) expect(req.tools.map((t: {function: {name: string}}) => t.function.name)).toContain(lookup.name)
+      expect(wire.at(-1).messages).toMatchObject([
+        {role:'system',content:'Expanded'}, user, ...rounds.flatMap(({id, tool}) => [
+          {role:'assistant', tool_calls:[{id, function:{name:tool}}]}, {role:'tool',tool_call_id:id},
+        ]),
+      ])
+      if (!stateless) {
+        expect(open.mock.calls.map(([options]) => options.signal?.aborted)).toEqual([true, true, false])
+        signal.abort()
+        expect(open.mock.calls.at(-1)?.[0].signal?.aborted).toBe(true)
+      }
+    } finally { open.mockRestore() }
+  })
+
   it('maps thinkingLevel to enable_thinking and omits it by default', async () => {
     fetchMock.mockResolvedValue(sseResponse([{ choices: [{ delta: {}, finish_reason: 'stop' }] }, '[DONE]']))
     await collect(provider.stream({ model: 'm', systemPrompt: '', messages: [{ role: 'user', content: 'x' }] }))

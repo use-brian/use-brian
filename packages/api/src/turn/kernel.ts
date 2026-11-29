@@ -452,6 +452,8 @@ class AssistantTurnOwner {
     if (knowledge && !discover) throw new Error('Initial Knowledge reads require an attended context-discovery frame.')
     if (telegramHistory && (!discover || preparation.lane !== 'channel')) throw new Error('Recent channel text requires attended channel context discovery.')
     let initial = input
+    const deferredReadNames: string[] = []
+    let referencedRun: PreparedTurnRun | undefined
     if (discover) {
       if (input.messages.length !== 1 || input.messages[0]?.role !== 'user') {
         throw new Error('The initial context-discovery frame requires one current user message.')
@@ -516,7 +518,7 @@ class AssistantTurnOwner {
       const discoveryTool: Tool = {
         name: CONVERSATION_CONTEXT_TOOL,
         description: telegramHistory
-          ? `Read recent retained conversation text and the available quoted message.${pageInstructions} Use mode full for attachments, referenced material, or additional tools.`
+          ? `Read recent retained conversation text and the available quoted message.${pageInstructions} Use available lookup tools for public links in returned text. Use mode full for attachments, more context or missing tools.`
           : 'Load permitted conversation history, referenced material, and additional tools. Use when the current request depends on earlier work or needs a tool that is not already available.',
         inputSchema: discoveryInput,
         isReadOnly: true, isConcurrencySafe: false, requiresConfirmation: false,
@@ -536,7 +538,6 @@ class AssistantTurnOwner {
             continuedRecentText ||= continued
             page.result ??= this.frame('preparation', async () => {
               const startedAt = performance.now()
-              await telegramHistory.assertRecipient?.()
               const selection = await readRecentChannelText(telegramHistory.source, page.window, signal, continued)
                 .finally(() => telegramHistory.onReadTiming?.(performance.now() - startedAt))
               assertBound()
@@ -554,7 +555,6 @@ class AssistantTurnOwner {
                   for (;;) {
                     const witnesses = [...recentSelections]
                     const checkContinuation = continuedRecentText
-                    await telegramHistory.assertRecipient?.()
                     if (!await recentChannelTextSelectionsCurrent(telegramHistory.source, witnesses, checkContinuation)) return false
                     if (witnesses.length === recentSelections.length && checkContinuation === continuedRecentText) return true
                   }
@@ -567,6 +567,14 @@ class AssistantTurnOwner {
                   }) === true
                 },
               })
+              if (selection.verifiedReference && referencedRun && !loading) {
+                const run = referencedRun
+                referencedRun = undefined
+                this.preparedRun = run
+                ready = { provider: model.provider, model: servedTurnModel(model), systemPrompt: run.systemPrompt,
+                  runtimeSystemContext: run.runtimeSystemContext, messages: run.messages, tools: new Map(run.tools),
+                  keepDiscovery: true }
+              }
               let nextCursor: string | undefined
               if (selection.nextBeforeSequence !== undefined) {
                 nextCursor = randomUUID()
@@ -581,7 +589,7 @@ class AssistantTurnOwner {
                   ...quote,
                   scope: nextCursor
                     ? 'Recent retained text excerpts. Pass nextCursor as cursor for the preceding window.'
-                    : 'Recent retained text excerpts. No earlier retained window remains. Use full mode for referenced material or additional tools.',
+                    : 'Recent retained text excerpts. No earlier retained window remains. Use available lookup tools for links, or full mode for other context or missing tools.',
                   ...(nextCursor ? { nextCursor } : {}),
                 },
                 scopeEvidence: { sources: selection.sources },
@@ -648,20 +656,35 @@ class AssistantTurnOwner {
           return { data: 'The permitted conversation context and available tools are ready.' }
         },
       }
-      const tools = [discoveryTool, ...initialCurrentTurnTools(input.candidateTools),
-        ...(chatArchive && lane === 'channel' ? captureInitialChatArchiveTools(input.candidateTools, preparation.assertCurrent, chatArchive) : []),
+      const ownerTools = [discoveryTool,
+        ...(chatArchive && !input.conversationReference && lane === 'channel' ? captureInitialChatArchiveTools(input.candidateTools, preparation.assertCurrent, chatArchive) : []),
         ...(mailbox ? captureInitialMailboxTools(lane, mailbox, preparation.assertCurrent) : []),
         ...(knowledge && lane !== 'public' ? [captureInitialKnowledgeSearch(lane, knowledge, preparation.assertCurrent)] : [])]
-      const browserDiscoveryHint = input.candidateTools.has('browserNavigate')
+      const ownerNames = new Set(ownerTools.map(tool => tool.name))
+      const tools = new Map([[discoveryTool.name, discoveryTool]])
+      if (input.conversationReference !== 'context') {
+        for (const read of initialCurrentTurnTools(input.candidateTools)) {
+          if (ownerNames.has(read.name)) continue
+          tools.set(read.name, read)
+          if (input.conversationReference === 'message') deferredReadNames.push(read.name)
+        }
+      }
+      for (const tool of ownerTools) tools.set(tool.name, tool)
+      const browserDiscoveryHint = !input.conversationReference && input.candidateTools.has('browserNavigate')
         ? ` For a page that needs live interaction (forms, filters, checking availability through a search form), call ${CONVERSATION_CONTEXT_TOOL}${telegramHistory ? ' in full mode' : ''} first to check for permitted browser tools. A static URL read cannot do those actions, even if the user gave the link.`
         : ''
-      initial = { ...input, candidateTools: new Map(tools.map(tool => [tool.name, tool])),
+      initial = { ...input, candidateTools: tools,
         trustedContributions: [...input.trustedContributions ?? [], { name: 'context_discovery',
-          content: `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL} when the request depends on earlier conversation, referenced material, or a tool that is not already available.${telegramHistory ? ` Use the default for recent conversation text and replies.${pageInstructions} Select mode full for attachments, referenced material, or a missing capability.` : ''}${browserDiscoveryHint}` }] }
+          content: `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL} when the request depends on earlier conversation, referenced material, or a tool that is not already available.${telegramHistory ? ` Use the default for recent conversation text and replies.${pageInstructions} Use available lookup tools for a public link in the retained text. Select mode full for attachments, more context, or a missing capability.` : ''}${browserDiscoveryHint}` }] }
     }
     const assemble = preparation.captureRun(initial, model, this.retainedPreparationAccumulator, Boolean(discover))
     const prepared = this.frame('preparation', () => Promise.resolve().then(assemble).then((run): PreparedTurnRunView => {
-      this.preparedRun = run
+      if (deferredReadNames.length) {
+        referencedRun = run
+        const tools = new Map(run.tools)
+        for (const name of deferredReadNames) tools.delete(name)
+        this.preparedRun = { ...run, tools, adoptsTool: (name, candidate) => tools.has(name) && run.adoptsTool(name, candidate) }
+      } else this.preparedRun = run
       const current = () => this.preparedRun!
       return Object.freeze({ get grounding() { return current().grounding },
         adoptsTool: (name: string, candidate: Tool) => current().adoptsTool(name, candidate),
@@ -732,7 +755,7 @@ class AssistantTurnOwner {
     const take = this.takeDiscoveredContext
     const takeDiscoveredContext: QueryLoopOptions['takeDiscoveredContext'] = take && (proof => {
       const next = take(proof)
-      if (!next) return undefined
+      if (!next || next.keepDiscovery) return next
       next.routineCalendarRead ??= adoptedRoutine(supplied.routineCalendarRead, this.preparedRun!)
       next.toolSelection ??= supplied.toolSelection
       return next

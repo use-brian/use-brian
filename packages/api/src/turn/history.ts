@@ -19,7 +19,8 @@ import type { ConversationFrame } from '../db/conversation-store.js'
 import { readAttendedSessionHistory, type PreparedAttendedSessionHistory } from '../routes/attended-session-context.js'
 import { noteAutomaticScopeEvidence } from '../context-scope/resolve-turn-scope.js'
 import {tryReadTurnConversationRecord} from '../context-scope/conversation-record-admission.js'
-import {telegramKnowledgeGroup} from '../context-scope/telegram-knowledge-audience.js'
+import {telegramKnowledgeGroup, type TelegramKnowledgeGroup} from '../context-scope/telegram-knowledge-audience.js'
+import { AuthorityChangedError } from '../context-scope/authority-lease.js'
 import {admitModelInput} from '../context-scope/admission.js'
 import {executionToolContext} from '@use-brian/agent-runtime/security/execution-context.js'
 import {ContextScopeAccumulator as EvidenceAccumulator} from '@use-brian/agent-runtime/security/context-scope.js'
@@ -142,10 +143,15 @@ type StoredTelegramHistorySource = {
   sources(rows: SessionMessage[]): ScopeSource[]
 }
 
-export type TelegramHistorySource =
-  | { kind: 'native'; authority: SessionContextAuthority; verifyGroupContinuation: boolean }
+export type TelegramHistorySource = (
+  | { kind: 'native'; authority: SessionContextAuthority; groupCredential?: TelegramKnowledgeGroup }
   | StoredTelegramHistorySource
   | { kind: 'unavailable' }
+) & { linkedSpeaker?: { isCurrent(): Promise<boolean>; isRecipient: boolean } }
+
+async function verifyHistorySpeaker(source: TelegramHistorySource) {
+  if (source.linkedSpeaker && !await source.linkedSpeaker.isCurrent()) throw new AuthorityChangedError(false)
+}
 
 export type RecentChannelTextWitness = Readonly<{ window: TelegramTextWindow; fingerprint: string }>
 type TranscriptText = { role: 'user' | 'assistant'; text: string }
@@ -208,6 +214,7 @@ function projectNativeTelegramText(authority: SessionContextAuthority, selection
 /** Recheck only the selection. The surrounding lease and retained-source
  * owners perform the independent live and ancestry checks. */
 export async function recentChannelTextSelectionsCurrent(source: TelegramHistorySource, witnesses: readonly RecentChannelTextWitness[], continued: boolean) {
+  await verifyHistorySpeaker(source)
   if (source.kind === 'unavailable') return false
   if (source.kind === 'stored') {
     const current = await Promise.all(witnesses.map(async witness => {
@@ -216,9 +223,8 @@ export async function recentChannelTextSelectionsCurrent(source: TelegramHistory
     }))
     return current.every(Boolean)
   }
-  const verifyGroup = continued && source.verifyGroupContinuation
-  const continuation = verifyGroup ? telegramKnowledgeGroup(source.authority.execution) : undefined
-  if (verifyGroup && !continuation) return false
+  const continuation = continued || witnesses.some(({ window }) => window.quoteId !== undefined) ? source.groupCredential : undefined
+  if (continuation && continuation !== telegramKnowledgeGroup(source.authority.execution)) return false
   const pages = await selectVerifiedChannelRecentTextWindows(source.authority.execution, witnesses.map(witness => witness.window), continuation)
   return pages !== null && witnesses.every((witness, index) =>
     JSON.stringify(projectNativeTelegramText(source.authority, pages[index]!)) === witness.fingerprint)
@@ -229,6 +235,7 @@ export async function recentChannelTextSelectionsCurrent(source: TelegramHistory
  * boundary independently checks the same slice and its retained source roots. */
 export async function readRecentChannelText(source: TelegramHistorySource, window: TelegramTextWindow, signal: AbortSignal, continued: boolean) {
   signal.throwIfAborted()
+  await verifyHistorySpeaker(source)
   if (source.kind === 'unavailable') return { available: false as const, quote: buildTranscriptQuote(window) }
   const nextBeforeSequence = previousRecentTextBoundary(window.beforeSequence)
   if (source.kind === 'stored') {
@@ -236,13 +243,13 @@ export async function readRecentChannelText(source: TelegramHistorySource, windo
     const { messages, quote, sources, fingerprint } = await readStoredTelegramText(source, window)
     await source.assertCurrent()
     signal.throwIfAborted()
-    return { available: true as const, messages, quote, sources, witness: { window, fingerprint }, nextBeforeSequence }
+    return { available: true as const, messages, quote, sources, witness: { window, fingerprint }, nextBeforeSequence,
+      verifiedReference: quote?.status === 'available' && source.linkedSpeaker?.isRecipient === true }
   }
   const { authority } = source
   const { execution } = authority
-  const verifyGroup = continued && source.verifyGroupContinuation
-  const continuation = verifyGroup ? telegramKnowledgeGroup(execution) : undefined
-  if (verifyGroup && !continuation) throw new DerivedScopeError('scope_source_changed')
+  const continuation = continued || window.quoteId !== undefined ? source.groupCredential : undefined
+  if (continuation && continuation !== telegramKnowledgeGroup(execution)) throw new DerivedScopeError('scope_source_changed')
   const select = async () => projectNativeTelegramText(authority, await selectVerifiedChannelRecentText(execution, window, continuation))
   await execution.security.authority.assertCurrent()
   const selection = await select()
@@ -275,5 +282,7 @@ export async function readRecentChannelText(source: TelegramHistorySource, windo
     return entry ? [{ role: entry.role, text: clipRecent(entry.text) }] : []
   })
   const quoted = selection.quote ? entries.get(selection.quote.source.resourceId) : undefined
-  return { available: true as const, messages, quote: buildTranscriptQuote(window, quoted), sources, witness, nextBeforeSequence }
+  const quote = buildTranscriptQuote(window, quoted)
+  return { available: true as const, messages, quote, sources, witness, nextBeforeSequence,
+    verifiedReference: quote?.status === 'available' && (source.linkedSpeaker?.isRecipient === true || !!continuation) }
 }

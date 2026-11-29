@@ -10,7 +10,7 @@ import type {
   Message,
 } from '../../providers/types.js'
 import { buildTool } from '../../tools/types.js'
-import { queryLoop, type QueryEvent } from '../query-loop.js'
+import { CONVERSATION_CONTEXT_TOOL, queryLoop, type QueryEvent } from '../query-loop.js'
 import type { PendingTurnInput, TurnInboxPort } from '../turn-inbox.js'
 
 // ── Scripted provider ──────────────────────────────────────────
@@ -228,6 +228,29 @@ describe('[COMP:engine/query-loop] Mid-turn input drain points', () => {
 })
 
 describe('[COMP:engine/query-loop] Steer', () => {
+  it('preserves a steer on the first send after quote admission when full discovery follows', async () => {
+    const inbox = testInbox()
+    const discovery = { ...echoTool, name: CONVERSATION_CONTEXT_TOOL }
+    const discoveryCall = (id: string) => toolCallChunks(id, id).map(chunk =>
+      chunk.type === 'tool_use_start' ? { ...chunk, name: discovery.name } : chunk)
+    const { provider, calls } = scriptedProvider([
+      discoveryCall('quote'), textChunks('superseded'), discoveryCall('full'), textChunks('finished'),
+    ], (chunk, turn) => {
+      if (turn === 1 && chunk.type === 'message_start') inbox.add(steer('Include the effective date.'))
+    })
+    const options = baseOptions(provider, inbox)
+    const tools = new Map([[discovery.name, discovery]])
+    let reads = 0
+    await collect({ ...options, tools, takeDiscoveredContext: () => ({
+      provider, model: options.model, messages: options.messages, systemPrompt: options.systemPrompt, tools,
+      keepDiscovery: ++reads === 1 ? true : undefined,
+    }) })
+    expect(calls).toHaveLength(4)
+    const replay = calls[3].messages
+    expect(replay.flatMap(message => textOf(message).includes('Include the effective date.') ? [message.role] : [])).toEqual(['user'])
+    expect(JSON.stringify(replay)).not.toContain('superseded')
+  })
+
   it('interrupts the in-flight response when nothing visible has streamed', async () => {
     const inbox = testInbox()
     const { provider, calls } = scriptedProvider(

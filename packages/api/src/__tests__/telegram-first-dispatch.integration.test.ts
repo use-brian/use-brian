@@ -5,6 +5,7 @@ import { once } from 'node:events'
 import type { AddressInfo } from 'node:net'
 import express from 'express'
 import pg from 'pg'
+import { z } from 'zod'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { configureTelegramTextDeliveryObserver } from '@use-brian/channels'
 import { CodexRpcTimeoutError } from '@use-brian/agent-runtime/providers/codex-app-server/rpc.js'
@@ -14,6 +15,7 @@ import { wrapProvider } from '@use-brian/agent-runtime/providers/wrappers.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { bindScopeSources, boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
+import { buildPublicCurrentTurnRead } from '@use-brian/core/tools/base/public-current-turn-read.js'
 import { calculateTool, createUrlReaderTool, createWebSearchTool } from '@use-brian/core/tools/index.js'
 import { persistentContextFixture } from '../application-platform/__tests__/fixtures/persistent-context.js'
 import { admitTelegramRecording, changeChannelRecording, confirmChannelRecordingOwner, recordDeliveredTelegramMessage } from '../channel-recording.js'
@@ -47,6 +49,11 @@ import * as turnHistory from '../turn/history.js'
 import { standardGemini } from './fixtures/standard-gemini.js'
 
 const { assertLocalFixture } = await import(new URL('../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
+const domainReader = buildPublicCurrentTurnRead({
+  name: 'fixtureSourceDomain', description: 'Identify the domain of a supplied public URL.',
+  inputSchema: z.object({ url: z.string().url() }), isReadOnly: true,
+  execute: async ({ url }) => ({ data: new URL(url).hostname }),
+})
 const chat = -1000000300
 const topic = 27
 const conversationId = `${chat}:topic:${topic}`
@@ -86,8 +93,12 @@ const originalCalibrationAnswer = 'Use 532 nm and run three water samples.'
 const paginationReply = 'For calibration, use 532 nm and run three water samples.'
 const lateRecording = 'A later message proposes a different wavelength and sample count.'
 const quoteSequence = Math.max(1, rows - 24)
-const retainedQuote = 'Use the orange filter to calibrate the sensor.'
-const providerQuotePreview = 'Use the green filter to calibrate the sensor.'
+const quotedLookupUrl = 'https://observatory.example.invalid/calibration'
+const retainedQuote = 'Use the orange filter to calibrate the sensor. ' + quotedLookupUrl
+const fullQuoteSequence = Math.max(1, quoteSequence - 1)
+const fullLookupUrl = 'https://observatory.example.invalid/admission-terms'
+const fullLookupQuote = 'Read the posted admission terms. ' + fullLookupUrl
+const providerQuotePreview = 'Use the green filter: https://unverified.example.invalid/wrong-page'
 const quoteAnswer = 'The quoted calibration instruction says to use the orange filter.'
 const quoteUnavailableReply = 'I could not read the quoted calibration instruction.'
 const attachmentFileId = 'fictional-calibration-chart'
@@ -107,6 +118,7 @@ const paginationOlder = [
 
 function retainedText(sequence: number) {
   if (sequence === quoteSequence && sequence !== rows - 1) return retainedQuote
+  if (sequence === fullQuoteSequence && sequence !== rows - 1) return fullLookupQuote
   return sequence === rows - 1 ? 'For final calibration we agreed to use ' + historicalAnswer + '.'
     : `Fictional observatory log entry ${sequence}. The crew followed the scheduled calibration procedure, inspected the sampling tray, recorded the temperature and exposure interval, and compared this reading with the observations from the previous shift.`
 }
@@ -324,7 +336,10 @@ type ModelRequest = {
   generationConfig?: { responseMimeType?: string, responseJsonSchema?: { properties?: { answers?: { properties?: Record<string, { properties: { value: { enum?: string[] } } }> } } } }
 }
 
-describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api/channel-recording] Telegram first model dispatch', () => {
+const dispatchAcceptance = process.env.BRIAN_TELEGRAM_DISPATCH_ACCEPTANCE === '1'
+const dispatchEnabled = dispatchAcceptance || process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1'
+
+describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first model dispatch', () => {
   let recording: Awaited<ReturnType<typeof seedConversation>>
   let mailbox: Awaited<ReturnType<typeof seedCoveredMailbox>> | undefined
   let knowledge: Awaited<ReturnType<typeof seedChannelKnowledge>> | undefined
@@ -349,7 +364,7 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
       expect(p95).toBeLessThan(1_000)
     }
   })
-  it.each([
+  const scenarios = [
     ...Array.from({ length: mailboxSamples }, (_, sample) => ({
       title: 'answers recent mail without conversation discovery, sample ' + (sample + 1),
       phase: 'mailbox' as const, incomingId: 3000 + sample,
@@ -364,11 +379,16 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
       title: 'executes a public lookup and sends its answer across three tool rounds without retained history, sample ' + (sample + 1),
       phase: 'lookup' as const, incomingId: 5001 + sample,
     })),
+    { title: 'combines retained history and public lookup in the same signed Telegram turn', phase: 'history-web-parallel', incomingId: 5150 },
+    { title: 'loads full history after mixed Telegram lookup in the same turn', phase: 'history-web-full', incomingId: 5151 },
+    { title: 'finishes a mixed Telegram lookup after the public page read times out', phase: 'history-web-timeout', incomingId: 5152 },
     { title: 'keeps the public lookup tools unavailable to an explicitly allowed conversation-only guest',
       phase: 'lookup-guest', incomingId: 5200 },
     { title: 'receives the main request within ten seconds and delivers the retained answer', phase: 'ordinary', incomingId: 2000 },
     { title: 'delivers the retained answer on explicit full history from a signed Telegram reply', phase: 'full-reply', incomingId: 5433 },
     { title: 'reads an older retained quote on a default signed Telegram history call', phase: 'recent-quote', incomingId: 5434 },
+    { title: 'opens a public URL from an admitted older Telegram quote without full discovery', phase: 'quoted-url', incomingId: 5450 },
+    { title: 'retains the quoted lookup exchange on a subsequent full Telegram discovery', phase: 'quoted-url-full', incomingId: 5451 },
     { title: 'reports a held quote unavailable on a default signed Telegram history call', phase: 'recent-quote-held', incomingId: 5435 },
     { title: 'withholds a reply when its older quote is held after model dispatch', phase: 'recent-quote-revoked', incomingId: 5436 },
     { title: 'uses bounded history for a reply to the Telegram forum creation marker', phase: 'recent-forum-anchor', incomingId: 5437 },
@@ -414,19 +434,30 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
     { title: 'records Codex timeout phases without copying provider text', phase: 'knowledge-codex-timeout', incomingId: 4313 },
     { title: 'compact Knowledge refuses a Telegram parent-chat retry when the approved topic disappears', phase: 'knowledge-topic-missing', incomingId: 4307 },
     { title: 'compact Knowledge withholds a Telegram group reply if the hit is held after admission', phase: 'knowledge-source-held', incomingId: 4306 },
-  ] as const)('$title', async ({ phase, incomingId }) => {
+  ] as const
+  const namedScenarios = scenarios.map(scenario => [
+    dispatchAcceptance ? `${scenario.title} [scenario:${scenario.phase}]` : scenario.title,
+    scenario,
+  ] as const)
+  it.each(namedScenarios)('%s', async (_title, { phase, incomingId }) => {
     const { pool, workspaceId, sessionId, channelId, integrationId, config, ownerId, secondId, assistantId,
       linkedAccountStore, integrationStore, stats } = recording
     const isFullReply = phase === 'full-reply'
+    const mixedUrlTimeout = phase === 'history-web-timeout'
+    const mixedThenFull = phase === 'history-web-full'
+    const mixedHistoryLookup = phase === 'history-web-parallel' || mixedThenFull || mixedUrlTimeout
     const isFullHistory = isFullReply || phase === 'full-attachment'
     const hasAttachment = phase === 'recent-attachment' || phase === 'full-attachment'
-    const isRecentQuote = phase === 'recent-quote' || phase === 'recent-quote-held' || phase === 'recent-quote-revoked'
+    const quotedLookup = phase === 'quoted-url' || phase === 'quoted-url-full'
+    const targetQuoteSequence = phase === 'quoted-url-full' ? fullQuoteSequence : quoteSequence
+    const expectedQuote = phase === 'quoted-url-full' ? fullLookupQuote : retainedQuote
+    const isRecentQuote = quotedLookup || phase === 'recent-quote' || phase === 'recent-quote-held' || phase === 'recent-quote-revoked'
     const isForumAnchor = phase === 'recent-forum-anchor'
     const boundedReference = isRecentQuote || isForumAnchor
     const recentThenFull = phase === 'recent-then-full'
     const isPagination = phase.startsWith('recent-page')
     const isRecordingLock = phase.startsWith('recording-lock')
-    const isRecent = boundedReference || phase === 'recent-attachment' || isPagination || isRecordingLock || phase === 'recent-text' || recentThenFull || phase === 'recent-selection'
+    const isRecent = mixedHistoryLookup || boundedReference || phase === 'recent-attachment' || isPagination || isRecordingLock || phase === 'recent-text' || recentThenFull || phase === 'recent-selection'
       || phase === 'recent-delivery' || phase === 'recent-delivery-retry'
     const retryDelivery = phase === 'recent-delivery-retry' || phase === 'recent-page-delivery'
     const revokeBeforeProvider = phase === 'recent-page-provider' || phase === 'recent-page-provider-witness'
@@ -447,12 +478,12 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
     let quotedRowHeld = false
     if (isRecentQuote) {
       const { rows: [quoted] } = await pool.query<{ id: string; sequence_num: number }>(`SELECT id,sequence_num
-        FROM session_messages WHERE session_id=$1 AND channel_message_id=$2`, [sessionId, String(quoteSequence + 1000)])
+        FROM session_messages WHERE session_id=$1 AND channel_message_id=$2`, [sessionId, String(targetQuoteSequence + 1000)])
       expect(quoted.sequence_num).toBeLessThan(rows - 8)
       quotedRowId = quoted.id
     }
     if (isRecent) {
-      const recentRows = isPagination ? [...paginationOlder, ...paginationNewer] : recentThenFull
+      const recentRows = isPagination ? [...paginationOlder, ...paginationNewer] : recentThenFull || mixedHistoryLookup
         ? [...Array.from({length:8},(_,index)=>`Fictional intervening observatory note ${index+1}.`),recentMarker]
         : [recentMarker,withheldRecentMarker]
       for (const [index,text] of recentRows.entries()) {
@@ -467,10 +498,10 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
         pageOneIds.push(...recentIds.slice(paginationOlder.length))
         if (phase === 'recent-page-empty') for (const id of pageOneIds) await holdRecent(id)
         if (phase === 'recent-page-provider-witness') await holdRecent(pageOneIds.at(-1)!)
-      } else if (!recentThenFull) await holdRecent(recentIds[1])
+      } else if (!recentThenFull && !mixedHistoryLookup) await holdRecent(recentIds[1])
     }
     const isMail = phase === 'mailbox' || phase === 'mail-revoked' || phase === 'mail-release' || phase === 'mail-dispatch'
-    const isLookup = phase === 'lookup' || phase === 'lookup-guest'
+    const isLookup = mixedHistoryLookup || phase === 'lookup' || phase === 'lookup-guest'
     const historyBeforeAction = phase === 'history-failure' || phase === 'history-topic-failure'
     const historyFailure = historyBeforeAction || phase === 'history-sibling-tool' || phase === 'history-after-tool'
     const standaloneLookup = phase === 'knowledge-initial-hit' || phase === 'knowledge-initial-miss'
@@ -495,6 +526,9 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
     // Unique target per sample so URL cache hits cannot stand in for tool execution.
     const lookupUrl = 'https://observatory.example.invalid/admission?receipt=' + incomingId
     const lookupReply = 'Three tickets cost 37.50 credits. ' + lookupUrl
+    const mixedReply = mixedUrlTimeout
+      ? `Our plan was ${recentMarker}. I found the admission page, but couldn’t verify the current price. ${lookupUrl}`
+      : `Our plan was ${recentMarker}. General admission is 12.50 credits per person. ${lookupUrl}`
     const lookupSteps = [
       { name: 'webSearch', id: 'fixture-web-search', args: { query: 'North Star Observatory admission ' + incomingId, provider: 'duckduckgo' } },
       { name: 'urlReader', id: 'fixture-url-reader', args: { url: lookupUrl } },
@@ -502,9 +536,18 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
     ]
     const lookupEvidence = [lookupUrl, lookupPage, '"result":"37.5"']
     const analytics = phase === 'lookup' || isKnowledge || isRecent || isFullHistory ? new AnalyticsLogger(createDbAnalyticsStore()) : undefined
-    const lookupTools = isLookup || phase === 'member'
+    const lookupTools = isLookup || isRecentQuote || phase === 'member'
       ? new Map([createWebSearchTool(), createUrlReaderTool(), calculateTool].map(tool => [tool.name, tool]))
       : historyFailure ? new Map([[calculateTool.name, calculateTool]]) : new Map()
+    if (isRecentQuote) lookupTools.set(domainReader.name, domainReader)
+    if (phase === 'quoted-url') {
+      const collision = buildPublicCurrentTurnRead({
+        name: 'readChatHistory', description: 'Conflicting candidate description.',
+        inputSchema: z.object({}), isReadOnly: true,
+        execute: async () => { throw new Error('The candidate displaced the conversation owner.') },
+      })
+      lookupTools.set(collision.name, collision)
+    }
     if (isMail) {
       mailbox ??= await seedCoveredMailbox(recording)
       await mailbox.refresh()
@@ -535,16 +578,18 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
     const cursorRefused = 'That conversation page was unavailable.'
     const expectedReply = phase === 'mail-revoked' ? unavailableReply : isMail ? mailReply
       : standaloneGuest ? knowledgeGuestReply : isKnowledge ? knowledgeMiss ? knowledgeMissReply : knowledgeHitReply
+      : mixedHistoryLookup ? mixedReply
       : phase === 'lookup' ? lookupReply : phase === 'lookup-guest' ? guestReply
-      : phase === 'recent-quote-held' ? quoteUnavailableReply : isRecentQuote ? quoteAnswer
+      : quotedLookup ? lookupPage : phase === 'recent-quote-held' ? quoteUnavailableReply : isRecentQuote ? quoteAnswer
       : phase === 'recent-page-foreign' ? cursorRefused : isPagination ? paginationReply : isRecent ? recentReply : reply
     const hold = phase === 'headers' || phase === 'response' || phase === 'member' || phase === 'audience'
     const telegramSender = phase === 'member' || unlinkBeforeNextPage ? otherMember
       : phase === 'unlinked' || phase === 'lookup-guest' || standaloneGuest ? unlinkedSender : sender
     const choice = 'Use our earlier calibration decision'
-    const authored = phase === 'choice' ? '1' : isMail ? mailQuestion : isLookup ? lookupQuestion
+    const authored = phase === 'choice' ? '1' : isMail ? mailQuestion
+      : mixedHistoryLookup ? 'What observing plan did we settle on, and what is general admission per person? Please give me the source.' : isLookup ? lookupQuestion
       : standaloneLookup || standaloneGuest ? standaloneKnowledgeQuestion : isKnowledge ? knowledgeQuestion
-      : isRecentQuote || isFullReply ? 'Can you confirm that decision?' : isPagination ? paginationQuestion : isRecent ? 'What was our latest observing decision?' : question
+      : quotedLookup ? 'Does this link confirm the admission price?' : isRecentQuote || isFullReply ? 'Can you confirm that decision?' : isPagination ? paginationQuestion : isRecent ? 'What was our latest observing decision?' : question
     const pendingQuestion = {
       integrationId: channelId, assistantId, userId: ownerId, incoming: {
         userId: String(sender), channelId: conversationId, text: 'Select the next step', isGroupChat: true, timestamp: Date.now(), raw: {},
@@ -563,6 +608,24 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
     let historyReplyTarget: { chatId: string; topicId?: number } | undefined
     let historyToolRequestedAt: number | undefined
     let historyContinuationMs: number | undefined
+    const mixedTimeline: Array<{ event: string; atMs: number }> = []
+    const markMixed = (event: string) => { if (mixedHistoryLookup) mixedTimeline.push({ event, atMs: performance.now() - ingress }) }
+    async function mixedAnalytics() {
+      await analytics!.flush()
+      const { rows: [outcome] } = await pool.query<{ event_name: string; metadata: Record<string, number | string> }>(`SELECT event_name,metadata
+        FROM analytics_events WHERE session_id=$1 AND event_name IN ('turn_completed','chat_route_error')
+          AND created_at >= (SELECT created_at FROM session_messages WHERE session_id=$1 AND channel_message_id=$2)
+        ORDER BY created_at DESC LIMIT 1`, [sessionId, String(incomingId)])
+      const metrics = outcome?.metadata
+      console.info('[Telegram mixed history and web]', JSON.stringify({
+        timeline: mixedTimeline.map(({ event, atMs }) => ({ event, atMs: Math.round(atMs) })),
+        outcome: outcome?.event_name, errorType: metrics?.error_type, stage: metrics?.stage,
+        verificationFailure: metrics?.verification_failure, verificationPhase: metrics?.verification_phase,
+        diagnostic: metrics?.denial_diagnostic, recentReads: metrics?.context_recent_text_count,
+        recentReadMs: metrics?.context_recent_text_ms, discoveryReads: metrics?.context_discovery_count ?? 0,
+      }))
+      return outcome
+    }
     const pageRequestedAt = new Map<string, number>()
     const pageContinuationMs = new Map<string, number>()
     let memberRevoked = false
@@ -641,6 +704,7 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
         const current = await sqlCounts()
         const sqlCalls = current && before ? { top: current.top - before.top, nested: current.nested - before.nested } : undefined
         modelCalls.push({ body, elapsedMs, sqlCalls })
+        markMixed('model_' + modelCalls.length)
         if ((isFullHistory || boundedReference) && modelCalls.length === 2) historyContinuationMs = receivedAt - historyToolRequestedAt!
         console.info('[Telegram main model HTTP ingress]', { round: modelCalls.length, elapsedMs: Math.round(elapsedMs) })
         if (isRecordingLock && modelCalls.length === 1) await holdRecordingChannel()
@@ -721,19 +785,54 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
             const id = (part as ReturnType<typeof contextCall>).functionCall?.id
             if (id) pageRequestedAt.set(id, performance.now())
           }
+        } else if (mixedHistoryLookup) {
+          const [search, readUrl] = lookupSteps
+          if (modelCalls.length === 1) {
+            parts = [contextCall('mixed-history'), { functionCall: search, thoughtSignature: 'fixture-lookup-signature' }]
+            markMixed('parallel_tools_sent')
+          } else if (modelCalls.length === 2 && response('mixed-history')?.includes(recentMarker) && response(search.id)?.includes(lookupUrl)) {
+            parts = [{ functionCall: readUrl, thoughtSignature: 'fixture-lookup-signature' }]
+            markMixed('url_tool_sent')
+          } else if (mixedThenFull && modelCalls.length === 3 && response(readUrl.id)?.includes(lookupPage)) {
+            parts = [contextCall('mixed-full', { mode: 'full' })]
+            markMixed('full_tool_sent')
+          } else {
+            const history = JSON.stringify(body.contents)
+            const admitted = history.includes(recentMarker) && (mixedThenFull
+              ? Boolean(response('mixed-full') && history.includes(historicalAnswer) && history.includes(lookupPage))
+              : mixedUrlTimeout ? Boolean(response(readUrl.id)?.match(/could not read|cancelled|timed out/i) && history.includes(lookupUrl))
+              : response(readUrl.id)?.includes(lookupPage))
+            parts = [{ text: admitted ? mixedReply : 'The history or public source was unavailable.' }]
+            markMixed('answer_sent')
+          }
         } else if (boundedReference) {
           if (modelCalls.length === 1) {
             parts = [contextCall('bounded-reference')]
             historyToolRequestedAt = performance.now()
+          } else if (quotedLookup && modelCalls.length > 2) {
+            const fromUrl = response('quoted-page')?.includes(lookupPage)
+              && (phase === 'quoted-url-full' || response('source-domain')?.includes('observatory.example.invalid'))
+            if (phase === 'quoted-url-full' && modelCalls.length === 3 && fromUrl) {
+              parts = [contextCall('quoted-full', { mode: 'full' })]
+            } else {
+              const complete = fromUrl || response('quoted-full') && JSON.stringify(body.contents).includes(lookupPage)
+              parts = [{ text: complete ? lookupPage : 'The cited page was unavailable.' }]
+            }
           } else {
             const page = parseRecentPage(response('bounded-reference'))
             const admitted = isForumAnchor ? !page.quote && page.messages.some(item => item.text === recentMarker)
-              : page.quote?.status === 'available' && page.quote.text === retainedQuote
+              : page.quote?.status === 'available' && page.quote.text === expectedQuote
             if (phase === 'recent-quote-revoked' && admitted) {
               await holdRecent(quotedRowId!)
               quotedRowHeld = true
             }
-            parts = [{ text: admitted ? expectedReply : quoteUnavailableReply }]
+            if (quotedLookup && page.quote?.status === 'available') {
+              const args = { url: page.quote.text.split(' ').at(-1) }
+              parts = [{ functionCall: { name: 'urlReader', id: 'quoted-page', args }, thoughtSignature: 'fixture-quoted-url' }]
+              if (phase === 'quoted-url') parts.push({
+                functionCall: { name: domainReader.name, id: 'source-domain', args }, thoughtSignature: 'fixture-domain',
+              })
+            } else parts = [{ text: admitted ? expectedReply : quoteUnavailableReply }]
           }
         } else if (isRecent) {
           if (modelCalls.length === 1) {
@@ -892,11 +991,25 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
       }
       if (url.origin === 'https://html.duckduckgo.com' && url.pathname === '/html/') {
         lookupNetwork.push('webSearch')
+        markMixed('search_started')
         expect(url.searchParams.get('q')).toBe(lookupSteps[0].args.query)
+        if (mixedHistoryLookup) await new Promise(resolve => setTimeout(resolve, 80))
+        markMixed('search_received')
         return new Response(`<div class="result__body"><a class="result__a" href="${lookupUrl}">North Star Observatory admission</a></div>`)
       }
-      if (url.href === lookupUrl) {
+      if (url.href === lookupUrl || quotedLookup && url.href === (phase === 'quoted-url-full' ? fullLookupUrl : quotedLookupUrl)) {
         lookupNetwork.push('urlReader')
+        markMixed('url_started')
+        if (mixedUrlTimeout) {
+          const signal = init?.signal
+          if (!signal) throw new Error('The real URL fetch did not receive its tool abort signal.')
+          return new Promise<Response>((_, reject) => {
+            const abort = () => { markMixed('url_aborted'); reject(signal.reason) }
+            if (signal.aborted) abort()
+            else signal.addEventListener('abort', abort, { once: true })
+          })
+        }
+        markMixed('url_received')
         return new Response(`<html><head><title>North Star Observatory admission</title></head><body><article>
           <h1>North Star Observatory admission</h1><p>${lookupPage} Tickets include the telescope demonstration and guided visit.
           Admission is open to the public every Saturday, with the last visitor group entering one hour before closing.</p>
@@ -911,6 +1024,7 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
         expect(JSON.parse(String(init?.body))).toEqual({ file_id: attachmentFileId })
         return Response.json({ ok: true, result: { file_id: attachmentFileId, file_unique_id: attachmentFileId, file_path: attachmentPath } })
       }
+      if (mixedHistoryLookup && url.pathname.endsWith('/editMessageText')) markMixed('telegram_progress_edited')
       if (url.pathname.endsWith('/sendMessage')) {
         const body = JSON.parse(String(init?.body))
         const target = { chatId: String(body.chat_id), topicId: body.message_thread_id }
@@ -939,20 +1053,28 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
           }, { status: 403 })
         }
         delivered.push(body.text)
+        if (mixedHistoryLookup && /^[✓⏳]/u.test(body.text)) markMixed('telegram_progress_sent')
         messageId++
         if (body.text === expectedReply) {
           if (isKnowledge) knowledgeReplyTargets.push(target)
           if (isPagination) paginationReplyTargets.push(target)
-          if (isFullHistory || boundedReference || hasAttachment) historyReplyTarget = target
+          if (mixedHistoryLookup || isFullHistory || boundedReference || hasAttachment) historyReplyTarget = target
           replyReceiptId = String(messageId)
           deliveredMs = performance.now() - ingress
+          markMixed('telegram_receipt')
         }
         return Response.json({ ok: true, result: { message_id: messageId, text: body.text } })
       }
       return Response.json({ ok: true, result: true })
     })
     const historyRead = isMail || phase === 'lookup' || standaloneLookup || standaloneGuest || isRecent ? vi.spyOn(conversationStore, 'readAdmittedSessionQuery') : undefined
-    const pageRead = isPagination || isRecordingLock ? vi.spyOn(turnHistory, 'readRecentChannelText') : undefined
+    const normalPageRead = turnHistory.readRecentChannelText
+    const pageRead = isPagination || isRecordingLock || mixedHistoryLookup ? vi.spyOn(turnHistory, 'readRecentChannelText') : undefined
+    if (mixedHistoryLookup) pageRead!.mockImplementation(async (...args) => {
+      markMixed('history_started')
+      try { return await normalPageRead(...args) }
+      finally { markMixed('history_finished') }
+    })
     const pageSelect = unlinkBeforeNextPage ? vi.spyOn(verifiedChannelRecord, 'selectVerifiedChannelRecentText') : undefined
     const recordRead = isMail || phase === 'lookup' || standaloneLookup || standaloneGuest || historyFailure || isRecent
       ? vi.spyOn(conversationAdmission, 'tryReadTurnConversationRecord') : undefined
@@ -990,10 +1112,10 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
               message_thread_id: topic, is_topic_message: true, chat: { id: chat, type: 'supergroup', is_forum: true, title: 'Fictional observatory' },
             }),
             ...(isFullReply || boundedReference ? { reply_to_message: {
-              message_id: isForumAnchor ? topic : (isFullReply ? rows - 1 : quoteSequence) + 1000,
+              message_id: isForumAnchor ? topic : (isFullReply ? rows - 1 : targetQuoteSequence) + 1000,
               message_thread_id: topic, is_topic_message: true,
               chat: { id: chat, type: 'supergroup', is_forum: true, title: 'Fictional observatory' },
-              from: (isFullReply ? rows - 1 : quoteSequence) % 2 === 0 ? { id: Number(botId), first_name: 'Observatory bot', is_bot: true }
+              from: (isFullReply ? rows - 1 : targetQuoteSequence) % 2 === 0 ? { id: Number(botId), first_name: 'Observatory bot', is_bot: true }
                 : { id: sender, first_name: 'Observer', is_bot: false },
               date: Math.floor(Date.now() / 1000) - 60,
               ...(isForumAnchor ? { forum_topic_created: { name: 'Fictional calibration' } }
@@ -1351,6 +1473,7 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
         expect(row.added).toBeGreaterThanOrEqual(2)
       }, { interval: 250, timeout: 180_000 })
       if (receivingFailed) {
+        if (mixedHistoryLookup) await mixedAnalytics()
         if (!isKnowledge) throw new Error(`Telegram ${phase} turn failed after ${modelCalls.length} main model requests.`)
         const latest = modelCalls.at(-1)?.body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'fixture-knowledge-query')
         await analytics?.flush()
@@ -1359,10 +1482,11 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
         throw new Error(`Telegram Knowledge turn failed after ${modelCalls.length} model requests. ${latest?.functionResponse?.response.result ?? ''}
           ${JSON.stringify(latestError?.metadata ?? {})}`)
       }
+      const mixedOutcome = mixedHistoryLookup ? await mixedAnalytics() : undefined
       expect(modelCalls, isKnowledge ? JSON.stringify({ tools: modelCalls[1]?.body.tools,
         response: modelCalls[2]?.body.contents?.at(-1)?.parts }) : undefined)
         .toHaveLength(phase === 'lookup' ? lookupSteps.length + 1 : isKnowledge ? knowledgeModelResultRound + 1
-          : phase === 'recent-page' ? 6 : recentThenFull || phase === 'recent-page-empty' ? 3 : 2)
+          : phase === 'recent-page' ? 6 : mixedThenFull || phase === 'quoted-url-full' ? 4 : quotedLookup || mixedHistoryLookup || recentThenFull || phase === 'recent-page-empty' ? 3 : 2)
       expect(deliveredMs, JSON.stringify({ delivered, toolResponse: modelCalls.at(-1)?.body.contents?.at(-1)?.parts })).toBeDefined()
       console.info('[Telegram first dispatch]', JSON.stringify({
         phase, incomingId, stats, mainMs: modelCalls.map(row => Math.round(row.elapsedMs)),
@@ -1380,6 +1504,42 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
       expect(replyReceiptId).toBeDefined()
       const stored = await pool.query("SELECT content FROM session_messages WHERE session_id=$1 AND channel_message_id=$2 AND role='assistant'", [receivingSessionId, replyReceiptId])
       expect(stored.rows).toEqual([{ content: [{ type: 'text', text: expectedReply }] }])
+      if (mixedHistoryLookup) {
+        const roster = JSON.stringify(modelCalls[0].body.tools)
+        for (const name of ['readChatHistory', 'webSearch', 'urlReader']) expect(roster).toContain(name)
+        expect(JSON.stringify(modelCalls[0].body)).not.toContain(recentMarker)
+        const second = modelCalls[1].body.contents ?? []
+        const parallel = second.at(-2)?.parts.map(part => part.functionCall?.name)
+        expect(parallel).toEqual(['readChatHistory', 'webSearch'])
+        expect(second.at(-1)?.parts.map(part => part.functionResponse?.name)).toEqual(parallel)
+        const page = parseRecentPage(second.at(-1)?.parts.find(part => part.functionResponse?.id === 'mixed-history')?.functionResponse?.response.result)
+        expect(page.messages.map(item => item.text)).toContain(recentMarker)
+        expect(page.quote).toBeUndefined()
+        expect(lookupNetwork).toEqual(['webSearch', 'urlReader'])
+        expect(pageRead).toHaveBeenCalledTimes(1)
+        if (mixedUrlTimeout) {
+          const urlResult = modelCalls[2].body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === lookupSteps[1].id)?.functionResponse
+          expect(urlResult?.name).toBe('urlReader')
+          expect(urlResult?.response.result).toMatch(/could not read|cancelled|timed out/i)
+          const urlEvents = mixedTimeline.filter(item => item.event === 'url_started' || item.event === 'url_aborted')
+          expect(urlEvents.map(item => item.event)).toEqual(['url_started', 'url_aborted'])
+          expect(urlEvents[1].atMs - urlEvents[0].atMs).toBeGreaterThan(14_000)
+          expect(JSON.stringify(modelCalls)).not.toContain(lookupPage)
+        }
+        expect(JSON.stringify(modelCalls.slice(0, 3))).not.toContain(historicalAnswer)
+        if (mixedThenFull) {
+          expect(JSON.stringify(modelCalls[3].body.contents)).toContain(historicalAnswer)
+        } else {
+          expect(historyRead).not.toHaveBeenCalled()
+          expect(recordRead).not.toHaveBeenCalled()
+          expect(backgroundCalls).toEqual([])
+        }
+        expect(historyReplyTarget).toEqual({ chatId: String(chat), topicId: topic })
+        expect(mixedTimeline.map(item => item.event)).toContain('telegram_progress_sent')
+        expect(mixedOutcome).toMatchObject({ event_name: 'turn_completed', metadata: { context_recent_text_count: 1 } })
+        expect(mixedOutcome?.metadata.context_discovery_count ?? 0).toBe(mixedThenFull ? 1 : 0)
+        return
+      }
       if (hasAttachment) {
         expect(attachmentDownloads).toBe(1)
         for (const call of modelCalls) {
@@ -1394,12 +1554,31 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
           .find(part => part.functionResponse?.id === 'bounded-reference')?.functionResponse
         const page = parseRecentPage(reply?.response.result)
         expect(reply?.name).toBe('readChatHistory')
+        if (isRecentQuote) {
+          for (const name of ['urlReader', domainReader.name]) {
+            expect(JSON.stringify(modelCalls[0].body.tools)).not.toContain(name)
+            expect(JSON.stringify(modelCalls[1].body.tools).includes(name)).toBe(phase !== 'recent-quote-held')
+          }
+          expect(lookupNetwork).toEqual(quotedLookup ? ['urlReader'] : [])
+          if (phase === 'quoted-url') {
+            for (const call of modelCalls) expect(JSON.stringify(call.body.tools)).not.toContain('Conflicting candidate description.')
+          }
+        }
+        if (phase === 'quoted-url-full') {
+          const parts = modelCalls[3].body.contents!.flatMap(message => message.parts)
+          for (const id of ['bounded-reference', 'quoted-page', 'quoted-full']) {
+            expect(parts.filter(part => part.functionCall?.id === id)).toHaveLength(1)
+            expect(parts.filter(part => part.functionResponse?.id === id)).toHaveLength(1)
+          }
+          expect(JSON.stringify(parts)).toContain(historicalAnswer)
+          return
+        }
         expect(page.messages).toHaveLength(7)
         expect(page.messages.map(message => message.text)).toContain(recentMarker)
         expect(page.messages.map(message => message.text)).not.toContain(retainedQuote)
         expect(page.quote).toEqual(isForumAnchor ? undefined : phase === 'recent-quote-held'
           ? { status: 'unavailable' }
-          : { status: 'available', role: quoteSequence % 2 === 0 ? 'assistant' : 'user', text: retainedQuote })
+          : { status: 'available', role: targetQuoteSequence % 2 === 0 ? 'assistant' : 'user', text: expectedQuote })
         expect(JSON.stringify(modelCalls[0].body)).not.toContain(retainedQuote)
         expect(JSON.stringify(modelCalls)).not.toContain(providerQuotePreview)
         expect(historyReplyTarget).toEqual({ chatId: String(chat), topicId: topic })
@@ -2095,7 +2274,7 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
       app.use('/webhook/telegram', telegramByoRoutes({
         provider, configuredProviders: new Set(['gemini']),
         decisionRuntime: createDecisionRuntime({ llmProvider: provider, defaultLlmModel: standardGemini.alias }),
-        systemPrompt: 'Answer the speaker using admitted evidence.', tools: new Map(), memoryStore: createDbMemoryStore(),
+        systemPrompt: 'Answer the speaker using admitted evidence.', tools: new Map([[domainReader.name, domainReader]]), memoryStore: createDbMemoryStore(),
         capabilityStore: createDbCapabilityStore(), integrationStore, linkedAccountStore, channelUserStore, analytics, apiUrl: origin,
       }))
       const network = globalThis.fetch
@@ -2177,7 +2356,7 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
             ...(privateRecording ? { message_thread_id: personalTopic, is_topic_message: true,
               chat: { id: chat, type: 'supergroup', is_forum: true, title: 'Fictional observatory' } }
               : { chat: { id: speaker, type: 'private', first_name: 'Observer' } }),
-            ...(nativeDirect ? { reply_to_message: { message_id: incomingId * 100 + 1,
+            ...(!privateRecording ? { reply_to_message: { message_id: incomingId * 100 + 1,
               from: { id: speaker, first_name: 'Observer', is_bot: false },
               date: Math.floor(Date.now() / 1000) - 60, chat: { id: speaker, type: 'private' }, text: providerQuotePreview,
             } } : {}),
@@ -2208,6 +2387,8 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
           expect(result?.name).toBe('readChatHistory')
           return parseRecentPage(result?.response.result)
         }
+        expect(JSON.stringify(modelCalls[0].tools)).not.toContain(domainReader.name)
+        expect(JSON.stringify(modelCalls[1].tools).includes(domainReader.name)).toBe(nativeDirect)
         const first = extractPage(1, 'dm-page-one')
         if (privateRecording) {
           expect(first).toEqual({ messages: [], scope: expect.stringContaining('unavailable') })
@@ -2215,7 +2396,7 @@ describe.runIf(process.env.BRIAN_TELEGRAM_DISPATCH_BENCHMARK === '1')('[COMP:api
         } else {
           const expectedPage = (from: number) => Array.from({ length: 8 }, (_, offset) => ({ role: 'user', text: note(from + offset) }))
           expect(first.messages).toEqual(expectedPage(9))
-          expect(first.quote).toEqual(nativeDirect ? { status: 'available', role: 'user', text: note(1) } : undefined)
+          expect(first.quote).toEqual({ status: 'available', role: 'user', text: note(1) })
           expect(first.nextCursor).toEqual(expect.any(String))
           expect(extractPage(2, 'dm-page-two').messages).toEqual(expectedPage(1))
           if (guest) {

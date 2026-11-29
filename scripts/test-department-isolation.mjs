@@ -4,11 +4,12 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { isDeepStrictEqual } from 'node:util'
-import { createAcceptanceReport, fixtureChecksForSuites, mergeAcceptanceReports, parseShard, suitesForShard } from './testing/department-isolation-report.mjs'
+import { createAcceptanceReport, fixtureChecksForSuites, mergeAcceptanceReports, parseShard, suitesForShard, telegramDispatchAcceptancePattern } from './testing/department-isolation-report.mjs'
 import {
   DEPARTMENT_ISOLATION_BOUNDARIES,
   DEPARTMENT_ISOLATION_CASES,
   DEPARTMENT_ISOLATION_SUITES,
+  TELEGRAM_DISPATCH_ACCEPTANCE,
   departmentIsolationManifestCoverage,
 } from '../packages/shared/src/department-isolation-coverage.ts'
 import { runCalendarIsolation } from './testing/calendar-isolation.mjs'
@@ -58,6 +59,14 @@ const relevantPaths = new Set([
   'packages/shared/src/department-isolation-coverage.ts',
   'packages/shared/src/model-registry.ts',
   'packages/api/src/__tests__/fixtures/standard-gemini.ts',
+  'packages/agent-runtime/src/engine/query-loop.ts',
+  'packages/api/src/context-scope/agent-access-tools.ts',
+  'packages/api/src/db/verified-channel-record.ts',
+  'packages/api/src/routes/channel-pipeline.ts',
+  'packages/api/src/turn/capabilities.ts',
+  'packages/api/src/turn/history.ts',
+  'packages/api/src/turn/kernel.ts',
+  'packages/api/src/turn/prepare.ts',
   ...DEPARTMENT_ISOLATION_BOUNDARIES.flatMap(boundary => boundary.sourcePaths),
   ...DEPARTMENT_ISOLATION_SUITES.flatMap(suite => suite.testFiles.map(file => relTest(suite,file))),
 ])
@@ -72,13 +81,13 @@ async function hashes(paths) {
   return result
 }
 
-async function dirtySourceHashes(env) {
+async function dirtySourceHashes(env, sourcePaths) {
   const output = await runCommand('git',['status','--porcelain=v1','--untracked-files=all'],{cwd:root,env})
   const dirty = new Set(output.split('\n').filter(Boolean).map(line=>{
     const path=line.slice(3).trim()
     const renamed=path.includes(' -> ')?path.slice(path.lastIndexOf(' -> ')+4):path
     return renamed.replace(/^"|"$/g,'')
-  }).filter(path=>relevantPaths.has(path)))
+  }).filter(path=>sourcePaths.has(path)))
   return hashes(dirty)
 }
 
@@ -129,9 +138,14 @@ async function migrationRevision(url) {
 async function currentMetadata(env) {
   const migrations = (await readdir(join(root, 'packages/api/migrations')))
     .filter(name => name.endsWith('.sql')).map(name => `packages/api/migrations/${name}`)
+  const baseToolDirectory = 'packages/core/src/tools/base'
+  const baseToolSources = (await readdir(join(root, baseToolDirectory), { withFileTypes: true }))
+    .filter(entry => entry.isFile() && entry.name.endsWith('.ts'))
+    .map(entry => `${baseToolDirectory}/${entry.name}`)
+  const sourcePaths = new Set([...relevantPaths, ...baseToolSources, ...migrations])
   return {
     revision: (await runCommand('git', ['rev-parse', 'HEAD'], { cwd: root, env })).trim(),
-    sourceHashes: await hashes(new Set([...relevantPaths, ...migrations])), dirtySourceHashes: await dirtySourceHashes(env),
+    sourceHashes: await hashes(sourcePaths), dirtySourceHashes: await dirtySourceHashes(env, sourcePaths),
   }
 }
 
@@ -256,6 +270,10 @@ async function run() {
           try {
             if (calendarShard && calendarWorkload === 'extended') {
               actual.push(...await runCalendarIsolation(env,runTests))
+            } else if (testFiles[0] === TELEGRAM_DISPATCH_ACCEPTANCE.testFile) {
+              await runTests({ ...env, BRIAN_TELEGRAM_DISPATCH_ACCEPTANCE: '1', BRIAN_TELEGRAM_HISTORY_ROWS: '40' },
+                telegramDispatchAcceptancePattern)
+              actual.push(...captured)
             } else {
               actual.push(...await runTests(env))
             }

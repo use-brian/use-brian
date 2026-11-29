@@ -10,6 +10,7 @@ import { calendarPartition } from '../testing/calendar-isolation.mjs'
 import { embeddedTestFiles } from '../testing/embedded-database-tests.mjs'
 import {
   DEPARTMENT_ISOLATION_BOUNDARIES, DEPARTMENT_ISOLATION_CASES, DEPARTMENT_ISOLATION_SUITES,
+  TELEGRAM_DISPATCH_ACCEPTANCE,
 } from '../../packages/shared/src/department-isolation-coverage.ts'
 import { acceptanceMatrices, acceptanceShards, createAcceptanceReport, fixtureChecksForSuites, mergeAcceptanceReports, parseShard, suitesForShard } from '../testing/department-isolation-report.mjs'
 
@@ -22,11 +23,14 @@ function receipts(profile = 'full', calendarWorkload = 'extended') {
   return indexes.map(index => {
     const shard = parseShard(`${index}/${total}`)
     const suites = suitesForShard(shard, profile).map(suite => ({ id: suite.id, testFiles: [...suite.testFiles], executionError: null }))
-    const assertions = suites.flatMap(suite => suite.testFiles.map(testFile => ({
-      suiteId: suite.id, testFile, status: 'passed', durationMs: 1,
-      fullName: suite.id === 'recovered-calendar-history' && calendarWorkload === 'compact'
-        ? 'recovered Telegram Calendar continuation (compact) fixture coverage' : 'fixture coverage',
-    })))
+    const assertions = suites.flatMap(suite => suite.testFiles.flatMap(testFile => {
+      const titles = testFile === TELEGRAM_DISPATCH_ACCEPTANCE.testFile
+        ? TELEGRAM_DISPATCH_ACCEPTANCE.scenarioIds.map(id => `fixture coverage [scenario:${id}]`) : [
+        suite.id === 'recovered-calendar-history' && calendarWorkload === 'compact'
+          ? 'recovered Telegram Calendar continuation (compact) fixture coverage' : 'fixture coverage',
+      ]
+      return titles.map(title => ({ suiteId: suite.id, testFile, status: 'passed', durationMs: 1, fullName: title, title }))
+    }))
     for (const selector of [
       ...DEPARTMENT_ISOLATION_CASES.flatMap(entry => entry.assertions),
       ...DEPARTMENT_ISOLATION_BOUNDARIES.flatMap(entry => entry.tests),
@@ -135,6 +139,11 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
       writeFileSync(join(root, path), data)
       sourceHashes[path] = createHash('sha256').update(data).digest('hex')
     }
+    const baseTool = 'packages/core/src/tools/base/future-public-reader.ts'
+    const baseToolContent = 'export const fixtureReader = true\n'
+    mkdirSync(dirname(join(root, baseTool)), { recursive: true })
+    writeFileSync(join(root, baseTool), baseToolContent)
+    sourceHashes[baseTool] = createHash('sha256').update(baseToolContent).digest('hex')
     mkdirSync(join(root, 'packages/api/migrations'), { recursive: true })
     const options = { cwd: root, env: cleanRuntimeEnvironment(process.env), encoding: 'utf8' }
     const git = args => execFileSync('git', args, options).trim()
@@ -157,6 +166,11 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
     assert.equal(merged.calendarWorkload, 'compact')
     assert.equal(merged.profileAccepted, true)
     assert.deepEqual(merged.shardTimings, acceptanceShards('current').map(shard => ({ shard, ...timing })))
+    writeFileSync(join(root, baseTool), 'export const fixtureReader = false\n')
+    const changedTool = spawnSync(process.execPath, args, options)
+    assert.equal(changedTool.status, 1)
+    assert.match(changedTool.stderr, /Acceptance sourceHashes mismatch/)
+    writeFileSync(join(root, baseTool), baseToolContent)
     rmSync(join(directory, 'department-isolation-1.json'))
     const missing = spawnSync(process.execPath, args, options)
     assert.equal(missing.status, 1)
@@ -254,6 +268,20 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
     }
   })
 
+  it('requires each focused signed Telegram dispatch case exactly once', () => {
+    const reports = receipts('current')
+    const owner = reports.find(part => part.suites.some(suite => suite.id === 'recovered-topic-history'))
+    const index = owner.assertions.findIndex(assertion => assertion.testFile === TELEGRAM_DISPATCH_ACCEPTANCE.testFile)
+    const [selected] = owner.assertions.splice(index, 1)
+    assert.throws(() => mergeAcceptanceReports(reports, metadata, 'current'), /incomplete or failed/)
+    owner.assertions.push(selected, selected)
+    assert.throws(() => mergeAcceptanceReports(reports, metadata, 'current'), /incomplete or failed/)
+    owner.assertions.pop()
+    selected.title = selected.title.replace('fixture coverage', 'New wording for the same case')
+    selected.fullName = selected.title
+    assert.equal(mergeAcceptanceReports(reports, metadata, 'current').profileAccepted, true)
+  })
+
   it('certifies only a complete matching set, regardless of report arrival order', () => {
     const parts = receipts()
     assert.ok(parts.every(part => part.suitesPassed && !part.fullMatrixAccepted))
@@ -331,6 +359,7 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
       'src/__tests__/channel-recording-recovery.integration.test.ts',
       'src/__tests__/channel-calendar-recovery.integration.test.ts',
       'src/__tests__/channel-connector-operational-state.integration.test.ts',
+      TELEGRAM_DISPATCH_ACCEPTANCE.testFile,
     ]
     for (const profile of ['current', 'full']) {
       for (const file of journeys) {
@@ -346,7 +375,7 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
 
   it('refuses certification when an A01-A18 selector has no executed match', () => {
     const parts = receipts()
-    for (const part of parts) part.assertions = part.assertions.filter(assertion => assertion.fullName === 'fixture coverage')
+    for (const part of parts) part.assertions = part.assertions.filter(assertion => !('titleIncludes' in assertion))
     assert.equal(mergeAcceptanceReports(parts, metadata).fullMatrixAccepted, false)
   })
 

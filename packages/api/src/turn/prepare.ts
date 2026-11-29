@@ -8,7 +8,7 @@ import { MODEL_REGISTRY, registryRow, isRegistryModelAvailable, type ProviderAva
 import { MODEL_MAP, resolveModel, resolveChatModelSelection, ensureServableModel, tierForModel, backgroundModelFor, chatTierBudget } from '../model-resolution.js'
 import { bindRecordedManagedRoute, decideImageTurnRoute, type ResolvedWorkspaceCustomLlm, type WorkspaceCustomLlmResolver } from '../custom-llm-runtime.js'
 import { isCustomLlmTier } from '../db/workspace-custom-llm-endpoints.js'
-import { bindToolsToAgentAccess } from '../context-scope/agent-access-tools.js'
+import { bindToolsToAgentAccess, type ToolInvocationEffect } from '../context-scope/agent-access-tools.js'
 import { AuthorityChangedError } from '../context-scope/authority-lease.js'
 import { runWithAgentAccess, currentAgentAccess } from '../db/agent-access-context.js'
 import { attachUserVisibleContext, formatUserVisibleContext } from './user-visible-context.js'
@@ -40,10 +40,11 @@ export type BoundTelegramHistorySelection = {
 export type TurnRunPreparationInput = TurnRunFrame & {
   /** With discovery, only the current-turn reads eligible on this surface enter the initial roster. */
   contextDiscovery?: (signal: AbortSignal) => Promise<DiscoveredTurnFrame>
+  /** A retained message can satisfy its own reference. Other context requires full discovery. */
+  conversationReference?: 'message' | 'context'
   telegramHistory?: {
     source: TelegramHistorySource
     window: TelegramTextWindow
-    assertRecipient?(): Promise<void>
     bindSelection(selection: BoundTelegramHistorySelection): void
     onReadTiming?(milliseconds: number): void
   }
@@ -261,6 +262,22 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
   }
   const builtInAvailable = (model: string) => !services.configuredProviders
     || (() => { const row = registryRow(model); return row ? isRegistryModelAvailable(row, services.configuredProviders) : false })()
+  const assertToolInvocation = (effect: ToolInvocationEffect, candidate?: ToolContext) => {
+    try {
+      assertBinding()
+      if (candidate && (candidate.userId !== actorUserId || candidate.assistantId !== assistantId
+        || candidate.assistantKind !== assistantKind || candidate.sessionId !== sessionId
+        || (candidate.workspaceId ?? '') !== (workspaceId ?? '')
+        || candidate.executionContext !== execution || candidate.authority !== authority)) throw modelInvocationChanged()
+      owner.signal.throwIfAborted()
+    } catch (error) {
+      if (effect.started && effect.mayMutate) throw new AuthorityChangedError(true)
+      throw error
+    }
+    // Only the executor can distinguish its cooperative timer from
+    // abandonment. The original owner's signal still fences a stopped turn.
+    if (!effect.started) candidate?.abortSignal.throwIfAborted()
+  }
   const bindTools = (candidates: ReadonlyMap<string, Tool>): Map<string, Tool> => {
       assertBinding(); owner.signal.throwIfAborted()
       if (!toolLane) throw modelInvocationChanged()
@@ -276,22 +293,12 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
         : axes
       const unbound = new Map([...candidates].filter(([, tool]) => !boundTools.has(tool)))
       const prepared = bindToolsToAgentAccess(unbound, projection, {
-        assertContext(candidate, operationMayHaveExecuted = false) {
-          try {
-            assertBinding(); owner.signal.throwIfAborted(); candidate.abortSignal.throwIfAborted()
-            if (candidate.userId !== actorUserId || candidate.assistantId !== assistantId || candidate.assistantKind !== assistantKind || candidate.sessionId !== sessionId
-            || (candidate.workspaceId ?? '') !== (workspaceId ?? '')
-            || candidate.executionContext !== execution || candidate.authority !== authority) throw modelInvocationChanged()
-          } catch (error) { if (operationMayHaveExecuted) throw new AuthorityChangedError(true); throw error }
-        },
+        assertContext: (candidate, effect) => assertToolInvocation(effect, candidate),
         execute(operation, effect) {
           const enclosing = currentAgentAccess()
           const originalEnclosing = enclosing ? structuredClone(enclosing) : undefined
           return owner.effect(async () => {
-            const check = () => {
-              try { owner.signal.throwIfAborted(); assertBinding() }
-              catch (error) { if (effect.started) throw new AuthorityChangedError(true); throw error }
-            }
+            const check = () => assertToolInvocation(effect)
             check()
             try {
               const result = await dispatchAuthority(async () => {

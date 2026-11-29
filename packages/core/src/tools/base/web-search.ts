@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { buildTool } from '@use-brian/agent-runtime/tools/types.js'
+import { buildPublicCurrentTurnRead } from './public-current-turn-read.js'
 import { createSearchStack } from './search-stack.js'
 import { braveProvider, createBraveProvider } from './search-brave.js'
 import { createSerperProvider } from './search-serper.js'
@@ -207,7 +207,7 @@ export function createWebSearchTool(pool?: ExternalCredentialPool) {
   } satisfies Record<SearchProviderName, typeof braveProvider>
   const searchStack = createSearchStack(SEARCH_PROVIDER_NAMES.map((name) => providersByName[name]))
 
-  return buildTool({
+  return buildPublicCurrentTurnRead({
   name: 'webSearch',
   description:
     "Search the web for current information. Filters use provider-neutral fields; fallback uses only compatible providers. Pin `provider` for exact-index results; exact-provider calls never fall back. Use `queries` for an ordered panel (up to 25) with that provider. `resultMode: measurement` omits snippets and adds rank/domain rows plus optional `trackDomains` summaries. Transient timeouts, 429s and 5xx errors get at most three attempts. Results contain ranked titles, URLs and snippets. To FIND or CONFIRM a page (profile, company site, official link), report the matching URL and cite its snippet; no page read is needed. Use `urlReader` for page-body details (prices, dates, statistics, article text): request the 1-3 most relevant URLs together so reads run in parallel. For login-gated pages such as LinkedIn, use the result URL and snippet when reading is unavailable. Quote exact numbers from results, never substitute prior knowledge. Always cite the URLs used.",

@@ -5,6 +5,7 @@ import {
   DEPARTMENT_ISOLATION_CASE_IDS,
   DEPARTMENT_ISOLATION_MANIFEST_REVISION,
   DEPARTMENT_ISOLATION_SUITES,
+  TELEGRAM_DISPATCH_ACCEPTANCE,
   departmentIsolationManifestCoverage,
 } from '../../packages/shared/src/department-isolation-coverage.ts'
 
@@ -18,6 +19,9 @@ export function parseShard(value) {
   }
   return { index, total }
 }
+
+// Vitest's JSON reporter carries the fixture's scenario ID in its display title.
+export const telegramDispatchAcceptancePattern = `\\[scenario:(${TELEGRAM_DISPATCH_ACCEPTANCE.scenarioIds.join('|')})\\]$`
 
 const nativeGroups = [
   ['derived-store', 'kernel', 'runtime-kernel', 'strict-intake', 'ui', 'compatibility'],
@@ -140,6 +144,10 @@ export function createAcceptanceReport({ metadata, suites, assertions, foundatio
         && isDeepStrictEqual(result.testFiles, [...suite.testFiles])
         && actual.every(assertion => suite.testFiles.includes(assertion.testFile))
         && suite.testFiles.every(file => actual.some(assertion => assertion.testFile === file))
+        && (!suite.testFiles.includes(TELEGRAM_DISPATCH_ACCEPTANCE.testFile)
+          || isDeepStrictEqual(actual.filter(assertion => assertion.testFile === TELEGRAM_DISPATCH_ACCEPTANCE.testFile)
+            .map(assertion => assertion.title?.match(telegramDispatchAcceptancePattern)?.[1]).sort(),
+          [...TELEGRAM_DISPATCH_ACCEPTANCE.scenarioIds].sort()))
     })
   return {
     ...metadata,
