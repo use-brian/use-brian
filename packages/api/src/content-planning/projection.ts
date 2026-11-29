@@ -1,5 +1,5 @@
 /** Shared accepted-content, readiness and manual delivery boundary. [COMP:feed/draft-projection] */
-import { FEED_MEDIA_CAPS, FEED_TEXT_CAPS, type FeedComposition, type FeedTarget, type FeedLinkedInIssue } from '@use-brian/shared'
+import { FEED_MEDIA_CAPS, FEED_TEXT_CAPS, feedLinkedInLongForm, feedMediaSchema, isFeedLinkedInManualMode, type FeedComposition, type FeedTarget, type FeedLinkedInIssue } from '@use-brian/shared'
 import { projectFeedLinkedIn, projectFeed, walkFeed, feedCompositionHtml, feedText, canonicalFeedValue } from '@use-brian/doc-model/feed.js'
 import type { FilesApi } from '@use-brian/core/workspace-files/api.js'
 import { withFeedTransaction, readFeedCopy, requireFeedComposition, assertFeedFiles, FeedCollaborationError, type FeedActor, type StructuredFeedContent } from '../db/feed-collaboration-store.js'
@@ -12,7 +12,7 @@ export function feedOutputProjection(content: StructuredFeedContent, platform: s
     const missing = walkFeed(content.composition).filter(r => r.node.type === 'generationPlaceholder').map(r => ({ kind: 'block' as const, segmentId: r.segmentId, blockId: r.node.attrs.id }))
     return { ...projection, text: linkedin.text, plainText: linkedin.text, threadSegments: [linkedin.text], html: feedCompositionHtml(content.composition),
       issues: linkedin.blockers.map(issue => ({ code: issue.code, target: { kind: 'post' as const } })), missing,
-      manualArticle: linkedin.mode === 'newsletter_edition' || linkedin.mode === 'legacy_article', platform,
+      manualArticle: isFeedLinkedInManualMode(linkedin.mode), platform,
       postFormat: content.postFormat, article: content.article, linkedin }
   }
   const format = content.postFormat ?? 'post'; const rows = walkFeed(content.composition)
@@ -68,15 +68,44 @@ export async function assertFeedSavedReady(actor: FeedActor, canonical: FeedSave
   return saved
 }
 const extension = (mime: string) => ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif' })[mime] ?? 'bin'
+const archiveText = (text: string) => text.replace(/[&<>"']/g, character => ({
+  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+})[character]!)
+const articleStyle = `
+  body { box-sizing: border-box; max-width: 768px; margin: 32px auto; padding: 0 min(3vw, 24px); font: 400 16px/24px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif; color: #191919; overflow-wrap: anywhere }
+  header { margin-bottom: 40px }
+  header h1, main { margin-inline: min(4%, 24px) }
+  header h1 { margin-block: 0; font-size: 32px; font-weight: 600; line-height: 40px; letter-spacing: normal; white-space: pre-wrap }
+  header figure + h1 { margin-top: 32px }
+  header img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover }
+  figcaption { padding: 8px 12px; font-size: 12px; line-height: 16px; text-align: center; color: #555; white-space: pre-wrap }
+  img { display: block; max-width: 100%; height: auto }
+  figure, section > * { margin: 0 }
+  section > * + * { margin-top: 32px }
+  h1, h2 { font-weight: 600; font-size: 24px; line-height: 32px }
+  h3, h4, h5, h6 { font-weight: 600; font-size: 20px; line-height: 28px }
+  :is(ul, ol) { padding-inline-start: 32px }
+  li { padding-inline-start: 8px }
+  li > p { margin: 0 }
+  li + li { margin-top: 8px }
+  blockquote { padding-inline-start: 16px; border-inline-start: 3px solid currentColor; font-style: italic }
+  a { color: #0a66c2 }
+  pre { padding: 16px; border-radius: 8px; background: #f5f5f5; white-space: pre-wrap }
+  hr { border: 0; border-top: 1px solid #ddd }
+`
 export async function exportFeedArticle(actor: FeedActor, expectedRevision: number, acknowledgeOmissions: boolean, files?: FilesApi) {
   const saved = await withFeedTransaction(actor, async (client, scope) => {
     const copy = await readFeedCopy(client, actor.sessionId)
     if (!copy || copy.revision !== expectedRevision) throw new FeedCollaborationError(409, 'revision_conflict')
     const content = requireFeedComposition(copy.content); await assertFeedFiles(client, actor, scope, content.composition, [], content.linkedin)
     const projection = projectFeed(content.composition)
-    if (content.linkedin?.mode === 'newsletter_edition' && projectFeedLinkedIn(content.composition,content.linkedin,content).blockers.length) throw new FeedCollaborationError(409,'newsletter_not_ready')
+    const linkedin = projectFeedLinkedIn(content.composition, content.linkedin, content)
+    if (linkedin.blockers.length) {
+      if (linkedin.mode === 'newsletter_edition') throw new FeedCollaborationError(409, 'newsletter_not_ready')
+      if (linkedin.mode === 'article') throw new FeedCollaborationError(409, linkedin.blockers[0]!.code)
+    }
     if (projection.missingSlots.length && !acknowledgeOmissions) throw new FeedCollaborationError(409, 'acknowledge_omitted_slots')
-    return { content, projection, scope }
+    return { content, projection, linkedin, scope }
   }, false)
   // jszip loads at export time, never at module evaluation (M4 step 5).
   const { default: JSZip } = await import('jszip')
@@ -84,15 +113,17 @@ export async function exportFeedArticle(actor: FeedActor, expectedRevision: numb
   let total = 0
   const manifest: Array<{fileId:string;path:string;alt:string;blockId?:string;placement:string}> = []
   const allMedia = [...saved.projection.media]
-  const cover = saved.content.linkedin?.newsletter?.coverFileId
+  const longForm = isFeedLinkedInManualMode(saved.linkedin.mode) ? feedLinkedInLongForm(saved.content.linkedin) : undefined
+  const cover = longForm?.coverFileId
   if (cover && !allMedia.some(m=>m.fileId===cover)) {
     if(!files)throw new FeedCollaborationError(503,'image_storage_unavailable')
     const row=await files.readBytes({workspaceId:saved.scope.workspaceId,userId:actor.userId,assistantId:actor.assistantId,assistantKind:'app',clearance:saved.scope.memberClearance as 'public'|'internal'|'confidential',compartments:saved.scope.memberCompartments},cover)
     if(!row.ok)throw new FeedCollaborationError(403,'file_unavailable')
+    if(!feedMediaSchema.shape.mimeType.safeParse(row.value.file.mime).success)throw new FeedCollaborationError(400,'linkedin_cover_image_required')
     total+=row.value.bytes.length
     if(total>100*1024*1024)throw new FeedCollaborationError(413,'article_assets_too_large')
     zip.file(assetPath(cover,row.value.file.mime),row.value.bytes,{date})
-    manifest.push({fileId:cover,path:assetPath(cover,row.value.file.mime),alt:saved.content.linkedin?.newsletter?.coverCaption??'',placement:'cover'})
+    manifest.push({fileId:cover,path:assetPath(cover,row.value.file.mime),alt:longForm?.coverCaption??'',placement:'cover'})
   }
   for (const media of allMedia) {
     if (!files) throw new FeedCollaborationError(503, 'image_storage_unavailable')
@@ -104,13 +135,24 @@ export async function exportFeedArticle(actor: FeedActor, expectedRevision: numb
     const block=walkFeed(saved.content.composition).find(r=>r.node.type==='image'&&r.node.attrs.fileId===media.fileId)
     manifest.push({fileId:media.fileId,path:assetPath(media.fileId,media.mimeType),alt:media.alt??'',blockId:block?.node.attrs.id,placement:block?.node.type==='image'?block.node.attrs.placement:'attachment'})
   }
-  if(cover&&!manifest.some(asset=>asset.placement==='cover')){const body=manifest.find(asset=>asset.fileId===cover);if(body)manifest.unshift({...body,alt:saved.content.linkedin?.newsletter?.coverCaption??'',placement:'cover',blockId:undefined})}
+  if(cover&&!manifest.some(asset=>asset.placement==='cover')){const body=manifest.find(asset=>asset.fileId===cover);if(body)manifest.unshift({...body,alt:longForm?.coverCaption??'',placement:'cover',blockId:undefined})}
   // Recheck after potentially slow byte reads before exposing the archive.
   await withFeedTransaction(actor, async (client, scope) => {const current=await readFeedCopy(client,actor.sessionId);if(current?.revision!==expectedRevision)throw new FeedCollaborationError(409,'revision_conflict');await assertFeedFiles(client, actor, scope, saved.content.composition, [], saved.content.linkedin)}, false)
   const html = feedCompositionHtml(saved.content.composition, assetPath)
-  zip.file('article.html', `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Article</title><style>body{max-width:72ch;margin:2rem auto;padding:0 1rem;font:18px/1.6 system-ui}img{max-width:100%;height:auto}</style></head><body>${html}</body></html>`, { date })
   const context=saved.content.linkedin
-  zip.file('article.txt',projectFeedLinkedIn(saved.content.composition,context,saved.content).text,{date})
-  zip.file('manifest.json',JSON.stringify({version:1,revision:expectedRevision,title:context?.newsletter?.editionTitle??saved.content.title,author:{kind:context?.authorKind??'person',display:context?.authorDisplay??'',destinationId:context?.destinationId??null},newsletter:context?.newsletter??null,assets:manifest},null,2)+'\n',{date})
+  const title = longForm?.title || saved.content.title
+  const newsletter = context?.mode === 'newsletter_edition' && context.newsletter ? {
+    ...context.newsletter, editionTitle: title, coverFileId: longForm?.coverFileId, coverCaption: longForm?.coverCaption,
+  } : null
+  const coverAsset = manifest.find(asset => asset.placement === 'cover')
+  const coverHtml = coverAsset
+    ? `<figure><img src="${archiveText(coverAsset.path)}" alt="${archiveText(coverAsset.alt)}">${coverAsset.alt ? `<figcaption>${archiveText(coverAsset.alt)}</figcaption>` : ''}</figure>`
+    : ''
+  const header = isFeedLinkedInManualMode(saved.linkedin.mode)
+    ? `<header>${coverHtml}<h1>${archiveText(title)}</h1></header>`
+    : ''
+  zip.file('article.html', `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${archiveText(title)}</title><style>${articleStyle}</style></head><body>${header}<main>${html}</main></body></html>`, { date })
+  zip.file('article.txt',saved.linkedin.text,{date})
+  zip.file('manifest.json',JSON.stringify({version:1,revision:expectedRevision,title,author:{kind:context?.authorKind??'person',display:context?.authorDisplay??'',destinationId:context?.destinationId??null},newsletter,assets:manifest},null,2)+'\n',{date})
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 }, platform: 'UNIX' })
 }

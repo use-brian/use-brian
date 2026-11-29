@@ -516,6 +516,52 @@ describe("[COMP:app-web/feed-offline] offline editor lifecycle", () => {
     }
   });
 
+  it("switches an existing LinkedIn draft into Article beside its platform label", async () => {
+    const post = await createLocalFeedPost("assistant-1", "linkedin", {
+      ...blankFeedContent(), text: "The same body.", title: "Working title",
+      linkedin: { version: 1, mode: "post", authorKind: "person", destinationId: null },
+    });
+    await render(post.session.id, "linkedin");
+    const formatButton = container.querySelector<HTMLButtonElement>(`[aria-label="${en.feedLinkedIn.mode}: ${en.feedLinkedIn.post}"]`)!;
+    await act(async () => formatButton.click());
+    const article = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"]')].find(item => item.textContent === en.feedLinkedIn.article)!;
+    await act(async () => article.click());
+    expect(container.querySelector("[data-feed-article-body]")?.textContent).toContain("The same body.");
+    expect((await readLocalFeedPost("assistant-1", post.session.id))?.content.linkedin).toMatchObject({
+      mode: "article", longForm: { title: "Working title" },
+    });
+  });
+
+  it("keeps the LinkedIn headline and cover caption through offline preview and reopen", async () => {
+    const coverFileId = crypto.randomUUID();
+    const post = await createLocalFeedPost("assistant-1", "linkedin", {
+      ...blankFeedContent(), title: "Internal working name", postFormat: "article", schemaVersion: 2,
+      linkedin: { version: 1, mode: "newsletter_edition", authorKind: "person", destinationId: null,
+        newsletter: { name: "Dispatch", url: "https://example.com/dispatch", editionTitle: "Previous headline", coverFileId } },
+      composition: { version: 1, segments: [{ id: crypto.randomUUID(), content: [{
+        type: "paragraph", attrs: { id: crypto.randomUUID() },
+        content: [{ type: "text", text: "Published body", marks: [{ type: "italic" }] }],
+      }] }] },
+    });
+    await render(post.session.id, "linkedin");
+    const field = (label: string) => container.querySelector<HTMLTextAreaElement>(`[data-feed-article-header] textarea[aria-label="${label}"]`)!;
+    expect(field(en.feedLinkedIn.longFormTitle).value).toBe("Previous headline");
+    await type(field(en.feedLinkedIn.longFormTitle), "A public headline");
+    await type(field(en.feedLinkedIn.coverCredit), "Photo by the editorial team");
+    const preview = [...container.querySelectorAll<HTMLButtonElement>("header button")].find(button => button.textContent === en.feedPage.postEditor.previewMode)!;
+    await act(async () => preview.click());
+    expect(container.querySelector("[data-feed-article-header] h1")?.textContent).toBe("A public headline");
+    expect(container.querySelector("[data-feed-article-header] figcaption")?.textContent).toBe("Photo by the editorial team");
+    expect(container.querySelector("[data-feed-article-body] section em")?.textContent).toBe("Published body");
+    await remount();
+    await render(post.session.id, "linkedin");
+    expect(field(en.feedLinkedIn.longFormTitle).value).toBe("A public headline");
+    expect(field(en.feedLinkedIn.coverCredit).value).toBe("Photo by the editorial team");
+    expect((await readLocalFeedPost("assistant-1", post.session.id))?.content).toMatchObject({
+      title: "Internal working name", linkedin: { longForm: { title: "A public headline", coverFileId } },
+    });
+  });
+
   it("returns from preview to the same passage and scroll position", async () => {
     const post = await createLocalFeedPost("assistant-1", "threads", {
       ...blankFeedContent(), text: "A draft with a selected passage.",
@@ -580,6 +626,26 @@ describe("[COMP:app-web/feed-offline] offline editor lifecycle", () => {
     await remount(); await render(null);
     expect(container.querySelector<HTMLInputElement>('input[type="text"]')?.value).toBe("New idea");
     expect(container.querySelector("textarea")?.value).toBe("Private context, half finished");
+  });
+  it.each(['article', 'newsletter_edition'] as const)('starts a LinkedIn %s with an offline body and durable format', async mode => {
+    const button = (label: string) => [...container.querySelectorAll<HTMLButtonElement>('button')].find(element =>
+      element.textContent === label || element.firstElementChild?.textContent === label)!;
+    await render(null, 'linkedin');
+    for (const option of ['post', 'link_post', 'article', 'newsletter_edition'] as const) expect(button(en.feedLinkedIn[option])).toBeTruthy();
+    await type(container.querySelector('#feed-post-title')!, 'Planned headline');
+    await act(async () => button(en.feedLinkedIn[mode]).click());
+    await remount();
+    await render(null, 'linkedin');
+    expect(button(en.feedLinkedIn[mode]).getAttribute('aria-pressed')).toBe('true');
+    await act(async () => button(en.feedPage.postEditor.createPost).click());
+    const destination = state.push.mock.calls[0][0] as string;
+    const id = destination.split('/').at(-1)!;
+    const saved = await readLocalFeedPost('assistant-1', id);
+    expect(saved?.content).toMatchObject({ schemaVersion: 2, linkedin: { mode, longForm: { title: 'Planned headline' } } });
+    expect(saved?.collaborationQueue?.[0]?.commands).toContainEqual({ kind: 'linkedin', metadata: saved?.content.linkedin });
+    await render(id, 'linkedin');
+    expect(container.querySelector('[contenteditable="true"]')).toBeTruthy();
+    expect(container.querySelector<HTMLTextAreaElement>(`[aria-label="${en.feedLinkedIn.longFormTitle}"]`)?.value).toBe('Planned headline');
   });
   it("restores unfinished article fields without requiring a valid URL", async () => {
     const post = await createLocalFeedPost("assistant-1", "linkedin", { ...blankFeedContent(), postFormat: "article" });

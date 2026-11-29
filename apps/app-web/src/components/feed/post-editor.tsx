@@ -1,6 +1,9 @@
 "use client";
 import { LinkedInPostPreview, LinkedInPublishing, type LinkedInPreviewState } from './linkedin-publishing';
 import { linkedinRequest,linkedinDraftPath } from '@/lib/api/feed-linkedin';
+import { LinkedInArticleHeader } from './linkedin-article-header';
+import articleStyles from './linkedin-article.module.css';
+import { FEED_LINKEDIN_MODES, feedLinkedInLongForm, isFeedLinkedInManualMode, type FeedLinkedInContext } from '@use-brian/shared';
 import { FeedSources } from './feed-sources';
 
 /**
@@ -26,6 +29,7 @@ import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   CloudOff,
+  ChevronDown,
   RotateCw,
   Copy,
   FileDown,
@@ -122,7 +126,7 @@ import { FeedReview, useFeedReviewActions } from './feed-review';
 import { FeedLearnedDecisions, useFeedLearningActions } from './feed-learned-decisions';
 import { useFeedLearning, useFeedCollaboration } from '@/lib/feed-collaboration';
 import { createFeedAnchor, feedCompositionHtml, projectFeed, projectFeedLinkedIn } from '@use-brian/doc-model';
-import type { FeedCommand, FeedEdit } from '@use-brian/shared';
+import type { FeedEdit } from '@use-brian/shared';
 import { queueFeedCommands, flushFeedWorkingCopies } from '@/lib/offline/feed-offline';
 
 const PROPOSE_DRAFTS_TOOL = "proposeDrafts";
@@ -256,13 +260,14 @@ function NewPost({
 }) {
   const t = useT().feedPage;
   const te = t.postEditor;
+  const linkedInCopy = useT().feedLinkedIn;
   const router = useRouter();
   const [title, setTitle] = useState("");
   const [brief, setBrief] = useState("");
   const [postFormat, setPostFormat] = useState<FeedPostFormat>("post");
+  const [linkedInMode, setLinkedInMode] = useState<FeedLinkedInContext['mode']>('post');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const formats = postFormatsForPlatform(platform);
   const { canDraft } = useFeedWorkspace();
   const [formReady, setFormReady] = useState(false);
   const formRef = useRef(blankFeedContent());
@@ -273,6 +278,7 @@ function NewPost({
       if (form) {
         formRef.current = form;
         setTitle(form.title); setBrief(form.privateBrief); setPostFormat(form.postFormat);
+        setLinkedInMode(form.linkedin?.mode ?? (form.postFormat === 'article' ? 'link_post' : 'post'));
       }
       setFormReady(true);
     });
@@ -289,8 +295,13 @@ function NewPost({
     setError(null);
     try {
       if (!canDraft) return;
+      const draftTitle = title.trim();
+      const linkedin: FeedLinkedInContext | undefined = platform === 'linkedin' ? {
+        version: 1, mode: linkedInMode, destinationId: null, authorKind: 'person',
+        ...(isFeedLinkedInManualMode(linkedInMode) ? { longForm: { title: draftTitle } } : {}),
+      } : undefined;
       const post = await createLocalFeedPost(assistantId, platform, {
-        ...blankFeedContent(), title: title.trim(), privateBrief: brief, postFormat,
+        ...blankFeedContent(), title: draftTitle, privateBrief: brief, postFormat, linkedin,
       });
       await writeFeedNewPostForm(assistantId, platform, blankFeedContent()).catch(() => {});
       router.push(feedPostPath(workspaceId, platform, post.session.id));
@@ -342,12 +353,26 @@ function NewPost({
               />
             </div>
 
-            <FormatPicker
+            {platform === 'linkedin' ? <FormatOptions
+              label={linkedInCopy.mode}
+              value={linkedInMode}
+              options={FEED_LINKEDIN_MODES.map(value => ({
+                value,
+                label: linkedInCopy[value],
+                description: value === 'post' ? te.formatPostDesc : linkedInCopy.formatDescriptions[value],
+              }))}
+              disabled={busy || !formReady || !canDraft}
+              onChange={(mode) => {
+                const next = mode === 'post' ? 'post' : 'article';
+                setLinkedInMode(mode); setPostFormat(next);
+                saveForm({ postFormat: next, linkedin: { version: 1, mode, destinationId: null, authorKind: 'person' } });
+              }}
+            /> : <FormatPicker
               platform={platform}
               value={postFormat}
               disabled={busy || !formReady || !canDraft}
               onChange={(next) => { setPostFormat(next); saveForm({ postFormat: next }); }}
-            />
+            />}
 
             <div className="space-y-2">
               <div>
@@ -390,14 +415,19 @@ function NewPost({
               <span>{te.previewLabel}</span>
               <span className="normal-case tracking-normal">{t.platformLabels[platform]}</span>
             </div>
-            <PlatformPostPreview
+            {platform === 'linkedin' && isFeedLinkedInManualMode(linkedInMode) ? (
+              <article className="space-y-3 rounded-xl border border-border/70 bg-background p-5">
+                <p className="text-sm text-muted-foreground">{linkedInCopy[linkedInMode]}</p>
+                <h2 className="break-words text-xl font-semibold">{title.trim() || linkedInCopy.longFormTitle}</h2>
+              </article>
+            ) : <PlatformPostPreview
               platform={platform}
               postFormat={postFormat}
               text=""
               threadSegments={["", ""]}
               article={{ sourceUrl: "", title: "", description: "" }}
               accountName={te.previewAccount}
-            />
+            />}
           </div>
         </aside>
       </div>
@@ -424,6 +454,7 @@ function PostPane({
 }) {
   // PostPane always renders inside FeedSurfaceShell's provider, so the brand
   // read is a context lookup rather than another prop threaded through.
+  const [articleToolbarHost, setArticleToolbarHost] = useState<HTMLDivElement | null>(null);
   const [linkedinPreview,setLinkedinPreview]=useState<LinkedInPreviewState>({hash:null,blocked:false});
   const linkedinCopy=useT().feedLinkedIn;
   const workspace = useFeedWorkspace();
@@ -655,7 +686,7 @@ function PostPane({
     setOwnText(content.text); setSelectedId('mine'); setPostFormat(content.postFormat);
     setThreadSegments(content.threadSegments); setArticle(content.article); setMedia(content.media); setPrivateBrief(content.privateBrief);
   }, [structured, localPost]);
-  const runCommands = useCallback(async (commands: FeedCommand[], optimisticEdits?: FeedEdit[]) => {
+  const runCommands = useCallback(async (commands: Parameters<typeof queueFeedCommands>[2], optimisticEdits?: FeedEdit[]) => {
     setLocalSaving(n => n + 1);
     try {
       const next = await queueFeedCommands(assistantId, sessionId, commands, optimisticEdits);
@@ -777,7 +808,7 @@ function PostPane({
       });
       if (!ok) return;
     }
-    if(kind==='approve'&&platform==='linkedin'&&localPost?.content.linkedin?.destinationId&&localPost.content.linkedin.mode!=='newsletter_edition'){
+    if(kind==='approve'&&platform==='linkedin'&&localPost?.content.linkedin?.destinationId&&!articleCanvas){
       if(!linkedinPreview.hash||linkedinPreview.blocked){setError(linkedinCopy.blocked);return;}
       if(!await confirmDialog({title:linkedinCopy.publish,description:linkedinCopy.publishBody,confirmLabel:linkedinCopy.publish}))return;
     }
@@ -810,7 +841,7 @@ function PostPane({
     setBusy(true);
     setError(null);
     try {
-      if(kind==='posted'&&platform==='linkedin'&&localPost?.content.linkedin?.mode==='newsletter_edition'){
+      if(kind==='posted'&&articleCanvas&&localPost){
         if(!await runCommands([{kind:'release',audience:'public'}]))return;
         const path=linkedinDraftPath(assistantId,sessionId);
         const confirmed=await linkedinRequest<{confirmationId:string}>(`${path}/confirmation`,{mutationId:crypto.randomUUID(),expectedRevision:localPost.revision,locale:'en'});
@@ -819,7 +850,7 @@ function PostPane({
       }
       const result =
         kind === "approve"
-          ? await approveFeedDraft(assistantId, target.id,{linkedinPreviewHash:localPost?.content.linkedin?.destinationId&&localPost.content.linkedin.mode!=='newsletter_edition'?linkedinPreview.hash??undefined:undefined})
+          ? await approveFeedDraft(assistantId, target.id,{linkedinPreviewHash:localPost?.content.linkedin?.destinationId&&!articleCanvas?linkedinPreview.hash??undefined:undefined})
           : kind === "reject"
             ? await rejectFeedDraft(assistantId, target.id)
             : await markFeedReadyPostPosted(
@@ -913,7 +944,7 @@ function PostPane({
       ? threadSegments
           .map((part, index) => `${index + 1}/${threadSegments.length} ${part.trim()}`)
           .join("\n\n")
-      : postFormat === "article"
+      : articleCanvas ? linkedinProjection?.text ?? "" : postFormat === "article"
         ? [selected?.text ?? "", article.sourceUrl].filter(Boolean).join("\n\n")
         : selected?.text ?? "";
     if (!copy) return;
@@ -974,6 +1005,30 @@ function PostPane({
     return { projection, anchors };
   }, [linkedinContent]);
   const linkedinProjection = linkedinPreviewDocument?.projection;
+
+  const linkedInMode = linkedinProjection?.mode === "legacy_article" ? "article" : linkedinProjection?.mode;
+  function changeLinkedInMode(mode: FeedLinkedInContext["mode"]) {
+    if (readOnly || !structured || !linkedInMode || linkedInMode === mode) return;
+    void runCommands(current => {
+      const context = current.linkedin ?? { version: 1, destinationId: null, authorKind: "person" };
+      return [{ kind: "linkedin", metadata: {
+        ...context, mode,
+        ...(isFeedLinkedInManualMode(mode) ? { longForm: feedLinkedInLongForm(current.linkedin) ?? { title: current.title } } : {}),
+      } }];
+    });
+  }
+
+  const articleCanvas = isFeedLinkedInManualMode(linkedinProjection?.mode);
+  const articleFields = feedLinkedInLongForm(linkedinContent?.linkedin) ?? { title: linkedinContent?.title ?? "" };
+  function editArticleFields(patch: Partial<NonNullable<FeedLinkedInContext['longForm']>>) {
+    void runCommands(current => {
+      const context = current.linkedin ?? { version: 1, mode: 'article', destinationId: null, authorKind: 'person' };
+      if (!isFeedLinkedInManualMode(context.mode)) return [];
+      return [{ kind: 'linkedin', metadata: {
+        ...context, longForm: { ...(feedLinkedInLongForm(context) ?? { title: current.title }), ...patch },
+      } }];
+    });
+  }
 
   const compositionValid = linkedinProjection ? linkedinProjection.blockers.length===0 : postFormat === "thread"
     ? threadValid
@@ -1104,6 +1159,116 @@ function PostPane({
     );
   }
 
+  const workingTitle = session ? (
+    <div className="group/title flex min-w-0 items-center gap-1.5">
+      <input
+        type="text"
+        value={titleDirty ? titleDraft : displayPostTitle(session.title)}
+        maxLength={200}
+        disabled={titleSaving || readOnly}
+        readOnly={viewMode === "preview"}
+        aria-label={te.editTitle}
+        title={te.editTitle}
+        onFocus={() => {
+          if (!titleDirty) setTitleDraft(displayPostTitle(session.title));
+        }}
+        onChange={(event) => {
+          setTitleDraft(event.target.value);
+          setTitleDirty(true);
+          void persist({ title: event.target.value });
+        }}
+        onBlur={() => {
+          if (cancelTitleBlurRef.current) {
+            cancelTitleBlurRef.current = false;
+            return;
+          }
+          void saveTitle();
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            event.preventDefault();
+            event.currentTarget.blur();
+          } else if (event.key === "Escape") {
+            event.preventDefault();
+            cancelTitleBlurRef.current = true;
+            setTitleDraft(displayPostTitle(session.title));
+            setTitleDirty(false);
+            void persist({ title: displayPostTitle(session.title) });
+            event.currentTarget.blur();
+          }
+        }}
+        style={{ fieldSizing: "content" } as React.CSSProperties}
+        className="h-11 md:h-10 min-w-0 max-w-[calc(100%_-_1.125rem)] w-auto truncate rounded-sm border-0 bg-transparent px-0 text-xl md:text-2xl font-semibold outline-none transition-colors focus:bg-muted/40 disabled:opacity-60"
+      />
+      {viewMode === "edit" && <Pencil className="size-3 shrink-0 text-muted-foreground/70" aria-hidden />}
+    </div>
+  ) : (
+    <h1 className="truncate text-[15px] font-semibold">{te.newPost}</h1>
+  );
+
+  const postIdentity = (
+    <div data-feed-title>
+      {!articleCanvas && workingTitle}
+      <div className="flex flex-wrap items-center justify-between gap-x-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+          <PlatformIcon platform={platform} className="size-3.5" />
+          <span>{session?.replyTarget ? format(te.replyingTo, { handle: session.replyTarget.authorHandle }) : t.platformLabels[platform]}</span>
+          {linkedInMode && (viewMode === "edit" && !readOnly ? <DropdownMenu>
+            <DropdownMenuTrigger render={<Button variant="ghost" size="sm" className="h-11 gap-1 px-1.5 text-xs md:h-8"
+              aria-label={`${linkedinCopy.mode}: ${linkedinCopy[linkedInMode]}`} />}>
+              {linkedinCopy[linkedInMode]}<ChevronDown className="size-3" aria-hidden />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">{FEED_LINKEDIN_MODES.map(mode =>
+              <DropdownMenuItem key={mode} role="menuitemradio" aria-checked={mode === linkedInMode}
+                className="min-h-11 md:min-h-9 aria-checked:bg-muted" onClick={() => changeLinkedInMode(mode)}>
+                {linkedinCopy[mode]}
+              </DropdownMenuItem>)}</DropdownMenuContent>
+          </DropdownMenu> : <span>{linkedinCopy[linkedInMode]}</span>)}
+          <span aria-hidden>·</span>
+          <span role="status">{localSaveError ? te.saveFailed : localSaving ? te.saving : showSyncRecovery ? te.syncPaused : localPost?.dirty ? te.savedLocally : te.synced}</span>
+        </div>
+        <div className="flex items-center gap-1">
+          {structured ? <Tooltip label={tc.comments}><Button ref={commentsButtonRef} type="button" variant="ghost" size="icon" className="size-11 md:size-9 gap-1" aria-label={tc.comments} aria-expanded={editorPanel === 'comments' || editorPanel === 'thread'} onClick={showComments}><MessageSquareText className="size-4" aria-hidden /><span className="text-[10px]">{collaboration.data?.threads.filter(thread => !thread.resolved).length || ''}</span></Button></Tooltip> : null}
+          <Button type="button" variant="ghost" size="sm" className="min-h-11 md:min-h-9"
+            aria-expanded={isLg ? !chatCollapsed : refineOpen}
+            onClick={() => {
+              setEditorPanel(null);
+              if (isLg) setChatCollapsed(value => !value);
+              else setRefineOpen(true);
+            }}>
+            <Sparkles aria-hidden />{tc.askBrian}
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger render={<Button ref={actionsButtonRef} type="button" variant="ghost" size="icon" className="size-11 md:size-9" aria-label={tc.postActions} />}><MoreHorizontal className="size-4" aria-hidden /></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" finalFocus={() => editorPanel ? false : actionsButtonRef.current}>
+              <DropdownMenuItem className="min-h-11 md:min-h-9" onClick={() => showPanel('details')}><Info aria-hidden />{tc.details}</DropdownMenuItem>
+              {platform === "linkedin" && structured ? (
+                <DropdownMenuItem className="min-h-11 md:min-h-9" onClick={() => {
+                  setViewMode("edit");
+                  const publishing = workspaceRef.current?.querySelector<HTMLElement>("[data-feed-linkedin-publishing]");
+                  requestAnimationFrame(() => {
+                    publishing?.focus({ preventScroll: true });
+                    publishing?.scrollIntoView({ block: "start" });
+                  });
+                }}>
+                  <PlatformIcon platform="linkedin" />{linkedinCopy.title}
+                </DropdownMenuItem>
+              ) : null}
+              {structured ? <><DropdownMenuItem className="min-h-11 md:min-h-9" onClick={() => showPanel('learning')}>{tl.title}</DropdownMenuItem></> : null}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem className="min-h-11 md:min-h-9" disabled={!compositionText} onClick={() => void copyCaption()}><Copy aria-hidden />{copied ? te.copied : te.copyCaption}</DropdownMenuItem>
+              {structured ? <DropdownMenuItem className="min-h-11 md:min-h-9" disabled={busy || remoteBlocked} onClick={() => void exportArticle()}><FileDown aria-hidden />{tg.exportArticle}</DropdownMenuItem> : null}
+              <DropdownMenuItem className="min-h-11 md:min-h-9" onClick={railHandleProps.onDoubleClick}>{tc.resetChatWidth}</DropdownMenuItem>
+              <DropdownMenuSeparator />
+              {status === 'review' ? <DropdownMenuItem variant="destructive" className="min-h-11 md:min-h-9" disabled={busy || remoteBlocked} onClick={() => void act('reject')}><X aria-hidden />{te.reject}</DropdownMenuItem> : null}
+              <DropdownMenuItem variant="destructive" className="min-h-11 md:min-h-9" disabled={busy || remoteBlocked} onClick={() => void removePost()}><Trash2 aria-hidden />{te.delete}</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+      </div>
+    </div>
+  );
+
   return (
     <div
       data-feed-document-layout
@@ -1119,15 +1284,16 @@ function PostPane({
       )}
     >
       <main ref={workspaceRef} className="@container/feed-editor relative min-w-0 overflow-y-auto bg-background" data-feed-editor-workspace>
-        <div className="mx-auto min-h-full max-w-[76ch] px-4 pb-12 sm:px-6">
+        <div className={cn("min-h-full pb-12", articleCanvas ? articleStyles.page : "mx-auto max-w-[76ch] px-4 sm:px-6")}>
           <div className="space-y-3 md:space-y-4">
+            {articleCanvas && postIdentity}
             <header className="sticky top-0 z-20 flex flex-wrap items-center gap-1 border-b border-border/60 bg-background py-1.5" data-feed-document-header>
-              <FeedPostWorkflow approveLabel={platform==='linkedin'?localPost?.content.linkedin?.mode==='newsletter_edition'?linkedinCopy.prepare:localPost?.content.linkedin?.destinationId?linkedinCopy.publish:undefined:undefined} status={status} hasEdits={compositionDirty}
-                actionDisabled={Boolean(busy || remoteBlocked || !workspace.canDraft || ((status === 'drafting' || (status === 'review' && compositionDirty)) && !compositionValid) || (status === 'review' && !compositionDirty && (missingSlots.length > 0 || platform==='linkedin'&&(linkedinPreview.blocked||localPost?.content.linkedin?.destinationId&&localPost.content.linkedin.mode!=='newsletter_edition'&&!linkedinPreview.hash))))}
+              <FeedPostWorkflow approveLabel={platform==='linkedin'?articleCanvas?linkedinCopy.prepare:localPost?.content.linkedin?.destinationId?linkedinCopy.publish:undefined:undefined} status={status} hasEdits={compositionDirty}
+                actionDisabled={Boolean(busy || remoteBlocked || !workspace.canDraft || ((status === 'drafting' || (status === 'review' && compositionDirty)) && !compositionValid) || (status === 'review' && !compositionDirty && (missingSlots.length > 0 || platform==='linkedin'&&(linkedinPreview.blocked||localPost?.content.linkedin?.destinationId&&!articleCanvas&&!linkedinPreview.hash))))}
                 reviewOpen={editorPanel === 'review'}
                 onReview={structured ? anchor => showPanel('review', anchor) : undefined}
                 onCommit={() => void commitVersion()} onApprove={() => void act('approve')} onPosted={() => void act('posted')} />
-              <div className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border p-0.5">
+              <div data-feed-view-modes className="flex shrink-0 items-center gap-0.5 rounded-lg border border-border p-0.5">
                 {(["edit", "preview"] as const).map(mode => (
                   <Button key={mode} type="button" size="sm" variant={viewMode === mode ? "secondary" : "ghost"}
                     aria-pressed={viewMode === mode} className="min-h-11 px-3 focus-visible:ring-2 focus-visible:ring-ring aria-pressed:font-semibold md:min-h-9"
@@ -1140,102 +1306,10 @@ function PostPane({
                   </Button>
                 ))}
               </div>
+              {articleCanvas && viewMode === "edit" && <div className={articleStyles.toolbarHost} ref={setArticleToolbarHost} />}
             </header>
 
-            <div data-feed-title>
-              {session ? (
-                <div className="group/title flex min-w-0 items-center gap-1.5">
-                  <input
-                    type="text"
-                    value={titleDirty ? titleDraft : displayPostTitle(session.title)}
-                    maxLength={200}
-                    disabled={titleSaving || readOnly}
-                    readOnly={viewMode === "preview"}
-                    aria-label={te.editTitle}
-                    title={te.editTitle}
-                    onFocus={() => {
-                      if (!titleDirty) setTitleDraft(displayPostTitle(session.title));
-                    }}
-                    onChange={(event) => {
-                      setTitleDraft(event.target.value);
-                      setTitleDirty(true);
-                      void persist({ title: event.target.value });
-                    }}
-                    onBlur={() => {
-                      if (cancelTitleBlurRef.current) {
-                        cancelTitleBlurRef.current = false;
-                        return;
-                      }
-                      void saveTitle();
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        event.currentTarget.blur();
-                      } else if (event.key === "Escape") {
-                        event.preventDefault();
-                        cancelTitleBlurRef.current = true;
-                        setTitleDraft(displayPostTitle(session.title));
-                        setTitleDirty(false);
-                        void persist({ title: displayPostTitle(session.title) });
-                        event.currentTarget.blur();
-                      }
-                    }}
-                    style={{ fieldSizing: "content" } as React.CSSProperties}
-                    className="h-11 md:h-10 min-w-0 max-w-[calc(100%_-_1.125rem)] w-auto truncate rounded-sm border-0 bg-transparent px-0 text-xl md:text-2xl font-semibold outline-none transition-colors focus:bg-muted/40 disabled:opacity-60"
-                  />
-                  {viewMode === "edit" && <Pencil className="size-3 shrink-0 text-muted-foreground/70" aria-hidden />}
-                </div>
-              ) : (
-                <h1 className="truncate text-[15px] font-semibold">{te.newPost}</h1>
-              )}
-              <div className="flex flex-wrap items-center justify-between gap-x-2">
-                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-                  <PlatformIcon platform={platform} className="size-3.5" />
-                  <span>{session?.replyTarget ? format(te.replyingTo, { handle: session.replyTarget.authorHandle }) : t.platformLabels[platform]}</span>
-                  <span aria-hidden>·</span>
-                  <span role="status">{localSaveError ? te.saveFailed : localSaving ? te.saving : showSyncRecovery ? te.syncPaused : localPost?.dirty ? te.savedLocally : te.synced}</span>
-                </div>
-                <div className="flex items-center gap-1">
-                  {structured ? <Tooltip label={tc.comments}><Button ref={commentsButtonRef} type="button" variant="ghost" size="icon" className="size-11 md:size-9 gap-1" aria-label={tc.comments} aria-expanded={editorPanel === 'comments' || editorPanel === 'thread'} onClick={showComments}><MessageSquareText className="size-4" aria-hidden /><span className="text-[10px]">{collaboration.data?.threads.filter(thread => !thread.resolved).length || ''}</span></Button></Tooltip> : null}
-                  <Button type="button" variant="ghost" size="sm" className="min-h-11 md:min-h-9"
-                    aria-expanded={isLg ? !chatCollapsed : refineOpen}
-                    onClick={() => {
-                      setEditorPanel(null);
-                      if (isLg) setChatCollapsed(value => !value);
-                      else setRefineOpen(true);
-                    }}>
-                    <Sparkles aria-hidden />{tc.askBrian}
-                  </Button>
-                  <DropdownMenu>
-                    <DropdownMenuTrigger render={<Button ref={actionsButtonRef} type="button" variant="ghost" size="icon" className="size-11 md:size-9" aria-label={tc.postActions} />}><MoreHorizontal className="size-4" aria-hidden /></DropdownMenuTrigger>
-                    <DropdownMenuContent align="end" finalFocus={() => editorPanel ? false : actionsButtonRef.current}>
-                      <DropdownMenuItem className="min-h-11 md:min-h-9" onClick={() => showPanel('details')}><Info aria-hidden />{tc.details}</DropdownMenuItem>
-                      {platform === "linkedin" && structured ? (
-                        <DropdownMenuItem className="min-h-11 md:min-h-9" onClick={() => {
-                          setViewMode("edit");
-                          const publishing = workspaceRef.current?.querySelector<HTMLElement>("[data-feed-linkedin-publishing]");
-                          requestAnimationFrame(() => {
-                            publishing?.focus({ preventScroll: true });
-                            publishing?.scrollIntoView({ block: "start" });
-                          });
-                        }}>
-                          <PlatformIcon platform="linkedin" />{linkedinCopy.title}
-                        </DropdownMenuItem>
-                      ) : null}
-                      {structured ? <><DropdownMenuItem className="min-h-11 md:min-h-9" onClick={() => showPanel('learning')}>{tl.title}</DropdownMenuItem></> : null}
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem className="min-h-11 md:min-h-9" disabled={!compositionText} onClick={() => void copyCaption()}><Copy aria-hidden />{copied ? te.copied : te.copyCaption}</DropdownMenuItem>
-                      {structured ? <DropdownMenuItem className="min-h-11 md:min-h-9" disabled={busy || remoteBlocked} onClick={() => void exportArticle()}><FileDown aria-hidden />{tg.exportArticle}</DropdownMenuItem> : null}
-                      <DropdownMenuItem className="min-h-11 md:min-h-9" onClick={railHandleProps.onDoubleClick}>{tc.resetChatWidth}</DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      {status === 'review' ? <DropdownMenuItem variant="destructive" className="min-h-11 md:min-h-9" disabled={busy || remoteBlocked} onClick={() => void act('reject')}><X aria-hidden />{te.reject}</DropdownMenuItem> : null}
-                      <DropdownMenuItem variant="destructive" className="min-h-11 md:min-h-9" disabled={busy || remoteBlocked} onClick={() => void removePost()}><Trash2 aria-hidden />{te.delete}</DropdownMenuItem>
-                    </DropdownMenuContent>
-                  </DropdownMenu>
-                </div>
-              </div>
-            </div>
+            {!articleCanvas && postIdentity}
 
             {localSaveError ? <p role="alert" className="text-sm font-medium text-destructive">{te.localSaveFailed}</p> : null}
             {showSyncRecovery && !localSaveError ? (
@@ -1274,6 +1348,8 @@ function PostPane({
             <div className="relative min-w-0">
             <div className={cn("min-w-0", hasCommentMarkers && "md:pr-12")}>
             <section className="min-w-0 space-y-4">
+              {articleCanvas && <LinkedInArticleHeader key={sessionId} workspaceId={workspaceId} fields={articleFields}
+                readOnly={readOnly} preview={viewMode === "preview"} offline={offline} onChange={editArticleFields} />}
               <div ref={editDocumentRef} hidden={viewMode !== "edit"} inert={viewMode !== "edit"} className={cn("space-y-4", hasCommentMarkers && "max-md:[&_.ProseMirror]:pr-12")}>
                 {!structured && versions.length > 1 && postFormat !== "thread" ? (
                   <div className="flex flex-wrap items-center gap-1.5">
@@ -1305,7 +1381,7 @@ function PostPane({
                 ) : null}
 
                 {structured && localPost?.content.composition ? (
-                  <CompositionEditor generation={{ workspaceId, assistantId, sessionId, revision: localPost.revision, offline, pending: Boolean(remoteBlocked), readOnly, article: postFormat === "article", snapshot: collaboration.data, onCommand: runCommands, onRefresh: () => void collaboration.refresh() }} composition={localPost.content.composition} pendingLocalSave={localSaving > 0 || localSaveError} readOnly={readOnly} threads={collaboration.data?.threads ?? []} draftAnchor={composer?.anchor}
+                  <CompositionEditor articleEditor={articleCanvas} articleEmbedsActive={viewMode === "edit" && !offline} articleToolbarHost={articleToolbarHost} generation={{ workspaceId, assistantId, sessionId, revision: localPost.revision, offline, pending: Boolean(remoteBlocked), readOnly, article: postFormat === "article", snapshot: collaboration.data, onCommand: runCommands, onRefresh: () => void collaboration.refresh() }} composition={localPost.content.composition} pendingLocalSave={localSaving > 0 || localSaveError} readOnly={readOnly} threads={collaboration.data?.threads ?? []} draftAnchor={composer?.anchor}
                     onEdit={edits => { void runCommands([{ kind: 'edit', edits }]); }} onSelection={next => setSelection(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next)}
                     onAction={selectionAction} onOpenThread={openThread} />
                 ) : postFormat === "thread" ? (
@@ -1349,7 +1425,7 @@ function PostPane({
                   }
                 />
 
-                {media.length ? <div className="rounded-xl border border-border bg-card p-4"><PostMediaTray
+                {media.length && !articleCanvas ? <div className="rounded-xl border border-border bg-card p-4"><PostMediaTray
                   workspaceId={workspaceId}
                   platform={platform}
                   media={media}
@@ -1363,7 +1439,7 @@ function PostPane({
               </div>
               {viewMode === "preview" && (
                 <div ref={previewDocumentRef} className="mx-auto w-full max-w-4xl space-y-3">
-                  <div className="flex items-center justify-between text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground">
+                  <div hidden={articleCanvas} className={cn(!articleCanvas && "flex", "items-center justify-between text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground")}>
                     <span>{te.previewLabel}</span>
                     <span className="normal-case tracking-normal">
                       {postFormat === "post" && connected
@@ -1373,7 +1449,7 @@ function PostPane({
                   </div>
                   {structured && localPost?.content.composition ? (
                     <div className={hasCommentMarkers ? "max-md:pr-12" : undefined}>
-                      {linkedinPreviewDocument
+                      {articleCanvas ? <FeedCompositionPreview articleEditor offline={offline} composition={localPost.content.composition} workspaceId={workspaceId} /> : linkedinPreviewDocument
                         ? <LinkedInPostPreview workspaceId={workspaceId} {...linkedinPreviewDocument} />
                         : <FeedCompositionPreview composition={localPost.content.composition} workspaceId={workspaceId} />}
                     </div>
@@ -1407,13 +1483,14 @@ function PostPane({
         </div>
         <FeedEditorPanel open={editorPanel !== null} title={panelMode === 'details' ? tc.details : panelMode === 'review' ? tc.review : panelMode === 'learning' ? tl.title : tc.comments} anchor={panelAnchor} passage={panelMode === 'thread'} onClose={() => setEditorPanel(null)}>
           <div hidden={panelMode !== 'details'} inert={panelMode !== 'details'} className="space-y-5" data-feed-details>
+            {articleCanvas && <div><p className="text-xs text-muted-foreground">{te.newPostTitleLabel}</p>{workingTitle}</div>}
             <ol aria-label={te.workflow} className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
               {(["drafting", "review", "ready", "posted"] as const).map(stage => <li key={stage} aria-current={stage === status ? "step" : undefined} className="aria-[current=step]:font-semibold aria-[current=step]:text-foreground">{t.posts.status[stage]}</li>)}
             </ol>
             {structured && localPost ? <FeedSources workspaceId={workspaceId} assistantId={assistantId} sessionId={sessionId} selected={localPost.content.selectedMemoryIds ?? []} disabled={Boolean(remoteBlocked) || readOnly} onCommand={runCommands} /> : null}
             {privateBrief ? <section className="space-y-2"><h3 className="text-sm font-semibold">{te.privateBriefBadge}</h3><p className="text-xs text-muted-foreground">{te.privateBriefNotice}</p><p className="whitespace-pre-wrap text-sm leading-relaxed">{privateBrief}</p></section> : null}
             {!readOnly && platform!=='linkedin' ? <FormatPicker platform={platform} value={postFormat} onChange={next => { setPostFormat(next); void persist({ postFormat: next }); if (next === 'thread' && threadSegments.every(part => !part)) { const parts = [selected?.text ?? '', '']; setThreadSegments(parts); void persist({ threadSegments: parts }); } }} /> : null}
-                {postFormat === "article" && localPost?.content.linkedin?.mode!=='newsletter_edition' ? (
+                {postFormat === "article" && !articleCanvas ? (
                   <ArticleFields
                     value={article}
                     readOnly={readOnly}
@@ -1541,19 +1618,31 @@ function FormatPicker({
         ? te.formatArticleDesc
         : te.formatPostDesc;
 
+  return <FormatOptions label={te.formatLabel} value={value} onChange={onChange} compact={compact} disabled={disabled}
+    options={formats.map(value => ({ value, label: label(value), description: description(value) }))} />;
+}
+
+function FormatOptions<T extends string>({ label, options, value, onChange, compact = false, disabled = false }: {
+  label: string;
+  options: readonly { value: T; label: string; description: string }[];
+  value: T;
+  onChange: (value: T) => void;
+  compact?: boolean;
+  disabled?: boolean;
+}) {
   return (
     <div className={cn("space-y-2", compact && "space-y-0")}>
       {!compact ? (
-        <div className="text-[12.5px] font-medium">{te.formatLabel}</div>
+        <div className="text-[12.5px] font-medium">{label}</div>
       ) : null}
       <div className={cn("grid gap-2", compact ? "grid-flow-col auto-cols-max" : "sm:grid-cols-2")}>
-        {formats.map((option) => {
-          const active = option === value;
+        {options.map((option) => {
+          const active = option.value === value;
           return (
             <button
-              key={option}
+              key={option.value}
               type="button"
-              onClick={() => onChange(option)}
+              onClick={() => onChange(option.value)}
               disabled={disabled}
               aria-pressed={active}
               className={cn(
@@ -1564,10 +1653,10 @@ function FormatPicker({
                   : "border-border/70 bg-background text-foreground hover:bg-muted/50",
               )}
             >
-              <span className="block font-medium">{label(option)}</span>
+              <span className="block font-medium">{option.label}</span>
               {!compact ? (
                 <span className={cn("mt-1 block text-[11px] leading-relaxed", active ? "text-background/70" : "text-muted-foreground")}>
-                  {description(option)}
+                  {option.description}
                 </span>
               ) : null}
             </button>

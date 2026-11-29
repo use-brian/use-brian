@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import type { FeedComposition, FeedNode, FeedLinkedInContext } from '@use-brian/shared'
+import { feedLinkedInFileIds, feedLinkedInLongForm, type FeedComposition, type FeedNode, type FeedLinkedInContext } from '@use-brian/shared'
 import { projectFeedLinkedIn, escapeLinkedInCommentary } from '../linkedin.js'
 import { feedParagraph } from '../model.js'
 const composition = (...content: FeedNode[]): FeedComposition => ({ version: 1, segments: [{ id: randomUUID(), content }] })
@@ -68,5 +68,26 @@ describe('[COMP:feed/linkedin-projection] canonical LinkedIn conversion', () => 
   it('preserves legacy article export without inventing a newsletter identity', () => {
     expect(projectFeedLinkedIn(composition(feedParagraph('Article'), image()), undefined, { postFormat: 'article' }).mode).toBe('legacy_article')
     expect(projectFeedLinkedIn(composition(feedParagraph('Article')), undefined, { postFormat: 'article' }).mode).toBe('link_post')
+  })
+  it('accepts a standalone article above the post limit without a source link or newsletter', () => {
+    const text = '字'.repeat(4000)
+    const doc = composition(feedParagraph(text))
+    const metadata = { ...context('article'), longForm: { title: 'A native article' } }
+    const result = projectFeedLinkedIn(doc, metadata)
+    expect(result).toMatchObject({ mode: 'article', text, blockers: [], warnings: [] })
+    expect(result.article).toBeUndefined()
+    expect(projectFeedLinkedIn(doc, context('article')).blockers).toEqual([{ code: 'article_title' }])
+    expect(projectFeedLinkedIn(doc, { ...metadata, mode: 'newsletter_edition' }).blockers).toEqual([{ code: 'newsletter_fields' }])
+  })
+  it('keeps older cover metadata until a shared value replaces it', () => {
+    const coverFileId = randomUUID()
+    const metadata = { ...context('newsletter_edition'), newsletter: {
+      name: 'Orchard', url: 'https://www.linkedin.com/newsletters/123', editionTitle: 'Ed. 1', coverFileId, coverCaption: 'Cover credit',
+    } }
+    expect(feedLinkedInFileIds(metadata)).toEqual([coverFileId])
+    expect(feedLinkedInLongForm(metadata)).toEqual({ title: 'Ed. 1', coverFileId, coverCaption: 'Cover credit' })
+    const converted = { ...metadata, mode: 'article' as const, longForm: { title: 'Article', coverFileId: null } }
+    expect(feedLinkedInLongForm(converted)).toEqual({ title: 'Article', coverFileId: null, coverCaption: 'Cover credit' })
+    expect(feedLinkedInFileIds(converted)).toEqual([])
   })
 })

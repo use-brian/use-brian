@@ -1,18 +1,26 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { FeedLinkedInContext } from '@use-brian/shared'
-import { getPool } from '../../db/client.js'
+import express from 'express'
+import request from 'supertest'
+import { getAppPool, getPool } from '../../db/client.js'
 import { postWorkingCopiesStore } from '../../db/post-working-copies.js'
+import { authSessionStore } from '../../db/auth-session-store.js'
+import { createTokens } from '../../auth/jwt.js'
+import { requireAuth } from '../../auth/middleware.js'
+import { contentPlanningRoutes } from '../../routes/content-planning.js'
+import { feedCollaborationRoutes } from '../../routes/feed-collaboration.js'
+import { postWorkingCopiesRoutes } from '../../routes/post-working-copies.js'
 import { executeFeedCommands, getFeedCollaboration, type FeedActor } from '../../db/feed-collaboration-store.js'
 import { confirmFeedPost, listFeedConfirmations } from '../confirmation.js'
 import { buildFeedCollaborationTools } from '../collaboration-tools.js'
 import { setFeedLinkedInTargetAuthority } from '../linkedin-authority.js'
-import { projectFeedLinkedIn } from '@use-brian/doc-model'
+import { importLegacyFeed, projectFeedLinkedIn, proposeFeedReplacement } from '@use-brian/doc-model'
 import { feedOutputProjection } from '../projection.js'
 const url = new URL(process.env.DATABASE_URL ?? 'postgresql://invalid/absent')
 if (!process.env.BRIAN_ASSURANCE_TOKEN || url.hostname !== '127.0.0.1' || url.pathname !== '/brian_assurance') throw new Error('LinkedIn tests require the disposable loopback fixture')
 const pool = getPool(); const workspaces: string[] = []; const users: string[] = []
-afterAll(async () => { for (const id of workspaces) await pool.query('DELETE FROM workspaces WHERE id=$1', [id]); for (const id of users) await pool.query('DELETE FROM users WHERE id=$1', [id]); await pool.end() })
+afterAll(async () => { for (const id of workspaces) await pool.query('DELETE FROM workspaces WHERE id=$1', [id]); for (const id of users) await pool.query('DELETE FROM users WHERE id=$1', [id]); await getAppPool().end(); await pool.end() })
 async function fixture() {
   const userId = randomUUID(), workspaceId = randomUUID(), assistantId = randomUUID(), sessionId = randomUUID()
   users.push(userId); workspaces.push(workspaceId)
@@ -27,6 +35,66 @@ async function fixture() {
 }
 const metadata: FeedLinkedInContext = {version:1,mode:'post',destinationId:null,authorKind:'person'}
 describe('[COMP:feed/linkedin-context] canonical context authority', () => {
+  it('creates, replays, reloads and manually completes a LinkedIn article through authenticated HTTP', async () => {
+    const { actor } = await fixture()
+    const sessionId = randomUUID()
+    const secret = 'fictional-linkedin-fixture-signing-key'
+    const device = (await authSessionStore.create(actor.userId, { deviceLabel: 'Feed fixture', userAgent: null, ipAddress: null }))!
+    const bearer = `Bearer ${createTokens(actor.userId, secret, { id: device.id, authVersion: device.authVersion }).accessToken}`
+    const app = express()
+    app.use(express.json())
+    app.use('/api/distribution', requireAuth(secret), postWorkingCopiesRoutes(), feedCollaborationRoutes(), contentPlanningRoutes())
+    const copyPath = `/api/distribution/${actor.assistantId}/post-working-copies/${sessionId}`
+    const draftPath = `/api/distribution/${actor.assistantId}/draft-sessions/${sessionId}`
+    const content = {
+      title: 'Internal working title', privateBrief: 'Private direction', text: 'First paragraph', postFormat: 'article' as const,
+      threadSegments: [], article: { sourceUrl: '', title: '', description: '' }, media: [],
+    }
+    await request(app).put(copyPath).set('Authorization', bearer).send({
+      revision: 0, mutationId: randomUUID(), create: { platform: 'linkedin', linkedinMode: 'article' }, content,
+    }).expect(200)
+    const seed = randomUUID()
+    const linkedInArticle: FeedLinkedInContext = { ...metadata, mode: 'article', longForm: { title: 'Independent headline' } }
+    const edits = proposeFeedReplacement(importLegacyFeed(content, seed), { kind: 'post' }, 'Edited body after going offline')
+    const replay = {
+      expectedRevision: 1, mutationId: randomUUID(),
+      commands: [{ kind: 'upgrade', seed }, { kind: 'linkedin', metadata: linkedInArticle }, { kind: 'edit', edits }],
+    }
+    const sendReplay = () => request(app).post(`${draftPath}/commands`).set('Authorization', bearer).send(replay).expect(200)
+    expect((await sendReplay()).body.receipt).toMatchObject({ revision: 4, mutationId: replay.mutationId })
+    expect((await sendReplay()).body.receipt).toMatchObject({ revision: 4, mutationId: replay.mutationId })
+    const reloaded = await request(app).get(copyPath).set('Authorization', bearer).expect(200)
+    expect(reloaded.body.copy).toMatchObject({
+      revision: 4, content: { schemaVersion: 2, postFormat: 'article', title: content.title, text: 'Edited body after going offline', linkedin: linkedInArticle },
+    })
+    const projection = await request(app).get(`${draftPath}/projection`).set('Authorization', bearer).expect(200)
+    expect(projection.body).toMatchObject({ revision: 4, manualArticle: true, linkedin: { mode: 'article', blockers: [] } })
+
+    await request(app).post(`${draftPath}/save-draft`).set('Authorization', bearer).send({
+      expectedRevision: 4, platform: 'linkedin', text: reloaded.body.copy.content.text, postFormat: 'article', article: content.article,
+    }).expect(201)
+    const [saved] = (await pool.query('SELECT id,status FROM content_planning_drafts WHERE session_id=$1', [sessionId])).rows
+    expect(saved?.status).toBe('pending')
+    const approved = await request(app).post(`/api/distribution/${actor.assistantId}/approvals/${saved.id}/approve`).set('Authorization', bearer).send({}).expect(200)
+    expect(approved.body).toMatchObject({ status: 'ready' })
+    const before = await request(app).get(`${draftPath}/linkedin-receipt`).set('Authorization', bearer).expect(200)
+    expect(before.body.receipt).toBeNull()
+    await request(app).post(`${draftPath}/commands`).set('Authorization', bearer).send({
+      expectedRevision: 4, mutationId: randomUUID(), commands: [{ kind: 'release', audience: 'public' }],
+    }).expect(200)
+    const confirmation = await request(app).post(`${draftPath}/confirmation`).set('Authorization', bearer).send({
+      expectedRevision: 4, mutationId: randomUUID(), locale: 'en',
+    }).expect(200)
+    const publishedUrl = 'https://www.linkedin.com/pulse/fictional-article/'
+    const published = await request(app).post(`${draftPath}/linkedin-published`).set('Authorization', bearer).send({
+      expectedRevision: 4, mutationId: randomUUID(), confirmationId: confirmation.body.confirmationId, url: publishedUrl,
+    }).expect(200)
+    expect(published.body.receipt).toMatchObject({ revision: 4, url: publishedUrl, verification: 'operator_confirmed' })
+    const after = await request(app).get(`${draftPath}/linkedin-receipt`).set('Authorization', bearer).expect(200)
+    expect(after.body.receipt).toEqual(published.body.receipt)
+    expect((await pool.query('SELECT status,posted_permalink FROM content_planning_drafts WHERE id=$1', [saved.id])).rows[0])
+      .toEqual({ status: 'posted', posted_permalink: publishedUrl })
+  })
   it('UI and Brian invoke the same revisioned command and invalidate confirmations', async () => {
     const f = await fixture()
     const confirmation = await confirmFeedPost(f.actor,{expectedRevision:2,mutationId:randomUUID(),locale:'en'})
@@ -48,6 +116,10 @@ describe('[COMP:feed/linkedin-context] canonical context authority', () => {
     setFeedLinkedInTargetAuthority(async (_actor, scope, target) => { if(scope.workspaceId!==f.workspaceId || target.destinationId) throw new Error('destination_scope_mismatch'); return {authorUrn:'urn:li:person:fixture',displayName:'Fixture'} })
     await expect(executeFeedCommands(f.actor,{expectedRevision:2,mutationId:randomUUID(),commands:[{kind:'linkedin',metadata:{...metadata,destinationId:randomUUID()}}]})).rejects.toThrow('destination_scope_mismatch')
     await expect(executeFeedCommands(f.actor,{expectedRevision:2,mutationId:randomUUID(),commands:[{kind:'linkedin',metadata:{...metadata,mode:'newsletter_edition',newsletter:{name:'Orchard',url:'https://www.linkedin.com/newsletters/123456789',editionTitle:'Story',coverFileId:randomUUID()}}}]})).rejects.toMatchObject({code:'file_not_available_to_draft'})
+    await expect(executeFeedCommands(f.actor,{expectedRevision:2,mutationId:randomUUID(),commands:[{kind:'linkedin',metadata:{...metadata,mode:'article',longForm:{title:'Story',coverFileId:randomUUID()}}}]})).rejects.toMatchObject({code:'file_not_available_to_draft'})
+    const fileId = randomUUID()
+    await pool.query("INSERT INTO workspace_files(id,workspace_id,path,name,mime,storage_uri,sensitivity) VALUES($1,$2,$3,'Document','application/pdf','file:///fixture','public')", [fileId, f.workspaceId, `/${fileId}.pdf`])
+    await expect(executeFeedCommands(f.actor,{expectedRevision:2,mutationId:randomUUID(),commands:[{kind:'linkedin',metadata:{...metadata,mode:'article',longForm:{title:'Story',coverFileId:fileId}}}]})).rejects.toMatchObject({code:'linkedin_cover_image_required'})
     expect((await getFeedCollaboration(f.actor)).copy!.revision).toBe(2)
   })
   it('rejects stale metadata undo instead of overwriting a newer author choice', async () => {
@@ -60,6 +132,20 @@ describe('[COMP:feed/linkedin-context] canonical context authority', () => {
 
 import {completeLinkedInManual,createLinkedInPromotion,readLinkedInManualReceipt} from '../linkedin-newsletter.js'
 describe('[COMP:feed/linkedin-context] real manual edition completion',()=>{
+ it('approves a standalone article with a connected author through the manual path', async () => {
+  const f = await fixture()
+  const resolveAuthor = vi.fn(async () => ({ authorUrn: 'urn:li:person:fixture', displayName: 'Writer' }))
+  setFeedLinkedInTargetAuthority(resolveAuthor)
+  const article: FeedLinkedInContext = { ...metadata, mode: 'article', destinationId: randomUUID(), longForm: { title: 'Standalone story' } }
+  await executeFeedCommands(f.actor, { expectedRevision: 2, mutationId: randomUUID(), commands: [{ kind: 'linkedin', metadata: article }] })
+  expect(resolveAuthor).toHaveBeenCalledOnce()
+  resolveAuthor.mockRejectedValue(new Error('reconnect_required'))
+  await executeFeedCommands(f.actor, { expectedRevision: 3, mutationId: randomUUID(), commands: [{ kind: 'linkedin', metadata: { ...article, longForm: { title: 'Latest headline' } } }] })
+  await expect(executeFeedCommands(f.actor, { expectedRevision: 4, mutationId: randomUUID(), commands: [{ kind: 'linkedin', metadata: { ...article, mode: 'link_post' } }] })).rejects.toThrow('reconnect_required')
+  const { confirmation } = await confirmFeedPost(f.actor, { expectedRevision: 4, mutationId: randomUUID(), locale: 'en' })
+  expect(confirmation.projection).toMatchObject({ manualArticle: true, linkedin: { mode: 'article' } })
+  expect(confirmation.projection.linkedinPayload).toBeUndefined()
+ })
  it('persists a revision-bound operator receipt once and creates a separate unconfirmed promotion',async()=>{
   const f=await fixture()
   await executeFeedCommands(f.actor,{expectedRevision:2,mutationId:randomUUID(),commands:[{kind:'linkedin',metadata:{version:1,mode:'newsletter_edition',destinationId:null,authorKind:'organization',authorDisplay:'Orchard fixture',newsletter:{name:'Field notes',url:'https://www.linkedin.com/newsletters/123',editionTitle:'Edition one',launchCommentary:'Read the edition'}}}]})

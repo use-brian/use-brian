@@ -3,7 +3,7 @@ import { assertFeedLinkedInDestination } from './linkedin-authority.js'
 import { createHash } from 'node:crypto'
 import { prepareLinkedInImage } from '@use-brian/core/media/linkedin-image.js'
 import type { FilesApi } from '@use-brian/core/workspace-files/api.js'
-import { feedLinkedInFileIds, type FeedLinkedInProjection } from '@use-brian/shared'
+import { feedLinkedInLongForm, isFeedLinkedInManualMode, type FeedLinkedInProjection } from '@use-brian/shared'
 import { canonicalFeedValue, projectFeedLinkedIn } from '@use-brian/doc-model/feed.js'
 import { assertFeedFiles, readFeedCopy, requireFeedComposition, withFeedTransaction, FeedCollaborationError, type FeedActor, type FeedScope, type StructuredFeedContent } from '../db/feed-collaboration-store.js'
 export type LinkedInPayload={version:1;revision:number;authorUrn:string|null;projection:FeedLinkedInProjection;assets:Array<{fileId:string;sourceHash:string;hash:string;mimeType:string;size:number;derivativeVersion:1}>}
@@ -13,7 +13,9 @@ export const linkedinPayloadHash=(value:LinkedInPayload)=>createHash('sha256').u
 export async function buildLinkedInPayload(actor:FeedActor,scope:FeedScope,content:StructuredFeedContent,revision:number,files=fileService){
   const projection=projectFeedLinkedIn(content.composition,content.linkedin,content)
   if(projection.blockers.length)throw new FeedCollaborationError(409,projection.blockers[0]!.code)
-  const ids=[...new Set([...projection.media.map(m=>m.fileId),...(projection.mode==='newsletter_edition'?feedLinkedInFileIds(content.linkedin):projection.article?.thumbnailFileId?[projection.article.thumbnailFileId]:[])])]
+  const manual = isFeedLinkedInManualMode(projection.mode)
+  const supplemental = manual ? feedLinkedInLongForm(content.linkedin)?.coverFileId : projection.article?.thumbnailFileId
+  const ids=[...new Set([...projection.media.map(m=>m.fileId),...(supplemental?[supplemental]:[])])]
   const assets:LinkedInPayload['assets']=[];const bytes=new Map<string,Buffer>();let total=0
   for(const fileId of ids){
     if(!files)throw new FeedCollaborationError(503,'image_storage_unavailable')
@@ -25,7 +27,7 @@ export async function buildLinkedInPayload(actor:FeedActor,scope:FeedScope,conte
     if([...bytes.values()].reduce((n,b)=>n+b.length,0)+prepared.bytes.length>100*1024*1024)throw new FeedCollaborationError(413,'article_assets_too_large')
     assets.push({fileId,sourceHash:prepared.sourceHash,hash:prepared.hash,mimeType:prepared.mimeType,size:prepared.bytes.length,derivativeVersion:1});bytes.set(fileId,prepared.bytes)
   }
-  const target=content.linkedin?.destinationId ? await assertFeedLinkedInDestination(actor,scope,content.linkedin) : null
+  const target=!manual && content.linkedin?.destinationId ? await assertFeedLinkedInDestination(actor,scope,content.linkedin) : null
   const payload:LinkedInPayload={version:1,revision,authorUrn:target?.authorUrn??null,projection,assets}
   return {payload,hash:linkedinPayloadHash(payload),bytes}
 }

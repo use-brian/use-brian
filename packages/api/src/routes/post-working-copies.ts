@@ -1,6 +1,7 @@
 /** Shared in both editions. No provider calls. [COMP:feed/post-working-copies] */
 import { Router } from 'express'
 import { z } from 'zod'
+import { FEED_LINKEDIN_MODES } from '@use-brian/shared'
 import { parsePostMedia } from '../content-planning/media.js'
 import { postWorkingCopiesStore, WorkingCopyError, type WorkingCopyInput } from '../db/post-working-copies.js'
 import { resolvePlanningAccess } from './content-planning.js'
@@ -10,7 +11,10 @@ const inputSchema = z.object({
   revision: z.number().int().min(0).max(2_000_000_000),
   mutationId: uuid,
   baseTitle: z.string().max(240).optional(),
-  create: z.object({ platform: z.enum(['instagram', 'threads', 'twitter', 'xhs', 'linkedin', 'email']) }).optional(),
+  create: z.object({
+    platform: z.enum(['instagram', 'threads', 'twitter', 'xhs', 'linkedin', 'email']),
+    linkedinMode: z.enum(FEED_LINKEDIN_MODES).optional(),
+  }).refine(value => !value.linkedinMode || value.platform === 'linkedin').optional(),
   content: z.object({
     sourceSensitivity: z.enum(['public', 'internal', 'confidential']).optional(),
     sourceCompartments: z.array(z.string()).max(100).optional(), sourceProjectIds: z.array(uuid).max(100).optional(),

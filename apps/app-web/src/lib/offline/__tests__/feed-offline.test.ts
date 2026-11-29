@@ -17,6 +17,8 @@ vi.mock("@/lib/auth-fetch", () => ({ authFetch: vi.fn() }));
 import { authFetch } from "@/lib/auth-fetch";
 import { feedCachedJson } from "../feed-cache";
 import { fetchFeedDraftSessions } from "@/lib/api/feed";
+import { importLegacyFeed, projectFeedLinkedIn } from '@use-brian/doc-model';
+import type { FeedCommandRequest } from '@use-brian/shared';
 import { blankFeedContent, createLocalFeedPost, patchFeedWorkingCopy, readLocalFeedPost,
   readLocalFeedPosts, flushFeedWorkingCopies, forkLocalFeedPost, loadFeedWorkingCopy,
   readFeedNewPostForm, writeFeedNewPostForm, ensureFeedComposition, retryFeedWorkingCopy } from "../feed-offline";
@@ -180,9 +182,36 @@ async function structuredPost() {
 }
 function commandReply(_url: unknown, init?: RequestInit) {
   const request = JSON.parse(init!.body as string);
-  return Promise.resolve(reply({ receipt: { mutationId: request.mutationId, revision: request.expectedRevision + request.commands.filter((c: {kind: string}) => ['upgrade', 'edit', 'context'].includes(c.kind)).length, sequence: 0, threadIds: [], suggestionIds: [] } }));
+  return Promise.resolve(reply({ receipt: { mutationId: request.mutationId, revision: request.expectedRevision + request.commands.filter((c: {kind: string}) => ['upgrade', 'edit', 'context', 'linkedin'].includes(c.kind)).length, sequence: 0, threadIds: [], suggestionIds: [] } }));
 }
 describe('[COMP:app-web/feed-offline] automatic composition preparation', () => {
+  it('replays a new offline article and its edited body from the original preimage', async () => {
+    const linkedin = { version: 1, mode: 'article', destinationId: null, authorKind: 'person', longForm: { title: 'A public headline' } } as const;
+    const post = await createLocalFeedPost(assistant, 'linkedin', { ...content(), postFormat: 'article', linkedin });
+    await patchFeedWorkingCopy(assistant, post.session.id, { text: 'Typed before the first upload' });
+    const offline = (await readLocalFeedPost(assistant, post.session.id))!;
+    expect(offline.content).toMatchObject({ schemaVersion: 2, text: 'Typed before the first upload', linkedin });
+    vi.stubGlobal('navigator', { onLine: true });
+    vi.mocked(authFetch).mockImplementation(transport);
+    await flushFeedWorkingCopies();
+    const requests = vi.mocked(authFetch).mock.calls.map(([, init]) => JSON.parse(init!.body as string));
+    expect(requests[0].create).toMatchObject({ platform: 'linkedin', linkedinMode: 'article' });
+    expect(requests[0].content.text).toBe('First paragraph');
+    expect(requests[0].content.linkedin).toBeUndefined();
+    const first = requests[1] as FeedCommandRequest;
+    const upgrade = first.commands[0];
+    expect(upgrade?.kind).toBe('upgrade');
+    if (upgrade?.kind !== 'upgrade') throw new Error('Expected upgrade');
+    let composition = importLegacyFeed(requests[0].content, upgrade.seed);
+    for (const request of requests.slice(1) as FeedCommandRequest[]) {
+      for (const command of request.commands) if (command.kind === 'edit') composition = applyFeedEdits(composition, command.edits).composition;
+    }
+    expect(projectFeedLinkedIn(composition, linkedin).text).toBe('Typed before the first upload');
+    expect(await readLocalFeedPost(assistant, post.session.id)).toMatchObject({ dirty: false, newSession: false });
+    const fork = await forkLocalFeedPost(offline);
+    expect(fork.content.linkedin).toEqual(linkedin);
+    expect(fork.collaborationQueue?.[0]?.commands).toContainEqual({ kind: 'linkedin', metadata: linkedin });
+  });
   it.each([400, 403, 404, 409])('resumes only access-rejected mutations after both live read grants (%s)', async status => {
     const post = await structuredPost();
     const id = post.session.id;

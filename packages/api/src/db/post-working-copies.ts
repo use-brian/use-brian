@@ -27,13 +27,13 @@ export type PostWorkingContent = {
   postFormat: 'post' | 'thread' | 'article'
   threadSegments: string[]
   article: { sourceUrl: string; title: string; description: string }
-  /** Present only for the Email channel; revisioned with the composition. */
   linkedin?: FeedLinkedInContext
+  /** Present only for the Email channel; revisioned with the composition. */
   email?: CampaignEmailMetadata
   media: PostMedia[]
 }
 export type PostWorkingCopy = { revision: number; mutationId: string; content: PostWorkingContent }
-export type WorkingCopyInput = PostWorkingCopy & { baseTitle?: string; create?: { platform: ContentPlanningPlatform } }
+export type WorkingCopyInput = PostWorkingCopy & { baseTitle?: string; create?: { platform: ContentPlanningPlatform; linkedinMode?: FeedLinkedInContext['mode'] } }
 export class WorkingCopyError extends Error {
   constructor(public status: number) { super(`Working copy ${status}`) }
 }
@@ -116,7 +116,8 @@ export const postWorkingCopiesStore = {
       if (previous && titleChanged && oldTitle !== previousTitle && oldTitle !== nextTitle) throw new WorkingCopyError(409)
       if (created) {
         const seed = seedFirstContentDraftMessage({ kind: 'freeform',
-          format: input.content.postFormat, brief: input.content.privateBrief })
+          format: input.content.postFormat, brief: input.content.privateBrief,
+          linkedinMode: input.create?.platform === 'linkedin' ? input.create.linkedinMode : undefined })
         if (seed) await insertFeedDraftSeed(client,actor,seed)
       }
       // Do not rewrite a legacy title just because caption text changed.

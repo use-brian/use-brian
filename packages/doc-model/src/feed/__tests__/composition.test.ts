@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { randomUUID } from 'node:crypto'
 import type { FeedComposition, FeedEdit, FeedInline, FeedNode } from '@use-brian/shared'
-import { applyFeedEdits, insertFeedPlaceholder, diffFeedComposition, proposeFeedReplacement, createFeedAnchor, duplicateFeedNode, feedParagraph, feedSchema, feedTargetQuote, feedText, importLegacyFeed, projectFeed, sliceFeedInline, validateFeedComposition, walkFeed } from '../model.js'
+import { applyFeedEdits, insertFeedPlaceholder, diffFeedComposition, proposeFeedReplacement, createFeedAnchor, duplicateFeedNode, feedCompositionHtml, feedParagraph, feedSchema, feedTargetQuote, feedText, importLegacyFeed, projectFeed, sliceFeedInline, validateFeedComposition, walkFeed } from '../model.js'
 const inline = (text: string): FeedInline[] => text ? [{ type: 'text', text }] : []
 const imported = (text = 'A first paragraph.\n\nThe same phrase.\n\nThe same phrase.') => importLegacyFeed({ text, postFormat: 'post', threadSegments: [], media: [] })
 function replace(composition: FeedComposition, block: number, from: number, to: number, text: string): FeedEdit {
@@ -22,6 +22,17 @@ describe('[COMP:feed/composition-model] canonical conversion and transaction ope
     expect(projectFeed(composition).threadSegments).toEqual(['one\n', '', '*three*'])
     expect(projectFeed(composition).media).toEqual(media)
     expect(projectFeed(importLegacyFeed({ text: 'article commentary', postFormat: 'article', threadSegments: [], media: [] })).text).toBe('article commentary')
+  })
+  it('exports article embeds as escaped links and rejects unsupported URLs at the shared boundary', () => {
+    const composition = imported('Read the reference.')
+    const segment = composition.segments[0]!
+    const embed: FeedNode = { type: 'embed', attrs: { id: randomUUID(), url: 'https://example.com/?a=one&b=two' } }
+    segment.content.push(embed)
+    expect(feedCompositionHtml(composition)).toContain('<figure><a href="https://example.com/?a=one&amp;b=two"')
+    expect(feedTargetQuote(composition, { kind: 'block', segmentId: segment.id, blockId: embed.attrs.id })).toBe(embed.attrs.url)
+    for (const url of ['javascript:alert(1)', 'https://user:password@example.com/']) {
+      expect(() => validateFeedComposition({ ...composition, segments: [{ ...segment, content: [{ ...embed, attrs: { ...embed.attrs, url } }] }] })).toThrow()
+    }
   })
   it('scenarios 1 and 2: maps the second duplicate, preserves moves and detaches deletion without quote search', () => {
     const composition = imported(); const segment = composition.segments[0]!; const target = segment.content[2]!

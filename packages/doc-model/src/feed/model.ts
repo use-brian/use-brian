@@ -19,7 +19,10 @@ export const feedSchema = new Schema({
     orderedList: { group: 'block', content: 'listItem+', attrs: { id: { default: null }, start: { default: 1 } }, toDOM: n => ['ol', { start: n.attrs.start, 'data-block-id': n.attrs.id }, 0] },
     listItem: { content: 'block+', attrs: { id: { default: null } }, toDOM: n => ['li', { 'data-block-id': n.attrs.id }, 0] },
     blockquote: { group: 'block', content: 'block+', attrs: { id: { default: null } }, toDOM: n => ['blockquote', { 'data-block-id': n.attrs.id }, 0] },
-    text: { group: 'inline' }, hardBreak: { group: 'inline', inline: true, toDOM: () => ['br'] },
+    codeBlock: { group: 'block', content: 'text*', marks: '', code: true, attrs: { id: { default: null } }, toDOM: n => ['pre', { 'data-block-id': n.attrs.id }, ['code', 0]] },
+    horizontalRule: { group: 'block', atom: true, attrs: { id: { default: null } }, toDOM: n => ['hr', { 'data-block-id': n.attrs.id }] },
+    embed: { group: 'block', atom: true, attrs: { id: { default: null }, url: {} }, toDOM: n => ['figure', { 'data-block-id': n.attrs.id, 'data-feed-embed': '' }, ['a', { href: n.attrs.url, rel: 'noopener noreferrer', target: '_blank' }, n.attrs.url]] },
+    text: { group: 'inline' }, hardBreak: { group: 'inline', inline: true, linebreakReplacement: true, toDOM: () => ['br'] },
     image: { group: 'block', atom: true, attrs: { id: { default: null }, fileId: {}, mimeType: {}, alt: { default: '' }, placement: { default: 'inline' } }, toDOM: n => ['figure', { 'data-file-id': n.attrs.fileId, 'data-block-id': n.attrs.id }, ['figcaption', n.attrs.alt]] },
     generationPlaceholder: { group: 'block', atom: true, attrs: { id: { default: null }, kind: {}, brief: {}, briefRevision: { default: 0 }, references: { default: [] }, intent: { default: null }, length: { default: null }, aspectRatio: { default: null }, style: { default: null }, altIntent: { default: null }, baseImageFileId: { default: null } }, toDOM: n => ['aside', { 'data-placeholder-id': n.attrs.id, 'data-block-id': n.attrs.id }, n.attrs.brief] },
   },
@@ -44,7 +47,8 @@ export function validateFeedComposition(input: unknown): FeedComposition {
   return parsed
 }
 export function feedText(node: FeedNode): string {
-  if (node.type === 'paragraph' || node.type === 'heading') return inlineText(node.content ?? [])
+  if (isFeedTextBlock(node)) return inlineText(node.content ?? [])
+  if (node.type === 'embed') return node.attrs.url
   if ('content' in node) return node.content.map(feedText).join('\n')
   return ''
 }
@@ -111,6 +115,15 @@ export function serializeFeedInline(content: FeedInline[]): string {
 }
 function markdownNode(node: FeedNode): string {
   if (node.type === 'paragraph' || node.type === 'heading') return (node.type === 'heading' ? '#'.repeat(node.attrs.level) + ' ' : '') + serializeFeedInline(node.content ?? [])
+  if (node.type === 'codeBlock') {
+    const text = feedText(node)
+    let fenceLength = 3
+    for (const match of text.matchAll(/`+/g)) fenceLength = Math.max(fenceLength, match[0].length + 1)
+    const fence = '`'.repeat(fenceLength)
+    return [fence, text, fence].join('\n')
+  }
+  if (node.type === 'horizontalRule') return '---'
+  if (node.type === 'embed') return node.attrs.url
   if (node.type === 'image' || node.type === 'generationPlaceholder') return ''
   if (node.type === 'blockquote') return node.content.map(markdownNode).join('\n\n').split('\n').map(line => '> ' + line).join('\n')
   if (node.type === 'listItem') return node.content.map(markdownNode).join('\n')
@@ -119,7 +132,7 @@ function markdownNode(node: FeedNode): string {
 export function walkFeed(composition: FeedComposition): { segmentId: string; node: FeedNode; parentId?: string }[] {
   const rows: { segmentId: string; node: FeedNode; parentId?: string }[] = []
   const visit = (segmentId: string, nodes: FeedNode[], parentId?: string) => {
-    for (const node of nodes) { rows.push({ segmentId, node, parentId }); if ('content' in node && node.type !== 'paragraph' && node.type !== 'heading') visit(segmentId, node.content, node.attrs.id) }
+    for (const node of nodes) { rows.push({ segmentId, node, parentId }); if (!isFeedTextBlock(node) && 'content' in node) visit(segmentId, node.content, node.attrs.id) }
   }
   for (const s of composition.segments) visit(s.id, s.content)
   return rows
@@ -158,7 +171,7 @@ export function locateFeedNode(composition: FeedComposition, segmentId: string, 
     for (let index = 0; index < nodes.length; index++) {
       const node = nodes[index]!
       if (node.attrs.id === blockId) return { node, siblings: nodes, index, parentId }
-      if ('content' in node && node.type !== 'paragraph' && node.type !== 'heading') { const found = find(node.content, node.attrs.id); if (found) return found }
+      if (!isFeedTextBlock(node) && 'content' in node) { const found = find(node.content, node.attrs.id); if (found) return found }
     }
   }
   const found = segment && find(segment.content); if (!found) throw new FeedCompositionError('invalid_target')
@@ -169,7 +182,7 @@ function validateSpans(composition: FeedComposition, spans: FeedSpan[]): void {
   for (const span of spans) {
     const index = rows.findIndex(r => r.segmentId === span.segmentId && r.node.attrs.id === span.blockId)
     const node = rows[index]?.node
-    if (index <= previous || !node || (node.type !== 'paragraph' && node.type !== 'heading') || span.to < span.from || span.to > feedText(node).length) throw new FeedCompositionError('invalid_target')
+    if (index <= previous || !node || !isFeedTextBlock(node) || span.to < span.from || span.to > feedText(node).length) throw new FeedCompositionError('invalid_target')
     previous = index
   }
 }
@@ -230,7 +243,7 @@ function mapAnchor(anchor: FeedAnchor, edit: FeedEdit, before: FeedComposition, 
   return out
 }
 function targetSiblings(composition: FeedComposition, segmentId: string, parentId?: string): FeedNode[] {
-  if (parentId) { const { node } = locateFeedNode(composition, segmentId, parentId); if ('content' in node && node.type !== 'paragraph' && node.type !== 'heading') return node.content; throw new FeedCompositionError('invalid_target') }
+  if (parentId) { const { node } = locateFeedNode(composition, segmentId, parentId); if (!isFeedTextBlock(node) && 'content' in node) return node.content; throw new FeedCompositionError('invalid_target') }
   const segment = composition.segments.find(s => s.id === segmentId); if (!segment) throw new FeedCompositionError('invalid_target'); return segment.content
 }
 export function applyFeedEdits(input: FeedComposition, edits: FeedEdit[], anchors: FeedAnchor[] = [], validateTransition?: (before: FeedComposition, after: FeedComposition) => void): { composition: FeedComposition; inverse: FeedEdit[]; anchors: FeedAnchor[] } {
@@ -258,7 +271,7 @@ export function applyFeedEdits(input: FeedComposition, edits: FeedEdit[], anchor
       const backSpans: FeedSpan[] = []
       edit.spans.forEach((span, i) => {
         const { node } = locateFeedNode(composition, span.segmentId, span.blockId)
-        if (node.type !== 'paragraph' && node.type !== 'heading') throw new FeedCompositionError('invalid_target')
+        if (!isFeedTextBlock(node)) throw new FeedCompositionError('invalid_target')
         const content = node.content ?? []; const selected = sliceFeedInline(content, span.from, span.to)
         if (!equal(selected, edit.preimage[i])) throw new FeedCompositionError('preimage_conflict')
         node.content = normalizeFeedInline([...sliceFeedInline(content, 0, span.from), ...edit.replacement[i]!, ...sliceFeedInline(content, span.to, inlineText(content).length)])
@@ -306,17 +319,19 @@ export function applyFeedEdits(input: FeedComposition, edits: FeedEdit[], anchor
 }
 export function duplicateFeedNode(node: FeedNode): FeedNode {
   const cloned = structuredClone(node)
-  const fresh = (n: FeedNode) => { n.attrs.id = id(); if ('content' in n && n.type !== 'paragraph' && n.type !== 'heading') n.content.forEach(fresh) }
+  const fresh = (n: FeedNode) => { n.attrs.id = id(); if (!isFeedTextBlock(n) && 'content' in n) n.content.forEach(fresh) }
   fresh(cloned); return cloned
 }
 
-function feedLeaves(nodes: FeedNode[]): FeedNode[] { return nodes.flatMap(node => 'content' in node && node.type !== 'paragraph' && node.type !== 'heading' ? feedLeaves(node.content) : [node]) }
+function feedLeaves(nodes: FeedNode[]): FeedNode[] { return nodes.flatMap(node => !isFeedTextBlock(node) && 'content' in node ? feedLeaves(node.content) : [node]) }
 
-function isFeedTextBlock(node: FeedNode): node is Extract<FeedNode, { type: 'paragraph' | 'heading' }> { return node.type === 'paragraph' || node.type === 'heading' }
+function isFeedTextBlock(node: FeedNode): node is Extract<FeedNode, { type: 'paragraph' | 'heading' | 'codeBlock' }> {
+  return node.type === 'paragraph' || node.type === 'heading' || node.type === 'codeBlock'
+}
 
 /** Minimal leaf edits before a container reshape keep existing ranges mappable. */
 function diffFeedLeaf(segmentId: string, prior: FeedNode, node: FeedNode): FeedEdit {
-  if ((node.type === 'paragraph' || node.type === 'heading') && node.type === prior.type && equal(node.attrs, prior.attrs) && (prior.type === 'paragraph' || prior.type === 'heading')) {
+  if (isFeedTextBlock(node) && node.type === prior.type && equal(node.attrs, prior.attrs) && isFeedTextBlock(prior)) {
     const a = prior.content ?? []; const b = node.content ?? []; const at = inlineText(a); const bt = inlineText(b)
     let from = 0; let suffix = 0
     while (from < Math.min(at.length, bt.length) && at[from] === bt[from]) from++
@@ -379,7 +394,11 @@ export function diffFeedComposition(before: FeedComposition, after: FeedComposit
 export function proposeFeedReplacement(composition: FeedComposition, target: FeedTarget, replacement: string): FeedEdit[] {
   if (target.kind === 'range') return [{ kind: 'replaceText', spans: target.spans,
     preimage: target.spans.map(span => { const node = locateFeedNode(composition, span.segmentId, span.blockId).node; if (!isFeedTextBlock(node)) throw new FeedCompositionError('invalid_target'); return sliceFeedInline(node.content ?? [], span.from, span.to) }),
-    replacement: target.spans.map((_, index) => index === 0 ? parseFeedInline(replacement) : []),
+    replacement: target.spans.map((span, index) => {
+      if (index !== 0 || !replacement) return []
+      const { node } = locateFeedNode(composition, span.segmentId, span.blockId)
+      return node.type === 'codeBlock' ? [{ type: 'text', text: replacement }] : parseFeedInline(replacement)
+    }),
   }]
   if (target.kind === 'block') {
     const node = locateFeedNode(composition, target.segmentId, target.blockId).node
@@ -467,6 +486,12 @@ export function feedCompositionHtml(composition: FeedComposition, imageSource?: 
     if (item.type === 'image') return imageSource ? `<figure><img src="${escape(imageSource(item.attrs.fileId, item.attrs.mimeType))}" alt="${escape(item.attrs.alt ?? '')}"></figure>` : ''
     if (item.type === 'paragraph') return `<p>${inline(item.content)}</p>`
     if (item.type === 'heading') return `<h${item.attrs.level}>${inline(item.content)}</h${item.attrs.level}>`
+    if (item.type === 'codeBlock') return `<pre><code>${escape(feedText(item))}</code></pre>`
+    if (item.type === 'horizontalRule') return '<hr>'
+    if (item.type === 'embed') {
+      const url = escape(item.attrs.url)
+      return `<figure><a href="${url}" rel="noopener noreferrer">${url}</a></figure>`
+    }
     const tag = item.type === 'bulletList' ? 'ul' : item.type === 'orderedList' ? 'ol' : item.type === 'listItem' ? 'li' : 'blockquote'
     return `<${tag}${item.type === 'orderedList' ? ` start="${item.attrs.start}"` : ''}>${item.content.map(node).join('')}</${tag}>`
   }

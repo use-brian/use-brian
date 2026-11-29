@@ -1,8 +1,9 @@
-/** Canonical operator-confirmed publication. Preparation never creates a receipt. */
+/** Canonical operator-confirmed completion for LinkedIn articles and editions. */
 import {randomUUID} from 'node:crypto'
 import {z} from 'zod'
 import type pg from 'pg'
 import {canonicalFeedValue,projectFeedLinkedIn} from '@use-brian/doc-model/feed.js'
+import {feedLinkedInLongForm,isFeedLinkedInManualMode} from '@use-brian/shared'
 import {withFeedTransaction,readFeedCopy,requireFeedComposition,assertFeedFiles,FeedCollaborationError,type FeedActor} from '../db/feed-collaboration-store.js'
 import {readFeedConfirmation,isFeedConfirmationRevoked} from './confirmation.js'
 import {appendDecisionEvent} from '../db/decision-event-store.js'
@@ -19,7 +20,7 @@ export async function completeLinkedInManual(actor:FeedActor,raw:z.infer<typeof 
  const result=await withFeedTransaction(actor,async(client,scope)=>{
   const copy=await readFeedCopy(client,actor.sessionId);if(!copy||copy.revision!==input.expectedRevision)throw new FeedCollaborationError(409,'revision_conflict')
   const content=requireFeedComposition(copy.content),projection=projectFeedLinkedIn(content.composition,content.linkedin,content)
-  if(!['newsletter_edition','legacy_article'].includes(projection.mode))throw new FeedCollaborationError(409,'manual_edition_required')
+  if(!isFeedLinkedInManualMode(projection.mode))throw new FeedCollaborationError(409,'manual_edition_required')
   if(projection.blockers.length)throw new FeedCollaborationError(409,projection.blockers[0]!.code)
   if(!new URL(url).pathname.startsWith('/pulse/'))throw new FeedCollaborationError(400,'linkedin_edition_url_required')
   await assertFeedFiles(client,actor,scope,content.composition,[],content.linkedin)
@@ -46,8 +47,9 @@ export async function createLinkedInPromotion(actor:FeedActor,expectedRevision:n
  const content=await withFeedTransaction(actor,async client=>{const copy=await readFeedCopy(client,actor.sessionId);if(copy?.revision!==expectedRevision)throw new FeedCollaborationError(409,'revision_conflict');return requireFeedComposition(copy.content)},false)
  const {postWorkingCopiesStore}=await import('../db/post-working-copies.js')
  const {executeFeedCommands}=await import('../db/feed-collaboration-store.js')
- const title=content.linkedin?.newsletter?.editionTitle??content.title
- await postWorkingCopiesStore.put(actor.assistantId,sessionId,actor.userId,{revision:0,mutationId:randomUUID(),create:{platform:'linkedin'},content:{title,privateBrief:'',text:content.linkedin?.newsletter?.launchCommentary??title,postFormat:'article',threadSegments:[],article:{sourceUrl:receipt.url,title,description:''},media:[],goalId:content.goalId}})
+ const title=feedLinkedInLongForm(content.linkedin)?.title||content.title
+ const commentary=content.linkedin?.mode==='newsletter_edition'?content.linkedin.newsletter?.launchCommentary??title:title
+ await postWorkingCopiesStore.put(actor.assistantId,sessionId,actor.userId,{revision:0,mutationId:randomUUID(),create:{platform:'linkedin'},content:{title:title.slice(0,200),privateBrief:'',text:commentary,postFormat:'article',threadSegments:[],article:{sourceUrl:receipt.url,title,description:''},media:[],goalId:content.goalId}})
  const next={...actor,sessionId}
  await executeFeedCommands(next,{expectedRevision:1,mutationId:randomUUID(),commands:[{kind:'upgrade'}]})
  await executeFeedCommands(next,{expectedRevision:2,mutationId:randomUUID(),commands:[{kind:'linkedin',metadata:{version:1,mode:'link_post',destinationId:content.linkedin?.destinationId??null,authorKind:content.linkedin?.authorKind??'person',authorDisplay:content.linkedin?.authorDisplay}}]})

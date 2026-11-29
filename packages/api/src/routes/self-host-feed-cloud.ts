@@ -1,4 +1,5 @@
 import {createLocalLinkedInCloud} from '../content-planning/linkedin-cloud.js'
+import { feedOutputProjection, type FeedSavedCanonical } from '../content-planning/projection.js'
 import {withFeedTransaction} from '../db/feed-collaboration-store.js'
 /**
  * Local API for linking an OSS Feed to paid hosted provider capabilities.
@@ -369,7 +370,11 @@ export function createSelfHostFeedCloudPublisher(options: {
     draft: SavedContentDraft,
     context?: {userId:string;linkedinPreviewHash?:string},
   ): Promise<{ status: 'posted'; permalink?: string } | { status: 'manual'; reason: string }> => {
-    if(draft.platform==='linkedin' && context?.linkedinPreviewHash)return createLocalLinkedInCloud(options).publish({userId:context.userId,assistantId:draft.assistantId,sessionId:draft.sessionId,kind:'user'},context.linkedinPreviewHash)
+    if (draft.platform === 'linkedin' && context?.linkedinPreviewHash) {
+      const canonical = draft.formatData.feedCanonical as FeedSavedCanonical | undefined
+      if (canonical && feedOutputProjection(canonical.content, 'linkedin').manualArticle) return { status: 'manual', reason: 'format_manual_only' }
+      return createLocalLinkedInCloud(options).publish({userId:context.userId,assistantId:draft.assistantId,sessionId:draft.sessionId,kind:'user'},context.linkedinPreviewHash)
+    }
     if (draft.platform !== 'threads' && draft.platform !== 'twitter') {
       return { status: 'manual', reason: 'platform_manual_only' }
     }

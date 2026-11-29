@@ -41,7 +41,7 @@ const textOfMessage = (content: unknown) => Array.isArray(content) && !content.s
 /** Read every frozen reference; only whole bounded excerpts reach a model. */
 async function learningInput(client: pg.PoolClient, confirmation: FeedConfirmation): Promise<FeedLearningInput> {
   const { history } = confirmation; const sources: FeedLearningSource[] = []
-  for (const item of walkFeed(confirmation.content.composition)) if (['paragraph', 'heading', 'image'].includes(item.node.type)) {
+  for (const item of walkFeed(confirmation.content.composition)) if (['paragraph', 'heading', 'codeBlock', 'embed', 'image'].includes(item.node.type)) {
     const body = item.node.type === 'image' ? JSON.stringify({ imageFileId: item.node.attrs.fileId, alt: item.node.attrs.alt }) : feedText(item.node)
     if (body) sources.push({ id: `final:${item.node.attrs.id}`, kind: 'final', body })
   }

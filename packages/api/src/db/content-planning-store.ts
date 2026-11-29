@@ -1,7 +1,8 @@
-import { readFeedSaveProjection, assertFeedSavedReady, type FeedSavedCanonical } from '../content-planning/projection.js'
+import { readFeedSaveProjection, assertFeedSavedReady, feedOutputProjection, type FeedSavedCanonical } from '../content-planning/projection.js'
 import { FeedCollaborationError, feedVisibleMessageSql, insertFeedDraftSeed, withFeedTransaction } from './feed-collaboration-store.js'
 import { confirmFeedPost } from '../content-planning/confirmation.js'
 import { conversationAnchorWriteAdmissionActive } from './conversation-visibility.js'
+import type { FeedLinkedInContext } from '@use-brian/shared'
 /**
  * Open, provider-independent content-planning persistence.
  *
@@ -46,6 +47,7 @@ export type ContentDraftSeed = {
   link?: string
   brief?: string
   format?: 'post' | 'thread' | 'article'
+  linkedinMode?: FeedLinkedInContext['mode']
   candidate?: {
     platform: ContentPlanningPlatform
     externalId: string
@@ -197,18 +199,17 @@ export function platformFromContentDraftTitle(
 export function seedFirstContentDraftMessage(seed: ContentDraftSeed): string | null {
   if (seed.kind === 'freeform') {
     if (seed.link) return `Draft posts from this link: ${seed.link}`
-    if (!seed.brief && !seed.format) return null
-    const formatLabel = seed.format === 'thread'
-      ? 'thread'
-      : seed.format === 'article'
-        ? 'article link'
-        : 'post'
-    const platformLabel = seed.format === 'article'
+    if (!seed.brief && !seed.format && !seed.linkedinMode) return null
+    const linkedinLabels = { post: 'post', link_post: 'link post', article: 'article', newsletter_edition: 'newsletter edition' }
+    const formatLabel = seed.linkedinMode ? linkedinLabels[seed.linkedinMode]
+      : seed.format === 'thread' ? 'thread'
+        : seed.format === 'article' ? 'article link' : 'post'
+    const platformLabel = seed.linkedinMode || seed.format === 'article'
       ? 'LinkedIn'
       : seed.format === 'thread'
         ? 'X'
         : 'this platform'
-    const article = formatLabel === 'article link' ? 'an' : 'a'
+    const article = formatLabel.startsWith('article') ? 'an' : 'a'
     const heading = `Create ${article} ${formatLabel} for ${platformLabel}.`
     return seed.brief
       ? `${heading}\n\nPrivate brief (not published):\n${seed.brief}`
@@ -739,8 +740,10 @@ export function createContentPlanningStore(): ContentPlanningStore {
     },
 
     async markPosted(params) {
-      const target=(await query('SELECT format_data FROM content_planning_drafts WHERE id=$1 AND assistant_id=$2',[params.draftId,params.assistantId])).rows[0]
-      if(target?.format_data?.feedCanonical?.content?.linkedin?.mode==='newsletter_edition')throw new FeedCollaborationError(409,'linkedin_manual_completion_required')
+      const target = (await query<{ platform: string; format_data: { feedCanonical?: FeedSavedCanonical } }>(
+        'SELECT platform,format_data FROM content_planning_drafts WHERE id=$1 AND assistant_id=$2', [params.draftId, params.assistantId])).rows[0]
+      const content = target?.format_data?.feedCanonical?.content
+      if (target?.platform === 'linkedin' && content && feedOutputProjection(content, 'linkedin').manualArticle) throw new FeedCollaborationError(409, 'linkedin_manual_completion_required')
       const result = await query(
         `UPDATE content_planning_drafts
             SET status = 'posted',

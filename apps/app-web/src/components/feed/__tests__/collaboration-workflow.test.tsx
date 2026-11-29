@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EditorView } from '@tiptap/pm/view';
 import { TextSelection } from '@tiptap/pm/state';
 import type { FeedCommand, FeedEdit, FeedTarget, FeedPlaceholderAttrs, FeedGenerationEstimate, FeedEditorialRunSummary } from '@use-brian/shared';
-import { applyFeedEdits, createFeedAnchor, importLegacyFeed, projectFeed, proposeFeedReplacement } from '@use-brian/doc-model';
+import { applyFeedEdits, createFeedAnchor, feedCompositionHtml, importLegacyFeed, projectFeed, proposeFeedReplacement } from '@use-brian/doc-model';
 import { en } from '@/lib/i18n/dictionaries/en';
 const state = vi.hoisted(() => ({ http: vi.fn(), upload: vi.fn(), image: vi.fn(), edition: 'oss', messages: { data: { messages: [] }, loading: false, error: undefined, refresh: vi.fn() } }));
 vi.mock('@/components/doc/doc-file-url', () => ({ fetchDocFileBlob: (...args: unknown[]) => state.image(...args) }));
@@ -33,6 +33,7 @@ vi.mock('@/lib/offline/feed-cache', () => ({ feedOwner: () => 'fixture-viewer' }
 vi.mock('../tuning-chat-panel', () => ({ TuningChatPanel: (props: { sessionId: string }) => <div data-chat-session={props.sessionId} /> }));
 import { GenerationPlaceholder, FeedGenerationResults, type FeedGenerationControls } from '../generation-placeholder';
 import { CompositionEditor, FeedCompositionPreview } from '../composition-editor';
+import { readFeedArticleEmbedInput } from '../article-embed';
 import editorStyles from '../composition-editor.module.css';
 import { DraftCommentPanel, type FeedCommentPanelProps } from '../draft-comment-panel';
 import { FeedReview, type FeedReviewActions } from '../feed-review';
@@ -80,9 +81,9 @@ function panel(overrides: Partial<FeedCommentPanelProps> = {}) {
   return { workspaceId: crypto.randomUUID(), assistantId: crypto.randomUUID(), assistantName: 'Fixture Brian', sessionId: crypto.randomUUID(), composition: composition(), revision: 2, snapshot: { copy: null, threads: [], suggestions: [] }, pending: false, offline: false, readOnly: false, composer: null, onComposer: vi.fn(), selectedThread: null, onThread: vi.fn(), onAskBrian: vi.fn(), onCommand: vi.fn(async () => true), onRefresh: vi.fn(), ...overrides } satisfies FeedCommentPanelProps;
 }
 describe('[COMP:app-web/feed-editor-toolbar] selected-passage controls', () => {
-  function renderEditor(readOnly = false) {
+  function renderEditor(readOnly = false, articleEditor = false) {
     const doc = composition(); const onEdit = vi.fn();
-    act(() => root.render(<CompositionEditor composition={doc} readOnly={readOnly} threads={[]} onEdit={onEdit} onSelection={vi.fn()} onAction={vi.fn()} onOpenThread={vi.fn()} />));
+    act(() => root.render(<CompositionEditor composition={doc} readOnly={readOnly} articleEditor={articleEditor} threads={[]} onEdit={onEdit} onSelection={vi.fn()} onAction={vi.fn()} onOpenThread={vi.fn()} />));
     return { doc, onEdit, view: editorView(host.querySelector<HTMLElement>('[contenteditable]')!)! };
   }
   async function menuItem(label: string) {
@@ -129,9 +130,113 @@ describe('[COMP:app-web/feed-editor-toolbar] selected-passage controls', () => {
     for (const label of [text.bold, text.insert, text.blockMenu]) expect(button(label).disabled).toBe(true);
     expect(onEdit).not.toHaveBeenCalled();
   });
+  it('applies article styles to the original block and exports the body in document order', async () => {
+    const { view, doc, onEdit } = renderEditor(false, true);
+    const blockId = doc.segments[0]!.content[0]!.attrs.id;
+    act(() => view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3))));
+    await click(text.articleStyle);
+    const heading = [...document.querySelectorAll<HTMLElement>('[role=menuitemradio]')].find(item => item.textContent === text.articleHeading);
+    expect(heading).toBeDefined();
+    await act(async () => heading!.click());
+    expect(host.querySelector('h2')?.getAttribute('data-block-id')).toBe(blockId);
+    await click(text.articleCodeBlock);
+    act(() => view.dispatch(view.state.tr.insertText('\n<a>', view.state.selection.$from.end())));
+    expect(host.querySelector('pre code')?.textContent).toBe('First paragraph.\n<a>');
+    await click(text.articleCodeBlock);
+    expect(host.querySelector('p br')).toBeTruthy();
+    await click(text.articleCodeBlock);
+    await click(text.articleDivider);
+    const saved = onEdit.mock.calls.reduce((value, [edits]) => applyFeedEdits(value, edits).composition, doc);
+    expect(saved.segments[0]!.content.slice(0, 2)).toMatchObject([
+      { type: 'codeBlock', attrs: { id: blockId } },
+      { type: 'horizontalRule' },
+    ]);
+    expect(feedCompositionHtml(saved)).toContain('<pre><code>First paragraph.\n&lt;a&gt;</code></pre><hr>');
+    act(() => root.render(<FeedCompositionPreview composition={saved} workspaceId="fixture" articleEditor />));
+    expect(host.querySelector('[data-feed-article-body] pre code')?.textContent).toBe('First paragraph.\n<a>');
+    expect(host.querySelector('[data-feed-article-body] pre + hr')).toBeTruthy();
+  });
+  it('puts an uploaded article image after the chosen block even if the caret moved during upload', async () => {
+    const doc = composition(); const onEdit = vi.fn();
+    const fileId = crypto.randomUUID();
+    let finishUpload!: (result: { media: { fileId: string; mimeType: string }[]; errors: string[] }) => void;
+    state.upload.mockImplementationOnce(() => new Promise(resolve => { finishUpload = resolve; }));
+    const generation = { ...generationControls(), article: true };
+    act(() => root.render(<CompositionEditor articleEditor generation={generation} composition={doc} threads={[]} onEdit={onEdit} onSelection={vi.fn()} onAction={vi.fn()} onOpenThread={vi.fn()} />));
+    const view = editorView(host.querySelector<HTMLElement>('[contenteditable]')!);
+    act(() => view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 3))));
+    await click(text.articleImage);
+    const input = host.querySelector<HTMLInputElement>('input[type=file]')!;
+    const file = new File(['test'], 'fixture.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', { value: [file] });
+    act(() => input.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(state.upload).toHaveBeenCalledWith([file]);
+    act(() => view.dispatch(view.state.tr.setSelection(TextSelection.atEnd(view.state.doc))));
+    await act(async () => finishUpload({ media: [{ fileId, mimeType: 'image/png' }], errors: [] }));
+    const saved = applyFeedEdits(doc, onEdit.mock.calls[0]![0]).composition;
+    expect(saved.segments[0]!.content.slice(0, 3)).toMatchObject([
+      { attrs: { id: doc.segments[0]!.content[0]!.attrs.id } },
+      { type: 'image', attrs: { fileId, placement: 'inline' } },
+      { attrs: { id: doc.segments[0]!.content[1]!.attrs.id } },
+    ]);
+    expect(view.state.selection.$from.parent.textContent).toBe('The same phrase.');
+  });
 });
 
 describe('[COMP:app-web/feed-composition-editor] authoring and collaboration workflow', () => {
+  it('renders the same bounded article embeds in Draft and Preview with links when offline or hidden', () => {
+    const doc = composition();
+    const sources = [
+      'https://www.linkedin.com/posts/example_article-activity-1234567890123456789-abcd?tracking=secret',
+      'https://youtu.be/XxXxXxXxXxX?autoplay=1',
+      'https://vimeo.com/123456789/abc012def3',
+      'https://open.spotify.com/episode/1234567890abcdefghijkl?tracking=secret',
+      'https://www.linkedin.com.example.com/feed/update/urn:li:activity:1234567890123456789/',
+      'https://www.youtube.com:8443/watch?v=XxXxXxXxXxX',
+    ];
+    for (const url of sources) doc.segments[0]!.content.push({ type: 'embed', attrs: { id: crypto.randomUUID(), url } });
+    const expected = [
+      'https://www.linkedin.com/embed/feed/update/urn:li:activity:1234567890123456789?collapsed=1',
+      'https://www.youtube-nocookie.com/embed/XxXxXxXxXxX',
+      'https://player.vimeo.com/video/123456789?dnt=1&h=abc012def3',
+      'https://open.spotify.com/embed/episode/1234567890abcdefghijkl',
+    ];
+    const frames = () => [...host.querySelectorAll('iframe')];
+    const editor = { articleEditor: true, composition: doc, threads: [], onEdit: vi.fn(), onSelection: vi.fn(), onAction: vi.fn(), onOpenThread: vi.fn() };
+    act(() => root.render(<CompositionEditor {...editor} />));
+    expect(frames().map(frame => frame.src)).toEqual(expected);
+    const view = editorView(host.querySelector<HTMLElement>('[contenteditable=true]')!);
+    act(() => view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 4))));
+    const sourceLink = host.querySelector<HTMLAnchorElement>('[data-feed-embed] a')!;
+    sourceLink.addEventListener('click', event => event.preventDefault());
+    act(() => sourceLink.click());
+    expect(view.state.selection.from).toBe(4);
+    expect(editor.onEdit).not.toHaveBeenCalled();
+    act(() => root.render(<CompositionEditor {...editor} articleEmbedsActive={false} />));
+    expect(frames()).toHaveLength(0);
+    expect(host.querySelectorAll('[data-feed-embed] a')).toHaveLength(sources.length);
+    act(() => root.render(<FeedCompositionPreview articleEditor composition={doc} workspaceId="fixture" />));
+    expect(frames().map(frame => frame.src)).toEqual(expected);
+    expect(frames().map(frame => frame.getAttribute('referrerpolicy'))).toEqual(['no-referrer', 'strict-origin-when-cross-origin', 'no-referrer', 'no-referrer']);
+    for (const frame of frames()) {
+      expect(frame.title).toBeTruthy();
+      expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-same-origin');
+      expect(frame.getAttribute('loading')).toBe('lazy');
+    }
+    act(() => root.render(<FeedCompositionPreview articleEditor offline composition={doc} workspaceId="fixture" />));
+    expect(frames()).toHaveLength(0);
+    expect(host.querySelectorAll('[data-feed-embed] a')).toHaveLength(sources.length);
+    expect(feedCompositionHtml(doc)).not.toContain('<iframe');
+  });
+  it('extracts only the URL of a single pasted LinkedIn embed and rejects unrelated markup', () => {
+    const source = 'https://www.linkedin.com/embed/feed/update/urn:li:share:1234567890123456789?collapsed=1&amp;extra=ignored';
+    const snippet = `<iframe width="504" title='Title with src="ignored"' src="${source}" onload="ignored()" srcdoc="<img src=ignored>"></iframe>`;
+    expect(readFeedArticleEmbedInput(snippet)).toBe('https://www.linkedin.com/feed/update/urn:li:share:1234567890123456789/');
+    expect(readFeedArticleEmbedInput(`<iframe data-src="${source}"></iframe>`)).toBeNull();
+    expect(readFeedArticleEmbedInput(`<iframe src="${source}" src="https://example.com"></iframe>`)).toBeNull();
+    expect(readFeedArticleEmbedInput(`${snippet}<img src="https://example.com">`)).toBeNull();
+    expect(readFeedArticleEmbedInput('<iframe src="https://www.youtube.com/embed/XxXxXxXxXxX"></iframe>')).toBeNull();
+  });
   it('keeps the writing surface borderless while toolbar controls retain keyboard focus', () => {
     act(() => root.render(<CompositionEditor composition={composition()} threads={[]} onEdit={vi.fn()} onSelection={vi.fn()} onAction={vi.fn()} onOpenThread={vi.fn()} />));
     // Execute the scoped CSS selectors against the rendered DOM.

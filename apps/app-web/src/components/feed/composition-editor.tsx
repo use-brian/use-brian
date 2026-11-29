@@ -1,34 +1,53 @@
 "use client";
 /** Feed ProseMirror authoring with stable target decorations. [COMP:app-web/feed-composition-editor] */
 import { useEffect, useRef, useState } from 'react';
-import { FeedEditorToolbar, FeedSelectionActions, type FeedFormatAction, type FeedPlaceholderAction, type FeedBlockAction } from './editor-toolbar';
+import { FeedEditorToolbar, FeedSelectionActions, type FeedEditorFormat, type FeedPlaceholderAction, type FeedBlockAction } from './editor-toolbar';
+import { FeedArticleEmbed, readFeedArticleEmbedInput } from './article-embed';
 import { FeedSlashMenu, readFeedSlashQuery, type FeedSlashQuery, type FeedSlashCommand, type FeedSlashMenuHandle } from './editor-slash-menu';
 import { createPortal } from 'react-dom';
 import { GenerationPlaceholder, FeedGenerationImage, type FeedGenerationControls } from './generation-placeholder';
 import { EditorState, NodeSelection, TextSelection, Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
 import { EditorView, Decoration, DecorationSet } from '@tiptap/pm/view';
-import { baseKeymap, toggleMark, setBlockType, wrapIn } from '@tiptap/pm/commands';
+import { baseKeymap, exitCode, newlineInCode, toggleMark, wrapIn } from '@tiptap/pm/commands';
 import { wrapInList, splitListItem, liftListItem, sinkListItem } from '@tiptap/pm/schema-list';
 import { promptDialog } from '@/components/ui/prompt-dialog';
 import { keymap } from '@tiptap/pm/keymap';
 import { history, undo, redo, closeHistory } from '@tiptap/pm/history';
 import { undoInputRule } from '@tiptap/pm/inputrules';
+import { liftTarget } from '@tiptap/pm/transform';
 import { feedMarkdownInputRules, feedMarkdownPaste } from './editor-markdown';
 import type { Node as PMNode } from '@tiptap/pm/model';
-import { feedSchema, feedParagraph, canonicalFeedValue, applyFeedEdits, insertFeedPlaceholder, locateFeedNode, duplicateFeedNode, diffFeedComposition, validateFeedComposition, feedTargetQuote } from '@use-brian/doc-model';
-import type { FeedComposition, FeedTarget, FeedEdit, FeedNode, FeedAnchor } from '@use-brian/shared';
+import { feedSchema, feedParagraph, canonicalFeedValue, applyFeedEdits, insertFeedPlaceholder, locateFeedNode, duplicateFeedNode, diffFeedComposition, validateFeedComposition, feedTargetQuote, feedText } from '@use-brian/doc-model';
+import { feedMediaSchema, feedNodeSchema, type FeedComposition, type FeedTarget, type FeedEdit, type FeedNode, type FeedAnchor } from '@use-brian/shared';
 import { useT } from '@/lib/i18n/client';
+import { ACCEPTED_MEDIA_MIME } from '@/lib/feed-media';
+import { usePostMedia } from '@/lib/use-post-media';
 import type { FeedCommentThread } from '@/lib/feed-collaboration';
 import styles from './composition-editor.module.css';
 export type FeedEditorSelection = { target: FeedTarget; quote: string; caret?: { segmentId: string; blockId: string; offset: number } };
 const decorationKey = new PluginKey('feed-comments');
+type ArticleInsertionTarget = { blockId: string; before: boolean };
+
+function articleInsertionTarget(state: EditorState): ArticleInsertionTarget | null {
+  const block = state.doc.maybeChild(state.selection.$from.index(0));
+  return block ? { blockId: block.attrs.id, before: block.isTextblock && block.content.size === 0 } : null;
+}
+
+function listDepth(state: EditorState): number {
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth--) {
+    const name = $from.node(depth).type.name;
+    if (name === 'bulletList' || name === 'orderedList') return depth;
+  }
+  return 0;
+}
 function cleanNode(node: PMNode): FeedNode {
   const json = node.toJSON();
   const clean = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(clean);
     if (!value || typeof value !== 'object') return value;
     const result = Object.fromEntries(Object.entries(value).filter(([key, v]) => v !== null && !(key === 'marks' && Array.isArray(v) && !v.length)).map(([key, v]) => [key, clean(v)]));
-    if ((result.type === 'paragraph' || result.type === 'heading') && !result.content) result.content = [];
+    if ((result.type === 'paragraph' || result.type === 'heading' || result.type === 'codeBlock') && !result.content) result.content = [];
     return result;
   };
   return clean(json) as FeedNode;
@@ -48,11 +67,14 @@ function feedSelectionFromEditor(state: EditorState, segmentId: string, composit
 export function CompositionEditor(props: {
   generation?: FeedGenerationControls; composition: FeedComposition; readOnly?: boolean; threads: FeedCommentThread[]; draftAnchor?: FeedAnchor | null;
   pendingLocalSave?: boolean;
+  articleEditor?: boolean;
+  articleEmbedsActive?: boolean;
+  articleToolbarHost?: HTMLElement | null;
   onEdit: (edits: FeedEdit[]) => void; onSelection: (selection: FeedEditorSelection) => void;
   onAction: (action: 'comment' | 'suggest' | 'ask') => void; onOpenThread: (threadId: string) => void;
 }) {
   return <div className="space-y-4" data-feed-composition>
-    {props.composition.segments.map(segment => <FeedSegmentEditor key={segment.id} {...props} segmentId={segment.id} />)}
+    {props.composition.segments.map((segment, index) => <FeedSegmentEditor key={segment.id} {...props} articleToolbarHost={index === 0 ? props.articleToolbarHost : undefined} segmentId={segment.id} />)}
   </div>;
 }
 
@@ -62,7 +84,12 @@ function FeedSegmentEditor(props: Parameters<typeof CompositionEditor>[0] & { se
   const frameRef = useRef<HTMLDivElement>(null);
   const [selectionTop, setSelectionTop] = useState<number | null>(null);
   const [selectionBelow, setSelectionBelow] = useState(false);
-  const [formatting, setFormatting] = useState<Partial<Record<FeedFormatAction, boolean>>>({});
+  const [formatting, setFormatting] = useState<Partial<Record<FeedEditorFormat, boolean>>>({});
+  const { upload, uploading } = usePostMedia(props.generation?.workspaceId ?? '');
+  const imageInput = useRef<HTMLInputElement>(null);
+  const imageTarget = useRef<ArticleInsertionTarget | null>(null);
+  const [imageError, setImageError] = useState(false);
+  const [embedError, setEmbedError] = useState(false);
   const local = useRef(props.composition); const lastEmitted = useRef('');
   const hasLocalTyping = useRef(false);
   const [slash, setSlash] = useState<FeedSlashQuery | null>(null);
@@ -92,42 +119,63 @@ function FeedSegmentEditor(props: Parameters<typeof CompositionEditor>[0] & { se
     if (!host.current) return;
     const segment = latest.current.composition.segments.find(s => s.id === props.segmentId)!;
     local.current = latest.current.composition;
+    function mountPortalNode(node: PMNode, dom: HTMLElement, stopEvent?: (event: Event) => boolean) {
+      const blockId = String(node.attrs.id);
+      dom.contentEditable = 'false';
+      dom.dataset.blockId = blockId;
+      let renderedNode = node;
+      setSlotMounts(mounts => [...mounts.filter(mount => mount.id !== blockId), { id: blockId, dom, node: cleanNode(node) }]);
+      return {
+        dom,
+        update(next: PMNode) {
+          if (next.type !== node.type || next.attrs.id !== blockId) return false;
+          if (!renderedNode.eq(next)) {
+            renderedNode = next;
+            setSlotMounts(mounts => mounts.map(mount => mount.dom === dom ? { ...mount, node: cleanNode(next) } : mount));
+          }
+          return true;
+        },
+        stopEvent,
+        ignoreMutation: () => true,
+        destroy() { setSlotMounts(mounts => mounts.filter(mount => mount.dom !== dom)); },
+      };
+    }
     const view = new EditorView(host.current, {
-      state: EditorState.create({ schema: feedSchema, doc: feedSchema.nodeFromJSON({ type: 'doc', content: segment.content }), plugins: [history(), feedMarkdownInputRules(), feedMarkdownPaste(), keymap({ 'Mod-b': toggleMark(feedSchema.marks.bold!), 'Mod-i': toggleMark(feedSchema.marks.italic!), 'Mod-z': undo, 'Mod-Shift-z': redo, ...baseKeymap, Backspace: (state, dispatch, view) => undoInputRule(state, dispatch) || baseKeymap.Backspace!(state, dispatch, view), 'Shift-Enter': (state, dispatch) => { dispatch?.(state.tr.replaceSelectionWith(feedSchema.nodes.hardBreak!.create()).scrollIntoView()); return true; }, Enter: (state, dispatch, view) => {
+      state: EditorState.create({ schema: feedSchema, doc: feedSchema.nodeFromJSON({ type: 'doc', content: segment.content }), plugins: [history(), feedMarkdownInputRules(), feedMarkdownPaste(), keymap({ 'Mod-b': toggleMark(feedSchema.marks.bold!), 'Mod-i': toggleMark(feedSchema.marks.italic!), 'Mod-z': undo, 'Mod-Shift-z': redo, ...baseKeymap, 'Mod-Enter': exitCode, Backspace: (state, dispatch, view) => undoInputRule(state, dispatch) || baseKeymap.Backspace!(state, dispatch, view), 'Shift-Enter': (state, dispatch) => {
+          if (newlineInCode(state, dispatch)) return true;
+          dispatch?.(state.tr.replaceSelectionWith(feedSchema.nodes.hardBreak!.create()).scrollIntoView()); return true;
+        }, Enter: (state, dispatch, view) => {
           const block = state.selection.$from.parent; const shortcut = /^\/(text|image)(?:[ \t]+(.*))?$/.exec(block.textContent);
           if (shortcut && state.selection.empty && state.selection.$from.parentOffset === block.content.size && block.type.name === 'paragraph' && !latest.current.readOnly) {
             const node: FeedNode = { type: 'generationPlaceholder', attrs: { id: block.attrs.id, kind: shortcut[1] as 'text' | 'image', brief: shortcut[2]?.trim() ?? '', briefRevision: 0, references: [] } };
             insertSlot([{ kind: 'replaceBlock', segmentId: props.segmentId, blockId: block.attrs.id, preimage: cleanNode(block), replacement: [node] }], node.attrs.id); return true;
           }
-          return splitListItem(feedSchema.nodes.listItem!)(state, dispatch) || baseKeymap.Enter!(state, dispatch, view);
+          return newlineInCode(state, dispatch) || splitListItem(feedSchema.nodes.listItem!)(state, dispatch) || baseKeymap.Enter!(state, dispatch, view);
         }, Tab: sinkListItem(feedSchema.nodes.listItem!), 'Shift-Tab': liftListItem(feedSchema.nodes.listItem!) }), new Plugin({ key: decorationKey, props: { decorations: state => decorations(state.doc) } })] }),
-      nodeViews: props.generation ? { generationPlaceholder(node) {
-        const dom = document.createElement('div'); const slotId = String(node.attrs.id); dom.contentEditable = 'false'; dom.dataset.placeholderId = slotId; dom.dataset.blockId = slotId;
-        let renderedNode = node;
-        setSlotMounts(mounts => [...mounts.filter(item => item.id !== slotId), { id: slotId, dom, node: cleanNode(node) }]);
-        return { dom, update(next) {
-          if (next.type.name !== 'generationPlaceholder' || next.attrs.id !== slotId) return false;
-          if (!renderedNode.eq(next)) {
-            renderedNode = next;
-            setSlotMounts(mounts => mounts.map(item => item.dom === dom ? { ...item, node: cleanNode(next) } : item));
-          }
-          return true;
-        }, ignoreMutation: () => true, stopEvent: () => true, destroy() { setSlotMounts(mounts => mounts.filter(item => item.dom !== dom)); } };
-      }, image(node) {
-        const dom = document.createElement('div'); const blockId = String(node.attrs.id); dom.contentEditable = 'false'; dom.dataset.blockId = blockId;
-        let renderedNode = node;
-        setSlotMounts(mounts => [...mounts.filter(item => item.id !== blockId), { id: blockId, dom, node: cleanNode(node) }]);
-        return { dom, update(next) {
-          if (next.type.name !== 'image' || next.attrs.id !== blockId) return false;
-          if (!renderedNode.eq(next)) {
-            renderedNode = next;
-            setSlotMounts(mounts => mounts.map(item => item.dom === dom ? { ...item, node: cleanNode(next) } : item));
-          }
-          return true;
-        }, ignoreMutation: () => true, destroy() { setSlotMounts(mounts => mounts.filter(item => item.dom !== dom)); } };
-      } } : undefined,
+      nodeViews: {
+        embed(node) {
+          const dom = document.createElement('figure');
+          dom.dataset.feedEmbed = '';
+          return mountPortalNode(node, dom, event => event.target instanceof Element && Boolean(event.target.closest('a,iframe')));
+        },
+        ...(props.generation ? {
+          generationPlaceholder(node: PMNode) {
+            const dom = document.createElement('div');
+            dom.dataset.placeholderId = String(node.attrs.id);
+            return mountPortalNode(node, dom, () => true);
+          },
+          image(node: PMNode) {
+            return mountPortalNode(node, document.createElement('figure'));
+          },
+        } : {}),
+      },
       editable: () => !latest.current.readOnly,
-      attributes: { role: 'textbox', 'aria-label': t.editor, 'aria-multiline': 'true', class: 'min-h-[max(20rem,calc(100dvh-16rem))] py-1 text-base leading-relaxed outline-none [&_p]:my-3 [&>:first-child]:mt-0 [&_h1]:text-2xl [&_h2]:text-xl [&_h3]:text-lg [&_h4]:font-semibold [&_h5]:font-semibold [&_h6]:font-semibold [&_ul]:list-disc [&_ol]:list-decimal [&_li]:ml-5 [&_blockquote]:border-l-2 [&_blockquote]:pl-4' },
+      attributes: () => ({
+        role: 'textbox', 'aria-label': t.editor, 'aria-multiline': 'true',
+        class: latest.current.articleEditor
+          ? 'min-h-72 outline-none [&_ul]:list-disc [&_ol]:list-decimal'
+          : 'min-h-[max(20rem,calc(100dvh-16rem))] py-1 text-base leading-relaxed outline-none [&_p]:my-3 [&>:first-child]:mt-0 [&_h1]:text-2xl [&_h2]:text-xl [&_h3]:text-lg [&_h4]:font-semibold [&_h5]:font-semibold [&_h6]:font-semibold [&_ul]:list-disc [&_ol]:list-decimal [&_li]:ml-5 [&_blockquote]:border-l-2 [&_blockquote]:pl-4',
+      }),
       handleClick(_view, _pos, event) { const hit = (event.target as HTMLElement).closest<HTMLElement>('[data-feed-thread]'); if (hit?.dataset.feedThread && hit.dataset.feedThread !== 'draft') latest.current.onOpenThread(hit.dataset.feedThread); return false; },
       handleKeyDown(_view, event) { return slashMenu.current?.onKeyDown(event) ?? false; },
       handleDOMEvents: {
@@ -161,14 +209,16 @@ function FeedSegmentEditor(props: Parameters<typeof CompositionEditor>[0] & { se
           setSelectionBelow(below);
           setSelectionTop(top);
         }
-        const active: Partial<Record<FeedFormatAction, boolean>> = {};
+        const active: Partial<Record<FeedEditorFormat, boolean>> = {};
         for (const mark of ['bold', 'italic', 'link'] as const) {
           const type = feedSchema.marks[mark]!;
           active[mark] = next.selection.empty ? Boolean(type.isInSet(next.storedMarks ?? next.selection.$from.marks())) : next.doc.rangeHasMark(next.selection.from, next.selection.to, type);
         }
         for (let depth = next.selection.$from.depth; depth > 0; depth--) {
-          const kind = next.selection.$from.node(depth).type.name;
-          if (kind === 'heading' || kind === 'bulletList' || kind === 'orderedList' || kind === 'blockquote') active[kind] = true;
+          const node = next.selection.$from.node(depth);
+          const kind = node.type.name;
+          if (kind === 'heading') active[latest.current.articleEditor && node.attrs.level > 2 ? 'subheading' : 'heading'] = true;
+          if (kind === 'paragraph' || kind === 'bulletList' || kind === 'orderedList' || kind === 'blockquote' || kind === 'codeBlock') active[kind] = true;
         }
         setFormatting(previous => JSON.stringify(previous) === JSON.stringify(active) ? previous : active);
         if (transaction.docChanged) {
@@ -195,14 +245,103 @@ function FeedSegmentEditor(props: Parameters<typeof CompositionEditor>[0] & { se
     if (!preserveTyping) local.current = props.composition;
     if (!props.pendingLocalSave) hasLocalTyping.current = false;
     view.setProps({ editable: () => !latest.current.readOnly }); view.dispatch(view.state.tr.setMeta(decorationKey, true));
-  }, [props.composition, props.threads, props.draftAnchor, props.readOnly, props.pendingLocalSave, props.segmentId]);
-  function format(action: FeedFormatAction) {
-    const view = viewRef.current; if (!view) return;
-    if (action === 'link') { void (async () => { const view = viewRef.current; if (!view) return; const href = await promptDialog({ title: t.link, placeholder: t.linkPlaceholder, confirmLabel: t.accept, cancelLabel: t.cancel, allowEmpty: true }); if (href === null || (href && !/^https?:\/\//i.test(href))) return; try { if (href) new URL(href); else { view.dispatch(view.state.tr.removeMark(view.state.selection.from, view.state.selection.to, feedSchema.marks.link!)); return; } toggleMark(feedSchema.marks.link!, { href })(view.state, view.dispatch); view.focus(); } catch { /* Invalid URL leaves the selected content unchanged. */ } })(); return; }
-    if (action === 'bold' || action === 'italic') toggleMark(feedSchema.marks[action]!)(view.state, view.dispatch);
-    else {
-      const command = action === 'heading' ? setBlockType(feedSchema.nodes.heading!, { level: 2 }) : action === 'blockquote' ? wrapIn(feedSchema.nodes.blockquote!) : wrapInList(feedSchema.nodes[action]!);
-      command(view.state, view.dispatch);
+  }, [props.composition, props.threads, props.draftAnchor, props.readOnly, props.articleEditor, props.pendingLocalSave, props.segmentId]);
+  async function formatLink(view: EditorView) {
+    const href = await promptDialog({ title: t.link, placeholder: t.linkPlaceholder, confirmLabel: t.accept, cancelLabel: t.cancel, allowEmpty: true });
+    if (viewRef.current !== view || latest.current.readOnly || href === null || (href && (!/^https?:\/\//i.test(href) || href.length > 2048))) return;
+    const { from, to } = view.state.selection;
+    try {
+      if (href) {
+        new URL(href);
+        toggleMark(feedSchema.marks.link!, { href })(view.state, view.dispatch);
+      } else {
+        view.dispatch(view.state.tr.removeMark(from, to, feedSchema.marks.link!));
+      }
+      view.focus();
+    } catch { /* Invalid URL leaves the selected content unchanged. */ }
+  }
+  function insertArticleBlock(view: EditorView, node: FeedNode, anchor: ArticleInsertionTarget | null, focus: boolean): boolean {
+    if (!anchor || viewRef.current !== view || latest.current.readOnly || !latest.current.articleEditor) return false;
+    let pos: number | undefined;
+    view.state.doc.forEach((block, offset) => {
+      if (block.attrs.id === anchor.blockId) pos = anchor.before ? offset : offset + block.nodeSize;
+    });
+    if (pos === undefined) return false;
+    const inserted = feedSchema.nodeFromJSON(node);
+    const tr = view.state.tr.insert(pos, inserted);
+    const after = pos + inserted.nodeSize;
+    if (!tr.doc.resolve(after).nodeAfter?.isTextblock) tr.insert(after, feedSchema.nodeFromJSON(feedParagraph('')));
+    if (focus) tr.setSelection(TextSelection.near(tr.doc.resolve(after + 1)));
+    view.dispatch(closeHistory(tr));
+    if (focus) view.focus();
+    return true;
+  }
+  async function insertEmbed(view: EditorView) {
+    const anchor = articleInsertionTarget(view.state);
+    setEmbedError(false);
+    const input = await promptDialog({ title: t.articleEmbed, description: t.articleEmbedDescription, placeholder: t.articleEmbedUrl, confirmLabel: t.accept, cancelLabel: t.cancel });
+    if (!input || viewRef.current !== view || latest.current.readOnly || !latest.current.articleEditor) return;
+    const url = readFeedArticleEmbedInput(input);
+    const node = feedNodeSchema.safeParse({ type: 'embed', attrs: { id: crypto.randomUUID(), url } });
+    setEmbedError(!node.success || !insertArticleBlock(view, node.data, anchor, true));
+  }
+  function chooseArticleImage() {
+    const view = viewRef.current;
+    if (!view || latest.current.readOnly || latest.current.generation?.offline || uploading) return;
+    imageTarget.current = articleInsertionTarget(view.state);
+    if (!imageTarget.current) return;
+    setImageError(false);
+    imageInput.current?.click();
+  }
+  async function uploadArticleImage(file: File | undefined) {
+    const view = viewRef.current;
+    const anchor = imageTarget.current;
+    imageTarget.current = null;
+    const generation = latest.current.generation;
+    if (!file || !view || !anchor || !generation || generation.offline || latest.current.readOnly) return;
+    const result = await upload([file]).catch(() => null);
+    if (viewRef.current !== view || latest.current.generation?.sessionId !== generation.sessionId || latest.current.readOnly || !latest.current.articleEditor) return;
+    const media = feedMediaSchema.safeParse(result?.media[0]);
+    const focus = articleInsertionTarget(view.state)?.blockId === anchor.blockId && (view.hasFocus() || document.activeElement === document.body);
+    setImageError(!media.success || !insertArticleBlock(view, { type: 'image', attrs: { ...media.data, id: crypto.randomUUID(), placement: 'inline' } }, anchor, focus));
+  }
+  function format(action: FeedEditorFormat) {
+    const view = viewRef.current;
+    if (!view || latest.current.readOnly) return;
+    const { state } = view;
+    const { from, to, $from, $to } = state.selection;
+    if (action === 'link') { void formatLink(view); return; }
+    if (action === 'embed') { void insertEmbed(view); return; }
+    if (action === 'horizontalRule') {
+      insertArticleBlock(view, { type: 'horizontalRule', attrs: { id: crypto.randomUUID() } }, articleInsertionTarget(state), true);
+      return;
+    }
+    if (action === 'bold' || action === 'italic') {
+      toggleMark(feedSchema.marks[action]!)(state, view.dispatch);
+    } else if (action === 'blockquote') {
+      const quote = feedSchema.nodes.blockquote!;
+      const range = latest.current.articleEditor ? $from.blockRange($to, node => node.type === quote) : null;
+      const liftTo = range && liftTarget(range);
+      if (range && liftTo !== null) view.dispatch(state.tr.lift(range, liftTo));
+      else wrapIn(quote)(state, view.dispatch);
+    } else if (action === 'bulletList' || action === 'orderedList') {
+      const type = feedSchema.nodes[action]!;
+      const depth = latest.current.articleEditor ? listDepth(state) : 0;
+      if (depth && $to.pos < $from.after(depth)) {
+        const current = $from.node(depth);
+        if (current.type === type) liftListItem(feedSchema.nodes.listItem!)(state, view.dispatch);
+        else view.dispatch(state.tr.setNodeMarkup($from.before(depth), type, { id: current.attrs.id }));
+      } else {
+        wrapInList(type)(state, view.dispatch);
+      }
+    } else {
+      const type = action === 'heading' || action === 'subheading' ? 'heading'
+        : action === 'codeBlock' && $from.parent.type.name !== 'codeBlock' ? 'codeBlock' : 'paragraph';
+      const tr = state.tr.setBlockType(from, to, feedSchema.nodes[type]!, node => ({
+        id: node.attrs.id,
+        ...(type === 'heading' ? { level: action === 'subheading' ? 3 : 2 } : {}),
+      }));
+      if (tr.docChanged) view.dispatch(tr);
     }
     view.focus();
   }
@@ -273,15 +412,30 @@ function FeedSegmentEditor(props: Parameters<typeof CompositionEditor>[0] & { se
     else if (action === 'deleteBlock') { let position: number | undefined; view.state.doc.descendants((item, pos) => { if (item.attrs.id === blockId) position = pos; }); if (position !== undefined) view.dispatch(view.state.tr.delete(position, position + feedSchema.nodeFromJSON(node).nodeSize)); }
     else if ((action === 'moveUp' && index > 0) || (action === 'moveDown' && index < siblings.length - 1)) latest.current.onEdit([{ kind: 'moveBlock', segmentId: props.segmentId, blockId, parentId, afterId: action === 'moveUp' ? siblings[index - 2]?.attrs.id ?? null : siblings[index + 1]!.attrs.id }]);
   }
+  const toolbar = <>
+    <FeedEditorToolbar disabled={props.readOnly} active={formatting} onFormat={format} article={props.articleEditor}
+      articleImageDisabled={props.generation?.offline || uploading}
+      onArticleImage={props.articleEditor && props.generation ? chooseArticleImage : undefined}
+      onPlaceholder={placeholder} onBlock={blockAction} focusEditor={() => viewRef.current?.focus()} onAction={props.onAction} />
+    {imageError ? <p role="alert" className="mt-1 text-sm text-destructive">{t.articleImageFailed}</p> : null}
+    {embedError ? <p role="alert" className="mt-1 text-sm text-destructive">{t.articleEmbedFailed}</p> : null}
+  </>;
   return <div ref={frameRef} className={`${styles.canvas} relative`} data-feed-segment-editor>
-    <FeedEditorToolbar disabled={props.readOnly} active={formatting} onFormat={format} onPlaceholder={placeholder} onBlock={blockAction} focusEditor={() => viewRef.current?.focus()} onAction={props.onAction} />
+    {props.articleEditor && props.articleToolbarHost ? createPortal(toolbar, props.articleToolbarHost) : toolbar}
+    {props.articleEditor && props.generation ? <input ref={imageInput} type="file" accept={ACCEPTED_MEDIA_MIME.join(',')} hidden
+      onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; void uploadArticleImage(file); }} /> : null}
     {slash && viewRef.current && !props.readOnly ? <FeedSlashMenu ref={slashMenu} view={viewRef.current} query={slash} onSelect={insertSlashBlock} onDismiss={dismissSlash} /> : null}
-    <div ref={host} className={styles.surface} />
+    <div ref={host} className={styles.surface} data-feed-article-body={props.articleEditor ? '' : undefined} />
     {selectionTop !== null && !props.readOnly ? <div className={`absolute left-2 right-2 z-20 ${selectionBelow ? '' : '-translate-y-full'}`} style={{ top: selectionTop }}><FeedSelectionActions onAction={props.onAction} /></div> : null}
-    {props.generation ? slotMounts.map(mount => {
+    {slotMounts.map(mount => {
       // The visible editor can be ahead of the saved parent composition. Its
       // node snapshot owns rendering; persistence only gates remote actions.
       const node = mount.node;
+      if (node.type === 'embed') {
+        const active = Boolean(props.articleEditor && props.articleEmbedsActive !== false && !props.generation?.offline);
+        return createPortal(<FeedArticleEmbed url={node.attrs.url} active={active} />, mount.dom, mount.id);
+      }
+      if (!props.generation) return null;
       if (node.type === 'image') return createPortal(<FeedGenerationImage workspaceId={props.generation!.workspaceId} fileId={node.attrs.fileId} alt={node.attrs.alt ?? ''} />, mount.dom, mount.id);
       if (node.type !== 'generationPlaceholder') return null;
       let savedNode: FeedNode | undefined;
@@ -289,28 +443,48 @@ function FeedSegmentEditor(props: Parameters<typeof CompositionEditor>[0] & { se
       const pending = props.generation!.pending || Boolean(props.pendingLocalSave) || !savedNode || canonicalFeedValue(node) !== canonicalFeedValue(savedNode);
       return createPortal(<GenerationPlaceholder slot={node.attrs} segmentId={props.segmentId} controls={{ ...props.generation!, pending }} onEdit={props.onEdit} onContinue={() => continueAfterSlot(mount.id)}
         onSelect={() => { const view = viewRef.current; if (!view) return; let position: number | undefined; view.state.doc.descendants((node, pos) => { if (node.attrs.id === mount.id) position = pos; }); if (position !== undefined && (!(view.state.selection instanceof NodeSelection) || view.state.selection.from !== position)) view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, position))); }} />, mount.dom, mount.id);
-    }) : null}
+    })}
 
   </div>;
 }
 
 /** The accepted outline, including inline images, in document order. */
-export function FeedCompositionPreview({ composition, workspaceId }: { composition: FeedComposition; workspaceId: string }) {
-  const renderInline = (node: Extract<FeedNode, { type: 'paragraph' | 'heading' }>) => (node.content ?? []).map((part, index) => {
-    if (part.type === 'hardBreak') return <br key={index} />;
-    let text: import('react').ReactNode = part.text;
-    for (const mark of part.marks ?? []) text = mark.type === 'bold' ? <strong>{text}</strong> : mark.type === 'italic' ? <em>{text}</em> : <a href={mark.attrs.href} rel="noopener noreferrer" className="underline">{text}</a>;
-    return <span key={index}>{text}</span>;
-  });
+export function FeedCompositionPreview({ composition, workspaceId, articleEditor, offline }: { composition: FeedComposition; workspaceId: string; articleEditor?: boolean; offline?: boolean }) {
+  const renderInline = (node: Extract<FeedNode, { type: 'paragraph' | 'heading' }>) => {
+    if (!node.content?.length && articleEditor) return <br />;
+    const inline = (node.content ?? []).map((part, index) => {
+      if (part.type === 'hardBreak') return <br key={index} />;
+      let text: import('react').ReactNode = part.text;
+      for (const mark of part.marks ?? []) text = mark.type === 'bold' ? <strong>{text}</strong> : mark.type === 'italic' ? <em>{text}</em> : <a href={mark.attrs.href} rel="noopener noreferrer" className="underline">{text}</a>;
+      return <span key={index}>{text}</span>;
+    });
+    if (articleEditor && node.content?.at(-1)?.type === 'hardBreak') inline.push(<br key="trailing-line" />);
+    return inline;
+  };
   const render = (node: FeedNode): import('react').ReactNode => {
     if (node.type === 'generationPlaceholder') return null;
     if (node.type === 'image') return <figure key={node.attrs.id} data-block-id={node.attrs.id}><FeedGenerationImage workspaceId={workspaceId} fileId={node.attrs.fileId} alt={node.attrs.alt ?? ''} /></figure>;
     if (node.type === 'paragraph') return <p key={node.attrs.id} data-block-id={node.attrs.id}>{renderInline(node)}</p>;
-    if (node.type === 'heading') return <div key={node.attrs.id} data-block-id={node.attrs.id} role="heading" aria-level={node.attrs.level} className="text-xl font-semibold">{renderInline(node)}</div>;
-    if (node.type === 'bulletList') return <ul className="list-disc pl-5" key={node.attrs.id} data-block-id={node.attrs.id}>{node.content.map(render)}</ul>;
-    if (node.type === 'orderedList') return <ol className="list-decimal pl-5" start={node.attrs.start} key={node.attrs.id} data-block-id={node.attrs.id}>{node.content.map(render)}</ol>;
+    if (node.type === 'heading') {
+      const Heading = `h${node.attrs.level}` as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6';
+      if (articleEditor) return <Heading key={node.attrs.id} data-block-id={node.attrs.id}>{renderInline(node)}</Heading>;
+      return <div key={node.attrs.id} data-block-id={node.attrs.id} role="heading" aria-level={node.attrs.level} className="text-xl font-semibold">{renderInline(node)}</div>;
+    }
+    if (node.type === 'codeBlock') {
+      const code = feedText(node);
+      return <pre key={node.attrs.id} data-block-id={node.attrs.id}><code>{code}{!code || code.endsWith('\n') ? <br /> : null}</code></pre>;
+    }
+    if (node.type === 'horizontalRule') return <hr key={node.attrs.id} data-block-id={node.attrs.id} />;
+    if (node.type === 'embed') return <figure key={node.attrs.id} data-block-id={node.attrs.id} data-feed-embed>
+      <FeedArticleEmbed url={node.attrs.url} active={Boolean(articleEditor && !offline)} />
+    </figure>;
+    if (node.type === 'bulletList') return <ul className={articleEditor ? 'list-disc' : 'list-disc pl-5'} key={node.attrs.id} data-block-id={node.attrs.id}>{node.content.map(render)}</ul>;
+    if (node.type === 'orderedList') return <ol className={articleEditor ? 'list-decimal' : 'list-decimal pl-5'} start={node.attrs.start} key={node.attrs.id} data-block-id={node.attrs.id}>{node.content.map(render)}</ol>;
     if (node.type === 'listItem') return <li key={node.attrs.id} data-block-id={node.attrs.id}>{node.content.map(render)}</li>;
-    return <blockquote className="border-l-2 pl-4" key={node.attrs.id} data-block-id={node.attrs.id}>{node.content.map(render)}</blockquote>;
+    return <blockquote className={articleEditor ? undefined : 'border-l-2 pl-4'} key={node.attrs.id} data-block-id={node.attrs.id}>{node.content.map(render)}</blockquote>;
   };
-  return <div className="space-y-6 break-words [&_p]:my-3 [&_figure]:my-4">{composition.segments.map(segment => <section key={segment.id}>{segment.content.map(render)}</section>)}</div>;
+  return <div data-feed-article-body={articleEditor ? '' : undefined}
+    className={articleEditor ? 'space-y-6 whitespace-pre-wrap break-words' : 'space-y-6 break-words [&_p]:my-3 [&_figure]:my-4'}>
+    {composition.segments.map(segment => <section key={segment.id}>{segment.content.map(render)}</section>)}
+  </div>;
 }

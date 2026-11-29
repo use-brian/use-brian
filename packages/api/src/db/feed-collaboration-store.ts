@@ -6,7 +6,7 @@ import { feedSelectedFiles, readFeedSelectedSources, feedSourceFloor } from '../
 import { createHash, randomUUID } from 'node:crypto'
 import type pg from 'pg'
 import {
-  feedCommandRequestSchema, feedMediaSchema, type FeedCommandRequest, type FeedCollaborationReceipt,
+  feedCommandRequestSchema, feedLinkedInLongForm, feedMediaSchema, isFeedLinkedInManualMode, type FeedCommandRequest, type FeedCollaborationReceipt,
   type FeedComposition, type FeedEdit, type FeedAnchor, type FeedLinkedInContext,
 } from '@use-brian/shared'
 import { applyFeedEdits, locateFeedNode, canonicalFeedValue, createFeedAnchor, importLegacyFeed, projectFeed, validateFeedComposition, walkFeed, FeedCompositionError } from '@use-brian/doc-model/feed.js'
@@ -202,6 +202,12 @@ export async function executeFeedCommands(actor: FeedActor, raw: FeedCommandRequ
     if (copy.revision !== input.expectedRevision) throw new FeedCollaborationError(409, 'revision_conflict')
     let content = copy.content; let currentRevision = copy.revision; let sequence = copy.sequence
     const receipt: FeedCollaborationReceipt = { mutationId: input.mutationId, revision: currentRevision, sequence, threadIds: [], suggestionIds: [] }
+    const assertLinkedInSelection = async (next: FeedLinkedInContext | null | undefined) => {
+      if (!next?.destinationId) return
+      const sameAuthor = next.destinationId === content.linkedin?.destinationId && next.authorKind === content.linkedin.authorKind
+      // A manual article keeps its verified reference through credential loss.
+      if (!sameAuthor || !isFeedLinkedInManualMode(next.mode)) await assertFeedLinkedInDestination(actor, scope, next)
+    }
     const reactToApplication = async (eventId: string, applicationId: string | null | undefined, relation: DecisionDerivationRelation) => {
       if (!applicationId || actor.kind !== 'user') return
       const application = (await client.query<{ artifact_refs: { kind: string; id: string }[] }>('SELECT artifact_refs FROM decision_applications WHERE id=$1 AND workspace_id=$2 AND assistant_id=$3', [applicationId, scope.workspaceId, actor.assistantId])).rows[0]
@@ -213,6 +219,11 @@ export async function executeFeedCommands(actor: FeedActor, raw: FeedCommandRequ
       content = { ...structured, text: projection.text, threadSegments: projection.threadSegments, media: projection.media }
       await assertFeedFiles(client, actor, scope, structured.composition, [], structured.linkedin)
       const files = await readFeedSelectedSources(client, actor, scope, 'file', [...feedSelectedFiles(structured.composition, structured.linkedin).keys()])
+      const coverFileId = feedLinkedInLongForm(structured.linkedin)?.coverFileId
+      if (coverFileId && coverFileId !== feedLinkedInLongForm(copy.content.linkedin)?.coverFileId &&
+        !feedMediaSchema.shape.mimeType.safeParse(files.find(file => file.id === coverFileId)?.mime).success) {
+        throw new FeedCollaborationError(400, 'linkedin_cover_image_required')
+      }
       const memories = await readFeedSelectedSources(client, actor, scope, 'memory', structured.selectedMemoryIds ?? [])
       if (memories.length !== new Set(structured.selectedMemoryIds ?? []).size) throw new FeedCollaborationError(403, 'memory_not_available_to_draft')
       content = { ...content, sourceSensitivity: feedSourceFloor(content.sourceSensitivity, [...files, ...memories]),
@@ -326,7 +337,7 @@ export async function executeFeedCommands(actor: FeedActor, raw: FeedCommandRequ
           const previous = rows[0]?.content; const changed = rows[1]?.content
           if (!previous || !changed || canonicalFeedValue(previous.linkedin ?? null) === canonicalFeedValue(changed.linkedin ?? null)) throw new FeedCollaborationError(409, 'revision_not_undoable')
           if (canonicalFeedValue(structured.linkedin ?? null) !== canonicalFeedValue(changed.linkedin ?? null) || structured.postFormat !== changed.postFormat) throw new FeedCollaborationError(409, 'preimage_conflict')
-          if (previous.linkedin?.destinationId) await assertFeedLinkedInDestination(actor, scope, previous.linkedin)
+          await assertLinkedInSelection(previous.linkedin)
           content = { ...structured, linkedin: previous.linkedin, postFormat: previous.postFormat }
           await recordRevision([], [], false)
           continue
@@ -350,7 +361,7 @@ export async function executeFeedCommands(actor: FeedActor, raw: FeedCommandRequ
         // silently describe a different current context. Undo of copy is separate.
         await recordRevision([], [], false)
       } else if (command.kind === 'linkedin') {
-        if (command.metadata?.destinationId) await assertFeedLinkedInDestination(actor, scope, command.metadata)
+        await assertLinkedInSelection(command.metadata)
         content = { ...structured, linkedin: command.metadata ?? undefined, postFormat: command.metadata?.mode === 'post' ? 'post' : command.metadata ? 'article' : structured.postFormat }
         await recordRevision([], [], false)
       } else if (command.kind === 'email') {
