@@ -3030,7 +3030,6 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       const readLegacyDeliveryAudience = async (evidence: ScopeEvidence): Promise<ScopeEvidence> => {
         // The native authorizer owns the same original lease at entry and return.
         if (!nativeTranscriptAuthority) await authority.assertCurrent()
-        const evidenceBefore=JSON.stringify(scopeAccumulator.evidence)
         const decision = await authorizeDeliveryAudience({
           workspaceId: assistant.workspaceId ?? '',
           assistantId: assistant.id,
@@ -3041,7 +3040,6 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           recipientType: turnPolicy.deliveryCeiling.recipientType,
           scopeEvidence: evidence,
         })
-        if(JSON.stringify(scopeAccumulator.evidence)!==evidenceBefore)throw new DeliveryAudienceUnverifiedError(undefined,'source_unverifiable')
         if (!decision.allowed) throw new DeliveryAudienceUnverifiedError(decision.detail, decision.diagnostic)
         // A source that changed since it was read passed on its CURRENT labels;
         // those labels now belong to this turn's floor, so later writes and
@@ -3059,7 +3057,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         : undefined
       requestPermissions = permissionContext
       const assertLegacyDeliveryAudience = (): Promise<void> => turnTiming.time('audience_check', async () => {
-        scopeAccumulator.note(await readLegacyDeliveryAudience(scopeAccumulator.evidence))
+        const { assertStableLegacyDeliveryAudience } = await import('../context-scope/stable-legacy-delivery.js')
+        await assertStableLegacyDeliveryAudience(scopeAccumulator, readLegacyDeliveryAudience)
       })
       const assertDeliveryAudience = (): Promise<void> => {
         // Stop disposes streaming authority. Saved-output reconciliation uses

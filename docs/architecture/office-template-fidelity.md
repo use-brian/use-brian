@@ -70,11 +70,27 @@ The tool is registered in both Office governance catalogs as a read operation
 with the existing allow/ask/block policy handling and a human-readable display
 name. Registry integrity tests cover the advertised and boot-injected vocabulary.
 
+Office read observations retain the content identity captured at admission, rather
+than borrowing the artifact's latest head when a reply is published. This permits
+an inspect → revise → inspect turn to publish its earlier and later reads without
+invalidating itself when the authorized revision completes. Current principal,
+policy, classification and held checks remain binding; revoking and restoring
+access never revives a previously held observation.
+
 Creation tool descriptions direct named-template requests through discovery.
 An unavailable source gives an actionable discovery instruction rather than an
 opaque exception. A read-only inspection or failed creation is never described
 as a queued or completed document. Discovery does not reserve quote numbers;
 monthly numbering requires existing records or an explicit user-supplied number.
+
+## Native import identity
+
+DOCX/XLSX/PPTX imports with a Brian canonical part must adopt the host's new
+artifact, workspace, template binding and title. Embedded source identity is not
+an import destination. Preserve content, formatting, formulas, notes and source
+culture; validate the rebound snapshot. Native validation reparses intentionally
+retain original package identity so round-trip checks remain exact. Neither path
+grants access to resource IDs serialized inside a package.
 
 ## Sections
 
@@ -152,6 +168,13 @@ rotated pages, and deliberately cropped pages are outside this rounding repair.
 A cell's explicit `wrapText: false` survives native DOCX export as `w:noWrap`.
 The editable canonical part alone is insufficient: external office renderers
 must receive the wrapping policy in the ordinary WordprocessingML cell properties.
+
+Guided template setup creates an editable starter, not a bespoke AI-authored
+layout. Document and spreadsheet starters include a real `{{CONTENT}}` field.
+Usage instructions stay in registry metadata and are not fixed customer-facing
+content in the starter. After publishing, an accessible success status persists
+until content or routing changes; another publication requires an edit. An edit
+made while compilation runs must not be acknowledged as already published.
 
 An admitted template keeps its linked active authoring draft editable for the
 next version. Routing reads and reviewed routing saves accept both draft and

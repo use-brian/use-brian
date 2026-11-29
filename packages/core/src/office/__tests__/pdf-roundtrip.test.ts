@@ -142,6 +142,10 @@ describe('[COMP:office/pdf-engine] PDF writer round trip', () => {
     expect(validated.pageCount).toBe(2)
     expect(validated.textByPage[0]).toContain('VECTOR PAGE TWO')
     expect(validated.textByPage[1]).toContain('VECTOR PAGE ONE')
+    const outputText = validated.textByPage.join(' ').replace(/\s+/g, ' ')
+    expect(outputText).not.toContain('Initial Latin')
+    expect(outputText).not.toMatch(/\bnorth\b/)
+    expect(outputText).not.toMatch(/\bone\b/)
     expect(validated.textByPage.join('').replace(/\s+/g, '')).toContain('日本語')
     expect(validated.textByPage.join('').replace(/\s+/g, '')).toContain('简体中文')
     expect(rendered.pages.map((page) => page.rotation)).toEqual([90, 180])
@@ -157,6 +161,22 @@ describe('[COMP:office/pdf-engine] PDF writer round trip', () => {
     expect(operators.fnArray).not.toContain(OPS.paintImageXObject)
     expect(operators.fnArray).not.toContain(OPS.paintInlineImageXObject)
     await loadingTask.destroy()
+  })
+
+  it('removes cleared source-widget values rather than merely covering their appearance streams', async () => {
+    const sourceBytes = await createSupportedPdfFixture()
+    let snapshot = await parsePdfSession({ bytes: sourceBytes, artifactId: id(1), workspaceId: id(2), ownerUserId: userId, fileId: id(4), originalFileName: 'fictional-form.pdf', title: 'Cleared form' })
+    const textField = snapshot.pages.flatMap(page => page.fields).find(field => field.kind === 'text')!
+    snapshot = apply(snapshot, { ...base(151), kind: 'setPdfFieldValue', fieldId: textField.id, value: null })
+    const rendered = await createPdfWriterPort().render(sourceBytes, snapshot)
+    const validated = await validateRenderedPdf(snapshot, rendered)
+    expect(validated.textByPage.join(' ')).not.toContain('Initial Latin')
+    // A new output document must not copy orphaned old appearance streams,
+    // either. This is field replacement, not a promise to redact page content.
+    const lib = await import('@cantoo/pdf-lib')
+    const output = await lib.PDFDocument.load(rendered.bytes)
+    const streams = output.context.enumerateIndirectObjects().flatMap(([, value]) => value instanceof lib.PDFRawStream ? [Buffer.from(lib.decodePDFRawStream(value).decode()).toString('latin1')] : []).join('\n')
+    expect(streams).not.toMatch(new RegExp(Buffer.from('Initial Latin').toString('hex'), 'i'))
   })
 
   it('fails before rendering tofu when no bundled Unicode shard covers a glyph', async () => {

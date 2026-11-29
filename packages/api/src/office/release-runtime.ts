@@ -4,6 +4,7 @@
  * [COMP:api/office-release] */
 import { performance } from 'node:perf_hooks'
 import { createHash, randomUUID } from 'node:crypto'
+import { officeExportName } from './export-name.js'
 import type { BrandClaim } from '@use-brian/shared'
 import { workspaceFileReadRevision, type createFilesApi } from '../files/files-api.js'
 
@@ -60,7 +61,7 @@ export function createOfficeReleaseRuntime(deps: {
     }, read.value.file.id)
     const validForMs = Math.floor(Math.min(30_000, projection?.validForMs ?? 0) - (performance.now() - projectionStarted))
     if (!projection || workspaceFileReadRevision(projection.file) !== revision || !Number.isFinite(validForMs) || validForMs <= 0) return null
-    return { bytes: read.value.bytes, binding: bindOfficeFile(read.value.file, read.value.bytes), validForMs }
+    return { bytes: read.value.bytes, file: read.value.file, binding: bindOfficeFile(read.value.file, read.value.bytes), validForMs }
   }
   const saveClassifiedOfficeFile = async (params: {
     userId: string
@@ -171,7 +172,7 @@ export function createOfficeReleaseRuntime(deps: {
     const saved = await filesApi.writeDerivedBytes({ workspaceId: params.workspaceId, userId: params.userId,
       assistantId: params.actorAssistantId, assistantKind: 'standard',
       writeSensitivity: params.scope.sensitivity, writeCompartments: params.scope.compartments, writeProjectIds: params.scope.projectIds,
-    }, { path: `/exports/office/${params.artifactId}/v${params.version}-${params.action}-${randomUUID()}.${params.extension}`,
+    }, { path: `/exports/office/${params.artifactId}/v${params.version}-${params.action}-${randomUUID()}/${officeExportName(current.artifact.title, params.version, params.extension)}`,
       bytes: params.bytes, mime: params.mime, sensitivity: params.scope.sensitivity,
     }, { producer: 'office:release', sources: [observation] })
     if (!saved.ok) throw new Error(`Office output save failed: ${saved.error.kind}`)

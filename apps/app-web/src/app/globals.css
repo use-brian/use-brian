@@ -3161,7 +3161,9 @@ button.doc-comment-card:hover {
   min-height: var(--office-page-height, 792pt);
   padding: var(--office-margin-top, 72pt) var(--office-margin-right, 72pt) var(--office-margin-bottom, 72pt) var(--office-margin-left, 72pt);
   background: var(--background);
-  border: 1px solid color-mix(in srgb, var(--border) 88%, var(--foreground) 12%);
+  /* Paper chrome must not subtract pixels from canonical page/body geometry. */
+  border: 0;
+  outline: 1px solid color-mix(in srgb, var(--border) 88%, var(--foreground) 12%);
   color: var(--foreground);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.12), 0 8px 24px rgb(0 0 0 / 0.10);
 }
@@ -3178,15 +3180,16 @@ button.doc-comment-card:hover {
 /* Header projections must stay inside the top margin even when the source
    image or editable header text is taller than that band. */
 .office-document-header {
-  min-height: min(1.5rem, var(--office-margin-top, 72pt));
-  max-height: var(--office-margin-top, 72pt);
+  min-height: min(1.5rem, var(--office-header-space, var(--office-margin-top, 72pt)));
+  max-height: var(--office-header-space, var(--office-margin-top, 72pt));
   overflow: hidden;
-  bottom: calc(100% - var(--office-margin-top, 72pt));
+  top: var(--office-header-top, auto);
+  bottom: var(--office-header-bottom, calc(100% - var(--office-margin-top, 72pt)));
   background-position: left top;
   background-repeat: no-repeat;
 }
 .office-document-header[data-office-header-image="true"] {
-  min-height: min(var(--office-margin-top, 72pt), max(1.5rem, var(--office-header-image-height)));
+  min-height: min(var(--office-header-space, var(--office-margin-top, 72pt)), max(1.5rem, var(--office-header-image-height)));
   padding-inline-start: calc(var(--office-header-image-width) + 8pt);
   background-size: var(--office-header-image-width) var(--office-header-image-height);
 }
@@ -3268,7 +3271,7 @@ button.doc-comment-card:hover {
 .office-document-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 .office-document-table td { min-width: 0; }
 .office-document-table td p { white-space: inherit; }
-.office-document-image { display: block; margin-inline: auto; }
+.office-document-image { display: block; margin-inline: 0; }
 .office-document-page-break { display: block; border-top: 2px dashed var(--border); }
 .office-document-section-break { display: block; border-top: 2px double var(--muted-foreground); }
 .office-document-chart::after,

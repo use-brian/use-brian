@@ -4,6 +4,7 @@
  * both names lets old and new releases safely skip the same migration.
  */
 const migrationRenames = [
+  ['8354_office_observation_content_identity.sql', '8358_office_observation_content_identity.sql'],
   ['393_chat_message_archive.sql', '405_chat_message_archive.sql'],
   ['394_local_chat_archive_sink.sql', '406_local_chat_archive_sink.sql'],
   ['395_chat_archive_enrichment.sql', '407_chat_archive_enrichment.sql'],

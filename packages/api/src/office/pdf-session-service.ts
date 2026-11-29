@@ -649,13 +649,13 @@ export function createPdfSessionService(deps: PdfSessionServiceDeps) {
         if (!result || result === 'conflict') {
           throw new PdfSessionServiceError('version_conflict', 'The PDF changed. Reload it and try again.', 409)
         }
-        await sessions.elevateScope({
+        if (!await sessions.elevateScope({
           userId: params.userId,
           artifactId: session.id,
           sensitivity: 'confidential',
           compartments: source.compartments,
           projectIds: source.projectIds,
-        })
+        })) throw new PdfSessionServiceError('session_unavailable', 'This PDF editing session is unavailable.', 404)
         return { signatureResourceId: fileId, seq: result.seq }
       } catch (error) {
         await sessions.untrackAsset(params.userId, session.id, fileId)

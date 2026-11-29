@@ -28,7 +28,12 @@ beforeAll(async () => {
     CREATE TABLE workspaces(id uuid PRIMARY KEY, home_apps jsonb DEFAULT '[]');
     CREATE TABLE assistants(id uuid PRIMARY KEY);
     CREATE TABLE workspace_members(workspace_id uuid, user_id uuid, role text DEFAULT 'member', clearance text DEFAULT 'internal');
-    CREATE TABLE workspace_files(id uuid PRIMARY KEY, workspace_id uuid, bytes bytea, path text DEFAULT '/fixture', sensitivity text DEFAULT 'internal', compartments text[] DEFAULT '{}', metadata jsonb DEFAULT '{}');
+    CREATE TABLE workspace_files(id uuid PRIMARY KEY, workspace_id uuid, bytes bytea, path text DEFAULT '/fixture',
+      sensitivity text DEFAULT 'internal', compartments text[] DEFAULT '{}', metadata jsonb DEFAULT '{}',
+      mime text NOT NULL DEFAULT 'application/octet-stream', size_bytes bigint NOT NULL DEFAULT 0,
+      user_id uuid REFERENCES users(id), assistant_id uuid REFERENCES assistants(id),
+      scope_version bigint NOT NULL DEFAULT 1, valid_from timestamptz NOT NULL DEFAULT now(),
+      valid_to timestamptz, retracted_at timestamptz, superseded_by uuid REFERENCES workspace_files(id));
   `)
   for (const name of ['3941_office_artifacts.sql', '3943_office_collaboration.sql'])
     await pg.exec(readFileSync(new URL(`../../../migrations/${name}`, import.meta.url), 'utf8'))

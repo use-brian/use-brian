@@ -65,6 +65,11 @@ type Panel = "activity" | "comments" | "suggestions" | "history" | "sharing" | "
  *  resize and the choice persists per browser (`usePeekResize`). */
 const OFFICE_PANEL_DEFAULT_WIDTH = 400;
 const OFFICE_PANEL_MIN_WIDTH = 320;
+const PROJECTION_RETRY_DELAYS = [250, 500, 1000] as const;
+
+function isProjectionConflict(error: unknown): boolean {
+  return error instanceof OfficeApiError && error.status === 409 && error.message === "office_projection_changed";
+}
 
 function packageLive(pkg: LoadedOfficeOfflinePackage): OfficeLiveSnapshot {
   return { snapshot: pkg.payload.snapshot, seq: pkg.payload.seq, baseVersion: pkg.payload.baseVersion };
@@ -97,13 +102,22 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
   // An authoritative 401 / 403 / 404 evicts and stops both hooks (key null);
   // it never falls back to a cached or offline copy (N2).
   const [denied, setDenied] = useState(false);
+  const [projectionRecovery, setProjectionRecovery] = useState<"idle" | "waiting" | "exhausted">("idle");
+  const projectionAttempts = useRef(0);
+  // A conflict is not an offline signal. No device seed or old read may take
+  // over while we acquire a new pair of independently authorized proofs.
+  const projectionProofRequired = useRef(false);
+  const readsStopped = denied || projectionRecovery !== "idle";
   const [rowHint] = useState(() => officeArtifactFromListCache(workspaceId, artifactId, viewerId) ?? undefined);
-  const artifactEntry = useOfficeMetadataResource(denied || !viewerId ? null : artifactKey, viewerId, () => getOfficeArtifact(artifactId), rowHint, true);
-  const snapshotEntry = useOfficeMetadataResource(denied || !viewerId ? null : snapshotKey, viewerId, () => getOfficeSnapshot(artifactId));
+  const artifactEntry = useOfficeMetadataResource(readsStopped || !viewerId ? null : artifactKey, viewerId, () => getOfficeArtifact(artifactId), rowHint, true);
+  const snapshotEntry = useOfficeMetadataResource(readsStopped || !viewerId ? null : snapshotKey, viewerId, () => getOfficeSnapshot(artifactId));
   const onlineSeen = useRef(false);
   const fullReadSeen = useRef(false);
   if (artifactEntry.data || snapshotEntry.data) onlineSeen.current = true;
-  const onlineReady = Boolean(artifactEntry.data && snapshotEntry.data);
+  const projectionConflict = [artifactEntry.error, snapshotEntry.error].some(isProjectionConflict);
+  const projectionBlocked = projectionConflict || projectionRecovery !== "idle";
+  if (projectionConflict) projectionProofRequired.current = true;
+  const onlineReady = !projectionBlocked && Boolean(artifactEntry.data && snapshotEntry.data);
   if (onlineReady) fullReadSeen.current = true;
   const lifetime = useRef<symbol | null>(null);
   useLayoutEffect(() => {lifetime.current = Symbol();return () => {lifetime.current = null;};}, []);
@@ -123,7 +137,7 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
   const { width: panelWidth, resizing: panelResizing, handleProps: panelResizeHandleProps } = usePeekResize("office:panel-width", { minWidth: OFFICE_PANEL_MIN_WIDTH });
   const [presentOpen, setPresentOpen] = useState(false);
   const [suggestMode, setSuggestMode] = useState(false);
-  const [templateCompileState, setTemplateCompileState] = useState<"idle" | "queued" | "failed">("idle");
+  const [templateCompileState, setTemplateCompileState] = useState<"idle" | "queued" | "failed" | "published">("idle");
   const [cachedUpdate, setCachedUpdate] = useState<Uint8Array | null>(null);
   const [cachedComments, setCachedComments] = useState<OfficeCommentThread[] | null>(null);
   const [queuedCommentThreads, setQueuedCommentThreads] = useState<OfficeCommentThread[]>(EMPTY_COMMENTS);
@@ -142,23 +156,61 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
   const offlineHistoryQueue = useRef<Promise<void>>(Promise.resolve());
   const reconcileHistoryRef = useRef<(action: "undo" | "redo", before: Set<string>, after: Set<string>) => void>(() => undefined);
   const templateInitRef = useRef(false);
+  const templatePublishBusy = useRef(false);
+  const currentTemplateId = useRef(templateId);
+  currentTemplateId.current = templateId;
 
-  const artifactRow = artifactEntry.data;
-  const artifactFailed = !denied && artifactRow === undefined && artifactEntry.error !== undefined && !artifactEntry.revalidating && offlineLookup === "missing";
+  useLayoutEffect(() => {
+    if (!projectionConflict || denied || projectionRecovery !== "idle") return;
+    // Detach both request owners, including a sibling still in flight. Its
+    // pre-conflict result must never satisfy the recovery read.
+    lifetime.current = Symbol();
+    invalidateSurfaceCache(artifactKey);
+    invalidateSurfaceCache(snapshotKey);
+    setProjectionRecovery(projectionAttempts.current < PROJECTION_RETRY_DELAYS.length ? "waiting" : "exhausted");
+  }, [projectionConflict, denied, projectionRecovery, artifactKey, snapshotKey]);
+  useEffect(() => {
+    if (projectionRecovery !== "waiting" || denied) return;
+    const owner = lifetime.current;
+    const delay = PROJECTION_RETRY_DELAYS[projectionAttempts.current];
+    const timer = window.setTimeout(() => {
+      if (owner !== lifetime.current || getUserInfo()?.id !== viewerId) return;
+      projectionAttempts.current += 1;
+      setProjectionRecovery("idle");
+    }, delay);
+    return () => window.clearTimeout(timer);
+  }, [projectionRecovery, denied, viewerId]);
+  useEffect(() => {
+    if (!onlineReady) return;
+    projectionAttempts.current = 0;
+    projectionProofRequired.current = false;
+  }, [onlineReady]);
+
+  const artifactRow = projectionBlocked || (projectionProofRequired.current && !onlineReady) ? undefined : artifactEntry.data;
+  const artifactFailed = !projectionBlocked && !denied && artifactRow === undefined && artifactEntry.error !== undefined && !artifactEntry.revalidating && offlineLookup === "missing";
   const readDenied = [artifactEntry.error, snapshotEntry.error].some(error => error instanceof OfficeApiError && [401,403,404].includes(error.status));
-  const allowDeviceSeed = !onlineSeen.current && !readDenied && !denied;
+  const allowDeviceSeed = !projectionProofRequired.current && !onlineSeen.current && !readDenied && !denied;
   const artifact: OfficeArtifact | null | undefined = denied || readDenied || artifactFailed ? null : artifactRow ?? (allowDeviceSeed ? offline?.payload.artifact ?? seed?.payload.artifact : undefined);
   const offlineLive = useMemo(() => allowDeviceSeed && offline ? packageLive(offline) : null, [allowDeviceSeed, offline]);
   const seedLive = useMemo(() => allowDeviceSeed && seed ? packageLive(seed) : null, [allowDeviceSeed, seed]);
   const workingSource = snapshotEntry.data ?? offlineLive ?? seedLive;
   const localCurrent = liveLocal?.source === workingSource && (allowDeviceSeed || officeMetadataRemaining(liveLocal?.value, viewerId) > 0);
   const live: OfficeLiveSnapshot | null = onlineReady || allowDeviceSeed ? localCurrent ? liveLocal!.value : workingSource ?? null : null;
+  // Compare content, not snapshot object identity: a metadata revalidation is
+  // not an edit. Routing edits also invalidate the published acknowledgement.
+  const templateContent = artifact?.mode === "template" && live ? JSON.stringify(live.snapshot) : null;
+  const templateEditRevision = useRef(0);
+  useEffect(() => {
+    templateEditRevision.current += 1;
+    setTemplateCompileState(state => state === "published" ? "idle" : state);
+  }, [templateContent, templateRoutingState.dirty, templateId]);
+  useEffect(() => { setTemplateCompileState("idle"); }, [templateId]);
   const liveRef = useRef<OfficeLiveSnapshot | null>(live);
   liveRef.current = live;
   const snapshotPending = !denied && !readDenied && snapshotEntry.data === undefined && snapshotEntry.error === undefined;
   const offlineCopyAt = allowDeviceSeed ? offline?.savedAt ?? null : null;
   const collab = useCollabProvider(artifact && live && artifact.lifecycleState === "active" && !isOfficeStartFailed(artifact) ? `office:${artifactId}` : null);
-  const accessLost = (onlineSeen.current && !artifactEntry.data) || (fullReadSeen.current && !snapshotEntry.data) || readDenied;
+  const accessLost = projectionBlocked || (onlineSeen.current && !artifactEntry.data) || (fullReadSeen.current && !snapshotEntry.data) || readDenied;
   useLayoutEffect(() => {
     if (!accessLost) return;
     setLiveLocal(null);setSeed(null);setOffline(null);setCachedUpdate(null);setCachedComments(null);
@@ -175,7 +227,7 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
     void quarantineOfflineWork(artifactId, offlineOwner).catch(() => undefined);
   }, [collab.accessDenied, artifactId, artifactKey, snapshotKey, offlineOwner]);
   function currentRead(needSnapshot = true) {
-    if (!lifetime.current || getUserInfo()?.id !== viewerId) return false;
+    if (!lifetime.current || projectionProofRequired.current || getUserInfo()?.id !== viewerId) return false;
     if (allowDeviceSeed && !onlineSeen.current) return Boolean(offlineLive || seedLive);
     return officeMetadataRemaining(readSurfaceCache(artifactKey).data, viewerId) > 0 && (!needSnapshot || officeMetadataRemaining(readSurfaceCache(snapshotKey).data, viewerId) > 0);
   }
@@ -233,7 +285,7 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
   useEffect(() => {
     if (onlineSeen.current || readSurfaceCache<OfficeLiveSnapshot>(snapshotKey).data !== undefined) return;
     let active = true;
-    void loadOfflinePackage(artifactId, offlineOwner).then((pkg) => { if (active && pkg && !onlineSeen.current) setSeed(pkg); }).catch(() => undefined);
+    void loadOfflinePackage(artifactId, offlineOwner).then((pkg) => { if (active && pkg && !onlineSeen.current && !projectionProofRequired.current) setSeed(pkg); }).catch(() => undefined);
     return () => { active = false; };
   }, [artifactId, snapshotKey, offlineOwner]);
 
@@ -258,6 +310,10 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
   useEffect(() => {
     const error = artifactEntry.error;
     if (denied || artifactRow !== undefined || error === undefined || artifactEntry.revalidating) return;
+    if (projectionProofRequired.current) {
+      if (!isProjectionConflict(error)) setOfflineLookup("missing");
+      return;
+    }
     if (error instanceof OfficeApiError && [401, 403, 404].includes(error.status)) {
       setDenied(true);
       invalidateSurfaceCache(artifactKey);
@@ -267,7 +323,7 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
     if (onlineSeen.current) {setOfflineLookup("missing");return;}
     let active = true;
     void loadOfflinePackage(artifactId, offlineOwner).catch(() => null).then((cached) => {
-      if (!active || onlineSeen.current) return;
+      if (!active || onlineSeen.current || projectionProofRequired.current) return;
       if (!cached) { setOfflineLookup("missing"); return; }
       setOffline(cached);
       setCachedComments(cached.payload.comments);
@@ -477,8 +533,8 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
   }
   // Nothing known yet (no cached row, no list row, no package): a
   // geometry-matched skeleton under the bare topbar, never a sentence (N4).
+  if (artifact === null || projectionRecovery === "exhausted") return <div className="flex flex-1 flex-col" data-office-shell-state="failed"><OfficeTopbar workspaceId={workspaceId} breadcrumbs={[{ label: t.editorFailed }]} /><p className="m-auto text-sm text-destructive">{t.editorFailed}</p></div>;
   if (artifact === undefined) return <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-office-shell-state="loading" aria-busy="true"><OfficeTopbar workspaceId={workspaceId} breadcrumbs={[]} /><OfficeEditorSkeleton /></div>;
-  if (artifact === null) return <div className="flex flex-1 flex-col" data-office-shell-state="failed"><OfficeTopbar workspaceId={workspaceId} breadcrumbs={[{ label: t.editorFailed }]} /><p className="m-auto text-sm text-destructive">{t.editorFailed}</p></div>;
   if (fullReadSeen.current && !onlineReady) return <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-office-shell-state="loading" aria-busy="true"><OfficeTopbar workspaceId={workspaceId} breadcrumbs={[{label: artifact.title}]} /><OfficeEditorSkeleton family={artifact.family}/></div>;
   const Icon = artifact.family === "document" ? FileText : artifact.family === "presentation" ? Presentation : artifact.family === "pdf" ? FileSignature : FileSpreadsheet;
   if (templateDraftFailed) return <div className="flex flex-1 flex-col" data-office-shell-state="failed"><OfficeTopbar workspaceId={workspaceId} breadcrumbs={[{ label: artifact.title }]} /><p className="m-auto text-sm text-destructive">{t.editorFailed}</p></div>;
@@ -488,20 +544,23 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
     if (!current()) return;
     void transitionOfficeLifecycle(artifactId, "trash", "Office creation did not start").then(() => {if (!current()) return; invalidateOfficeList(workspaceId); invalidateSurfaceCache(artifactKey); router.push(`/w/${workspaceId}/office`); }).catch(() => {if (current()) setRecoveryState("failed");});
   }} />;
-  async function apply(command: OfficeCommand) {
+  async function apply(command: OfficeCommand): Promise<boolean> {
     const current = captureRead(true, suggestMode || artifact?.role === "comment" ? "comment" : "edit");
-    if (!live || !current()) return;
-    if (artifact!.lifecycleState !== "active") return;
+    if (!live || !current()) return false;
+    if (artifact!.lifecycleState !== "active") return false;
     if (!suggestMode && artifact!.role === "edit" && collab.doc && (collab.synced || offlineCopyAt)) {
       if (collab.status === "disconnected" || offlineCopyAt) {
         const offlineCommand = { ...command, origin: "offline" as const };
         await appendOfflineCommand({ artifactId, seq: Date.now() * 1_000 + Math.floor(Math.random() * 1_000), kind: "command", expectedSeq: live.seq, command: offlineCommand, createdAt: new Date().toISOString() }, offlineOwner);
+        // The owned journal has accepted this command even if its read lease
+        // expires during persistence. Do not falsely invite a second command.
         if (current()) appendOfficeCommand(collab.doc, offlineCommand);
       } else appendOfficeCommand(collab.doc, command);
-      return;
+      return true;
     }
     await submitOfficeCommand(artifactId, live.seq, command, suggestMode || artifact!.role === "comment" ? "suggest" : "apply");
     await readback(current);
+    return true;
   }
   async function refreshArtifact() {
     const current = captureRead();
@@ -543,25 +602,30 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
   }
   async function publishTemplate() {
     const current = captureRead(true, "edit");
-    if (!templateId || !current()) return;
+    if (!templateId || !current() || templatePublishBusy.current || templateCompileState === "published") return;
+    templatePublishBusy.current = true;
+    const revision = templateEditRevision.current;
+    const ownsRequest = () => current() && currentTemplateId.current === templateId;
     setTemplateCompileState("queued");
     try {
       const queued = await compileOfficeTemplateDraft({ templateId, workspaceId, draftArtifactId: artifactId });
-      if (!current()) return;
-      const job = await awaitOfficeJob(queued.jobId, current);
-      if (!current()) return;
-      setTemplateCompileState(job.status === "completed" ? "idle" : "failed");
+      if (!ownsRequest()) return;
+      const job = await awaitOfficeJob(queued.jobId, ownsRequest);
+      if (!ownsRequest()) return;
+      setTemplateCompileState(job.status === "completed" ? (revision === templateEditRevision.current ? "published" : "idle") : "failed");
     } catch {
-      if (current()) setTemplateCompileState("failed");
+      if (ownsRequest()) setTemplateCompileState("failed");
+    } finally {
+      templatePublishBusy.current = false;
     }
   }
   const editorRole = artifact.lifecycleState === "active" ? artifact.role : "view" as const;
-  const editor = live?.snapshot.family === "document" ? <DocumentEditor snapshot={live.snapshot} baseVersion={live.baseVersion} role={editorRole} suggestMode={suggestMode} doc={collab.doc} provider={collab.provider} currentUser={currentUser} synced={collab.synced || Boolean(offlineCopyAt)} onCommand={(command) => void apply(command)} onSelectTargets={setTargets} onSelectCommentAnchor={setCommentAnchor} onSelectSuggestionRange={setSuggestionRange} commentThreads={commentThreads} suggestions={suggestions} /> : live?.snapshot.family === "presentation" ? <PresentationEditor snapshot={live.snapshot} baseVersion={live.baseVersion} role={editorRole} suggestMode={suggestMode} onCommand={(command) => void apply(command)} onSelectTargets={setTargets} /> : live?.snapshot.family === "spreadsheet" ? <SpreadsheetEditor snapshot={live.snapshot} baseVersion={live.baseVersion} role={editorRole} suggestMode={suggestMode} onCommand={(command) => void apply(command)} onSelectTargets={setTargets} onEditImageWithBrian={artifact.role !== "view" && artifact.lifecycleState === "active" && !offlineCopyAt && collab.status !== "disconnected" ? editSpreadsheetImageWithBrian : undefined} /> : live?.snapshot.family === "pdf" && artifact.mode === "session" && artifact.expiresAt ? <PdfEditor workspaceId={workspaceId} snapshot={live.snapshot} seq={live.seq} baseVersion={live.baseVersion} artifactVersion={artifact.version} expiresAt={artifact.expiresAt} role={editorRole} onCommand={apply} onReadback={refreshArtifact} onSelectTargets={setTargets} /> : snapshotPending ? <OfficeEditorSkeleton family={artifact.family} /> : <OfficeGenerationPending job={artifact.job} stream={pendingJob} onRetry={snapshotEntry.error !== undefined && !["queued", "running", "needs_input"].includes(pendingStatus ?? artifact.job?.status ?? "") ? () => void Promise.all([artifactEntry.refresh(), snapshotEntry.refresh()]) : undefined} />;
+  const editor = live?.snapshot.family === "document" ? <DocumentEditor snapshot={live.snapshot} baseVersion={live.baseVersion} role={editorRole} suggestMode={suggestMode} doc={collab.doc} provider={collab.provider} currentUser={currentUser} synced={collab.synced || Boolean(offlineCopyAt)} onCommand={(command) => void apply(command)} onSelectTargets={setTargets} onSelectCommentAnchor={setCommentAnchor} onSelectSuggestionRange={setSuggestionRange} commentThreads={commentThreads} suggestions={suggestions} /> : live?.snapshot.family === "presentation" ? <PresentationEditor snapshot={live.snapshot} baseVersion={live.baseVersion} role={editorRole} suggestMode={suggestMode} onCommand={apply} onSelectTargets={setTargets} /> : live?.snapshot.family === "spreadsheet" ? <SpreadsheetEditor snapshot={live.snapshot} baseVersion={live.baseVersion} role={editorRole} suggestMode={suggestMode} onCommand={apply} onSelectTargets={setTargets} onEditImageWithBrian={artifact.role !== "view" && artifact.lifecycleState === "active" && !offlineCopyAt && collab.status !== "disconnected" ? editSpreadsheetImageWithBrian : undefined} /> : live?.snapshot.family === "pdf" && artifact.mode === "session" && artifact.expiresAt ? <PdfEditor workspaceId={workspaceId} snapshot={live.snapshot} seq={live.seq} baseVersion={live.baseVersion} artifactVersion={artifact.version} expiresAt={artifact.expiresAt} role={editorRole} onCommand={async (command) => { await apply(command); }} onReadback={refreshArtifact} onSelectTargets={setTargets} /> : snapshotPending ? <OfficeEditorSkeleton family={artifact.family} /> : <OfficeGenerationPending job={artifact.job} stream={pendingJob} onRetry={snapshotEntry.error !== undefined && !["queued", "running", "needs_input"].includes(pendingStatus ?? artifact.job?.status ?? "") ? () => void Promise.all([artifactEntry.refresh(), snapshotEntry.refresh()]) : undefined} />;
   const isPdfSession = artifact.family === "pdf" && artifact.mode === "session";
   const showTemplateRouting = artifact.mode === "template" && Boolean(live) && Boolean(templateId);
   const panelTabs: { id: Panel; label: string; icon: React.ReactNode }[] = [
     ...(showTemplateRouting ? [{ id: "routing" as const, label: t.routing, icon: <Route className="size-4" /> }] : []),
-    { id: "activity", label: t.brian, icon: <Sparkles className="size-4" /> },
+    { id: "activity", label: isPdfSession ? t.pdf.sessionInfo : t.brian, icon: isPdfSession ? <FileSignature className="size-4" /> : <Sparkles className="size-4" /> },
     ...(isPdfSession ? [] : [
       { id: "comments" as const, label: t.comments, icon: <MessageSquare className="size-4" /> },
       { id: "suggestions" as const, label: t.suggestions, icon: <ListChecks className="size-4" /> },
@@ -598,7 +662,7 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
           full title gets its own line on phones (report B row 50). */}
       <p className="line-clamp-2 border-b px-3 py-1.5 text-xs font-medium md:hidden" data-office-title-line="true">{artifact.title}</p>
       {offlineCopyAt || reconnectStatus === "needs_attention" || reconnectStatus === "sync_failed" ? <div className={`${officeWarningClassName} flex flex-wrap items-center gap-2 border-b px-4 py-2 text-xs`}><span>{reconnectStatus === "needs_attention" ? t.offlineNeedsAttention : reconnectStatus === "sync_failed" ? t.syncFailed : t.offlineCopy.replace("{time}", new Date(offlineCopyAt!).toLocaleString())}</span>{recoveryArtifactId ? <><button type="button" className={buttonVariants({ variant: "outline", size: "sm" })} onClick={() => router.push(`/w/${workspaceId}/office/${recoveryArtifactId}`)}>{t.openRecoveryCopy}</button><button type="button" disabled={offlineRecoveryBusy} className={buttonVariants({ variant: "outline", size: "sm" })} onClick={() => void discardRecoveryCopy()}>{t.discardRecoveryCopy}</button></> : null}</div> : null}
-      {artifact.mode === "template" ? <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-muted/40 px-4 py-2 text-xs font-medium"><span>{t.templateMode}</span>{templateId ? <button type="button" title={templateRoutingBlocked ? t.routingSaveBeforePublish : t.templateAdmit} disabled={templateCompileState === "queued" || !live || templateRoutingBlocked} className={buttonVariants({ variant: "default", size: "sm" })} onClick={() => void publishTemplate()}>{templateRoutingBlocked ? t.routingSaveBeforePublish : templateCompileState === "queued" ? t.templateCompiling : templateCompileState === "failed" ? t.templateCompileFailed : t.templateAdmit}</button> : null}</div> : null}
+      {artifact.mode === "template" ? <div className="flex flex-wrap items-center justify-between gap-3 border-b bg-muted/40 px-4 py-2 text-xs font-medium"><span>{t.templateMode}</span><span role="status" aria-live="polite" aria-atomic="true">{templateCompileState === "published" ? t.templatePublished : ""}</span>{templateId ? <button type="button" title={templateRoutingBlocked ? t.routingSaveBeforePublish : t.templateAdmit} disabled={templateCompileState === "queued" || templateCompileState === "published" || !live || templateRoutingBlocked} className={buttonVariants({ variant: "default", size: "sm" })} onClick={() => void publishTemplate()}>{templateRoutingBlocked ? t.routingSaveBeforePublish : templateCompileState === "queued" ? t.templateCompiling : templateCompileState === "failed" ? t.templateCompileFailed : t.templateAdmit}</button> : null}</div> : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
         <main ref={editorRootRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden bg-muted/30">{editor}</main>
         {/* Below `lg` the panel stacks LAST in this column, and below `sm` the
@@ -630,7 +694,7 @@ function OfficeArtifactShell({ workspaceId, artifactId, viewerId }: { workspaceI
             <div className="min-h-0 flex-1 overflow-y-auto">
             {showTemplateRouting && live && templateId ? <div className={panel === "routing" ? "block" : "hidden"}><TemplateRoutingInspector templateId={templateId} snapshot={live.snapshot} selectedTargetIds={targets} onStateChange={setTemplateRoutingState} /></div> : null}
               {panelOpen ? <>
-                {panel === "activity" ? <OfficeJobActivity workspaceId={workspaceId} artifactId={artifactId} jobId={artifact.job?.id} snapshot={live?.snapshot} targetIds={targets} sendDisabledReason={artifact.role === "view" ? undefined : brianRevisionDisabledReason} onRevisionCompleted={refreshArtifact} onOpenHistory={() => { setPanel("history"); setPanelOpen(true); }} /> : null}
+                {panel === "activity" ? isPdfSession ? <section className="space-y-3 p-3" aria-label={t.pdf.sessionInfo}><h2 className="text-sm font-semibold">{t.pdf.sessionInfo}</h2><p className="text-sm leading-relaxed text-muted-foreground">{t.pdf.sessionHelp}</p></section> : <OfficeJobActivity workspaceId={workspaceId} artifactId={artifactId} jobId={artifact.job?.id} snapshot={live?.snapshot} targetIds={targets} sendDisabledReason={artifact.role === "view" ? undefined : brianRevisionDisabledReason} onRevisionCompleted={refreshArtifact} onOpenHistory={() => { setPanel("history"); setPanelOpen(true); }} /> : null}
                 {panel === "comments" ? <div className="p-3"><OfficeComments artifactId={artifactId} workspaceId={workspaceId} version={artifact.version} targetIds={targets} selectionAnchor={artifact.family === "document" ? commentAnchor : null} anchorKind={artifact.family === "document" ? "block" : artifact.family === "spreadsheet" ? "table_cell" : "object"} canComment={artifact.role !== "view"} offline={collab.status === "disconnected" || Boolean(offlineCopyAt)} initialThreads={serverComments} initialQueuedThreads={queuedCommentThreads} onQueuedThreadsChange={receiveQueuedComments} onRevisionCompleted={refreshArtifact} /></div> : null}
                 {panel === "suggestions" ? <div className="p-3"><OfficeSuggestions workspaceId={workspaceId} artifactId={artifactId} canDecide={artifact.role === "edit" && artifact.lifecycleState === "active" && !offlineCopyAt} canSuggest={artifact.family === "document" && artifact.role !== "view" && artifact.lifecycleState === "active" && suggestMode} actorId={currentUser?.id} baseVersion={live?.baseVersion} expectedSeq={live?.seq} proposal={suggestionRange} offline={collab.status === "disconnected" || Boolean(offlineCopyAt)} onApplied={refreshArtifact} /></div> : null}
                 {panel === "history" ? <div className="p-3"><OfficeHistory artifactId={artifactId} artifactTitle={artifact.title} currentVersion={artifact.version} canEdit={artifact.role === "edit" && artifact.lifecycleState === "active" && !offlineCopyAt} onRestored={refreshArtifact} onCopied={(copiedId) => { invalidateOfficeList(workspaceId); router.push(`/w/${workspaceId}/office/${copiedId}`); }} /></div> : null}

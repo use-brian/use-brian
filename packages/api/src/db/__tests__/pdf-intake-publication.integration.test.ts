@@ -1,3 +1,4 @@
+import {createOfficeReleaseStore} from '../office-release.js'
 import {createOfficeLiveStore} from '../office-live.js'
 import {intakeTransaction,reservePdfIntake,capturePdfIntakeSource} from '../office-pdf-intake.js'
 import {createDbFileStore,getFileCachePreviewProjection} from '../file-store.js'
@@ -16,13 +17,13 @@ import {createPdfSessionService} from '../../office/pdf-session-service.js'
 import {officePdfSessionRoutes} from '../../routes/office-pdf-sessions.js'
 import {createTestApp} from '../../routes/__tests__/helpers.js'
 import {purgeExpiredPdfSessions,runPdfPurgeBlobWorker} from '../../office/lifecycle-worker.js'
-import {createFlatPdfFixture} from '../../../../core/src/office/__tests__/fixtures/pdf/index.js'
+import {createFlatPdfFixture,createFictionalSignaturePng} from '../../../../core/src/office/__tests__/fixtures/pdf/index.js'
 import type {FilesContext} from '@use-brian/core/workspace-files/api.js'
 const {assertLocalFixture}=await import(new URL('../../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
 await assertLocalFixture()
 const pool=getPool()
 afterAll(async()=>{await getAppPool().end();await pool.end()})
-async function fixture(){
+async function fixture(sourceSensitivity:'internal'|'confidential'='confidential'){
  const workspaceId=randomUUID(),userId=randomUUID(),assistantId=randomUUID(),projectId=randomUUID()
  await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)',[userId])
  await pool.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'PDF intake',$2)",[workspaceId,userId])
@@ -40,7 +41,7 @@ async function fixture(){
  const resolver={forWorkspace:async()=>({gcs:gcs as never,bucket:'fixture',byo:true}),forUri:async()=>gcs as never},audit={append:vi.fn()} as never
  const files=createFilesApi({resolver,store,auditStore:audit}),upload=createChunkedFileUploadService({resolver,filesStore:store,uploadsStore:uploads,auditStore:audit})
  const bytes=Buffer.from(await createFlatPdfFixture()),uploadCtx:FilesContext={workspaceId,userId,assistantId,assistantKind:'primary',clearance:'confidential',
-  writeCompartments:[sourceTeam.compartmentKey!],writeProjectIds:[projectId],writeSensitivity:'confidential'}
+  writeCompartments:[sourceTeam.compartmentKey!],writeProjectIds:[projectId],writeSensitivity:sourceSensitivity}
  const started=await upload.start(uploadCtx,{fileName:'intake.pdf',mime:'application/pdf',sizeBytes:bytes.length})
  blobs.set(chunkedUploadPartKey((await uploads.get(userId,started.uploadId))!,0),bytes)
  const source=await upload.complete(uploadCtx,started.uploadId)
@@ -85,6 +86,136 @@ describe('production PDF upload intake publication',()=>{
   expect((await queryWithRLS(f.userId,'SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user')).rows[0]).toEqual({rolsuper:false,rolbypassrls:false})
   await pool.query("UPDATE workspace_files SET scope_held=true WHERE id=$1",[f.source.id])
   expect((await request(f.app).get(`/api/office/artifacts/${result.body.artifactId}/pdf/source`)).status).toBe(404)
+ })
+ it('keeps every private asset readable when signature admission strengthens the session scope',async()=>{
+  const f=await fixture('internal'),created=await request(f.app).post('/api/office/pdf-sessions').send(f.body)
+  expect(created.status,created.text).toBe(201)
+  const artifactId=created.body.artifactId,before=await f.sessions.get(f.userId,artifactId)
+  expect(before?.sensitivity).toBe('internal')
+  expect((await request(f.app).get(`/api/office/artifacts/${artifactId}/pdf/source`)).status).toBe(200)
+  const sessionId=randomUUID()
+  await pool.query(`INSERT INTO sessions(id,assistant_id,user_id,workspace_id,channel_type,channel_id,context_compartments,context_project_id,context_group_id)
+   VALUES($1,$2,$3,$4,'web',$1::uuid::text,$5,$6,$7)`,[sessionId,f.assistantId,f.userId,f.workspaceId,[f.key],f.projectId,f.sourceTeamId])
+  const png=await createFictionalSignaturePng(),cached=await createDbFileStore().cache({sessionId,fileName:'fictional-qa-mark.png',mimeType:'image/png',content:'data:image/png;base64,'+Buffer.from(png).toString('base64'),
+   sizeBytes:png.length,workspaceId:f.workspaceId,userId:f.userId,assistantId:null,sensitivity:'internal',compartments:[f.key],projectIds:[f.projectId]})
+  const live=await createOfficeLiveStore().get(f.userId,artifactId)
+  const admitted=await f.service.attachSignature({userId:f.userId,artifactId,expectedSeq:live!.seq,source:{kind:'file_cache',id:cached.id}})
+  expect(admitted.signatureResourceId).toBeTruthy()
+  expect((await f.sessions.get(f.userId,artifactId))?.sensitivity).toBe('confidential')
+  expect((await request(f.app).get(`/api/office/artifacts/${artifactId}/pdf/source`)).status).toBe(200)
+  const assets=await f.sessions.listAssets(f.userId,artifactId)
+  for(const asset of assets)expect(await f.files.stat(f.ctx,asset.fileId),asset.role).toMatchObject({ok:true})
+ })
+ it('permits only a monotonic owner scope lift and retains all binding/lifetime identities',async()=>{
+  const f=await fixture('internal'),created=await request(f.app).post('/api/office/pdf-sessions').send(f.body),artifactId=created.body.artifactId
+  expect(created.status,created.text).toBe(201)
+  const lift=async(actor:string,sensitivity:string)=>(await queryWithRLS(actor,"SELECT lift_pdf_session_scope($1,$2,'{}'::text[],'{}'::uuid[]) AS lifted",[artifactId,sensitivity])).rows[0].lifted
+  const other=randomUUID();await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)',[other])
+  await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'owner','confidential')",[f.workspaceId,other])
+  expect(await lift(other,'confidential')).toBe(false)
+  expect((await f.sessions.get(f.userId,artifactId))?.sensitivity).toBe('internal')
+  expect(await lift(f.userId,'confidential')).toBe(true)
+  const identity=async()=>(await pool.query("SELECT to_jsonb(a)-'updated_at' AS root,(SELECT jsonb_agg(to_jsonb(b) ORDER BY file_id) FROM workspace_file_session_bindings b WHERE artifact_id=a.id) AS bindings FROM office_artifacts a WHERE a.id=$1",[artifactId])).rows[0]
+  const before=await identity()
+  expect(await lift(f.userId,'public')).toBe(true)
+  expect(await identity()).toEqual(before)
+  expect((await f.sessions.get(f.userId,artifactId))?.sensitivity).toBe('confidential')
+  expect((await queryWithRLS(f.userId,"UPDATE workspace_file_session_bindings SET bound_scope='{}'::jsonb WHERE artifact_id=$1 RETURNING file_id",[artifactId])).rowCount).toBe(0)
+  await pool.query('UPDATE workspace_files SET scope_held=true WHERE id=$1',[f.source.id])
+  const beforeDenied=await identity()
+  expect(await lift(f.userId,'confidential')).toBe(false)
+  expect(await identity()).toEqual(beforeDenied)
+ })
+ it.each(['current','held-restored'] as const)('repairs an old stronger-parent binding only when its source is still current (%s)',async state=>{
+  const f=await fixture('internal'),created=await request(f.app).post('/api/office/pdf-sessions').send(f.body),artifactId=created.body.artifactId
+  expect(created.status,created.text).toBe(201)
+  await pool.query("UPDATE office_artifacts SET sensitivity='confidential' WHERE id=$1",[artifactId])
+  expect((await request(f.app).get(`/api/office/artifacts/${artifactId}/pdf/source`)).status).toBe(404)
+  if(state==='held-restored'){
+   await pool.query('UPDATE workspace_files SET scope_held=true WHERE id=$1',[f.source.id])
+   await pool.query('UPDATE workspace_files SET scope_held=false WHERE id=$1',[f.source.id])
+  }
+  const repaired=(await queryWithRLS(f.userId,"SELECT lift_pdf_session_scope($1,'confidential','{}'::text[],'{}'::uuid[]) AS lifted",[artifactId])).rows[0].lifted
+  expect(repaired).toBe(state==='current')
+  expect((await request(f.app).get(`/api/office/artifacts/${artifactId}/pdf/source`)).status).toBe(state==='current'?200:404)
+  const labels=(await pool.query("SELECT bound_scope->>'sensitivity' AS sensitivity FROM workspace_file_session_bindings WHERE artifact_id=$1",[artifactId])).rows
+  expect(labels.every(row=>row.sensitivity===(state==='current'?'confidential':'internal'))).toBe(true)
+ })
+ it('keeps linked PDF snapshots and recorded releases private but readable to the current owner',async()=>{
+  const f=await fixture(),created=await request(f.app).post('/api/office/pdf-sessions').send(f.body),artifactId=created.body.artifactId
+  expect(created.status,created.text).toBe(201)
+  const session=(await f.sessions.get(f.userId,artifactId))!
+  expect(await f.files.stat(f.ctx,session.snapshotFileId)).toMatchObject({ok:true})
+  const saved=await f.files.writeBytes({...f.ctx,writeSensitivity:session.sensitivity,writeCompartments:session.compartments,writeProjectIds:session.projectIds},
+   {path:`/office/sessions/${artifactId}/release/fictional-qa.pdf`,bytes:f.bytes,mime:'application/pdf',sensitivity:session.sensitivity,sessionOwned:true})
+  if(!saved.ok)throw new Error('Release fixture write failed')
+  const fileId=saved.value.id
+  await createOfficeReleaseStore().createRelease({userId:f.userId,artifactId,versionId:session.headVersionId,workspaceId:f.workspaceId,action:'export',
+   destination:{sensitivity:session.sensitivity,external:false},receipt:{status:'ready',version:session.headVersion,action:'export',blocks:[],warnings:[],acknowledgedCodes:[]},releasedFileId:fileId})
+  expect(await f.files.stat(f.ctx,fileId)).toMatchObject({ok:true})
+  const allows=async(actor:string,id:string)=>(await queryWithRLS(actor,'SELECT office_canonical_file_scope_allows($1) AS allowed',[id])).rows[0].allowed
+  expect(await allows(f.userId,fileId)).toBe(true)
+  const other=randomUUID();await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)',[other])
+  await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'owner','confidential')",[f.workspaceId,other])
+  expect(await allows(other,fileId)).toBe(false)
+  expect(await f.files.stat({...f.ctx,userId:other},fileId)).toMatchObject({ok:false})
+  await pool.query('UPDATE workspace_files SET scope_held=true WHERE id=$1',[f.source.id])
+  expect(await allows(f.userId,fileId)).toBe(false)
+  await pool.query('UPDATE workspace_files SET scope_held=false WHERE id=$1',[f.source.id])
+  expect(await allows(f.userId,fileId)).toBe(false)
+  expect(await f.files.stat(f.ctx,fileId)).toMatchObject({ok:false})
+ })
+ it('versions source proofs without weakening content, policy or legacy bindings',async()=>{
+  const row={id:randomUUID(),content:'PDF content',storage_uri:'gs://fictional/source.pdf',sensitivity:'internal',compartments:[],scope_version:1,updated_at:'before'}
+  const version=async(value:unknown)=>(await pool.query('SELECT pdf_intake_source_version($1::jsonb) AS version',[JSON.stringify(value)])).rows[0].version
+  const baseline=await version(row)
+  expect(baseline).toMatch(/^pdf-source-v2:[a-f0-9]{64}$/)
+  for(const key of ['embedding','embedding_model_id','embedding_updated_at','embedding_failed_at','embedding_failure_reason','content_hash','updated_at'])
+   expect(await version({...row,[key]:'fictional maintenance'}),key).toBe(baseline)
+  for(const [key,value] of Object.entries({content:'new PDF content',storage_uri:'gs://fictional/replacement.pdf',sensitivity:'confidential',compartments:['team'],scope_version:2,scope_held:true,retracted_at:'2026-01-01'}))
+   expect(await version({...row,[key]:value}),key).not.toBe(baseline)
+  const f=await fixture(),id=randomUUID(),source=await capturePdfIntakeSource(f.userId,f.workspaceId,f.body.source as {kind:'workspace_file';id:string})
+  const legacy=(await pool.query("SELECT encode(sha256(convert_to(to_jsonb(f)::text,'UTF8')),'hex') AS version FROM workspace_files f WHERE id=$1",[f.source.id])).rows[0].version
+  // A pre-upgrade admission keeps its original full-row proof; never silently
+  // rebind an old, already-stale source to the new fingerprint.
+  await pool.query(`INSERT INTO office_artifacts(id,workspace_id,family,mode,title,creator_user_id,owner_user_id,capability_version,sensitivity,compartments,project_ids,visibility_user_ids,default_workspace_role,expires_at,pdf_session_idempotency_key,pdf_intake_state,pdf_intake_sources,pdf_intake_request_hash)
+   VALUES($1,$2,'pdf','session','Legacy PDF',$3,$3,1,'confidential',$4,$5,ARRAY[$3::uuid],'deny',now()+interval '24 hours','legacy-proof','pending',$6::jsonb,$7)`,
+   [id,f.workspaceId,f.userId,[f.key],[f.projectId],JSON.stringify([{...source,version:legacy}]),'a'.repeat(64)])
+  const current=async()=>(await pool.query('SELECT pdf_intake_sources_current($1) AS current',[id])).rows[0].current
+  expect(await current()).toBe(true)
+  await pool.query("UPDATE workspace_files SET embedding_failed_at=now(),embedding_failure_reason='Fictional legacy retry' WHERE id=$1",[f.source.id])
+  expect(await current()).toBe(false)
+ })
+ it.each(['scope_held','sensitivity','title'] as const)('does not revive a PDF source after %s changes and is restored',async column=>{
+  const f=await fixture(),result=await request(f.app).post('/api/office/pdf-sessions').send(f.body)
+  expect(result.status,result.text).toBe(201)
+  const original=(await pool.query(`SELECT ${column} AS value,scope_version FROM workspace_files WHERE id=$1`,[f.source.id])).rows[0]
+  await pool.query(`UPDATE workspace_files SET ${column}=$2 WHERE id=$1`,[f.source.id,column==='scope_held'?true:column==='sensitivity'?'internal':'Fictional changed title'])
+  expect(await createOfficeLiveStore().get(f.userId,result.body.artifactId)).toBeNull()
+  await pool.query(`UPDATE workspace_files SET ${column}=$2 WHERE id=$1`,[f.source.id,original.value])
+  expect(BigInt((await pool.query('SELECT scope_version FROM workspace_files WHERE id=$1',[f.source.id])).rows[0].scope_version)).toBeGreaterThan(BigInt(original.scope_version))
+  expect(await createOfficeLiveStore().get(f.userId,result.body.artifactId)).toBeNull()
+ })
+ it('keeps a published PDF session readable across embedding retries and completions',async()=>{
+  const f=await fixture(),before=await capturePdfIntakeSource(f.userId,f.workspaceId,f.body.source as {kind:'workspace_file';id:string})
+  const result=await request(f.app).post('/api/office/pdf-sessions').send(f.body)
+  expect(result.status,result.text).toBe(201)
+  await pool.query("UPDATE workspace_files SET embedding_failed_at=now(),embedding_failure_reason='Fictional QA retry' WHERE id=$1",[f.source.id])
+  const afterRetry=await capturePdfIntakeSource(f.userId,f.workspaceId,f.body.source as {kind:'workspace_file';id:string})
+  expect(afterRetry.version).toBe(before.version)
+  expect((await request(f.app).get(`/api/office/artifacts/${result.body.artifactId}/pdf/source`)).status).toBe(200)
+  await pool.query("UPDATE workspace_files SET embedding_updated_at=now(),embedding_failed_at=NULL,embedding_failure_reason=NULL,content_hash=$2 WHERE id=$1",[f.source.id,'f'.repeat(64)])
+  expect((await capturePdfIntakeSource(f.userId,f.workspaceId,f.body.source as {kind:'workspace_file';id:string})).version).toBe(before.version)
+  expect(await createOfficeLiveStore().get(f.userId,result.body.artifactId)).not.toBeNull()
+  await pool.query("UPDATE workspace_files SET title='User changed the source' WHERE id=$1",[f.source.id])
+  expect((await request(f.app).get(`/api/office/artifacts/${result.body.artifactId}/pdf/source`)).status).toBe(404)
+ })
+ it('does not mistake an embedding retry during intake for source drift',async()=>{
+  const f=await fixture();let changed=false
+  f.hook(async()=>{if(!changed){changed=true;await pool.query("UPDATE workspace_files SET embedding_failed_at=now(),embedding_failure_reason='Fictional QA retry' WHERE id=$1",[f.source.id])}})
+  const result=await request(f.app).post('/api/office/pdf-sessions').send(f.body)
+  expect(result.status,result.text).toBe(201)
+  expect((await request(f.app).get(`/api/office/artifacts/${result.body.artifactId}/pdf/source`)).status).toBe(200)
  })
  it('keeps partial failure hidden, permits a fresh retry and queues only abandoned assets for cleanup',async()=>{
   const f=await fixture();let count=0

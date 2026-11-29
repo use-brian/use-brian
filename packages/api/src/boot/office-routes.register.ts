@@ -33,6 +33,7 @@ import { readWorkspaceMemberDirectory } from '../db/workspace-member-directory.j
 import { getBrandStore } from '../db/brand-store.js'
 import { deriveOfficeSnapshot } from '../office/release.js'
 import { resolveDurableOfficeAccess, resolveOfficeAccess } from '../office/access.js'
+import { appendCoordinatedOfficeCommand, appendCoordinatedOfficeOfflineCommands, type OfficeCommandWrite } from '../office/coordinated-command.js'
 import { canBootPdfEditingSession, createPdfSessionService } from '../office/pdf-session-service.js'
 import { PDF_SESSION_FILE_METADATA } from '../office/pdf-session-assets.js'
 import { officeJobStreamRoutes, officeJobStreamRead } from '../routes/office-job-stream.js'
@@ -44,9 +45,14 @@ import { createPublishedOfficeTemplateReader } from '../office/published-templat
 import { createOfficeCommentAnchorWriter } from '../office/comment-anchor-storage.js'
 import { createOfficeCommentVersionResolver } from '../office/comment-version.js'
 import { createOfficeImportWorker } from '../office/import-worker.js'
+import { remapSnapshotResources } from '../office/import-resources.js'
+import { remapImportForRecovery } from '../office/import-recovery.js'
+import { scopeEvidenceFromRows } from '@use-brian/agent-runtime/security/context-scope.js'
+import { getWorkspaceFileReadProjection, listOfficeNativeImportSources } from '../db/workspace-files.js'
 import { createOfficeTemplateCompileWorker } from '../office/template-compile-worker.js'
 import { createOfficeGenerationWorker } from '../office/generation-worker.js'
 import { createOfficeRevisionWorker } from '../office/revision-worker.js'
+import { buildOfficeSnapshotWrite } from '../office/snapshot-storage.js'
 import { generateDocumentFromTemplate } from '../office/document-generation.js'
 import { generatePresentationFromTemplate } from '../office/presentation-generation.js'
 import { generateSpreadsheetFromTemplate } from '../office/spreadsheet-generation.js'
@@ -63,7 +69,7 @@ import {
 import { readOfficeProjection } from '../db/office-read-projection.js'
 import { internalOfficeCheckpointRoutes } from '../routes/internal-office-checkpoint.js'
 import {
-  snapshotToYDoc, officeStateVector, encodeOfficeState, type OfficeArtifactSnapshot,
+  snapshotToYDoc, officeStateVector, encodeOfficeState, assertOfficeArtifactSnapshot, type OfficeArtifactSnapshot,
 } from '@use-brian/office-model'
 import { createOfficeSearchProjector } from '../workspace-search/office-projection.js'
 import { queryWithRLS, query } from '../db/client.js'
@@ -90,6 +96,7 @@ export function registerOfficeRoutes(scope: OfficeRoutesScope) {
     officeGenerationStore, officeGenerationAvailable, officeLiveStore, officeService, runWorkers, filesApi,
     structuredDocumentRuntime, getAssistantClearance, officeTemplateStore, officePdfSessionStore, late,
   } = scope
+  const appendCommand = (params: OfficeCommandWrite) => appendCoordinatedOfficeCommand(params, officeLiveStore.appendCommand)
   const officeVersionRuntime = filesApi ? createOfficeVersionRuntime({ files: filesApi, artifacts: officeArtifactStore, replaceLive: replaceLiveOfficeSnapshot }) : null
   late.officeVersionRuntime = officeVersionRuntime
   const readOfficeVersionSnapshot = async (userId: string, artifactId: string, versionId: string) =>
@@ -240,7 +247,7 @@ export function registerOfficeRoutes(scope: OfficeRoutesScope) {
   officePdfSessionReader = pdfSessionAssets as unknown as typeof officePdfSessionReader
   const pdfSessionService = pdfSessionAssets && canBootPdfEditingSession() ? createPdfSessionService({
     sessions: officePdfSessionStore,
-    live: officeLiveStore,
+    live: { ...officeLiveStore, appendCommand },
     assets: pdfSessionAssets,
     async assertWorkspaceMember({ userId, workspaceId }) {
       return Boolean(await getWorkspaceMembershipWithClearanceSystem(userId, workspaceId))
@@ -268,14 +275,84 @@ export function registerOfficeRoutes(scope: OfficeRoutesScope) {
   }) : null
   late.pdfSessionToolRuntime = pdfSessionService
   if (pdfSessionService) app.use('/api/office', requireAuth(env.JWT_SECRET), officePdfSessionRoutes({ service: pdfSessionService }))
+  const saveImportedOfficeResource: Parameters<typeof createOfficeTemplateCompileWorker>[0]['saveImportedResource'] = async ({ userId, workspaceId, assistantId, resource, sourceBinding, scope }) => {
+    const source = await readBoundOfficeFile!({ userId, workspaceId, assistantId, fileId: sourceBinding.fileId })
+    if (!source || !sameOfficeFileBinding(source.binding, sourceBinding)) throw new Error('office_source_changed')
+    const resourceScope = classifyOfficeOutput(scope, { sensitivity: resource.ref.sensitivity, compartments: [], projectIds: [] })
+    const sources = scopeEvidenceFromRows([source.file]).sources
+    if (!filesApi?.writeDerivedBytes || !sources?.length) throw new Error('office_source_unavailable')
+    const saved = await filesApi.writeDerivedBytes({ workspaceId, userId, assistantId, assistantKind: 'standard',
+      writeSensitivity: resourceScope.sensitivity, writeCompartments: resourceScope.compartments, writeProjectIds: resourceScope.projectIds,
+    }, { path: `/imports/office/resources/${randomUUID()}/${resource.ref.hash}`, bytes: resource.bytes, mime: resource.ref.mime, sensitivity: resourceScope.sensitivity },
+    { producer: 'office:import-resource', sources })
+    if (!saved.ok) throw new Error(`Office imported resource save failed: ${saved.error.kind}`)
+    const persisted = await officeTemplateStore.addResource({ userId, workspaceId, kind: 'brand_media', name: resource.sourcePart,
+      fileId: saved.value.id, hash: resource.ref.hash, mime: resource.ref.mime,
+      licence: { name: 'Workspace-uploaded source file' }, embeddingRights: 'allowed', sensitivity: resourceScope.sensitivity,
+    })
+    return { id: persisted.id, bytes: resource.bytes, hash: resource.ref.hash, mime: resource.ref.mime,
+      licence: { name: 'Workspace-uploaded source file' }, embeddingRights: 'allowed' }
+  }
+  const ensureImportedLiveWithoutTransport = async (userId: string, artifactId: string, snapshot: OfficeArtifactSnapshot, version: number, hash: string) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const current = await officeLiveStore.get(userId, artifactId)
+      if (!current) {
+        if (await officeLiveStore.initializeIfMissing({ userId, artifactId, snapshot })) return
+        continue
+      }
+      if (current.baseVersion >= version) return
+      if (createHash('sha256').update(JSON.stringify(current.snapshot)).digest('hex') !== hash
+        || !await officeLiveStore.promoteImportedDraft({ userId, artifactId, expectedSeq: current.seq, version, snapshotHash: hash })) throw new Error('office_import_draft_changed')
+      return
+    }
+    throw new Error('office_import_draft_changed')
+  }
   const officeImportWorker = filesApi ? createOfficeImportWorker({
     store: officeGenerationStore,
     async readSource({ userId, workspaceId, assistantId, fileId }) {
-      const result = await filesApi!.readBytes({ workspaceId, userId, assistantId, assistantKind: 'standard', clearance: 'confidential' }, fileId)
-      if (!result.ok) throw new Error(`Office import source unavailable: ${result.error.kind}`)
-      return result.value.bytes
+      const source = await readBoundOfficeFile!({ workspaceId, userId, assistantId, fileId })
+      if (!source || source.file.userId || source.file.assistantId) throw new Error('office_import_source_unavailable')
+      return source
     },
-    initialize: officeLiveStore.initialize,
+    async publish({ job, snapshot, resources, sourceBinding }) {
+      // Serialized resource IDs are never permission to reuse host media.
+      if (snapshot.resources.some(ref => !resources.some(resource => resource.ref.id === ref.id && resource.ref.hash === ref.hash && resource.ref.mime === ref.mime))) throw new Error('office_import_embedded_resource_unavailable')
+      const artifact = await officeArtifactStore.get(job.initiatedByUserId, job.artifactId)
+      if (!artifact || artifact.workspaceId !== job.workspaceId) throw new Error('office_import_artifact_unavailable')
+      if (artifact.headVersion > 0) {
+        const currentSource = await readBoundOfficeFile!({ userId: job.initiatedByUserId, workspaceId: job.workspaceId, assistantId: job.assistantId, fileId: sourceBinding.fileId })
+        if (!currentSource || currentSource.file.userId || currentSource.file.assistantId || !sameOfficeFileBinding(currentSource.binding, sourceBinding)) throw new Error('office_source_changed')
+        const prior = await officeArtifactStore.getImportPublication({ userId: job.initiatedByUserId, jobId: job.id, artifactId: job.artifactId,
+          sourceFileId: sourceBinding.fileId, sourceVersion: `${sourceBinding.scopeVersion}:${currentSource.bytes.byteLength}`, sourceHash: sourceBinding.hash })
+        if (!prior) throw new Error('office_import_recovery_mismatch')
+        const stored = await readBoundOfficeFile!({ userId: job.initiatedByUserId, workspaceId: job.workspaceId, fileId: prior.snapshotFileId })
+        if (!stored || stored.binding.hash !== prior.snapshotHash) throw new Error('office_import_recovery_mismatch')
+        const immutable = assertOfficeArtifactSnapshot(JSON.parse(new TextDecoder().decode(stored.bytes)))
+        const recovered = remapImportForRecovery(snapshot, resources, immutable)
+        for (const ref of recovered.resources) {
+          const resource = await readOfficeResource!(job.initiatedByUserId, job.workspaceId, ref.id)
+          if (!resource || resource.hash !== ref.hash || resource.mime !== ref.mime) throw new Error('office_import_resource_unavailable')
+        }
+        const live = await officeLiveStore.get(job.initiatedByUserId, job.artifactId)
+        if (artifact.headVersion > prior.version) {
+          // A later accepted checkpoint is evidence the initial import was
+          // installed. Complete the saga without replaying over those edits.
+          if (!live || live.baseVersion < prior.version) throw new Error('office_import_recovery_mismatch')
+          return
+        }
+        const resumed = await replaceLiveOfficeSnapshot(recovered, { expectedVersion: prior.version, canonicalHash: prior.snapshotHash, initialImport: true })
+        if (resumed === 'disabled') await ensureImportedLiveWithoutTransport(job.initiatedByUserId, job.artifactId, recovered, prior.version, prior.snapshotHash)
+        return
+      }
+      const scope = classifyOfficeOutput(artifact, sourceBinding, ...resources.map(resource => ({ sensitivity: resource.ref.sensitivity, compartments: [], projectIds: [] })))
+      if (!await officeArtifactStore.raiseScope({ userId: job.initiatedByUserId, artifactId: job.artifactId, ...scope })) throw new Error('office_projection_changed')
+      const admissions = []
+      for (const resource of resources) admissions.push(await saveImportedOfficeResource({ userId: job.initiatedByUserId, workspaceId: job.workspaceId, assistantId: job.assistantId, resource, sourceBinding, scope }))
+      const source = await readBoundOfficeFile!({ userId: job.initiatedByUserId, workspaceId: job.workspaceId, assistantId: job.assistantId, fileId: sourceBinding.fileId })
+      if (!source || source.file.userId || source.file.assistantId || !sameOfficeFileBinding(source.binding, sourceBinding)) throw new Error('office_source_changed')
+      await commitGeneratedOfficeSnapshot({ job, snapshot: remapSnapshotResources(snapshot, admissions, resources), expectedVersion: 0, kind: 'import', authority: { ...scope, visibilityUserIds: [], sourceHandles: [`file:${sourceBinding.fileId}`] },
+        importSource: { fileId: sourceBinding.fileId, scopeVersion: sourceBinding.scopeVersion, sizeBytes: source.bytes.byteLength, mime: sourceBinding.mime, hash: sourceBinding.hash } })
+    },
     async context({ userId, artifactId, templateVersionId }) {
       const artifact = await officeArtifactStore.get(userId, artifactId)
       if (!artifact) throw new Error('Office import artifact not found')
@@ -296,22 +373,7 @@ export function registerOfficeRoutes(scope: OfficeRoutesScope) {
     initialize: officeLiveStore.initialize,
     getDraftRouting: officeTemplateStore.getDraftRouting,
     saveDraftRouting: officeTemplateStore.saveDraftRouting,
-    async saveImportedResource({ userId, workspaceId, assistantId, resource, sourceBinding, scope }) {
-      const source = await readBoundOfficeFile!({ userId, workspaceId, assistantId, fileId: sourceBinding.fileId })
-      if (!source || !sameOfficeFileBinding(source.binding, sourceBinding)) throw new Error('office_source_changed')
-      const resourceScope = classifyOfficeOutput(scope, { sensitivity: resource.ref.sensitivity, compartments: [], projectIds: [] })
-      const path = `/office/resources/${officeScopePathSegment(resourceScope)}/${resource.ref.hash}`
-      const fileId = await saveClassifiedOfficeFile!({ userId, workspaceId, path, bytes: resource.bytes, mime: resource.ref.mime, hash: resource.ref.hash, scope: resourceScope })
-      const persisted = await officeTemplateStore.addResource({
-        userId, workspaceId, kind: 'brand_media', name: resource.sourcePart, fileId,
-        hash: resource.ref.hash, mime: resource.ref.mime,
-        licence: { name: 'Workspace-uploaded source file' }, embeddingRights: 'allowed', sensitivity: resourceScope.sensitivity,
-      })
-      return {
-        id: persisted.id, bytes: resource.bytes, hash: resource.ref.hash, mime: resource.ref.mime,
-        licence: { name: 'Workspace-uploaded source file' }, embeddingRights: 'allowed',
-      }
-    },
+    saveImportedResource: saveImportedOfficeResource,
     async loadResourceAdmissions({ userId, workspaceId, resourceIds }) {
       return Promise.all(resourceIds.map(async (resourceId) => {
         const resource = await officeTemplateStore.getResource(userId, resourceId)
@@ -342,7 +404,7 @@ export function registerOfficeRoutes(scope: OfficeRoutesScope) {
     appendEvent: officeGenerationStore.appendEvent,
     finish: officeGenerationStore.finish,
   }) : null
-  const commitGeneratedOfficeSnapshot = async (params: { job: import('../db/office-generation.js').OfficeGenerationJobRow; snapshot: OfficeArtifactSnapshot; expectedVersion: number; expectedSeq?: number; kind: 'generation' | 'revision'; authority?: import('@use-brian/core/office/generation/contracts.js').OfficeAuthorityProjection }) => {
+  const commitGeneratedOfficeSnapshot = async (params: { job: import('../db/office-generation.js').OfficeGenerationJobRow; snapshot: OfficeArtifactSnapshot; expectedVersion: number; expectedSeq?: number; kind: 'generation' | 'revision' | 'import'; authority?: import('@use-brian/core/office/generation/contracts.js').OfficeAuthorityProjection; importSource?: NonNullable<Parameters<typeof officeArtifactStore.commitVersion>[0]['importSource']> }) => {
     if(params.kind==='generation' && (params.job.authorityProjection as {creationBinding?:{protocol?:string}})?.creationBinding?.protocol==='office_department_v2') {
       if(!filesResolver || !params.job.leaseToken) throw new Error('Office storage or lease unavailable')
       return publishDepartmentOfficeSnapshot({job:params.job,leaseToken:params.job.leaseToken,snapshot:params.snapshot,resolver:filesResolver,
@@ -386,20 +448,16 @@ export function registerOfficeRoutes(scope: OfficeRoutesScope) {
       compartments,
       projectIds,
     })) throw new Error('Office classification could not be persisted')
-    const fileContext = {
-      workspaceId: params.job.workspaceId,
-      userId: params.job.initiatedByUserId,
-      assistantKind: 'standard' as const,
-      clearance: 'confidential' as const,
-      writeCompartments: compartments,
-      writeProjectIds: projectIds,
-    }
-    const saved = await filesApi.writeBytes(fileContext, {
-      path: `/office/artifacts/${params.job.artifactId}/versions/${params.expectedVersion + 1}-${hash}.json`,
-      bytes,
-      mime: 'application/json',
-      sensitivity: 'confidential',
+    // Scope may have risen since the job was captured. Retain that complete
+    // current high-water mark; never widen the invocation's read ceiling to save.
+    const artifact = await officeArtifactStore.get(params.job.initiatedByUserId, params.job.artifactId)
+    if (!artifact || artifact.workspaceId !== params.job.workspaceId || artifact.headVersion !== params.expectedVersion
+      || artifact.lifecycleState !== 'active') throw new Error('Office snapshot authority changed')
+    const { context: fileContext, request } = buildOfficeSnapshotWrite({
+      userId: params.job.initiatedByUserId, artifact,
+      expectedVersion: params.expectedVersion, hash, bytes,
     })
+    const saved = await filesApi.writeBytes(fileContext, request)
     if (!saved.ok) throw new Error(`Office snapshot save failed: ${saved.error.kind}`)
     const committed = await officeArtifactStore.commitVersion({
       userId: params.job.initiatedByUserId,
@@ -411,19 +469,21 @@ export function registerOfficeRoutes(scope: OfficeRoutesScope) {
       operationClock: officeStateVector(snapshotToYDoc(params.snapshot)),
       schemaVersion: params.snapshot.schemaVersion,
       capabilityVersion: params.snapshot.capabilityVersion,
-      origin: params.kind === 'generation' ? 'generation' : 'ai',
-      authorType: params.job.assistantId ? 'assistant' : 'system',
-      authorAssistantId: params.job.assistantId ?? undefined,
-      summary: params.kind === 'generation' ? 'Office artifact generated' : 'Brian revision',
-      checkpointKind: params.kind,
+      origin: params.kind === 'import' ? 'import' : params.kind === 'generation' ? 'generation' : 'ai',
+      authorType: params.kind === 'import' ? 'import' : params.job.assistantId ? 'assistant' : 'system',
+      authorAssistantId: params.kind === 'import' ? undefined : params.job.assistantId ?? undefined,
+      summary: params.kind === 'import' ? 'Office file imported' : params.kind === 'generation' ? 'Office artifact generated' : 'Brian revision',
+      checkpointKind: params.kind === 'import' ? 'named' : params.kind,
+      importSource: params.importSource,
     })
     if (!committed) {
       await filesApi.delete(fileContext, saved.value.id).catch(() => undefined)
       throw new Error('Office snapshot version conflict')
     }
-    const liveResult = await replaceLiveOfficeSnapshot(params.snapshot, { expectedVersion: committed.version, canonicalHash: hash })
+    const liveResult = await replaceLiveOfficeSnapshot(params.snapshot, { expectedVersion: committed.version, canonicalHash: hash, ...(params.kind === 'import' ? { initialImport: true } : {}) })
     if (liveResult === 'disabled') {
-      await officeLiveStore.initialize({ userId: params.job.initiatedByUserId, artifactId: params.job.artifactId, snapshot: params.snapshot })
+      if (params.kind === 'import') await ensureImportedLiveWithoutTransport(params.job.initiatedByUserId, params.job.artifactId, params.snapshot, committed.version, hash)
+      else await officeLiveStore.initialize({ userId: params.job.initiatedByUserId, artifactId: params.job.artifactId, snapshot: params.snapshot })
     }
     return committed
   }
@@ -733,7 +793,7 @@ export function registerOfficeRoutes(scope: OfficeRoutesScope) {
     resolveAccess: resolveOfficeAccess,
     resolveCollaborationAccess: resolveDurableOfficeAccess,
     getSnapshot: officeLiveStore.get,
-    appendCommand: officeLiveStore.appendCommand,
+    appendCommand,
     listThreads: officeCommentStore.listThreads,
     getThreadContext: officeCommentStore.getThreadContext,
     getMessageContext: officeCommentStore.getMessageContext,
@@ -774,6 +834,33 @@ export function registerOfficeRoutes(scope: OfficeRoutesScope) {
   }))
   app.use('/api/office', requireAuth(env.JWT_SECRET), officeImportRoutes({
     available: () => Boolean(officeImportWorker),
+    getJob: officeGenerationStore.get,
+    retryImport: officeGenerationStore.retryImport,
+    async listSources({ userId, workspaceId }) {
+      if (!filesApi) return null
+      const membership = await getWorkspaceMembershipWithClearanceSystem(userId, workspaceId)
+      if (!membership) return null
+      const clearance = membership.role === 'owner' || membership.role === 'admin' ? 'confidential' as const : membership.clearance
+      const context = { userId, workspaceId, assistantId: null, assistantKind: 'standard' as const, clearance }
+      const mimes = new Set(['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'])
+      const candidates = await listOfficeNativeImportSources({ ...context, assistantId: userId })
+      const files = []
+      for (const candidate of candidates) {
+        const projection = await getWorkspaceFileReadProjection({ ...context, assistantId: userId }, candidate.id)
+        if (!projection || projection.validForMs <= 0) continue
+        const file = projection.file
+        if (file.workspaceId !== workspaceId || file.userId || file.assistantId || !mimes.has(file.mime)) continue
+        files.push({ id: file.id, name: file.name, title: file.title, mime: file.mime, sensitivity: file.sensitivity })
+      }
+      return files
+    },
+    async getSource({ userId, workspaceId, fileId }) {
+      const membership = await getWorkspaceMembershipWithClearanceSystem(userId, workspaceId)
+      if (!membership) return null
+      const clearance = membership.role === 'owner' || membership.role === 'admin' ? 'confidential' as const : membership.clearance
+      const projection = await getWorkspaceFileReadProjection({ userId, workspaceId, assistantId: userId, assistantKind: 'standard', clearance }, fileId)
+      return projection && projection.validForMs > 0 ? projection.file : null
+    },
     createShell: officeArtifactStore.createShell,
     deleteEmptyShell: officeArtifactStore.deleteEmptyShell,
     createJob: officeGenerationStore.create,
@@ -980,7 +1067,7 @@ export function registerOfficeRoutes(scope: OfficeRoutesScope) {
     upsert: officeReleaseStore.upsertOfflinePackage,
     getPackage: officeReleaseStore.getOfflinePackage,
     resolveAccess: resolveDurableOfficeAccess,
-    syncCommands: officeLiveStore.appendOfflineCommands,
+    syncCommands: params => appendCoordinatedOfficeOfflineCommands(params, officeLiveStore.appendOfflineCommands),
     async createRecovery({ userId, artifactId, sourceVersionId, title, snapshot: sourceSnapshot }) {
       const [artifact, access, sourceVersion] = await Promise.all([
         officeArtifactStore.get(userId, artifactId),

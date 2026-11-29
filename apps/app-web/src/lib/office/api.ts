@@ -560,3 +560,28 @@ export function getOfficeClassification(artifactId:string):Promise<OfficeClassif
 export function restrictOfficeClassification(artifactId:string,input:{expectedRevision:string;departmentId?:string;sensitivity:OfficeClassification["sensitivity"]}):Promise<OfficeClassification> {
   return metadata<OfficeClassification>(`artifacts/${encodeURIComponent(artifactId)}/classification`,"office_classification_failed",value=>value,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
 }
+
+/** Only current-readable, non-private workspace Office sources are returned. */
+export type OfficeImportSource = { id: string; name: string; title: string | null; mime: string; sensitivity: "public" | "internal" | "confidential" };
+export function officeImportFamily(mime: string): Exclude<OfficeFamily, "pdf"> | null {
+  switch (mime) {
+    case "application/vnd.openxmlformats-officedocument.wordprocessingml.document": return "document";
+    case "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": return "spreadsheet";
+    case "application/vnd.openxmlformats-officedocument.presentationml.presentation": return "presentation";
+    default: return null;
+  }
+}
+export async function listOfficeImportSources(workspaceId: string): Promise<OfficeImportSource[]> {
+  const body = await json<{ files: OfficeImportSource[] }>(await authFetch(`${API_URL}/api/office/import-sources?${new URLSearchParams({ workspaceId })}`, { cache: "no-store" }), "office_import_sources_failed");
+  return body.files.filter(file => officeImportFamily(file.mime) !== null);
+}
+export async function importOfficeArtifact(input: { workspaceId: string; assistantId: string; family: Exclude<OfficeFamily, "pdf">; sourceFileId: string; title: string; sensitivity?: "public" | "internal" | "confidential"; idempotencyKey: string; templateVersionId?: string }): Promise<{ artifactId: string; jobId: string }> {
+  return json(await authFetch(`${API_URL}/api/office/imports`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }), "office_import_failed");
+}
+
+/** Requeue the original import; the server rechecks source access and actor ownership. */
+export async function retryOfficeImport(jobId: string): Promise<{ artifactId: string; jobId: string }> {
+  return json(await authFetch(`${API_URL}/api/office/imports/${encodeURIComponent(jobId)}/retry`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+  }), "office_import_retry_failed");
+}

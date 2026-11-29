@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const net = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock("@/lib/auth-fetch", () => ({ authFetch: (...args: unknown[]) => net.fetch(...args) }));
 
-import { _resetOfficeJobStreams, applyOfficeJobFrame, awaitOfficeJob, readOfficeJobStream, subscribeOfficeJobStream } from "../job-stream";
+import { _resetOfficeJobStreams, refreshOfficeJobStream, applyOfficeJobFrame, awaitOfficeJob, readOfficeJobStream, subscribeOfficeJobStream } from "../job-stream";
 import { officeEventLabel, officeJobStateLabel } from "../job-labels";
 import { en } from "@/lib/i18n/dictionaries/en";
 
@@ -93,6 +93,33 @@ describe("[COMP:app-web/office-job-stream] stream client", () => {
     expect(readOfficeJobStream(JOB).ended).toBe("done");
     expect(net.fetch).toHaveBeenCalledTimes(1);
     off();
+  });
+
+  it("refreshes a terminal same-ID job for every subscriber and ignores old frames", async () => {
+    const first = sse([["job", job("failed")], ["event", event(4)], ["done", {}]]);
+    const next = sse([["job", job("queued")], ["event", event(1)]]);
+    net.fetch.mockResolvedValueOnce(first.response).mockResolvedValueOnce(next.response);
+    const listener = vi.fn();
+    const off = subscribeOfficeJobStream(JOB, listener);
+    const other = subscribeOfficeJobStream(JOB, () => undefined);
+    await flush();
+    expect(readOfficeJobStream(JOB).ended).toBe("done");
+    refreshOfficeJobStream(JOB);
+    expect(readOfficeJobStream(JOB)).toMatchObject({ job: null, ended: null });
+    await flush();
+    expect(net.fetch).toHaveBeenCalledTimes(2);
+    expect(net.fetch.mock.calls[1][1].headers).toEqual({});
+    expect(readOfficeJobStream(JOB).job?.status).toBe("queued");
+    expect(readOfficeJobStream(JOB).events.map(row => row.seq)).toEqual([1]);
+    next.push("job", job("running"));
+    await flush();
+    expect(readOfficeJobStream(JOB).job?.status).toBe("running");
+    next.push("job", job("completed"));
+    next.push("done", {});
+    await flush();
+    expect(readOfficeJobStream(JOB).ended).toBe("done");
+    expect(listener).toHaveBeenCalled();
+    off(); other();
   });
 
   it("clears the job on revoked and on a 404, and stops", async () => {

@@ -281,7 +281,8 @@ const templateTextStyle = (fontSizePt: number, bold = false) => ({
  * template compilation and publish as an admitted immutable version. */
 export function guidedTemplateSnapshot(params: { artifactId: string; workspaceId: string; family: 'document' | 'presentation' | 'spreadsheet'; title: string; guidance: string; canonicalWebsite?: string }): DurableOfficeSnapshot {
   const base = blankTemplateSnapshot(params)
-  const guidance = params.guidance.trim().replace(/\s+/g, ' ').slice(0, 480)
+  // Usage guidance belongs to registry metadata, not fixed content that would
+  // leak authoring instructions into every generated document or worksheet.
   const website = params.canonicalWebsite?.trim()
   if (base.family === 'document') {
     return {
@@ -291,9 +292,8 @@ export function guidedTemplateSnapshot(params: { artifactId: string; workspaceId
         footer: website ? [{ id: randomUUID(), text: website, style: templateTextStyle(9) }] : section.footer,
         nodes: [
           { id: randomUUID(), kind: 'heading', level: 1, styleName: 'Heading 1', runs: [{ id: randomUUID(), text: params.title, style: templateTextStyle(28, true) }] },
-          { id: randomUUID(), kind: 'paragraph', styleName: 'Body', alignment: 'start', runs: [{ id: randomUUID(), text: guidance, style: templateTextStyle(11) }] },
-          { id: randomUUID(), kind: 'heading', level: 2, styleName: 'Heading 2', runs: [{ id: randomUUID(), text: 'Section heading', style: templateTextStyle(18, true) }] },
-          { id: randomUUID(), kind: 'paragraph', styleName: 'Body', alignment: 'start', runs: [{ id: randomUUID(), text: 'Replace this text with content for the artifact.', style: templateTextStyle(11) }] },
+          { id: randomUUID(), kind: 'heading', level: 2, styleName: 'Heading 2', runs: [{ id: randomUUID(), text: 'Content', style: templateTextStyle(18, true) }] },
+          { id: randomUUID(), kind: 'paragraph', styleName: 'Body', alignment: 'start', runs: [{ id: randomUUID(), text: '{{CONTENT}}', style: templateTextStyle(11) }] },
         ],
       } : section),
     }
@@ -306,13 +306,12 @@ export function guidedTemplateSnapshot(params: { artifactId: string; workspaceId
         ...sheet,
         cells: [
           { id: randomUUID(), address: 'A1', valueType: 'string', value: params.title, style: { font: { family: 'Arial', sizePt: 18, bold: true, italic: false, underline: false, strike: false, color: '#131A24' } }, locked: false },
-          { id: randomUUID(), address: 'A3', valueType: 'string', value: guidance, style: { font: { family: 'Arial', sizePt: 10, bold: false, italic: false, underline: false, strike: false, color: '#526577' }, alignment: { wrapText: true, textRotation: 0, indent: 0 } }, locked: false },
           ...(website ? [{ id: randomUUID(), address: 'A4', valueType: 'string' as const, value: website, style: { font: { family: 'Arial', sizePt: 9, bold: false, italic: false, underline: false, strike: false, color: '#526577' } }, locked: true }] : []),
           { id: randomUUID(), address: 'A6', valueType: 'string', value: 'Content', style: { font: { family: 'Arial', sizePt: 10, bold: true, italic: false, underline: false, strike: false, color: '#131A24' } }, locked: true },
           { id: randomUUID(), address: 'B6', valueType: 'string', value: '{{CONTENT}}', style: { font: { family: 'Arial', sizePt: 10, bold: false, italic: false, underline: false, strike: false, color: '#131A24' }, alignment: { wrapText: true, textRotation: 0, indent: 0 } }, locked: false },
         ],
         columnDimensions: [{ index: 1, widthChars: 18, hidden: false }, { index: 2, widthChars: 42, hidden: false }],
-        rowDimensions: [{ index: 1, heightPt: 28, hidden: false }, { index: 3, heightPt: 42, hidden: false }, ...(website ? [{ index: 4, heightPt: 18, hidden: false }] : []), { index: 6, heightPt: 42, hidden: false }],
+        rowDimensions: [{ index: 1, heightPt: 28, hidden: false }, ...(website ? [{ index: 4, heightPt: 18, hidden: false }] : []), { index: 6, heightPt: 42, hidden: false }],
       }],
     }
   }
@@ -330,7 +329,7 @@ export function guidedTemplateSnapshot(params: { artifactId: string; workspaceId
       id: randomUUID(), title: 'Title', masterId, layoutId, notes: [],
       objects: [
         { id: titleId, kind: 'text', geometry: { xPt: 72, yPt: 150, widthPt: 816, heightPt: 72, rotationDeg: 0 }, locked: false, alignment: 'center', verticalAlignment: 'middle', runs: [{ id: randomUUID(), text: params.title, style: templateTextStyle(34, true) }] },
-        { id: subtitleId, kind: 'text', geometry: { xPt: 144, yPt: 240, widthPt: 672, heightPt: 90, rotationDeg: 0 }, locked: false, alignment: 'center', verticalAlignment: 'top', runs: [{ id: randomUUID(), text: guidance, style: templateTextStyle(16) }] },
+        { id: subtitleId, kind: 'text', geometry: { xPt: 144, yPt: 240, widthPt: 672, heightPt: 90, rotationDeg: 0 }, locked: false, alignment: 'center', verticalAlignment: 'top', runs: [{ id: randomUUID(), text: '', style: templateTextStyle(16) }] },
         ...(website && websiteId ? [{ id: websiteId, kind: 'text' as const, geometry: { xPt: 144, yPt: 492, widthPt: 672, heightPt: 20, rotationDeg: 0 }, locked: true, alignment: 'center' as const, verticalAlignment: 'middle' as const, runs: [{ id: randomUUID(), text: website, style: templateTextStyle(9) }] }] : []),
       ],
       readingOrder: [titleId, subtitleId, ...(websiteId ? [websiteId] : [])],
@@ -338,7 +337,7 @@ export function guidedTemplateSnapshot(params: { artifactId: string; workspaceId
       id: randomUUID(), title: 'Content', masterId, layoutId, notes: [],
       objects: [
         { id: contentTitleId, kind: 'text', geometry: { xPt: 60, yPt: 42, widthPt: 840, heightPt: 54, rotationDeg: 0 }, locked: false, alignment: 'start', verticalAlignment: 'middle', runs: [{ id: randomUUID(), text: 'Section title', style: templateTextStyle(26, true) }] },
-        { id: contentBodyId, kind: 'text', geometry: { xPt: 72, yPt: 132, widthPt: 816, heightPt: 300, rotationDeg: 0 }, locked: false, alignment: 'start', verticalAlignment: 'top', runs: [{ id: randomUUID(), text: 'Replace this text with the main ideas, evidence, and visuals for the artifact.', style: templateTextStyle(18) }] },
+        { id: contentBodyId, kind: 'text', geometry: { xPt: 72, yPt: 132, widthPt: 816, heightPt: 300, rotationDeg: 0 }, locked: false, alignment: 'start', verticalAlignment: 'top', runs: [{ id: randomUUID(), text: '', style: templateTextStyle(18) }] },
       ],
       readingOrder: [contentTitleId, contentBodyId],
     }],

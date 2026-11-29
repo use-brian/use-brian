@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { createSendFileTool } from '../send-file.js'
+import { bindScopeSource } from '@use-brian/agent-runtime/security/source-evidence.js'
 import {
   AttachmentCollector,
   MAX_ATTACHMENTS_PER_TURN,
@@ -93,7 +94,7 @@ describe('[COMP:files/send-file] sendFile', () => {
     const result = await tool.execute({ file: '/reports/q1.md', caption: 'Q1 recap' }, ctx)
 
     expect(result.isError).toBeUndefined()
-    expect(result.data).toContain('Attached /reports/q1.md')
+    expect(result.data).toContain('Prepared /reports/q1.md')
     expect(collector.list()).toEqual([
       {
         fileId: '00000000-0000-0000-0000-000000000001',
@@ -105,6 +106,50 @@ describe('[COMP:files/send-file] sendFile', () => {
         caption: 'Q1 recap',
       },
     ])
+  })
+
+  it.each(['web', 'telegram'])('retains the authoritative file source for native attachment publication on %s', async channelType => {
+    const workspaceId = '00000000-0000-4000-8000-000000000002'
+    const source = { resourceKind: 'workspace_file' as const, resourceId: '00000000-0000-4000-8000-000000000001', version: '7', workspaceId, userId: null, assistantId: null, sensitivity: 'internal' as const, compartments: ['team:qa'], projectIds: [] }
+    const file = bindScopeSource(fakeFile({ id: source.resourceId, workspaceId, scopeVersion: '7', compartments: source.compartments }), source)
+    const collector = new AttachmentCollector(), tool = createSendFileTool(statOnlyApi(file))
+    const context = makeContext({ workspaceId, channelType, outboundAttachments: collector })
+    const result = await tool.execute({ file: file.id }, context)
+    expect(result.isError).toBeUndefined()
+    expect(result.scopeEvidence?.sources).toEqual([source])
+    expect(collector.list()).toHaveLength(1)
+    const duplicate = await tool.execute({ file: file.id }, context)
+    expect(duplicate.scopeEvidence?.sources).toEqual([source])
+    expect(collector.list()).toHaveLength(1)
+  })
+
+  it('prepares both export formats in one bounded call', async () => {
+    const files = [fakeFile(), fakeFile({ id: '00000000-0000-0000-0000-000000000002', path: '/reports/q1.pdf', name: 'q1.pdf', mime: 'application/pdf' })]
+    const api = { ...statOnlyApi(null), stat: async (_ctx: unknown, id: string) => ({ ok: true as const, value: files.find(f => f.id === id)! }) }
+    const collector = new AttachmentCollector()
+    const result = await createSendFileTool(api).execute({ file: files.map(f => f.id), caption: 'QA report' }, makeContext({ outboundAttachments: collector }))
+    expect(result.isError).toBeUndefined()
+    expect(collector.list().map(f => f.fileId)).toEqual(files.map(f => f.id))
+    expect(String(result.data)).toContain('only after reply validation')
+  })
+
+  it('does not partly register a batch when one file is forbidden on the channel', async () => {
+    const files = [fakeFile(), fakeFile({ id: '00000000-0000-0000-0000-000000000002', sensitivity: 'confidential' })]
+    const api = { ...statOnlyApi(null), stat: async (_ctx: unknown, id: string) => ({ ok: true as const, value: files.find(f => f.id === id)! }) }
+    const collector = new AttachmentCollector()
+    const result = await createSendFileTool(api).execute({ file: files.map(f => f.id) }, makeContext({ outboundAttachments: collector }))
+    expect(result.isError).toBe(true)
+    expect(collector.list()).toEqual([])
+  })
+
+  it('does not partly register a batch exceeding the remaining reply capacity', async () => {
+    const collector = new AttachmentCollector()
+    for (let n = 0; n < 4; n++) collector.note({ fileId: `old-${n}`, workspaceId: 'ws-1', path: '/old', name: 'old', mime: 'text/plain', sizeBytes: 1 })
+    const files = [fakeFile(), fakeFile({ id: '00000000-0000-0000-0000-000000000002' })]
+    const api = { ...statOnlyApi(null), stat: async (_ctx: unknown, id: string) => ({ ok: true as const, value: files.find(f => f.id === id)! }) }
+    const result = await createSendFileTool(api).execute({ file: files.map(f => f.id) }, makeContext({ outboundAttachments: collector }))
+    expect(result.isError).toBe(true)
+    expect(collector.count).toBe(4)
   })
 
   it('errors honestly when no collector is on the context (no delivery surface)', async () => {
@@ -269,7 +314,7 @@ describe('[COMP:files/send-file] sendFile', () => {
     await tool.execute({ file: '/reports/q1.md' }, ctx)
     const dup = await tool.execute({ file: '/reports/q1.md' }, ctx)
     expect(dup.isError).toBeUndefined()
-    expect(String(dup.data)).toContain('already attached')
+    expect(String(dup.data)).toContain('already prepared')
     expect(collector.count).toBe(1)
 
     // Fill to the cap with distinct files, then expect a cap error.

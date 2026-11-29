@@ -818,6 +818,20 @@ export async function searchWorkspaceFiles(
   return result.rows.map(toIndexRow)
 }
 
+/** Explicit Office file chooser, not brain retrieval: include authorized
+ * /doc upload originals without adding them to the workspace knowledge index. */
+export async function listOfficeNativeImportSources(ctx: AccessContext): Promise<WorkspaceFileIndexRow[]> {
+  const ap = buildAccessPredicate(ctx, { startIdx: 1 })
+  const result = await queryWithRLS<IndexRow>(ctx.userId, `
+    SELECT ${INDEX_SELECT} FROM workspace_files
+     WHERE (${ap.sql}) AND purpose='operational' AND valid_to IS NULL AND retracted_at IS NULL
+       AND user_id IS NULL AND assistant_id IS NULL
+       AND mime=ANY($${ap.nextIdx}::text[])
+     ORDER BY updated_at DESC,id DESC LIMIT 50
+  `, [...ap.params, ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.openxmlformats-officedocument.presentationml.presentation']])
+  return result.rows.map(toIndexRow)
+}
+
 export async function listWorkspaceFilesIndexRanked(
   ctx: AccessContext,
   limit: number,
