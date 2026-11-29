@@ -10,7 +10,7 @@ import {getApplicationExecutionBinding} from '../application-platform/execution-
 import {getAppPool,rlsGucSettings,runWithAgentAccess} from '../db/client.js'
 import {usesPrivateResponderTranscript} from '../db/private-transcript.js'
 import {conversationRecordSourceSchema,parseTurnConversationRecord,type ConversationRecord} from '../db/conversation-record.js'
-import {captureSessionAuthority} from './authority-lease.js'
+import {captureSessionAuthority,supportsSessionAuthorityCapture} from './authority-lease.js'
 import {assertScopeEvidenceFitsCeiling} from './caller-evidence.js'
 import {sessionAuthorityFactsParameters,type SessionAuthorityFactsInput} from './session-authority-facts.js'
 
@@ -34,6 +34,7 @@ function eligible(execution:ExecutionContext):boolean{
   &&ownership.kind==='workspace'&&ownership.workspaceId===security.access.workspaceId
   &&security.access.assistantId===execution.assistant.id&&!surface.systemRead&&!surface.clientSelfMemory
   &&!security.access.systemRead&&!getApplicationExecutionBinding(execution)
+  &&supportsSessionAuthorityCapture(security.authority)
   &&security.authority.snapshotNativeSessionCredential?.()?.userId===security.access.userId
 }
 export function nativeTurnAuthorityParameters(execution:ExecutionContext,input:SessionAuthorityFactsInput){
