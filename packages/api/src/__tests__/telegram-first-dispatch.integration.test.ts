@@ -40,7 +40,7 @@ import { createDbKnowledgeStore, type KnowledgeStore } from '../db/knowledge-sto
 import { createDbLinkedAccountStore } from '../db/linked-accounts.js'
 import { createDbMemoryStore } from '../db/memory-store.js'
 import { writeSessionMessageAnnotation } from '../db/session-message-annotations.js'
-import { addSessionMessage, findOrCreateSession, readSessionMessageScopeSource } from '../db/sessions.js'
+import { addSessionMessage, findOrCreateSession, readSessionById, readSessionMessageScopeSource } from '../db/sessions.js'
 import * as verifiedChannelRecord from '../db/verified-channel-record.js'
 import { createDecisionRuntime } from '../decision-runtime.js'
 import { telegramByoRoutes } from '../routes/telegram-byo.js'
@@ -434,6 +434,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { title: 'records Codex timeout phases without copying provider text', phase: 'knowledge-codex-timeout', incomingId: 4313 },
     { title: 'compact Knowledge refuses a Telegram parent-chat retry when the approved topic disappears', phase: 'knowledge-topic-missing', incomingId: 4307 },
     { title: 'compact Knowledge withholds a Telegram group reply if the hit is held after admission', phase: 'knowledge-source-held', incomingId: 4306 },
+    { title: 'delivers an explicit full-history retry after a public search fails during concurrent transactions',
+      phase: 'history-retry-search-failed', incomingId: 5153 },
   ] as const
   const namedScenarios = scenarios.map(scenario => [
     dispatchAcceptance ? `${scenario.title} [scenario:${scenario.phase}]` : scenario.title,
@@ -445,7 +447,30 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const isFullReply = phase === 'full-reply'
     const mixedUrlTimeout = phase === 'history-web-timeout'
     const mixedThenFull = phase === 'history-web-full'
-    const mixedHistoryLookup = phase === 'history-web-parallel' || mixedThenFull || mixedUrlTimeout
+    const historyRetry = phase === 'history-retry-search-failed'
+    const mixedHistoryLookup = phase === 'history-web-parallel' || mixedThenFull || mixedUrlTimeout || historyRetry
+    if (historyRetry && denseFullHistory) {
+      const session = (await readSessionById(sessionId))!
+      const execution = () => recording.fixture.execution(ownerId, session, {
+        kind: 'attended', principal: { kind: 'workspace_member', userId: ownerId, authenticationKind: 'verified_channel' },
+      })
+      const captured = await conversationStore.readAdmittedSessionQuery({ sessionId, throughSequence: 350, topicThroughSequence: 0,
+        authority: { execution: await execution(), accumulator: new ContextScopeAccumulator() } })
+      const sources = boundScopeSources(captured)
+      expect(sources.filter(source => source.resourceKind === 'application_field')).toHaveLength(352)
+      const { rows: annotatedMessages } = await pool.query<{ id: string }>(`SELECT m.id FROM session_messages m
+        WHERE m.session_id=$1 AND m.role='user' AND m.sequence_num>256
+          AND NOT EXISTS(SELECT FROM session_context_scope_revisions r WHERE r.session_id=m.session_id
+            AND r.parent_kind='message_annotation' AND r.parent_id=m.id)
+        ORDER BY m.sequence_num LIMIT 36`, [sessionId])
+      expect(annotatedMessages).toHaveLength(36)
+      for (const { id } of annotatedMessages) {
+        const authority = { execution: await execution(), accumulator: new ContextScopeAccumulator({ sources }) }
+        const classification = bindScopeSources({ topic_label: 'Calibration', state: 'continue' as const, confidence: 1 }, sources)
+        expect(await writeSessionMessageAnnotation({ sessionId, messageId: id, classification, replyToText: null, authority })).not.toBeNull()
+      }
+      console.info('[Telegram retry ancestry]', { revisions: annotatedMessages.length, sourcesPerRevision: sources.length })
+    }
     const isFullHistory = isFullReply || phase === 'full-attachment'
     const hasAttachment = phase === 'recent-attachment' || phase === 'full-attachment'
     const quotedLookup = phase === 'quoted-url' || phase === 'quoted-url-full'
@@ -484,7 +509,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     }
     if (isRecent) {
       const recentRows = isPagination ? [...paginationOlder, ...paginationNewer] : recentThenFull || mixedHistoryLookup
-        ? [...Array.from({length:8},(_,index)=>`Fictional intervening observatory note ${index+1}.`),recentMarker]
+        ? [...Array.from({length:historyRetry ? 16 : 8},(_,index)=>`Fictional intervening observatory note ${index+1}.`),recentMarker]
         : [recentMarker,withheldRecentMarker]
       for (const [index,text] of recentRows.entries()) {
         const providerMessageId = String(incomingId*100+index)
@@ -526,7 +551,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     // Unique target per sample so URL cache hits cannot stand in for tool execution.
     const lookupUrl = 'https://observatory.example.invalid/admission?receipt=' + incomingId
     const lookupReply = 'Three tickets cost 37.50 credits. ' + lookupUrl
-    const mixedReply = mixedUrlTimeout
+    const mixedReply = historyRetry ? `${reply} I could not verify the public claim.` : mixedUrlTimeout
       ? `Our plan was ${recentMarker}. I found the admission page, but couldn’t verify the current price. ${lookupUrl}`
       : `Our plan was ${recentMarker}. General admission is 12.50 credits per person. ${lookupUrl}`
     const lookupSteps = [
@@ -586,7 +611,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const telegramSender = phase === 'member' || unlinkBeforeNextPage ? otherMember
       : phase === 'unlinked' || phase === 'lookup-guest' || standaloneGuest ? unlinkedSender : sender
     const choice = 'Use our earlier calibration decision'
-    const authored = phase === 'choice' ? '1' : isMail ? mailQuestion
+    const authored = historyRetry ? 'Could you try again?' : phase === 'choice' ? '1' : isMail ? mailQuestion
       : mixedHistoryLookup ? 'What observing plan did we settle on, and what is general admission per person? Please give me the source.' : isLookup ? lookupQuestion
       : standaloneLookup || standaloneGuest ? standaloneKnowledgeQuestion : isKnowledge ? knowledgeQuestion
       : quotedLookup ? 'Does this link confirm the admission price?' : isRecentQuote || isFullReply ? 'Can you confirm that decision?' : isPagination ? paginationQuestion : isRecent ? 'What was our latest observing decision?' : question
@@ -608,6 +633,10 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     let historyReplyTarget: { chatId: string; topicId?: number } | undefined
     let historyToolRequestedAt: number | undefined
     let historyContinuationMs: number | undefined
+    let snapshotChurn: Promise<void> | undefined
+    let stopSnapshotChurn = false
+    let snapshotCommits = 0
+    let fullCapture: { elapsedMs: number; concurrentCommits: number; sqlstate?: string } | undefined
     const mixedTimeline: Array<{ event: string; atMs: number }> = []
     const markMixed = (event: string) => { if (mixedHistoryLookup) mixedTimeline.push({ event, atMs: performance.now() - ingress }) }
     async function mixedAnalytics() {
@@ -623,6 +652,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         verificationFailure: metrics?.verification_failure, verificationPhase: metrics?.verification_phase,
         diagnostic: metrics?.denial_diagnostic, recentReads: metrics?.context_recent_text_count,
         recentReadMs: metrics?.context_recent_text_ms, discoveryReads: metrics?.context_discovery_count ?? 0,
+        ...(historyRetry ? { fullCapture } : {}),
       }))
       return outcome
     }
@@ -784,6 +814,35 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           for (const part of parts) {
             const id = (part as ReturnType<typeof contextCall>).functionCall?.id
             if (id) pageRequestedAt.set(id, performance.now())
+          }
+        } else if (historyRetry) {
+          const [search] = lookupSteps
+          if (modelCalls.length === 1) {
+            parts = [contextCall('retry-recent')]
+          } else if (modelCalls.length === 2) {
+            parts = [contextCall('retry-recent-again', { mode: 'recent_text', cursor: parseRecentPage(response('retry-recent')).nextCursor! })]
+          } else if (modelCalls.length === 3) {
+            parts = [{ functionCall: search, thoughtSignature: 'fixture-lookup-signature' }]
+          } else if (modelCalls.length === 4) {
+            expect(JSON.parse(response(search.id)!)).toMatchObject({
+              failed: 1, searches: [{ provider: 'duckduckgo', status: 'error', results: [] }],
+            })
+            const writer = await pool.connect()
+            snapshotChurn = (async () => {
+              while (!stopSnapshotChurn) {
+                await writer.query('SELECT pg_current_xact_id()')
+                snapshotCommits++
+                await new Promise(resolve => setTimeout(resolve, 25))
+              }
+            })().finally(() => writer.release())
+            void snapshotChurn.catch(() => {})
+            await vi.waitFor(() => expect(snapshotCommits).toBeGreaterThan(0))
+            parts = [contextCall('mixed-full', { mode: 'full' })]
+            markMixed('full_tool_sent')
+          } else {
+            const recovered = response('mixed-full') !== undefined && JSON.stringify(body.contents).includes(historicalAnswer)
+            parts = [{ text: recovered ? mixedReply : 'The retained decision was unavailable.' }]
+            markMixed('answer_sent')
           }
         } else if (mixedHistoryLookup) {
           const [search, readUrl] = lookupSteps
@@ -993,6 +1052,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         lookupNetwork.push('webSearch')
         markMixed('search_started')
         expect(url.searchParams.get('q')).toBe(lookupSteps[0].args.query)
+        if (historyRetry) return new Response(null, { status: 403 })
         if (mixedHistoryLookup) await new Promise(resolve => setTimeout(resolve, 80))
         markMixed('search_received')
         return new Response(`<div class="result__body"><a class="result__a" href="${lookupUrl}">North Star Observatory admission</a></div>`)
@@ -1083,10 +1143,27 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const captureStatement = phase === 'history-topic-failure'
       ? 'SELECT capture_conversation_query($1,$2,NULL,$3) AS value'
       : 'SELECT capture_conversation_query($1,$2,$3,$4) AS value'
-    const captureSpy = historyFailure ? vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function(this: pg.Client, ...args: unknown[]) {
+    const captureSpy = historyFailure || historyRetry ? vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function(this: pg.Client, ...args: unknown[]) {
       if (modelCalls.length && args[0] === captureStatement && Array.isArray(args[1]) && args[1][1] === sessionId) {
-        rejectedCaptures.push(args[1])
-        return Reflect.apply(originalQuery, this, [`DO $$BEGIN RAISE EXCEPTION 'scope_ancestry_unavailable' USING ERRCODE='42501'; END$$`])
+        if (historyRetry && snapshotChurn) {
+          const startedAt = performance.now()
+          const startingCommits = snapshotCommits
+          const capture = Reflect.apply(originalQuery, this, args) as Promise<unknown>
+          const complete = (error?: unknown) => {
+            fullCapture ??= {
+              elapsedMs: Math.round(performance.now() - startedAt),
+              concurrentCommits: snapshotCommits - startingCommits,
+              ...(error instanceof pg.DatabaseError ? { sqlstate: error.code } : {}),
+            }
+            stopSnapshotChurn = true
+          }
+          void capture.then(() => complete(), complete)
+          return capture
+        }
+        if (historyFailure) {
+          rejectedCaptures.push(args[1])
+          return Reflect.apply(originalQuery, this, [`DO $$BEGIN RAISE EXCEPTION 'scope_ancestry_unavailable' USING ERRCODE='42501'; END$$`])
+        }
       }
       return Reflect.apply(originalQuery, this, args)
     } as typeof originalQuery) : undefined
@@ -1486,7 +1563,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       expect(modelCalls, isKnowledge ? JSON.stringify({ tools: modelCalls[1]?.body.tools,
         response: modelCalls[2]?.body.contents?.at(-1)?.parts }) : undefined)
         .toHaveLength(phase === 'lookup' ? lookupSteps.length + 1 : isKnowledge ? knowledgeModelResultRound + 1
-          : phase === 'recent-page' ? 6 : mixedThenFull || phase === 'quoted-url-full' ? 4 : quotedLookup || mixedHistoryLookup || recentThenFull || phase === 'recent-page-empty' ? 3 : 2)
+          : phase === 'recent-page' ? 6 : historyRetry ? 5 : mixedThenFull || phase === 'quoted-url-full' ? 4
+          : quotedLookup || mixedHistoryLookup || recentThenFull || phase === 'recent-page-empty' ? 3 : 2)
       expect(deliveredMs, JSON.stringify({ delivered, toolResponse: modelCalls.at(-1)?.body.contents?.at(-1)?.parts })).toBeDefined()
       console.info('[Telegram first dispatch]', JSON.stringify({
         phase, incomingId, stats, mainMs: modelCalls.map(row => Math.round(row.elapsedMs)),
@@ -1504,6 +1582,23 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       expect(replyReceiptId).toBeDefined()
       const stored = await pool.query("SELECT content FROM session_messages WHERE session_id=$1 AND channel_message_id=$2 AND role='assistant'", [receivingSessionId, replyReceiptId])
       expect(stored.rows).toEqual([{ content: [{ type: 'text', text: expectedReply }] }])
+      if (historyRetry) {
+        const historyResponses = ['retry-recent', 'retry-recent-again'].map((id, index) =>
+          modelCalls[index + 1].body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === id)?.functionResponse?.response.result)
+        expect(parseRecentPage(historyResponses[0]).messages.map(message => message.text)).toContain(recentMarker)
+        expect(parseRecentPage(historyResponses[1]).messages.map(message => message.text)).toContain('Fictional intervening observatory note 8.')
+        expect(JSON.stringify(modelCalls.slice(0, 4))).not.toContain(historicalAnswer)
+        expect(JSON.stringify(modelCalls[4].body.contents)).toContain(historicalAnswer)
+        expect(pageRead).toHaveBeenCalledTimes(2)
+        expect(lookupNetwork).toEqual(['webSearch'])
+        expect(fullCapture?.concurrentCommits).toBeGreaterThan(0)
+        expect(fullCapture?.sqlstate).toBeUndefined()
+        expect(historyReplyTarget).toEqual({ chatId: String(chat), topicId: topic })
+        expect(delivered.filter(text => text === expectedReply)).toHaveLength(1)
+        expect(mixedOutcome).toMatchObject({ event_name: 'turn_completed',
+          metadata: { context_recent_text_count: 2, context_discovery_count: 1, classification_capture_count: 1 } })
+        return
+      }
       if (mixedHistoryLookup) {
         const roster = JSON.stringify(modelCalls[0].body.tools)
         for (const name of ['readChatHistory', 'webSearch', 'urlReader']) expect(roster).toContain(name)
@@ -1749,6 +1844,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         ])
       })
     } finally {
+      stopSnapshotChurn = true
+      await snapshotChurn?.catch(() => {})
       if (observedChannelWait) await observedChannelWait.catch(() => {})
       if (channelHolder) {
         await channelHolder.query('ROLLBACK')

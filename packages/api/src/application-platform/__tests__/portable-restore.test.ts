@@ -123,6 +123,18 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
   expect(newSource.sql).toContain('immutable:=array_append(immutable,source)')
   expect(oldSource.sql).not.toContain('immutable:=array_append(immutable,source)')
  })
+ it('authenticates the compiled lineage dispatch and preserves the preceding release', { timeout: 15_000 }, async()=>{
+  const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
+  const previous='8354_conversation_evidence_collect.sql',head='8355_conversation_lineage_dispatch.sql'
+  const [oldSource,newSource,roster]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head),restore.loadPortableRoster()])
+  expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,head])
+  expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
+  expect(newSource.additionalCatalogs).toEqual(oldSource.additionalCatalogs)
+  expect(newSource.sql).toContain('conversation_context_cost_display_pin_changed')
+  expect(newSource.sql).toContain('conversation_fields AS NOT MATERIALIZED')
+  expect(oldSource.sql).not.toContain('conversation_fields AS NOT MATERIALIZED')
+  expect(roster.inventory.ledgerHead).toBe(head)
+ })
 })
 
 describe('[COMP:api/portable-restore] finite portable restore roster',()=>{

@@ -41,7 +41,7 @@ export type DepartmentIsolationSuite = {
 
 export const TELEGRAM_DISPATCH_ACCEPTANCE = {
   testFile: 'src/__tests__/telegram-first-dispatch.integration.test.ts',
-  scenarioIds: ['history-web-timeout', 'quoted-url', 'quoted-url-full'],
+  scenarioIds: ['history-web-timeout', 'quoted-url', 'quoted-url-full', 'history-retry-search-failed'],
 } as const
 
 export const DEPARTMENT_ISOLATION_SUITES: readonly DepartmentIsolationSuite[] = Object.freeze([
