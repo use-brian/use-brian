@@ -969,6 +969,8 @@ function ConnectorAuthSection(props: {
   onAuthType: (v: ConnectorAuthType) => void;
   oauthId: string; onOauthId: (v: string) => void;
   oauthSecret: string; onOauthSecret: (v: string) => void;
+  cloudflareId: string; onCloudflareId: (v: string) => void;
+  cloudflareSecret: string; onCloudflareSecret: (v: string) => void;
   bearerToken: string; onBearerToken: (v: string) => void;
   headerName: string; onHeaderName: (v: string) => void;
   headerValue: string; onHeaderValue: (v: string) => void;
@@ -988,7 +990,7 @@ function ConnectorAuthSection(props: {
     <div className="space-y-3">
       <div className="flex items-center gap-3">
         <span className="text-xs text-muted-foreground shrink-0">{tc.authTypeLabel}</span>
-        <Select items={[{ value: "none", label: tc.authTypeNone }, { value: "bearer", label: tc.authTypeBearer }, { value: "custom_header", label: tc.authTypeCustomHeader }, { value: "oauth", label: tc.authTypeOauth }]} value={props.authType} onValueChange={(v) => { if (v) props.onAuthType(v as ConnectorAuthType); }}>
+        <Select items={[{ value: "none", label: tc.authTypeNone }, { value: "bearer", label: tc.authTypeBearer }, { value: "custom_header", label: tc.authTypeCustomHeader }, { value: "cloudflare_service_token", label: tc.authTypeCloudflareServiceToken }, { value: "oauth", label: tc.authTypeOauth }]} value={props.authType} onValueChange={(v) => { if (v) props.onAuthType(v as ConnectorAuthType); }}>
           <SelectTrigger size="sm" className="text-[16px] md:text-sm">
             <SelectValue />
           </SelectTrigger>
@@ -996,6 +998,7 @@ function ConnectorAuthSection(props: {
             <SelectItem value="none">{tc.authTypeNone}</SelectItem>
             <SelectItem value="bearer">{tc.authTypeBearer}</SelectItem>
             <SelectItem value="custom_header">{tc.authTypeCustomHeader}</SelectItem>
+            <SelectItem value="cloudflare_service_token">{tc.authTypeCloudflareServiceToken}</SelectItem>
             <SelectItem value="oauth">{tc.authTypeOauth}</SelectItem>
           </SelectContent>
         </Select>
@@ -1014,6 +1017,25 @@ function ConnectorAuthSection(props: {
             className={props.fieldClass}
           />
         </>
+      )}
+      {props.authType === "cloudflare_service_token" && (
+        <div className="space-y-3">
+          <input
+            type="password" aria-label={tc.cloudflareClientIdPlaceholder}
+            placeholder={secretPlaceholder(tc.cloudflareClientIdPlaceholder)} value={props.cloudflareId}
+            onChange={(e) => props.onCloudflareId(e.target.value)}
+            autoComplete="new-password"
+            className={props.fieldClass}
+          />
+          <input
+            type="password" aria-label={tc.cloudflareClientSecretPlaceholder}
+            placeholder={secretPlaceholder(tc.cloudflareClientSecretPlaceholder)} value={props.cloudflareSecret}
+            onChange={(e) => props.onCloudflareSecret(e.target.value)}
+            autoComplete="new-password"
+            className={props.fieldClass}
+          />
+          <p className="text-xs text-muted-foreground">{props.editing ? tc.cloudflareKeepPairHint : tc.cloudflarePairRequiredHint}</p>
+        </div>
       )}
       {props.authType === "bearer" && (
         <input
@@ -1102,6 +1124,8 @@ function ConnectorsList() {
   const [editAuthType, setEditAuthType] = useState<ConnectorAuthType>("none");
   const [editOauthId, setEditOauthId] = useState("");
   const [editOauthSecret, setEditOauthSecret] = useState("");
+  const [editCloudflareId, setEditCloudflareId] = useState("");
+  const [editCloudflareSecret, setEditCloudflareSecret] = useState("");
   const [editBearerToken, setEditBearerToken] = useState("");
   const [editHeaderName, setEditHeaderName] = useState("");
   const [editHeaderValue, setEditHeaderValue] = useState("");
@@ -1114,6 +1138,8 @@ function ConnectorsList() {
   const [newAuthType, setNewAuthType] = useState<ConnectorAuthType>("none");
   const [newOauthId, setNewOauthId] = useState("");
   const [newOauthSecret, setNewOauthSecret] = useState("");
+  const [newCloudflareId, setNewCloudflareId] = useState("");
+  const [newCloudflareSecret, setNewCloudflareSecret] = useState("");
   const [newBearerToken, setNewBearerToken] = useState("");
   const [newHeaderName, setNewHeaderName] = useState("");
   const [newHeaderValue, setNewHeaderValue] = useState("");
@@ -2357,6 +2383,8 @@ function ConnectorsList() {
           authType={editAuthType} onAuthType={setEditAuthType}
           oauthId={editOauthId} onOauthId={setEditOauthId}
           oauthSecret={editOauthSecret} onOauthSecret={setEditOauthSecret}
+          cloudflareId={editCloudflareId} onCloudflareId={setEditCloudflareId}
+          cloudflareSecret={editCloudflareSecret} onCloudflareSecret={setEditCloudflareSecret}
           bearerToken={editBearerToken} onBearerToken={setEditBearerToken}
           headerName={editHeaderName} onHeaderName={setEditHeaderName}
           headerValue={editHeaderValue} onHeaderValue={setEditHeaderValue}
@@ -3260,6 +3288,7 @@ function ConnectorsList() {
       {
         name: editName, url: editUrl, authType: editAuthType,
         oauthClientId: editOauthId, oauthClientSecret: editOauthSecret,
+        cloudflareClientId: editCloudflareId, cloudflareClientSecret: editCloudflareSecret,
         bearerToken: editBearerToken, headerName: editHeaderName, headerValue: editHeaderValue,
       },
       current,
@@ -3284,6 +3313,7 @@ function ConnectorsList() {
           : c));
         // Clear ALL credential inputs (incl. the non-secret OAuth id) so a
         // follow-up save doesn't hit the half-pair-required branch.
+        setEditCloudflareId(""); setEditCloudflareSecret("");
         setEditBearerToken(""); setEditOauthId(""); setEditOauthSecret(""); setEditHeaderValue("");
       } else {
         setEditAuthError("saveFailed");
@@ -3300,6 +3330,7 @@ function ConnectorsList() {
       {
         name: newName, url: newUrl, authType: newAuthType,
         oauthClientId: newOauthId, oauthClientSecret: newOauthSecret,
+        cloudflareClientId: newCloudflareId, cloudflareClientSecret: newCloudflareSecret,
         bearerToken: newBearerToken, headerName: newHeaderName, headerValue: newHeaderValue,
       },
       null,
@@ -3736,6 +3767,7 @@ function ConnectorsList() {
       setEditName(sel.name); setEditUrl(sel.url ?? "");
       setEditAuthType(sel.authType ?? "none");
       setEditOauthId(""); setEditOauthSecret("");
+      setEditCloudflareId(""); setEditCloudflareSecret("");
       setEditBearerToken("");
       setEditHeaderName(sel.authHeaderName ?? ""); setEditHeaderValue("");
       setEditAuthError(null);
@@ -3748,6 +3780,7 @@ function ConnectorsList() {
   function resetAddForm() {
     setShowAddForm(false); setNewName(""); setNewUrl("");
     setNewAuthType("none"); setNewOauthId(""); setNewOauthSecret("");
+    setNewCloudflareId(""); setNewCloudflareSecret("");
     setNewBearerToken(""); setNewHeaderName(""); setNewHeaderValue("");
     setAddAuthError(null); setShowAdvanced(false);
   }
@@ -3802,6 +3835,8 @@ function ConnectorsList() {
                 authType={newAuthType} onAuthType={setNewAuthType}
                 oauthId={newOauthId} onOauthId={setNewOauthId}
                 oauthSecret={newOauthSecret} onOauthSecret={setNewOauthSecret}
+                cloudflareId={newCloudflareId} onCloudflareId={setNewCloudflareId}
+                cloudflareSecret={newCloudflareSecret} onCloudflareSecret={setNewCloudflareSecret}
                 bearerToken={newBearerToken} onBearerToken={setNewBearerToken}
                 headerName={newHeaderName} onHeaderName={setNewHeaderName}
                 headerValue={newHeaderValue} onHeaderValue={setNewHeaderValue}

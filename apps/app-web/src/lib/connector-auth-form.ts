@@ -16,6 +16,7 @@
  * Component tag: [COMP:app-web/connector-auth-form].
  */
 
+import type { CustomConnectorPayload } from "@/lib/api/connectors";
 import type { ConnectorAuthType } from "@use-brian/shared/builtin-connectors";
 
 export type CustomConnectorForm = {
@@ -24,6 +25,8 @@ export type CustomConnectorForm = {
   authType: ConnectorAuthType;
   oauthClientId: string;
   oauthClientSecret: string;
+  cloudflareClientId: string;
+  cloudflareClientSecret: string;
   bearerToken: string;
   headerName: string;
   headerValue: string;
@@ -38,7 +41,7 @@ export type CurrentConnectorAuth = {
 export type ConnectorAuthFormError = "secretRequired" | "invalidHeaderName";
 
 export type BuildPayloadResult =
-  | { ok: true; payload: Record<string, string> }
+  | { ok: true; payload: CustomConnectorPayload }
   | { ok: false; error: ConnectorAuthFormError };
 
 /** Same RFC 7230 token rule the API enforces (mcp/auth-headers.ts). */
@@ -52,7 +55,7 @@ export function buildCustomConnectorPayload(
   form: CustomConnectorForm,
   current: CurrentConnectorAuth,
 ): BuildPayloadResult {
-  const base: Record<string, string> = {
+  const base: CustomConnectorPayload = {
     name: form.name.trim(),
     url: form.url.trim(),
     authType: form.authType,
@@ -69,6 +72,20 @@ export function buildCustomConnectorPayload(
         return { ok: true, payload: { ...base, oauthClientId: id, oauthClientSecret: secret } };
       }
       if (current?.authType === "oauth" && !id && !secret) {
+        return { ok: true, payload: base };
+      }
+      return { ok: false, error: "secretRequired" };
+    }
+
+    case "cloudflare_service_token": {
+      const id = form.cloudflareClientId.trim();
+      const secret = form.cloudflareClientSecret.trim();
+      if (id && secret) {
+        return { ok: true, payload: { ...base, cloudflareClientId: id, cloudflareClientSecret: secret } };
+      }
+      // Both values are write-only. Only an entirely blank pair can keep
+      // the stored tuple; partial rotation must never mix old and new values.
+      if (current?.authType === "cloudflare_service_token" && !id && !secret) {
         return { ok: true, payload: base };
       }
       return { ok: false, error: "secretRequired" };
