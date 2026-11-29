@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { DeliveryAudienceUnverifiedError } from '../../context-scope/delivery-authority.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
 import {
+  ChannelPlanRequiredError,
   CONTEXT_NOT_AVAILABLE_MESSAGE,
   CUSTOM_MODEL_IMAGE_REJECTION,
   channelUserErrorText,
@@ -58,9 +59,21 @@ describe('[COMP:api/channel-error-text] channel sendError text', () => {
     expect(channelUserErrorText(nearMiss)).toBe('Something went wrong. Please try again.')
   })
 
-  it('surfaces usage-limit notices verbatim', () => {
-    const err = new Error('You have reached your usage limit for today.')
-    expect(channelUserErrorText(err)).toBe(err.message)
+  it.each([
+    'You have reached your usage limit for today.',
+    'Private fixture details for restricted.example; usage limit',
+  ])('uses fallback copy for untrusted usage-limit wording: %s', (message) => {
+    const error = new Error(message)
+    error.name = 'ChannelPlanRequiredError'
+    expect(channelUserErrorText(error)).toBe('Something went wrong. Please try again.')
+  })
+
+  it('renders the server-owned billing notice even when the error has diagnostic text', () => {
+    const error = new ChannelPlanRequiredError()
+    error.message = 'Private fixture details for restricted.example; usage limit'
+    error.cause = new Error('Private billing diagnostic')
+    expect(channelUserErrorText(error, 'Channel-specific fallback'))
+      .toBe('This workspace has no active Use Brian plan. The workspace owner can pick a plan at usebrian.ai/plans, or self-host the open-source version.')
   })
 
   it('surfaces the safe context-not-available recovery without context metadata', () => {

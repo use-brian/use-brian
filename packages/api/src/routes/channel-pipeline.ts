@@ -1,5 +1,5 @@
 import { bindProviderConversationTurn, withProviderConversationEvidence } from '../context-scope/provider-conversation-evidence.js'
-import { assertTelegramConversationCurrent } from '../telegram-conversation-context.js'
+import { assertTelegramConversationCurrent, TelegramConversationUnavailableError } from '../telegram-conversation-context.js'
 import { recordingInputScope, type RecordingAdmission } from '../channel-recording.js'
 import { assembleTurnPublication } from '../turn/publication.js'
 import { createTurnTiming } from './turn-timings.js'
@@ -73,7 +73,7 @@ import { buildWorkspaceFilesContext, selectWorkspaceFilesContextRows } from '@us
 import { buildUploadPolicyBlock } from '@use-brian/core/workspace-files/upload-policy-block.js'
 import { calculateCost } from '@use-brian/agent-runtime/billing/cost-tracker.js'
 import { modelToCompactionTier } from '@use-brian/agent-runtime/compaction/compact.js'
-import { CONVERSATION_CONTEXT_TOOL, type QueryEvent } from '@use-brian/agent-runtime/engine/query-loop.js'
+import type { QueryEvent } from '@use-brian/agent-runtime/engine/query-loop.js'
 import {
   matchesDisputedFigure,
   buildDisputeContextNote,
@@ -115,6 +115,9 @@ import {
   GOAL_ACCEPTED_CHANNEL_MESSAGE,
 } from '../goals/acknowledgement.js'
 import {
+  CHANNEL_INCOMPLETE_TURN_NOTICE,
+  ChannelPlanRequiredError,
+  ChannelTurnIncompleteError,
   CONTEXT_NOT_AVAILABLE_MESSAGE,
   CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
@@ -164,7 +167,7 @@ import {
   coalesceConsecutiveUserMessages,
   markDowngradeNoticeSent, clearDowngradeNotice,
 } from '../db/sessions.js'
-import { resolveChatModelSelection, wouldBudgetDowngradeAffectModel, chatTierBudget, BACKGROUND_MODEL, backgroundModelFor } from '../model-resolution.js'
+import { resolveChatModelSelection, wouldBudgetDowngradeAffectModel, chatTierBudget, backgroundModelFor } from '../model-resolution.js'
 import type { ConnectorStore } from '../db/connector-store.js'
 import type { AssistantConnectorStore } from '../db/assistant-connector-store.js'
 import type { SkillStore, WorkspaceSkillStore } from '../db/skill-store.js'
@@ -222,6 +225,13 @@ import type { ResearchActivity } from '../db/research-store.js'
 // ── Channel hooks ────────────────────────────────────────────────
 
 export type ChannelQuestion = { question: string; options?: string[] }
+
+/** An adapter refused the current destination before attempting the reply. */
+export class ChannelReplyWithheldError extends Error {
+  constructor(cause: unknown) {
+    super('The channel withheld the reply before delivery.', { cause })
+  }
+}
 
 /** Only terminal engine questions may replace the buffered conversational draft. */
 export function deliverChannelResponse(
@@ -849,16 +859,7 @@ export async function promoteChannelPaste(input: {
   }
 }
 
-/**
- * What a channel user is told when a turn produced nothing deliverable and no
- * tool ran that a retry could duplicate.
- *
- * Deliberately claims nothing about tools: the `tools_only` branch falls back
- * here when `composeRecoveryMessage` declines (no SUCCESSFUL tool call to
- * describe), and in that case tools were called and failed. Short, always true,
- * and it tells the user the one thing they need — the message arrived, and
- * sending it again is safe.
- */
+/** Empty-delivery notice when the owner has no potential tool effect. */
 export const EMPTY_DELIVERY_NOTICE =
   'I could not produce a reply to that message. Please send it again, or rephrase it.'
 
@@ -1289,12 +1290,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       }
     : undefined
 
-  // Every background call in this pipeline (session-state diff, memory nudge,
-  // research classifier) runs on this one id. Boot resolves it against the
-  // configured providers; the literal is the fallback for callers without
-  // boot context.
-  const laneModel = params.backgroundModel ?? BACKGROUND_MODEL
-
   // `messageText` + `userContentBlocks` are `let` — the large-paste intercept
   // below may rewrite them to a manifest + head excerpt before anything reads
   // them (classifier, persist, query loop).
@@ -1680,7 +1675,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const gate = await checkUsageBudget(assistant.workspaceId, workspacePlan, params.checkCreditBudget)
     budgetStatus = gate.status
     if (gate.status === 'blocked') {
-      await hooks.sendError(new Error('This workspace has no active Use Brian plan. The workspace owner can pick a plan at sidan.ai/plans, or self-host the open-source version.'))
+      await hooks.sendError(new ChannelPlanRequiredError())
       return
     }
     if (
@@ -1764,7 +1759,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           resolveLegacyByoKey: null,
           buildLegacyByoProvider: null })
   const loadBackground = async () => {
-    const model = await turnOwner.prepareBackgroundModel({ model: laneModel })
+    const model = await turnOwner.prepareBackgroundModel(params.backgroundModel === undefined
+      ? { configuredDefault: true } : { model: params.backgroundModel })
     const attribution = { modelTier: 'standard', providerKeySource: model.providerKeySource }
     return { backgroundLlmRuntime: model.customLlm, backgroundProvider: model.provider,
       backgroundLaneModel: model.model!, backgroundUsageAttribution: attribution }
@@ -2164,15 +2160,18 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   // Helper: invoke `sendResponse` and stamp the returned channel-native
   // id onto the most-recently-flushed assistant row. Best-effort — a
   // hook returning `void` (web SSE, scheduled-job executor) skips the
-  // stamp entirely; a missing `lastFlushedAssistantRowId` (recovery
-  // path that never flushed) also skips. Errors during the stamp are
-  // logged but don't propagate — the user already saw the message.
+  // stamp entirely. A fixed interruption notice has no corresponding
+  // assistant row, so its receipt must never attach to an intermediate tool call.
+  // Errors during the stamp are logged after delivery has already happened.
   let terminalQuestion: ChannelQuestion | undefined
   let endpointFallbackAnnounced = false
-  const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[]): Promise<void> => {
+  let terminalDeliveryStarted = false
+  let terminalDeliveryFailed = false
+  const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[], attachReceipt = true): Promise<void> => {
     await assertInitialReadEvidenceCurrent(executionContext)
     const telegram = telegramDispatch()
     if (!telegram?.assertCurrent) await assertDeliveryAudience()
+    abortController.signal.throwIfAborted()
     // A channel has no `notice` lane, so an announced fallback has to travel
     // in the message itself - once, on the first thing the user sees, then
     // cleared so a multi-part reply does not repeat it.
@@ -2192,14 +2191,40 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const pendingNotice = imageFallbackNotice ?? endpointNotice
     imageFallbackNotice = null
     const actions = questionBinding ? channelQuestionActions(questionBinding, terminalQuestion) : undefined
-    const result = await deliverChannelResponse({ sendResponse: deliverResponse }, text, documents, terminalQuestion, pendingNotice, actions, telegram)
+    // A later chunk's refusal may follow a successful first send. Only a
+    // refused first physical check proves there was no terminal delivery.
+    let physicalAttemptAdmitted = false
+    let preTransportRefusal: { error: unknown } | undefined
+    const assertTelegramCurrent = telegram?.assertCurrent
+    const dispatch = assertTelegramCurrent ? { ...telegram, assertCurrent: async () => {
+      try {
+        await assertTelegramCurrent()
+        physicalAttemptAdmitted = true
+      } catch (error) {
+        if (!physicalAttemptAdmitted) preTransportRefusal = { error }
+        throw error
+      }
+    } } : telegram
+    terminalDeliveryStarted = true
+    let result
+    try {
+      result = await deliverChannelResponse({ sendResponse: deliverResponse }, text, documents, terminalQuestion, pendingNotice, actions, dispatch)
+    } catch (error) {
+      if (error instanceof ChannelReplyWithheldError) {
+        terminalDeliveryStarted = false
+        throw error.cause
+      }
+      if (preTransportRefusal && preTransportRefusal.error === error) terminalDeliveryStarted = false
+      throw error
+    }
     const channelMessageId = result && typeof result === 'object'
       ? result.channelMessageId
       : undefined
     if (channelMessageId) timing.observe('channel_reply_receipt')
-    if (channelMessageId && lastFlushedAssistantRowId) {
+    const replyRowId = attachReceipt ? lastFlushedAssistantRowId : null
+    if (channelMessageId && replyRowId) {
       try {
-        await setSessionMessageChannelId(lastFlushedAssistantRowId, channelMessageId)
+        await setSessionMessageChannelId(replyRowId, channelMessageId)
       } catch (err) {
         console.warn(
           '[channel-pipeline] setSessionMessageChannelId failed:',
@@ -2207,7 +2232,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         )
       }
     }
-    if (lastFlushedAssistantRowId && params.archiveIncoming) {
+    if (replyRowId && params.archiveIncoming) {
       await appendOutboundChatArchive({
         source: channelType,
         // See the inbound archive above — `ownerId` is NULL for a
@@ -2218,7 +2243,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         assistantId: assistant.id,
         assistantName: assistant.name,
         conversationId: channelId,
-        sessionMessageId: lastFlushedAssistantRowId,
+        sessionMessageId: replyRowId,
         providerMessageId: channelMessageId,
         text,
         documents,
@@ -3063,7 +3088,80 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
 
   // ── Query loop ──
   if (abortController.signal.aborted) return
-  let queryLoopFailed = false
+  let yieldedProviderError: Error | undefined
+  const turnInterrupted = () => abortController.signal.aborted || Boolean(turnOwner.abortKind)
+  const isAudienceRefusal = (error: unknown) => isAuthorityChangedError(error) || isDeliveryAudienceUnverifiedError(error)
+  const publishRecoveredReply = async (text: string) => {
+    // A managed recorder writes only a real provider delivery receipt.
+    if (params.recording || params.conversationContext) return
+    await assertDeliveryAudience()
+    const content: ContentBlock[] = [{ type: 'text', text }]
+    const [saved] = await turnOwner.publish({ disposition: 'closing', write: publicationWrite(),
+      native: nativeTranscriptAuthority, channelRecord: channelWrite, execute: operation => authority.execute(operation),
+      rows: [{ role: 'assistant', content, senderUserId: senderUserId ?? null }] })
+    if (!saved) throw new Error('The recovered reply was not published.')
+    await assertDeliveryAudience()
+    await assertInitialReadEvidenceCurrent(executionContext)
+    abortController.signal.throwIfAborted()
+    lastFlushedAssistantRowId = saved.id
+    await hooks.onAssistantMessageSaved?.({ id: saved.id, sequenceNum: saved.sequenceNum, content })
+  }
+  const sendFailureNotice = async (error: Error) => {
+    if (turnInterrupted() || terminalDeliveryStarted) return
+    terminalDeliveryFailed = true
+    terminalDeliveryStarted = true
+    try {
+      await sendTurnError(isAudienceRefusal(error) && turnOwner.toolEffectMayHaveExecuted
+        ? new ChannelTurnIncompleteError() : error)
+    } catch (sendError) {
+      console.error(`[${channelType}] failure notice delivery failed:`, {
+        sessionId: session.id, ...summarizeProviderError(sendError),
+      })
+    }
+  }
+  const deliverIncompleteTurn = async (reason: 'failed' | 'empty', error?: unknown) => {
+    if (turnInterrupted() || terminalDeliveryStarted) return
+    const group = telegramKnowledgeGroup(executionContext)
+    if (error instanceof TelegramConversationUnavailableError || (group && isTelegramThreadNotFoundError(error))) {
+      terminalDeliveryFailed = true
+      return
+    }
+    if (isAudienceRefusal(error) || (group && !discoveryHistoryPrepared && error instanceof PreActionConversationHistoryUnavailableError)) {
+      await sendFailureNotice(error)
+      return
+    }
+    try {
+      const recovered = await recoverMessage(reason)
+      if (turnInterrupted()) return
+      const text = recovered?.text
+      if (text) {
+        await publishRecoveredReply(text)
+        await sendResponseAndStampChannelId(text)
+        return
+      }
+      if (reason === 'empty') {
+        await sendResponseAndStampChannelId(turnOwner.toolEffectMayHaveExecuted
+          ? CHANNEL_INCOMPLETE_TURN_NOTICE : EMPTY_DELIVERY_NOTICE, undefined, false)
+        return
+      }
+    } catch (recoveryError) {
+      if (turnInterrupted()) return
+      terminalDeliveryFailed = true
+      if (recoveryError instanceof TelegramConversationUnavailableError || (group && isTelegramThreadNotFoundError(recoveryError))) return
+      if (isAudienceRefusal(recoveryError)) {
+        await sendFailureNotice(recoveryError)
+        return
+      }
+      console.warn(`[${channelType}] incomplete turn delivery failed:`, {
+        sessionId: session.id, ...summarizeProviderError(recoveryError),
+      })
+      error ??= recoveryError
+    }
+    const original = error instanceof PreActionConversationHistoryUnavailableError ? error.cause : error
+    await sendFailureNotice(turnOwner.toolEffectMayHaveExecuted
+      ? new ChannelTurnIncompleteError()
+      : original instanceof Error ? original : new Error('Could not complete the reply.'))
+  }
   const dispatchToolProgress: DispatchChannelToolProgress = async (write) => {
     const telegram = telegramDispatch()
     if (!telegram?.assertCurrent) await assertDeliveryAudience()
@@ -3118,11 +3216,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       || (!telegramHistory && replyToMessageId != null)
     const conversationReference = requiresFullContext ? 'context'
       : telegramHistory?.window.quoteId !== undefined ? 'message' : undefined
-    if (conversationReference) {
-      initialContext.push(telegramHistory
-        ? `This message has a conversation reference. Call ${CONVERSATION_CONTEXT_TOOL} to read the retained reply before answering. Use the retained quote to identify the source, then use any available lookup tools. Request full mode for attachments, additional history context, or tools still missing.`
-        : 'This message has a conversation reference. Request conversation context to resolve it before answering.')
-    }
     const currentMessage = bindScopeSources<Message>({ role: 'user', content: userContentBlocks },
       storedUserSource && enrollAuthoredSource ? [storedUserSource] : [])
     const runtimeSystemContext = formatPrivateRuntimeContext(initialContext.filter(Boolean).join('\n\n'))
@@ -3223,7 +3316,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         await assertDeliveryAudience()
       } } : {}), afterLoop: async () => {
         await flushBufferedTurns('[Tool did not return a result. Treat as failed and do not retry.]')
-        if (queryLoopFailed || !sessionStateStore || !isIdentified || isolatedAudience) return
+        if (yieldedProviderError || !sessionStateStore || !isIdentified || isolatedAudience) return
         try {
           const { backgroundProvider, backgroundLaneModel, backgroundUsageAttribution } = await getBackground()
           const result = await runTurnSessionStateDiff({
@@ -3516,14 +3609,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
                 model: sanitizeAnalytics(analyticsModel),
               },
             })
-            // The owner runs recovery only for admitted tool-only output.
-            const recovered = await recoverMessage('empty')
-            // Not persisted as an assistant row. `flushBufferedTurns` has
-            // already run and skips zero-content turns, so there is nothing to
-            // append this to, and the catch path's recovery message has the
-            // same shape. The consequence is real and deliberate: the model
-            // does not see this sentence on the next turn.
-            await sendResponseAndStampChannelId(recovered?.text ?? EMPTY_DELIVERY_NOTICE)
+            await deliverIncompleteTurn('empty')
           } else {
             await sendResponseAndStampChannelId(
               outboundText,
@@ -3590,7 +3676,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           break
         }
         case 'error': {
-          queryLoopFailed = true
+          yieldedProviderError = event.error
           const failure = summarizeProviderError(event.error)
           const rpcTimeout = failure.codexRpcTimeout
           console.error(`[${channelType}] query loop error:`, { sessionId: session.id, ...failure })
@@ -3614,13 +3700,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
               ...timing.snapshot(),
             },
           })
-          try {
-            await sendTurnError(event.error)
-          } catch (error) {
-            console.error(`[${channelType}] failure notice delivery failed:`, {
-              sessionId: session.id, ...summarizeProviderError(error),
-            })
-          }
           break
         }
       }
@@ -3628,8 +3707,9 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     })
 
     await flushBufferedTurns('[Tool did not return a result. Treat as failed and do not retry.]')
-    if (queryLoopFailed) {
+    if (yieldedProviderError) {
       await settleResearch('', true)
+      await deliverIncompleteTurn('failed', yieldedProviderError)
       return
     }
     await settleResearch(turnLoopResult.finalText ?? '', abortController.signal.aborted)
@@ -3684,20 +3764,21 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         }))
         .catch((err) => console.debug(`[${channelType}] memory nudge failed:`, err))
     }
-    turnFailed = abortController.signal.aborted
+    turnFailed = abortController.signal.aborted || terminalDeliveryFailed
   } catch (err) {
     turnFailed = true
-    if (abortController.signal.aborted || turnOwner.abortKind) {
+    if (turnInterrupted()) {
       await settleResearch('', true)
       return
     }
-    if (queryLoopFailed) {
-      // The terminal outcome was already reported. A failed flush cannot
-      // reopen recovery or send another notice for the same turn.
+    if (yieldedProviderError) {
+      // The yielded failure already owns the telemetry. Keep its notice
+      // pending unless cleanup refused the destination.
       console.error(`[${channelType}] failed turn cleanup error:`, {
         sessionId: session.id, ...summarizeProviderError(err),
       })
       await settleResearch('', true)
+      await deliverIncompleteTurn('failed', isAudienceRefusal(err) ? err : yieldedProviderError)
       return
     }
     if (isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err)) {
@@ -3715,13 +3796,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
             : {}),
         },
       })
-      if (!abortController.signal.aborted) {
-        await sendTurnError(err)
-      }
+      await settleResearch('', true)
+      await deliverIncompleteTurn('failed', err)
       return
     }
-    await flushBufferedTurns('[Stream terminated unexpectedly before the tool result was recorded.]')
-    await settleResearch('', true)
     console.error(`[${channelType}] unexpected query loop error:`, err)
     analytics?.logEvent({
       userId, assistantId: assistant.id, sessionId: session.id,
@@ -3733,42 +3811,17 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         ...timing.snapshot(),
       },
     })
-    if (telegramKnowledgeGroup(executionContext) && isTelegramThreadNotFoundError(err)) return
-
-    // A recovery message is model output for this destination: if the turn's
-    // authority or audience went stale while it failed, no synthesis runs,
-    // and only the fixed audience notice may be sent.
+    let closingError = err
     try {
-      await assertDeliveryAudience()
-    } catch (authErr) {
-      if (!isAuthorityChangedError(authErr) && !isDeliveryAudienceUnverifiedError(authErr)) throw authErr
-      console.warn(`[${channelType}] recovery withheld: live authority refused`, (authErr as Error).name)
-      if (!abortController.signal.aborted) await sendTurnError(authErr)
-      return
+      await flushBufferedTurns('[Stream terminated unexpectedly before the tool result was recorded.]')
+    } catch (flushError) {
+      if (isAudienceRefusal(flushError)) closingError = flushError
+      console.error(`[${channelType}] failed turn cleanup error:`, {
+        sessionId: session.id, ...summarizeProviderError(flushError),
+      })
     }
-
-    if (!discoveryHistoryPrepared && telegramKnowledgeGroup(executionContext) && err instanceof PreActionConversationHistoryUnavailableError) {
-      if (!abortController.signal.aborted) await sendTurnError(err)
-      return
-    }
-
-    // Try to compose a context-aware recovery message naming any tools
-    // that already shipped, so the operator doesn't blindly retry the
-    // original instruction and duplicate side effects (e.g. two
-    // calendar updates, two Threads replies). Falls back to the
-    // generic `hooks.sendError` when no tools ran or Flash hiccups.
-    const recovered = await recoverMessage('failed')
-    if (recovered) {
-      // Surface the recovery text via the same channel-native path the
-      // normal turn would have used. Kept on `sendResponse` rather than
-      // `sendError` so the message renders as the assistant speaking
-      // (no red error styling, no "retry" affordance) — that's the
-      // whole point of the helper.
-      await sendResponseAndStampChannelId(recovered.text)
-    } else {
-      const original = err instanceof PreActionConversationHistoryUnavailableError ? err.cause : err
-      await sendTurnError(original instanceof Error ? original : new Error(String(original)))
-    }
+    await settleResearch('', true)
+    await deliverIncompleteTurn('failed', closingError)
   } finally {
     channelConfirmations.clear(confirmationResolver)
   }

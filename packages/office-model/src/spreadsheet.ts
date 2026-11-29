@@ -1,4 +1,5 @@
 /** Deterministic spreadsheet calculation and address helpers. [COMP:office/spreadsheet-model] */
+import SSF from 'ssf'
 import type { SpreadsheetCell, SpreadsheetCellStyle, SpreadsheetSnapshot, SpreadsheetWorksheet } from './model.js'
 
 export type SpreadsheetFormulaError = Exclude<SpreadsheetCell['error'], undefined>
@@ -381,6 +382,18 @@ export function recalculateSpreadsheet(snapshot: SpreadsheetSnapshot): { snapsho
   return { snapshot: next, issues }
 }
 
+/** Formats are untrusted display metadata, never a source of scalar values or formulas. */
+function formatSpreadsheetNumber(value: number, format: string, fallback = String(value)): string {
+  // Match the model's 255-character format bound even for callers with unparsed cells.
+  if (format.length > 255 || !Number.isFinite(value)) return fallback
+  try {
+    return SSF.format(format, value)
+  } catch {
+    // Malformed or unsupported imported formats must not break the worksheet/readback.
+    return fallback
+  }
+}
+
 export function spreadsheetCellDisplayValue(cell: SpreadsheetCell): string {
   if (cell.error) return cell.error
   const value = cell.formula ? cell.calculatedValue : cell.value
@@ -388,35 +401,15 @@ export function spreadsheetCellDisplayValue(cell: SpreadsheetCell): string {
   if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
   if (cell.valueType === 'date' && typeof value === 'string') {
     const date = new Date(value)
-    if (!Number.isNaN(date.getTime())) return /^y{2,4}[-/]m{1,2}[-/]d{1,2}$/i.test(cell.numberFormat ?? '') ? date.toISOString().slice(0, 10) : new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(date)
-  }
-  if (typeof value === 'number' && cell.numberFormat) {
-    const format = cell.numberFormat
-    const tokenFormat = format
-      .replace(/"[^"]*"/g, '')
-      .replace(/\\./g, '')
-      .replace(/\[[^\]]*\]/g, '')
-    if (/[%]/.test(tokenFormat)) {
-      const decimals = /\.(0+)/.exec(tokenFormat)?.[1].length ?? 0
-      return `${(value * 100).toFixed(decimals)}%`
-    }
-    if (/[dmy]/i.test(tokenFormat)) {
-      const date = new Date((value - 25_569) * 86_400_000)
-      if (!Number.isNaN(date.getTime())) return /^y{2,4}[-/]m{1,2}[-/]d{1,2}$/i.test(tokenFormat) ? date.toISOString().slice(0, 10) : new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(date)
-    }
-    const decimals = /\.(0+)/.exec(tokenFormat)?.[1].length ?? 0
-    if (/[#0]/.test(tokenFormat)) {
-      const numeric = tokenFormat.includes('#,##0')
-        ? new Intl.NumberFormat('en-US', { minimumFractionDigits: decimals, maximumFractionDigits: decimals }).format(value)
-        : value.toFixed(decimals)
-      const numericStart = format.search(/[0#?]/)
-      const numericEnd = Math.max(format.lastIndexOf('0'), format.lastIndexOf('#'), format.lastIndexOf('?'))
-      const literals = [...format.matchAll(/"([^"]*)"/g)]
-      const prefix = literals.filter((match) => (match.index ?? 0) < numericStart).map((match) => match[1]).join('')
-      const suffix = literals.filter((match) => (match.index ?? 0) > numericEnd).map((match) => match[1]).join('')
-      return `${prefix}${numeric}${suffix}`
+    if (!Number.isNaN(date.getTime())) {
+      if (!cell.numberFormat) return new Intl.DateTimeFormat('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(date)
+      // Canonical ISO dates are UTC, not browser-local Date inputs to SSF. Use the
+      // Excel 1900 epoch, including its fictitious leap day for dates from March.
+      const serial = date.getTime() / 86_400_000 + 25_569
+      return formatSpreadsheetNumber(serial < 61 ? serial - 1 : serial, cell.numberFormat, value)
     }
   }
+  if (typeof value === 'number' && cell.numberFormat) return formatSpreadsheetNumber(value, cell.numberFormat)
   return String(value)
 }
 

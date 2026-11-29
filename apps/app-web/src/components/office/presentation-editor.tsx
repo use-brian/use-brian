@@ -1,6 +1,7 @@
 "use client";
 
 import { buttonVariants } from "@/components/ui/button";
+import styles from "./presentation-editor.module.css";
 import { officeToolbarButtonClassName, officeInputClassName, officeTextareaClassName } from "@/components/office/office-chrome";
 
 /** Adaptive slide and multi-object editing over canonical commands. [COMP:app-web/office-presentation-editor] */
@@ -85,7 +86,7 @@ function commandTargetIsTextInput(target: EventTarget | null): boolean {
   return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLElement && target.isContentEditable;
 }
 
-export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, onCommand, onSelectTargets }: { snapshot: PresentationSnapshot; baseVersion: number; role: "view" | "comment" | "edit"; suggestMode: boolean; onCommand(command: OfficeCommand): void; onSelectTargets?(ids: string[]): void }) {
+export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, onCommand, onSelectTargets }: { snapshot: PresentationSnapshot; baseVersion: number; role: "view" | "comment" | "edit"; suggestMode: boolean; onCommand(command: OfficeCommand): void | boolean | Promise<void | boolean>; onSelectTargets?(ids: string[]): void }) {
   const t = useT().office;
   const canChange = role === "edit" || role === "comment" && suggestMode;
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -109,14 +110,60 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
   const [imageBusy, setImageBusy] = useState(false);
   const admissionOwner = useRef(`${snapshot.workspaceId}:${snapshot.artifactId}:${baseVersion}`);
   admissionOwner.current = `${snapshot.workspaceId}:${snapshot.artifactId}:${baseVersion}`;
+  const selectionRequest = useRef(0);
+  const [pendingSlides, setPendingSlides] = useState<{ request: number; ids: string[] } | null>(null);
+  const [structureError, setStructureError] = useState("");
   const [imageError, setImageError] = useState("");
-  const slide = snapshot.slides.find((candidate) => candidate.id === slideId) ?? snapshot.slides[0];
+  const previousSlideIds = useRef(snapshot.slides.map(item => item.id));
+  const liveSlideIds = new Set(snapshot.slides.map(item => item.id));
+  const previousIndex = previousSlideIds.current.indexOf(slideId);
+  // Repair only against published slides. Prefer a still-selected survivor;
+  // otherwise move forward from the removed slide, then back at the deck end.
+  const survivorId = selectedSlideIds.find(id => liveSlideIds.has(id))
+    ?? previousSlideIds.current.slice(previousIndex + 1).find(id => liveSlideIds.has(id))
+    ?? previousSlideIds.current.slice(0, Math.max(0, previousIndex)).reverse().find(id => liveSlideIds.has(id));
+  const slide = snapshot.slides.find((candidate) => candidate.id === slideId)
+    ?? snapshot.slides.find(candidate => candidate.id === survivorId) ?? snapshot.slides[0];
   const selectedObjects = useMemo(() => selectedObjectIds.map((id) => slide.objects.find((object) => object.id === id)).filter((object): object is PresentationObject => Boolean(object)), [selectedObjectIds, slide.objects]);
   const selectionHasLocked = selectedObjects.some((object) => object.locked);
   const primary = selectedObjects[0] ?? null;
   const selectedForToolbar = primary && geometryPreview.has(primary.id) ? { ...primary, geometry: geometryPreview.get(primary.id)! } as PresentationObject : primary;
   const slideAspectRatio = `${snapshot.slideSize.widthPt} / ${snapshot.slideSize.heightPt}`;
   const emit = (command: OfficeCommand) => { if (canChange) onCommand(command); };
+
+  // A command being accepted is not publication: checkpoint/socket readback may
+  // still contain only the old slides. Never select an absent optimistic ID.
+  useEffect(() => {
+    selectionRequest.current += 1;
+    setPendingSlides(null);
+    return () => { selectionRequest.current += 1; };
+  }, [canChange, role, suggestMode, snapshot.workspaceId, snapshot.artifactId]);
+
+  useEffect(() => {
+    if (!canChange || !pendingSlides || pendingSlides.request !== selectionRequest.current) return;
+    if (!pendingSlides.ids.every(id => snapshot.slides.some(item => item.id === id))) return;
+    setSlideId(pendingSlides.ids[0]);
+    setSelectedSlideIds(pendingSlides.ids);
+    setSelectedObjectIds([]);
+    setGeometryPreview(new Map());
+    setSnapGuides([]);
+    setPendingSlides(null);
+  }, [canChange, pendingSlides, snapshot.slides]);
+
+  async function emitStructure(command: OfficeCommand, addedIds: string[] = []) {
+    if (!canChange) return;
+    const request = ++selectionRequest.current;
+    setPendingSlides(null);
+    setStructureError("");
+    try {
+      const accepted = await onCommand(command);
+      if (request !== selectionRequest.current) return;
+      if (accepted === false) { setStructureError(t.presentationStructureFailed); return; }
+      if (addedIds.length) setPendingSlides({ request, ids: addedIds });
+    } catch {
+      if (request === selectionRequest.current) setStructureError(t.presentationStructureFailed);
+    }
+  }
 
   useEffect(() => {
     setSelectedObjectIds((current) => repairPresentationSelection(current, slide.objects));
@@ -128,7 +175,8 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
       const repaired = current.filter((id) => live.has(id));
       return repaired.length ? repaired : [slide.id];
     });
-    if (!live.has(slideId)) setSlideId(snapshot.slides[0].id);
+    if (!live.has(slideId)) setSlideId(slide.id);
+    previousSlideIds.current = snapshot.slides.map(item => item.id);
   }, [slide.id, slideId, snapshot.slides]);
 
   useEffect(() => {
@@ -179,6 +227,8 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
   });
 
   function selectSlide(nextSlideId: string, additive = false) {
+    selectionRequest.current += 1;
+    setPendingSlides(null);
     setSlideId(nextSlideId);
     setSelectedSlideIds((current) => additive
       ? current.includes(nextSlideId) ? current.length === 1 ? current : current.filter((id) => id !== nextSlideId) : [...current, nextSlideId]
@@ -295,10 +345,7 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
 
   function addSlide() {
     const newId = crypto.randomUUID();
-    emit(addSlideCommand(snapshot.artifactId, baseVersion, snapshot.slides.length, { id: newId, title: t.newSlide, masterId: snapshot.masters[0].id, layoutId: snapshot.layouts[0].id, objects: [], readingOrder: [], notes: [] }));
-    setSlideId(newId);
-    setSelectedSlideIds([newId]);
-    setSelectedObjectIds([]);
+    void emitStructure(addSlideCommand(snapshot.artifactId, baseVersion, snapshot.slides.length, { id: newId, title: t.newSlide, masterId: snapshot.masters[0].id, layoutId: snapshot.layouts[0].id, objects: [], readingOrder: [], notes: [] }), [newId]);
   }
 
   function duplicateSlide() {
@@ -306,26 +353,18 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
     const duplicated = clonePresentationSlide(slide, () => crypto.randomUUID()).slide;
     duplicated.title = `${slide.title} ${t.copySuffix}`;
     const index = snapshot.slides.indexOf(slide) + 1;
-    emit(addSlideCommand(snapshot.artifactId, baseVersion, index, duplicated));
-    setSlideId(duplicated.id);
-    setSelectedSlideIds([duplicated.id]);
-    setSelectedObjectIds([]);
+    void emitStructure(addSlideCommand(snapshot.artifactId, baseVersion, index, duplicated), [duplicated.id]);
   }
 
   async function deleteSelectedSlides() {
     const selected = snapshot.slides.filter((item) => selectedSlideIds.includes(item.id));
     if (!canChange || !selected.length || selected.length >= snapshot.slides.length) return;
+    const request = selectionRequest.current;
     const confirmed = await confirmDialog({ title: t.deleteSlide, description: t.deleteSlideDescription.replace("{slide}", slide.title), confirmLabel: t.deleteSlide, cancelLabel: t.cancelWorksheetAction, variant: "destructive" });
-    if (!confirmed) return;
-    const index = snapshot.slides.indexOf(slide);
-    const selectedSet = new Set(selected.map((item) => item.id));
-    const survivors = snapshot.slides.filter((item) => !selectedSet.has(item.id));
-    const next = survivors.find((item) => snapshot.slides.indexOf(item) >= index) ?? survivors.at(-1)!;
+    if (!confirmed || request !== selectionRequest.current) return;
     const commands = selected.map((item) => deleteSlideCommand(snapshot.artifactId, baseVersion, item.id));
-    emit(commands.length === 1 ? commands[0] : batchCommand(snapshot.artifactId, baseVersion, commands));
-    setSlideId(next.id);
-    setSelectedSlideIds([next.id]);
-    setSelectedObjectIds([]);
+    // Selection repair follows actual removal, never a declined dispatch.
+    await emitStructure(commands.length === 1 ? commands[0] : batchCommand(snapshot.artifactId, baseVersion, commands));
   }
 
   function deleteSelectedObjects() {
@@ -348,15 +387,14 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
 
   async function paste() {
     if (!canChange) return;
+    const request = selectionRequest.current;
     const payload = await readPresentationClipboard(snapshot.artifactId);
-    if (!payload) return;
+    if (!payload || request !== selectionRequest.current) return;
     if (payload.scope === "slides") {
       let index = snapshot.slides.indexOf(slide) + 1;
       const commands = payload.slides.map((source) => addSlideCommand(snapshot.artifactId, baseVersion, index++, clonePresentationSlide(source, () => crypto.randomUUID()).slide));
-      emit(commands.length === 1 ? commands[0] : batchCommand(snapshot.artifactId, baseVersion, commands));
       const pastedIds = commands.map((command) => (command as Extract<OfficeCommand, { kind: "addSlide" }>).slide.id);
-      setSlideId(pastedIds[0]);
-      setSelectedSlideIds(pastedIds);
+      await emitStructure(commands.length === 1 ? commands[0] : batchCommand(snapshot.artifactId, baseVersion, commands), pastedIds);
       return;
     }
     const cloned = clonePresentationObjects(payload.objects, () => crypto.randomUUID());
@@ -513,7 +551,7 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
     clearSlideHold();
     releaseTouchPan();
     const sourceIndex = dragSlideId ? snapshot.slides.findIndex((item) => item.id === dragSlideId) : -1;
-    if (dragSlideId && dragSlideIndex !== null && sourceIndex >= 0 && sourceIndex !== dragSlideIndex) emit(reorderSlideCommand(snapshot.artifactId, baseVersion, dragSlideId, dragSlideIndex));
+    if (dragSlideId && dragSlideIndex !== null && sourceIndex >= 0 && sourceIndex !== dragSlideIndex) void emitStructure(reorderSlideCommand(snapshot.artifactId, baseVersion, dragSlideId, dragSlideIndex));
     const captureTarget = event.target as HTMLElement;
     if (captureTarget.hasPointerCapture?.(event.pointerId)) captureTarget.releasePointerCapture?.(event.pointerId);
     setDragSlideId(null);
@@ -561,7 +599,7 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
   }
 
   return (
-    <div ref={rootRef} className={cn("flex min-h-0 min-w-0 flex-1 flex-col md:grid md:grid-rows-[minmax(0,1fr)] md:grid-cols-[var(--presentation-slide-rail-width)_0.5rem_minmax(0,1fr)]", railResizing && "select-none")} style={{ "--presentation-slide-rail-width": `${railWidth}px` } as CSSProperties} data-office-editor="presentation" data-properties-open={primary ? "true" : "false"} tabIndex={-1}>
+    <div ref={rootRef} className={cn(styles.editor, "flex min-h-0 min-w-0 flex-1 flex-col md:grid md:grid-rows-[minmax(0,1fr)] md:grid-cols-[var(--presentation-slide-rail-width)_0.5rem_minmax(0,1fr)]", railResizing && "select-none")} style={{ "--presentation-slide-rail-width": `${railWidth}px` } as CSSProperties} data-office-editor="presentation" data-properties-open={primary ? "true" : "false"} tabIndex={-1}>
       {/* Below md the rail is a horizontal filmstrip above the canvas (report
           B row 18): a permanent 104px side rail left a 224px canvas at 360. */}
       <nav ref={railRef} data-slide-rail="true" className="flex shrink-0 gap-2 overflow-x-auto border-b bg-muted/30 p-2 md:block md:min-h-0 md:overflow-x-hidden md:overflow-y-auto md:overscroll-contain md:border-b-0" aria-label={t.slideRail} onPointerMove={updateSlideDrag} onPointerUp={finishSlideDrag} onPointerCancel={cancelSlideDrag}>
@@ -581,7 +619,7 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
         <span aria-hidden className="h-12 w-0.5 rounded-full bg-border transition-colors group-hover:bg-interaction/40 group-focus-visible:bg-interaction/60" />
       </div>
       <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-muted/40">
-        <div className="flex flex-wrap items-center gap-2 border-b bg-background p-1.5 max-md:shrink-0 max-md:flex-nowrap max-md:overflow-x-auto" role="toolbar" aria-label={t.editorToolbar}>
+        <div className={cn(styles.mainToolbar, "flex flex-wrap items-center gap-2 border-b bg-background p-1.5 max-md:shrink-0 max-md:flex-nowrap max-md:overflow-x-auto")} role="toolbar" aria-label={t.editorToolbar}>
           <div role="group" aria-label={t.insert} data-toolbar-group="insert" className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border bg-muted/20 p-1 max-md:max-w-none max-md:shrink-0 max-md:flex-nowrap">
             <strong className="shrink-0 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{t.insert}</strong>
             <button type="button" onClick={addText} disabled={!canChange} className={`${officeToolbarButtonClassName} shrink-0`}><Type className="size-4" />{t.addText}</button>
@@ -594,8 +632,8 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
           </div>
           <div role="group" aria-label={t.slideRail} data-toolbar-group="slides" className="flex max-w-full flex-wrap items-center gap-0.5 rounded-md border bg-muted/20 p-1 max-md:max-w-none max-md:shrink-0 max-md:flex-nowrap">
             <strong className="shrink-0 px-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{t.slideRail}</strong>
-            <button type="button" aria-label={t.moveSlideUp} title={t.moveSlideUp} disabled={!canChange || snapshot.slides.indexOf(slide) === 0} onClick={() => emit(reorderSlideCommand(snapshot.artifactId, baseVersion, slide.id, Math.max(0, snapshot.slides.indexOf(slide) - 1)))} className={`${officeToolbarButtonClassName} shrink-0`}><ChevronUp className="size-3.5" />{t.moveSlideUp}</button>
-            <button type="button" aria-label={t.moveSlideDown} title={t.moveSlideDown} disabled={!canChange || snapshot.slides.indexOf(slide) === snapshot.slides.length - 1} onClick={() => emit(reorderSlideCommand(snapshot.artifactId, baseVersion, slide.id, snapshot.slides.indexOf(slide) + 1))} className={`${officeToolbarButtonClassName} shrink-0`}><ChevronDown className="size-3.5" />{t.moveSlideDown}</button>
+            <button type="button" aria-label={t.moveSlideUp} title={t.moveSlideUp} disabled={!canChange || snapshot.slides.indexOf(slide) === 0} onClick={() => void emitStructure(reorderSlideCommand(snapshot.artifactId, baseVersion, slide.id, Math.max(0, snapshot.slides.indexOf(slide) - 1)))} className={`${officeToolbarButtonClassName} shrink-0`}><ChevronUp className="size-3.5" />{t.moveSlideUp}</button>
+            <button type="button" aria-label={t.moveSlideDown} title={t.moveSlideDown} disabled={!canChange || snapshot.slides.indexOf(slide) === snapshot.slides.length - 1} onClick={() => void emitStructure(reorderSlideCommand(snapshot.artifactId, baseVersion, slide.id, snapshot.slides.indexOf(slide) + 1))} className={`${officeToolbarButtonClassName} shrink-0`}><ChevronDown className="size-3.5" />{t.moveSlideDown}</button>
             <button type="button" onClick={duplicateSlide} disabled={!canChange} className={`${officeToolbarButtonClassName} shrink-0`}><Copy className="size-3.5" />{t.duplicateSlide}</button>
             <button type="button" onClick={() => void deleteSelectedSlides()} disabled={!canChange || selectedSlideIds.length >= snapshot.slides.length} title={selectedSlideIds.length >= snapshot.slides.length ? t.cannotDeleteFinalSlide : t.deleteSlide} className={buttonVariants({ variant: "destructive", size: "sm", className: "shrink-0" })} aria-label={t.deleteSlide}><Trash2 className="size-3.5" />{t.deleteSlide}</button>
           </div>
@@ -610,13 +648,15 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
           <span className="ml-auto text-xs text-muted-foreground" aria-live="polite">{selectedObjects.length ? t.objectsSelected.replace("{count}", String(selectedObjects.length)) : t.slideSelected.replace("{slide}", slide.title)}</span>
           {suggestMode ? <span className="rounded-full bg-amber-100 px-2 py-1 text-xs text-amber-900">{t.suggesting}</span> : null}
         </div>
+        {structureError ? <p role="alert" className="border-b bg-destructive/5 px-3 py-2 text-xs text-destructive">{structureError}</p> : null}
         {imageError ? <p role="alert" className="border-b bg-destructive/5 px-3 py-2 text-xs text-destructive">{imageError}</p> : null}
         {/* Below md the formatting, accessibility and geometry toolbars are one
             horizontally scrolling strip that renders UNDER the canvas (report
             B row 21): stacked above it, selecting an object pushed the slide
             ~400px down the column and the user scrolled back after every
-            selection. `md:contents` dissolves the wrapper on desktop. */}
-        <div data-presentation-format-strip="true" className="flex shrink-0 flex-col md:contents max-md:order-2 max-md:flex-row max-md:overflow-x-auto max-md:border-b max-md:bg-background max-md:[&>*]:shrink-0">
+            selection. The container query also keeps this strip below the canvas
+            when desktop side panels leave a narrow editor. */}
+        <div data-presentation-format-strip="true" className={cn(styles.formatStrip, "flex shrink-0 flex-col md:contents max-md:order-2 max-md:flex-row max-md:overflow-x-auto max-md:border-b max-md:bg-background max-md:[&>*]:shrink-0")}>
         {selectedObjects.length ? <PresentationFormattingToolbar objects={selectedObjects} disabled={!canChange || selectionHasLocked} onTextFormat={formatSelectedText} onProperty={formatSelectedProperty} /> : null}
         {primary ? <div role="toolbar" aria-label={t.accessibilityControls} className="flex flex-wrap items-center gap-2 border-b bg-background px-2 py-1.5 max-md:flex-nowrap max-md:border-b-0">
           <strong className="shrink-0 text-xs font-semibold">{t.accessibilityControls}</strong>
@@ -627,14 +667,14 @@ export function PresentationEditor({ snapshot, baseVersion, role, suggestMode, o
         </div> : null}
         {selectedForToolbar ? <PresentationGeometryToolbar object={selectedForToolbar} disabled={!canChange || selectionHasLocked} onProperty={updateSelectedGeometry} onDelete={deleteSelectedObjects} /> : null}
         </div>
-        <div className="flex flex-1 items-center justify-center p-4 max-md:order-1 lg:p-8">
+        <div className={cn(styles.canvasStage, "flex flex-1 items-center justify-center p-4 max-md:order-1 lg:p-8")}>
           <div data-slide-canvas="true" data-slide-preview-canvas="true" className="relative w-full max-w-5xl overflow-hidden bg-white text-slate-950 shadow" style={{ aspectRatio: slideAspectRatio, containerType: "inline-size" }} onPointerDown={startMarquee} onPointerMove={updateMarquee} onPointerUp={finishMarquee} onPointerCancel={finishMarquee}>
             {slide.objects.map((object) => <PresentationObjectFrame key={object.id} artifactId={snapshot.artifactId} object={object} externalGeometry={geometryPreview.get(object.id)} selected={selectedObjectIds.includes(object.id)} primary={primary?.id === object.id} editTextRequest={primary?.id === object.id ? editTextRequest : 0} canChange={canChange && !selectionHasLocked} slideSize={snapshot.slideSize} otherObjects={slide.objects.filter((candidate) => !selectedObjectIds.includes(candidate.id))} onSelect={(additive) => selectObject(object.id, additive)} onText={(targetId, runs) => emit(textCommand(snapshot.artifactId, baseVersion, targetId, runs))} onGeometryPreview={previewSingleGeometry} onGeometry={(targetId, geometry) => emit(propertyCommand(snapshot.artifactId, baseVersion, targetId, ["geometry"], geometry))} onMovePreview={previewSelection} onMove={commitSelectionGeometry} onSnapGuides={setSnapGuides} />)}
             {marquee ? <div data-selection-marquee="true" className="pointer-events-none absolute border border-neutral-500 bg-neutral-500/10" style={{ left: `${marquee.x / snapshot.slideSize.widthPt * 100}%`, top: `${marquee.y / snapshot.slideSize.heightPt * 100}%`, width: `${marquee.width / snapshot.slideSize.widthPt * 100}%`, height: `${marquee.height / snapshot.slideSize.heightPt * 100}%` }} /> : null}
             {snapGuides.map((guide, index) => <span key={`${guide.axis}-${guide.positionPt}-${index}`} data-snap-guide={guide.source} className="pointer-events-none absolute z-50 bg-fuchsia-500" style={guide.axis === "x" ? { left: `${guide.positionPt / snapshot.slideSize.widthPt * 100}%`, top: 0, width: 1, height: "100%" } : { top: `${guide.positionPt / snapshot.slideSize.heightPt * 100}%`, left: 0, height: 1, width: "100%" }} />)}
           </div>
         </div>
-        <label className="border-t bg-background p-3 text-xs font-medium max-md:order-3">{t.speakerNotes}<textarea disabled={!canChange} value={slide.notes.map((run) => run.text).join("")} onChange={(event) => emit(propertyCommand(snapshot.artifactId, baseVersion, slide.id, ["notes"], runsWithText(slide.notes, event.target.value)))} className={`${officeTextareaClassName} mt-1 min-h-16 w-full`} /></label>
+        <label className={cn(styles.notes, "border-t bg-background p-3 text-xs font-medium max-md:order-3")}>{t.speakerNotes}<textarea disabled={!canChange} value={slide.notes.map((run) => run.text).join("")} onChange={(event) => emit(propertyCommand(snapshot.artifactId, baseVersion, slide.id, ["notes"], runsWithText(slide.notes, event.target.value)))} className={`${officeTextareaClassName} mt-1 min-h-16 w-full`} /></label>
       </div>
       <PresentationDataDialog mode={dataDialog ?? "table"} open={dataDialog !== null} object={dataDialog === "table" && primary?.kind === "table" ? primary : dataDialog === "chart" && primary?.kind === "chart" ? primary : null} onClose={() => setDataDialog(null)} onApply={applyDataObject} />
     </div>

@@ -5,7 +5,7 @@ import type { PoolClient } from 'pg'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
-import { withTableTriggersSuspended } from '../../__tests__/fixtures/bootstrap-role.js'
+import { connectionRole, withBootstrap, withTableTriggersSuspended } from '../../__tests__/fixtures/bootstrap-role.js'
 import { getAppPool, getPool, rollbackAndRelease } from '../../db/client.js'
 import { readAdmittedSessionQuery } from '../../db/conversation-store.js'
 import { addSessionMessage } from '../../db/sessions.js'
@@ -93,6 +93,32 @@ describe.sequential('[COMP:api/application-persistence] native source-edge dispa
     expect([...nodes].sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b))))
       .toEqual([...baseline].sort((a,b) => JSON.stringify(a).localeCompare(JSON.stringify(b))))
     expect(await guards(client)).toEqual({ memory: true, worklist: true, covered: true })
+  }))
+
+  it('reads ordinary native conversation lineage without volatile source dispatch', async () => withBootstrap(async client => {
+    await client.query('BEGIN')
+    try {
+      await client.query("SET LOCAL track_functions='all'")
+      const { rows: [owner] } = await client.query<{ statement: string }>(
+        "SELECT format('SET LOCAL ROLE %I',$1::text) AS statement", [connectionRole()])
+      await client.query(owner.statement)
+      const counter = async () => Number((await client.query(`SELECT coalesce((
+        SELECT calls FROM pg_stat_xact_user_functions WHERE funcid='application_scope_source_edges(uuid,text,uuid,text)'::regprocedure
+      ),0) AS calls`)).rows[0].calls)
+      const before = await counter()
+      const { rows } = await client.query(`SELECT * FROM application_scope_lineage($1,ARRAY['session_message'],ARRAY[$2::uuid],ARRAY['1'])`, [f.workspaceId, replyId])
+      expect(rows.some(row => row.kind === 'application_field')).toBe(true)
+      expect(rows.some(row => row.kind === 'application_query_domain')).toBe(true)
+      expect(await counter()).toBe(before)
+      // The independent original reader supplies the equality control and proves the counter is live.
+      await client.query(lineageReference)
+      const { rows: canonical } = await client.query(`SELECT * FROM pg_temp.original_scope_lineage($1,ARRAY['session_message'],ARRAY[$2::uuid],ARRAY['1'])`, [f.workspaceId, replyId])
+      expect(rows).toEqual(expect.arrayContaining(canonical))
+      expect(rows).toHaveLength(canonical.length)
+      expect(await counter()).toBeGreaterThan(before)
+    } finally {
+      await client.query('ROLLBACK')
+    }
   }))
 
   it('retains file-segment parents and valid workflow evidence with UNION duplicate elimination', async () => transaction(async client => {
@@ -206,23 +232,65 @@ describe.sequential('[COMP:api/application-persistence] native source-edge dispa
     }
   })
 
-  it('follows canonical Memory edge extensions even after the installed registry is repinned', async () => {
-    const root = await f.memory('Fictional Memory lineage extension root')
+  it.each(['memory', 'session_message'] as const)('follows canonical %s edge extensions after the installed registry is repinned', async kind => {
+    const rootId = kind === 'memory' ? (await f.memory('Fictional Memory lineage extension root')).id : replyId
     const edge = randomUUID()
     await transaction(async client => {
       await client.query(lineageReference)
       const signature = 'application_scope_source_edges_before_knowledge_versions(uuid,text,uuid,text)'
       const routine = (await client.query('SELECT prosrc,pg_get_functiondef(oid) definition FROM pg_proc WHERE oid=$1::regprocedure', [signature])).rows[0]
       const extended = routine.prosrc + `\nUNION SELECT 'office_observation'::text,'${edge}'::uuid,'1'::text
-        WHERE k='memory' AND i='${root.id}'::uuid`
+        WHERE k='${kind}' AND i='${rootId}'::uuid`
       await client.query(routine.definition.replace(routine.prosrc, () => extended))
       await client.query(`UPDATE public.native_turn_contract_helpers h SET contract=${executableProjection('p')}
         FROM pg_proc p WHERE h.signature=$1 AND p.oid=to_regprocedure('public.'||h.signature)`, [signature])
-      expect(await equalLineage(client, [f.workspaceId, ['memory'], [root.id], ['historic']])).toMatchObject({
+      expect(await equalLineage(client, [f.workspaceId, [kind], [rootId], ['historic']])).toMatchObject({
         rows: expect.arrayContaining([{ kind: 'office_observation', id: edge, version: '1' }]),
       })
     })
   })
+
+  it('retains exact Page ancestors reached through a native message and rejects missing receipts', async () => transaction(async client => {
+    await client.query(lineageReference)
+    const pageId = randomUUID()
+    await withTableTriggersSuspended(client, ['scope_derivations', 'scope_derivation_sources'], async () => {
+      await client.query(`WITH recorded AS (
+        INSERT INTO scope_derivations(workspace_id,resource_kind,resource_id,resource_version,producer,
+          user_id,assistant_id,sensitivity,compartments,project_ids,source_policy_revision)
+        SELECT workspace_id,'session_message',id,'fictional-page-version','fixture:page-lineage',
+          user_id,assistant_id,sensitivity,compartments,project_ids,1
+        FROM session_messages WHERE workspace_id=$1 AND id=$2 RETURNING id
+      ) INSERT INTO scope_derivation_sources(workspace_id,derivation_id,source_kind,source_id,source_version)
+        SELECT $1,id,'page_live_destination',$3,'fictional-page-receipt' FROM recorded`, [f.workspaceId, replyId, pageId])
+      expect(await equalLineage(client, [f.workspaceId, ['session_message'], [replyId], ['1']])).toMatchObject({
+        rows: expect.arrayContaining([{ kind: 'page_live_destination', id: pageId, version: 'fictional-page-receipt' }]),
+      })
+      expect(await outcome(client, "SELECT read_resource_page_dependencies($1,'session_message',$2,'1')", [f.workspaceId, replyId]))
+        .toMatchObject({ message: 'page_ancestry_unavailable' })
+    })
+  }))
+
+  it('keeps the canonical missing-observation error for specialized Memory history fields', async () => {
+    const memory = await f.memory('Fictional specialized Memory field')
+    await transaction(async client => {
+      await client.query(lineageReference)
+      const resource = (await client.query(`WITH identity AS (
+        SELECT application_field_digest(jsonb_build_object('fixtureHistoryResource',$2::text)) AS key
+      ) INSERT INTO application_field_resources
+        (id,workspace_id,origin,type_key,resource_id,selection,selected_version,fields,field_identity,identity)
+        SELECT application_field_resource_uuid(key),$1,'{"kind":"native","moduleKey":"native"}','memory',$2::uuid,
+          'history','fictional-version',ARRAY['summary'],key,key FROM identity RETURNING id`, [f.workspaceId, memory.id])).rows[0]
+      expect(await equalLineage(client, [f.workspaceId, ['application_field'], [resource.id], ['missing-observation']]))
+        .toEqual({ code: '22023', message: 'scope_evidence_missing' })
+    })
+  })
+
+  it('delegates a changed conversation table shape to the canonical ancestor routine', async () => transaction(async client => {
+    await client.query(lineageReference)
+    await client.query('ALTER TABLE public.session_messages RENAME COLUMN id TO fictional_message_id')
+    expect(await equalLineage(client, [f.workspaceId, ['session_message'], [replyId], ['1']]))
+      .toMatchObject({ code: '42703' })
+  }))
 
   it('preserves NULL, unknown, missing and malformed workflow outcomes', async () => transaction(async client => {
     for (const kind of [null, 'fictional_unknown_kind', 'application_field', 'workspace_file', 'file_segment', 'workflow_run', 'memory', 'session_message']) {

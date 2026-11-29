@@ -273,8 +273,9 @@ export function stableOfficeUuid(seed: string): string {
   return `${hex.slice(0, 8).join('')}-${hex.slice(8, 12).join('')}-${hex.slice(12, 16).join('')}-${hex.slice(16, 20).join('')}-${hex.slice(20).join('')}`
 }
 
-export async function attachCanonicalOfficePart(bytes: Uint8Array, snapshot: OfficeArtifactSnapshot): Promise<Buffer> {
+export async function attachCanonicalOfficePart(bytes: Uint8Array, snapshot: OfficeArtifactSnapshot, finalizeNative?: (zip: JSZip) => Promise<void>): Promise<Buffer> {
   const zip = await (await loadJSZip()).loadAsync(bytes)
+  await finalizeNative?.(zip)
   zip.file(OFFICE_CANONICAL_PART, canonicalOfficeJson(snapshot))
   const contentTypes = await zip.file('[Content_Types].xml')?.async('string')
   if (!contentTypes) throw new Error('Generated OOXML package has no [Content_Types].xml')
@@ -290,6 +291,42 @@ export async function readCanonicalOfficePart(zip: JSZip, family: OfficeFamily):
   const snapshot = assertOfficeArtifactSnapshot(JSON.parse(await file.async('string')))
   if (snapshot.family !== family) throw new Error(`Canonical Office part is ${snapshot.family}, expected ${family}`)
   return snapshot
+}
+
+/** Embedded IDs grant nothing. Only bytes matching a declared hash can be
+ * offered to the host for a new resource admission; absent bytes still require
+ * an independently authorized host-resource lookup. The ZIP was preflighted. */
+export async function readCanonicalOfficeResources(zip: JSZip, snapshot: OfficeArtifactSnapshot): Promise<ExtractedOfficeResource[]> {
+  // Font embedding rights and active/unsupported media cannot be inferred
+  // from an untrusted canonical manifest. Admit only supported raster bytes.
+  const refs = snapshot.resources.filter(ref => ref.kind === 'image' && (ref.mime === 'image/png' || ref.mime === 'image/jpeg'))
+  const wanted = new Set(refs.map(resource => resource.hash))
+  const matched = new Map<string, { bytes: Uint8Array; sourcePart: string; mime: string }>()
+  for (const entry of Object.values(zip.files)) {
+    if (matched.size === wanted.size) break
+    if (entry.dir || !/^(?:word|ppt|xl)\/media\//.test(entry.name)) continue
+    const bytes = await entry.async('uint8array')
+    const hash = createHash('sha256').update(bytes).digest('hex')
+    const mime = Buffer.from(bytes.subarray(0, 8)).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png'
+      : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255 ? 'image/jpeg' : null
+    if (wanted.has(hash) && mime) matched.set(hash, { bytes, sourcePart: entry.name, mime })
+  }
+  return refs.flatMap(ref => {
+    const payload = matched.get(ref.hash)
+    return payload?.mime === ref.mime ? [{ ref, bytes: payload.bytes, sourcePart: payload.sourcePart }] : []
+  })
+}
+
+/** A new import adopts host identity; a native reparse intentionally retains package identity. */
+export function applyOfficeImportContext(snapshot: OfficeArtifactSnapshot, context: OfficeImportContext): OfficeArtifactSnapshot {
+  return assertOfficeArtifactSnapshot({
+    ...snapshot,
+    artifactId: context.artifactId,
+    workspaceId: context.workspaceId,
+    templateVersionId: context.templateVersionId,
+    title: context.title,
+    accessibility: { ...snapshot.accessibility, title: context.title },
+  })
 }
 
 export function decodeXmlText(value: string): string {

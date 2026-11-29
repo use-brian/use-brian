@@ -78,6 +78,7 @@ export function OfficeHome({ workspaceId, initialArtifacts }: { workspaceId: str
       />
       <main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 p-4 sm:p-6 lg:p-8">
         <h1 className="sr-only">{t.homeTitle}</h1>
+        <Link href={`${base}/import`} className={buttonVariants({ variant: "outline", className: "self-start" })}>{t.importOffice}</Link>
         <OfficeLibrarySelectionBar selection={selection} total={eligibleIds.length} trashView={trashView} itemNames={Object.fromEntries(visible.map(item => [item.artifactId, item.title]))} />
 
         {artifacts === null ? failed ? <p className="py-16 text-center text-sm text-destructive">{t.loadFailed}</p> : <div data-office-home-skeleton="true" aria-busy="true"><GridSurfaceSkeleton chrome={false} padded={false} /></div> : visible.length === 0 ? view === "active" && filter === "all" ? (
@@ -88,8 +89,8 @@ export function OfficeHome({ workspaceId, initialArtifacts }: { workspaceId: str
           </section>
         ) : (
           <div className="rounded-xl border border-dashed px-6 py-16 text-center">
-            <p className="font-medium">{t.emptyTitle}</p>
-            <p className="mt-1 text-sm text-muted-foreground">{t.emptyBody}</p>
+            <p className="font-medium">{view === "trash" ? t.trashEmptyTitle : t.emptyTitle}</p>
+            <p className="mt-1 text-sm text-muted-foreground">{view === "trash" ? t.trashEmptyBody : t.emptyBody}</p>
           </div>
         ) : (
           <div data-office-file-grid="true" className="grid grid-cols-[repeat(auto-fill,minmax(15rem,1fr))] gap-4">

@@ -54,7 +54,7 @@ export async function confirmFeedPost(actor: FeedActor, raw: FeedConfirmationReq
     const session = (await client.query('SELECT title,context_compartments,context_project_id FROM sessions WHERE id=$1', [actor.sessionId])).rows[0]
     const platform = options.source?.platform ?? /^\[([^\]]+)\]/.exec(session.title)?.[1] ?? 'threads'
     const projection: FeedConfirmation['projection'] = feedOutputProjection(content, platform)
-    if (platform === 'linkedin' && content.linkedin?.destinationId && content.linkedin.mode !== 'newsletter_edition') {
+    if (platform === 'linkedin' && content.linkedin?.destinationId && !projection.manualArticle) {
       const prepared = await buildLinkedInPayload(actor, access, content, copy.revision)
       if (input.linkedinPreviewHash !== prepared.hash) throw new FeedCollaborationError(409, 'linkedin_preview_required')
       projection.linkedinPayload = prepared.payload

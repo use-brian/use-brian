@@ -17,7 +17,9 @@
 import { z } from 'zod'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { toolTransport } from '@use-brian/agent-runtime/tools/capability-gate.js'
+import { scopeEvidenceFromRows } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { FilesApi } from './api.js'
+import type { WorkspaceFile } from './types.js'
 import {
   DOCUMENT_CAPABLE_CHANNELS,
   MAX_ATTACHMENTS_PER_TURN,
@@ -54,10 +56,13 @@ export function createSendFileTool(
       'Attach an existing workspace file to your reply as a real document (a downloadable file in the chat), preserving the original bytes. ' +
       'Use when the user asks you to send / share / give them a file from the brain. To send freshly written content, first save it with fileWrite, then call sendFile with the saved path. ' +
       'The file is delivered alongside your message — do NOT paste its contents into the reply. ' +
+      'For multiple exports (for example XLSX plus PDF), pass their IDs together in the file array to attach them in one call. Batch preparation is all-or-nothing. ' +
+      'Registration prepares delivery; files are delivered only after reply validation succeeds. Never claim already delivered from a preparation result. ' +
       'Confidential files can only be attached in web chat. Limits: 5 attachments per reply; 45 MB per file on messaging channels. ' +
       'If this tool returns an error, relay the reason honestly — never claim a file was sent when it was not.',
     inputSchema: z.object({
-      file: idOrPathShape.describe('UUID or absolute workspace path of the file to attach.'),
+      file: z.union([idOrPathShape, z.array(idOrPathShape).min(1).max(MAX_ATTACHMENTS_PER_TURN)])
+        .describe('UUID/path of one file, or up to five UUIDs/paths to attach atomically in one call.'),
       caption: z
         .string()
         .min(1)
@@ -102,34 +107,31 @@ export function createSendFileTool(
         }
       }
 
-      const result = await api.stat(ctxFor(context), input.file)
-      if (!result.ok) {
-        return { data: errorMessage(result.error), isError: true }
-      }
-      const file = result.value
-
-      // ── Gate 2: sensitivity (external channels put bytes on third-party servers) ──
+      const files: WorkspaceFile[] = []
+      const references = Array.isArray(input.file) ? input.file : [input.file]
       const external = transport !== 'web'
-      if (external && file.sensitivity === 'confidential') {
-        return {
-          data: `${file.path} is confidential and can only be shared in the web app chat. Tell the user to open it there — do not paste its contents here.`,
-          isError: true,
-        }
-      }
-
-      // ── Gate 3: caps ──
-      // Per-channel, because some platforms are stricter than our own ceiling
-      // (Discord: 10 MiB unboosted). Refusing here beats a 413 at the adapter,
-      // where the only honest outcome left is a "could not attach" notice.
       const byteCap = external ? documentByteCapFor(transport) : MAX_EXTERNAL_DOCUMENT_BYTES
-      if (external && file.sizeBytes > byteCap) {
-        return {
-          data: `${file.path} is ${formatMb(file.sizeBytes)} — over the ${formatMb(byteCap)} limit for this channel. Tell the user to download it from the web app.`,
-          isError: true,
-        }
-      }
+      for (const reference of references) {
+        const result = await api.stat(ctxFor(context), reference)
+        if (!result.ok) return { data: errorMessage(result.error), isError: true }
+        const file = result.value
 
-      const outcome = collector.note({
+        // Preflight every file before registering any part of the batch.
+        if (external && file.sensitivity === 'confidential') {
+          return {
+            data: 'The requested file is confidential and can only be shared in the web app chat. Tell the user to open it there — do not paste its contents here.',
+            isError: true,
+          }
+        }
+        if (external && file.sizeBytes > byteCap) {
+          return {
+            data: `${file.path} is ${formatMb(file.sizeBytes)} — over the ${formatMb(byteCap)} limit for this channel. Tell the user to download it from the web app.`,
+            isError: true,
+          }
+        }
+        if (!files.some(existing => existing.id === file.id)) files.push(file)
+      }
+      const outcome = collector.noteBatch(files.map(file => ({
         fileId: file.id,
         workspaceId: context.workspaceId!,
         path: file.path,
@@ -137,18 +139,20 @@ export function createSendFileTool(
         mime: file.mime,
         sizeBytes: file.sizeBytes,
         caption: input.caption,
-      })
+      })))
       if (outcome === 'cap_reached') {
         return {
           data: `Attachment limit reached for this reply (${MAX_ATTACHMENTS_PER_TURN}). Send the remaining files in a follow-up message.`,
           isError: true,
         }
       }
-      if (outcome === 'duplicate') {
-        return { data: `${file.path} is already attached to this reply.` }
-      }
       return {
-        data: `Attached ${file.path} (${file.sizeBytes} bytes, ${file.mime}) to this reply. It will be delivered with your message — do not paste its contents.`,
+        data: outcome === 'duplicate'
+          ? 'These files are already prepared for this reply. Delivery happens only after reply validation succeeds.'
+          : `Prepared ${files.map(file => `${file.path} (${file.sizeBytes} bytes, ${file.mime})`).join(', ')} for this reply. Delivery happens only after reply validation succeeds — do not paste the contents.`,
+        // Native message publication retains the exact file ID/version, not
+        // just metadata text or an unrelated parent Office observation.
+        scopeEvidence: scopeEvidenceFromRows(files),
       }
     },
   })

@@ -114,12 +114,19 @@ function snapshotFields(snapshot: PdfSnapshot): PdfField[] {
   return snapshot.pages.flatMap((page) => page.fields)
 }
 
-async function flattenSource(lib: PdfLib, document: PDFDocument): Promise<void> {
-  const form = document.getForm()
-  for (const field of form.getFields()) {
-    if (field instanceof lib.PDFSignature) form.removeField(field)
+function removeSourceWidgets(lib: PdfLib, document: PDFDocument): void {
+  // Flattening old appearances first and then painting over them retains old
+  // values in searchable text. Copy only source page content; canonical fields
+  // are drawn below. The fresh output also excludes orphaned field/AP objects.
+  for (const page of document.getPages()) {
+    const annotations = page.node.Annots()
+    if (!annotations) continue
+    for (let index = annotations.size() - 1; index >= 0; index--) {
+      const annotation = annotations.lookupMaybe(index, lib.PDFDict)
+      if (annotation?.get(lib.PDFName.of('Subtype'))?.toString() === '/Widget') annotations.remove(index)
+    }
   }
-  if (form.getFields().length > 0) form.flatten({ updateFieldAppearances: false })
+  document.catalog.delete(lib.PDFName.of('AcroForm'))
 }
 
 export function createPdfWriterPort(options: { resolveResource?: PdfWriterResourceResolver } = {}): PdfWriterPort {
@@ -138,7 +145,7 @@ export function createPdfWriterPort(options: { resolveResource?: PdfWriterResour
           throwOnInvalidObject: true,
           updateMetadata: false,
         })
-        await flattenSource(lib, source)
+        removeSourceWidgets(lib, source)
       } catch (error) {
         throw new PdfEngineError('pdf_malformed', 'The PDF source could not be prepared for output', { cause: error })
       }

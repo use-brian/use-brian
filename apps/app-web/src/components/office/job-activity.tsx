@@ -37,6 +37,8 @@ import { cn } from "@/lib/utils";
 import { getUserInfo } from "@/lib/user";
 import {
   getOfficeConversation,
+  OfficeApiError,
+  retryOfficeImport,
   officeJobFailureKind,
   resumeOfficeGeneration,
   startOfficeConversation,
@@ -45,7 +47,7 @@ import {
   type OfficeJob,
   type OfficeJobEvent,
 } from "@/lib/office/api";
-import { readOfficeJobStream, useOfficeJobStream, type OfficeJobConnection } from "@/lib/office/job-stream";
+import { refreshOfficeJobStream, readOfficeJobStream, useOfficeJobStream, type OfficeJobConnection } from "@/lib/office/job-stream";
 import { officeEventLabel, officeJobStateLabel } from "@/lib/office/job-labels";
 import { useOfficePanelIdentity } from "@/lib/office/surface-cache";
 import { OfficeEditCard, officeEditResult } from "./office-edit-card";
@@ -145,6 +147,8 @@ function OfficeJobActivityContent({ workspaceId, artifactId, jobId, snapshot, ta
   const jobStream = useOfficeJobStream(jobId);
   const job = jobStream.job;
 
+  const retryLock = useRef(false);
+  const [retryingImport, setRetryingImport] = useState(false);
   const [conversation, setConversation] = useState<OfficeConversation | null>(null);
   const [steering, setSteering] = useState<SteeringNote[]>([]);
   const [instruction, setInstruction] = useState("");
@@ -310,6 +314,35 @@ function OfficeJobActivityContent({ workspaceId, artifactId, jobId, snapshot, ta
     } finally { if (current()) setSubmitting(false); }
   }
 
+  const canRetryImport = Boolean(prefix && conversation?.role === "edit" && !sendDisabledReason
+    && snapshot?.family !== "pdf" && job?.jobKind === "import" && job.status === "failed"
+    && !job.importDiagnostics?.length);
+
+  async function retryImport() {
+    if (!canRetryImport || !job || retryLock.current) return;
+    const started = owner.current;
+    const current = () => Boolean(started && started === owner.current && readOfficeJobStream(job.id).ended !== "revoked");
+    retryLock.current = true;
+    setRetryingImport(true);
+    setError(null);
+    try {
+      const result = await retryOfficeImport(job.id);
+      if (!current()) return;
+      refreshOfficeJobStream(result.jobId);
+      // Refresh the artifact cache too: retry keeps the same job ID.
+      await onRevisionCompletedRef.current();
+    } catch (cause) {
+      if (current()) setError(cause instanceof OfficeApiError
+        ? cause.status === 401 || cause.status === 403 || cause.status === 404 ? t.importRetryAccessDenied
+          : cause.status === 409 ? t.importRetryConflict
+          : cause.status === 503 ? t.importUnavailable : t.importRetryFailed
+        : t.importRetryFailed);
+    } finally {
+      retryLock.current = false;
+      if (current()) setRetryingImport(false);
+    }
+  }
+
   async function decide(toolCallId: string, decision: "allow" | "deny", comment?: string) {
     if (!controller) return;
     const result = await controller.respondConfirmation(toolCallId, decision === "allow" ? "approve" : "deny", comment);
@@ -368,6 +401,8 @@ function OfficeJobActivityContent({ workspaceId, artifactId, jobId, snapshot, ta
     templateVersionId={templateVersionId}
     onTemplateChange={setTemplateVersionId}
     onResumeTemplate={() => void resumeTemplate()}
+    onRetryImport={canRetryImport ? () => void retryImport() : undefined}
+    retryingImport={retryingImport}
   />;
 }
 
@@ -404,6 +439,8 @@ export function OfficeJobActivityView({
   templateVersionId = "",
   onTemplateChange,
   onResumeTemplate,
+  onRetryImport,
+  retryingImport = false,
 }: {
   job: OfficeJob | null;
   events: OfficeJobEvent[];
@@ -437,6 +474,8 @@ export function OfficeJobActivityView({
   templateVersionId?: string;
   onTemplateChange?(value: string): void;
   onResumeTemplate?(): void;
+  onRetryImport?(): void;
+  retryingImport?: boolean;
 }) {
   const dict = useT();
   const t = dict.office;
@@ -541,6 +580,8 @@ export function OfficeJobActivityView({
               ? <p role={failed ? "alert" : connectionNote ? "status" : undefined} className={cn("break-words text-[14px] leading-[1.6]", failed ? "text-destructive" : connectionNote ? "text-muted-foreground" : "text-foreground")}>{jobText ?? t.brianEditHint}</p>
               : null
             : <div data-office-job-skeleton="true" aria-hidden className="h-4 w-40 animate-pulse rounded bg-muted" />}
+          {failed && job?.jobKind === "import" && !job.importDiagnostics?.length && onRetryImport
+            ? <Button type="button" variant="outline" disabled={retryingImport} aria-busy={retryingImport} onClick={onRetryImport} className="max-sm:min-h-11">{retryingImport ? t.importRetrying : t.importRetry}</Button> : null}
           {inputNeeded ? <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-3 text-sm">
             <p role="status" className="leading-relaxed">{question}</p>
             {templateNeeded ? job?.canResumeTemplate ? <>

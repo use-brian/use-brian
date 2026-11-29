@@ -5,10 +5,13 @@ import { buttonVariants } from "@/components/ui/button";
 /** Canonical PDF session editor. The immutable source paints through PDF.js;
  * every editable surface is a DOM projection of the Office PDF snapshot.
  * [COMP:app-web/office-pdf-editor] */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentLoadingTask, PDFDocumentProxy } from "pdfjs-dist";
-import type { OfficeCommand, PdfField, PdfOverlay, PdfPage, PdfRect, PdfSnapshot } from "@use-brian/office-model";
-import { CalendarPlus, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, FileImage, List, PenLine, RotateCw, Save, Trash2, Type } from "lucide-react";
+import { officeSnapshotPreconditionHash, type OfficeCommand, type PdfField, type PdfOverlay, type PdfPage, type PdfRect, type PdfSnapshot, type PdfWidget } from "@use-brian/office-model";
+import { PdfOverlayContentEditor } from "./pdf/overlay-content-editor";
+import { PdfOverlayImage } from "./pdf/overlay-image";
+import styles from "./pdf-editor.module.css";
+import { CalendarPlus, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Download, FileImage, PenLine, RotateCw, Save, Trash2, Type } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
@@ -16,6 +19,7 @@ import { useT } from "@/lib/i18n/client";
 import { getUserInfo } from "@/lib/user";
 import {
   admitPdfSessionImage,
+  getOfficeSnapshot,
   readOfficePdfSource,
   readOfficeReleasedFile,
   releaseOfficeArtifact,
@@ -131,7 +135,7 @@ export function PdfEditor(props: PdfEditorProps) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [seconds, setSeconds] = useState(() => Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1_000)));
-  const [ghost, setGhost] = useState<{ kind: "signature"; rect: PdfRect } | null>(null);
+  const [ghost, setGhost] = useState<{ kind: "signature"; rect: PdfRect; resourceId: string } | null>(null);
   const imageInput = useRef<HTMLInputElement>(null);
   const pendingImageKind = useRef<"image" | "signature">("image");
   const drag = useRef<Drag | null>(null);
@@ -139,9 +143,15 @@ export function PdfEditor(props: PdfEditorProps) {
   const protectedPdf = useProtectedPdf(snapshot.artifactId);
   const pageIndex = Math.max(0, snapshot.pages.findIndex((page) => page.id === pageId));
   const page = snapshot.pages[pageIndex] ?? snapshot.pages[0];
-  const allFields = useMemo(() => snapshot.pages.flatMap((candidate, index) => candidate.fields.map((field) => ({ field, page: candidate, index }))), [snapshot.pages]);
+  const allFields = useMemo(() => {
+    const locations = new Map(snapshot.pages.map((candidate, index) => [candidate.id, { page: candidate, index, fields: new Map<string, PdfField>() }]));
+    for (const candidate of snapshot.pages) for (const field of candidate.fields) for (const widget of field.widgets) locations.get(widget.pageId)?.fields.set(field.id, field);
+    return [...locations.values()].flatMap(({ page, index, fields }) => [...fields.values()].map(field => ({ field, page, index })));
+  }, [snapshot.pages]);
   const resource = snapshot.resources.find((candidate) => candidate.kind === "image" && /^image\/(?:png|jpeg)$/.test(candidate.mime));
   const canEdit = role === "edit" && seconds > 0 && Boolean(actorId);
+  const editOwner = useRef<object | null>(null);
+  useLayoutEffect(() => { editOwner.current = {}; setBusy(false); setGhost(null); return () => { editOwner.current = null; }; }, [snapshot.artifactId, actorId, canEdit]);
 
   useEffect(() => {
     const timer = window.setInterval(() => setSeconds(Math.max(0, Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 1_000))), 1_000);
@@ -176,38 +186,50 @@ export function PdfEditor(props: PdfEditorProps) {
 
   async function admitImage(file: File, kind: "image" | "signature") {
     if (!canEdit || busy) return;
+    const started = editOwner.current;
+    const current = () => Boolean(started && started === editOwner.current);
     setBusy(true); setNotice(null);
     try {
       const sourceAttachmentId = await uploadPdfSessionImage(workspaceId, file);
+      if (!current()) return;
       const admitted = await admitPdfSessionImage(snapshot.artifactId, seq, sourceAttachmentId);
-      const rect = defaultRect(page, kind);
+      if (!current()) return;
+      // Admission may advance the canonical base and add resources while the
+      // editor is open. Never place against the pre-upload snapshot/sequence.
+      const live = await getOfficeSnapshot(snapshot.artifactId);
+      if (!current()) return;
+      if (live.snapshot.family !== "pdf" || !live.snapshot.resources.some(item => item.id === admitted.signatureResourceId && item.kind === "image")) throw new Error("PDF image admission is no longer current");
+      const currentPage = live.snapshot.pages.find(item => item.id === page.id);
+      if (!currentPage) throw new Error("Selected PDF page is no longer current");
+      const rect = defaultRect(currentPage, kind);
       if (kind === "signature") {
-        setGhost({ kind, rect });
+        setGhost({ kind, rect, resourceId: admitted.signatureResourceId });
         const confirmed = await confirmDialog({ title: t.confirmSignatureTitle, description: t.confirmSignatureBody, confirmLabel: t.placeSignature, cancelLabel: t.cancel });
+        if (!current()) return;
         if (confirmed) {
           const targetId = crypto.randomUUID();
           const command: OfficeCommand = {
-            ...common(snapshot, baseVersion, actorId), kind: "batch", commands: [
-              { ...common(snapshot, baseVersion, actorId), kind: "createPdfPlacementTarget", pageId: page.id, target: { id: targetId, purpose: "signature", pageId: page.id, rect, creatorUserId: actorId, creationVersion: baseVersion } },
-              { ...common(snapshot, baseVersion, actorId), kind: "placePdfSignature", targetId, signatureResourceId: admitted.signatureResourceId },
+            ...common(live.snapshot, live.baseVersion, actorId), kind: "batch", commands: [
+              { ...common(live.snapshot, live.baseVersion, actorId), kind: "createPdfPlacementTarget", pageId: currentPage.id, target: { id: targetId, purpose: "signature", pageId: currentPage.id, rect, creatorUserId: actorId, creationVersion: live.baseVersion } },
+              { ...common(live.snapshot, live.baseVersion, actorId), kind: "placePdfSignature", targetId, signatureResourceId: admitted.signatureResourceId },
             ],
           };
-          await submitOfficeCommand(snapshot.artifactId, admitted.seq, command, "apply");
+          await submitOfficeCommand(snapshot.artifactId, live.seq, command, "apply");
         }
         setGhost(null);
       } else {
-        const overlay: PdfOverlay = { id: crypto.randomUUID(), pageId: page.id, rect, rotation: 0, zOrder: Math.max(0, ...page.overlays.map((item) => item.zOrder + 1)), creator: { type: "user", id: actorId }, kind: "image", resourceId: admitted.signatureResourceId };
-        await submitOfficeCommand(snapshot.artifactId, admitted.seq, { ...common(snapshot, baseVersion, actorId), kind: "addPdfOverlay", pageId: page.id, overlay }, "apply");
+        const overlay: PdfOverlay = { id: crypto.randomUUID(), pageId: currentPage.id, rect, rotation: 0, zOrder: Math.max(0, ...currentPage.overlays.map((item) => item.zOrder + 1)), creator: { type: "user", id: actorId }, kind: "image", resourceId: admitted.signatureResourceId };
+        await submitOfficeCommand(snapshot.artifactId, live.seq, { ...common(live.snapshot, live.baseVersion, actorId), kind: "addPdfOverlay", pageId: currentPage.id, overlay }, "apply");
       }
-      await onReadback();
-    } catch { setGhost(null); setNotice(t.imageFailed); }
-    finally { setBusy(false); if (imageInput.current) imageInput.current.value = ""; }
+      if (current()) await onReadback();
+    } catch { if (current()) { setGhost(null); setNotice(t.imageFailed); } }
+    finally { if (current()) { setBusy(false); if (imageInput.current) imageInput.current.value = ""; } }
   }
 
   async function addSignature() {
     const rect = defaultRect(page, "signature");
     if (!resource) { pendingImageKind.current = "signature"; imageInput.current?.click(); return; }
-    setGhost({ kind: "signature", rect });
+    setGhost({ kind: "signature", rect, resourceId: resource.id });
     const confirmed = await confirmDialog({ title: t.confirmSignatureTitle, description: t.confirmSignatureBody, confirmLabel: t.placeSignature, cancelLabel: t.cancel });
     if (!confirmed) { setGhost(null); return; }
     const targetId = crypto.randomUUID();
@@ -222,6 +244,16 @@ export function PdfEditor(props: PdfEditorProps) {
     if (snapshot.pages.length <= 1) return;
     const confirmed = await confirmDialog({ title: t.deletePage, description: t.deletePageBody.replace("{page}", String(pageIndex + 1)), confirmLabel: t.deletePage, cancelLabel: t.cancel, variant: "destructive" });
     if (confirmed) void run({ ...common(snapshot, baseVersion, actorId), kind: "deletePdfPage", pageId: page.id });
+  }
+
+  function changeOverlayContent(overlay: Extract<PdfOverlay, { kind: "text" | "date" }>, value: string) {
+    const updated = overlay.kind === "text" ? { ...overlay, text: value } : { ...overlay, date: value };
+    // Existing canonical operations provide an atomic, undoable replacement.
+    // Never use this path for images or approval-bound signatures.
+    void run({ ...common(snapshot, baseVersion, actorId), kind: "batch", expectedSnapshotHash: officeSnapshotPreconditionHash(snapshot), commands: [
+      { ...common(snapshot, baseVersion, actorId), kind: "removePdfOverlay", overlayId: overlay.id },
+      { ...common(snapshot, baseVersion, actorId), kind: "addPdfOverlay", pageId: page.id, overlay: updated },
+    ] });
   }
 
   function changeOverlay(overlay: PdfOverlay, rect: PdfRect) {
@@ -261,7 +293,7 @@ export function PdfEditor(props: PdfEditorProps) {
         window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
         setNotice(t.downloadReady);
       } else {
-        await saveOfficePdfToFiles(snapshot.artifactId, { expectedSeq: seq, releaseHash: result.receipt.pdf.sha256, path: `/PDF exports/${safePdfName(snapshot.title)}` });
+        await saveOfficePdfToFiles(snapshot.artifactId, { expectedSeq: seq, releaseHash: result.receipt.pdf.sha256, path: `/PDF exports/${crypto.randomUUID()}/${safePdfName(snapshot.title)}` });
         setNotice(t.savedToFiles);
       }
     } catch { setNotice(t.releaseFailed); }
@@ -273,7 +305,7 @@ export function PdfEditor(props: PdfEditorProps) {
   const expiry = seconds <= 0 ? t.expired : t.expiresIn.replace("{time}", `${Math.floor(seconds / 3600)}:${String(Math.floor(seconds / 60) % 60).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`);
   const canvasWidth = page.rotation === 90 || page.rotation === 270 ? Math.min(760, page.cropBox.height) : Math.min(760, page.cropBox.width);
 
-  return <div className="flex min-h-0 w-full flex-col" data-pdf-editor data-phone-single-page="true">
+  return <div className={cn("flex min-h-0 w-full flex-col", styles.editor)} data-pdf-editor data-phone-single-page="true">
     <div className="hidden min-h-12 flex-wrap items-center gap-2 border-b bg-background px-3 md:flex" aria-label={t.toolbar}>
       <ToolButton label={t.addText} icon={<Type />} disabled={!canEdit || busy} onClick={() => addOverlay("text")} />
       <ToolButton label={t.addDate} icon={<CalendarPlus />} disabled={!canEdit || busy} onClick={() => addOverlay("date")} />
@@ -286,8 +318,13 @@ export function PdfEditor(props: PdfEditorProps) {
     </div>
     <p data-pdf-phone-expiry className={cn("shrink-0 border-b px-3 py-2 text-xs md:hidden", seconds <= 300 ? "bg-amber-500/10 text-amber-800 dark:text-amber-200" : "bg-muted/30 text-muted-foreground")}>{expiry}</p>
     {notice ? <p className="border-b bg-background px-3 py-2 text-xs" role="status">{notice}</p> : null}
+    {snapshot.pages.length > 1 ? <nav className={cn("shrink-0 items-center justify-center gap-2 border-b bg-background px-3 py-2", styles.compactPages)} aria-label={t.pages} data-pdf-compact-pages>
+      <button type="button" className={button} aria-label={t.previousPage} disabled={pageIndex === 0} onClick={() => { setPageId(snapshot.pages[pageIndex - 1].id); setSelectedOverlayId(null); }}><ChevronLeft className="size-4" /></button>
+      <span className="text-xs">{t.page.replace("{page}", `${pageIndex + 1}/${snapshot.pages.length}`)}</span>
+      <button type="button" className={button} aria-label={t.nextPage} disabled={pageIndex === snapshot.pages.length - 1} onClick={() => { setPageId(snapshot.pages[pageIndex + 1].id); setSelectedOverlayId(null); }}><ChevronRight className="size-4" /></button>
+    </nav> : null}
     <div className="flex min-h-0 flex-1 overflow-hidden">
-      <aside className="hidden w-36 shrink-0 overflow-y-auto border-r bg-background p-2 md:block" aria-label={t.pages}>
+      <aside className={cn("hidden w-36 shrink-0 overflow-y-auto border-r bg-background p-2 md:block", styles.pages)} aria-label={t.pages}>
         {snapshot.pages.map((candidate, index) => <button key={candidate.id} type="button" onClick={() => { setPageId(candidate.id); setSelectedOverlayId(null); }} className={cn("mb-2 w-full rounded border p-1 text-xs", candidate.id === page.id && "border-neutral-500 ring-2 ring-neutral-500/20")} aria-current={candidate.id === page.id ? "page" : undefined}>
           {protectedPdf.document ? <PdfPageCanvas document={protectedPdf.document} sourcePageIndex={candidate.sourcePageIndex} rotation={candidate.rotation} width={112} className="mx-auto bg-white shadow-sm" /> : <span className="block aspect-[3/4] animate-pulse bg-muted" />}
           <span className="mt-1 block">{t.page.replace("{page}", String(index + 1))}</span>
@@ -295,15 +332,15 @@ export function PdfEditor(props: PdfEditorProps) {
       </aside>
       <main className="min-w-0 flex-1 overflow-auto p-2 pb-24 md:p-6 md:pb-6">
         <div className="mx-auto w-fit max-w-full">
-          <div ref={pageSurface} className="relative overflow-hidden bg-white shadow-lg" style={{ width: canvasWidth, maxWidth: "calc(100vw - 1rem)" }} data-pdf-selected-page={pageIndex + 1}>
-            {protectedPdf.document ? <PdfPageCanvas document={protectedPdf.document} sourcePageIndex={page.sourcePageIndex} rotation={page.rotation} width={canvasWidth} className="block max-w-full bg-white" /> : <div className="aspect-[3/4] w-[min(760px,calc(100vw-1rem))] animate-pulse bg-muted" aria-label={protectedPdf.state === "failed" ? t.sourceFailed : t.sourceLoading} />}
+          <div ref={pageSurface} className="relative overflow-hidden bg-white shadow-lg" style={{ width: canvasWidth, maxWidth: "100%" }} data-pdf-selected-page={pageIndex + 1}>
+            {protectedPdf.document ? <PdfPageCanvas document={protectedPdf.document} sourcePageIndex={page.sourcePageIndex} rotation={page.rotation} width={canvasWidth} className="block max-w-full bg-white" /> : <div className="aspect-[3/4] w-full animate-pulse bg-muted" aria-label={protectedPdf.state === "failed" ? t.sourceFailed : t.sourceLoading} />}
             <div className="absolute inset-0" data-pdf-overlay-layer>
-              {page.fields.flatMap((field) => field.widgets.filter((widget) => widget.pageId === page.id).map((widget) => <Position key={widget.id} page={page} rect={widget.rect}><FieldControl field={field} disabled={!canEdit || busy} t={t} onChange={(value) => void run(fieldCommand(field, value))} onFocus={() => onSelectTargets([field.id])} /></Position>))}
+              {allFields.filter(({ page: fieldPage }) => fieldPage.id === page.id).flatMap(({ field }) => field.widgets.filter((widget) => widget.pageId === page.id).map((widget) => <Position key={widget.id} page={page} rect={widget.rect}><div data-pdf-field-plane className="absolute left-1/2 top-1/2 flex items-center justify-center" style={pdfContentPlaneStyle(page, widget.rect)}><FieldControl field={field} widget={widget} disabled={!canEdit || busy} t={t} onChange={(value) => void run(fieldCommand(field, value))} onFocus={() => onSelectTargets([field.id])} /></div></Position>))}
               {page.overlays.map((overlay) => <Position key={overlay.id} page={page} rect={overlay.rect} className={cn("group border-2 bg-background/50 text-[10px] text-foreground", selectedOverlayId === overlay.id ? "border-neutral-500" : "border-transparent hover:border-neutral-500")}>
-                <button type="button" className="flex size-full min-h-8 max-sm:min-h-11 cursor-move items-center justify-center overflow-hidden px-1 touch-none" onClick={() => setSelectedOverlayId(overlay.id)} onPointerDown={(event) => beginDrag(event, overlay, "move")} onPointerUp={finishDrag}>{overlayText(overlay)}</button>
+                <button type="button" className="flex size-full min-h-8 max-sm:min-h-11 cursor-move items-center justify-center overflow-hidden px-1 touch-none" onClick={() => setSelectedOverlayId(overlay.id)} onPointerDown={(event) => beginDrag(event, overlay, "move")} onPointerUp={finishDrag}><span data-pdf-overlay-content className="absolute left-1/2 top-1/2 flex items-center justify-center whitespace-pre-wrap px-1" style={pdfContentPlaneStyle(page, overlay.rect, overlay.rotation)}>{overlay.kind === "image" || overlay.kind === "signature" ? <PdfOverlayImage workspaceId={workspaceId} resourceId={overlay.resourceId} label={overlayText(overlay)} /> : overlayText(overlay)}</span></button>
                 {selectedOverlayId === overlay.id ? <button type="button" aria-label={t.resizeOverlay} className="absolute -bottom-2 -right-2 size-11 rounded-full bg-neutral-500 touch-none md:size-4" onPointerDown={(event) => beginDrag(event, overlay, "resize")} onPointerUp={finishDrag} /> : null}
               </Position>)}
-              {ghost ? <Position page={page} rect={ghost.rect} className="border-2 border-dashed border-violet-600 bg-violet-200/35"><span className="flex size-full items-center justify-center text-xs font-semibold text-violet-950">{t.signatureGhost}</span></Position> : null}
+              {ghost ? <Position page={page} rect={ghost.rect} className="border-2 border-dashed border-violet-600 bg-violet-200/35"><span className="flex size-full items-center justify-center text-xs font-semibold text-violet-950"><PdfOverlayImage workspaceId={workspaceId} resourceId={ghost.resourceId} label={t.addSignature} /><span className="sr-only">{t.signatureGhost}</span></span></Position> : null}
             </div>
           </div>
           <div className="mt-3 flex flex-wrap justify-center gap-2">
@@ -312,23 +349,24 @@ export function PdfEditor(props: PdfEditorProps) {
             <button type="button" className={button} disabled={!canEdit || busy || pageIndex === snapshot.pages.length - 1} onClick={() => void run({ ...common(snapshot, baseVersion, actorId), kind: "reorderPdfPage", pageId: page.id, toIndex: pageIndex + 1 })}><ChevronDown className="size-4" />{t.movePageDown}</button>
             <button type="button" className={button} disabled={!canEdit || busy || snapshot.pages.length <= 1} onClick={() => void removePage()}><Trash2 className="size-4" />{t.deletePage}</button>
           </div>
+          {selectedOverlay && (selectedOverlay.kind === "text" || selectedOverlay.kind === "date") ? <PdfOverlayContentEditor key={`${selectedOverlay.id}:${selectedOverlay.kind === "text" ? selectedOverlay.text : selectedOverlay.date}`} overlay={selectedOverlay} disabled={!canEdit || busy} onApply={value => changeOverlayContent(selectedOverlay, value)} /> : null}
           {selectedOverlay ? <OverlayNudges t={t} overlay={selectedOverlay} disabled={!canEdit || busy} onChange={(rect) => changeOverlay(selectedOverlay, rect)} onDelete={() => void run({ ...common(snapshot, baseVersion, actorId), kind: "removePdfOverlay", overlayId: selectedOverlay.id })} /> : null}
         </div>
       </main>
-      <aside className="hidden w-56 shrink-0 overflow-y-auto border-l bg-background p-3 xl:block" aria-label={t.fields}>
+      <aside className={cn("hidden w-56 shrink-0 overflow-y-auto border-l bg-background p-3 xl:block", styles.fields)} aria-label={t.fields}>
         <p className="mb-2 text-xs font-semibold">{t.fields}</p>
-        {allFields.length ? allFields.map(({ field, page: fieldPage, index }) => <button type="button" key={field.id} className={buttonVariants({ variant: "ghost", size: "sm", className: "w-full text-left justify-start" })} onClick={() => { setPageId(fieldPage.id); onSelectTargets([field.id]); }}>{index + 1}. {field.label}</button>) : <p className="text-xs text-muted-foreground">{t.noFields}</p>}
+        {allFields.length ? allFields.map(({ field, page: fieldPage, index }) => <button type="button" key={`${fieldPage.id}:${field.id}`} className={buttonVariants({ variant: "ghost", size: "sm", className: "w-full text-left justify-start" })} onClick={() => { setPageId(fieldPage.id); onSelectTargets([field.id]); }}>{index + 1}. {field.label}</button>) : <p className="text-xs text-muted-foreground">{t.noFields}</p>}
       </aside>
     </div>
-    <div className="fixed inset-x-2 bottom-[calc(.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-5 gap-1 rounded-xl border bg-background/95 p-1 shadow-lg backdrop-blur md:hidden" aria-label={t.mobileActions}>
+    <div className="fixed left-2 right-24 bottom-[calc(.5rem+env(safe-area-inset-bottom))] z-30 grid grid-cols-5 gap-1 rounded-xl border bg-background/95 p-1 shadow-lg backdrop-blur md:hidden" aria-label={t.mobileActions}>
       <button type="button" className={button} onClick={() => setPageId(snapshot.pages[Math.max(0, pageIndex - 1)].id)} disabled={pageIndex === 0}><ChevronLeft className="size-4" /><span className="sr-only">{t.previousPage}</span></button>
-      <button type="button" className={button} onClick={() => setPhoneSheet(phoneSheet === "pages" ? null : "pages")}><List className="size-4" />{pageIndex + 1}/{snapshot.pages.length}</button>
+      <button type="button" className={cn(button, "min-w-0")} aria-label={`${t.pages} ${pageIndex + 1}/${snapshot.pages.length}`} onClick={() => setPhoneSheet(phoneSheet === "pages" ? null : "pages")}><span className="min-w-0 truncate">{pageIndex + 1}/{snapshot.pages.length}</span></button>
       <button type="button" className={button} onClick={() => setPhoneSheet(phoneSheet === "fields" ? null : "fields")}>{t.fields}</button>
       <button type="button" className={button} disabled={!canEdit || busy} onClick={() => addOverlay("text")}><Type className="size-4" /><span className="sr-only">{t.addText}</span></button>
       <button type="button" className={button} onClick={() => setPageId(snapshot.pages[Math.min(snapshot.pages.length - 1, pageIndex + 1)].id)} disabled={pageIndex === snapshot.pages.length - 1}><ChevronRight className="size-4" /><span className="sr-only">{t.nextPage}</span></button>
     </div>
     {phoneSheet ? <div className="fixed inset-x-2 bottom-[calc(4rem+env(safe-area-inset-bottom))] z-20 max-h-[45dvh] overflow-y-auto rounded-xl border bg-background p-3 shadow-lg md:hidden" data-pdf-phone-sheet={phoneSheet}>
-      {phoneSheet === "pages" ? snapshot.pages.map((candidate, index) => <button type="button" key={candidate.id} className={buttonVariants({ variant: "ghost", size: "sm", className: "w-full text-left justify-start" })} onClick={() => { setPageId(candidate.id); setPhoneSheet(null); }}>{t.page.replace("{page}", String(index + 1))}</button>) : allFields.length ? allFields.map(({ field, page: fieldPage, index }) => <button type="button" key={field.id} className={buttonVariants({ variant: "ghost", size: "sm", className: "w-full text-left justify-start" })} onClick={() => { setPageId(fieldPage.id); onSelectTargets([field.id]); setPhoneSheet(null); }}>{index + 1}. {field.label}</button>) : <p className="text-sm text-muted-foreground">{t.noFields}</p>}
+      {phoneSheet === "pages" ? snapshot.pages.map((candidate, index) => <button type="button" key={candidate.id} className={buttonVariants({ variant: "ghost", size: "sm", className: "w-full text-left justify-start" })} onClick={() => { setPageId(candidate.id); setPhoneSheet(null); }}>{t.page.replace("{page}", String(index + 1))}</button>) : allFields.length ? allFields.map(({ field, page: fieldPage, index }) => <button type="button" key={`${fieldPage.id}:${field.id}`} className={buttonVariants({ variant: "ghost", size: "sm", className: "w-full text-left justify-start" })} onClick={() => { setPageId(fieldPage.id); onSelectTargets([field.id]); setPhoneSheet(null); }}>{index + 1}. {field.label}</button>) : <p className="text-sm text-muted-foreground">{t.noFields}</p>}
       <div className="mt-2 grid grid-cols-2 gap-2 border-t pt-2"><button type="button" className={cn(button, "min-w-0 whitespace-normal")} disabled={!canEdit || busy} onClick={() => addOverlay("date")}>{t.addDate}</button><button type="button" className={cn(button, "min-w-0 whitespace-normal")} disabled={!canEdit || busy} onClick={() => addOverlay("checkmark")}>{t.addCheckmark}</button></div>
       <div className="mt-2 grid grid-cols-2 gap-2 border-t pt-2"><button type="button" className={button} disabled={!canEdit || busy} onClick={() => void release(true)}>{t.download}</button><button type="button" className={button} disabled={!canEdit || busy} onClick={() => void release(false)}>{t.saveToFiles}</button></div>
       <div className="mt-2 grid grid-cols-2 gap-2"><button type="button" className={button} disabled={!canEdit || busy} onClick={() => { pendingImageKind.current = "image"; imageInput.current?.click(); }}>{t.addImage}</button><button type="button" className={button} disabled={!canEdit || busy} onClick={() => void addSignature()}>{t.addSignature}</button></div>
@@ -342,19 +380,50 @@ function Position({ page, rect, className, children }: { page: PdfPage; rect: Pd
   return <div className={cn("absolute", className)} style={{ left: `${css.left * 100}%`, top: `${css.top * 100}%`, width: `${css.width * 100}%`, height: `${css.height * 100}%` }}>{children}</div>;
 }
 
+function pdfContentPlaneStyle(page: PdfPage, rect: PdfRect, rotation = 0): React.CSSProperties {
+  const quarterTurn = page.rotation === 90 || page.rotation === 270;
+  return {
+    width: quarterTurn ? `${rect.width / rect.height * 100}%` : "100%",
+    height: quarterTurn ? `${rect.height / rect.width * 100}%` : "100%",
+    transform: `translate(-50%, -50%) rotate(${page.rotation + rotation}deg)`,
+  };
+}
+
 function ToolButton({ label, icon, disabled, onClick }: { label: string; icon: React.ReactNode; disabled: boolean; onClick(): void }) {
   return <button type="button" className={button} disabled={disabled} onClick={onClick}>{<span className="[&>svg]:size-4">{icon}</span>}{label}</button>;
 }
 
-function FieldControl({ field, disabled, onChange, onFocus, t }: { field: PdfField; disabled: boolean; onChange(value: PdfField["value"]): void; onFocus(): void; t: ReturnType<typeof useT>["office"]["pdf"] }) {
+function FieldControl({ field, widget, disabled, onChange, onFocus, t }: { field: PdfField; widget: PdfWidget; disabled: boolean; onChange(value: PdfField["value"]): void; onFocus(): void; t: ReturnType<typeof useT>["office"]["pdf"] }) {
   if (field.kind === "signature") return <button type="button" disabled className="size-full border border-dashed border-violet-500 bg-violet-50/70 px-1 text-[10px] text-violet-950">{field.label}</button>;
   if (field.kind === "checkbox") return <label className="flex size-full min-h-8 max-sm:min-h-11 items-center justify-center gap-1 bg-white/85 text-[10px] max-md:min-h-11 cursor-pointer"><Checkbox checked={field.value === true} disabled={disabled || field.readOnly} aria-label={field.label} onCheckedChange={(checked) => onChange(checked)} /><span className="sr-only">{field.label}</span></label>;
+  if (field.kind === "radio" && widget.exportValue !== undefined && field.allowedOptions?.includes(widget.exportValue)) return <label className="flex size-full min-h-8 items-center justify-center bg-white/85 max-sm:min-h-11"><input type="radio" className="size-4 accent-neutral-600" name={`office-pdf-${field.id}`} aria-label={`${field.label}: ${widget.exportValue}`} required={field.required} disabled={disabled || field.readOnly} checked={field.value === widget.exportValue} onFocus={onFocus} onChange={() => onChange(widget.exportValue!)} /></label>;
   if (field.kind === "radio" || field.kind === "dropdown") return <Select items={(field.allowedOptions ?? []).map((option) => ({ value: option, label: option }))} value={typeof field.value === "string" ? field.value : ""} onValueChange={(value) => onChange(value)} disabled={disabled || field.readOnly}>
     <SelectTrigger className="h-full max-sm:min-h-11 w-full rounded-none bg-white/90 px-1 text-[16px] md:text-sm" aria-label={field.label} onFocus={onFocus}><SelectValue placeholder={field.label} /></SelectTrigger>
     <SelectContent>{(field.allowedOptions ?? []).map((option) => <SelectItem value={option} key={option}>{option}</SelectItem>)}</SelectContent>
   </Select>;
-  if (field.kind === "option-list") return <button type="button" disabled={disabled || field.readOnly} className="size-full min-h-8 max-sm:min-h-11 overflow-hidden border bg-white/90 px-1 text-[10px]" onFocus={onFocus} onClick={() => { const options = field.allowedOptions ?? []; const current = Array.isArray(field.value) ? field.value : []; const next = options.find((option) => !current.includes(option)); onChange(next ? [...current, next] : []); }}>{Array.isArray(field.value) && field.value.length ? field.value.join(", ") : field.label}</button>;
-  return <input aria-label={field.label} title={field.label} disabled={disabled || field.readOnly} required={field.required} className="size-full min-h-11 border bg-white/90 px-1 text-base md:min-h-0 md:text-xs" defaultValue={typeof field.value === "string" ? field.value : ""} onFocus={onFocus} onBlur={(event) => { if (event.target.value !== (field.value ?? "")) onChange(event.target.value || null); }} />;
+  if (field.kind === "option-list") {
+    const options = field.allowedOptions ?? [];
+    const unavailable = disabled || field.readOnly || options.length === 0;
+    const selected = Array.isArray(field.value) ? field.value : [];
+    return <Select multiple items={options.map(option => ({ value: option, label: option }))} value={selected}
+      required={field.required} disabled={unavailable} onValueChange={value => onChange(options.filter(option => value.includes(option)))}>
+      <SelectTrigger className="h-full w-full min-w-0 rounded-none bg-white/90 px-1 text-[16px] md:text-sm" aria-label={field.label} onFocus={onFocus}>
+        <SelectValue className="min-w-0 truncate" placeholder={field.label} />
+      </SelectTrigger>
+      <SelectContent alignItemWithTrigger={false}>
+        {options.map(option => <SelectItem key={option} value={option} disabled={unavailable}>{option}</SelectItem>)}
+      </SelectContent>
+    </Select>;
+  }
+  return <PdfTextFieldControl field={field} disabled={disabled} onChange={onChange} onFocus={onFocus} />;
+}
+
+function PdfTextFieldControl({ field, disabled, onChange, onFocus }: { field: PdfField; disabled: boolean; onChange(value: PdfField["value"]): void; onFocus(): void }) {
+  const value = typeof field.value === "string" ? field.value : "";
+  const [draft, setDraft] = useState(value);
+  const [dirty, setDirty] = useState(false);
+  useEffect(() => { if (!dirty) setDraft(value); }, [dirty, value]);
+  return <input aria-label={field.label} title={field.label} disabled={disabled || field.readOnly} required={field.required} className="size-full min-h-11 border bg-white/90 px-1 text-base md:min-h-0 md:text-xs" value={draft} onFocus={onFocus} onChange={event => { setDraft(event.currentTarget.value); setDirty(true); }} onBlur={() => { if (dirty && draft !== value) onChange(draft || null); setDirty(false); }} />;
 }
 
 function OverlayNudges({ t, overlay, disabled, onChange, onDelete }: { t: ReturnType<typeof useT>["office"]["pdf"]; overlay: PdfOverlay; disabled: boolean; onChange(rect: PdfRect): void; onDelete(): void }) {

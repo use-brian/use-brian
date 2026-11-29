@@ -53,7 +53,7 @@ export function feedMarkdownPaste() {
     handleDOMEvents: { keyup() { plainPaste = false; return false; } },
     handlePaste(view, event) {
       const literal = plainPaste; plainPaste = false;
-      if (!view.editable || literal || event.clipboardData?.getData('text/html').trim()) return false;
+      if (!view.editable || view.state.selection.$from.parent.type.spec.code || literal || event.clipboardData?.getData('text/html').trim()) return false;
       const slice = feedMarkdownSlice(event.clipboardData?.getData('text/plain') ?? '');
       if (!slice) return false;
       view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());

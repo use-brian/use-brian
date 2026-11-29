@@ -38,8 +38,8 @@ export type FeedArticleFields = {
 
 /**
  * Formats the product can represent without inventing a provider capability.
- * X long-form Notes are intentionally absent; LinkedIn `article` is the
- * Posts API link-card shape, not a native long-form publishing endpoint.
+ * The legacy LinkedIn `article` value covers link cards and native article
+ * or newsletter bodies. The canonical LinkedIn mode carries delivery intent.
  */
 export function postFormatsForPlatform(platform: string): FeedPostFormat[] {
   if (platform === "twitter") return ["post", "thread"];
@@ -62,7 +62,8 @@ export function parseFeedPostBriefSeed(text: string | null | undefined): {
   if (!text) return null;
   const firstLine = text.split("\n", 1)[0]?.trim().toLowerCase() ?? "";
   let format: FeedPostFormat | null = null;
-  if (firstLine.includes(" article link")) format = "article";
+  if (firstLine.includes(" article link") || firstLine.includes(" article for linkedin") ||
+      firstLine.includes(" newsletter edition for linkedin") || firstLine.includes(" link post for linkedin")) format = "article";
   else if (firstLine.includes(" thread")) format = "thread";
   else if (firstLine.includes(" post")) format = "post";
   if (!format) return null;

@@ -13,7 +13,9 @@ import {createDbMemoryStore} from '../../db/memory-store.js'
 import {updateSelfEntityAttributes} from '../../db/entities-store.js'
 import {readAdmittedSessionQuery} from '../../db/conversation-store.js'
 import { addSessionMessage,findOrCreateSession } from '../../db/sessions.js'
-import {processChannelMessage,type ChannelHooks} from '../../routes/channel-pipeline.js'
+import {ChannelReplyWithheldError,processChannelMessage,type ChannelHooks} from '../../routes/channel-pipeline.js'
+import {CHANNEL_INCOMPLETE_TURN_NOTICE,channelUserErrorText} from '../../routes/_channel-error-text.js'
+import {AuthorityChangedError} from '../../context-scope/authority-lease.js'
 import {persistentContextFixture} from './fixtures/persistent-context.js'
 const {assertLocalFixture}=await import(new URL('../../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
 await assertLocalFixture()
@@ -25,7 +27,8 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
  afterEach(async()=>{await fixture?.cleanup();fixture=undefined
   await getPool().query('DELETE FROM users WHERE id=ANY($1::uuid[])',[guests.splice(0)])})
  afterAll(async()=>{await getAppPool().end();await getPool().end()})
- async function setup(input:{adaptive?:boolean;withdrawDuringAssessment?:boolean;guest?:boolean;quarantinedHistory?:boolean}={}){
+ type FailureCase = 'paired' | 'unpaired-write' | 'unpaired-read' | 'absent' | 'denied' | 'revoked' | 'preflight-refused' | 'ambiguous-delivery'
+ async function setup(input:{adaptive?:boolean;withdrawDuringAssessment?:boolean;guest?:boolean;quarantinedHistory?:boolean;failure?:FailureCase}={}){
   fixture=await persistentContextFixture();const f=fixture
   const actor=input.guest?randomUUID():f.ownerId
   if(input.guest){guests.push(actor);await f.pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)',[actor])}
@@ -38,12 +41,24 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
     VALUES($1,$2,'missing_stamp')`,[prior.id,excluded.id])
   }
   if(input.adaptive)await f.pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1",[f.workspaceId])
-  const assessmentInputs:string[]=[],assessmentAuthored:boolean[]=[],prompts:unknown[]=[]
+  const assessmentInputs:string[]=[],assessmentAuthored:boolean[]=[],prompts:unknown[]=[],providerMessages:string[]=[]
   const assistant=await findAssistantById(f.assistantId);if(!assistant)throw new Error('Missing actual fixture assistant')
   const sourceSets:ScopeSource[][]=[],saved:string[]=[],responses:string[]=[],errors:Error[]=[],committed:boolean[]=[]
   const sessionRef:{id?:string}={}
-  const tool=buildTool({name:'fixtureReadSession',description:'Read current fixture history',inputSchema:z.object({read:z.literal(true)}),isReadOnly:true,isConcurrencySafe:true,
+  const recoveryRequests: Array<Parameters<LLMProvider['stream']>[0]> = []
+  const configuredBackground = 'fictional-background-only'
+  const confirmedReply = 'The fictional change was recorded.'
+  const writes = input.failure !== undefined && input.failure !== 'unpaired-read'
+  let effects = 0, toolEntered!: () => void
+  const entered = new Promise<void>(resolve => { toolEntered = resolve })
+  const transportFailure = new Error('Fictional model transport ended after work')
+  const tool=buildTool({name:'fixtureReadSession',description:'Read current fixture history',inputSchema:z.object({read:z.literal(true)}),isReadOnly:!writes,isConcurrencySafe:true,
    async execute(_input,context){
+    if (input.failure) {
+      effects++
+      toolEntered()
+      return { data: { confirmed: confirmedReply } }
+    }
     if(!context.executionContext||!context.scopeAccumulator)throw new Error('Missing actual channel authority')
     const high=(await f.pool.query<{sequence:number}>('SELECT coalesce(max(sequence_num),0)::int AS sequence FROM session_messages WHERE session_id=$1',[context.sessionId])).rows[0].sequence
     const result=await readAdmittedSessionQuery({sessionId:context.sessionId,throughSequence:high,authority:{execution:context.executionContext,accumulator:context.scopeAccumulator}})
@@ -52,14 +67,31 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
    }})
   const usage={inputTokens:3,outputTokens:2},scripts:StreamChunk[][]=[[
    {type:'message_start',model:'fixture'},{type:'tool_use_start',id:'fictional-channel-query',name:tool.name},
-   {type:'tool_use_delta',id:'fictional-channel-query',input:'{"read":true}'},{type:'tool_use_end',id:'fictional-channel-query'},
+   {type:'tool_use_delta',id:'fictional-channel-query',input:JSON.stringify({read:input.failure!=='denied'})},{type:'tool_use_end',id:'fictional-channel-query'},
    {type:'message_end',stopReason:'tool_use',usage}],
    [{type:'message_start',model:'fixture'},{type:'text_delta',text:'Fictional admitted channel response'},{type:'message_end',stopReason:'end_turn',usage}]]
   if(input.guest)scripts.shift()
+  else scripts.unshift([
+    {type:'message_start',model:'fixture'},
+    {type:'tool_use_start',id:'fixture-context',name:'readChatHistory'},
+    {type:'tool_use_delta',id:'fixture-context',input:JSON.stringify(input.adaptive
+      ? {need:'conversation_wide',target:'Compare the fictional options using the retained conversation'}
+      : {need:'missing_tool',target:tool.name})},
+    {type:'tool_use_end',id:'fixture-context'},
+    {type:'message_end',stopReason:'tool_use',usage},
+  ])
   let sends=0,backgroundText:string|undefined='Fictional title'
   const provider:LLMProvider={name:'fictional-channel',models:['fixture'],
    async *stream(options){
     const serialized=JSON.stringify(options.messages)
+    if (input.failure && serialized.includes('confirmedResults')) {
+      recoveryRequests.push(options)
+      if (options.model !== configuredBackground) throw new Error('Fixture does not serve this background model')
+      if (input.failure==='revoked') await f.pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2',[f.workspaceId,f.ownerId])
+      yield {type:'text_delta',text:confirmedReply}
+      yield {type:'message_end',stopReason:'end_turn',usage}
+      return
+    }
     if(serialized.includes('recentConversation')){
      assessmentInputs.push(serialized)
      assessmentAuthored.push((await f.pool.query("SELECT id FROM session_messages WHERE session_id=$1 AND role='user'",[sessionRef.id])).rows.length===1)
@@ -68,16 +100,64 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
     }
     yield{type:'message_start',model:'fixture'};if(backgroundText)yield{type:'text_delta',text:backgroundText};yield{type:'message_end',stopReason:'end_turn',usage}
    },
-   createSession(options){prompts.push(options);return{send(_messages:Message[]){return(async function*(){for(const chunk of scripts[sends++]??[])yield chunk})()}}}}
-  const hooks:ChannelHooks={async onConfirmationRequired(){throw new Error('Unexpected fixture confirmation')},async sendResponse(text){responses.push(text)},async sendError(error){errors.push(error)},
+   createSession(options){prompts.push(options);return{send(messages:Message[]){return(async function*(){
+     providerMessages.push(JSON.stringify(messages))
+     const round = sends++
+     if (input.failure?.startsWith('unpaired') && round===1) {
+       for (const chunk of scripts[round].slice(0,-1)) yield chunk
+       await entered
+       throw transportFailure
+     }
+     if (input.failure && (round>1 || input.failure==='absent' && round===1)) throw transportFailure
+     for(const chunk of scripts[round]??[])yield chunk
+   })()}}}}
+  const hooks:ChannelHooks={async onConfirmationRequired(){throw new Error('Unexpected fixture confirmation')},async sendResponse(text){
+    if (input.failure==='preflight-refused') throw new ChannelReplyWithheldError(new AuthorityChangedError())
+    responses.push(text)
+    if (input.failure==='ambiguous-delivery') throw new Error('Unknown delivery outcome')
+    return { channelMessageId: 'fictional-channel-receipt' }
+   },async sendError(error){errors.push(error)},
    async onAssistantMessageSaved(message){saved.push(message.id);committed.push((await f.pool.query('SELECT id FROM session_messages WHERE id=$1',[message.id])).rows.length===1)}}
   const run=()=>processChannelMessage({userId:actor,ownerId:f.ownerId,assistant,isIdentified:!input.guest,externalGuest:input.guest,channelType:'telegram',channelId:'15550001111',isGroupChat:false,
    senderUserId:actor,messageText:input.adaptive?'Compare the fictional options using several independent sources and explain their current differences.':'Fictional channel input',
    userContentBlocks:[{type:'text',text:input.adaptive?'Compare the fictional options using several independent sources and explain their current differences.':'Fictional channel input'}],modelAlias:undefined,adaptiveResearchEnabled:input.adaptive,
    abortController:new AbortController(),provider,systemPrompt:'Fictional local channel fixture',tools:new Map([[tool.name,tool]]),memoryStore:createDbMemoryStore(),
-   capabilityStore:createDbCapabilityStore(),hooks,sessionRef})
-  return{f,actor,run,sessionRef,sourceSets,saved,responses,errors,committed,prompts,assessmentInputs,assessmentAuthored,mainSends:()=>sends,disableBackgroundText:()=>{backgroundText=undefined}}
+   capabilityStore:createDbCapabilityStore(),hooks,sessionRef,...(input.failure?{backgroundModel:configuredBackground}:{})})
+  return{f,actor,run,sessionRef,sourceSets,saved,responses,errors,committed,prompts,providerMessages,assessmentInputs,assessmentAuthored,disableBackgroundText:()=>{backgroundText=undefined},
+   recoveryRequests,confirmedReply,effects:()=>effects}
  }
+ it.each(['paired','unpaired-write','unpaired-read','absent','denied','revoked','preflight-refused','ambiguous-delivery'] as const)(
+  'recovers a channel provider failure with the actual tool receipt and current recipient (%s)', async failure => {
+   const current=await setup({failure});await current.run()
+   const {rows:[lease]}=await current.f.pool.query('SELECT status,turn_lease_token FROM sessions WHERE id=$1',[current.sessionRef.id])
+   expect(lease).toEqual({status:'failed',turn_lease_token:null})
+   expect(current.effects()).toBe(failure==='denied'||failure==='absent'?0:1)
+   const paired=failure==='paired'||failure==='revoked'||failure==='preflight-refused'||failure==='ambiguous-delivery'
+   expect(current.recoveryRequests).toHaveLength(paired?1:0)
+   if (paired) {
+    expect(current.recoveryRequests[0]).toMatchObject({model:'fictional-background-only',thinkingLevel:'low'})
+    expect(JSON.stringify(current.recoveryRequests[0].messages)).toContain(current.confirmedReply)
+   }
+   if (failure==='paired'||failure==='ambiguous-delivery') {
+    expect(current.responses).toEqual([current.confirmedReply])
+    expect(current.errors).toEqual([])
+   } else {
+    expect(current.responses).toEqual([])
+    expect(current.errors).toHaveLength(1)
+    const shouldCheck=failure==='unpaired-write'||failure==='revoked'||failure==='preflight-refused'
+    expect(channelUserErrorText(current.errors[0])===CHANNEL_INCOMPLETE_TURN_NOTICE).toBe(shouldCheck)
+   }
+   const {rows:closing}=await current.f.pool.query('SELECT content,channel_message_id FROM session_messages WHERE session_id=$1 AND role=\'assistant\' AND content=$2::jsonb',
+    [current.sessionRef.id,JSON.stringify([{type:'text',text:current.confirmedReply}])])
+   if (failure==='paired') {
+    expect(closing).toEqual([{content:[{type:'text',text:current.confirmedReply}],channel_message_id:'fictional-channel-receipt'}])
+    const visible=await queryWithRLS(current.actor,'SELECT content FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',
+     [current.sessionRef.id,'fictional-channel-receipt'])
+    expect(visible.rows).toEqual([{content:[{type:'text',text:current.confirmedReply}]}])
+   }
+   else if (failure==='ambiguous-delivery'||failure==='preflight-refused') expect(closing).toEqual([{content:[{type:'text',text:current.confirmedReply}],channel_message_id:null}])
+   else expect(closing).toEqual([])
+  },30_000)
  it('receives a new verified guest direct message only at the Public General record floor',async()=>{
   const current=await setup({guest:true});await current.run()
   expect(current.errors).toEqual([])
@@ -98,12 +178,16 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   expect(current.assessmentInputs).toHaveLength(1)
   expect(current.assessmentInputs[0]).toContain('Fictional previously delivered history.')
   expect(current.assessmentInputs[0]).not.toContain('Fictional quarantined history.')
+  expect(current.providerMessages[0]).not.toContain('Fictional previously delivered history.')
+  expect(current.providerMessages[1]).toContain('Fictional previously delivered history.')
+  expect(current.providerMessages.join('\n')).not.toContain('Fictional quarantined history.')
   expect(current.responses.join(' ')).toContain('Fictional admitted channel response')
  })
- it('does not enter the main channel provider after actual assessment authority is withdrawn',async()=>{
+ it('withholds the next channel model request after actual assessment authority is withdrawn',async()=>{
   const current=await setup({adaptive:true,withdrawDuringAssessment:true})
-  await expect(current.run()).rejects.toMatchObject({reason:'authority_changed',retrySafe:false})
-  expect(current.assessmentInputs).toHaveLength(1);expect(current.assessmentAuthored).toEqual([true]);expect(current.mainSends()).toBe(0)
+  await current.run()
+  expect(current.errors).toMatchObject([{reason:'authority_changed',retrySafe:false}])
+  expect(current.assessmentInputs).toHaveLength(1);expect(current.assessmentAuthored).toEqual([true]);expect(current.providerMessages).toHaveLength(1)
   expect(current.responses).toEqual([]);expect(current.saved).toEqual([])
  })
  it('retains original query field observations and announces only committed channel pairs',async()=>{
@@ -111,8 +195,9 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   const self=await updateSelfEntityAttributes({userId:current.f.ownerId,workspaceId:current.f.workspaceId,displayName:'Fictional channel identity',attributes:{name:'Fictional channel identity',role:{title:'Fictional planner'},licenses:['Fictional qualification']}})
   await current.run()
   expect(current.errors).toEqual([]);expect(current.responses.join(' ')).toContain('Fictional admitted channel response')
-  expect(JSON.stringify(current.prompts)).toContain('Fictional channel identity')
-  expect(JSON.stringify(current.prompts)).toContain('Fictional planner')
+  expect(JSON.stringify(current.prompts[0])).not.toContain('Fictional channel identity')
+  expect(JSON.stringify(current.prompts[1])).toContain('Fictional channel identity')
+  expect(JSON.stringify(current.prompts[1])).toContain('Fictional planner')
   const lineage=async(ids:string[])=> (await current.f.pool.query<{kind:string;id:string;version:string}>(`WITH RECURSIVE nodes(kind,id,version) AS(
    SELECT 'session_message',id,scope_version::text FROM session_messages WHERE workspace_id=$1 AND id=ANY($2::uuid[])
    UNION SELECT edge.source_kind,edge.source_id,edge.source_version FROM nodes n JOIN scope_derivations d
@@ -125,7 +210,7 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   expect(profileFields.some(row=>row.fields.includes('profile.role')&&row.fields.includes('profile.extra'))).toBe(true)
   expect(retained).toContainEqual(expect.objectContaining({kind:'entity',id:self.id}))
   expect(current.sourceSets).toHaveLength(1);expect(current.sourceSets[0].some(source=>source.resourceKind==='application_field')).toBe(true)
-  const pair=(await current.f.pool.query<{id:string}>(`SELECT id FROM session_messages WHERE session_id=$1 AND (content @> '[{"type":"tool_use"}]'::jsonb OR content @> '[{"type":"tool_result"}]'::jsonb)`,[current.sessionRef.id])).rows
+  const pair=(await current.f.pool.query<{id:string}>(`SELECT id FROM session_messages WHERE session_id=$1 AND (content @> '[{"type":"tool_use","name":"fixtureReadSession"}]'::jsonb OR content @> '[{"type":"tool_result","name":"fixtureReadSession"}]'::jsonb)`,[current.sessionRef.id])).rows
   expect(pair).toHaveLength(2)
   for(const row of pair){
    const roots=await lineage([row.id])
@@ -136,7 +221,7 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
  })
  it('rolls the complete channel batch back on a later result insert without saved-row events',async()=>{
   const current=await setup();current.disableBackgroundText()
-  await current.f.pool.query(`ALTER TABLE session_messages ADD CONSTRAINT fixture_channel_pair_failure CHECK(workspace_id<>'${current.f.workspaceId}'::uuid OR NOT content @> '[{"type":"tool_result"}]'::jsonb) NOT VALID`)
+  await current.f.pool.query(`ALTER TABLE session_messages ADD CONSTRAINT fixture_channel_pair_failure CHECK(workspace_id<>'${current.f.workspaceId}'::uuid OR NOT content @> '[{"type":"tool_result","name":"fixtureReadSession"}]'::jsonb) NOT VALID`)
   try{
    await current.run().catch(error=>current.errors.push(error))
    expect(current.sourceSets).toHaveLength(1)

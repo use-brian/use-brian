@@ -212,7 +212,8 @@ const snapshotRuntime = (runtime: ResolvedWorkspaceCustomLlm | null): ResolvedWo
 }
 
 export function captureTurnModelPreparation(invocation: TurnModelInvocation, input: TurnModelServices,
-  owner: { sessionId: string; assistantId?: string; signal: AbortSignal; effect: <T>(operation: () => Promise<T>) => Promise<T> }) {
+  owner: { sessionId: string; assistantId?: string; signal: AbortSignal; notePotentialEffect?: () => void;
+    effect: <T>(operation: () => Promise<T>, mayMutate: boolean) => Promise<T> }) {
   const services = Object.freeze({ ...input, configuredProviders: snapshotModelAvailability(input.configuredProviders) })
   const execution = invocation.execution
   const authority = execution.security.authority
@@ -294,6 +295,7 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
       const unbound = new Map([...candidates].filter(([, tool]) => !boundTools.has(tool)))
       const prepared = bindToolsToAgentAccess(unbound, projection, {
         assertContext: (candidate, effect) => assertToolInvocation(effect, candidate),
+        notePotentialEffect: owner.notePotentialEffect,
         execute(operation, effect) {
           const enclosing = currentAgentAccess()
           const originalEnclosing = enclosing ? structuredClone(enclosing) : undefined
@@ -310,7 +312,7 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
               })
               check(); return result
             } catch (error) { check(); throw error }
-          })
+          }, effect.mayMutate)
         },
       })
       for (const [name, bound] of prepared) {

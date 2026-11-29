@@ -15,11 +15,17 @@
  * instruction. Spec: docs/architecture/features/doc.md "File attachments in chat".
  */
 import { randomUUID } from 'node:crypto'
+import { setTimeout as wait } from 'node:timers/promises'
 import express from 'express'
 import request from 'supertest'
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
 import type { LLMProvider, Message, SessionOptions, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
+import { CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
 import { askQuestionTool } from '@use-brian/agent-runtime/tools/base/ask-question.js'
+import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { FeedCompositionError } from '@use-brian/doc-model/feed.js'
+import { createInProcessRequester } from './helpers.js'
 
 // The transcription backend is a network call; the route's handling of its result is under test.
 vi.mock('@use-brian/core/media/preflight.js', async (original) => ({
@@ -31,6 +37,9 @@ const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/
 await assertLocalFixture()
 
 const { chatRoutes } = await import('../chat.js')
+const providerClosing = await import('../chat-provider-error.js')
+const feedAdmission = await import('../../content-planning/collaboration-service.js')
+const { FeedCollaborationError } = await import('../../db/feed-collaboration-store.js')
 const { sessionRoutes } = await import('../sessions.js')
 const { sessionQuestionRoutes } = await import('../sessions-questions.js')
 const { getAppPool, getPool } = await import('../../db/client.js')
@@ -52,8 +61,9 @@ const OPTIONS = ['Blue', 'Green']
 const GUARD = 'without instructions'
 
 type Calls = Array<{ messages: Message[]; runtime: string }>
-function provider(chunks: (call: number) => StreamChunk[], calls: Calls): LLMProvider {
-  return { name: 'fictional-transcript', models: ['fixture'], stream() { throw new Error('unexpected') },
+type ProviderRound = (call: number) => StreamChunk[] | AsyncIterable<StreamChunk>
+function provider(chunks: ProviderRound, calls: Calls, background?: LLMProvider['stream']): LLMProvider {
+  return { name: 'fictional-transcript', models: ['fixture'], stream: background ?? (() => { throw new Error('unexpected') }),
     createSession(options: SessionOptions) { return { send(messages: Message[]) {
       calls.push({ messages: structuredClone(messages), runtime: options.runtimeSystemContext ?? '' })
       const turn = chunks(calls.length - 1)
@@ -62,10 +72,15 @@ function provider(chunks: (call: number) => StreamChunk[], calls: Calls): LLMPro
 }
 const text = (value: string): StreamChunk[] => [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: value },
   { type: 'message_end', stopReason: 'end_turn', usage }]
+const callTool = (id: string, name: string): StreamChunk[] => [
+  { type: 'message_start', model: 'fixture' }, { type: 'tool_use_start', id, name },
+  { type: 'tool_use_delta', id, input: '{}' }, { type: 'tool_use_end', id },
+]
+const toolRound = (id: string, name: string): StreamChunk[] => [...callTool(id, name), { type: 'message_end', stopReason: 'tool_use', usage }]
 const frames = (body: string, event: string) => body.split('\n\n').filter(block => block.includes(`event: ${event}\n`))
   .map(block => JSON.parse(block.split('\n').find(line => line.startsWith('data: '))!.slice(6)) as Record<string, unknown>)
 
-async function harness(chunks: (call: number) => StreamChunk[]) {
+async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool], background?: LLMProvider['stream']) {
   const f = await persistentContextFixture('confidential')
   await f.pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1", [f.workspaceId])
   const device = (await authSessionStore.create(f.ownerId, { deviceLabel: 'Fictional browser', userAgent: null, ipAddress: null }))!
@@ -77,25 +92,185 @@ async function harness(chunks: (call: number) => StreamChunk[]) {
   const app = express(); app.use(express.json()); app.use((req, _res, next) => {
     req.userId = f.ownerId; req.authSessionId = device.id; req.authVersion = device.authVersion; next()
   })
-  app.use('/chat', chatRoutes({ provider: provider(chunks, calls), systemPrompt: 'Fictional fixture.',
-    tools: new Map([[askQuestionTool.name, askQuestionTool]]), memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(),
+  app.use('/chat', chatRoutes({ provider: provider(chunks, calls, background), systemPrompt: 'Fictional fixture.',
+    tools: new Map(tools.map(tool => [tool.name, tool])), memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(),
     pendingApprovalsStore: approvalsStore, sessionResumeStore, fileStore,
     voiceTranscription: { enabled: true, apiKey: 'fictional-unused' } }))
   app.use('/sessions', sessionQuestionRoutes({ approvalsStore,
     resumeDeps: { approvalsStore, sessionResumeStore, jobStore: createDbJobStore(), tryResolveLive: () => false } as never }))
   app.use('/sessions', sessionRoutes())
+  const sendChat = createInProcessRequester(app)
   const send = async (body: object) => {
-    let raw = ''
-    await request(app).post('/chat').send({ sessionId: session.id, assistantId: f.assistantId, workspaceId: f.workspaceId,
-      mode: 'default', model: 'pro', ...body }).buffer(true).parse((res, done) => {
-      res.on('data', (chunk: Buffer) => { raw += chunk.toString() }); res.on('end', () => done(null, raw)); res.on('error', done)
+    const response = await sendChat('/chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: session.id, assistantId: f.assistantId, workspaceId: f.workspaceId,
+        mode: 'default', model: 'pro', ...body }),
     })
-    return raw
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('text/event-stream')
+    return response.text()
   }
   const stored = async () => (await f.pool.query<{ role: string; content: unknown }>(
     'SELECT role, content FROM session_messages WHERE session_id=$1 ORDER BY sequence_num', [session.id])).rows
-  return { f, app, session, calls, send, stored, fileStore }
+  const follow = async () => (await sendChat(`/sessions/${session.id}/stream`)).text()
+  return { f, app, session, calls, send, follow, stored, fileStore }
 }
+
+describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
+  const privateMarker = 'Fictional private upstream response from restricted.example'
+
+  it.each([
+    { error: new Error(privateMarker), expected: { error: 'Something went wrong' } },
+    { error: Object.assign(new Error(privateMarker), { code: 'ENOTFOUND' }),
+      expected: { code: 'upstream_unreachable', error: 'The model endpoint could not be reached.', customEndpoint: false } },
+    { error: Object.assign(new Error(privateMarker), { reason: 'delivery_audience_unverified' }),
+      expected: { code: 'delivery_audience_unverified', error: 'The current destination is not authorized for this response.' } },
+  ])('keeps provider details private when there is no closing reply', async ({ error, expected }) => {
+    const h = await harness(() => { throw error })
+    // Let the provider error reach the real query loop and route. Force only the
+    // no-closing branch so we can observe the terminal frame it writes to HTTP.
+    const closing = vi.spyOn(providerClosing, 'closeProviderError').mockResolvedValue(false)
+    try {
+      const raw = await h.send({ message: 'Summarize the fictional notes.' })
+      expect(closing).toHaveBeenCalledWith(expect.objectContaining({ error }))
+      expect(frames(raw, 'error')).toEqual([expect.objectContaining(expected)])
+      expect(raw.trimEnd().split('\n\n').at(-1)).toMatch(/^event: error\n/)
+      expect(raw).not.toContain(privateMarker)
+      const resumed = await h.follow()
+      expect(frames(resumed, 'status')).toEqual([expect.objectContaining({ status: 'failed', turnEndReason: 'failed' })])
+      expect(resumed).not.toContain(privateMarker)
+    } finally { closing.mockRestore(); await h.f.cleanup() }
+  })
+
+  it('keeps reason-only authority exceptions private when they are thrown out of the loop', async () => {
+    const h = await harness(() => {
+      throw Object.assign(new Error(privateMarker), { reason: 'authority_changed', operationMayHaveExecuted: privateMarker })
+    })
+    try {
+      const raw = await h.send({ message: 'Summarize the fictional notes.' })
+      expect(h.calls).toHaveLength(1)
+      expect(frames(raw, 'error')).toEqual([expect.objectContaining({ code: 'authority_changed',
+        error: 'Access changed. Start a new request with the current permissions.', operationMayHaveExecuted: false,
+      })])
+      expect(raw).not.toContain(privateMarker)
+    } finally { await h.f.cleanup() }
+  })
+
+  it('asks the user to check the action after an eager tool runs before a provider reset', async () => {
+    let markStarted!: () => void
+    const actionStarted = new Promise<void>(resolve => { markStarted = resolve })
+    const execute = vi.fn(async () => {
+      markStarted()
+      return { data: 'Fictional change made.' }
+    })
+    const action = buildTool({ name: 'recordFictionalAction', description: 'Record a fictional change.',
+      inputSchema: z.object({}), execute })
+    const failure = Object.assign(new Error(privateMarker), { code: 'ECONNRESET' })
+    async function* incompleteRound(): AsyncGenerator<StreamChunk> {
+      yield* callTool('fictional_write', action.name)
+      await Promise.race([actionStarted, wait(5_000, undefined, { ref: false }).then(() => { throw new Error('The fixture action did not run.') })])
+      throw failure
+    }
+    const h = await harness(round => round === 0
+      ? toolRound('read_fictional_history', CONVERSATION_CONTEXT_TOOL)
+      : incompleteRound(), [action])
+    const closing = vi.spyOn(providerClosing, 'closeProviderError').mockResolvedValue(false)
+    try {
+      const raw = await h.send({ message: 'Record the fictional change.' })
+      expect(execute).toHaveBeenCalledOnce()
+      expect(closing).toHaveBeenCalledWith(expect.objectContaining({ error: failure, operationMayHaveExecuted: true }))
+      expect(JSON.stringify(closing.mock.calls[0]![0].turns)).not.toContain('fictional_write')
+      expect(frames(raw, 'error')).toEqual([expect.objectContaining({
+        code: 'turn_effects_unverified', operationMayHaveExecuted: true,
+        error: 'I could not finish this reply. If you asked me to take an action, check whether it went through before asking again.',
+      })])
+      expect(raw).not.toMatch(/Please try again|restricted\.example/)
+    } finally { closing.mockRestore(); await h.f.cleanup() }
+  })
+
+  it('answers from a confirmed tool receipt when the main provider fails and reloads the same answer', async () => {
+    const receipt = 'The fictional project is green.'
+    const execute = vi.fn(async () => ({ data: receipt }))
+    const read = buildTool({ name: 'readFictionalProject', description: 'Read the fictional project status.',
+      inputSchema: z.object({}), isReadOnly: true, execute })
+    const recover = vi.fn(async function* (options: Parameters<LLMProvider['stream']>[0]) {
+      if (!options.systemPrompt?.startsWith('Answer the user')) return
+      expect(JSON.stringify(options.messages)).toContain(receipt)
+      yield* text(receipt)
+    })
+    const h = await harness(round => {
+      if (round === 0) return toolRound('read_fictional_history', CONVERSATION_CONTEXT_TOOL)
+      if (round === 1) return toolRound('read_fictional_project', read.name)
+      throw new Error(privateMarker)
+    }, [read], recover)
+    const fallback = vi.spyOn(providerClosing, 'closeProviderError')
+    try {
+      const raw = await h.send({ message: 'Check the fictional project status.' })
+      expect(execute).toHaveBeenCalledOnce()
+      expect(recover.mock.calls.filter(([options]) => options.systemPrompt?.startsWith('Answer the user'))).toHaveLength(1)
+      expect(fallback).not.toHaveBeenCalled()
+      expect(frames(raw, 'error')).toEqual([])
+      expect(frames(raw, 'done')).toHaveLength(1)
+      expect(frames(raw, 'text_delta').map(frame => frame.text)).toEqual([receipt])
+      expect(raw.lastIndexOf('event: assistant_message_saved')).toBeLessThan(raw.indexOf('event: text_delta'))
+      const rows = await h.stored()
+      expect(rows.filter(row => row.role === 'assistant' && JSON.stringify(row.content).includes(receipt))).toHaveLength(1)
+      expect(raw).not.toContain(privateMarker)
+    } finally { fallback.mockRestore(); await h.f.cleanup() }
+  })
+
+  it('stores and shows a single safe closing when no tool receipt supports an answer', async () => {
+    const h = await harness(() => { throw new Error(privateMarker) })
+    try {
+      const raw = await h.send({ message: 'Summarize the fictional notes.' })
+      const message = 'The model connection failed before it could compose a final response. The response may be incomplete. Please try again.'
+      expect(frames(raw, 'text_delta').map(frame => frame.text)).toEqual([message])
+      expect(frames(raw, 'error')).toEqual([])
+      expect(frames(raw, 'done')).toHaveLength(1)
+      expect((await h.stored()).filter(row => row.role === 'assistant')).toEqual([
+        { role: 'assistant', content: [{ type: 'text', text: message }] },
+      ])
+      expect(raw).not.toContain(privateMarker)
+    } finally { await h.f.cleanup() }
+  })
+
+  it('uses safe recovery copy for an expected Feed refusal and hides unexpected storage diagnostics', async () => {
+    const h = await harness(() => text('Unexpected reply'))
+    const expectedRefusal = new FeedCollaborationError(409, 'revision_conflict')
+    const admission = vi.spyOn(feedAdmission, 'admitFeedTurnContext')
+      .mockRejectedValueOnce(expectedRefusal)
+      .mockRejectedValueOnce(new Error(privateMarker))
+    const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const known = await h.send({ message: 'Discuss the draft.' })
+      const unknown = await h.send({ message: 'Discuss the draft.' })
+      expect(frames(known, 'error')).toEqual([expect.objectContaining({
+        code: 'feed_context_invalid', error: 'The draft has changed. Reload it and send your message again.',
+      })])
+      expect(frames(unknown, 'error')).toEqual([expect.objectContaining({
+        code: 'feed_context_invalid', error: 'Could not load the draft context.',
+      })])
+      expect(unknown).not.toContain(privateMarker)
+      expect(errorLog).toHaveBeenCalledWith('[chat] Feed context admission failed:', expect.objectContaining({ message: privateMarker }))
+      expect(h.calls).toHaveLength(0)
+      expect(await h.stored()).toEqual([])
+    } finally { admission.mockRestore(); errorLog.mockRestore(); await h.f.cleanup() }
+  })
+
+  it('explains an invalid Feed selection after authorized draft discovery without forwarding diagnostics', async () => {
+    const h = await harness(() => toolRound('draft_context', CONVERSATION_CONTEXT_TOOL))
+    const admission = vi.spyOn(feedAdmission, 'admitFeedTurnContext').mockResolvedValueOnce(async () => {
+      throw Object.assign(new FeedCompositionError('invalid_target'), { message: privateMarker })
+    })
+    try {
+      const raw = await h.send({ message: 'Discuss the selected draft paragraph.' })
+      expect(frames(raw, 'error')).toEqual([expect.objectContaining({
+        code: 'feed_context_invalid', error: 'The selected part of the draft is unavailable. Reopen the draft and select it again.',
+      })])
+      expect(raw).not.toContain(privateMarker)
+    } finally { admission.mockRestore(); await h.f.cleanup() }
+  })
+})
 
 describe.sequential('[COMP:api/session-display-history] a suspended question survives publication and reload (M5Q-13)', () => {
   it('stores the question round with its text and payload; live frames, /pending and history agree', async () => {

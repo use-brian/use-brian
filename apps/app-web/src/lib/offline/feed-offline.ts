@@ -22,7 +22,7 @@ export type FeedWorkingContent = {
 type FeedWorkingCopy = { revision: number; mutationId: string; content: FeedWorkingContent };
 export type LocalFeedPost = FeedWorkingCopy & {
   assistantId: string; session: FeedDraftSessionSummary;
-  inFlight?: FeedWorkingCopy & { baseTitle?: string; create?: { platform: FeedPlatform } };
+  inFlight?: FeedWorkingCopy & { baseTitle?: string; create?: { platform: FeedPlatform; linkedinMode?: FeedLinkedInContext['mode'] } };
   collaborationQueue?: Array<{ mutationId: string; commands: FeedCommand[] }>;
   commandFlight?: FeedCommandRequest;
   /** Receipt time of the last denial at each independent read boundary. */
@@ -61,15 +61,28 @@ export async function createLocalFeedPost(assistantId: string, platform: FeedPla
       selectedDraft: null, seedKind: "freeform",
       draftCounts: { pending: 0, ready: 0, posted: 0, rejected: 0, deleted: 0 } },
   };
-  if (content.schemaVersion === 2 && content.composition) {
+  const existingComposition = content.schemaVersion === 2 ? content.composition : undefined;
+  const linkedin = platform === 'linkedin' ? content.linkedin : undefined;
+  if (existingComposition || linkedin) {
     const seed = crypto.randomUUID();
     const base = importLegacyFeed({ ...content, media: content.media.map(item => feedMediaSchema.parse(item)) }, seed);
-    const target: FeedComposition = { version: 1, segments: content.composition.segments.map(segment => ({ id: crypto.randomUUID(), content: segment.content.map(duplicateFeedNode) })) };
+    const target: FeedComposition = existingComposition ? {
+      version: 1,
+      segments: existingComposition.segments.map(segment => ({ id: crypto.randomUUID(), content: segment.content.map(duplicateFeedNode) })),
+    } : base;
     const edits = diffFeedComposition(base, target);
     const commands: FeedCommand[] = [{ kind: 'upgrade', seed }];
     for (let i = 0; i < edits.length; i += 100) commands.push({ kind: 'edit', edits: edits.slice(i, i + 100) });
     if (content.goalId !== undefined || content.reviewMonth !== undefined || content.selectedMemoryIds !== undefined) commands.push({ kind: 'context', goalId: content.goalId, reviewMonth: content.reviewMonth, selectedMemoryIds: content.selectedMemoryIds });
-    record.content = { ...content, composition: target };
+    if (linkedin) commands.push({ kind: 'linkedin', metadata: linkedin });
+    // Freeze the pre-upgrade copy before the author can queue offline edits.
+    // Replaying the first edit needs the same imported body and block IDs.
+    record.inFlight = {
+      revision: record.revision, mutationId: record.mutationId,
+      content: { ...record.content, schemaVersion: undefined, composition: undefined, linkedin: undefined, goalId: undefined, reviewMonth: undefined },
+      baseTitle: record.session.title, create: { platform, linkedinMode: linkedin?.mode },
+    };
+    record.content = { ...record.content, schemaVersion: 2, composition: target };
     record.collaborationQueue = [{ mutationId: crypto.randomUUID(), commands }];
   }
   await idbUpdate<Records>(key(owner), old => {
@@ -290,7 +303,7 @@ async function replay() {
       }
       const { copy } = await response.json() as { copy: FeedWorkingCopy };
       if (copy.mutationId !== flight.mutationId || copy.revision !== flight.revision + 1) continue;
-      await idbUpdate<Records>(key(owner), old => {
+      const synced = await idbUpdate<Records>(key(owner), old => {
         if (feedOwner() !== owner) throw new Error("Local identity changed");
         const current = old?.[id];
         if (!current || current.inFlight?.mutationId !== flight.mutationId) return old ?? {};
@@ -298,6 +311,8 @@ async function replay() {
           dirty: current.mutationId !== flight.mutationId || Boolean(current.collaborationQueue?.length), error: undefined, errorCode: undefined, writeDenial: undefined } };
       });
       changed(); notifyFeedPostsChanged();
+      const next = synced[id];
+      if (next?.collaborationQueue?.length) await replayFeedCommands(next, owner);
     } catch { /* Durable work remains pending. Other posts may still sync. */ }
   }
 }
@@ -347,12 +362,14 @@ export async function writeFeedNewPostForm(assistantId: string, platform: FeedPl
 }
 
 /** Structured mutations share the existing per-viewer durable record/replay driver. */
-export async function queueFeedCommands(assistantId: string, sessionId: string, commands: FeedCommand[], optimisticEdits: FeedEdit[] = []): Promise<LocalFeedPost> {
+export async function queueFeedCommands(assistantId: string, sessionId: string, commands: FeedCommand[] | ((content: FeedWorkingContent) => FeedCommand[]), optimisticEdits: FeedEdit[] = []): Promise<LocalFeedPost> {
   const owner = ownerRequired(); const id = recordKey(assistantId, sessionId);
   const records = await idbUpdate<Records>(key(owner), old => {
     if (feedOwner() !== owner) throw new Error('Local identity changed');
     const current = old?.[id]; if (!current || feedPostDenied(current)) throw new Error('Working copy unavailable');
-    return { ...old, [id]: applyQueuedFeedCommands(current, commands, optimisticEdits) };
+    const pending = typeof commands === "function" ? commands(current.content) : commands;
+    if (!pending.length) return old!;
+    return { ...old, [id]: applyQueuedFeedCommands(current, pending, optimisticEdits, typeof commands === "function") };
   });
   changed(); return records[id];
 }
@@ -405,7 +422,7 @@ export async function adoptFeedServerCopy(assistantId: string, sessionId: string
   if (updated) changed();
 }
 
-function applyQueuedFeedCommands(current: LocalFeedPost, commands: FeedCommand[], optimisticEdits: FeedEdit[] = []): LocalFeedPost {
+function applyQueuedFeedCommands(current: LocalFeedPost, commands: FeedCommand[], optimisticEdits: FeedEdit[] = [], mergeMetadata = false): LocalFeedPost {
     let content = current.content;
     for (const command of commands) {
       if (command.kind === 'upgrade') {
@@ -427,7 +444,13 @@ function applyQueuedFeedCommands(current: LocalFeedPost, commands: FeedCommand[]
     const queue = [...(current.collaborationQueue ?? [])]; const last = queue.at(-1);
     const edit = commands.length === 1 && commands[0]?.kind === 'edit' ? commands[0] : null;
     const priorEdit = last?.commands.length === 1 && last.commands[0]?.kind === 'edit' ? last.commands[0] : null;
-    if (last && edit && priorEdit && edit.reasonThreadId === priorEdit.reasonThreadId && edit.applicationId === priorEdit.applicationId && current.commandFlight?.mutationId !== last.mutationId && priorEdit.edits.length + edit.edits.length <= 100) {
+    const metadata = commands.length === 1 && commands[0]?.kind === 'linkedin' ? commands[0].metadata : null;
+    const previous = last?.commands.length === 1 && last.commands[0]?.kind === 'linkedin' ? last.commands[0].metadata : null;
+    // Headline and caption input save on each keystroke. A pending metadata
+    // snapshot can absorb later field edits until its first replay starts.
+    if (mergeMetadata && metadata && previous?.mode === metadata.mode && last && current.commandFlight?.mutationId !== last.mutationId) {
+      queue[queue.length - 1] = { ...last, commands };
+    } else if (last && edit && priorEdit && edit.reasonThreadId === priorEdit.reasonThreadId && edit.applicationId === priorEdit.applicationId && current.commandFlight?.mutationId !== last.mutationId && priorEdit.edits.length + edit.edits.length <= 100) {
       queue[queue.length - 1] = { ...last, commands: [{ ...priorEdit, edits: [...priorEdit.edits, ...edit.edits] }] };
     } else queue.push({ mutationId: crypto.randomUUID(), commands });
     return { ...current, content, collaborationQueue: queue, dirty: true, mutationId: queue.at(-1)!.mutationId };

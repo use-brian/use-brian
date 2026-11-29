@@ -1,5 +1,5 @@
 /** One projection for preview, validation, export and provider delivery. [COMP:feed/linkedin-projection] */
-import { FEED_LINKEDIN_PROJECTION_VERSION, FEED_LINKEDIN_VISIBLE_LIMIT, isFeedLinkedInSafeUrl, feedLinkedInContextSchema,
+import { FEED_LINKEDIN_PROJECTION_VERSION, FEED_LINKEDIN_VISIBLE_LIMIT, isFeedLinkedInManualMode, isFeedLinkedInSafeUrl, feedLinkedInContextSchema, feedLinkedInLongForm,
   type FeedComposition, type FeedNode, type FeedInline, type FeedLinkedInContext, type FeedLinkedInProjection, type FeedLinkedInIssue } from '@use-brian/shared'
 import { validateFeedComposition } from './model.js'
 
@@ -45,6 +45,16 @@ export function projectFeedLinkedIn(composition: FeedComposition, context?: Feed
     if (node.type !== 'image' && node.type !== 'generationPlaceholder') onBlockLine?.(node.attrs.id, line)
     switch (node.type) {
       case 'paragraph': case 'heading': return inline(node.content ?? [], node.attrs.id)
+      case 'codeBlock':
+        issue(warnings, 'formatting_loss', node.attrs.id)
+        return inline(node.content ?? [], node.attrs.id)
+      case 'horizontalRule':
+        issue(warnings, 'formatting_loss', node.attrs.id)
+        return ''
+      case 'embed':
+        if (!isFeedLinkedInSafeUrl(node.attrs.url)) { issue(blockers, 'unsafe_url', node.attrs.id); return '' }
+        issue(warnings, 'formatting_loss', node.attrs.id)
+        return node.attrs.url
       case 'generationPlaceholder': issue(blockers, 'unfinished_slot', node.attrs.id); return ''
       case 'image': media.push({ fileId: node.attrs.fileId, mimeType: node.attrs.mimeType, alt: node.attrs.alt ?? '', blockId: node.attrs.id, placement: node.attrs.placement }); return ''
       case 'blockquote': return joinBlocks(node.content, '\n\n', depth, line, false).split('\n').map(line => '› ' + line).join('\n')
@@ -61,7 +71,7 @@ export function projectFeedLinkedIn(composition: FeedComposition, context?: Feed
     return body
   }).join('\n\n')
   const mode = context?.mode ?? (legacy?.postFormat === 'article' ? media.some(m => m.placement === 'inline') ? 'legacy_article' : 'link_post' : 'post')
-  const manual = mode === 'newsletter_edition' || mode === 'legacy_article'
+  const manual = isFeedLinkedInManualMode(mode)
   if (composition.segments.length !== 1) issue(blockers, 'invalid_thread')
   if (!text.trim() && !media.length) issue(blockers, 'empty_post')
   if (!manual && text.length > FEED_LINKEDIN_VISIBLE_LIMIT) issue(blockers, 'text_limit')
@@ -74,7 +84,9 @@ export function projectFeedLinkedIn(composition: FeedComposition, context?: Feed
     if (media.length) issue(blockers, 'media_link_conflict')
     if (legacy?.article) article = { ...legacy.article, thumbnailFileId: context?.thumbnailFileId }
   }
-  if (mode === 'newsletter_edition' && (!context?.newsletter?.name.trim() || !context.newsletter.editionTitle.trim() || !isFeedLinkedInSafeUrl(context.newsletter.url))) issue(blockers, 'newsletter_fields')
+  const longForm = feedLinkedInLongForm(context)
+  if (mode === 'article' && !longForm?.title.trim()) issue(blockers, 'article_title')
+  if (mode === 'newsletter_edition' && (!context?.newsletter?.name.trim() || !longForm?.title.trim() || !isFeedLinkedInSafeUrl(context.newsletter.url))) issue(blockers, 'newsletter_fields')
   const commentary = escapeLinkedInCommentary(text)
-  return { version: FEED_LINKEDIN_PROJECTION_VERSION, mode, text, commentary, visibleLength: text.length, wireLength: commentary.length, media, ...(article ? { article } : {}), ...(context ? { context } : {}), warnings, blockers }
+  return { version: FEED_LINKEDIN_PROJECTION_VERSION, mode, text, commentary, visibleLength: text.length, wireLength: commentary.length, media, ...(article ? { article } : {}), ...(context ? { context } : {}), warnings: manual ? [] : warnings, blockers }
 }

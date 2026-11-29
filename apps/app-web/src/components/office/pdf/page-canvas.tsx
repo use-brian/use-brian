@@ -25,16 +25,16 @@ export function PdfPageCanvas({ document, sourcePageIndex, rotation, width, clas
       const density = Math.min(window.devicePixelRatio || 1, 2);
       canvas.width = Math.ceil(viewport.width * density);
       canvas.height = Math.ceil(viewport.height * density);
-      canvas.style.width = `${viewport.width}px`;
-      canvas.style.height = `${viewport.height}px`;
       setRatio(viewport.height / viewport.width);
       const context = canvas.getContext("2d");
       if (!context) return;
-      renderTask = page.render({ canvas, canvasContext: context, viewport, transform: density === 1 ? undefined : [density, 0, 0, density, 0, 0] });
+      // PDF.js AnnotationMode.ENABLE_FORMS: render other source annotations,
+      // but leave widgets to the canonical HTML controls (no stale values).
+      renderTask = page.render({ canvas, canvasContext: context, viewport, annotationMode: 2, transform: density === 1 ? undefined : [density, 0, 0, density, 0, 0] });
       return renderTask.promise;
     }).catch(() => undefined);
     return () => { active = false; renderTask?.cancel(); };
   }, [document, rotation, sourcePageIndex, width]);
 
-  return <canvas ref={canvasRef} className={className} style={{ aspectRatio: `1 / ${ratio}` }} data-pdf-page-canvas={sourcePageIndex + 1} />;
+  return <canvas ref={canvasRef} className={className} style={{ width, maxWidth: "100%", height: "auto", aspectRatio: `1 / ${ratio}` }} data-pdf-page-canvas={sourcePageIndex + 1} />;
 }

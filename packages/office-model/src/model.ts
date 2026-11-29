@@ -43,11 +43,14 @@ export const OfficeTextStyleSchema = z
 /** Single-level native numbering; marker text is derived, never user text. */
 export const OfficeNumberingSchema = z.object({
   listId: OfficeUuidSchema,
-  format: z.enum(['decimal', 'upperRoman', 'lowerRoman', 'upperLetter', 'lowerLetter']),
+  format: z.enum(['decimal', 'upperRoman', 'lowerRoman', 'upperLetter', 'lowerLetter', 'bullet']),
   start: z.number().int().min(1).max(3999),
-  pattern: z.string().max(32).regex(/^[^%<>\x00-\x1f]*%1[^%<>\x00-\x1f]*$/),
+  pattern: z.string().max(32).regex(/^(?:[^%<>\x00-\x1f]*%1[^%<>\x00-\x1f]*|[•●○■▪–-])$/),
   markerStyle: OfficeTextStyleSchema.omit({ highlight: true, language: true }).partial().optional(),
-}).strict()
+}).strict().superRefine((definition, context) => {
+  const bullet = /^[•●○■▪–-]$/.test(definition.pattern)
+  if ((definition.format === 'bullet') !== bullet) context.addIssue({ code: z.ZodIssueCode.custom, path: ['pattern'], message: 'Bullet markers must use a supported glyph; numbered markers must contain %1' })
+})
 export type OfficeNumbering = z.infer<typeof OfficeNumberingSchema>
 
 export const OfficeParagraphFormatSchema = z.object({
@@ -233,6 +236,7 @@ export const OfficeImageSchema = NodeBaseSchema.extend({
   decorative: z.boolean(),
   widthPt: z.number().positive().max(10_000),
   heightPt: z.number().positive().max(10_000),
+  alignment: z.enum(['start', 'center', 'end']).optional(),
   crop: z.object({ x: z.number().min(0).max(1), y: z.number().min(0).max(1), width: z.number().positive().max(1), height: z.number().positive().max(1) }).strict().optional(),
 }).strict()
 

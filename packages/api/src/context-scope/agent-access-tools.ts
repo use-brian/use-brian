@@ -10,6 +10,7 @@ export type ToolInvocationEffect = { started: boolean; readonly mayMutate: boole
 export type ToolInvocationBinding = {
   assertContext(context: ToolContext, effect: ToolInvocationEffect): void
   execute<T>(operation: () => Promise<T>, effect: ToolInvocationEffect): Promise<T>
+  notePotentialEffect?(): void
 }
 
 /**
@@ -63,6 +64,7 @@ export function bindToolsToAgentAccess(
             sharedAudience: active.sharedAudience ?? context.sharedAudience } : {}),
             mutationCompartments: active?.mutationCompartments }
           return withRoutineCalendarContext(context, derived, async () => {
+            if (mayMutate) invocation?.notePotentialEffect?.()
             effect.started = true
             try { return await execute(input, derived) }
             finally { assertContext?.(context, effect) }

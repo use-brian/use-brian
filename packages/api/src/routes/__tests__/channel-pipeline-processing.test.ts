@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   current: vi.fn(),
   audience: vi.fn(),
   budget: vi.fn(),
+  markDowngradeNotice: vi.fn(),
   claim: vi.fn(), release: vi.fn(),
 }))
 
@@ -15,6 +16,7 @@ vi.mock('../../db/sessions.js', async original => ({
   addSessionMessage: mocks.persist, getSessionMessages: mocks.history,
   claimTurnLeaseOutcome: mocks.claim,
   releaseTurnOutcome: mocks.release,
+  markDowngradeNoticeSent: mocks.markDowngradeNotice,
   touchTurnLease: vi.fn(async () => ({ held: true, cancelRequested: false })),
 }))
 vi.mock('../../db/workspace-store.js', async original => ({
@@ -184,15 +186,34 @@ describe('[COMP:api/channel-pipeline-audience-refusal] processing feedback lifet
     expect(channelConfirmations.handle(scope, { kind: 'text', text: 'stop' }).handled).toBe(false)
   })
 
-  it('does not start progress for a blocked budget', async () => {
+  it('renders billing recovery and does not start progress for a blocked budget', async () => {
     mocks.budget.mockResolvedValue({ status: 'blocked' })
     const { params, hooks } = turn()
     params.assistant.workspaceId = 'workspace'
     params.usageStore = {} as ChannelPipelineParams['usageStore']
     await processChannelMessage(params)
     expect(hooks.sendError).toHaveBeenCalledOnce()
+    expect(channelUserErrorText(hooks.sendError.mock.calls[0][0])).toContain('The workspace owner can pick a plan at usebrian.ai/plans')
     expect(hooks.onProcessingStart).not.toHaveBeenCalled()
     expect(mocks.history).not.toHaveBeenCalled()
+  })
+
+  it('keeps the standard-model usage notice on the billing downgrade hook', async () => {
+    const resetsAt = '2027-01-01T00:00:00Z'
+    mocks.budget.mockResolvedValue({ status: 'downgraded', resetsAt })
+    const { params, hooks } = turn()
+    params.assistant.workspaceId = 'workspace'
+    params.usageStore = {} as ChannelPipelineParams['usageStore']
+    params.modelAlias = 'pro'
+    const onDowngraded = vi.fn(async () => 'notice-id')
+    params.hooks.onDowngraded = onDowngraded
+    hooks.onProcessingStart.mockImplementation(async () => { params.abortController.abort() })
+
+    await processChannelMessage(params)
+
+    expect(onDowngraded).toHaveBeenCalledExactlyOnceWith(resetsAt)
+    expect(mocks.markDowngradeNotice).toHaveBeenCalledExactlyOnceWith('session', 'notice-id')
+    expect(hooks.sendError).not.toHaveBeenCalled()
   })
 
   it('does not start progress when Stop arrives during audience admission', async () => {

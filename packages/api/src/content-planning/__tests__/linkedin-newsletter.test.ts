@@ -21,6 +21,33 @@ describe('[COMP:feed/linkedin-newsletter] manual edition preparation and receipt
   const zip=await JSZip.loadAsync(bytes);const html=await zip.file('article.html')!.async('string'),text=await zip.file('article.txt')!.async('string')
   expect(html).not.toContain('<script>');expect(html).toContain('&lt;script&gt;');expect(html).not.toContain('PRIVATE');expect(text.length).toBeGreaterThan(3000)
   const manifest=JSON.parse(await zip.file('manifest.json')!.async('string'));expect(manifest.author.kind).toBe('organization');expect(manifest.title).toBe('Edition one');expect(state.receipt).toBeNull();expect(state.query.mock.calls.some(([sql])=>String(sql).includes("status='posted'"))).toBe(false)
+  value.linkedin!.longForm={title:'Revised edition',coverFileId:null,coverCaption:'Revised credit'}
+  const revised=await JSZip.loadAsync(await exportFeedArticle(actor,3,false))
+  expect(JSON.parse(await revised.file('manifest.json')!.async('string'))).toMatchObject({
+   title:'Revised edition',newsletter:{editionTitle:'Revised edition',coverFileId:null,coverCaption:'Revised credit'},
+  })
+ })
+ it('packages and completes a standalone article with its own title and cover', async () => {
+  const value = state.content as StructuredFeedContent
+  const coverFileId = randomUUID()
+  value.linkedin = { ...value.linkedin!, mode: 'article', longForm: { title: 'Standalone <article>', coverFileId, coverCaption: 'Cover & credit' } }
+  const files = { readBytes: vi.fn(async (_context: unknown, id: string) => ({
+    ok: true, value: { bytes: Buffer.from('fixture image'), file: { id, mime: 'image/png' } },
+  })) } as unknown as FilesApi
+  const zip = await JSZip.loadAsync(await exportFeedArticle(actor, 3, false, files))
+  const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'))
+  expect(manifest).toMatchObject({ title: 'Standalone <article>', newsletter: null, assets: [{ fileId: coverFileId, placement: 'cover', alt: 'Cover & credit' }] })
+  const html = await zip.file('article.html')!.async('string')
+  expect(html).toContain(`<header><figure><img src="assets/${coverFileId}.png" alt="Cover &amp; credit"><figcaption>Cover &amp; credit</figcaption></figure><h1>Standalone &lt;article&gt;</h1></header><main>`)
+  expect(state.receipt).toBeNull()
+  const receipt = await completeLinkedInManual(actor, { mutationId: randomUUID(), expectedRevision: 3, confirmationId: randomUUID(), url: 'https://www.linkedin.com/pulse/a-standalone-article/' })
+  expect(receipt).toMatchObject({ verification: 'operator_confirmed', revision: 3, author: { mode: 'article' } })
+ })
+ it('refuses to add a non-image file as an archive cover', async () => {
+  const value = state.content as StructuredFeedContent
+  value.linkedin!.newsletter!.coverFileId = randomUUID()
+  const files = { readBytes: async () => ({ ok: true, value: { bytes: Buffer.from('document'), file: { mime: 'application/pdf' } } }) } as unknown as FilesApi
+  await expect(exportFeedArticle(actor, 3, false, files)).rejects.toMatchObject({ code: 'linkedin_cover_image_required' })
  })
  it('preserves cover and inline order with local paths and authorizes every source',async()=>{
   const value=state.content as StructuredFeedContent,cover=randomUUID(),first=randomUUID(),second=randomUUID();value.linkedin!.newsletter!.coverFileId=cover

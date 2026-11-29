@@ -22,6 +22,7 @@ export function createLocalLinkedInCloud(options:{store:SelfHostFeedCloudLinkSto
    const row=(await client.query('SELECT id FROM feed_post_confirmations WHERE session_id=$1 AND source_revision=$2',[actor.sessionId,copy.revision])).rows[0]
    if(!row)throw new FeedCollaborationError(409,'confirmation_required');const confirmation=await readFeedConfirmation(client,actor.sessionId,row.id)
    if(await isFeedConfirmationRevoked(client,row.id))throw new FeedCollaborationError(409,'confirmation_required')
+   if(confirmation.projection.manualArticle)throw new FeedCollaborationError(409,'capability_unavailable')
    const release=(await client.query('SELECT public_release FROM feed_post_working_copies WHERE session_id=$1',[actor.sessionId])).rows[0]?.public_release
    if(release?.revision!==copy.revision||release.audience!=='public')throw new FeedCollaborationError(409,'public_release_required')
    await assertFeedFiles(client,actor,scope,content.composition,[],content.linkedin)

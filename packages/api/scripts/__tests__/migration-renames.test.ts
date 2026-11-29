@@ -4,6 +4,33 @@ import { orderMigrationFiles } from '../migration-order.js'
 import { findAppliedMigrationRenames, previousMigrationNames } from '../../src/migrations/renames.js'
 
 describe('[COMP:api/migration-order] Migration filename compatibility', () => {
+  it('preserves the Office QA migration identity without skipping the developed conversation migration', () => {
+    const previousName = '8354_office_observation_content_identity.sql', currentName = '8358_office_observation_content_identity.sql'
+    const neighbour = '8354_conversation_evidence_collect.sql'
+    expect(findAppliedMigrationRenames(new Set([neighbour]))).toEqual([])
+    expect(findAppliedMigrationRenames(new Set([previousName, neighbour]))).toEqual([{ previousName, currentName }])
+    expect(findAppliedMigrationRenames(new Set([previousName, currentName, neighbour]))).toEqual([])
+    expect(previousMigrationNames(currentName)).toEqual([previousName])
+  })
+
+  it('preserves the local lineage receipt and orders fresh lineage dispatch after all Office successors', () => {
+    const previousName = '8355_conversation_lineage_dispatch.sql'
+    const currentName = '8359_conversation_lineage_dispatch.sql'
+    const office = [
+      '8355_pdf_intake_source_identity.sql',
+      '8356_pdf_session_scope_bindings.sql',
+      '8357_pdf_canonical_file_visibility.sql',
+      '8358_office_observation_content_identity.sql',
+    ]
+    expect(findAppliedMigrationRenames(new Set(office))).toEqual([])
+    expect(findAppliedMigrationRenames(new Set([previousName, ...office]))).toEqual([{ previousName, currentName }])
+    expect(previousMigrationNames(currentName)).toEqual([previousName])
+
+    const files = readdirSync(new URL('../../migrations/', import.meta.url))
+    const successors = files.filter(file => /^835[5-9]_/.test(file))
+    expect(orderMigrationFiles([{ dir: 'open', files: successors }]).map(row => row.file)).toEqual([...office, currentName])
+  })
+
   it('preserves released decision identities without skipping installed native neighbours', () => {
     const pairs = [
       ['8259_workspace_decision_shadow_sampling.sql', '8264_workspace_decision_shadow_sampling.sql'],

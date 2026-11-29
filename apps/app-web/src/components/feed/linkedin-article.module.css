@@ -1,0 +1,110 @@
+/* Geometry shared by the writer and the published-content preview. */
+.page {
+  width: 100%;
+  max-width: 768px;
+  margin-inline: auto;
+  padding-inline: min(3vw, 24px);
+}
+
+.header, .page [data-feed-article-body] {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+  color: #191919;
+  font-weight: 400;
+  --article-inset: min(4%, 24px);
+}
+
+:global(.dark) .page :is(.header, [data-feed-article-body]) { color: var(--foreground); }
+
+@media (min-width: 768px) {
+  .page [data-feed-article-toolbar] {
+    width: min(100%, 540px);
+    justify-content: space-evenly;
+    background: #f4f2ee;
+    border-color: transparent;
+  }
+  :global(.dark) .page [data-feed-article-toolbar] { background: var(--muted); }
+}
+
+.toolbarHost { width: 100%; min-width: 0; padding-block: 4px; }
+
+.header figure { margin: 0; }
+
+.cover {
+  display: grid;
+  position: relative;
+  place-items: center;
+  aspect-ratio: 16 / 9;
+  width: 100%;
+  color: var(--muted-foreground);
+  background: var(--muted);
+}
+
+.cover[data-dragging] { outline: 2px solid var(--ring); outline-offset: -2px; }
+.cover img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+
+.coverActions { position: absolute; top: 12px; right: 12px; display: flex; gap: 8px; }
+.coverActions button, .addCover button { min-height: 44px; min-width: 44px; border-radius: 999px; background: var(--background); }
+
+@media (hover: hover) and (pointer: fine) {
+  .coverActions { opacity: 0; }
+  .cover:hover .coverActions, .cover:focus-within .coverActions { opacity: 1; }
+}
+
+.header textarea { display: block; field-sizing: content; resize: none; overflow: hidden; background: transparent; border: 0; }
+.header textarea:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+
+.caption {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.headline {
+  margin: 0 var(--article-inset);
+  width: calc(100% - 2 * var(--article-inset));
+  padding: 0;
+  font-size: 32px;
+  font-weight: 600;
+  line-height: 40px;
+  letter-spacing: normal;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.header figure ~ .headline { margin-top: 32px; }
+.header { margin-bottom: 40px; }
+
+.page [data-feed-article-body] {
+  margin-inline: var(--article-inset);
+  font-size: 16px;
+  line-height: 24px;
+}
+
+.page [data-feed-article-body] :global(.ProseMirror) { padding: 0; font: inherit; }
+.page [data-feed-article-body] :is(p, ul, ol, h1, h2, h3, h4, h5, h6, blockquote, pre, figure, hr) { margin-block: 0; }
+.page [data-feed-article-body] :is(:global(.ProseMirror), section) > * + * { margin-top: 32px; }
+.page [data-feed-article-body] :is(ul, ol) { padding-inline-start: 32px; }
+.page [data-feed-article-body] li { padding-inline-start: 8px; }
+.page [data-feed-article-body] li + li { margin-top: 8px; }
+.page [data-feed-article-body] :is(h1, h2) { font-size: 24px; line-height: 32px; font-weight: 600; }
+.page [data-feed-article-body] :is(h3, h4, h5, h6) { font-size: 20px; line-height: 28px; font-weight: 600; }
+.page [data-feed-article-body] blockquote { padding-inline-start: 16px; border-inline-start: 3px solid currentColor; font-style: italic; }
+.page [data-feed-article-body] a { color: var(--link, #0a66c2); text-decoration: underline; }
+.page [data-feed-article-body] pre { padding: 16px; border-radius: 8px; background: var(--muted); white-space: pre-wrap; }
+.page [data-feed-article-body] hr { border: 0; border-top: 1px solid var(--border); }
+
+@media (max-width: 767px) {
+  .page { padding-inline: 12px; }
+  .page [data-feed-document-header] { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+  .page [data-feed-post-workflow] { display: contents; }
+  .page [data-feed-post-workflow] > span { grid-column: 1 / -1; }
+  .page [data-feed-view-modes] { grid-column: 2; }
+  .toolbarHost { grid-column: 1 / -1; }
+  .header textarea.caption { font-size: 16px; min-height: 44px; }
+}

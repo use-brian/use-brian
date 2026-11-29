@@ -1,10 +1,13 @@
 import { summarizeProviderError } from '@use-brian/agent-runtime/providers/provider-error-summary.js'
 import type { ContentBlock } from '@use-brian/agent-runtime/providers/types.js'
 
+export const CHECK_TURN_ACTION_OUTCOME = 'If you asked me to take an action, check whether it went through before asking again.'
+
 /** No model/tool work: keep the original evidence in its existing paired rows. */
 export async function closeProviderError(options: {
   error: Error
   turns: ReadonlyArray<{ content: ContentBlock[]; toolResults: ContentBlock[] }>
+  operationMayHaveExecuted?: boolean
   hasDeliveredText: boolean
   alreadyDelivered: boolean
   signal: AbortSignal
@@ -28,7 +31,9 @@ export async function closeProviderError(options: {
     : 'The model connection failed before it could compose a final response.')
     + (hasTools
       ? ' The tool activity and results already recorded are preserved in this conversation, but the request may be incomplete. No additional tools were run to produce this message. Review the existing results before retrying actions that may already have completed.'
-      : ' The response may be incomplete. Please try again.')
+      : options.operationMayHaveExecuted
+        ? ` The response may be incomplete. ${CHECK_TURN_ACTION_OUTCOME}`
+        : ' The response may be incomplete. Please try again.')
   await options.persist(text)
   if (!options.signal.aborted) options.deliver(text)
   return true

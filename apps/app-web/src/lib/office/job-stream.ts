@@ -42,6 +42,7 @@ type Entry = {
   lastSeq: number;
   inner: AbortController | null;
   dispose: () => void;
+  restart: () => void;
 };
 
 const registry = new Map<string, Entry>();
@@ -98,6 +99,7 @@ async function run(jobId: string, entry: Entry, signal: AbortSignal): Promise<vo
       const buffer = createSSEBuffer();
       while (!signal.aborted) {
         const { value, done } = await reader.read();
+        if (signal.aborted) return;
         if (done) break;
         for (const frame of parseSSEStream(decoder.decode(value, { stream: true }), buffer)) {
           const next = applyOfficeJobFrame(entry.state, entry.lastSeq, frame.event, frame.data);
@@ -119,7 +121,7 @@ async function run(jobId: string, entry: Entry, signal: AbortSignal): Promise<vo
 function open(jobId: string): Entry {
   const existing = registry.get(jobId);
   if (existing) return existing;
-  const entry: Entry = { state: INITIAL, listeners: new Set(), lastSeq: 0, inner: null, dispose: () => undefined };
+  const entry: Entry = { state: INITIAL, listeners: new Set(), lastSeq: 0, inner: null, dispose: () => undefined, restart: () => undefined };
   registry.set(jobId, entry);
   if (typeof document === "undefined") return entry;
   const connect = () => {
@@ -134,6 +136,12 @@ function open(jobId: string): Entry {
     entry.inner?.abort();
     entry.inner = null;
     if (!entry.state.ended) update(entry, { connection: "reconnecting" });
+  };
+  entry.restart = () => {
+    disconnect();
+    entry.lastSeq = 0;
+    update(entry, INITIAL);
+    if (document.visibilityState !== "hidden") connect();
   };
   const gate = createVisibilityGate({ connect, disconnect });
   const onVisibility = () => gate.onVisibility(document.visibilityState === "hidden" ? "hidden" : "visible");
@@ -166,6 +174,12 @@ export function subscribeOfficeJobStream(jobId: string, listener: () => void): (
 
 export function readOfficeJobStream(jobId: string | null | undefined): OfficeJobStreamState {
   return (jobId && registry.get(jobId)?.state) || INITIAL;
+}
+
+/** Reopen a terminal same-ID job after a successful retry, keeping all subscribers. */
+export function refreshOfficeJobStream(jobId: string): void {
+  const entry = registry.get(jobId);
+  if (entry && entry.state.ended !== "revoked") entry.restart();
 }
 
 /** Live `{ job, events, connection }` for one job; `undefined` stays idle. */

@@ -186,17 +186,10 @@ export function createOfficePdfSessionStore(db: OfficeDbQuery = defaultOfficeDbQ
       compartments: string[]
       projectIds: string[]
     }): Promise<boolean> {
-      const result = await db<{ id: string }>(params.userId, `
-        UPDATE office_artifacts SET
-          sensitivity=CASE WHEN sensitivity_rank(sensitivity)>=sensitivity_rank($2) THEN sensitivity ELSE $2 END,
-          compartments=ARRAY(SELECT DISTINCT x FROM unnest(compartments||$3::text[]) x ORDER BY x),
-          project_ids=ARRAY(SELECT DISTINCT x FROM unnest(project_ids||$4::uuid[]) x ORDER BY x),
-          updated_at=now()
-         WHERE id=$1 AND mode='session' AND owner_user_id=$5
-           AND lifecycle_state='active' AND now()<expires_at
-        RETURNING id
-      `, [params.artifactId, params.sensitivity, params.compartments, params.projectIds, params.userId])
-      return result.rows.length === 1
+      const result = await db<{ lifted: boolean }>(params.userId,
+        'SELECT lift_pdf_session_scope($1,$2,$3::text[],$4::uuid[]) AS lifted',
+        [params.artifactId, params.sensitivity, params.compartments, params.projectIds])
+      return result.rows[0]?.lifted === true
     },
 
     async commitSignaturePlacement(params: {

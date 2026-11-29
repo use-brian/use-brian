@@ -17,11 +17,16 @@ import { sessionKindSql } from './session-kind.js'
 type Input = { integrationId: string; workspaceId: string; assistantId: string; conversationId: string; userId: string; expectedIdentity?: Identity }
 type Identity = NonNullable<Session['providerContextIdentity']>
 
+/** The exact addressed conversation no longer admits provider delivery. */
+export class TelegramConversationUnavailableError extends Error {
+  constructor() { super('provider_context_unavailable') }
+}
+
 /** Read-only renewal for history and provider-input guards. Canonical group
  * audience/binding readers own these rules; appends additionally execute the
  * pinned database guard under the session lock. No activity timestamp changes. */
 export async function assertTelegramConversationCurrent(room: Session): Promise<void> {
-  if(!room.workspaceId || !room.providerContextIdentity || room.providerContextGeneration == null)throw new Error('provider_context_unavailable')
+  if(!room.workspaceId || !room.providerContextIdentity || room.providerContextGeneration == null)throw new TelegramConversationUnavailableError()
   const metadataCurrent=async()=>Boolean((await query(`SELECT s.id FROM sessions s
     JOIN channel_integrations ci ON ci.id::text=s.provider_context_identity->>'integrationId'
     JOIN channels c ON c.id=ci.channel_id JOIN assistants a ON a.id=s.assistant_id
@@ -35,15 +40,15 @@ export async function assertTelegramConversationCurrent(room: Session): Promise<
       AND NOT EXISTS(SELECT 1 FROM channel_recording_policies p WHERE p.workspace_id=s.workspace_id
         AND p.bot_id=ci.bot_user_id AND p.conversation_id=s.channel_id AND NOT p.enabled)`,
   [room.id,room.providerContextIdentity,room.providerContextGeneration])).rows.length)
-  if(!await metadataCurrent())throw new Error('provider_context_unavailable')
+  if(!await metadataCurrent())throw new TelegramConversationUnavailableError()
   const {chatId,messageThreadId}=parseTopicChannelId(room.channelId)
-  if(!await hasTelegramWorkspaceConversationBinding(room.workspaceId,chatId,room.channelId,messageThreadId))throw new Error('provider_context_unavailable')
+  if(!await hasTelegramWorkspaceConversationBinding(room.workspaceId,chatId,room.channelId,messageThreadId))throw new TelegramConversationUnavailableError()
   const audience=await resolveGroupAudienceSystem({workspaceId:room.workspaceId,assistantId:room.assistantId,userId:room.userId,
     channelType:'telegram',channelId:room.channelId})
   if(!audience.allowed || audience.source!=='binding' || !await mayReadGroupContext(audience.ceiling,{
     ...audience.ceiling,clearance:(room.effectiveClearance??'internal') as typeof audience.ceiling.clearance,
     compartments:room.contextCompartments,projectIds:room.contextProjectId?[room.contextProjectId]:[],
-  }) || !await metadataCurrent())throw new Error('provider_context_unavailable')
+  }) || !await metadataCurrent())throw new TelegramConversationUnavailableError()
 }
 
 export async function findTelegramConversationContext(input: Input): Promise<Session | null> {

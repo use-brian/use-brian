@@ -39,7 +39,7 @@ const SPREADSHEET_CLIPBOARD_MIME = "application/x-use-brian-spreadsheet-range";
 
 export type SpreadsheetSelection = { anchor: string; focus: string };
 
-export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, onCommand, onSelectTargets, onEditImageWithBrian }: { snapshot: SpreadsheetSnapshot; baseVersion: number; role: "view" | "comment" | "edit"; suggestMode: boolean; onCommand(command: OfficeCommand): void; onSelectTargets?(ids: string[]): void; onEditImageWithBrian?(imageId: string, instruction: string): Promise<void> | void }) {
+export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, onCommand, onSelectTargets, onEditImageWithBrian }: { snapshot: SpreadsheetSnapshot; baseVersion: number; role: "view" | "comment" | "edit"; suggestMode: boolean; onCommand(command: OfficeCommand): void | boolean | Promise<void | boolean>; onSelectTargets?(ids: string[]): void; onEditImageWithBrian?(imageId: string, instruction: string): Promise<void> | void }) {
   const t = useT().office;
   const canChange = role === "edit" || role === "comment" && suggestMode;
   const firstVisible = snapshot.worksheets.find((sheet) => sheet.visibility === "visible") ?? snapshot.worksheets[0];
@@ -49,9 +49,12 @@ export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, on
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
+  const [worksheetError, setWorksheetError] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState<string | null>(null);
   const formulaInputRef = useRef<HTMLInputElement | null>(null);
-  const skipFormulaBlurCommit = useRef(false);
+  // Pointer selection runs before the formula input blurs. Bind an unfinished
+  // edit to its original cell instead of committing a stale draft to the next.
+  const formulaEdit = useRef<{ sheetId: string; address: string; input: string } | null>(null);
   const sheet = snapshot.worksheets.find((candidate) => candidate.id === sheetId) ?? firstVisible;
   const cellMap = useMemo(() => new Map(sheet.cells.map((cell) => [cell.address, cell])), [sheet.cells]);
   const selectedAddress = selection.focus;
@@ -62,8 +65,10 @@ export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, on
 
   useEffect(() => {
     const cell = cellMap.get(selectedAddress);
-    setDraft(cell?.formula ? `=${cell.formula}` : cell?.value === null || cell?.value === undefined ? "" : String(cell.value));
-    setEditError(null);
+    if (formulaEdit.current?.sheetId !== sheet.id || formulaEdit.current.address !== selectedAddress) {
+      setDraft(spreadsheetCellEditorInput(cell));
+      setEditError(null);
+    }
     if (selectedTable) {
       onSelectTargets?.([selectedTable.id]);
       return;
@@ -91,8 +96,8 @@ export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, on
         return prototype?.formula ? [] : [[String(column.id), { valueType: "blank" as const, value: null }]];
       }))];
       const command: OfficeCommand = { kind: "appendSpreadsheetRecords", commandId: crypto.randomUUID(), artifactId: snapshot.artifactId, baseVersion, actor: { type: "user", id: APP_LEVEL_ASSISTANT_ID }, origin: "manual", sheetId: sheet.id, tableId: selectedTable.id, records };
-      // Use canonical validation, including recalculation, before the shell's
-      // fire-and-forget callback. Unsafe appends use the existing cell alert.
+      // Use canonical validation, including recalculation, before dispatch.
+      // Unsafe appends use the existing cell alert.
       applyOfficeCommand(snapshot, command);
       setEditError(null);
       onCommand(command);
@@ -112,8 +117,13 @@ export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, on
     return true;
   }
 
-  function commit() {
-    commandCell(selectedAddress, draft);
+  function commitFormulaEdit(): boolean {
+    const edit = formulaEdit.current;
+    if (!edit) return true;
+    if (edit.sheetId !== sheet.id) { formulaEdit.current = null; return false; }
+    if (!commandCell(edit.address, edit.input)) return false;
+    formulaEdit.current = null;
+    return true;
   }
 
   function clearSelection() {
@@ -159,7 +169,10 @@ export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, on
 
   function beginEdit(seed?: string) {
     if (!canChange || selectedCell?.locked) return;
-    if (seed !== undefined) setDraft(seed);
+    if (seed !== undefined) {
+      formulaEdit.current = { sheetId: sheet.id, address: selectedAddress, input: seed };
+      setDraft(seed);
+    }
     requestAnimationFrame(() => {
       const input = formulaInputRef.current;
       input?.focus();
@@ -169,30 +182,47 @@ export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, on
     });
   }
 
+  // Only explicit false declines a command; legacy void callbacks still accept.
+  // Do not retry here: a rejected write may already have reached the server.
+  function worksheetCommand(command: OfficeCommand, accepted = () => {}) {
+    const failed = () => setWorksheetError(t.worksheetChangeNotApplied);
+    const finish = (result: void | boolean) => {
+      if (result === false) { failed(); return; }
+      setWorksheetError(null);
+      accepted();
+    };
+    try {
+      const result = onCommand(command);
+      if (result && typeof result === "object") void result.then(finish).catch(failed);
+      else finish(result);
+    } catch { failed(); }
+  }
+
   function addBlankWorksheet() {
     if (!canChange) return;
     const id = crypto.randomUUID();
     const name = uniqueWorksheetName(t.newWorksheet, snapshot.worksheets.map((item) => item.name));
-    onCommand(addWorksheetCommand(snapshot.artifactId, baseVersion, snapshot.worksheets.length, { id, name, visibility: "visible", cells: [], merges: [], rowDimensions: [], columnDimensions: [], freeze: { rows: 0, columns: 0 }, images: [], validations: [], conditionalFormats: [], print: { paperSize: "A4", orientation: "portrait", fitToWidth: 1, fitToHeight: 1, margins: { leftIn: 0.7, rightIn: 0.7, topIn: 0.75, bottomIn: 0.75, headerIn: 0.3, footerIn: 0.3 }, horizontalCentered: false, verticalCentered: false, showGridLines: false, showHeadings: false } }));
-    setSheetId(id);
-    setSelectedImageId(null);
-    setSelection({ anchor: "A1", focus: "A1" });
+    worksheetCommand(addWorksheetCommand(snapshot.artifactId, baseVersion, snapshot.worksheets.length, { id, name, visibility: "visible", cells: [], merges: [], rowDimensions: [], columnDimensions: [], freeze: { rows: 0, columns: 0 }, images: [], validations: [], conditionalFormats: [], print: { paperSize: "A4", orientation: "portrait", fitToWidth: 1, fitToHeight: 1, margins: { leftIn: 0.7, rightIn: 0.7, topIn: 0.75, bottomIn: 0.75, headerIn: 0.3, footerIn: 0.3 }, horizontalCentered: false, verticalCentered: false, showGridLines: false, showHeadings: false } }), () => {
+      setSheetId(id);
+      setSelectedImageId(null);
+      setSelection({ anchor: "A1", focus: "A1" });
+    });
   }
 
   function duplicateWorksheet() {
     if (!canChange) return;
     const duplicate = duplicateSheet(sheet, uniqueWorksheetName(`${sheet.name} ${t.copySuffix}`, snapshot.worksheets.map((item) => item.name)));
-    onCommand(addWorksheetCommand(snapshot.artifactId, baseVersion, snapshot.worksheets.indexOf(sheet) + 1, duplicate));
-    setSheetId(duplicate.id);
-    setSelectedImageId(null);
-    setSelection({ anchor: "A1", focus: "A1" });
+    worksheetCommand(addWorksheetCommand(snapshot.artifactId, baseVersion, snapshot.worksheets.indexOf(sheet) + 1, duplicate), () => {
+      setSheetId(duplicate.id);
+      setSelectedImageId(null);
+      setSelection({ anchor: "A1", focus: "A1" });
+    });
   }
 
   function saveRename() {
     const name = renameDraft?.trim();
     if (!name || name === sheet.name || snapshot.worksheets.some((item) => item.id !== sheet.id && item.name.toLocaleLowerCase() === name.toLocaleLowerCase())) { setRenameDraft(null); return; }
-    onCommand(renameWorksheetCommand(snapshot.artifactId, baseVersion, sheet.id, name));
-    setRenameDraft(null);
+    worksheetCommand(renameWorksheetCommand(snapshot.artifactId, baseVersion, sheet.id, name), () => setRenameDraft(null));
   }
 
   async function deleteCurrentWorksheet() {
@@ -201,10 +231,11 @@ export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, on
     if (!confirmed) return;
     const index = snapshot.worksheets.indexOf(sheet);
     const next = snapshot.worksheets[index + 1] ?? snapshot.worksheets[index - 1];
-    setSheetId(next.id);
-    setSelectedImageId(null);
-    setSelection({ anchor: "A1", focus: "A1" });
-    onCommand(deleteWorksheetCommand(snapshot.artifactId, baseVersion, sheet.id));
+    worksheetCommand(deleteWorksheetCommand(snapshot.artifactId, baseVersion, sheet.id), () => {
+      setSheetId(next.id);
+      setSelectedImageId(null);
+      setSelection({ anchor: "A1", focus: "A1" });
+    });
   }
 
   return (
@@ -216,11 +247,14 @@ export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, on
           ref={formulaInputRef}
           value={draft}
           disabled={!canChange || Boolean(selectedCell?.locked) || Boolean(selectedImage) || Boolean(selectedTable)}
-          onChange={(event) => setDraft(event.target.value)}
-          onBlur={() => { if (skipFormulaBlurCommit.current) skipFormulaBlurCommit.current = false; else commit(); }}
+          onChange={(event) => {
+            formulaEdit.current = { sheetId: sheet.id, address: selectedAddress, input: event.target.value };
+            setDraft(event.target.value);
+          }}
+          onBlur={() => { commitFormulaEdit(); }}
           onKeyDown={(event) => {
-            if (event.key === "Enter") { event.preventDefault(); if (commandCell(selectedAddress, draft)) moveSelection("down", event.shiftKey); }
-            if (event.key === "Escape") { event.preventDefault(); skipFormulaBlurCommit.current = true; setDraft(selectedCell?.formula ? `=${selectedCell.formula}` : selectedCell?.value === null || selectedCell?.value === undefined ? "" : String(selectedCell.value)); event.currentTarget.blur(); }
+            if (event.key === "Enter") { event.preventDefault(); if (commitFormulaEdit()) moveSelection("down", event.shiftKey); }
+            if (event.key === "Escape") { event.preventDefault(); formulaEdit.current = null; setDraft(spreadsheetCellEditorInput(selectedCell)); event.currentTarget.blur(); }
           }}
           aria-label={t.formulaBar}
           className={`${officeInputClassName} flex-1 font-mono`}
@@ -233,6 +267,7 @@ export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, on
         <Button variant="outline" disabled={!canChange || !selectedTable} onClick={appendBlankRecord}>{t.appendTableRow}</Button>
         {selectedTable ? <p className="w-full text-xs text-muted-foreground">{t.appendTableRowHelp}</p> : null}
       </section> : null}
+      {worksheetError ? <p role="alert" className="border-b bg-destructive/5 px-3 py-1.5 text-xs text-destructive">{worksheetError}</p> : null}
       {editError ? <p role="alert" className="border-b bg-destructive/5 px-3 py-1.5 text-xs text-destructive">{editError}</p> : null}
       {selectedImage ? <SpreadsheetImageInspector image={selectedImage} canChange={canChange} canRequestBrian={canChange && Boolean(onEditImageWithBrian)} onApply={(next) => onCommand(updateSpreadsheetImageCommand({ artifactId: snapshot.artifactId, baseVersion, sheetId: sheet.id, imageId: selectedImage.id, ...next }))} onDelete={async () => { const confirmed = await confirmDialog({ title: t.deleteWorksheetImage, description: t.deleteWorksheetImageDescription, confirmLabel: t.deleteWorksheetImage, cancelLabel: t.cancelWorksheetAction, variant: "destructive" }); if (confirmed) { onCommand(deleteCommand(snapshot.artifactId, baseVersion, selectedImage.id)); setSelectedImageId(null); } }} onEditWithBrian={(instruction) => onEditImageWithBrian?.(selectedImage.id, instruction)} /> : null}
       {worksheetContentExceedsEditorBounds(sheet) ? <p role="status" className="border-b bg-amber-500/10 px-3 py-1.5 text-xs text-amber-800 dark:text-amber-200">{t.spreadsheetRangeLimited}</p> : null}
@@ -245,8 +280,8 @@ export function SpreadsheetEditor({ snapshot, baseVersion, role, suggestMode, on
         <div className="sticky right-0 ml-auto flex h-11 items-center gap-0.5 bg-muted/95 pl-2 sm:h-9">
           <button type="button" disabled={!canChange} onClick={addBlankWorksheet} aria-label={t.addWorksheet} title={t.addWorksheet} className={officeIconButtonClassName}><Plus className="size-3.5" /></button>
           <button type="button" disabled={!canChange} onClick={duplicateWorksheet} aria-label={t.duplicateWorksheet} title={t.duplicateWorksheet} className={officeIconButtonClassName}><Copy className="size-3.5" /></button>
-          <button type="button" disabled={!canChange || snapshot.worksheets.indexOf(sheet) === 0} onClick={() => onCommand(reorderWorksheetCommand(snapshot.artifactId, baseVersion, sheet.id, snapshot.worksheets.indexOf(sheet) - 1))} aria-label={t.moveWorksheetLeft} title={t.moveWorksheetLeft} className={officeIconButtonClassName}><ArrowLeft className="size-3.5" /></button>
-          <button type="button" disabled={!canChange || snapshot.worksheets.indexOf(sheet) === snapshot.worksheets.length - 1} onClick={() => onCommand(reorderWorksheetCommand(snapshot.artifactId, baseVersion, sheet.id, snapshot.worksheets.indexOf(sheet) + 1))} aria-label={t.moveWorksheetRight} title={t.moveWorksheetRight} className={officeIconButtonClassName}><ArrowRight className="size-3.5" /></button>
+          <button type="button" disabled={!canChange || snapshot.worksheets.indexOf(sheet) === 0} onClick={() => worksheetCommand(reorderWorksheetCommand(snapshot.artifactId, baseVersion, sheet.id, snapshot.worksheets.indexOf(sheet) - 1))} aria-label={t.moveWorksheetLeft} title={t.moveWorksheetLeft} className={officeIconButtonClassName}><ArrowLeft className="size-3.5" /></button>
+          <button type="button" disabled={!canChange || snapshot.worksheets.indexOf(sheet) === snapshot.worksheets.length - 1} onClick={() => worksheetCommand(reorderWorksheetCommand(snapshot.artifactId, baseVersion, sheet.id, snapshot.worksheets.indexOf(sheet) + 1))} aria-label={t.moveWorksheetRight} title={t.moveWorksheetRight} className={officeIconButtonClassName}><ArrowRight className="size-3.5" /></button>
           <button type="button" disabled={!canChange} onClick={() => setRenameDraft(sheet.name)} aria-label={t.renameWorksheet} title={t.renameWorksheet} className={officeIconButtonClassName}><Pencil className="size-3.5" /></button>
           <button type="button" disabled={!canChange || snapshot.worksheets.length <= 1} onClick={() => void deleteCurrentWorksheet()} aria-label={t.deleteWorksheet} title={t.deleteWorksheet} className={officeIconButtonClassName}><Trash2 className="size-3.5" /></button>
         </div>
@@ -481,6 +516,8 @@ function WorksheetGrid({ artifactId, sheet, selection, selectedImageId, canChang
   const onResizeDimensionRef = useRef(onResizeDimension);
   const columnWidths = baseColumnWidths.map((value, index) => dimensionPreview?.axis === "column" && dimensionPreview.index === index + 1 ? dimensionPreview.pixels : value);
   const rowHeights = baseRowHeights.map((value, index) => dimensionPreview?.axis === "row" && dimensionPreview.index === index + 1 ? dimensionPreview.pixels : value);
+  const frozenColumnInset = ROW_HEADER_WIDTH + gridAxisOffset(columnWidths, sheet.freeze.columns);
+  const frozenRowInset = COLUMN_HEADER_HEIGHT + gridAxisOffset(rowHeights, sheet.freeze.rows);
   const gridTemplateColumns = `${ROW_HEADER_WIDTH}px ${columnWidths.map((width) => `${width}px`).join(" ")}`;
   const gridTemplateRows = `${COLUMN_HEADER_HEIGHT}px ${rowHeights.map((height) => `${height}px`).join(" ")}`;
   const totalWidth = ROW_HEADER_WIDTH + columnWidths.reduce((total, width) => total + width, 0);
@@ -517,9 +554,15 @@ function WorksheetGrid({ artifactId, sheet, selection, selectedImageId, canChang
     return () => { window.removeEventListener("pointermove", handlePointerMove); window.removeEventListener("pointerup", handlePointerUp); window.removeEventListener("pointercancel", handlePointerCancel); };
   }, []);
   useEffect(() => {
+    const viewport = gridRef.current?.parentElement;
     const activeCell = gridRef.current?.querySelector<HTMLElement>(`[data-cell-address="${selection.focus}"]`);
-    activeCell?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [selection.focus]);
+    if (!viewport || !activeCell) return;
+    const bounds = viewport.getBoundingClientRect(), cell = activeCell.getBoundingClientRect();
+    // Native scrollIntoView can tuck a wide merged heading under the sticky
+    // headers, and scroll unrelated page ancestors. Reveal only in this pane.
+    if (!activeCell.style.left) viewport.scrollLeft += spreadsheetRevealDelta(cell.left, cell.width, bounds.left + frozenColumnInset, (viewport.clientWidth || bounds.width) - frozenColumnInset);
+    if (!activeCell.style.top) viewport.scrollTop += spreadsheetRevealDelta(cell.top, cell.height, bounds.top + frozenRowInset, (viewport.clientHeight || bounds.height) - frozenRowInset);
+  }, [selection.focus, frozenColumnInset, frozenRowInset]);
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if ((event.target as HTMLElement).getAttribute("role") === "separator") return;
@@ -783,6 +826,12 @@ function measureSpreadsheetLineWidth(line: string, fontPixels: number, computed:
   return estimateSpreadsheetLineWidth(line, fontPixels) * (bold ? 1.08 : 1);
 }
 
+export function spreadsheetRevealDelta(start: number, size: number, visibleStart: number, visibleSize: number): number {
+  if (visibleSize <= 0) return 0;
+  if (start < visibleStart || size > visibleSize) return start - visibleStart;
+  return Math.max(0, start + size - visibleStart - visibleSize);
+}
+
 export function gridAxisOffset(values: number[], coordinate: number): number {
   const bounded = Math.max(0, coordinate);
   const whole = Math.floor(bounded);
@@ -803,6 +852,8 @@ function frozenGridCellStyle(sheet: SpreadsheetWorksheet, rowHeights: number[], 
 }
 
 function cellStyle(style: SpreadsheetCellStyle | undefined, numberFormat: string | undefined, cell: SpreadsheetCell | undefined): CSSProperties {
+  const value = cell?.formula ? cell.calculatedValue : cell?.value;
+  const generalAlignment = cell?.error || typeof value === "boolean" ? "center" : typeof value === "number" || cell?.valueType === "date" ? "right" : "left";
   const border = (side: NonNullable<SpreadsheetCellStyle["border"]>["top"]) => side?.style ? `${side.style === "double" ? 3 : side.style === "thick" ? 2 : 1}px ${side.style === "dotted" ? "dotted" : side.style === "dashed" ? "dashed" : side.style === "double" ? "double" : "solid"} ${side.color ?? "#334155"}` : undefined;
   return {
     backgroundColor: style?.fill,
@@ -812,7 +863,7 @@ function cellStyle(style: SpreadsheetCellStyle | undefined, numberFormat: string
     fontWeight: style?.font?.bold ? 700 : undefined,
     fontStyle: style?.font?.italic ? "italic" : undefined,
     textDecoration: style?.font?.underline ? "underline" : style?.font?.strike ? "line-through" : undefined,
-    textAlign: style?.alignment?.horizontal === "center" ? "center" : style?.alignment?.horizontal === "right" ? "right" : "left",
+    textAlign: style?.alignment?.horizontal === "fill" ? "left" : style?.alignment?.horizontal ?? generalAlignment,
     alignItems: style?.alignment?.vertical === "middle" ? "center" : style?.alignment?.vertical === "bottom" ? "end" : "start",
     whiteSpace: style?.alignment?.wrapText ? "normal" : "nowrap",
     paddingLeft: style?.alignment?.indent ? `${4 + style.alignment.indent * 8}px` : undefined,

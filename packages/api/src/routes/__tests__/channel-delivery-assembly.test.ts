@@ -197,16 +197,14 @@ describe('[COMP:api/channel-delivery-assembly] empty-delivery wiring', () => {
     // `channel_delivery_empty` must also put a sentence on the channel — this
     // is the interactive-lane analogue of the callee lane's typed
     // `empty_response` throw.
-    expect(pipelineSource).toContain(
-      'await sendResponseAndStampChannelId(recovered?.text ?? EMPTY_DELIVERY_NOTICE)',
-    )
     expect(pipelineSource).toMatch(
-      /eventName: 'channel_delivery_empty'[\s\S]*?sendResponseAndStampChannelId\(recovered\?\.text/,
+      /eventName: 'channel_delivery_empty'[\s\S]*?deliverIncompleteTurn\('empty'\)/,
     )
+    expect(pipelineSource).toMatch(/if \(reason === 'empty'\)\s*\{\s*await sendResponseAndStampChannelId/)
   })
 
   it('requests empty delivery recovery through the original turn owner', () => {
-    expect(pipelineSource).toContain("const recovered = await recoverMessage('empty')")
+    expect(pipelineSource).toContain('const recovered = await recoverMessage(reason)')
     expect(pipelineSource).toContain('turnOwner.recoverInteractiveReply({')
     expect(pipelineSource).not.toMatch(/await composeRecoveryMessage/)
   })

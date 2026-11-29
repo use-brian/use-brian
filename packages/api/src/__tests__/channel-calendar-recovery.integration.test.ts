@@ -14,6 +14,7 @@ import {createRoutingProvider} from '@use-brian/agent-runtime/providers/routing.
 import {wrapProvider} from '@use-brian/agent-runtime/providers/wrappers.js'
 import {ContextScopeAccumulator} from '@use-brian/agent-runtime/security/context-scope.js'
 import {createTelegramAdapter} from '@use-brian/channels'
+import {AnalyticsLogger} from '@use-brian/core/analytics/logger.js'
 import {getAppPool,getPool,query,queryWithRLS,runWithAgentAccess} from '../db/client.js'
 import {admitTelegramRecording,recordDeliveredTelegramMessage} from '../channel-recording.js'
 import {applyTelegramRecordingRecovery} from '../channel-recording-recovery.js'
@@ -23,6 +24,7 @@ import {createConnectorGrantStore} from '../db/connector-grant-store.js'
 import {createDbConnectorStore} from '../db/connector-store.js'
 import {createDbMcpSettingsStore} from '../db/mcp-settings-store.js'
 import {createDbAssistantConnectorStore} from '../db/assistant-connector-store.js'
+import {createDbAnalyticsStore} from '../db/analytics-store.js'
 import {createDbMemoryStore} from '../db/memory-store.js'
 import {createDbCapabilityStore} from '../db/capability-store.js'
 import {createMemory} from '../db/memories.js'
@@ -37,7 +39,7 @@ import {findAssistantById} from '../db/users.js'
 import {createDecisionRuntime} from '../decision-runtime.js'
 import {_resetConnectorConfigCache} from '../connector-config.js'
 import {processChannelMessage,type ChannelPipelineParams} from '../routes/channel-pipeline.js'
-import {deliveryFailureMetadata} from '../context-scope/delivery-failure.js'
+import {CHANNEL_INCOMPLETE_TURN_NOTICE,channelUserErrorText} from '../routes/_channel-error-text.js'
 import {currentTurnFrame,readTurnSqlLedger,setTurnSqlRecording,type TurnSqlFingerprint} from '../db/turn-sql-accounting.js'
 import {countConversationExpandedGraph} from './fixtures/native-session-capacity.js'
 import {createRecordingTranscriptFixture} from './fixtures/recording-transcript-chain.js'
@@ -220,6 +222,9 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
 
  async function runCalendarTurn(id:string,change?:'disconnect-before-tool'|'hold-before-continuation'|'hold-file-before-continuation'|'prior-topic'|'prior-topic-timeout'|'trivial-topic',eventLabel=eventMarker){
   const mainRequests:ModelRequest[]=[],googleRequests:URL[]=[],sent:string[]=[],oauthTokens:string[]=[]
+  const failureNotices:string[]=[]
+  const analytics=new AnalyticsLogger(createDbAnalyticsStore())
+  const logEvent=vi.spyOn(analytics,'logEvent').mockImplementation(()=>{})
   const replyText=`Your calendar has ${eventLabel} on December 9 at 10:00 UTC.`
   const telegramRequests:Array<Record<string,unknown>>=[]
   const providerMessageId=String(++nextTelegramMessageId)
@@ -356,19 +361,19 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
    isIdentified,senderLinkedIdentity,externalGuest:false,channelType:'telegram',channelId:conversation,isGroupChat:true,
    channelIntegrationId:integration,channelIntegrationStore:integrationStore,incomingChannelMessageId:id,
    messageText,userContentBlocks:[{type:'text',text:messageText}],replyToMessageId:change==='trivial-topic'?undefined:26,
-   abortController,modelAlias:'standard',adaptiveResearchEnabled:false,
+   abortController,modelAlias:'standard',adaptiveResearchEnabled:false,analytics,
    decisionRuntime:createDecisionRuntime({llmProvider:provider,defaultLlmModel:standardGemini.alias}),configuredProviders:new Set(['gemini']),provider,
    systemPrompt:'Use the actual Calendar read tool for this fictional request.',tools:new Map(),memoryStore:createDbMemoryStore(),capabilityStore,workspaceFilesStore,
    connectorStore,mcpSettingsStore:settings,assistantConnectorStore:assistantConnectors,connectorInstanceStore:instances,connectorGrantStore:grants,
    hooks:{onProcessingStart:async()=>{if(accountSql)mark('processing-start')},
-    onConfirmationRequired:async()=>{throw new Error('Read-only Calendar request unexpectedly required confirmation')},sendError:async(error:Error)=>{throw error},
+    onConfirmationRequired:async()=>{throw new Error('Read-only Calendar request unexpectedly required confirmation')},
+    sendError:async(error:Error)=>{failureNotices.push(channelUserErrorText(error));mark('failure-notice')},
     sendResponse:async(text:string)=>{
      const channelMessageId=await telegram.sendMessage(conversation,{text,format:'markdown'})
      expect(channelMessageId).toBe(providerMessageId);expect(deliveryRecorded).toBe(true)
      mark('telegram-delivery');return{channelMessageId}}}} as unknown as ChannelPipelineParams)
-  let error:unknown
-  try{await pending}catch(caught){error=caught}finally{warningObserver?.mockRestore();mark('turn-finished')}
-  const failure=error as {name?:string;code?:string;reason?:string;diagnostic?:string;verificationPhase?:string;verificationSqlstateClass?:string}|undefined
+  try{await pending}finally{warningObserver?.mockRestore();mark('turn-finished')}
+  const routeFailures=logEvent.mock.calls.flatMap(([event])=>event.eventName==='chat_route_error'?[event.metadata]:[])
   const ledger=sqlTurnId?readTurnSqlLedger(sqlTurnId):undefined
   if(ledger){
    let previous=0
@@ -389,9 +394,8 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
    receiving:{mainRequests:mainRequests.length,googleRequests:googleRequests.length,receivedReplies:sent.length,
     persistedReplies:(await query('SELECT count(*)::int count FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[recovered,providerMessageId])).rows[0].count,
     session:(await query('SELECT status,turn_end_reason,turn_lease_token IS NULL AS lease_released FROM sessions WHERE id=$1',[recovered])).rows[0]},
-   failure:failure?{name:failure.name,code:failure.code,reason:failure.reason,diagnostic:failure.diagnostic,
-    ...deliveryFailureMetadata(error)}:undefined})
-  return{mainRequests,googleRequests,oauthTokens,sent,error,classifierDeadlines,priorReply,replyText,providerMessageId,telegramRequests,milestones,elapsedMs:performance.now()-started}
+   failureNotices,routeFailures})
+  return{mainRequests,googleRequests,oauthTokens,sent,failureNotices,routeFailures,classifierDeadlines,priorReply,replyText,providerMessageId,telegramRequests,milestones,elapsedMs:performance.now()-started}
  }
 
  it('retains a generic historical annotation with both original query domains and all original field sources',async()=>{
@@ -472,7 +476,7 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
 
  it('retains the intervening greeting and delivered reply without inventing a generated annotation',async()=>{
   const result=await runCalendarTurn('prior-trivial-topic','trivial-topic')
-  expect(result.error).toBeUndefined();expect(result.mainRequests).toHaveLength(1)
+  expect(result.failureNotices).toEqual([]);expect(result.mainRequests).toHaveLength(1)
   expect(result.sent).toEqual([result.priorReply]);expect(result.googleRequests).toHaveLength(0)
   expect((await query('SELECT count(*)::int count FROM session_message_annotation_heads WHERE session_id=$1',[recovered])).rows[0].count).toBe(1)
   expect((await query('SELECT sequence_num FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[recovered,'prior-trivial-topic'])).rows[0].sequence_num).toBe(historyRows+3)
@@ -481,7 +485,7 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
  it.each(Array.from({length:topicTurns},(_,n)=>n+1))('retains prior topic turn %i and its immutable annotation before the Calendar request',async(index)=>{
   const id=`prior-topic-${index}`
   const result=await runCalendarTurn(id,index===classifierTimeoutTurn?'prior-topic-timeout':'prior-topic')
-  expect(result.error).toBeUndefined()
+  expect(result.failureNotices).toEqual([])
   expect(result.mainRequests).toHaveLength(2);expect(result.googleRequests).toHaveLength(0)
   expect(result.sent).toEqual([result.priorReply])
   expect((await query('SELECT count(*)::int count FROM session_message_annotation_heads WHERE session_id=$1',[recovered])).rows[0].count).toBe(index+1)
@@ -501,7 +505,7 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
  it('executes the connected speaker Calendar read and delivers its actual result after context discovery and a Calendar call',async()=>{
   expect(await readAnnotationShape()).toEqual({heads:topicTurns+1,frames:topicTurns})
   const result=await runCalendarTurn('3101')
-  expect(result.error).toBeUndefined()
+  expect(result.failureNotices).toEqual([])
   expect(result.mainRequests).toHaveLength(3);expect(result.googleRequests).toHaveLength(1)
   expect(result.oauthTokens.length).toBeGreaterThan(0)
   expect(result.oauthTokens.every(token=>token==='fictional-speaker-refresh')).toBe(true)
@@ -557,7 +561,7 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
  const nextEvent='Fictional telescope handover'
  it('uses the delivered Calendar answer in another real Calendar turn and records its new provider answer',async()=>{
   const result=await runCalendarTurn('3101-followup',undefined,nextEvent)
-  expect(result.error).toBeUndefined()
+  expect(result.failureNotices).toEqual([])
   expect(result.mainRequests).toHaveLength(3);expect(result.googleRequests).toHaveLength(1)
   // Discovery supplies the prior published reply; the next round receives
   // the new event from the actual Calendar tool.
@@ -592,10 +596,14 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
  it('withdraws a disconnected account before the emitted Calendar call reaches Google',async()=>{
   try{
    const result=await runCalendarTurn('3102','disconnect-before-tool')
-   expect(result.error).toMatchObject({name:'AuthorityChangedError',reason:'authority_changed'})
-   expect(deliveryFailureMetadata(result.error).verificationSqlstateClass).not.toBe('57')
+   // The generic MCP gateway can dispatch writes. The public notice remains
+   // conservative while the internal event identifies the authority refusal.
+   expect(result.failureNotices).toEqual([CHANNEL_INCOMPLETE_TURN_NOTICE])
+   expect(result.routeFailures).toMatchObject([{error_type:'AuthorityChangedError',stage:'live_authority'}])
+   expect(result.routeFailures[0].verification_sqlstate_class).not.toBe('57')
    expect(result.mainRequests).toHaveLength(2);expect(result.googleRequests).toHaveLength(0)
-   expect(JSON.stringify(result.sent)).not.toContain(eventMarker)
+   expect(result.sent).toEqual([]);expect(result.telegramRequests).toEqual([])
+   expect((await query('SELECT id FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[recovered,result.providerMessageId])).rows).toEqual([])
   }finally{await instances.setConnectedSystem(calendarId,true)}
  },retainedJourneyTestTimeout)
  it.each([
@@ -604,15 +612,17 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
  ] as const)('withholds the post-Calendar provider request after a $label hold during the actual Calendar response',async({id,change})=>{
   try{
    const result=await runCalendarTurn(id,change)
-   expect(result.error).toMatchObject({name:'DeliveryAudienceUnverifiedError',reason:'delivery_audience_unverified',
-    diagnostic:'source_unverifiable',verificationPhase:'native_proof',retrySafe:false})
+   expect(result.failureNotices).toEqual([CHANNEL_INCOMPLETE_TURN_NOTICE])
+   expect(result.routeFailures).toMatchObject([{error_type:'DeliveryAudienceUnverifiedError',stage:'live_authority',
+    denial_diagnostic:'source_unverifiable',verification_phase:'native_proof'}])
    // A nested statement timeout must never masquerade as authority contraction.
-   expect(deliveryFailureMetadata(result.error).verificationSqlstateClass).not.toBe('57')
+   expect(result.routeFailures[0].verification_sqlstate_class).not.toBe('57')
    const boundary=result.milestones.map(row=>row.phase)
    const hold=change==='hold-file-before-continuation'?'media-hold-committed':'historical-hold-committed'
    expect(boundary).toContain(hold)
    expect(boundary.indexOf('calendar-http')).toBeLessThan(boundary.indexOf(hold))
-   expect(boundary.indexOf(hold)).toBeLessThan(boundary.indexOf('turn-finished'))
+   expect(boundary.indexOf(hold)).toBeLessThan(boundary.indexOf('failure-notice'))
+   expect(boundary.indexOf('failure-notice')).toBeLessThan(boundary.indexOf('turn-finished'))
    expect(result.mainRequests).toHaveLength(2);expect(result.googleRequests).toHaveLength(1)
    expect(result.sent).toEqual([]);expect(result.telegramRequests).toEqual([])
    expect((await query('SELECT id FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[recovered,result.providerMessageId])).rows).toEqual([])

@@ -8,6 +8,9 @@ export const FEED_CONTENT_LIMIT = 100_000
 export const feedIdSchema = z.string().uuid()
 const revision = z.number().int().min(0).max(2_000_000_000)
 const safeUrl = z.string().max(2048).url().refine(value => /^https?:\/\//i.test(value), 'HTTP(S) URL required')
+const embedUrl = safeUrl.refine(value => {
+  try { const url = new URL(value); return !url.username && !url.password } catch { return false }
+}, 'URL credentials are not supported')
 export const feedMediaSchema = z.object({
   fileId: feedIdSchema, mimeType: z.enum(['image/png', 'image/jpeg', 'image/webp', 'image/gif']),
   alt: z.string().max(1000).optional(),
@@ -36,6 +39,9 @@ export type FeedPlaceholderAttrs = z.infer<typeof feedPlaceholderAttrsSchema>
 export type FeedNode =
   | { type: 'paragraph'; attrs: { id: string }; content?: FeedInline[] }
   | { type: 'heading'; attrs: { id: string; level: number }; content?: FeedInline[] }
+  | { type: 'codeBlock'; attrs: { id: string }; content?: FeedInline[] }
+  | { type: 'horizontalRule'; attrs: { id: string } }
+  | { type: 'embed'; attrs: { id: string; url: string } }
   | { type: 'bulletList'; attrs: { id: string }; content: FeedNode[] }
   | { type: 'orderedList'; attrs: { id: string; start: number }; content: FeedNode[] }
   | { type: 'listItem' | 'blockquote'; attrs: { id: string }; content: FeedNode[] }
@@ -43,9 +49,13 @@ export type FeedNode =
   | { type: 'generationPlaceholder'; attrs: FeedPlaceholderAttrs }
 const idAttrs = z.object({ id: feedIdSchema }).strict()
 const inlines = z.array(feedInlineSchema).max(10_000)
+const codeText = z.object({ type: z.literal('text'), text: z.string().min(1).max(FEED_CONTENT_LIMIT) }).strict()
 export const feedNodeSchema: z.ZodType<FeedNode> = z.lazy(() => z.discriminatedUnion('type', [
   z.object({ type: z.literal('paragraph'), attrs: idAttrs, content: inlines.optional() }).strict(),
   z.object({ type: z.literal('heading'), attrs: idAttrs.extend({ level: z.number().int().min(1).max(6) }), content: inlines.optional() }).strict(),
+  z.object({ type: z.literal('codeBlock'), attrs: idAttrs, content: z.array(codeText).max(10_000).optional() }).strict(),
+  z.object({ type: z.literal('horizontalRule'), attrs: idAttrs }).strict(),
+  z.object({ type: z.literal('embed'), attrs: idAttrs.extend({ url: embedUrl }) }).strict(),
   z.object({ type: z.literal('bulletList'), attrs: idAttrs, content: z.array(feedNodeSchema).min(1) }).strict(),
   z.object({ type: z.literal('orderedList'), attrs: idAttrs.extend({ start: z.number().int().min(1) }), content: z.array(feedNodeSchema).min(1) }).strict(),
   z.object({ type: z.literal('listItem'), attrs: idAttrs, content: z.array(feedNodeSchema).min(1) }).strict(),
@@ -67,7 +77,8 @@ export const feedCompositionSchema = z.object({
     if (seen.has(node.attrs.id)) ctx.addIssue({ code: 'custom', message: 'Duplicate block identity' })
     seen.add(node.attrs.id)
     if (node.type === 'generationPlaceholder') chars += node.attrs.brief.length
-    if (node.type === 'paragraph' || node.type === 'heading') {
+    if (node.type === 'embed') chars += node.attrs.url.length
+    if (node.type === 'paragraph' || node.type === 'heading' || node.type === 'codeBlock') {
       chars += (node.content ?? []).reduce((n, inline) => n + (inline.type === 'text' ? inline.text.length : 1), 0)
     } else if ('content' in node) node.content.forEach(child => visit(child, depth + 1))
     if ((node.type === 'orderedList' || node.type === 'bulletList') && node.content.some(child => child.type !== 'listItem')) {

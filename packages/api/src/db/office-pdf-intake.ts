@@ -22,7 +22,7 @@ export async function readPdfIntakeSource(client:PoolClient,actor:string,w:strin
    WHERE s.id=f.session_id AND s.user_id=$${idIdx+1} AND s.workspace_id=f.workspace_id AND a.workspace_id=f.workspace_id
      AND coalesce(s.context_compartments,'{}') <@ f.compartments
      AND (s.context_project_id IS NULL OR s.context_project_id=ANY(f.project_ids)) FOR SHARE OF s,a)`
- const row=(await client.query(`SELECT to_jsonb(f)-'content'-'original_content' AS row,encode(sha256(convert_to(to_jsonb(f)::text,'UTF8')),'hex') AS version FROM ${table} f
+ const row=(await client.query(`SELECT to_jsonb(f)-'content'-'original_content' AS row,pdf_intake_source_version(to_jsonb(f)) AS version FROM ${table} f
  WHERE ${read.sql} AND ${member.sql} AND f.workspace_id=$1 AND f.id=$${idIdx} AND ${guard} AND NOT f.scope_held
  AND NOT scope_review_state_held($${idIdx+2},f.id) FOR SHARE OF f`,[...read.params,...member.params,source.id,actor,source.kind])).rows[0]
  if(!row)pdfIntakeError('pdf_intake_source_unavailable')

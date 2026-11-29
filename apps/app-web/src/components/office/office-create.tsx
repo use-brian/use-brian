@@ -48,6 +48,7 @@ export function OfficeTemplatePicker({
     <div>
       <h1 className="pr-10 text-xl font-semibold tracking-tight sm:text-2xl">{t.chooseTemplateTitle}</h1>
       <Link href={`/w/${workspaceId}/office/new?mode=prompt`} className={buttonVariants({ variant: "outline", className: "mt-4" })}>{t.promptDocument}</Link>
+      <Link href={`/w/${workspaceId}/office/import`} className={buttonVariants({ variant: "outline", className: "mt-4 sm:ml-2" })}>{t.importOffice}</Link>
       <p className="mt-2 text-sm text-muted-foreground">{t.chooseTemplateDescription}</p>
       {failed ? <p role="alert" className="py-16 text-center text-sm text-destructive">{t.loadFailed}</p> : templates === null ? <p className="py-16 text-center text-sm text-muted-foreground">{t.loading}</p> : templates.length === 0 ? (
         <section className="mt-6 rounded-2xl border border-dashed px-6 py-12 text-center">

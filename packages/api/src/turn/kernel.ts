@@ -40,6 +40,7 @@ import type { QueryOutputProvenance } from '@use-brian/agent-runtime/engine/outp
 import {
   assertModelOutputAuthority,
   CONVERSATION_CONTEXT_TOOL,
+  MODEL_HIDDEN_PARAM_MARKER,
   type QueryEvent,
   type QueryLoopOptions,
   type QueryUsageSnapshot,
@@ -90,6 +91,47 @@ export type TurnSinkKind = 'sse' | 'adapter' | 'json' | 'return' | 'none'
 
 /** Sinks that deliver only the final text, outside any client render layer. */
 const FINAL_ONLY_SINKS: ReadonlySet<TurnSinkKind> = new Set(['adapter', 'json', 'return'])
+
+const CONTINUE_TELEGRAM_TEXT =
+  'Once you identify the referenced task and have enough conversation evidence, stop paging and answer or proceed with the task. ' +
+  'nextCursor only indicates that older slots are available. ' +
+  'If the reference is unresolved or necessary earlier text is missing, follow nextCursor as cursor when available, even when a page contains no excerpts.'
+const TELEGRAM_CONTEXT_NEEDS =
+  'Use conversation_text (the default) to find an earlier request, reply, or other dialogue. ' +
+  'Choose attachment for a needed file or media, referenced_material for context outside retained dialogue or the complete text ' +
+  'of an already located clipped message, or missing_tool for a required capability absent from the current roster. ' +
+  'Handle failures from an available tool through its normal error path. ' +
+  'Use conversation_wide only for a whole-conversation read, comparison or summary. ' +
+  'For any expansion need, identify the specific dependency in target.'
+
+function telegramHistoryInput(hasCursor?: (cursor: string) => boolean) {
+  return z.object({
+    need: z.enum(['conversation_text', 'attachment', 'referenced_material', 'missing_tool', 'conversation_wide']).optional()
+      .describe('Choose conversation_text for dialogue (the default). Specify a concrete target for any other need.'),
+    target: z.string().trim().min(1).optional()
+      .describe('Omit for conversation_text. For any other need, give a short name or description of the required item, capability, or whole-conversation task.'),
+    mode: z.enum(['recent_text', 'full']).optional().describe(`${MODEL_HIDDEN_PARAM_MARKER}Legacy Telegram context mode.`),
+    cursor: z.string().uuid().optional().describe(hasCursor
+      ? 'Only for continuing conversation_text. Use a nextCursor returned in this turn.'
+      : `${MODEL_HIDDEN_PARAM_MARKER}Unavailable without a retained transcript.`),
+  }).strict().superRefine(({ mode, need, target, cursor }, ctx) => {
+    if (mode !== undefined && (need !== undefined || target !== undefined)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['mode'], message: 'Use need and target without mode.' })
+    }
+    const expanding = need !== undefined && need !== 'conversation_text'
+    if (expanding && target === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['target'], message: 'Identify the specific material, capability, or whole-conversation task needed.' })
+    }
+    if (mode === undefined && !expanding && target !== undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['target'], message: 'Omit target when reading conversation text. Use the returned cursor to continue paging.' })
+    }
+    if (cursor !== undefined && (mode === 'full' || expanding || !hasCursor?.(cursor))) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['cursor'], message: 'Use a nextCursor returned in this turn for conversation_text. Omit cursor for the newest window or for other needs.' })
+    }
+  }).transform(({ mode, need, cursor }) => mode === 'full' || (need !== undefined && need !== 'conversation_text')
+    ? { kind: 'expand' as const }
+    : { kind: 'text' as const, cursor })
+}
 
 export type TurnSink = {
   kind: TurnSinkKind
@@ -292,6 +334,11 @@ class AssistantTurnOwner {
   private preparedBackgroundModel: PreparedBackgroundModel | undefined
   private recoveryContext: ToolContext | undefined
   private recoveryMessage: Promise<ComposeRecoveryMessageResult | null> | undefined
+  private recoveryPreparationReceipts = new Set<string>()
+  private potentialToolEffect = false
+  private pendingToolEffects = 0
+  private interactiveToolDispatchClosed = false
+  get toolEffectMayHaveExecuted(): boolean { return this.potentialToolEffect || this.pendingToolEffects > 0 }
   bindModelPreparation(invocation: TurnModelInvocation, services: TurnModelServices): void {
     if (this.modelPreparation || this.ran || this.closed) throw new Error('Model preparation must bind once before running.')
     this.disposeSessionTurnAuthority=bindSessionTurnAuthority(invocation.execution.security.authority,
@@ -314,9 +361,17 @@ class AssistantTurnOwner {
 
     this.modelPreparation = captureTurnModelPreparation(invocation, services,
       { sessionId: this.params.sessionId, assistantId: this.params.assistantId, signal: this.params.abortController.signal,
-        effect: operation => {
+        notePotentialEffect: () => {
+          if (this.interactiveToolDispatchClosed) throw new Error('The interactive turn no longer accepts tool effects.')
+          this.potentialToolEffect = true
+        },
+        effect: (operation, mayMutate) => {
           if (this.didRelease || this.closed && (!this.ran || this.runDrained)) return Promise.reject(new Error('The original turn is closed.'))
-          const effect = this.frame('tool_effect', () => Promise.resolve().then(operation))
+          if (mayMutate && this.interactiveToolDispatchClosed) return Promise.reject(new Error('The interactive turn no longer accepts tool effects.'))
+          if (mayMutate) this.pendingToolEffects++
+          const effect = this.frame('tool_effect', () => Promise.resolve().then(operation)).finally(() => {
+            if (mayMutate) this.pendingToolEffects--
+          })
           this.modelPreparations.push(effect)
           return effect
         } })
@@ -485,18 +540,7 @@ class AssistantTurnOwner {
         throw new Error('Recent channel text must retain the original turn session.')
       }
       const paged = telegramHistory && telegramHistory.source.kind !== 'unavailable'
-      const pageInstructions = paged ? ' Pass nextCursor as cursor for earlier text.' : ''
-      const mode = z.enum(['recent_text', 'full']).optional()
-      let discoveryInput: Tool['inputSchema'] = telegramHistory ? z.object({ mode }).strict() : z.object({}).strict()
-      if (recentPages && paged) {
-        discoveryInput = z.object({
-          mode,
-          cursor: z.string().uuid().optional().describe('The nextCursor returned by a recent-text call in this turn.'),
-        }).strict().refine(({ mode, cursor }) => cursor === undefined || (mode !== 'full' && recentPages.has(cursor)), {
-          path: ['cursor'],
-          message: 'Use a nextCursor returned in this turn with recent text. Omit cursor for the newest window or full mode.',
-        })
-      }
+      const discoveryInput = telegramHistory ? telegramHistoryInput(paged && recentPages ? cursor => recentPages.has(cursor) : undefined) : z.object({}).strict()
       this.takeDiscoveredContext = ({ firstAndOnlyCallFailed }) => {
         if (lane === 'channel' && firstAndOnlyCallFailed && failure?.error instanceof ConversationHistoryUnavailableError) {
           throw new PreActionConversationHistoryUnavailableError(failure.error)
@@ -518,7 +562,7 @@ class AssistantTurnOwner {
       const discoveryTool: Tool = {
         name: CONVERSATION_CONTEXT_TOOL,
         description: telegramHistory
-          ? `Read recent retained conversation text and the available quoted message.${pageInstructions} Use available lookup tools for public links in returned text. Use mode full for attachments, more context or missing tools.`
+          ? `Read retained conversation text and the available quoted message, or prepare specific additional material required for the task.${paged ? ` ${CONTINUE_TELEGRAM_TEXT}` : ''} Use available lookup tools for public links in the returned text.`
           : 'Load permitted conversation history, referenced material, and additional tools. Use when the current request depends on earlier work or needs a tool that is not already available.',
         inputSchema: discoveryInput,
         isReadOnly: true, isConcurrencySafe: false, requiresConfirmation: false,
@@ -526,7 +570,7 @@ class AssistantTurnOwner {
         execute: async (input, toolContext) => {
           const signal = toolContext.abortSignal
           signal.throwIfAborted()
-          if (telegramHistory && recentPages && input.mode !== 'full') {
+          if (telegramHistory && recentPages && input.kind === 'text') {
             const page = recentPages.get(input.cursor)
             if (!page) throw new Error('The conversation context cursor is unavailable.')
             const assertBound = () => {
@@ -585,12 +629,13 @@ class AssistantTurnOwner {
               }
               return {
                 data: {
+                  // Keep the continuation visible if the executor clips a long quote.
+                  scope: nextCursor
+                    ? `Retained conversation text excerpts. ${CONTINUE_TELEGRAM_TEXT}`
+                    : 'Retained conversation text excerpts. No earlier retained window remains. If an earlier reference is still unresolved, explain the limitation or ask a focused clarification.',
+                  ...(nextCursor ? { nextCursor } : {}),
                   messages: selection.messages,
                   ...quote,
-                  scope: nextCursor
-                    ? 'Recent retained text excerpts. Pass nextCursor as cursor for the preceding window.'
-                    : 'Recent retained text excerpts. No earlier retained window remains. Use available lookup tools for links, or full mode for other context or missing tools.',
-                  ...(nextCursor ? { nextCursor } : {}),
                 },
                 scopeEvidence: { sources: selection.sources },
               }
@@ -653,7 +698,7 @@ class AssistantTurnOwner {
           })
           await loading
           signal.throwIfAborted()
-          return { data: 'The permitted conversation context and available tools are ready.' }
+          return { data: 'The permitted conversation context and available tools are ready.', meta: { recoveryPreparationOnly: true } }
         },
       }
       const ownerTools = [discoveryTool,
@@ -671,11 +716,22 @@ class AssistantTurnOwner {
       }
       for (const tool of ownerTools) tools.set(tool.name, tool)
       const browserDiscoveryHint = !input.conversationReference && input.candidateTools.has('browserNavigate')
-        ? ` For a page that needs live interaction (forms, filters, checking availability through a search form), call ${CONVERSATION_CONTEXT_TOOL}${telegramHistory ? ' in full mode' : ''} first to check for permitted browser tools. A static URL read cannot do those actions, even if the user gave the link.`
+        ? `For a page that needs live interaction (forms, filters, checking availability through a search form), call ${CONVERSATION_CONTEXT_TOOL}${telegramHistory ? ' with need missing_tool and name the interaction required in target' : ' first'} to check for permitted browser tools. A static URL read cannot do those actions, even if the user gave the link.`
         : ''
+      const referenceHint = input.conversationReference === 'message' && telegramHistory
+        ? `This message replies to a retained message. Call ${CONVERSATION_CONTEXT_TOOL} with need conversation_text to resolve the quote. Use available lookup tools for public links in the quoted text.`
+        : input.conversationReference === 'context'
+          ? `This message has a conversation reference that needs separate context. Call ${CONVERSATION_CONTEXT_TOOL}${telegramHistory ? ' with need referenced_material and identify the reference in target' : ''} before answering.`
+          : ''
       initial = { ...input, candidateTools: tools,
         trustedContributions: [...input.trustedContributions ?? [], { name: 'context_discovery',
-          content: `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL} when the request depends on earlier conversation, referenced material, or a tool that is not already available.${telegramHistory ? ` Use the default for recent conversation text and replies.${pageInstructions} Use available lookup tools for a public link in the retained text. Select mode full for attachments, more context, or a missing capability.` : ''}${browserDiscoveryHint}` }] }
+          content: [
+            `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL} when the request depends on earlier conversation, referenced material, or a tool that is not already available.`,
+            telegramHistory ? TELEGRAM_CONTEXT_NEEDS : '',
+            paged ? CONTINUE_TELEGRAM_TEXT : '',
+            referenceHint,
+            browserDiscoveryHint,
+          ].filter(Boolean).join(' ') }] }
     }
     const assemble = preparation.captureRun(initial, model, this.retainedPreparationAccumulator, Boolean(discover))
     const prepared = this.frame('preparation', () => Promise.resolve().then(assemble).then((run): PreparedTurnRunView => {
@@ -771,12 +827,27 @@ class AssistantTurnOwner {
     const collector = createTurnOutputCollector({ format: params.outputFormat })
     this.outputCollector = collector
     // Install the drain promise before a synchronous budget/host hook can finish.
+    const interactiveSink = params.sink.kind === 'adapter' || params.sink.kind === 'sse'
+    const observeInteractiveEvent = (event: QueryEvent) => {
+      if (event.type === 'tool_result' && event.metaByToolUseId) {
+        for (const [id, meta] of Object.entries(event.metaByToolUseId)) {
+          if (meta.recoveryPreparationOnly === true) this.recoveryPreparationReceipts.add(id)
+        }
+      }
+    }
     this.running = Promise.resolve().then(() => runAssistantTurnLoop(collector, { ...params,
       model: { provider: model.provider, model: model.model, configuredProviders: model.configuredProviders, customLlm: model.customLlm },
       loop, sessionId: this.params.sessionId,
       policy: this.params.policy, abortController: this.params.abortController },
       result => { this.results.add(result); this.lastResult = result }, snapshot => { this.usageSnapshot = structuredClone(snapshot) },
-      () => { this.producerTerminal = true }, this.frame)).finally(() => { this.runDrained = true })
+      outcome => {
+        if (outcome === 'completed') this.producerTerminal = true
+        else if (interactiveSink) this.interactiveToolDispatchClosed = true
+      }, this.frame, interactiveSink ? observeInteractiveEvent : undefined))
+      .catch(error => {
+        if (interactiveSink) this.interactiveToolDispatchClosed = true
+        throw error
+      }).finally(() => { this.runDrained = true })
     return this.running
   }
 
@@ -812,8 +883,8 @@ class AssistantTurnOwner {
   }): Promise<ComposeRecoveryMessageResult | null> {
     const { reason, pendingAssistantTurns, userText, channelType, authorizeDestination, recordUsage } = request
     const signal = this.params.abortController.signal
-    const model = this.preparedBackgroundModel, context = this.recoveryContext
-    if (this.closed || this.abortKind || this.recoveryMessage || !model || !context
+    const model = this.preparedBackgroundModel, modelId = model?.model, context = this.recoveryContext
+    if (this.closed || this.abortKind || this.recoveryMessage || !model || !modelId || !context
       || (this.sinkKind !== 'sse' && this.sinkKind !== 'adapter')) return Promise.resolve(null)
     if (reason === 'empty') {
       const selection = this.selectedOutput()
@@ -826,7 +897,10 @@ class AssistantTurnOwner {
       signal.throwIfAborted()
     }
     this.recoveryMessage = this.frame('follow_up', () => composeRecoveryMessage({
-      provider: model.provider, pendingAssistantTurns, userText, channelType, signal,
+      provider: model.provider, model: modelId, pendingAssistantTurns, userText, channelType, signal,
+      maxTokens: model.maxTokens, inputTokenLimit: model.inputTokenLimit,
+      toolEffectMayHaveExecuted: this.toolEffectMayHaveExecuted,
+      preparationReceipts: this.recoveryPreparationReceipts,
       beforeDispatch: () => this.frame('model_input', async () => {
         signal.throwIfAborted()
         await admitModelSourceEvidence(context, 'context')
@@ -996,8 +1070,8 @@ export async function openAssistantTurn(params: OpenAssistantTurnParams): Promis
   return owner
 }
 
-async function runAssistantTurnLoop(collector: TurnOutputCollector, params: AssistantTurnLoopInput,onResult?:(result:TurnLoopResult)=>void,observeUsage?:(snapshot:QueryUsageSnapshot)=>void,onProducerTerminal?:()=>void,
-  frame: TurnSqlFrame = (_id, fn) => fn()): Promise<TurnLoopResult> {
+async function runAssistantTurnLoop(collector: TurnOutputCollector, params: AssistantTurnLoopInput,onResult?:(result:TurnLoopResult)=>void,observeUsage?:(snapshot:QueryUsageSnapshot)=>void,onProducerTerminal?:(outcome: 'completed' | 'failed')=>void,
+  frame: TurnSqlFrame = (_id, fn) => fn(), onAdmittedEvent?: (event: QueryEvent) => void): Promise<TurnLoopResult> {
   const original = {
     execution: params.loop.context.executionContext,
     authority: params.loop.context.authority,
@@ -1095,6 +1169,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
         await assertInitialReadEvidenceCurrent(current.executionContext)
       }),admitModelOutput: admitOutput }
     const deliver = (current: ToolContext, event?: QueryEvent, provenance?: QueryOutputProvenance): Promise<void> => frame('output_admission', async () => {
+      if (event?.type === 'error') onProducerTerminal?.('failed')
       if (params.abortController.signal.aborted) return
       const callback = params.sink.admitOutput
       const sink = params.sink.onEvent
@@ -1120,7 +1195,8 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
         dispatch() {
           if (!event || params.abortController.signal.aborted) return
           collector.observe(event, provenance)
-          if (event.type === 'turn_complete') onProducerTerminal?.()
+          onAdmittedEvent?.(event)
+          if (event.type === 'turn_complete') onProducerTerminal?.('completed')
           return Promise.resolve(sink?.(event, provenance)).then(() => {
             if (event.type === 'text_delta') deliveredRoundText += event.text
             else if (event.type === 'assistant_turn' || event.type === 'tool_start') deliveredRoundText = ''

@@ -88,7 +88,7 @@ describe('[COMP:api/chat-route] session-binding refusals are observable', () => 
 
   it('audits an invalid Feed target without recording draft text or target input', () => {
     const block = sessionBindingBlock()
-    const refusal = block.slice(block.indexOf('} catch (error) {', block.indexOf('let feedTurnContext:')))
+    const refusal = block.slice(block.indexOf('} catch (error) {', block.indexOf('let discoverFeedTurn:')))
     expect(refusal).toContain("error_type: sanitize('feed_context_invalid')")
     expect(refusal).toContain("eventName: 'chat_setup_error'")
     expect(refusal).toContain("stage: sanitize('session_binding')")

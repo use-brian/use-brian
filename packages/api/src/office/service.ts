@@ -220,6 +220,7 @@ export function createOfficeService(deps: OfficeServiceDeps): OfficeService {
       if (!artifact || artifact.workspaceId !== context.workspaceId || !artifactWithinTurnScope(artifact, {
         clearance: context.clearance, compartmentGrant: context.compartments ?? null, projectGrant: context.projectIds ?? null,
       })) return null
+      if (isDurableOfficeArtifact(artifact) && artifact.headVersion < 1) return { status: 409, body: { error: 'office_version_not_ready' } }
       const release = deps.release!(); if (!release) return null
       const { executeOfficeRelease } = await loadOfficeRelease()
       const observation = await deps.captureObservation(context.userId, artifact)
@@ -338,12 +339,18 @@ export function createOfficeService(deps: OfficeServiceDeps): OfficeService {
     async get(params) {
       const [artifact, access] = await Promise.all([deps.getArtifact(params.userId, params.artifactId), deps.resolveAccess(params.userId, params.artifactId)])
       if (!artifact || !access || (params.context && artifact.workspaceId !== params.context.workspaceId) || !artifactWithinTurnScope(artifact, params)) return null
+      const job = await deps.latestJob(params.userId, params.artifactId)
+      // Construction has not finished binding its sources yet. Admitting a
+      // read here would permanently hold the turn's observation when the same
+      // authorized worker finishes. Keep current policy/hold checks intact;
+      // callers can rely on their queued receipt and inspect after publication.
+      if (params.context && job && (job.jobKind === 'create' || job.jobKind === 'import') && (job.status === 'queued' || job.status === 'running')) return null
       const before = params.context ? await deps.captureObservation(params.userId, artifact) : undefined
       if (params.context && !before) return null
       if (params.versionId && (!isDurableOfficeArtifact(artifact) || !deps.versions?.())) return null
       const historical = params.versionId ? await deps.versions!()!.read(params.userId, artifact.id, params.versionId, params.context) : null
       if (params.versionId && !historical) return null
-      const [job, live] = await Promise.all([deps.latestJob(params.userId, params.artifactId), deps.getSnapshot(params.userId, params.artifactId)])
+      const live = await deps.getSnapshot(params.userId, params.artifactId)
       const recovery = job?.status === 'needs_input' && job.errorCode === 'template_ambiguous'
         ? await readOfficeGenerationRecovery(params.userId,artifact.id,job.id,params) : undefined
       const latest = job && deps.latestJobEvent ? await deps.latestJobEvent(params.userId, job.id) : null

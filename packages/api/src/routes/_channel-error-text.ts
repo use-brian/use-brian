@@ -2,34 +2,6 @@ import { isDeliveryAudienceUnverifiedError } from '../context-scope/delivery-aut
 import { isAuthorityChangedError } from '../context-scope/authority-lease.js'
 
 /**
- * User-facing text for a channel `sendError` hook.
- *
- * The pipeline's error event carries whatever the failure threw — provider
- * SDK wording, runtime stack prose, or one of our own server-authored
- * refusals. Only the server-authored messages are safe (and useful) to put
- * in front of a user; arbitrary provider/runtime wording is replaced with
- * the generic retry line.
- *
- * Known server-authored notices pass through verbatim:
- *
- * - usage-limit notices — the message IS the recovery step, and
- * - the custom-model inline-image refusal minted by channel-pipeline.ts,
- *   matched EXACTLY so a vendor error that merely mentions the same words
- *   cannot ride along. Masking it as a generic outage hides the only useful
- *   recovery step (resend without the image, or switch the tier's model)
- *   and makes a healthy text-only endpoint look broken: the 2026-08-12
- *   Telegram SDR screenshot album, then again 2026-08-19 on Slack — the
- *   Telegram BYO route had been fixed in isolation and the other seven
- *   channel routes kept masking. This helper is the one copy of that
- *   decision; route-local whitelists are the drift that caused the repeat.
- * Typed authority and audience refusals get a fixed access notice: a tool may
- * have committed before delivery was withheld, so retry advice risks duplicate work.
- *
- * Spec: docs/architecture/platform/byo-llm-key.md → "Strict fallback and
- * attachments"; docs/architecture/context-engine/scoped-context.md ->
- * "Refusals name their rule internally".
- */
-/**
  * A channel turn never carries an explicit `custom:<id>` selection, so it
  * reaches a custom endpoint through the workspace's TIER ROUTE - and a tier
  * route captures every built-in model in the picker too. "Use the web app to
@@ -89,13 +61,37 @@ export const CONTEXT_NOT_AVAILABLE_MESSAGE =
 const DELIVERY_AUDIENCE_NOTICE =
   "I can't show the result in this chat. If you asked me to take an action, check whether it went through before asking again."
 
+export const CHANNEL_INCOMPLETE_TURN_NOTICE =
+  'I could not finish this reply. If you asked me to take an action, check whether it went through before asking again.'
+
+/** The reply failed after the original turn entered an operation that may mutate state. */
+export class ChannelTurnIncompleteError extends Error {
+  constructor() {
+    super(CHANNEL_INCOMPLETE_TURN_NOTICE)
+    this.name = 'ChannelTurnIncompleteError'
+  }
+}
+
+const WORKSPACE_PLAN_REQUIRED_NOTICE =
+  'This workspace has no active Use Brian plan. The workspace owner can pick a plan at usebrian.ai/plans, or self-host the open-source version.'
+
+/** Raised by Brian's workspace budget gate when a hosted plan is required. */
+export class ChannelPlanRequiredError extends Error {
+  constructor() {
+    super(WORKSPACE_PLAN_REQUIRED_NOTICE)
+    this.name = 'ChannelPlanRequiredError'
+  }
+}
+
+/** Maps server-owned channel outcomes to fixed text. Budget downgrades use `onDowngraded`. */
 export function channelUserErrorText(
   err: Error,
   fallback = 'Something went wrong. Please try again.',
 ): string {
   if (isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err)) return DELIVERY_AUDIENCE_NOTICE
-  if (err.message.includes('usage limit')) return err.message
-  if (err.message === CUSTOM_MODEL_IMAGE_REJECTION) return err.message
-  if (err.message === CONTEXT_NOT_AVAILABLE_MESSAGE) return err.message
+  if (err instanceof ChannelTurnIncompleteError) return CHANNEL_INCOMPLETE_TURN_NOTICE
+  if (err instanceof ChannelPlanRequiredError) return WORKSPACE_PLAN_REQUIRED_NOTICE
+  if (err.message === CUSTOM_MODEL_IMAGE_REJECTION) return CUSTOM_MODEL_IMAGE_REJECTION
+  if (err.message === CONTEXT_NOT_AVAILABLE_MESSAGE) return CONTEXT_NOT_AVAILABLE_MESSAGE
   return fallback
 }
