@@ -41,7 +41,7 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
     VALUES($1,$2,'missing_stamp')`,[prior.id,excluded.id])
   }
   if(input.adaptive)await f.pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1",[f.workspaceId])
-  const assessmentInputs:string[]=[],assessmentAuthored:boolean[]=[],prompts:unknown[]=[]
+  const assessmentInputs:string[]=[],assessmentAuthored:boolean[]=[],prompts:unknown[]=[],providerMessages:string[]=[]
   const assistant=await findAssistantById(f.assistantId);if(!assistant)throw new Error('Missing actual fixture assistant')
   const sourceSets:ScopeSource[][]=[],saved:string[]=[],responses:string[]=[],errors:Error[]=[],committed:boolean[]=[]
   const sessionRef:{id?:string}={}
@@ -70,14 +70,16 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
    {type:'tool_use_delta',id:'fictional-channel-query',input:JSON.stringify({read:input.failure!=='denied'})},{type:'tool_use_end',id:'fictional-channel-query'},
    {type:'message_end',stopReason:'tool_use',usage}],
    [{type:'message_start',model:'fixture'},{type:'text_delta',text:'Fictional admitted channel response'},{type:'message_end',stopReason:'end_turn',usage}]]
-  if (input.failure) scripts.unshift([
+  if(input.guest)scripts.shift()
+  else scripts.unshift([
     {type:'message_start',model:'fixture'},
     {type:'tool_use_start',id:'fixture-context',name:'readChatHistory'},
-    {type:'tool_use_delta',id:'fixture-context',input:'{"mode":"full"}'},
+    {type:'tool_use_delta',id:'fixture-context',input:JSON.stringify(input.adaptive
+      ? {need:'conversation_wide',target:'Compare the fictional options using the retained conversation'}
+      : {need:'missing_tool',target:tool.name})},
     {type:'tool_use_end',id:'fixture-context'},
     {type:'message_end',stopReason:'tool_use',usage},
   ])
-  if(input.guest)scripts.shift()
   let sends=0,backgroundText:string|undefined='Fictional title'
   const provider:LLMProvider={name:'fictional-channel',models:['fixture'],
    async *stream(options){
@@ -98,7 +100,8 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
     }
     yield{type:'message_start',model:'fixture'};if(backgroundText)yield{type:'text_delta',text:backgroundText};yield{type:'message_end',stopReason:'end_turn',usage}
    },
-   createSession(options){prompts.push(options);return{send(_messages:Message[]){return(async function*(){
+   createSession(options){prompts.push(options);return{send(messages:Message[]){return(async function*(){
+     providerMessages.push(JSON.stringify(messages))
      const round = sends++
      if (input.failure?.startsWith('unpaired') && round===1) {
        for (const chunk of scripts[round].slice(0,-1)) yield chunk
@@ -120,7 +123,7 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
    userContentBlocks:[{type:'text',text:input.adaptive?'Compare the fictional options using several independent sources and explain their current differences.':'Fictional channel input'}],modelAlias:undefined,adaptiveResearchEnabled:input.adaptive,
    abortController:new AbortController(),provider,systemPrompt:'Fictional local channel fixture',tools:new Map([[tool.name,tool]]),memoryStore:createDbMemoryStore(),
    capabilityStore:createDbCapabilityStore(),hooks,sessionRef,...(input.failure?{backgroundModel:configuredBackground}:{})})
-  return{f,actor,run,sessionRef,sourceSets,saved,responses,errors,committed,prompts,assessmentInputs,assessmentAuthored,mainSends:()=>sends,disableBackgroundText:()=>{backgroundText=undefined},
+  return{f,actor,run,sessionRef,sourceSets,saved,responses,errors,committed,prompts,providerMessages,assessmentInputs,assessmentAuthored,disableBackgroundText:()=>{backgroundText=undefined},
    recoveryRequests,confirmedReply,effects:()=>effects}
  }
  it.each(['paired','unpaired-write','unpaired-read','absent','denied','revoked','preflight-refused','ambiguous-delivery'] as const)(
@@ -175,12 +178,16 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   expect(current.assessmentInputs).toHaveLength(1)
   expect(current.assessmentInputs[0]).toContain('Fictional previously delivered history.')
   expect(current.assessmentInputs[0]).not.toContain('Fictional quarantined history.')
+  expect(current.providerMessages[0]).not.toContain('Fictional previously delivered history.')
+  expect(current.providerMessages[1]).toContain('Fictional previously delivered history.')
+  expect(current.providerMessages.join('\n')).not.toContain('Fictional quarantined history.')
   expect(current.responses.join(' ')).toContain('Fictional admitted channel response')
  })
- it('does not enter the main channel provider after actual assessment authority is withdrawn',async()=>{
+ it('withholds the next channel model request after actual assessment authority is withdrawn',async()=>{
   const current=await setup({adaptive:true,withdrawDuringAssessment:true})
-  await expect(current.run()).rejects.toMatchObject({reason:'authority_changed',retrySafe:false})
-  expect(current.assessmentInputs).toHaveLength(1);expect(current.assessmentAuthored).toEqual([true]);expect(current.mainSends()).toBe(0)
+  await current.run()
+  expect(current.errors).toMatchObject([{reason:'authority_changed',retrySafe:false}])
+  expect(current.assessmentInputs).toHaveLength(1);expect(current.assessmentAuthored).toEqual([true]);expect(current.providerMessages).toHaveLength(1)
   expect(current.responses).toEqual([]);expect(current.saved).toEqual([])
  })
  it('retains original query field observations and announces only committed channel pairs',async()=>{
@@ -188,8 +195,9 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   const self=await updateSelfEntityAttributes({userId:current.f.ownerId,workspaceId:current.f.workspaceId,displayName:'Fictional channel identity',attributes:{name:'Fictional channel identity',role:{title:'Fictional planner'},licenses:['Fictional qualification']}})
   await current.run()
   expect(current.errors).toEqual([]);expect(current.responses.join(' ')).toContain('Fictional admitted channel response')
-  expect(JSON.stringify(current.prompts)).toContain('Fictional channel identity')
-  expect(JSON.stringify(current.prompts)).toContain('Fictional planner')
+  expect(JSON.stringify(current.prompts[0])).not.toContain('Fictional channel identity')
+  expect(JSON.stringify(current.prompts[1])).toContain('Fictional channel identity')
+  expect(JSON.stringify(current.prompts[1])).toContain('Fictional planner')
   const lineage=async(ids:string[])=> (await current.f.pool.query<{kind:string;id:string;version:string}>(`WITH RECURSIVE nodes(kind,id,version) AS(
    SELECT 'session_message',id,scope_version::text FROM session_messages WHERE workspace_id=$1 AND id=ANY($2::uuid[])
    UNION SELECT edge.source_kind,edge.source_id,edge.source_version FROM nodes n JOIN scope_derivations d
@@ -202,7 +210,7 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   expect(profileFields.some(row=>row.fields.includes('profile.role')&&row.fields.includes('profile.extra'))).toBe(true)
   expect(retained).toContainEqual(expect.objectContaining({kind:'entity',id:self.id}))
   expect(current.sourceSets).toHaveLength(1);expect(current.sourceSets[0].some(source=>source.resourceKind==='application_field')).toBe(true)
-  const pair=(await current.f.pool.query<{id:string}>(`SELECT id FROM session_messages WHERE session_id=$1 AND (content @> '[{"type":"tool_use"}]'::jsonb OR content @> '[{"type":"tool_result"}]'::jsonb)`,[current.sessionRef.id])).rows
+  const pair=(await current.f.pool.query<{id:string}>(`SELECT id FROM session_messages WHERE session_id=$1 AND (content @> '[{"type":"tool_use","name":"fixtureReadSession"}]'::jsonb OR content @> '[{"type":"tool_result","name":"fixtureReadSession"}]'::jsonb)`,[current.sessionRef.id])).rows
   expect(pair).toHaveLength(2)
   for(const row of pair){
    const roots=await lineage([row.id])
@@ -213,7 +221,7 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
  })
  it('rolls the complete channel batch back on a later result insert without saved-row events',async()=>{
   const current=await setup();current.disableBackgroundText()
-  await current.f.pool.query(`ALTER TABLE session_messages ADD CONSTRAINT fixture_channel_pair_failure CHECK(workspace_id<>'${current.f.workspaceId}'::uuid OR NOT content @> '[{"type":"tool_result"}]'::jsonb) NOT VALID`)
+  await current.f.pool.query(`ALTER TABLE session_messages ADD CONSTRAINT fixture_channel_pair_failure CHECK(workspace_id<>'${current.f.workspaceId}'::uuid OR NOT content @> '[{"type":"tool_result","name":"fixtureReadSession"}]'::jsonb) NOT VALID`)
   try{
    await current.run().catch(error=>current.errors.push(error))
    expect(current.sourceSets).toHaveLength(1)
