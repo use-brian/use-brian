@@ -2394,6 +2394,8 @@ export const zh: Dictionary = {
     sidebarAddChildAria: "在其中新增頁面",
     sidebarRowRename: "重新命名",
     sidebarRowDuplicate: "複製",
+    sidebarRowMoveUp: "上移",
+    sidebarRowMoveDown: "下移",
     sidebarRowMoveToRoot: "移至根層級",
     // 團隊空間 - 側邊欄區段 + 設定視窗
     // (docs/architecture/features/teamspaces.md)

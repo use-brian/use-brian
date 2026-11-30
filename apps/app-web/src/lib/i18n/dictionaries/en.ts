@@ -2473,6 +2473,8 @@ export const en = {
     sidebarAddChildAria: "Add a page inside",
     sidebarRowRename: "Rename",
     sidebarRowDuplicate: "Duplicate",
+    sidebarRowMoveUp: "Move up",
+    sidebarRowMoveDown: "Move down",
     sidebarRowMoveToRoot: "Move to root",
     // Teamspaces - sidebar sections + settings modal
     // (docs/architecture/features/teamspaces.md)

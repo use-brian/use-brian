@@ -2400,6 +2400,8 @@ export const ja: Dictionary = {
     sidebarAddChildAria: "下位ページを追加",
     sidebarRowRename: "名前を変更",
     sidebarRowDuplicate: "複製",
+    sidebarRowMoveUp: "上へ移動",
+    sidebarRowMoveDown: "下へ移動",
     sidebarRowMoveToRoot: "ルートへ移動",
     // チームスペース - サイドバーのセクション + 設定モーダル
     // (docs/architecture/features/teamspaces.md)

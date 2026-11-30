@@ -609,6 +609,8 @@ export type CreateDraftInput = {
  */
 export type PageWriteActor = 'user' | 'system'
 
+export type PageSiblingAnchor = { id: string; side: 'before' | 'after' }
+
 // ── Store interface ───────────────────────────────────────────────────
 
 /** Internal-only provenance, never deserialized from request/tool JSON.
@@ -791,6 +793,8 @@ export type SavedViewStore = {
     projectId?: string | null,
     /** Required when the move changes Teamspace or Project for a subtree. */
     contextMoveConfirmed?: boolean,
+    /** Resolve the insertion against this live destination sibling under the workspace lock. */
+    siblingAnchor?: PageSiblingAnchor,
   ): Promise<boolean>
 
   /**

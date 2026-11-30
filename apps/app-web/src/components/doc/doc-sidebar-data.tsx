@@ -828,28 +828,21 @@ export function DocSidebarDataProvider({
   );
 
   const handleMove = useCallback(
-    async (move: SidebarMove) => {
-      if (!getOnline()) return; // reparent not supported offline
+    async ({ viewId, ...destination }: SidebarMove) => {
+      if (!getOnline()) {
+        setTopError(t.offlineUnavailable);
+        return;
+      }
       setTopError(null);
       try {
-        const updated = await reparentView(move.viewId, {
-          nestParentId: move.nestParentId,
-          position: move.position,
-          // A root drop into a sidebar section carries the target teamspace
-          // (`null` = Private); omitted = keep the current one. Spread on
-          // `!== undefined` so an explicit null reaches the wire.
-          ...(move.teamspaceId !== undefined
-            ? { teamspaceId: move.teamspaceId }
-            : {}),
-          ...(move.contextMoveConfirmed !== undefined
-            ? { contextMoveConfirmed: move.contextMoveConfirmed }
-            : {}),
-        });
-        patchActiveView(move.viewId, () => updated);
-        reloadSidebar();
+        const updated = await reparentView(viewId, destination);
+        patchActiveView(viewId, () => updated);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         setTopError(format(t.saveFailed, { message }));
+      } finally {
+        // Refresh even after a lost response or a stale sibling target.
+        reloadSidebar();
       }
     },
     [patchActiveView, reloadSidebar, t],

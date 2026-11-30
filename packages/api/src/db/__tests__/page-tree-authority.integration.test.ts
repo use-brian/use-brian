@@ -24,11 +24,11 @@ async function fixture() {
   for (const actor of [owner, member]) await pool.query('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES($1,$2)', [teamspaceId, actor])
   const lifecycle = vi.fn(), store = createDbSavedViewStore({ onPageLifecycle: lifecycle })
   const grants = createDbPageGrantStore()
-  async function page(position: number, parent: string | null = null, team = teamspaceId) {
+  async function page(position: number, parent: string | null = null, team: string | null = teamspaceId, sharedProjectId: string | null = null) {
     const id = randomUUID()
-    await pool.query(`INSERT INTO saved_views(id,workspace_id,created_by,name,name_origin,entity,view_type,binding,page,state,teamspace_id,nest_parent_id,position,clearance)
-      VALUES($1,$2,$3,'Tree page','placeholder','tasks','table','{"entity":"tasks","viewType":"table"}','{"blocks":[]}','saved',$4,$5,$6,'internal')`,
-    [id, workspaceId, owner, team, parent, position])
+    await pool.query(`INSERT INTO saved_views(id,workspace_id,created_by,name,name_origin,entity,view_type,binding,page,state,teamspace_id,nest_parent_id,position,clearance,shared_project_id,project_id)
+      VALUES($1,$2,$3,'Tree page','placeholder','tasks','table','{"entity":"tasks","viewType":"table"}','{"blocks":[]}','saved',$4,$5,$6,'internal',$7,$7)`,
+    [id, workspaceId, owner, team, parent, position, sharedProjectId])
     return id
   }
   async function grant(id: string, role: 'view' | 'comment' | 'edit' | 'full') {
@@ -74,6 +74,68 @@ describe('[COMP:doc/page-tree-store] actual changed-row authority and atomicity 
     expect(await f.store.reparent(f.member, moved, null, 2)).toBe(false)
     expect(await f.snapshot()).toEqual(before)
     expect(f.lifecycle).not.toHaveBeenCalled()
+  })
+
+  it('places a page before or after a live sibling across gaps and ties and preserves children on retry', async () => {
+    const f = await fixture(), app = f.app()
+    const parent = await f.page(0), older = await f.page(5, parent), newer = await f.page(5, parent)
+    const moving = await f.page(20, parent), child = await f.page(0, moving)
+    await pool.query("UPDATE saved_views SET name='Newest tied sibling' WHERE id=$1", [newer])
+    const move = (side: string, anchor: string) => request(app).patch(`/api/views/${moving}/reparent`)
+      .send({ nestParentId: parent, position: 999, siblingAnchor: { id: anchor, side } })
+    const order = async () => (await pool.query('SELECT id FROM saved_views WHERE nest_parent_id=$1 ORDER BY position', [parent])).rows.map(row => row.id)
+    expect((await move('before', older)).status).toBe(200)
+    expect(await order()).toEqual([newer, moving, older])
+    expect((await move('after', older)).status).toBe(200)
+    expect(await order()).toEqual([newer, older, moving])
+    expect((await move('before', newer)).status).toBe(200)
+    expect(await order()).toEqual([moving, newer, older])
+    const beforeRetry = await f.snapshot()
+    expect((await move('before', newer)).status).toBe(200)
+    expect(await f.snapshot()).toEqual(beforeRetry)
+    expect(f.lifecycle).toHaveBeenCalledTimes(3)
+    expect(await f.store.getById(f.member, child)).toMatchObject({ nestParentId: moving })
+  })
+
+  it('refuses a stale or wrong-section anchor and never partially moves a read-only sibling', async () => {
+    const f = await fixture(), app = f.app()
+    const moving = await f.page(0), destination = await f.page(1)
+    const otherRoot = await f.page(0, null, await f.destination())
+    const nested = await f.page(0, destination)
+    await f.grant(destination, 'view')
+    const before = await f.snapshot()
+    for (const id of [randomUUID(), otherRoot, nested, moving, destination]) {
+      const res = await request(app).patch(`/api/views/${moving}/reparent`)
+        .send({ nestParentId: null, position: 0, siblingAnchor: { id, side: 'after' } })
+      expect(res.status).toBe(400)
+      expect(await f.snapshot()).toEqual(before)
+    }
+    expect(f.lifecycle).not.toHaveBeenCalled()
+  })
+
+  it('keeps a shared Project root separate from private roots in the same null Teamspace', async () => {
+    const f = await fixture(), app = f.app(f.owner), project = randomUUID()
+    await pool.query('UPDATE workspaces SET department_read_v2=true, project_shared_spaces=true WHERE id=$1', [f.workspaceId])
+    await pool.query(`INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by)
+      VALUES($1,$2,'Collection','collection',$3)`, [project, f.workspaceId, f.member])
+    await pool.query("INSERT INTO project_shared_scopes(project_id,workspace_id,origin,status) VALUES($1,$2,'created','active')", [project, f.workspaceId])
+    await pool.query('INSERT INTO project_shared_owners(workspace_id,project_id,user_id) VALUES($1,$2,$3)', [f.workspaceId, project, f.member])
+    const collectionPage = await f.page(7, null, null, project)
+    const privateA = await f.page(9, null, null), privateB = await f.page(12, null, null)
+    expect(await f.store.getById(f.owner, collectionPage)).toMatchObject({ canEdit: false })
+    const move = (id: string) => request(app).patch(`/api/views/${privateB}/reparent`)
+      .send({ nestParentId: null, position: 0, siblingAnchor: { id, side: 'before' } })
+    expect((await move(collectionPage)).status).toBe(400)
+    expect((await move(privateA)).status).toBe(200)
+    expect(await f.store.getById(f.owner, collectionPage)).toMatchObject({ position: 7 })
+    expect(await f.store.getById(f.owner, privateB)).toMatchObject({ position: 0 })
+    const secondProjectPage = await f.page(12, null, null, project)
+    const withinCollection = await request(f.app(f.member)).patch(`/api/views/${secondProjectPage}/reparent`)
+      .send({ nestParentId: null, position: 0, siblingAnchor: { id: collectionPage, side: 'before' } })
+    expect(withinCollection.status).toBe(200)
+    expect(await f.store.getById(f.member, collectionPage)).toMatchObject({ position: 1, sharedProjectId: project })
+    expect(await f.store.getById(f.member, secondProjectPage)).toMatchObject({ position: 0, sharedProjectId: project })
+    expect(await f.store.getById(f.owner, privateA)).toMatchObject({ position: 1 })
   })
 
   it('rolls back an earlier reorder write when a later changed sibling is comment-only', async () => {

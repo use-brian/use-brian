@@ -1817,6 +1817,7 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
   const reparentBodySchema = z.object({
     nestParentId: z.string().uuid().nullable(),
     position: z.number().int().min(0),
+    siblingAnchor: z.object({ id: z.string().uuid(), side: z.enum(['before', 'after']) }).optional(),
     // Teamspace destination for a root drop (migration 313). Omitted = keep
     // the page's current teamspace (plain reorder / legacy promote-to-root);
     // a teamspace id files it at that section's root; null moves it to the
@@ -1852,6 +1853,7 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
         parsed.data.teamspaceId,
         parsed.data.projectId,
         parsed.data.contextMoveConfirmed,
+        parsed.data.siblingAnchor,
       )
     } catch (error) {
       // A move into or out of a shared Project collection changes the audience.
@@ -1861,7 +1863,9 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
     if (!moved) {
       return badRequest(
         res,
-        'Cannot reparent: the target parent is missing or not accessible, the destination context is unavailable, the context change was not confirmed, or the move would create a cycle (a page cannot be nested under itself or one of its descendants).',
+        parsed.data.siblingAnchor
+          ? 'Cannot move the page. Check that the reference page is still in the destination and you can edit the affected pages.'
+          : 'Cannot reparent: the target parent is missing or not accessible, the destination context is unavailable, the context change was not confirmed, or the move would create a cycle (a page cannot be nested under itself or one of its descendants).',
       )
     }
 

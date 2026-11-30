@@ -19,6 +19,7 @@ import {
   groupRowsByTeamspace,
   reparentChangesContext,
   savedAncestorIds,
+  siblingMove,
   type TreeNode,
 } from "../sidebar-tree";
 import type { ViewListRow } from "../api/views";
@@ -64,6 +65,19 @@ describe("[COMP:app-web/sidebar-tree] reparent context preflight", () => {
       projectId: "project-2",
     }),
   ];
+
+  it("anchors a reorder to the selected sibling across sparse positions and root sections", () => {
+    const nested = row("first", { nestParentId: "parent", position: 8 });
+    expect(siblingMove("last", nested, "before")).toEqual({
+      viewId: "last", nestParentId: "parent", position: 8,
+      siblingAnchor: { id: "first", side: "before" },
+    });
+    const root = row("last", { teamspaceId: "general", position: 23 });
+    expect(siblingMove("first", root, "after")).toEqual({
+      viewId: "first", nestParentId: null, teamspaceId: "general", position: 24,
+      siblingAnchor: { id: "last", side: "after" },
+    });
+  });
 
   it("does not confirm a same-context page reparent", () => {
     expect(

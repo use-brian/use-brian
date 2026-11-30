@@ -2393,6 +2393,8 @@ export const zhCN: Dictionary = {
     sidebarAddChildAria: "在其中添加页面",
     sidebarRowRename: "重命名",
     sidebarRowDuplicate: "拷贝",
+    sidebarRowMoveUp: "上移",
+    sidebarRowMoveDown: "下移",
     sidebarRowMoveToRoot: "移至根层级",
     sidebarPrivate: "私人",
     sidebarTeamspacesGroup: "团队空间",
