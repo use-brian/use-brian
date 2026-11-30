@@ -2051,7 +2051,7 @@ export const zhCN: Dictionary = {
     confirmationCollapsedDone: "{count} 项已完成",
     confirmationCollapsedDenied: "{count} 项已拒绝",
     confirmationCollapsedFailed: "{count} 项失败",
-    citationLabel: "来源",
+    citationLabel: "找到的链接",
     citationDismiss: "关闭",
     fileAttachments: {
       download: "下载",

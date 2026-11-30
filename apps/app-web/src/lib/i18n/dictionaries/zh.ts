@@ -2046,7 +2046,7 @@ export const zh: Dictionary = {
     confirmationCollapsedDone: "{count} 項已完成",
     confirmationCollapsedDenied: "{count} 項已拒絕",
     confirmationCollapsedFailed: "{count} 項失敗",
-    citationLabel: "來源",
+    citationLabel: "找到的連結",
     citationDismiss: "關閉",
     fileAttachments: {
       download: "下載",

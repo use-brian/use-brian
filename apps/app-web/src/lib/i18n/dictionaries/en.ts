@@ -2091,7 +2091,7 @@ export const en = {
     confirmationCollapsedDenied: "{count} denied",
     confirmationCollapsedFailed: "{count} failed",
     // Citations bar at the bottom of an assistant message.
-    citationLabel: "Sources",
+    citationLabel: "Links found",
     citationDismiss: "Dismiss",
     // Outbound file cards on assistant messages (the sendFile tool).
     fileAttachments: {

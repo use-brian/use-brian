@@ -2049,7 +2049,7 @@ export const ja: Dictionary = {
     confirmationCollapsedDone: "{count}件完了",
     confirmationCollapsedDenied: "{count}件拒否",
     confirmationCollapsedFailed: "{count}件失敗",
-    citationLabel: "ソース",
+    citationLabel: "見つかったリンク",
     citationDismiss: "閉じる",
     fileAttachments: {
       download: "ダウンロード",

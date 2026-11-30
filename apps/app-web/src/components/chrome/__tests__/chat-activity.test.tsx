@@ -119,6 +119,7 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
         events={[step("t1", "Running proposeWorkflow")]}
         tools={[
           tool("t1", {
+            name: "proposeWorkflow",
             status: "retried",
             errorMessage: "workflow not found",
           }),
@@ -137,8 +138,8 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
       <ChatActivityFeed
         events={[step("t1", "Running proposeWorkflow"), step("t2", "Running proposeWorkflow")]}
         tools={[
-          tool("t1", { status: "retried", errorMessage: "workflow not found" }),
-          tool("t2", { status: "done" }),
+          tool("t1", { name: "proposeWorkflow", status: "retried", errorMessage: "workflow not found" }),
+          tool("t2", { name: "proposeWorkflow", status: "done" }),
         ]}
         replyStreaming={false}
         startedAt={null}
