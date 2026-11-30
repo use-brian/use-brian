@@ -22,8 +22,6 @@ import * as Y from 'yjs'
 import { subPageMoveGuardSchema } from '@use-brian/core/doc/sub-page-move.js'
 import { applyVerifiedSubPageMove } from './sub-page-move.js'
 import { getPool, query, queryWithRLS } from '@use-brian/api/db/client.js'
-import { withSubPageMoveAuthority } from '@use-brian/api/db/doc-page-store.js'
-import { SubPageMoveAuthorityError, withSubPageMoveInvocation } from '@use-brian/api/doc/sub-page-move-authority.js'
 import { resolveOfficeAccess } from '@use-brian/api/office/access.js'
 import {
   applyOpsToYDoc,
@@ -533,19 +531,29 @@ async function handleInternalApply(
     if (guard) {
       await assertPageMutationAccess({ userId: userId.data, pageId: guard.childId, query: rlsQuery })
       destination = await hocuspocus.openDirectConnection(guard.childId, { service: true })
-    }
-    if (guard) {
-      const moved = await withSubPageMoveInvocation(userId.data, payload.moveAuthority, renew =>
-        withSubPageMoveAuthority(userId.data,pageId,guard.childId,guard.expectedVersion,async () => {
-          await renew()
-          let verified = false
-          await connection.transact(doc => {
-            const parent = doc as unknown as Y.Doc
-            verified = !!destination?.document && applyVerifiedSubPageMove(parent, destination.document as unknown as Y.Doc, guard, ops)
-            if (verified) snapshot = yDocToSnapshot(parent)
-          })
-          return verified
-        }))
+      const [{ withSubPageMoveAuthority }, { SubPageMoveAuthorityError, withSubPageMoveInvocation }] = await Promise.all([
+        import('@use-brian/api/db/doc-page-store.js'),
+        import('@use-brian/api/doc/sub-page-move-authority.js'),
+      ])
+      let moved: boolean | null
+      try {
+        moved = await withSubPageMoveInvocation(userId.data, payload.moveAuthority, renew =>
+          withSubPageMoveAuthority(userId.data,pageId,guard.childId,guard.expectedVersion,async () => {
+            await renew()
+            let verified = false
+            await connection.transact(doc => {
+              const parent = doc as unknown as Y.Doc
+              verified = !!destination?.document && applyVerifiedSubPageMove(parent, destination.document as unknown as Y.Doc, guard, ops)
+              if (verified) snapshot = yDocToSnapshot(parent)
+            })
+            return verified
+          }))
+      } catch (error) {
+        if (!(error instanceof SubPageMoveAuthorityError)) throw error
+        res.writeHead(403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'sub_page_move_authority_unavailable' }))
+        return
+      }
       if (!moved || !connection.document) {
         res.writeHead(409, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ error: 'sub_page_move_changed' }))
@@ -925,11 +933,6 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
   }
   if (req.method === 'POST' && (req.url === '/internal/checked-sub-page-move' || req.url?.startsWith('/internal/apply'))) {
     handleInternalApply(req, res).catch((err) => {
-      if (err instanceof SubPageMoveAuthorityError) {
-        res.writeHead(403, { 'Content-Type': 'application/json' })
-        res.end(JSON.stringify({ error: 'sub_page_move_authority_unavailable' }))
-        return
-      }
       console.error('[doc-sync] /internal/apply error', err)
       if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'apply failed' }))
