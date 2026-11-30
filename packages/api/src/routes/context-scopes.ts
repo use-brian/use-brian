@@ -233,9 +233,9 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
    */
   async function visibleProject(access: { userId: string; workspaceId: string }, projectId: string) {
     if (!UUID.safeParse(projectId).success) return null
-    const project = await contextStore.getProjectDetail(access.userId, access.workspaceId, projectId)
-    if (!project) return null
-    const shared = (await sharedStore.summaries(access.userId, access.workspaceId)).find(row => row.projectId === project.id) ?? null
+    const detail = await contextStore.getProjectDetail(access.userId, access.workspaceId, projectId)
+    if (!detail) return null
+    const { shared, ...project } = detail
     return { project, shared }
   }
   const executeAccess = (req:Request,workspaceId:string,userId:string,command:unknown) =>
@@ -405,7 +405,7 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
         const id = await sharedStore.create(access.userId, access.workspaceId, {
           ...details, userIds: participants?.userIds ?? [], assistantIds: participants?.assistantIds ?? [],
         })
-        const project = await contextStore.getProjectDetail(access.userId, access.workspaceId, id)
+        const project = (await visibleProject(access, id))?.project ?? null
         return void res.status(201).json({ project, shared: await sharedStore.roster(access.userId, access.workspaceId, id) })
       }
       if (parsed.data.participants) return void res.status(409).json({ error: 'project_shared_disabled' })
@@ -455,7 +455,8 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
         const { status, entityId: _entityId, ...details } = parsed.data
         if (Object.keys(details).length) await sharedStore.updateDetails(member.userId, visible.project.id, details)
         if (status === 'active') await sharedStore.archive(member.userId, visible.project.id, false)
-        return void res.json({ project: await contextStore.getProjectDetail(member.userId, member.workspaceId, visible.project.id) })
+        const updated = await visibleProject(member, visible.project.id)
+        return void res.json({ project: updated?.project ?? null })
       } catch (error) { return fail(res, error) }
     }
     const access = await gate(req, res, true)

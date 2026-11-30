@@ -13,7 +13,7 @@ vi.mock('../client.js', () => ({
   })),
 }))
 
-import { createWorkspaceStore, canMemberDraftRole, resolveReadClearanceSystem, resolveReadCompartmentsSystem, resolveReadCeilingsSystem, resolveOperationCeilingsSystem, effectiveReadCompartments, intersectCompartments, getWorkspaceDefaultRecordingBlueprint, getWorkspaceRoleSystem, InvalidRecordingBlueprintError } from '../workspace-store.js'
+import { createWorkspaceStore, canMemberDraftRole, resolveOperationCeilingsSystem, effectiveReadCompartments, intersectCompartments, getWorkspaceDefaultRecordingBlueprint, getWorkspaceMembershipWithReadScopeSystem, getWorkspaceRoleSystem, InvalidRecordingBlueprintError } from '../workspace-store.js'
 import { query, queryWithRLS, getPool } from '../client.js'
 
 const mockQuery = vi.mocked(query)
@@ -37,22 +37,6 @@ describe('[COMP:api/workspace-store] strict live authority lookup', () => {
       await expect(getWorkspaceRoleSystem('actor', 'workspace', true)).rejects.toBe(failure)
     } finally { log.mockRestore() }
   })
-  it('rejects a missing membership rather than accepting the external public fallback', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [] } as never)
-    await expect(resolveReadCeilingsSystem('actor', 'workspace', 'public', [], true)).rejects.toThrow('authority_unavailable')
-  })
-  it('propagates a failed membership query so the lease cannot renew', async () => {
-    const error = new Error('Fixture database unavailable')
-    mockQuery.mockRejectedValueOnce(error)
-    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
-    try {
-      await expect(resolveReadCeilingsSystem('actor', 'workspace', 'public', [], true)).rejects.toBe(error)
-    } finally { log.mockRestore() }
-  })
-  it('preserves the ordinary external-principal fallback outside a lease refresh', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [] } as never)
-    await expect(resolveReadCeilingsSystem('actor', 'workspace', 'confidential', null)).resolves.toEqual({ clearance:'public', compartments:[] })
-  })
 })
 
 describe('[COMP:api/workspace-store] operation-aware authority lookup', () => {
@@ -65,11 +49,67 @@ describe('[COMP:api/workspace-store] operation-aware authority lookup', () => {
     mockQuery.mockResolvedValueOnce({rows:[{role:'member',clearance:'internal',readCompartments:null,mutationCompartments:null}]} as never)
     await expect(resolveOperationCeilingsSystem('actor','workspace','confidential',null)).resolves.toEqual({clearance:'internal',compartments:null,mutationCompartments:null})
   })
+  it.each([
+    ['member', 'internal', 'confidential', 'internal'],
+    ['member', 'confidential', 'internal', 'internal'],
+    ['owner', 'internal', 'confidential', 'confidential'],
+    ['admin', 'internal', 'confidential', 'confidential'],
+  ] as const)('bounds the %s read tier from %s and %s to %s', async (role, clearance, assistant, expected) => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ role, clearance, readCompartments: null, mutationCompartments: null }] } as never)
+    await expect(resolveOperationCeilingsSystem('actor', 'workspace', assistant, null)).resolves.toMatchObject({ clearance: expected })
+  })
+  it('uses the assistant ceilings for a personal operation without a workspace', async () => {
+    const scope = { clearance: 'confidential', compartments: ['sales'], mutationCompartments: ['sales'] }
+    await expect(resolveOperationCeilingsSystem('actor', null, 'confidential', ['sales'])).resolves.toEqual(scope)
+    expect(mockQuery).not.toHaveBeenCalled()
+  })
+  it('preserves the separate legacy projection for a nonmember outside strict resolution', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [] } as never)
+    await expect(resolveOperationCeilingsSystem('actor', 'workspace', 'confidential', null)).resolves.toEqual({
+      clearance: 'public', compartments: [], mutationCompartments: [],
+    })
+  })
   it('refuses missing live membership and propagates database failure',async()=>{
     mockQuery.mockResolvedValueOnce({rows:[]} as never)
     await expect(resolveOperationCeilingsSystem('actor','workspace','public',[],true)).rejects.toThrow('authority_unavailable')
     const failure=new Error('Fixture lookup failed');mockQuery.mockRejectedValueOnce(failure)
     await expect(resolveOperationCeilingsSystem('actor','workspace','public',[])).rejects.toBe(failure)
+  })
+})
+
+describe('[COMP:api/workspace-store] human read scope', () => {
+  const member = { role: 'member', clearance: 'internal' }
+  const projection = { ...member, compartments: ['research'], projectIds: ['legacy-project'] }
+  const facts = { member, assistant: null, edges: [], activeProjects: [], projectEdges: [] }
+
+  it('loads current Department facts and the compatibility projection with one statement', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ ...projection, departmentReadV2: true, departmentSnapshot: facts }] } as never)
+    await expect(getWorkspaceMembershipWithReadScopeSystem('actor', 'workspace')).resolves.toMatchObject({
+      ...projection, departmentAccess: { principal: { kind: 'user', id: 'actor' } },
+    })
+    expect(mockQuery).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns the legacy projection without a Department grant for a legacy workspace', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ ...projection, departmentReadV2: false, departmentSnapshot: null }] } as never)
+    await expect(getWorkspaceMembershipWithReadScopeSystem('actor', 'workspace')).resolves.toMatchObject({
+      ...projection, departmentAccess: undefined,
+    })
+    expect(mockQuery).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses the projection when the facts reader observes membership removal', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ ...projection, departmentReadV2: true, departmentSnapshot: { ...facts, member: null } }] } as never)
+    await expect(getWorkspaceMembershipWithReadScopeSystem('actor', 'workspace')).resolves.toBeNull()
+  })
+
+  it('refuses an unavailable read instead of returning a partial legacy projection', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {})
+    mockQuery.mockRejectedValueOnce(new Error('Fixture lookup failed'))
+    try {
+      await expect(getWorkspaceMembershipWithReadScopeSystem('actor', 'workspace')).resolves.toBeNull()
+      expect(log).toHaveBeenCalled()
+    } finally { log.mockRestore() }
   })
 })
 
@@ -783,94 +823,6 @@ describe('[COMP:feed/draft-permission] canMemberDraftRole', () => {
   it('for member role, follows the can_draft column', () => {
     expect(canMemberDraftRole('member', true)).toBe(true)
     expect(canMemberDraftRole('member', false)).toBe(false)
-  })
-})
-
-describe('[COMP:api/workspace-store] resolveReadClearanceSystem', () => {
-  function mockMembership(role: string | null, clearance?: string) {
-    // getWorkspaceMembershipWithClearanceSystem uses bare query()
-    mockQuery.mockResolvedValueOnce(
-      (role === null
-        ? { rows: [], rowCount: 0 }
-        : { rows: [{ role, clearance }], rowCount: 1 }) as never,
-    )
-  }
-
-  it('no workspace → returns the assistant clearance unchanged (no member concept)', async () => {
-    expect(await resolveReadClearanceSystem('u-1', null, 'confidential')).toBe('confidential')
-    expect(mockQuery).not.toHaveBeenCalled()
-  })
-
-  it('plain member below the assistant → min caps reads at the member tier (the leak fix)', async () => {
-    mockMembership('member', 'internal')
-    expect(await resolveReadClearanceSystem('u-1', 'ws-1', 'confidential')).toBe('internal')
-  })
-
-  it('owner/admin → effectively confidential (mig-153 intent), so min leaves the assistant clearance', async () => {
-    // Even when the column reads 'internal' (post-backfill default), an owner
-    // is not restricted — avoids regressing operators.
-    mockMembership('owner', 'internal')
-    expect(await resolveReadClearanceSystem('u-1', 'ws-1', 'confidential')).toBe('confidential')
-    mockMembership('admin', 'internal')
-    expect(await resolveReadClearanceSystem('u-2', 'ws-1', 'confidential')).toBe('confidential')
-  })
-
-  it('non-member (e.g. channel participant, no workspace_members row) → public (most restrictive)', async () => {
-    mockMembership(null)
-    expect(await resolveReadClearanceSystem('shadow', 'ws-1', 'confidential')).toBe('public')
-  })
-
-  it('member at or above the assistant clearance → assistant clearance (no widening)', async () => {
-    mockMembership('member', 'confidential')
-    expect(await resolveReadClearanceSystem('u-1', 'ws-1', 'internal')).toBe('internal')
-  })
-})
-
-describe('[COMP:api/workspace-store] resolveReadCompartmentsSystem', () => {
-  function mockMembership(role: string | null, compartments?: string[] | null) {
-    // getWorkspaceMembershipWithCompartmentsSystem uses bare query()
-    mockQuery.mockResolvedValueOnce(
-      (role === null
-        ? { rows: [], rowCount: 0 }
-        : { rows: [{ role, compartments }], rowCount: 1 }) as never,
-    )
-  }
-
-  it('no workspace → returns the assistant grant unchanged (no member concept)', async () => {
-    expect(await resolveReadCompartmentsSystem('u-1', null, ['sales'])).toEqual(['sales'])
-    expect(mockQuery).not.toHaveBeenCalled()
-  })
-
-  it('plain member grant ∩ assistant universe → the member grant', async () => {
-    mockMembership('member', ['sales'])
-    expect(await resolveReadCompartmentsSystem('u-1', 'ws-1', null)).toEqual(['sales'])
-  })
-
-  it('plain member grant ∩ assistant grant → the intersection', async () => {
-    mockMembership('member', ['sales', 'eng'])
-    expect(await resolveReadCompartmentsSystem('u-1', 'ws-1', ['sales', 'finance'])).toEqual(['sales'])
-  })
-
-  it('plain member with NULL column (inert default = universe) → the assistant grant', async () => {
-    mockMembership('member', null)
-    expect(await resolveReadCompartmentsSystem('u-1', 'ws-1', ['sales'])).toEqual(['sales'])
-  })
-
-  it('plain member with an explicit empty grant → empty (only uncompartmented rows), NOT the assistant grant', async () => {
-    mockMembership('member', [])
-    expect(await resolveReadCompartmentsSystem('u-1', 'ws-1', ['sales'])).toEqual([])
-  })
-
-  it('owner/admin → universe member grant, so the effective grant is the assistant grant', async () => {
-    mockMembership('owner', ['sales']) // column ignored for operators
-    expect(await resolveReadCompartmentsSystem('u-1', 'ws-1', ['sales', 'finance'])).toEqual(['sales', 'finance'])
-    mockMembership('admin', null)
-    expect(await resolveReadCompartmentsSystem('u-2', 'ws-1', null)).toBeNull()
-  })
-
-  it('non-member (no workspace_members row) → empty grant (only uncompartmented rows)', async () => {
-    mockMembership(null)
-    expect(await resolveReadCompartmentsSystem('shadow', 'ws-1', null)).toEqual([])
   })
 })
 

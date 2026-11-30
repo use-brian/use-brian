@@ -5,7 +5,7 @@
  *
  * `effectiveReadClearance` is kept REAL (importOriginal) so the tests exercise
  * the actual owner/admin → confidential and member → column-clearance rule;
- * only the membership lookup is stubbed. `client.js` is mocked so importing
+ * the membership and legacy edge lookups are stubbed. `client.js` is mocked so importing
  * the store module never opens a pool.
  */
 
@@ -97,6 +97,31 @@ describe('[COMP:connectors/usable-resolver] listUsableWorkspaceConnectors', () =
     expect((await run(stores())).map((r) => r.instance.id)).toEqual(['general'])
     departmentsMock.mockResolvedValue(new Map([['d-sales', 'internal']]))
     expect((await run(stores())).map((r) => r.instance.id).sort()).toEqual(['general', 'tm', 'ws'])
+    expect(departmentsMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('uses only the current department snapshot for v2 workspace visibility', async () => {
+    const principal = { kind: 'user', id: U }
+    membershipMock.mockResolvedValue({
+      role: 'member', clearance: 'public',
+      departmentAccess: {
+        principal,
+        snapshot: {
+          workspaceId: W,
+          base: { [`user:${U}`]: 'public' },
+          edges: [{ principal, departmentId: 'live', clearance: 'confidential', expiresAt: null },
+            { principal, departmentId: 'expired', clearance: 'confidential', expiresAt: new Date(0) }],
+        },
+      },
+    })
+    const granted = ['live', 'expired', 'general'].map(id => ({
+      grantedByUserId: 'teammate',
+      instance: inst({ id, userId: 'teammate', sensitivity: 'confidential' }),
+      compartments: id === 'general' ? [] : [`team:${id}`],
+    }))
+
+    expect((await run(makeStores({ granted }))).map(row => row.instance.id)).toEqual(['live'])
+    expect(departmentsMock).not.toHaveBeenCalled()
   })
 
   it('hides the member’s own personal connector when it is not exposed to this workspace', async () => {
@@ -175,5 +200,6 @@ describe('[COMP:connectors/usable-resolver] listUsableWorkspaceConnectors', () =
       }),
     )
     expect(res).toHaveLength(0)
+    expect(departmentsMock).not.toHaveBeenCalled()
   })
 })

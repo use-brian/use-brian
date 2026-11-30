@@ -3,8 +3,7 @@
  *
  * Compartments are a non-hierarchical MLS "category" set, orthogonal to the
  * sensitivity ladder (./sensitivity.ts) and AND-composed with it. The read-gate
- * (`buildAccessPredicate`'s `row.compartments <@ $grant` clause +
- * `resolveReadCompartmentsSystem` = `member ∩ assistant`) lives on the API
+ * (`buildAccessPredicate` and the canonical member/assistant resolver) lives on the API
  * side; this file owns the engine-side vocabulary:
  *
  *   - `CompartmentAccumulator` — the union analogue of `SensitivityAccumulator`,

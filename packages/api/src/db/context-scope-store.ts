@@ -114,6 +114,9 @@ function mapProject(row: {
   }
 }
 
+const sharedProjectProjection = `EXISTS (SELECT 1 FROM project_shared_scopes s
+  WHERE s.project_id = workspace_projects.id AND s.workspace_id = workspace_projects.workspace_id) AS shared`
+
 export type ContextScopeStore = {
   resolveMemberTeamPrincipalSystem(userId: string, workspaceId: string): Promise<MemberTeamPrincipal | null>
   resolveAssistantPrincipalSystem(assistantId: string, workspaceId: string): Promise<AssistantContextPrincipal | null>
@@ -311,7 +314,7 @@ export function createDbContextScopeStore(transactionClient?: pg.PoolClient): Co
                 normalized_name AS "normalizedName", description, icon, status,
                 entity_id AS "entityId", created_by AS "createdBy",
                 created_at AS "createdAt", updated_at AS "updatedAt",
-                EXISTS (SELECT 1 FROM project_shared_scopes s WHERE s.project_id = workspace_projects.id) AS shared
+                ${sharedProjectProjection}
            FROM workspace_projects
           WHERE id = $1 AND workspace_id = $2`,
         [projectId, workspaceId],
@@ -325,7 +328,8 @@ export function createDbContextScopeStore(transactionClient?: pg.PoolClient): Co
         `SELECT id, workspace_id AS "workspaceId", name,
                 normalized_name AS "normalizedName", description, icon, status,
                 entity_id AS "entityId", created_by AS "createdBy",
-                created_at AS "createdAt", updated_at AS "updatedAt"
+                created_at AS "createdAt", updated_at AS "updatedAt",
+                ${sharedProjectProjection}
            FROM workspace_projects
           WHERE id = $1 AND workspace_id = $2`,
         [projectId, workspaceId],

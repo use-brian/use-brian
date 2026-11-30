@@ -9,14 +9,14 @@ import type { AccessContext } from '@use-brian/agent-runtime/security/access-con
  * Proves the fifth permission axis (the non-hierarchical MLS "compartment"
  * category set) actually ENFORCES on every read surface, against the real
  * `buildAccessPredicate` superset clause (`row.compartments <@ $grant`) and the
- * real `resolveReadCompartmentsSystem` (`member ∩ assistant`) resolver.
+ * real `resolveOperationCeilingsSystem` legacy read projection.
  *
  * Design: rows are seeded workspace-shared for a single user (user_id set,
  * assistant_id NULL) so the visibility-double + sensitivity always pass and the
  * ONLY differentiator is the compartment clause — exactly how
  * store-permission-coverage isolates the sensitivity axis. The effective grant
  * is varied on `AccessContext.compartments` directly for the predicate
- * assertions; a separate block exercises `resolveReadCompartmentsSystem` so the
+ * assertions; a separate block exercises the canonical operation resolver so the
  * (member, assistant) → effective-grant resolution is proven and then fed back
  * into the predicate, closing the chain.
  *
@@ -31,40 +31,19 @@ import type { AccessContext } from '@use-brian/agent-runtime/security/access-con
  * all; a confidential research row stays hidden from a public-clearance viewer
  * via the SENSITIVITY gate independent of compartments; untagged rows are open.
  *
- * Requires a local `Use Brian` PostgreSQL with migration 243 applied. Skips
- * silently otherwise (the canConnect probe checks the compartment columns).
+ * Runs against the owned PostgreSQL fixture or the local development database.
  */
 
-let pool: pg.Pool | undefined
-
-async function canConnect(): Promise<boolean> {
-  const p = new pg.Pool({ database: 'sidanclaw', connectionTimeoutMillis: 2000 })
-  try {
-    const client = await p.connect()
-    try {
-      await client.query('SELECT compartments FROM memories LIMIT 1')
-      // Post mig 296 a deal IS an `entities` row (kind='deal') — the CRM
-      // `deals` table is gone; probe the table the ported deal leg writes.
-      await client.query('SELECT compartments FROM entities LIMIT 1')
-      await client.query('SELECT compartments FROM kb_chunks LIMIT 1')
-      await client.query('SELECT compartments, default_compartments FROM assistants LIMIT 1')
-      await client.query('SELECT compartments FROM workspace_members LIMIT 1')
-    } finally {
-      client.release()
-    }
-    pool = p
-    return true
-  } catch {
-    await p.end().catch(() => {})
-    return false
-  }
-}
-
-const ok = await canConnect()
-const describeIf = ok ? describe : describe.skip
+const { assertLocalFixture, validateAmbientDatabase } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
+const fixture = process.env.BRIAN_ASSURANCE_FIXTURE
+if (fixture) await assertLocalFixture()
+const localDatabase = 'postgresql://127.0.0.1/sidanclaw'
+const pool = new pg.Pool({ connectionString: fixture ? process.env.DATABASE_URL : localDatabase, connectionTimeoutMillis: 2000 })
+const available = fixture || await pool.query('SELECT department_read_v2 FROM workspaces LIMIT 0').then(() => true, () => false)
+const describeIf = available ? describe : describe.skip
 
 afterAll(async () => {
-  if (pool) await pool.end()
+  await pool.end()
 })
 
 type Sensitivity = 'public' | 'internal' | 'confidential'
@@ -82,8 +61,8 @@ async function makeUser(client: pg.PoolClient): Promise<string> {
 
 async function makeWorkspace(client: pg.PoolClient, ownerId: string): Promise<string> {
   const r = await client.query<{ id: string }>(
-    `INSERT INTO workspaces (id, name, purpose, owner_user_id, is_personal)
-     VALUES (gen_random_uuid(), 'comp-test-ws', 'test', $1, false)
+    `INSERT INTO workspaces (id, name, purpose, owner_user_id, is_personal, department_read_v2)
+     VALUES (gen_random_uuid(), 'comp-test-ws', 'test', $1, false, false)
      RETURNING id`,
     [ownerId],
   )
@@ -244,7 +223,12 @@ describeIf('[COMP:brain/compartment-enforcement] compartment read-gate', () => {
   let workspaceStore: typeof import('../workspace-store.js')
 
   beforeAll(async () => {
-    process.env.DATABASE_URL ??= 'postgres:///sidanclaw'
+    if (!fixture) {
+      const appDatabase = process.env.DATABASE_URL_APP === 'postgres:///sidanclaw' ? localDatabase : process.env.DATABASE_URL_APP
+      validateAmbientDatabase({ DATABASE_URL_APP: appDatabase })
+      process.env.DATABASE_URL = localDatabase
+      if (appDatabase) process.env.DATABASE_URL_APP = appDatabase
+    }
     memories = await import('../memories.js')
     crm = await import('../crm.js')
     retrieval = await import('../retrieval-store.js')
@@ -252,7 +236,7 @@ describeIf('[COMP:brain/compartment-enforcement] compartment read-gate', () => {
   })
 
   beforeEach(async () => {
-    const client = await pool!.connect()
+    const client = await pool.connect()
     try {
       seed = await seedFixture(client)
     } finally {
@@ -354,13 +338,14 @@ describeIf('[COMP:brain/compartment-enforcement] compartment read-gate', () => {
     })
   })
 
-  describe('resolver chain — resolveReadCompartmentsSystem (member ∩ assistant)', () => {
+  async function readOperationCompartments(userId: string, assistantGrant: string[] | null) {
+    const scope = await workspaceStore.resolveOperationCeilingsSystem(userId, seed.workspaceA, 'confidential', assistantGrant, true)
+    return scope.compartments
+  }
+
+  describe('legacy operation resolver intersects member and assistant compartments', () => {
     it('sales-only member ∩ research assistant → empty grant (sees only untagged)', async () => {
-      const grant = await workspaceStore.resolveReadCompartmentsSystem(
-        seed.salesUser,
-        seed.workspaceA,
-        ['research'],
-      )
+      const grant = await readOperationCompartments(seed.salesUser, ['research'])
       expect(grant).toEqual([])
       // and the resolved grant, fed into the predicate, hides the research row
       const viewer: AccessContext = { ...ctx(grant), userId: seed.userA1 }
@@ -368,22 +353,18 @@ describeIf('[COMP:brain/compartment-enforcement] compartment read-gate', () => {
       expect(await memories.getMemoryById(viewer, seed.memory.untagged)).not.toBeNull()
     })
     it('sales-only member ∩ universe assistant → the member grant (sales)', async () => {
-      const grant = await workspaceStore.resolveReadCompartmentsSystem(seed.salesUser, seed.workspaceA, null)
+      const grant = await readOperationCompartments(seed.salesUser, null)
       expect(grant).toEqual(['sales'])
     })
     it('owner is unbounded on the member axis — effective grant = the assistant grant', async () => {
       // owner = universe member, so universe ∩ assistant = the assistant grant
       // (the assistant still bounds, exactly like effectiveReadClearance bounds
       // an owner by the assistant's clearance).
-      expect(
-        await workspaceStore.resolveReadCompartmentsSystem(seed.userA1, seed.workspaceA, ['research']),
-      ).toEqual(['research'])
+      expect(await readOperationCompartments(seed.userA1, ['research'])).toEqual(['research'])
     })
     it('owner through a universe assistant (the primary) reads everything', async () => {
       // This is how "admin reads all" holds: universe member ∩ universe assistant = universe.
-      expect(
-        await workspaceStore.resolveReadCompartmentsSystem(seed.userA1, seed.workspaceA, null),
-      ).toBeNull()
+      expect(await readOperationCompartments(seed.userA1, null)).toBeNull()
     })
   })
 
@@ -445,12 +426,10 @@ describeIf('[COMP:brain/compartment-enforcement] compartment read-gate', () => {
       expect(ok).toBe(true)
 
       // The resolver now reads the new grant straight from the column.
-      expect(
-        await workspaceStore.resolveReadCompartmentsSystem(seed.salesUser, seed.workspaceA, null),
-      ).toEqual(['eng'])
+      expect(await readOperationCompartments(seed.salesUser, null)).toEqual(['eng'])
 
       // Audit: one 'granted' (eng) + one 'revoked' (sales) row.
-      const audit = await pool!.query<{ compartment_key: string; action: string }>(
+      const audit = await pool.query<{ compartment_key: string; action: string }>(
         `SELECT compartment_key, action FROM member_compartment_grants
           WHERE workspace_id = $1 AND grantee_user_id = $2 ORDER BY compartment_key`,
         [seed.workspaceA, seed.salesUser],
@@ -465,9 +444,10 @@ describeIf('[COMP:brain/compartment-enforcement] compartment read-gate', () => {
       const ok = await store.setAssistantGrant(seed.userA1, seed.researchAssistant, ['eng'], ['eng'])
       expect(ok).toBe(true)
       // owner ∩ assistant['eng'] = ['eng'] (assistant now bounds to eng).
-      expect(
-        await workspaceStore.resolveReadCompartmentsSystem(seed.userA1, seed.workspaceA, ['eng']),
-      ).toEqual(['eng'])
+      const { rows: [assistant] } = await pool.query<{ compartments: string[] | null }>(
+        'SELECT compartments FROM assistants WHERE workspace_id = $1 AND id = $2', [seed.workspaceA, seed.researchAssistant],
+      )
+      expect(await readOperationCompartments(seed.userA1, assistant.compartments)).toEqual(['eng'])
     })
   })
 })

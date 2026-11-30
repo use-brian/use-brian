@@ -21,21 +21,30 @@ import { query } from '../client.js'
 
 const mockQuery = vi.mocked(query)
 
-/** membership row, then (optionally) the assistant pick. */
-function stub(member: Record<string, unknown> | null, assistant?: Record<string, unknown>) {
-  mockQuery.mockReset()
-  mockQuery.mockResolvedValueOnce({ rows: member ? [member] : [] } as never)
-  if (assistant !== undefined) {
-    mockQuery.mockResolvedValueOnce({ rows: [assistant] } as never)
-  }
+function stub(member: Record<string, unknown> | null, assistant?: { id: string; clearance: string }) {
+  mockQuery.mockResolvedValueOnce({ rows: member ? [{
+    departmentReadV2: false,
+    viewpointId: assistant?.id ?? null,
+    viewpointClearance: assistant?.clearance ?? null,
+    selectedAssistantId: null,
+    malformedSelection: false,
+    mutationCompartments: null,
+    ...member,
+  }] : [] } as never)
 }
 
-beforeEach(() => vi.clearAllMocks())
+beforeEach(() => mockQuery.mockReset())
 
 describe('[COMP:brain/workspace-viewpoint] membership gate', () => {
   it('returns null for a non-member — membership is the access gate', async () => {
     stub(null)
-    await expect(resolveWorkspaceViewpoint('u-1', 'ws-1')).resolves.toBeNull()
+    await expect(resolveWorkspaceViewpoint('u-1', 'ws-1', 'malformed-assistant-id')).resolves.toBeNull()
+    expect(mockQuery).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a malformed explicit assistant selection for members', async () => {
+    stub({ role: 'member', clearance: 'internal', compartments: [], malformedSelection: true })
+    await expect(resolveWorkspaceViewpoint('u-1', 'ws-1', 'malformed-assistant-id')).rejects.toThrow('Invalid workspace assistant ID')
   })
 })
 
@@ -72,19 +81,15 @@ describe('[COMP:brain/workspace-viewpoint] clearance ceiling', () => {
     // The selected assistant is not in this workspace → the lookup misses, and
     // the resolver falls back to the workspace ceiling. Workspace switches must
     // not 500 while localStorage catches up.
-    mockQuery.mockReset()
-    mockQuery
-      .mockResolvedValueOnce({ rows: [{ role: 'owner', clearance: 'restricted', compartments: null }] } as never)
-      .mockResolvedValueOnce({ rows: [] } as never) // stale selection: no match
-      .mockResolvedValueOnce({ rows: [{ id: 'a-hi', clearance: 'internal' }] } as never)
+    stub({ role: 'owner', clearance: 'restricted', compartments: null }, { id: 'a-hi', clearance: 'internal' })
     const ctx = await resolveWorkspaceViewpoint('u-1', 'ws-1', 'a-from-another-workspace')
     expect(ctx!.clearance).toBe('internal')
     expect(ctx!.assistantId).toBe('a-hi')
+    expect(mockQuery).toHaveBeenCalledTimes(1)
   })
 
   it('defaults to internal when the workspace has no assistant at all', async () => {
-    stub({ role: 'owner', clearance: 'restricted', compartments: null }, undefined)
-    mockQuery.mockResolvedValueOnce({ rows: [] } as never)
+    stub({ role: 'owner', clearance: 'restricted', compartments: null })
     const ctx = await resolveWorkspaceViewpoint('u-1', 'ws-1')
     expect(ctx!.clearance).toBe('internal')
   })
@@ -100,8 +105,50 @@ describe('[COMP:brain/workspace-viewpoint] reflector branch', () => {
   })
 
   it('bounds a compartment-restricted member to their own compartments', async () => {
-    stub({ role: 'member', clearance: 'internal', compartments: ['legal'] }, { id: 'a', clearance: 'internal' })
+    stub({ role: 'member', clearance: 'internal', compartments: ['legal'], mutationCompartments: [] }, { id: 'a', clearance: 'internal' })
     const ctx = await resolveWorkspaceViewpoint('u-1', 'ws-1')
     expect(ctx!.compartments).toEqual(['legal'])
+    expect(ctx!.mutationCompartments).toEqual([])
+    expect(ctx!.departmentRead).toBeUndefined()
+  })
+})
+
+describe('[COMP:brain/workspace-viewpoint] Department V2 authority', () => {
+  const userId = '10000000-0000-4000-8000-000000000001'
+  const workspaceId = '10000000-0000-4000-8000-000000000002'
+  const assistantId = '10000000-0000-4000-8000-000000000003'
+  const departmentId = '10000000-0000-4000-8000-000000000004'
+  const member = { role: 'member', clearance: 'internal' }
+  const snapshot = { member, assistant: null, activeProjects: [], projectEdges: [], edges: [
+    { kind: 'user', id: userId, departmentId, expiresAt: null, clearance: 'confidential' },
+  ] }
+
+  it('keeps the default view human-only and uses one database statement', async () => {
+    stub({ ...member, departmentReadV2: true, departmentSnapshot: snapshot }, { id: assistantId, clearance: 'public' })
+    const context = await resolveWorkspaceViewpoint(userId, workspaceId)
+    expect(context).toMatchObject({ assistantId, clearance: 'public', departmentRead: {
+      assistantId: null, base: 'internal', departments: { [departmentId]: 'confidential' },
+    } })
+    expect(mockQuery).toHaveBeenCalledTimes(1)
+  })
+
+  it('intersects the explicitly selected assistant without substituting the fallback', async () => {
+    stub({ ...member, departmentReadV2: true, selectedAssistantId: assistantId, departmentSnapshot: {
+      ...snapshot, assistant: { clearance: 'public' },
+      edges: [...snapshot.edges, { kind: 'assistant', id: assistantId, departmentId, expiresAt: null, clearance: 'public' }],
+    } }, { id: assistantId, clearance: 'public' })
+    const context = await resolveWorkspaceViewpoint(userId, workspaceId, assistantId)
+    expect(context?.departmentRead).toMatchObject({ assistantId, base: 'public', departments: { [departmentId]: 'public' } })
+    expect(mockQuery).toHaveBeenCalledTimes(1)
+  })
+
+  it('refuses a member removed before the nested facts read', async () => {
+    stub({ ...member, departmentReadV2: true, departmentSnapshot: { ...snapshot, member: null, edges: [] } })
+    await expect(resolveWorkspaceViewpoint(userId, workspaceId)).resolves.toBeNull()
+  })
+
+  it('fails closed if an admitted selection becomes unavailable during the facts read', async () => {
+    stub({ ...member, departmentReadV2: true, selectedAssistantId: assistantId, departmentSnapshot: snapshot })
+    await expect(resolveWorkspaceViewpoint(userId, workspaceId, assistantId)).rejects.toThrow('authority_unavailable')
   })
 })

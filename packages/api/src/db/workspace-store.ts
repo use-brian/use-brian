@@ -19,7 +19,7 @@
  */
 
 import type { PoolClient } from 'pg'
-import { loadDepartmentSnapshot } from '../context-scope/department-resolver.js'
+import { decodeDepartmentSnapshot } from '../context-scope/department-resolver.js'
 import { transferAssistant } from './assistant-transfer-admission.js'
 import { seedBuiltinPrimitiveCapabilities } from './capability-seed.js'
 import {
@@ -460,7 +460,7 @@ export async function getWorkspaceMembershipWithClearanceSystem(
   }
 }
 
-/** Current human read authority for room/session audience checks. */
+/** Current human read authority for audiences and direct workspace reads. */
 export async function getWorkspaceMembershipWithReadScopeSystem(
   userId: string,
   workspaceId: string,
@@ -469,7 +469,7 @@ export async function getWorkspaceMembershipWithReadScopeSystem(
   clearance: 'public' | 'internal' | 'confidential'
   compartments: string[] | null
   projectIds: string[] | null
-  departmentAccess?: Awaited<ReturnType<typeof loadDepartmentSnapshot>>
+  departmentAccess?: ReturnType<typeof decodeDepartmentSnapshot>
 } | null> {
   try {
     const result = await query<{
@@ -478,27 +478,33 @@ export async function getWorkspaceMembershipWithReadScopeSystem(
       clearance: 'public' | 'internal' | 'confidential'
       compartments: string[] | null
       projectIds: string[] | null
+      departmentSnapshot: unknown
     }>(
       `SELECT wm.role, wm.clearance,
               w.department_read_v2 AS "departmentReadV2",
-              effective_member_read_compartments(wm.user_id, wm.workspace_id) AS compartments,
+              CASE WHEN wm.role NOT IN ('owner','admin')
+                   THEN effective_member_read_compartments(wm.user_id, wm.workspace_id) END AS compartments,
               CASE WHEN wm.role IN ('owner','admin') THEN NULL
                    ELSE COALESCE((
                      SELECT array_agg(pm.project_id::text ORDER BY pm.project_id::text)
                        FROM workspace_project_members pm
                        JOIN workspace_projects p ON p.id = pm.project_id
                       WHERE pm.user_id = wm.user_id AND p.workspace_id = wm.workspace_id
-                   ), '{}') END AS "projectIds"
+                   ), '{}') END AS "projectIds",
+              CASE WHEN w.department_read_v2
+                   THEN read_session_department_facts(wm.workspace_id, wm.user_id, NULL) END AS "departmentSnapshot"
          FROM workspace_members wm
          JOIN workspaces w ON w.id = wm.workspace_id
         WHERE wm.workspace_id = $1 AND wm.user_id = $2`,
       [workspaceId, userId],
     )
-    const membership = result.rows[0]
-    if (!membership) return null
+    const row = result.rows[0]
+    if (!row) return null
+    const { departmentSnapshot, ...membership } = row
     const departmentAccess = membership.departmentReadV2
-      ? await loadDepartmentSnapshot(<R>(sql: string, values: unknown[]) => query<R & Record<string, unknown>>(sql, values), { workspaceId, userId, assistantId: null })
+      ? decodeDepartmentSnapshot({ workspaceId, userId, assistantId: null }, departmentSnapshot)
       : undefined
+    if (departmentAccess && departmentAccess.principal.kind !== 'user') return null
     return { ...membership, departmentAccess }
   } catch (err) {
     console.error('[workspace-store] scoped membership lookup failed:', err)
@@ -507,44 +513,9 @@ export async function getWorkspaceMembershipWithReadScopeSystem(
 }
 
 /**
- * Resolve the READ-side clearance ceiling for a turn — `min(actingMember,
- * assistant)`. This is the value to put in `AccessContext.clearance` /
- * `ToolContext.clearance` (the read-filter ceiling), NOT the write ceiling
- * (which stays `assistant.clearance` via `ToolContext.assistantClearance`).
- *
- * Closes the read-side leak where a low-clearance member read confidential
- * workspace data through a higher-clearance assistant (incident 2026-06-01):
- * the assistant operated at its own clearance for reads, ignoring the
- * member's tier. Capping reads at `min(member, assistant)` closes it with
- * ZERO lockouts (the member keeps using the assistant; only their reads are
- * bounded). See docs/architecture/platform/sensitivity.md → "Read-side clearance".
- *
- * Role bump: owner/admin are operators — effectively `confidential` (the
- * mig-153 intent: "owner/admin backfill to confidential so operators keep
- * seeing"). The column may still read `internal` for workspaces created
- * after the backfill (the default), so we bump by role rather than trust the
- * raw column, which keeps `min()` from wrongly restricting an operator.
- * Non-members (e.g. channel participants with no `workspace_members` row) get
- * `public` — most restrictive. No workspace → the assistant's own clearance
- * (no member concept).
- */
-export async function resolveReadClearanceSystem(
-  userId: string,
-  workspaceId: string | null | undefined,
-  assistantClearance: Sensitivity,
-): Promise<Sensitivity> {
-  if (!workspaceId) return assistantClearance
-  const membership = await getWorkspaceMembershipWithClearanceSystem(userId, workspaceId)
-  // Non-member (e.g. channel participant) → null → 'public' (most restrictive).
-  return effectiveReadClearance(membership?.role ?? null, membership?.clearance ?? null, assistantClearance)
-}
-
-/**
- * Pure read-ceiling computation — `min(effectiveMember, assistant)` with the
- * owner/admin role bump (see `resolveReadClearanceSystem`). Split out so
- * callers that already hold the membership row (e.g. the brain explorer) can
- * apply the bound without a second query. `role === null` (non-member) maps to
- * the most-restrictive `public`.
+ * Bound legacy read clearance by the member and assistant tiers. The
+ * owner/admin member tier is confidential. Absent membership uses public.
+ * Callers already holding the member row can apply this bound directly.
  */
 export function effectiveReadClearance(
   role: 'owner' | 'admin' | 'member' | null,
@@ -556,64 +527,6 @@ export function effectiveReadClearance(
       ? 'confidential' // operators — mig-153 intent, regardless of the stored column
       : (memberClearance ?? 'public') // member uses column; non-member → public
   return minSensitivity(effectiveMemberClearance, assistantClearance)
-}
-
-/**
- * System-level fetch of a member's role + compartment grant (the
- * non-hierarchical MLS category axis — see docs/plans/compartment-axis.md).
- * Parallels `getWorkspaceMembershipWithClearanceSystem`; kept separate so the
- * clearance read path stays untouched. Uses `query()` (no RLS) for the same
- * gate-can't-depend-on-the-RLS-it-authorizes reason. `compartments` is the
- * nullable `workspace_members.compartments` column (migration 243); `NULL`
- * means the universe grant. Returns `null` when the user is not a member.
- */
-export async function getWorkspaceMembershipWithCompartmentsSystem(
-  userId: string,
-  workspaceId: string,
-): Promise<{ role: 'owner' | 'admin' | 'member'; compartments: string[] | null } | null> {
-  try {
-    const result = await query<{
-      role: 'owner' | 'admin' | 'member'
-      compartments: string[] | null
-    }>(
-      `SELECT role, compartments
-         FROM workspace_members
-        WHERE workspace_id = $1 AND user_id = $2`,
-      [workspaceId, userId],
-    )
-    const row = result.rows[0]
-    if (!row) return null
-    return { role: row.role, compartments: row.compartments ?? null }
-  } catch (err) {
-    console.error('[workspace-store] getWorkspaceMembershipWithCompartmentsSystem failed:', err)
-    return null
-  }
-}
-
-/**
- * Resolve the READ-side compartment grant for a turn — the intersection
- * `member ∩ assistant` (the compartment analogue of
- * `resolveReadClearanceSystem`'s `min(member, assistant)`). This is the value
- * to put in `AccessContext.compartments`. Returns `string[] | null` where
- * `null` is the universe grant (predicate clause dropped). NOT yet wired at
- * entry points — the read-gate ships inert until wiring lands. See
- * docs/plans/compartment-axis.md.
- *
- * No workspace → the assistant's own grant (no member concept), mirroring the
- * clearance resolver's passthrough.
- */
-export async function resolveReadCompartmentsSystem(
-  userId: string,
-  workspaceId: string | null | undefined,
-  assistantCompartments: string[] | null,
-): Promise<string[] | null> {
-  if (!workspaceId) return assistantCompartments
-  const membership = await getWorkspaceMembershipWithCompartmentsSystem(userId, workspaceId)
-  return effectiveReadCompartments(
-    membership?.role ?? null,
-    membership?.compartments ?? null,
-    assistantCompartments,
-  )
 }
 
 /**
@@ -664,35 +577,6 @@ export function intersectCompartments(
   return a.filter((c) => bSet.has(c))
 }
 
-/**
- * Fused read-ceiling resolver — ONE `workspace_members` fetch yielding BOTH the
- * clearance ceiling (`min(member, assistant)`) and the compartment grant
- * (`member ∩ assistant`). The entry-point caller should use this instead of
- * calling `resolveReadClearanceSystem` + `resolveReadCompartmentsSystem`
- * separately (which would issue two near-identical membership queries per turn).
- * No workspace → the assistant's own ceilings (no member concept). See
- * docs/plans/compartment-axis.md.
- */
-export async function resolveReadCeilingsSystem(
-  userId: string,
-  workspaceId: string | null | undefined,
-  assistantClearance: Sensitivity,
-  assistantCompartments: string[] | null,
-  /** Lease refresh requires membership and propagates lookup failure. */
-  requireMembership = false,
-): Promise<{ clearance: Sensitivity; compartments: string[] | null }> {
-  if (!workspaceId) {
-    return { clearance: assistantClearance, compartments: assistantCompartments }
-  }
-  const membership = await getWorkspaceMembershipWithCeilingsSystem(userId, workspaceId, requireMembership)
-  if (requireMembership && !membership) throw new Error('authority_unavailable')
-  const role = membership?.role ?? null
-  return {
-    clearance: effectiveReadClearance(role, membership?.clearance ?? null, assistantClearance),
-    compartments: effectiveReadCompartments(role, membership?.compartments ?? null, assistantCompartments),
-  }
-}
-
 export type OperationMembership = {
   role: 'owner' | 'admin' | 'member'; clearance: Sensitivity;
   readCompartments: string[] | null; mutationCompartments: string[] | null; departmentReadV2?: string | null;
@@ -710,7 +594,7 @@ export function operationCeilingsFromMembership(member: OperationMembership | nu
   }
 }
 
-/** Operation-aware execution path. Keep temporary read grants out of legacy callers. */
+/** Resolve current member ceilings for reads and mutations. Temporary grants apply to reads. */
 export async function resolveOperationCeilingsSystem(
   userId: string,
   workspaceId: string | null | undefined,
@@ -737,46 +621,6 @@ export async function resolveOperationCeilingsSystem(
     // The v2 snapshot must read on the same connection (a caller's transaction
     // or single-connection pool), so the query used here travels with the flag.
     ...(member?.departmentReadV2 === 'true' ? { departmentReadV2: true, departmentQuery: authorityQuery } : {}),
-  }
-}
-
-/**
- * One membership fetch for the fused resolver — `role, clearance, compartments`
- * in a single `query()` (no RLS — the gate can't depend on the RLS it
- * authorizes, same as the per-axis fetchers it replaces).
- */
-async function getWorkspaceMembershipWithCeilingsSystem(
-  userId: string,
-  workspaceId: string,
-  propagateFailure = false,
-): Promise<{
-  role: 'owner' | 'admin' | 'member'
-  clearance: Sensitivity
-  compartments: string[] | null
-} | null> {
-  try {
-    const result = await query<{
-      role: 'owner' | 'admin' | 'member'
-      clearance: Sensitivity
-      compartments: string[] | null
-    }>(
-      `SELECT role, clearance,
-              CASE
-                WHEN team_scope_mode = 'assigned'
-                  THEN public.effective_member_team_compartments(user_id, workspace_id)
-                ELSE compartments
-              END AS compartments
-         FROM workspace_members
-        WHERE workspace_id = $1 AND user_id = $2`,
-      [workspaceId, userId],
-    )
-    const row = result.rows[0]
-    if (!row) return null
-    return { role: row.role, clearance: row.clearance, compartments: row.compartments ?? null }
-  } catch (err) {
-    console.error('[workspace-store] getWorkspaceMembershipWithCeilingsSystem failed:', err)
-    if (propagateFailure) throw err
-    return null
   }
 }
 

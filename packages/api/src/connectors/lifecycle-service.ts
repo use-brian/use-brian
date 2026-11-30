@@ -23,7 +23,7 @@ import type {
 } from '../db/connector-instance-store.js'
 import type { ConnectorGrantStore } from '../db/connector-grant-store.js'
 import type { WorkspaceToolPolicyStore } from '../db/workspace-tool-policy-store.js'
-import { listUsableWorkspaceConnectors, type UsableConnector } from './usable-connectors.js'
+import { listWorkspaceConnectorInventory, type UsableConnector } from './usable-connectors.js'
 import type { ConnectorLifecycleDrivers } from './lifecycle-drivers.js'
 import {
   cliDescriptorSourceKey,
@@ -211,18 +211,14 @@ export function createConnectorLifecycleService(options: ConnectorLifecycleServi
       personal: ConnectorInstance[]
       workspace: UsableConnector[]
     }> {
-      const [owned, workspace] = await Promise.all([
-        personal(userId),
-        workspaceId && options.grantStore
-          ? listUsableWorkspaceConnectors({
-              connectorInstanceStore: options.instanceStore,
-              connectorGrantStore: options.grantStore,
-              userId,
-              workspaceId,
-            })
-          : Promise.resolve([]),
-      ])
-      return { personal: owned, workspace }
+      if (!workspaceId || !options.grantStore) return { personal: await personal(userId), workspace: [] }
+      const inventory = await listWorkspaceConnectorInventory({
+        connectorInstanceStore: options.instanceStore,
+        connectorGrantStore: options.grantStore,
+        userId,
+        workspaceId,
+      })
+      return { personal: oldestFirst(inventory.personal), workspace: inventory.workspace }
     },
 
     async directory(userId: string) {
