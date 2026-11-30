@@ -109,7 +109,8 @@ describe('operational AUTHORING admission (real PostgreSQL)', () => {
     await pool.query("UPDATE workspace_groups SET status='archived' WHERE id=$1", [f.common.id])
     await expect(f.create({ contextGroupId: f.common.id })).rejects.toThrow()
     await pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [f.w, f.member])
-    await expect(f.create({ contextGroupId: null })).rejects.toMatchObject({ code: 'context_not_available' })
+    await expect(f.create({ contextGroupId: null })).rejects.toMatchObject({ reason: 'workflow_authority_unavailable' })
+    expect((await pool.query('SELECT id FROM workflows WHERE workspace_id=$1', [f.w])).rows).toEqual([{ id: authored.id }])
   })
   it('rechecks policy after waiting for its transaction barrier', async () => {
     const f = await fixture(), revision = await f.revision()

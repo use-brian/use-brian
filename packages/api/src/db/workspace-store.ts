@@ -336,20 +336,12 @@ export type WorkspaceStore = {
 }
 
 /**
- * Resolve the userId whose *personal* connector credentials a turn may
- * use. This always returns the workspace owner for a workspace assistant.
- * Since 2026-07-14 that identity is never *acted on* for the connector base
- * load — `injectMcpTools` suppresses owner-personal connectors for EVERY
- * workspace assistant (tools come solely from team-native instances +
- * `connector_grant` overlays; only workspace-less personal assistants
- * base-load). Falls back to `baseUserId` if lookup fails or the assistant is
- * not workspace-bound.
+ * Resolve the credential-owner identity for legacy callers. The workspace
+ * owner supplies the identity for a workspace assistant. Lookup failures
+ * and workspace-less assistants use `baseUserId`.
  *
- * NOTE: this does NOT itself enforce the workspace isolation — the gate
- * lives in `injectMcpTools`. With no workspace path relying on the
- * `scope='user'` base load anymore, fully retiring this resolver (per the
- * Stage-5 `resolveConnectorInstances` plan) is unblocked; it survives only
- * as the legacy credential-owner resolution at the call sites.
+ * The capability catalog in `mcp/catalog.ts` enforces connector isolation.
+ * Workspace assistants use workspace-owned instances and live grants.
  */
 export async function getConnectorUserId(
   baseUserId: string,

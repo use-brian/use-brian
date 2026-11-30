@@ -329,7 +329,6 @@ export function msteamsRoutes(options: MsTeamsRouteOptions): Router {
           senderName: activity.from?.name ?? null,
           text: incoming.text,
           channelMessageId: incoming.messageId ?? null,
-          postNotice: async (text) => { await adapter.sendMessage(incoming.channelId, { text }) },
         })
         return
       }
@@ -457,9 +456,6 @@ export function msteamsRoutes(options: MsTeamsRouteOptions): Router {
       crmEmailDraftStore: options.crmEmailDraftStore,
       capabilityStore: options.capabilityStore,
       hooks: {
-        async postNotice(text) {
-          await adapter.sendMessage(incoming.channelId, { text })
-        },
         ...progress.hooks,
         async onGoalAccepted(message) {
           await adapter.sendMessage(channelId, { text: message })

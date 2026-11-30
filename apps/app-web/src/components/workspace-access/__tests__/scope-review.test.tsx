@@ -223,9 +223,15 @@ describe('[COMP:app-web/scope-review] explicit administrator review path',()=>{
   })
   it('renders frozen consolidation audience evidence and expires apply while keeping cancellation',async()=>{
     vi.useFakeTimers();const saved=job();saved.action='consolidate_default';saved.expiresAt=new Date(Date.now()+100).toISOString();
-    saved.items[0].impact={version:2,descendants:[],dependents:{},consolidation:{version:1,before:{...saved.items[0].source,compartments:['old-scope']},after:{...saved.items[0].source,compartments:['frozen-default']},visibility:{visibility:'private'},audiences:[{userId:'frozen-user',assistantId:'frozen-assistant',readBefore:false,readAfter:true,editBefore:false,editAfter:false}],futureDefaultMembersWarning:'server warning'}};
+    const source=saved.items[0].source;
+    saved.items[0].impact={version:2,descendants:[],dependents:{},consolidation:{
+      version:1,before:{...source,compartments:['old-scope']},after:{...source,compartments:['frozen-default']},
+      visibility:{visibility:'private'},audiences:[{userId:'frozen-user',assistantId:'frozen-assistant',readBefore:false,readAfter:true,editBefore:false,editAfter:false}],
+      futureDefaultMembersWarning:'server warning',
+      sourceFloor:{version:1,nodes:[{...source,resourceId:'inherited-source'}],edges:[]},
+    }};
     mocks.fetch.mockResolvedValue(protectedData({...fixture(),selectedReview:saved}));await render();
-    for(const text of ['old-scope','frozen-default','frozen-user','frozen-assistant',t.scopeOnly,t.futureMembers,t.readScope,t.editScope,saved.expiresAt])expect(host.textContent).toContain(text);
+    for(const text of ['old-scope','frozen-default','frozen-user','frozen-assistant','inherited-source',t.scopeOnly,t.futureMembers,t.readScope,t.editScope,t.sourceFloor,t.floorWarning,saved.expiresAt])expect(host.textContent).toContain(text);
     let answer!:(v:boolean)=>void;mocks.confirm.mockImplementationOnce(()=>new Promise<boolean>(resolve=>{answer=resolve;}));await click(t.apply);
     await act(async()=>{vi.advanceTimersByTime(101);});expect(mocks.confirm.mock.calls[0][0].signal.aborted).toBe(true);await act(async()=>answer(true));expect(mocks.save).not.toHaveBeenCalled();
     expect(host.textContent).toContain(t.expired);await click(t.cancelReview);expect(mocks.save).toHaveBeenCalledWith('review-workspace',expect.objectContaining({type:'scope.review.cancel'}));

@@ -32,13 +32,15 @@ const input = { label: 'Fictional integration', expiresAt: '2099-01-01T00:00:00Z
   { operation: 'crm.records.read' as const, selectors: {} }, { operation: 'crm.records.write' as const, selectors: {} },
 ] }
 
-async function fixture() {
+async function fixture(extraDepartments = 0) {
   const workspaceId = randomUUID(), userId = randomUUID(), custodian = randomUUID()
   const cedar = randomUUID(), harbor = randomUUID()
+  const departments = [[cedar, 'Cedar'], [harbor, 'Harbor'],
+    ...Array.from({ length: extraDepartments }, (_, i) => [randomUUID(), `Department ${i + 1}`])]
   await owner.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text),($2::uuid,$2::text)', [userId, custodian])
   await owner.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Fictional credential workspace',$2)", [workspaceId, custodian])
   await owner.query("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'admin')", [workspaceId, custodian, userId])
-  for (const [id, name] of [[cedar, 'Cedar'], [harbor, 'Harbor']]) {
+  for (const [id, name] of departments) {
     await owner.query(`INSERT INTO workspace_groups(id,workspace_id,kind,name,created_by,compartment_key,key)
       VALUES($1::uuid,$2,'team',$3,$4,$5,$1::text)`, [id, workspaceId, name, custodian, `team:${id}`])
     await owner.query("INSERT INTO workspace_compartments(workspace_id,key,label,managed_by,managed_ref_id) VALUES($1,$2,$3,'team',$4)", [workspaceId, `team:${id}`, name, id])
@@ -53,7 +55,7 @@ async function fixture() {
       VALUES($1,$2,'person','Fictional contact','manual',$3,$4,$5,$6)`, [id, workspaceId, custodian, sensitivity, departments.map(d => `team:${d}`), privateUser])
     return id
   }
-  return { workspaceId, userId, custodian, cedar, harbor, edge, record }
+  return { workspaceId, userId, custodian, cedar, harbor, departments, edge, record }
 }
 
 describe('[COMP:api/crm-integration-auth] Departmental credential issuance and record access', () => {
@@ -324,6 +326,70 @@ describe('[COMP:api/crm-integration-auth] Departmental credential issuance and r
     expect((await owner.query("SELECT id FROM workspace_audit_log WHERE workspace_id=$1 AND event_type='crm.integration_credential_created'", [f.workspaceId])).rows).toEqual([])
     await owner.query('UPDATE workspaces SET department_read_v2=false WHERE id=$1', [f.workspaceId])
     expect(await keys.bindingOptions(f.workspaceId, f.userId)).toEqual({ mode: 'legacy', choices: [], assistants: [], validForMs: 30000 })
+  })
+
+  it('checks common assistant execution once across ten admitted departments', async () => {
+    const f = await fixture(8), assistantId = randomUUID()
+    await owner.query(`INSERT INTO assistants(id,workspace_id,name,kind,clearance,placement_department_id)
+      VALUES($1,$2,'Fictional assistant','standard','internal',$3)`, [assistantId, f.workspaceId, f.cedar])
+    await owner.query(`INSERT INTO department_owners(workspace_id,department_id,user_id,added_by)
+      VALUES($1,$2,$3,$3) ON CONFLICT DO NOTHING`, [f.workspaceId, f.cedar, f.custodian])
+    for (const [id] of f.departments) {
+      await f.edge(id)
+      await owner.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,assistant_id,clearance,origin)
+        VALUES($1,$2,'assistant',$3,'internal','store') ON CONFLICT DO NOTHING`, [f.workspaceId, id, assistantId])
+    }
+    await owner.query('UPDATE assistants SET home_department_id=$2 WHERE id=$1', [assistantId, f.cedar])
+    const statements: string[] = []
+    const isExecutionRead = (sql: string) => sql.includes('default_workspace_group_id AS "defaultWorkspaceGroupId"')
+    const executionReads = () => statements.filter(isExecutionRead)
+    let revokeBeforeExecution = false
+    const recordingPool = {
+      async connect() {
+        const client = await app.connect()
+        return {
+          async query(sql: string, values?: unknown[]) {
+            if (revokeBeforeExecution && isExecutionRead(sql)) {
+              expect(statements.filter(statement => statement.includes("set_config('app.explicit_general'"))).toHaveLength(12)
+              // A separate writer would wait on the workspace lock. Apply the
+              // normal owner command here, then restore the preview actor.
+              await applyRLSGucs(client, f.custodian)
+              await client.query("SELECT public.department_remove_edge($1,'user',$2,NULL)", [f.cedar, f.userId])
+              await applyRLSGucs(client, f.userId)
+              revokeBeforeExecution = false
+            }
+            statements.push(sql)
+            return client.query(sql, values)
+          },
+          release: () => client.release(),
+        }
+      },
+    } as unknown as pg.Pool
+    const recordingKeys = createCrmIntegrationStore(owner, recordingPool)
+    const options = { assistantId, cap: 'internal' as const }
+    const preview = await recordingKeys.bindingOptions(f.workspaceId, f.userId, options)
+    expect(preview.choices.slice(0, 2).map(choice => choice.binding)).toEqual([[f.cedar], []])
+    expect(preview.choices.slice(2).flatMap(choice => choice.binding).sort()).toEqual(f.departments.map(([id]) => id).sort())
+    expect(executionReads()).toHaveLength(1)
+
+    statements.length = 0
+    const capped = await recordingKeys.bindingOptions(f.workspaceId, f.userId, { ...options, cap: 'confidential' })
+    expect(capped.choices).toEqual([])
+    expect(executionReads()).toHaveLength(0)
+
+    const incomplete = await runWithAgentAccess({ workspaceId: f.workspaceId, userId: f.userId, clearance: 'internal', compartments: null },
+      () => recordingKeys.bindingOptions(f.workspaceId, f.userId, options))
+    expect(incomplete.choices).toEqual([])
+    expect(executionReads()).toHaveLength(0)
+
+    statements.length = 0
+    revokeBeforeExecution = true
+    const revoked = await recordingKeys.bindingOptions(f.workspaceId, f.userId, options)
+    expect(revokeBeforeExecution).toBe(false)
+    expect(revoked).toMatchObject({ choices: [], assistants: [] })
+    expect(executionReads()).toHaveLength(1)
+    await expect(keys.create(f.workspaceId, f.userId, { ...input, departmentBinding: preview.choices[0].selection }))
+      .rejects.toMatchObject({ code: 'not_authorized' })
   })
 
   it('does not let a workspace admin issue a department binding without an edge', async () => {

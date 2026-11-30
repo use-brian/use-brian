@@ -41,6 +41,34 @@ async function fixture() {
   return { workspaceId, userId, assistantId, teamId, definition }
 }
 
+async function dispatchOnSingleClient(params: Parameters<ReturnType<typeof createDbWorkflowRunStore>['createRun']>[0]) {
+  const statements: string[] = []
+  let restoreQuery: (() => void) | undefined
+  const observe = (client: PoolClient) => {
+    const original = client.query.bind(client) as (...args: unknown[]) => unknown
+    const spy = vi.spyOn(client, 'query').mockImplementation(((...args: unknown[]) => {
+      if (typeof args[0] === 'string') statements.push(args[0])
+      return original(...args)
+    }) as PoolClient['query'])
+    restoreQuery = () => spy.mockRestore()
+  }
+  pool.once('acquire', observe)
+  try {
+    const run = await createDbWorkflowRunStore().createRun(params)
+    const lock = 'SELECT id FROM workspaces WHERE id=$1 FOR UPDATE'
+    const policy = 'SELECT * FROM public.read_workspace_admission_policy($1)'
+    const begin = statements.indexOf('BEGIN')
+    expect(begin).toBeGreaterThanOrEqual(0)
+    expect(statements.slice(begin, begin + 3)).toEqual(['BEGIN', lock, policy])
+    expect(statements.filter(sql => sql === lock || sql === policy)).toEqual([lock, policy])
+    expect(statements).toContain('COMMIT')
+    return run
+  } finally {
+    pool.off('acquire', observe)
+    restoreQuery?.()
+  }
+}
+
 describe('workflow legacy authoring with the actual single shared connection', () => {
   it('REST primary lookup, canonical capture, and insertion stay on the insertion client; explicit General does not inherit defaults', async () => {
     expect(getAppPool()).toBe(pool)
@@ -106,12 +134,12 @@ describe('workflow legacy authoring with the actual single shared connection', (
       trigger: { kind: 'schedule', schedule: { type: 'once', datetime: '2099-01-01T00:00:00Z' } } }, { authoring: {
       kind: 'authenticated-workflow-rest', userId: f.userId, authSessionId: randomUUID(), captureLegacyAuthority: async () => { throw new Error('must not recapture') },
     } })
-    const jobs = createDbJobStore(), runs = createDbWorkflowRunStore()
+    const jobs = createDbJobStore()
     const [job] = await jobs.listFiringJobsForWorkflowSystem(workflow.id)
     await pool.query('UPDATE scheduled_jobs SET next_run_at=now() WHERE id=$1', [job.id])
     expect((await jobs.getDueJobs()).find(row => row.id === job.id)?.requiresScheduleClaim).toBe(true)
     const claim = (await jobs.claimDueJob!(job.id))!
-    const run = await runs.createRun({ workflowId: workflow.id, workspaceId: f.workspaceId, triggeredBy: null, triggerKind: 'schedule',
+    const run = await dispatchOnSingleClient({ workflowId: workflow.id, workspaceId: f.workspaceId, triggeredBy: null, triggerKind: 'schedule',
       scheduledJob: { id: job.id, claimId: claim.scheduleClaimId! } })
     expect(run).toMatchObject({ triggeredBy: f.userId,contextGroupId: f.teamId })
     expect((await pool.query('SELECT execution_authority FROM workflow_runs WHERE id=$1', [run.id])).rows[0].execution_authority.workflowAuthoringAuthority).toEqual(workflow.authoringAuthority)
@@ -119,6 +147,21 @@ describe('workflow legacy authoring with the actual single shared connection', (
     expect(pool.totalCount).toBe(1)
     await expect.poll(() => pool.waitingCount).toBe(0)
   }, 10_000)
+
+  it('checks and dispatches an unclaimed legacy schedule on the same connection', async () => {
+    const f = await fixture()
+    const authoringAuthority = await authority.captureAuthoringAuthoritySystem({
+      ...f, contextGroupId: null, contextProjectId: null,
+    })
+    const workflow = await createDbWorkflowStore().create({
+      userId: f.userId, workspaceId: f.workspaceId, name: 'Legacy schedule', definition: f.definition,
+      authoringAuthority, trigger: { kind: 'schedule', schedule: { type: 'once', datetime: '2099-01-01T00:00:00Z' } },
+    })
+    const run = await dispatchOnSingleClient({
+      workflowId: workflow.id, workspaceId: f.workspaceId, triggeredBy: f.userId, triggerKind: 'schedule',
+    })
+    expect(run).toMatchObject({ triggeredBy: f.userId, contextGroupId: null })
+  })
 
   it('supplied legacy consent never calls the primary resolver or recaptures authority', async () => {
     const f = await fixture()

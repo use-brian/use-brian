@@ -873,10 +873,6 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
           senderName: incoming.senderDisplay?.trim() || null,
           text: incoming.text,
           channelMessageId: incoming.messageId ?? null,
-          postNotice: async (text) => {
-            await adapter.sendMessage(incoming.channelId, { text },
-              passive.threadRoot ? { threadTs: passive.threadRoot } : undefined)
-          },
         })
       }
       return
@@ -1277,9 +1273,6 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       crmEmailDraftStore: options.crmEmailDraftStore,
       capabilityStore: options.capabilityStore,
       hooks: {
-        async postNotice(text) {
-          await adapter.sendMessage(incoming.channelId, { text }, replyTarget ? { threadTs: replyTarget } : undefined)
-        },
         async onProcessingStart() {
           statusClosed = false
           cardAttempted = false

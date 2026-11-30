@@ -1,6 +1,6 @@
 /**
- * Usable-connector resolver — the USER-facing companion to the engine's
- * `resolveConnectorInstances` (../mcp/resolve-connectors.ts).
+ * Usable-connector resolver for people configuring a workspace. The capability
+ * catalog (../mcp/catalog.ts) resolves connector bindings for assistant turns.
  *
  * Answers "which connectors can member U actually use inside workspace W?"
  * for the display + config surfaces (Studio → Connectors, the Knowledge

@@ -38,7 +38,7 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
       [integrationId, channelId, credentials, JSON.stringify({ deliveryAudienceBindings: [binding] })])
     const assistant = await findAssistantById(f.assistantId)
     if (!assistant) throw new Error('Missing actual fixture assistant')
-    const responses: string[] = [], errors: Error[] = [], notices: string[] = []
+    const responses: string[] = [], errors: Error[] = []
     let assessments = 0, mainSends = 0, authoredAtAssessment = false
     const sessionRef: { id?: string } = {}
     const usage = { inputTokens: 3, outputTokens: 2 }
@@ -70,7 +70,6 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
       async onConfirmationRequired() { throw new Error('Unexpected fixture confirmation') },
       async sendResponse(text) { responses.push(text) },
       async sendError(error) { errors.push(error) },
-      async postNotice(text) { notices.push(text) },
     }
     const message = 'Compare the fictional options using several independent sources and explain their current differences.'
     const run = () => processChannelMessage({
@@ -84,7 +83,7 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
       abortController: new AbortController(), provider, systemPrompt: 'Fictional group fixture',
       tools: new Map(), memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(), hooks, sessionRef,
     })
-    return { f, run, responses, errors, notices, sessionRef, assessments: () => assessments, mainSends: () => mainSends,
+    return { f, run, responses, errors, sessionRef, assessments: () => assessments, mainSends: () => mainSends,
       authoredAtAssessment: () => authoredAtAssessment }
   }
 
@@ -99,7 +98,6 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
       JOIN public.conversation_envelopes e ON e.session_id=s.id WHERE s.id=$1`,[current.sessionRef.id])).rows[0])
       .toEqual({effective_clearance:'internal',cap:'internal'})
     expect(current.responses).toEqual(['Fictional admitted group response'])
-    expect(current.notices).toEqual([])
     const room = (await current.f.pool.query('SELECT visibility,anchor_kind,effective_clearance FROM sessions WHERE id=$1', [current.sessionRef.id])).rows[0]
     expect(room).toMatchObject({ visibility: 'workspace', anchor_kind: 'channel', effective_clearance: 'internal' })
   })
@@ -110,7 +108,6 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
     expect(current.authoredAtAssessment()).toBe(true)
     expect(current.mainSends()).toBe(0)
     expect(current.responses).toEqual([])
-    expect(current.notices).toEqual([])
     const replies = await current.f.pool.query("SELECT id FROM session_messages WHERE session_id=$1 AND role='assistant'", [current.sessionRef.id])
     expect(replies.rows).toEqual([])
   })

@@ -226,7 +226,7 @@ describe('[COMP:brain/ingest-engine] Dispatch by routing mode', () => {
     expect(bCalls[0].fires_at.toISOString()).toBe('2026-05-14T09:00:00.000Z')
   })
 
-  it('threads the matched rule Team and Project scope through realtime and scheduled dispatch', async () => {
+  it('[COMP:brain/ingest-context] threads the matched rule Team and Project scope through realtime and scheduled dispatch', async () => {
     const teamCompartment = 'team:11111111-1111-4111-8111-111111111111'
     const projectId = '22222222-2222-4222-8222-222222222222'
     const { pipeline, calls: realtimeCalls } = makePipelineB()

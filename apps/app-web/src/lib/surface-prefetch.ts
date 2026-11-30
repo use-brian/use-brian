@@ -1109,13 +1109,6 @@ export function workspaceAccessModeCacheKey(workspaceId:string,userId:string):st
   return `${workspaceAccessCacheKey(workspaceId,userId)}:mode`;
 }
 
-export function workspaceAccessMigrationCacheKey(workspaceId:string,userId:string,kind:'list'|'plan',cursor=''):string {
-  return `${workspaceAccessCacheKey(workspaceId,userId)}:migration:${kind}:${cursor}`;
-}
-export function workspaceKnowledgeBindingCacheKey(workspaceId:string,userId:string):string {
-  return `${workspaceAccessCacheKey(workspaceId,userId)}:knowledge-bindings`;
-}
-
 export function workspaceCreationContextCacheKey(workspaceId:string,userId:string):string {return `${workspaceAccessCacheKey(workspaceId,userId)}:creation-context`;}
 
 export function connectorSetupCacheKey(workspaceId:string,userId:string,setupId:string):string{return `${workspaceAccessCacheKey(workspaceId,userId)}:connector-setup:${setupId}`;}

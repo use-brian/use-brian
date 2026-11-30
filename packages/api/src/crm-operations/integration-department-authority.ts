@@ -135,13 +135,10 @@ async function currentGrant(client: Pick<PoolClient, 'query'>, grant: Department
   }
 }
 
-/** Call under the workspace admission lock, before inserting the new key. */
-export async function admitCrmIntegrationBinding(
+async function admitIntegrationDestination(
   client: PoolClient, workspaceId: string, userId: string,
-  raw: z.input<typeof CrmIntegrationDepartmentSelectionSchema> = {}, parent?: CrmCredentialParent,
-): Promise<CrmIntegrationDepartmentBinding> {
-  if (parent) await assertCrmCredentialParent(client, parent, workspaceId, userId)
-  const selection = CrmIntegrationDepartmentSelectionSchema.parse(raw)
+  selection: z.output<typeof CrmIntegrationDepartmentSelectionSchema>,
+) {
   const empty: DepartmentReadGrant = { workspaceId, userId, assistantId: selection.assistantId ?? null,
     base: 'public', departments: {}, contextDepartment: null, binding: null, cap: selection.cap }
   let grant = await currentGrant(client, empty)
@@ -168,9 +165,20 @@ export async function admitCrmIntegrationBinding(
       || (grant.binding !== null && !grant.binding.includes(id))) throw unavailable()
   }
   if (binding.length === 0 && RANK[grant.base] < RANK[selection.cap]) throw unavailable()
-  const limits = intersectCrmIntegrationExecutionLimits(execution?.success ? execution.data : undefined,
-    await currentExecutionLimits(client, workspaceId, userId, grant.assistantId))
-  return bindingSchema.parse({ ...grant, version: 1, binding, cap: selection.cap, ...(parent ? { parent } : {}),
+  return { ...grant, version: 1 as const, binding, cap: selection.cap, execution: execution?.data }
+}
+
+/** Call under the workspace admission lock, before inserting the new key. */
+export async function admitCrmIntegrationBinding(
+  client: PoolClient, workspaceId: string, userId: string,
+  raw: z.input<typeof CrmIntegrationDepartmentSelectionSchema> = {}, parent?: CrmCredentialParent,
+): Promise<CrmIntegrationDepartmentBinding> {
+  if (parent) await assertCrmCredentialParent(client, parent, workspaceId, userId)
+  const { execution, ...admitted } = await admitIntegrationDestination(client, workspaceId, userId,
+    CrmIntegrationDepartmentSelectionSchema.parse(raw))
+  const limits = intersectCrmIntegrationExecutionLimits(execution,
+    await currentExecutionLimits(client, workspaceId, userId, admitted.assistantId))
+  return bindingSchema.parse({ ...admitted, ...(parent ? { parent } : {}),
     ...(limits ? { execution: limits } : {}) })
 }
 
@@ -194,6 +202,9 @@ export async function renewCrmIntegrationBinding(
   const ambient = currentAgentAccess()?.departmentRead
   return ambient ? intersectDepartmentReadGrants(grant, ambient) : grant
 }
+
+const bindingDenied = (error: unknown) => error instanceof WorkspaceAccessError
+  || error instanceof CrmOperationsError && error.code === 'not_authorized'
 
 /** Advisory only: every offered destination passes canonical issuance admission. */
 export async function previewCrmIntegrationBindings(
@@ -219,13 +230,22 @@ export async function previewCrmIntegrationBindings(
   const choices = []
   for (const candidate of candidates) {
     try {
-      const admitted = await admitCrmIntegrationBinding(client, workspaceId, userId, candidate)
-      choices.push({ selection: candidate, binding: admitted.binding,
-        departments: departments.filter(row => admitted.binding.includes(row.id)) })
+      const { binding } = bindingSchema.parse(await admitIntegrationDestination(client, workspaceId, userId, candidate))
+      choices.push({ selection: candidate, binding, departments: departments.filter(row => binding.includes(row.id)) })
     } catch (error) {
-      if (!(error instanceof WorkspaceAccessError) && !(error instanceof CrmOperationsError && error.code === 'not_authorized')) throw error
+      if (!bindingDenied(error)) throw error
     }
   }
-  return { mode: 'department-v2' as const, choices, assistants, validForMs: 30_000 }
+  const result = { mode: 'department-v2' as const, assistants, validForMs: 30_000 }
+  if (!choices.length) return { ...result, choices }
+  // Execution limits depend on the actor and assistant, without a destination.
+  // Revalidate at the returning boundary after all destination admissions.
+  try {
+    await currentExecutionLimits(client, workspaceId, userId, grant.assistantId)
+  } catch (error) {
+    if (!bindingDenied(error)) throw error
+    return { ...result, choices: [], assistants: assistants.filter(row => row.id !== grant.assistantId) }
+  }
+  return { ...result, choices }
 }
 

@@ -729,10 +729,6 @@ export function slackRoutes(options: SlackRouteOptions): Router {
           senderName: incoming.senderDisplay ?? null,
           text: incoming.text,
           channelMessageId: incoming.messageId ?? null,
-          postNotice: async (text) => {
-            await adapter.sendMessage(incoming.channelId, { text },
-              incoming.replyToMessageId ? { threadTs: incoming.replyToMessageId } : undefined)
-          },
         })
       }
       return
@@ -1950,9 +1946,6 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     crmEmailDraftStore: params.crmEmailDraftStore,
     capabilityStore: params.capabilityStore,
     hooks: {
-      async postNotice(text) {
-        await adapter.sendMessage(incoming.channelId, { text }, threadOpts)
-      },
       async onProcessingStart() {
         await adapter.sendStatus(incoming.channelId, 'Thinking...', statusOpts).catch(() => {})
       },

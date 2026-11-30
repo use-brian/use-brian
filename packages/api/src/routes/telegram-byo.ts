@@ -2068,7 +2068,6 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
         senderName: incoming.senderDisplay ?? null,
         text: incoming.text,
         channelMessageId: incoming.messageId ?? null,
-        postNotice: async (text) => { await adapter.sendMessage(incoming.channelId, { text }) },
       }).catch((err: unknown) => console.error('[telegram-byo] room post failed:', err))
     }
     // If the intake seam is unwired there was nothing to file, and returning
@@ -2459,9 +2458,6 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     capabilityStore: params.capabilityStore,
     voiceTranscriptionUsage,
     hooks: {
-      async postNotice(text) {
-        await adapter.sendMessage(incoming.channelId, { text })
-      },
       async onProcessingStart() {
         await adapter.sendTypingIndicator(incoming.channelId)
       },

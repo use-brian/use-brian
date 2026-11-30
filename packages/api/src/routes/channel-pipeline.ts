@@ -405,9 +405,6 @@ export type ChannelHooks = {
    */
   sendResponse(text: string, documents?: OutgoingDocument[], question?: ChannelQuestion, actions?: OutgoingAction[],
     telegramDispatch?: TelegramDispatchScope): Promise<{ channelMessageId?: string } | void>
-  /** @deprecated Legacy transport hook. Room setup never posts or prepends notices. */
-  postNotice?(text: string): Promise<void>
-
   /**
    * Called the FIRST time a session observes the budget-downgraded state.
    * Subsequent downgrade turns are suppressed by the pipeline so the chat

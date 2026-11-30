@@ -105,6 +105,20 @@ describe('workspace access modes M1 PostgreSQL foundation', () => {
       const before = await snapshot()
       const sql = (await readFile(new URL('../../../migrations/621_workspace_access_modes.sql',import.meta.url),'utf8')).replace(/^BEGIN;\s*$/m,'').replace(/^COMMIT;\s*$/m,'')
       await query(sql)
+      const guards = [
+        'admit_simple_workspace_principal', 'audit_workspace_access_mode', 'guard_workspace_access_migration',
+        'guard_workspace_access_mode', 'guard_workspace_default_package',
+      ]
+      const installed = await query(`SELECT p.proname AS name, p.prosecdef AS definer,
+        p.proowner = current_user::regrole AS owned,
+        replace(p.proconfig[1], ' ', '') AS config,
+        EXISTS(SELECT 1 FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) acl
+          WHERE acl.grantee <> p.proowner AND acl.privilege_type='EXECUTE') AS exposed
+        FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace
+        WHERE n.nspname='public' AND p.proname=ANY($1::text[]) ORDER BY p.proname`, [guards])
+      expect(installed.rows).toEqual(guards.map(name => ({
+        name, definer: true, owned: true, config: 'search_path=pg_catalog,public,pg_temp', exposed: false,
+      })))
       expect(await snapshot()).toEqual(before)
       expect(await row('SELECT access_mode,setup_state,default_department_id FROM workspace_access_policies WHERE workspace_id=$1',[f.w])).toEqual({access_mode:'departments',setup_state:'legacy',default_department_id:null})
       const fresh = await workspace()
@@ -137,6 +151,37 @@ describe('workspace access modes M1 PostgreSQL foundation', () => {
     }
     await denied(`INSERT INTO workspace_group_compartment_grants(group_id,compartment_key) VALUES($1,$2)`,[local,`team:${other}`],/access_mode_default_package_widened/)
     await denied(`DELETE FROM workspace_access_policies WHERE workspace_id=$1`,[a.w],/access_policy_delete_forbidden/)
+  })
+
+  it('audits and notifies a mode change while revision-only membership writes emit no mode audit', async () => {
+    const f = await workspace(), department = await team(f.w, f.owner), member = await user()
+    const revision = async () => Number((await row('SELECT revision FROM workspace_access_policies WHERE workspace_id=$1', [f.w])).revision)
+    const audit = async () => (await query(`SELECT policy_revision,changes FROM workspace_access_events
+      WHERE workspace_id=$1 AND kind='workspace.access_mode.set'`, [f.w])).rows
+    const before = await revision()
+    await query("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'member')", [f.w, member])
+    expect(await revision()).toBe(before + 1)
+    expect(await audit()).toEqual([])
+    await query('COMMIT')
+    await query('BEGIN')
+    const listener = new pg.Client({ connectionString: process.env.DATABASE_URL })
+    const events: unknown[] = []
+    listener.on('notification', ({ payload }) => { if (payload) events.push(JSON.parse(payload)) })
+    await listener.connect()
+    try {
+      await listener.query('LISTEN brain_events')
+      await query(`UPDATE workspace_access_policies SET access_mode='simple',default_department_id=$2 WHERE workspace_id=$1`, [f.w, department])
+      expect(await revision()).toBe(before + 2)
+      expect(await audit()).toMatchObject([{
+        policy_revision: String(before + 2),
+        changes: { before: { access_mode: 'departments' }, after: { access_mode: 'simple', default_department_id: department } },
+      }])
+      await query('COMMIT')
+      await query('BEGIN')
+      await expect.poll(() => events).toContainEqual({ workspaceId: f.w, primitive: 'workspace_config', action: 'update' })
+    } finally {
+      await listener.end()
+    }
   })
 
   it('auto-binds new shared principals without changing private ownership, clearance or Project defaults', async () => {
