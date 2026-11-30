@@ -4,6 +4,7 @@ import { query, queryWithRLS, getPool } from '../db/client.js'
 import {
   findUserById,
   getDefaultAssistant,
+  getUserAssistant,
   listAccessibleAssistants,
   updateUserTimezone,
   updateUserAvatar,
@@ -408,12 +409,11 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
   })
 
   // ── POST /api/account/telegram/link-code ────────────────────────
-  // Settings → Account → Connected accounts "Connect" flow. Mints a
-  // 6-char code bound to the user's FIRST-OWNED assistant (same rule the
-  // Mini App onramp uses — see tryLinkTelegram in routes/auth.ts). The
-  // user delivers the code via the t.me deep link (`/start <code>`) or by
-  // pasting it into the bot chat; redemption upserts the identity row, so
-  // a Telegram account already linked elsewhere MOVES to this user.
+  // Settings links through an accessible assistant and the official bot.
+  // Studio passes a workspace and channel so the code matches the installed
+  // bot's default route, even if the user owns no personal assistant.
+  // Redemption upserts the existing provider identity; it grants no new
+  // workspace access and does not change the bot installation.
   // See docs/architecture/platform/auth.md → "Linked accounts".
 
   router.post('/telegram/link-code', async (req, res) => {
@@ -427,24 +427,49 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       return
     }
 
+    const { workspaceId, channelId } = req.query
+    const scoped = workspaceId !== undefined || channelId !== undefined
+    if (scoped && (typeof workspaceId !== 'string' || !UUID_PATTERN.test(workspaceId)
+      || typeof channelId !== 'string' || !UUID_PATTERN.test(channelId))) {
+      res.status(400).json({ error: 'A valid workspace and channel are required' })
+      return
+    }
+
     try {
-      const assistantRow = await query<{ id: string }>(
-        `SELECT id FROM assistants
-         WHERE owner_user_id = $1
-         ORDER BY created_at ASC
-         LIMIT 1`,
-        [userId],
-      )
-      const assistantId = assistantRow.rows[0]?.id
-      if (!assistantId) {
-        res.status(409).json({ error: 'no_assistant' })
-        return
+      let assistantId: string | undefined
+      let botUsername: string | null
+      if (scoped) {
+        const { rows: [route] } = await queryWithRLS<{ assistantId: string; botUsername: string | null }>(
+          userId,
+          `SELECT ca.assistant_id AS "assistantId", ci.bot_username AS "botUsername"
+           FROM channels c
+           JOIN channel_integrations ci ON ci.channel_id = c.id
+           JOIN channel_assistants ca ON ca.channel_id = c.id AND ca.external_surface_id IS NULL
+           WHERE c.workspace_id = $1 AND c.id = $2
+             AND c.channel_type = 'telegram' AND c.status = 'active' AND 'chat' = ANY(c.enabled_capabilities)
+             AND ci.channel_type = 'telegram' AND ci.status = 'active'`,
+          [workspaceId, channelId],
+        )
+        const assistant = route && await getUserAssistant(userId, route.assistantId)
+        if (!route || !assistant || assistant.workspaceId !== workspaceId) {
+          res.status(404).json({ error: 'Telegram channel or default assistant unavailable' })
+          return
+        }
+        assistantId = assistant.id
+        // Never use the official bot on the Studio path. Older installs may
+        // not have a username; the user can paste the code into this bot.
+        botUsername = route.botUsername
+      } else {
+        const assistant = await getDefaultAssistant(userId) ?? (await listAccessibleAssistants(userId))[0]
+        assistantId = assistant?.id
+        if (!assistantId) {
+          res.status(409).json({ error: 'no_assistant' })
+          return
+        }
+        botUsername = await options.getTelegramBotUsername?.().catch(() => null) ?? null
       }
 
       const code = await options.linkCodeStore.create({ userId, assistantId })
-      const botUsername = options.getTelegramBotUsername
-        ? await options.getTelegramBotUsername().catch(() => null)
-        : null
       res.json({ code: code.code, expiresAt: code.expiresAt, botUsername })
     } catch (err) {
       console.error('[account] telegram link-code failed:', err)

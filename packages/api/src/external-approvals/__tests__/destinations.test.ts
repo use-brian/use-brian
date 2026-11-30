@@ -61,6 +61,21 @@ describe('[COMP:api/external-approval-destinations] conversation destination inv
   expect(inventory.destinations.find(d=>d.channelType==='slack')?.channelId).toBe('room')
   expect(inventory.destinations.find(d=>d.channelType==='telegram')?.channelId).toBe('-100:topic:42')
  })
+ it('keeps Telegram connected but unavailable when its conversation is not readable',async()=>{
+  const inventory=()=>registry.destinations({userId:u,sessionId:auth},w,a)
+  await db.query('UPDATE sessions SET visible=false WHERE id=$1',[id(41)])
+  try {
+   const blocked=await inventory()
+   expect(blocked.connections.find(c=>c.id===id(21))).toMatchObject({available:false,reason:'no_conversation'})
+   expect(blocked.destinations.some(d=>d.channelType==='telegram')).toBe(false)
+   expect(blocked.destinations.some(d=>d.sessionId===web)).toBe(true)
+  } finally {
+   await db.query('UPDATE sessions SET visible=true WHERE id=$1',[id(41)])
+  }
+  const restored=await inventory()
+  expect(restored.connections.find(c=>c.id===id(21))?.available).toBe(true)
+  expect(restored.destinations.find(d=>d.sessionId===id(41))?.channelIntegrationId).toBe(id(21))
+ })
  it('does not offer a Cloud API or non-connector WhatsApp address as deliverable',async()=>{
   const inventory=()=>registry.destinations({userId:u,sessionId:auth},w,a)
   const target=(await inventory()).destinations.find(d=>d.channelType==='whatsapp')!

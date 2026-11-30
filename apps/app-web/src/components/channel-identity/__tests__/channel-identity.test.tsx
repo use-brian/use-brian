@@ -222,6 +222,31 @@ describe("[COMP:app-web/channel-identity] API wire contracts", () => {
     expect(authFetch.mock.calls[0][1]).toEqual({ method: "POST" });
   });
 
+  it("pairs the selected Studio Telegram bot rather than the official bot", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    authFetch.mockResolvedValueOnce({ ok: true, json: async () => ({
+      code: "BYO123", expiresAt: new Date(Date.now() + 60_000).toISOString(), botUsername: "workspace_bot",
+    }) });
+    try {
+      await act(async () => root.render(
+        <I18nProvider locale="en" dict={en}>
+          <ChannelIdentityFooter channel={{ id: "ch-bot", channelType: "telegram" }} workspaceId="ws-1" initialData={empty} />
+        </I18nProvider>,
+      ));
+      await act(async () => host.querySelector("button")?.click());
+      expect(authFetch.mock.calls[0]).toEqual([
+        expect.stringContaining("/api/account/telegram/link-code?workspaceId=ws-1&channelId=ch-bot"),
+        { method: "POST" },
+      ]);
+      expect(host.querySelector("a")?.href).toBe("https://t.me/workspace_bot?start=BYO123");
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
+  });
+
   it("returns null when this installation cannot mint a code", async () => {
     authFetch.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}) });
     expect(await createChannelLinkCode(CHANNEL_IDENTITY.whatsapp.codeEndpoint!)).toBeNull();

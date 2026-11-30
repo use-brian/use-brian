@@ -194,11 +194,15 @@ export class ChannelLinkCodeError extends Error {
   }
 }
 
+export type TelegramLinkChannel = { workspaceId: string; channelId: string };
+
 /** Mint a link code. Only 503 means linking is unavailable on this installation. */
 export async function createChannelLinkCode(
   codeEndpoint: string,
+  telegramChannel?: TelegramLinkChannel,
 ): Promise<ChannelLinkCode | null> {
-  const res = await authFetch(`${API_URL}${codeEndpoint}`, { method: "POST" });
+  const scope = telegramChannel ? `?${new URLSearchParams(telegramChannel)}` : "";
+  const res = await authFetch(`${API_URL}${codeEndpoint}${scope}`, { method: "POST" });
   if (res.status === 503) return null;
   if (!res.ok) {
     const body = await res.json().catch(() => null) as { error?: string } | null;

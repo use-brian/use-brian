@@ -44,6 +44,7 @@ import {
   type ChannelEmailMatching,
   type ChannelLinkCode,
   type LinkedAccount,
+  type TelegramLinkChannel,
   type WechatBinding,
   type WechatChannelSummary,
 } from "@/lib/api/account";
@@ -71,6 +72,8 @@ export type ChannelIdentityRowProps = {
   onChanged?: () => void;
   /** Hide the channel label (the footer card already names the channel). */
   hideLabel?: boolean;
+  /** Link to the installed Telegram bot shown in Studio rather than the official bot. */
+  telegramChannel?: TelegramLinkChannel;
   /** Start in the connecting state with this code (tests / SSR). */
   initialCode?: ChannelLinkCode | null;
 };
@@ -90,6 +93,7 @@ export function ChannelIdentityRow({
   emailMatch,
   onChanged,
   hideLabel,
+  telegramChannel,
   initialCode,
 }: ChannelIdentityRowProps) {
   const t = useT();
@@ -129,7 +133,7 @@ export function ChannelIdentityRow({
     setBusy(true);
     setNotice(null);
     try {
-      const minted = await createChannelLinkCode(descriptor.codeEndpoint);
+      const minted = await createChannelLinkCode(descriptor.codeEndpoint, telegramChannel);
       if (!minted) {
         setNotice({ kind: "error", text: copy.notOnInstallation });
         return;
@@ -728,7 +732,14 @@ export function ChannelIdentityFooter({
           hideLabel
         />
       ) : (
-        <ChannelIdentityRow descriptor={descriptor} {...rowInputs(data, descriptor)} onChanged={reload} hideLabel />
+        <ChannelIdentityRow
+          key={channel.id}
+          descriptor={descriptor}
+          {...rowInputs(data, descriptor)}
+          onChanged={reload}
+          hideLabel
+          telegramChannel={descriptor.kind === "telegram" ? { workspaceId, channelId: channel.id } : undefined}
+        />
       )}
       {descriptor.scope === "channel" && data?.wechatChannels.some((c) => c.channelId === channel.id) && (
         <WechatChannelAdminSummary
