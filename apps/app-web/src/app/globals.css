@@ -2348,18 +2348,12 @@ html[data-vt-back="true"]::view-transition-new(root) {
 .claw-fade-in { animation: claw-fade-in 400ms ease-out both; }
 .claw-blink { animation: fb-pulse-soft 1.6s ease-in-out infinite; }
 
-/* Inline "Generating…" rolling feed (`ai-generating-decoration.ts`). A
-   fixed-height masked viewport under the header: the last few build-event
-   lines, newest brightest at the bottom. Each new line grows in from the
-   bottom (height 0 → one line) so the stack slides up smoothly and the oldest
-   rolls under the top fade. The height caps at the viewport, so content below
-   the indicator settles once and never jitters as lines roll. */
+/* Reserve four lines from first paint. New activity rolls inside this
+   viewport, with older lines clipped at the top. */
 .doc-ai-feed {
   --doc-ai-line-h: 1.45rem;
-  display: none;
   margin-top: 0.5rem;
-  /* ~4 lines tall; the oldest visible row sits under the top fade. */
-  max-height: calc(var(--doc-ai-line-h) * 4);
+  height: calc(var(--doc-ai-line-h) * 4);
   overflow: hidden;
   -webkit-mask-image: linear-gradient(
     to bottom,
@@ -2374,15 +2368,14 @@ html[data-vt-back="true"]::view-transition-new(root) {
     #000 46%
   );
 }
-.doc-ai-feed.is-active {
-  display: block;
-}
 .doc-ai-feed-list {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  height: 100%;
 }
 .doc-ai-feed-line {
+  flex: none;
   height: var(--doc-ai-line-h);
   line-height: var(--doc-ai-line-h);
   overflow: hidden;

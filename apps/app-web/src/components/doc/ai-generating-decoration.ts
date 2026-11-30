@@ -10,11 +10,10 @@
  * seeds streams reasoning + build steps over SSE, which `floating-chat` folds
  * into a chronological `BuildEvent[]` on the `build-activity` bus. This widget
  * subscribes to that bus and renders the **tail** of the log as a
- * height-capped, masked **rolling feed**: a fixed "Generating…" header with the
+ * fixed-height, masked **rolling feed**: a fixed "Generating…" header with the
  * last few event lines below it (newest brightest, at the bottom), each new
  * line growing in from the bottom while the oldest rolls up under a top fade.
- * The height never grows past the cap — content below the indicator settles
- * once, then stays put as lines roll inside the fixed viewport. The feed paints
+ * Space for four lines is reserved from the first paint. The feed paints
  * only while a turn `isStreaming`, so a stale prior-turn log never flashes.
  *
  * Like `doc-placeholder.ts` it contributes no nodes or marks and is toggled via
@@ -54,7 +53,7 @@ export type AiGeneratingLabels = {
 /**
  * How many newest events the feed keeps in the DOM. The viewport shows ~4
  * lines; the oldest sits under the top fade mask, so the visible window is the
- * newest line plus 2-3 history lines — the height-cap the spec asks for.
+ * newest line plus 2-3 history lines.
  */
 const FEED_MAX = 5;
 
@@ -114,7 +113,7 @@ function buildIndicator(labels: AiGeneratingLabels): {
   label.textContent = labels.generating;
   header.append(spinner, label);
 
-  // Feed — fixed-height masked viewport; hidden until the first event arrives.
+  // Keep the viewport mounted even when there are no events.
   const feed = document.createElement("div");
   feed.className = "doc-ai-feed";
   feed.setAttribute("role", "status");
@@ -141,7 +140,6 @@ function buildIndicator(labels: AiGeneratingLabels): {
         list.replaceChildren();
         rowById.clear();
       }
-      feed.classList.remove("is-active");
       return;
     }
 
@@ -159,31 +157,21 @@ function buildIndicator(labels: AiGeneratingLabels): {
 
     // Add new rows / update the advancing reasoning line, keeping DOM order
     // aligned with the window (oldest first, newest last).
-    for (const ev of visible) {
+    for (const [index, ev] of visible.entries()) {
       const text = lineText(ev.kind, ev.text);
       let el = rowById.get(ev.id);
       if (!el) {
         el = document.createElement("div");
         el.className = "doc-ai-feed-line";
         if (ev.kind === "reasoning") el.classList.add("is-reasoning");
-        el.textContent = text;
-        list.appendChild(el);
         rowById.set(ev.id, el);
-      } else {
-        if (el.textContent !== text) el.textContent = text;
-        // Moving an existing node to the end keeps order without restarting
-        // its CSS enter animation (only freshly-created nodes animate in).
-        list.appendChild(el);
       }
+      if (el.textContent !== text) el.textContent = text;
+      // Token updates should leave existing rows and their animations in place.
+      const current = list.children.item(index);
+      if (current !== el) list.insertBefore(el, current);
+      el.classList.toggle("is-newest", index === visible.length - 1);
     }
-
-    // Brighten the newest (bottom) line; dim the history above it.
-    const newestId =
-      visible.length > 0 ? visible[visible.length - 1]!.id : null;
-    for (const [id, el] of rowById) {
-      el.classList.toggle("is-newest", id === newestId);
-    }
-    feed.classList.toggle("is-active", visible.length > 0);
   }
 
   let everConnected = false;
