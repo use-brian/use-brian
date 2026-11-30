@@ -213,8 +213,6 @@ describe('[COMP:api/portable-restore] recording authority epochs',()=>{
   expect(newSource.additionalCatalogs.at(-1).scope).toMatchObject({
    functions:['fence_telegram_recording_authority_change'],tables:['telegram_recording_authority_epochs'],triggers:['telegram_recording_authority_changed'],
   })
-  expect(roster.inventory).toMatchObject({ledgerCount:837,ledgerHead:migration})
-  expect(classification.ledgerCount).toBe(837)
   expect(classification.tables.map((entry:{table:string})=>entry.table).sort()).toEqual(Object.keys(roster.tables).sort())
   expect(roster.tables.telegram_recording_authority_epochs).toMatchObject({class:'durable',rule:'F2-authority-epoch'})
   for(const table of ['channels','channel_assistants','channel_integrations'])
@@ -223,6 +221,14 @@ describe('[COMP:api/portable-restore] recording authority epochs',()=>{
 })
 
 describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
+ it('includes the personal Page publication contract at the current migration head',async()=>{
+  const {migration}=await import(new URL('installation-authentication-8362.mjs',directory).href)
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const [roster,classification]=await Promise.all([restore.loadPortableRoster(),builder.currentHeadClassification()])
+  expect(releases.hasInstallationRelease(migration)).toBe(true)
+  expect(roster.inventory).toMatchObject({ledgerCount:838,ledgerHead:migration})
+  expect(classification.ledgerCount).toBe(838)
+ })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]
