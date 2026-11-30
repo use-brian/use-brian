@@ -1304,6 +1304,17 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     channelType,
     channelId: sessionChannelId,
   })
+  const refuseUnavailableContext = async (cause: ContextNotAvailableError | 'record_unreadable' | 'room_audience_mismatch') => {
+    const diagnostic = typeof cause === 'string' ? { reason: cause } : { axis: cause.axis, reason: cause.reason }
+    // Give operators a way to distinguish the refusing gate without exposing
+    // Telegram addresses, message content, or inaccessible context to the chat.
+    console.warn(`[${channelType}] channel context unavailable`, { sessionId: session.id, ...diagnostic })
+    try {
+      await hooks.sendError(new Error(CONTEXT_NOT_AVAILABLE_MESSAGE))
+    } finally {
+      await hooks.onCleanup?.()
+    }
+  }
   const deliverResponse = hooks.sendResponse
   // Resolve credential/billing ownership before constructing execution facts.
   // It remains attribution only and never substitutes for the channel actor.
@@ -1321,11 +1332,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         integrationId:params.channelIntegrationId}
     : null
   const recordEnvelope = recordAddress ? await readVerifiedChannelEnvelope(recordAddress) : null
-  if (recordAddress && !recordEnvelope) {
-    await hooks.sendError(new Error(CONTEXT_NOT_AVAILABLE_MESSAGE))
-    await hooks.onCleanup?.()
-    return
-  }
+  if (recordAddress && !recordEnvelope) return refuseUnavailableContext('record_unreadable')
   // A provider-visible original post need not raise its own group's delivery
   // ceiling. Its exact row must nevertheless remain readable across effects.
   let currentGroupInput: (() => Promise<boolean>) | undefined
@@ -1469,17 +1476,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     executionContext = resolved.executionContext
   } catch (err) {
     if (!(err instanceof ContextNotAvailableError)) throw err
-    try {
-      await hooks.sendError(new Error(CONTEXT_NOT_AVAILABLE_MESSAGE))
-    } finally {
-      await hooks.onCleanup?.()
-    }
-    return
+    return refuseUnavailableContext(err)
   }
   if (room && audienceEnvelope?.allowed && !(await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), audienceEnvelope.ceiling))) {
-    await hooks.sendError(new Error(CONTEXT_NOT_AVAILABLE_MESSAGE))
-    await hooks.onCleanup?.()
-    return
+    return refuseUnavailableContext('room_audience_mismatch')
   }
   const providerInputId = incomingChannelMessageId ?? params.incomingMessage?.messageId
   if (room && providerInputId != null && !(await claimChannelRoomTurn({
