@@ -25,6 +25,7 @@ import type {
   PageTreeNeighborhood,
 } from '@use-brian/core/doc/page-tree-context.js'
 import type { Page } from '@use-brian/core/views/blocks.js'
+import { isDeepStrictEqual } from 'node:util'
 import type {
   BindingConfig,
   CreateDraftInput,
@@ -635,12 +636,14 @@ export function createDbSavedViewStore(
       // Snapshot the genesis prompt (migration 231). Trim + cap so a pasted
       // wall of text can't bloat the page row — the History card only previews
       // it. Empty / whitespace-only → NULL (no origin entry shown).
-      const originPromptValue = originPrompt?.trim().slice(0, 2000) || null
+      const moving = options?.provenance.kind === 'page-block-move'
+      const originPromptValue = moving ? null : originPrompt?.trim().slice(0, 2000) || null
       // Born auto-title-eligible unless the caller already supplied a real
       // title (renderPage/createSubPage pass 'user'). Migration 218.
       const origin: NameOrigin = nameOrigin ?? 'placeholder'
       let replay = false
-      const result = await withPagePlacement(workspaceId, userId, { teamspaceId, projectId, nestParentId, ...(sharedProjectId !== undefined ? { sharedProjectId } : {}) }, async (client, placement) => {
+      const result = await withPagePlacement(workspaceId, userId, { teamspaceId, projectId, nestParentId, ...(sharedProjectId !== undefined ? { sharedProjectId } : {}) }, async (client, placement, source) => {
+        if (moving && (!source || !isDeepStrictEqual(source.page, page))) throw new Error('Canonical move source changed before the copy.')
         const privateProof = options?.provenance.kind === 'research-private' ? options.provenance : null
         if (privateProof) {
           if (id !== privateProof.pageId || !(await readResearchDefaultPageSource(client, { userId,workspaceId,activityId:privateProof.activityId,requestMessageId:privateProof.requestMessageId,pageId:privateProof.pageId })).private) throw researchSourceUnavailable()
@@ -701,7 +704,7 @@ export function createDbSavedViewStore(
           entity,
           viewType,
           JSON.stringify(binding),
-          JSON.stringify(page),
+          JSON.stringify(source?.page ?? page),
           nestParentId ?? null,
           icon ?? null,
           originPromptValue,

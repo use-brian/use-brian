@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
+import { parseInternalLinkDestination } from '@use-brian/shared/desktop-links'
 import type { Page } from '@use-brian/core/views/blocks.js'
 import type { SavedViewStore } from '@use-brian/core/views/types.js'
 import type { Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
@@ -54,6 +55,37 @@ const plainCopyPage = z.object({ blocks: z.array(z.discriminatedUnion('kind', [
 
 export type LockedPageCopySource = { id: string; page: Page; version: number; name: string }
 
+// The same-audience nested transfer accepts literal authored prose and web
+// hyperlinks. It copies link labels/targets without fetching their resource.
+// Brian references, mentions, embeds and unknown node data need separate
+// source authority. Root copies retain their existing narrower contract.
+const moveWebLink = z.string().max(8192).url().refine(href => {
+  if (!URL.canParse(href)) return false
+  const url = new URL(href)
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return false
+  url.search = ''
+  url.hash = ''
+  return !parseInternalLinkDestination(url.href)
+})
+const moveText = z.object({ type: z.literal('text'), text: z.string(), marks: z.array(z.union([
+  z.object({ type: z.enum(['bold', 'italic', 'strike', 'code']) }).strict(),
+  z.object({ type: z.literal('link'), attrs: z.object({ href: moveWebLink, target: z.string().nullable().optional(),
+    rel: z.string().nullable().optional(), class: z.string().nullable().optional() }).strict() }).strict(),
+])).optional() }).strict()
+const moveParagraph = z.object({ type: z.literal('paragraph'),
+  attrs: z.object({ blockId: copyBlockId.nullable().optional() }).strict().optional(),
+  content: z.array(z.union([moveText,z.object({ type: z.literal('hardBreak') }).strict()])).optional() }).strict()
+const movePlainBlock = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('text'), id: copyBlockId, text: z.string(), variant: z.enum(['body', 'muted', 'caption']).optional() }).strict(),
+  z.object({ kind: z.literal('heading'), id: copyBlockId, text: z.string(), level: z.number().int().min(1).max(4) }).strict(),
+  z.object({ kind: z.literal('divider'), id: copyBlockId }).strict(),
+])
+const moveListBlock = z.object({
+  kind: z.enum(['bulleted_list_item', 'numbered_list_item', 'to_do', 'quote']),
+  id: copyBlockId, indent: z.number().int().optional(), checked: z.boolean().optional(),
+  richText: z.object({ type: z.literal('doc').optional(), content: z.array(moveParagraph) }).strict(),
+}).strict()
+
 /** Authored placement or canonical same-placement page copy. A source handle is
  * only a lookup: current source permissions and metadata are checked below. */
 export async function withPagePlacement<T>(
@@ -71,6 +103,11 @@ export async function withPagePlacement<T>(
     const policy = await readAdmissionPolicy(client, workspaceId)
     const placement = { ...input }
     let source: LockedPageCopySource | undefined
+    const move = options?.provenance.kind === 'page-block-move' ? options.provenance : null
+    if (move) {
+      if (move.actorId !== userId || move.parentId !== input.nestParentId) throw new WorkspaceAccessError('page_copy_destination_floor_conflict', 409)
+      copySource = { pageId: move.parentId, version: move.version }
+    }
     // Shared Project collection (project-shared-spaces.md -> "Pages"): a child
     // stays in its parent's collection; a root create names it explicitly and
     // has no teamspace. The SQL guard and RLS enforce the same rule.
@@ -89,20 +126,21 @@ export async function withPagePlacement<T>(
       if (placement.projectId === undefined) placement.projectId = placement.sharedProjectId
     }
     if (copySource) {
-      if (policy?.setupState !== 'ready') throw new WorkspaceAccessError('access_mode_setup_required', 409)
       // UPDATE lock also excludes a concurrent first documents INSERT via its
       // page FK; existing live snapshots are locked separately below. No owner
       // fallback, grant widening, or body-supplied source envelope is allowed.
-      const row = (await client.query<LockedPageCopySource & { teamspaceId: string | null; projectId: string | null; clearance: Sensitivity; anchorKey: string | null; linkedRecordingId: string | null; parentPageId: string | null }>(
-        `SELECT id,page,version,name,teamspace_id AS "teamspaceId",project_id AS "projectId",clearance,
+      const row = (await client.query<LockedPageCopySource & { createdBy: string; sharedProjectId: string | null; teamspaceId: string | null; projectId: string | null; clearance: Sensitivity; anchorKey: string | null; linkedRecordingId: string | null; parentPageId: string | null }>(
+        `SELECT id,page,version,name,created_by AS "createdBy",shared_project_id AS "sharedProjectId",teamspace_id AS "teamspaceId",project_id AS "projectId",clearance,
           anchor_key AS "anchorKey",linked_recording_id AS "linkedRecordingId",parent_page_id AS "parentPageId"
          FROM saved_views WHERE id=$1 AND workspace_id=$2
-           AND saved_view_root_operation_scope_allows(id,true) FOR UPDATE`, [copySource.pageId, workspaceId])).rows[0]
+           AND saved_view_root_operation_scope_allows(id,true) AND (NOT $3::boolean OR saved_view_edit_operation_scope_allows(id))
+           FOR UPDATE`, [copySource.pageId, workspaceId, !!move])).rows[0]
       if (!row) throw new WorkspaceAccessError('context_not_available', 404)
+      if (!move && policy?.setupState !== 'ready') throw new WorkspaceAccessError('access_mode_setup_required', 409)
       // Recordings/workflow anchors need their own current source/hold adapter.
       // saved_views itself has no canonical scope-held kind.
       if (row.anchorKey || row.linkedRecordingId || row.parentPageId) throw new WorkspaceAccessError('page_source_admission_required', 409)
-      if (input.nestParentId || (input.teamspaceId !== undefined && input.teamspaceId !== row.teamspaceId)
+      if ((!move && input.nestParentId) || (input.teamspaceId !== undefined && input.teamspaceId !== row.teamspaceId)
         || (input.projectId !== undefined && input.projectId !== row.projectId)) {
         throw new WorkspaceAccessError('page_copy_destination_floor_conflict', 409)
       }
@@ -114,15 +152,24 @@ export async function withPagePlacement<T>(
       if (source.version !== copySource.version) throw new WorkspaceAccessError('page_copy_source_changed', 409)
       // Check the actual locked live snapshot, not the stale saved_views.page
       // or the request body. Fail closed rather than stripping hidden sources.
-      const plain = plainCopyPage.safeParse(source.page)
-      if (!plain.success || !copyPlainText.safeParse(source.name).success) {
-        throw new WorkspaceAccessError('page_copy_embedded_source_admission_required', 409)
+      if (move) {
+        if (!row.teamspaceId && !row.projectId && !row.sharedProjectId && row.createdBy !== userId) throw new WorkspaceAccessError('page_copy_destination_floor_conflict', 409)
+        const ids = new Set(move.blockIds)
+        const blocks = source.page.blocks.filter(block => ids.has(block.id))
+        if (!ids.size || blocks.length !== ids.size || ids.size !== move.blockIds.length) throw new WorkspaceAccessError('page_copy_source_changed', 409)
+        if (!blocks.every(block => movePlainBlock.safeParse(block).success || moveListBlock.safeParse(block).success)) {
+          throw new WorkspaceAccessError('page_copy_embedded_source_admission_required', 409)
+        }
+        source.page = { blocks }
+      } else {
+        const plain = plainCopyPage.safeParse(source.page)
+        if (!plain.success || !copyPlainText.safeParse(source.name).success) throw new WorkspaceAccessError('page_copy_embedded_source_admission_required', 409)
+        source.page = plain.data
       }
-      source.page = plain.data
       placement.teamspaceId = row.teamspaceId
       placement.projectId = row.projectId
       const ranks = { public: 0, internal: 1, confidential: 2 }
-      if (ranks[row.clearance] > ranks[placement.clearance ?? 'internal']) placement.clearance = row.clearance
+      if (move || ranks[row.clearance] > ranks[placement.clearance ?? 'internal']) placement.clearance = row.clearance
     }
     if (policy?.setupState === 'ready') {
       if (!source && (options?.provenance.kind !== 'human-authored' || options.provenance.actorId !== userId)) {

@@ -11,12 +11,15 @@ import { createDbSavedViewStore, copySavedViewPage } from '../saved-views-store.
 import { createTeamspaceStore } from '../teamspace-store.js'
 import { runWithAgentAccess } from '../agent-access-context.js'
 import { withPagePlacement } from '../page-placement-admission.js'
+import { createDbDocPageStore } from '../doc-page-store.js'
+import { moveBlocksToSubPage } from '@use-brian/core/doc/sub-page-move.js'
+import { blocksToMarkdown } from '@use-brian/core/doc/to-markdown.js'
 
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 await assertLocalFixture()
 const pool = getPool(), store = createDbSavedViewStore()
 // local-fixture creates its non-bypass app role after running migrations.
-async function fixture(mode = 'simple', linked = true) {
+async function fixture(mode = 'simple', linked = true, ready = true) {
   const w = randomUUID(), owner = randomUUID(), group = randomUUID(), teamspace = randomUUID(), fileId = randomUUID()
   await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)', [owner])
   await pool.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Page admission',$2)", [w, owner])
@@ -25,7 +28,7 @@ async function fixture(mode = 'simple', linked = true) {
   await pool.query("INSERT INTO workspace_compartments(workspace_id,key,label,created_by,managed_by,managed_ref_id) VALUES($1,$2,'Department',$3,'team',$4)", [w, `team:${group}`, owner, group])
   // Legacy fixture intake precedes mode readiness; never forge an admission receipt.
   await pool.query("INSERT INTO workspace_files(id,workspace_id,path,name,storage_uri) VALUES($1,$2,'/source.txt','source.txt','fixture://source')", [fileId, w])
-  await pool.query("UPDATE workspace_access_policies SET access_mode=$2,setup_state='ready',default_department_id=$3 WHERE workspace_id=$1", [w, mode, group])
+  if (ready) await pool.query("UPDATE workspace_access_policies SET access_mode=$2,setup_state='ready',default_department_id=$3 WHERE workspace_id=$1", [w, mode, group])
   await pool.query("INSERT INTO teamspaces(id,workspace_id,name,sensitivity,is_default,workspace_group_id,created_by) VALUES($1,$2,'Default','internal',true,$3,$4)", [teamspace, w, linked ? group : null, owner])
   if (!linked) await pool.query('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES($1,$2)', [teamspace, owner])
   const create = (patch: Partial<Parameters<typeof store.createDraft>[0]> = {}) => store.createDraft({ userId: owner, workspaceId: w, name: 'Authored', entity: 'tasks', viewType: 'table', binding: { entity: 'tasks', viewType: 'table' }, page: { blocks: [] }, ...patch }, { provenance: { kind: 'human-authored', actorId: owner } })
@@ -55,6 +58,70 @@ async function pageCount(workspaceId: string) {
 }
 afterAll(async () => { await getAppPool().end(); await pool.end() })
 describe('authored page placement admission', () => {
+  it.each(['ready','legacy'])('[COMP:doc/sub-page-tool] moves stored blocks exactly once under %s admission', async mode => {
+    const { owner,w:workspaceId } = await fixture('simple',true,mode === 'ready')
+    const source = await store.createDraft({
+      workspaceId, userId: owner, name: 'Roadmap', entity: 'tasks', viewType: 'table', binding: { entity: 'tasks', viewType: 'table' },
+      state: 'saved', page: { blocks: [
+        { kind: 'heading', id: 'section', text: 'Review', level: 2 },
+        { kind: 'bulleted_list_item', id: 'qualifiers', indent: 0, richText: { content: [
+          { type: 'paragraph', content: [{ type: 'text', text: 'Scope: retain caveats (~40%); avoid hourly/unit confusion.' }] },
+        ] } },
+        { kind: 'bulleted_list_item', id: 'decision', richText: { type: 'doc', content: [
+          { type: 'paragraph', content: [
+            { type: 'text', text: '採用率: ~20% (+3), Q&A / 四半期. ', marks: [{ type: 'bold' }] },
+            { type: 'text', text: 'Source', marks: [{ type: 'link', attrs: { href: 'https://example.org/report?q=coverage' } }] },
+          ] },
+        ] } },
+        { kind: 'text', id: 'schedule', text: 'Meet on Tuesday.' },
+        { kind: 'text', id: 'check', text: 'Verify the result.' },
+        { kind: 'bookmark', id: 'private-ref', url: 'https://example.org/attachment' },
+      ] },
+    },{ provenance: { kind:'human-authored',actorId:owner } })
+    await pool.query("UPDATE saved_views SET clearance='confidential' WHERE id=$1",[source.id])
+    const docs = createDbDocPageStore()
+    const deps = { savedViewStore: store, docPageStore: docs }
+    const context = { workspaceId, userId: owner, assistantId: randomUUID(), sessionId: randomUUID(),
+      appId: 'use-brian', channelType: 'web', channelId: 'test', abortSignal: new AbortController().signal, userMessageText: 'Private chat note' }
+    const move = { expectedVersion: 1, blockIds: ['qualifiers','decision'], after: 'section' }
+    const { child } = await moveBlocksToSubPage(deps, context, source, 'Decision', move)
+    expect((await moveBlocksToSubPage(deps, context, source, 'Decision', move)).child.id).toBe(child.id)
+    const stored = await docs.getVersionedPage(owner, child.id)
+    expect(blocksToMarkdown(stored!.page)).toContain('採用率: \\~20% (+3), Q&A / 四半期.')
+    expect(blocksToMarkdown(stored!.page)).toContain('Scope: retain caveats (\\~40%); avoid hourly/unit confusion.')
+    expect(blocksToMarkdown(stored!.page)).toContain('[Source](https://example.org/report?q=coverage)')
+    expect(child.clearance).toBe('confidential')
+    expect(child.originPrompt).toBeNull()
+    expect(child.anchorKey).toBeNull()
+    const nested = await moveBlocksToSubPage(deps, context, child, 'Qualifiers', { expectedVersion: stored!.version, blockIds: ['qualifiers'], after: 'decision' })
+    expect(nested.document.page.blocks).toEqual([stored!.page.blocks[0]])
+
+    const parent = await docs.getVersionedPage(owner, source.id)
+    expect(parent?.page.blocks.map(b => b.id)).toEqual(['section', child.id, 'schedule', 'check', 'private-ref'])
+    const { rows: [count] } = await pool.query('SELECT count(*)::int AS n FROM saved_views WHERE nest_parent_id=$1',[source.id])
+    expect(count.n).toBe(1)
+    await expect(moveBlocksToSubPage(deps, context, source, 'Embedded material',
+      { expectedVersion: parent!.version, blockIds: ['private-ref'], after: 'section' })).rejects.toThrow()
+
+    const concurrent = { ...docs, async applyPatch(args: Parameters<typeof docs.applyPatch>[0]) {
+      await queryWithRLS(owner, 'UPDATE saved_views SET version=version+1 WHERE id=$1', [source.id])
+      return docs.applyPatch(args)
+    } }
+    const interrupted = { expectedVersion: parent!.version, blockIds: ['check'], after: 'section' }
+    await expect(moveBlocksToSubPage({ ...deps, docPageStore: concurrent }, context, source, 'Checks', interrupted)).rejects.toThrow('could not be confirmed')
+    const refreshed = await docs.getVersionedPage(owner, source.id)
+    const checks = await moveBlocksToSubPage(deps, context, source, 'Checks', { ...interrupted, expectedVersion: refreshed!.version })
+    expect(checks.document.page.blocks.map(block => block.id)).toEqual(['check'])
+    expect((await pool.query('SELECT count(*)::int n FROM saved_views WHERE nest_parent_id=$1',[source.id])).rows[0].n).toBe(2)
+    const beforeConflict = await docs.getVersionedPage(owner, source.id)
+    const changed = { ...docs, async applyPatch(args: Parameters<typeof docs.applyPatch>[0]) {
+      await queryWithRLS(owner, 'UPDATE saved_views SET page=$1 WHERE id=$2', [{ blocks: [] }, args.moveGuard!.childId])
+      return docs.applyPatch(args)
+    } }
+    await expect(moveBlocksToSubPage({ ...deps, docPageStore: changed }, context, source, 'Schedule',
+      { expectedVersion: beforeConflict!.version, blockIds: ['schedule'], after: 'section' })).rejects.toThrow('could not be confirmed')
+    expect((await docs.getVersionedPage(owner, source.id))?.page).toEqual(beforeConflict!.page)
+  })
   it('[COMP:recordings/live-page-route] authors ready live-start root and chosen-parent pages as the authenticated app-role actor', async () => {
     const role = (await getAppPool().query(`SELECT session_user,current_user,r.rolsuper,r.rolbypassrls,
       pg_get_userbyid(c.relowner)=session_user AS owns_pages

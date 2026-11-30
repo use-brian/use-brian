@@ -623,7 +623,7 @@ type SavedViewCreationOptions = {
     /** Server-only persisted research pointers, never caller-supplied authority.
      * This remains unsupported by ready-mode source-derived admission. */
     kind: 'research-private'; actorId: string; activityId: string; requestMessageId: string; pageId: string
-  }
+  } | { kind: 'page-block-move'; actorId: string; parentId: string; version: number; blockIds: string[] }
 }
 
 export type SavedViewStore = {
