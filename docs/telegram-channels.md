@@ -85,6 +85,36 @@ not durable outbound-message deduplication: an indistinguishable echoed post tha
 itself addresses the bot could still trigger a turn. This is not a general-purpose
 cross-bot provenance system.
 
+## Bot connected, but chat or external approvals unavailable
+
+A **Connected** Telegram installation does not establish a conversation. If
+Telegram replies that the chat's Team or Project context is no longer available,
+the webhook is working, but Brian refused the turn. Reconnecting the bot does
+not reset an existing conversation's context.
+
+- For a private chat, confirm that the Telegram account is linked to the Brian
+  account you intend to use. **Settings → Account → Connected accounts** shows
+  your personal identity link, not whether a bot is installed in the workspace.
+  For a workspace bot, open **Studio → Channels → your Telegram bot** and use
+  **Connect** in the account section to get a code for that bot. Send it in the
+  bot's DM. You do not need to delete the channel. A private conversation is
+  not made visible to another account just because that account is a workspace
+  admin.
+- For a group or topic, verify that the exact topic routes to the intended
+  assistant and that its approved audience still has access. For a Team or
+  Project binding, verify the user's and assistant's current access without
+  broadening it just to make the picker show a destination.
+- Operators can look for `[telegram] channel context unavailable` in API logs.
+  `record_unreadable` means the conversation record did not pass admission;
+  a Team/Project `axis` with a `reason` identifies a scope refusal;
+  `room_audience_mismatch` means the turn could not read at the room's audience.
+
+External approvals list conversations the signed-in admin can access for the
+selected assistant, not just connected bots. After the bot replies normally,
+refresh approval destinations. To use web chat instead, start a conversation
+with the **same assistant** in the **same workspace**, send a message from the
+account configuring approvals, then refresh and select the web conversation.
+
 ## Architecture and routing contract
 
 | Surface | Normalized `channelId` | Outbound routing |
