@@ -28,19 +28,21 @@ vi.mock('../../db/account-departure.js', () => ({
 vi.mock('../../db/users.js', () => ({
   findUserById: vi.fn(),
   getDefaultAssistant: vi.fn(),
+  getUserAssistant: vi.fn(),
   listAccessibleAssistants: vi.fn(),
   updateUserTimezone: vi.fn(),
 }))
 
 import { accountRoutes } from '../account.js'
 import { query, queryWithRLS, getPool } from '../../db/client.js'
-import { findUserById, getDefaultAssistant, listAccessibleAssistants, updateUserTimezone } from '../../db/users.js'
+import { findUserById, getDefaultAssistant, getUserAssistant, listAccessibleAssistants, updateUserTimezone } from '../../db/users.js'
 import { AccountTeardownBlockedError, deleteAccountFootprint } from '../../db/account-teardown.js'
 
 const mockQuery = vi.mocked(query)
 const mockQueryWithRLS = vi.mocked(queryWithRLS)
 const mockFindUserById = vi.mocked(findUserById)
 const mockGetDefaultAssistant = vi.mocked(getDefaultAssistant)
+const mockGetUserAssistant = vi.mocked(getUserAssistant)
 const mockListAccessibleAssistants = vi.mocked(listAccessibleAssistants)
 const mockTeardown = vi.mocked(deleteAccountFootprint)
 const mockUpdateUserTimezone = vi.mocked(updateUserTimezone)
@@ -195,7 +197,7 @@ describe('[COMP:api/account-route] Account routes', () => {
 
   // ── POST /telegram/link-code ─────────────────────────────────
 
-  it('mints a link code for the first-owned assistant with the bot username', async () => {
+  it('mints a link code using the canonical default assistant with the official bot username', async () => {
     const linkCodeStore = {
       create: vi.fn().mockResolvedValue({
         code: 'ABC123',
@@ -213,14 +215,14 @@ describe('[COMP:api/account-route] Account routes', () => {
       }),
       { userId: 'u_1' },
     )
-    // First-owned assistant lookup.
-    mockQuery.mockResolvedValueOnce({ rows: [{ id: 'a_first' }], rowCount: 1 } as never)
+    mockGetDefaultAssistant.mockResolvedValueOnce({ id: 'a_default' } as never)
 
     const res = await request(app).post('/api/account/telegram/link-code')
     expect(res.status).toBe(200)
     expect(res.body.code).toBe('ABC123')
     expect(res.body.botUsername).toBe('use_brian_bot')
-    expect(linkCodeStore.create).toHaveBeenCalledWith({ userId: 'u_1', assistantId: 'a_first' })
+    expect(linkCodeStore.create).toHaveBeenCalledWith({ userId: 'u_1', assistantId: 'a_default' })
+    expect(mockListAccessibleAssistants).not.toHaveBeenCalled()
   })
 
   it('degrades to botUsername null when the resolver fails', async () => {
@@ -243,15 +245,16 @@ describe('[COMP:api/account-route] Account routes', () => {
       }),
       { userId: 'u_1' },
     )
-    mockQuery.mockResolvedValueOnce({ rows: [{ id: 'a_first' }], rowCount: 1 } as never)
+    mockListAccessibleAssistants.mockResolvedValueOnce([{ id: 'a_workspace' }] as never)
 
     const res = await request(app).post('/api/account/telegram/link-code')
     expect(res.status).toBe(200)
     expect(res.body.code).toBe('XYZ789')
     expect(res.body.botUsername).toBeNull()
+    expect(linkCodeStore.create).toHaveBeenCalledWith({ userId: 'u_1', assistantId: 'a_workspace' })
   })
 
-  it('returns 409 no_assistant when the user owns no assistant', async () => {
+  it('returns 409 no_assistant when the user has no accessible assistant', async () => {
     const linkCodeStore = {
       create: vi.fn(),
       findValidCode: vi.fn(),
@@ -263,8 +266,6 @@ describe('[COMP:api/account-route] Account routes', () => {
       accountRoutes({ linkCodeStore: linkCodeStore as never }),
       { userId: 'u_1' },
     )
-    mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never)
-
     const res = await request(app).post('/api/account/telegram/link-code')
     expect(res.status).toBe(409)
     expect(res.body.error).toBe('no_assistant')
@@ -275,6 +276,51 @@ describe('[COMP:api/account-route] Account routes', () => {
     const app = createTestApp('/api/account', accountRoutes(), { userId: 'u_1' })
     const res = await request(app).post('/api/account/telegram/link-code')
     expect(res.status).toBe(503)
+  })
+
+  describe('Telegram linking from a Studio channel', () => {
+    const workspaceId = '00000000-0000-4000-a000-000000000011'
+    const channelId = '00000000-0000-4000-a000-000000000012'
+    const route = { assistantId: 'coding-agent', botUsername: 'workspace_bot' }
+    const linkCodeStore = { create: vi.fn() }
+    const getTelegramBotUsername = vi.fn()
+
+    function requestCode(scope: { workspaceId?: string; channelId?: string } = { workspaceId, channelId }) {
+      const app = createTestApp('/api/account', accountRoutes({
+        linkCodeStore: linkCodeStore as never, getTelegramBotUsername,
+      }), { userId: 'u_1' })
+      return request(app).post('/api/account/telegram/link-code').query(scope)
+    }
+
+    it('mints a code for the installed bot and its accessible default assistant', async () => {
+      mockQueryWithRLS.mockResolvedValueOnce({ rows: [route] } as never)
+      mockGetUserAssistant.mockResolvedValueOnce({ id: route.assistantId, workspaceId } as never)
+      linkCodeStore.create.mockResolvedValueOnce({ code: 'BYO123', expiresAt: new Date('2026-06-10T00:05:00Z') })
+
+      const res = await requestCode().expect(200)
+      expect(res.body).toMatchObject({ code: 'BYO123', botUsername: 'workspace_bot' })
+      expect(mockQueryWithRLS).toHaveBeenCalledWith('u_1', expect.stringContaining('ca.external_surface_id IS NULL'), [workspaceId, channelId])
+      expect(mockGetUserAssistant).toHaveBeenCalledWith('u_1', route.assistantId)
+      expect(linkCodeStore.create).toHaveBeenCalledWith({ userId: 'u_1', assistantId: route.assistantId })
+      expect(getTelegramBotUsername).not.toHaveBeenCalled()
+      expect(mockGetDefaultAssistant).not.toHaveBeenCalled()
+    })
+
+    it.each(['invisible channel', 'inaccessible assistant', 'assistant in another workspace'])('does not mint a code for %s', async (reason) => {
+      mockQueryWithRLS.mockResolvedValueOnce({ rows: reason === 'invisible channel' ? [] : [route] } as never)
+      mockGetUserAssistant.mockResolvedValueOnce(reason === 'assistant in another workspace'
+        ? { id: route.assistantId, workspaceId: channelId } as never : null)
+      await requestCode().expect(404)
+      expect(linkCodeStore.create).not.toHaveBeenCalled()
+      expect(mockGetDefaultAssistant).not.toHaveBeenCalled()
+    })
+
+    it('rejects incomplete scope without falling back to the official bot', async () => {
+      await requestCode({ workspaceId }).expect(400)
+      expect(mockQueryWithRLS).not.toHaveBeenCalled()
+      expect(linkCodeStore.create).not.toHaveBeenCalled()
+      expect(mockGetDefaultAssistant).not.toHaveBeenCalled()
+    })
   })
 
   // ── POST /slack/link-code ────────────────────────────────────
