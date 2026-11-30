@@ -40,6 +40,8 @@ const customConnectorBody = z.object({
   oauthClientId: z.string().max(2048).refine(noCrLf).optional(),
   oauthClientSecret: z.string().max(8192).refine(noCrLf).optional(),
   bearerToken: z.string().max(8192).refine(noCrLf).optional(),
+  cloudflareClientId: z.string().max(8192).refine(noCrLf).optional(),
+  cloudflareClientSecret: z.string().max(8192).refine(noCrLf).optional(),
   headerName: z.string().max(128).optional(),
   headerValue: z.string().max(8192).refine(noCrLf).optional(),
 })
@@ -86,6 +88,17 @@ function resolveCustomAuth(
       // apps/app-web/src/lib/connector-auth-form.ts.
       if (body.oauthClientId || body.oauthClientSecret) {
         return { ok: false, error: 'Both OAuth Client ID and Client Secret are required' }
+      }
+      break
+    case 'cloudflare_service_token':
+      if (body.cloudflareClientId && body.cloudflareClientSecret) {
+        return {
+          ok: true,
+          credentials: { type: 'cloudflare_service_token', clientId: body.cloudflareClientId, clientSecret: body.cloudflareClientSecret },
+        }
+      }
+      if (body.cloudflareClientId || body.cloudflareClientSecret) {
+        return { ok: false, error: 'Both Cloudflare Client ID and Client Secret are required' }
       }
       break
     case 'bearer':

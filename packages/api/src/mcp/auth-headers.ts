@@ -66,6 +66,19 @@ export function buildConnectorAuthHeaders(
       }
       return { Authorization: `Bearer ${creds.token}` }
 
+    case 'cloudflare_service_token':
+      if (
+        typeof creds.clientId !== 'string' || !isValidHeaderValue(creds.clientId) ||
+        typeof creds.clientSecret !== 'string' || !isValidHeaderValue(creds.clientSecret)
+      ) {
+        console.warn('[mcp-auth] rejected invalid Cloudflare service token credentials')
+        return {}
+      }
+      return {
+        'CF-Access-Client-Id': creds.clientId,
+        'CF-Access-Client-Secret': creds.clientSecret,
+      }
+
     case 'custom_header': {
       if (typeof creds.header !== 'string' || !isValidHeaderName(creds.header) || isReservedConnectorHeader(creds.header)) {
         console.warn('[mcp-auth] rejected invalid auth header name')

@@ -262,6 +262,7 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
        OR p.proname LIKE 'capture_native_prompt_memory_sections_%' OR p.proname LIKE 'observe_native_prompt_memory_field_%'
        OR p.proname LIKE 'read_native_memory_query_projection_%' OR p.proname IN('conversation_dag','application_native_source_edges_dispatch'))
       ORDER BY p.oid`)).rows,
+     connectorConstraints:(await client.query(`SELECT conname,pg_get_constraintdef(oid) definition,convalidated FROM pg_constraint WHERE conrelid='public.connector_instance'::regclass ORDER BY conname`)).rows,
      index:(await client.query(`SELECT pg_get_indexdef(to_regclass('public.application_field_observation_sources_by_resource')) AS definition`)).rows,
      triggers:(await client.query(`SELECT t.oid::text,pg_get_triggerdef(t.oid) definition,t.tgenabled FROM pg_trigger t WHERE t.tgrelid IN (SELECT oid FROM pg_class WHERE relnamespace='public'::regnamespace AND relname LIKE 'project_harness_%') ORDER BY t.oid`)).rows})
     const mutations=[
@@ -269,6 +270,12 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
      ['acl',`GRANT EXECUTE ON FUNCTION public.harness_execution_human(uuid,uuid) TO app_user`,'portable_successor_catalog_changed'],
      ['trigger',`ALTER TABLE public.project_harness_runs DISABLE TRIGGER harness_run_audit`,'portable_successor_catalog_changed'],
      ['unknown-prefix',`CREATE FUNCTION public.harness_execution_unreviewed() RETURNS int LANGUAGE sql AS 'SELECT 1'`,'portable_successor_unknown_catalog_object'],
+     ...(head>='8360_connector_credentials_type_cloudflare_service_token.sql'?[
+      ['connector-check-missing',`ALTER TABLE public.connector_instance DROP CONSTRAINT connector_instance_credentials_type_check`,'installation_additional_catalog_changed'],
+      ['connector-check-weakened',`ALTER TABLE public.connector_instance DROP CONSTRAINT connector_instance_credentials_type_check;
+       ALTER TABLE public.connector_instance ADD CONSTRAINT connector_instance_credentials_type_check CHECK(true)`,'installation_additional_catalog_changed'],
+      ['connector-release-receipt',`DELETE FROM public._migrations WHERE name='8360_connector_credentials_type_cloudflare_service_token.sql'`,'portable_successor_migration_tail_missing'],
+     ]:[]),
      ...(head>='8352_packed_memory_observation.sql'?[
       ['packed-memory-receiver-metadata',`ALTER FUNCTION public.capture_native_prompt_memory_sections_v2(uuid,uuid,uuid,uuid,uuid,integer,uuid,boolean,boolean,uuid) COST 101`,'installation_additional_catalog_changed'],
       ['packed-memory-private-reader-grant',`GRANT EXECUTE ON FUNCTION public.read_native_memory_query_projection_once(uuid,text[],boolean) TO app_user`,'installation_additional_catalog_changed'],

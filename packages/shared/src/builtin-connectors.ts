@@ -57,6 +57,8 @@ export type BuiltinToolGroupId =
  * client_id/client_secret pair (no runtime header is derived from it — the
  * OAuth client flow is a separate surface); `bearer` sends
  * `Authorization: Bearer <token>`; `custom_header` sends one named header.
+ * `cloudflare_service_token` sends the encrypted Cloudflare Access client ID
+ * and client secret as CF-Access-Client-Id / CF-Access-Client-Secret.
  *
  * `gcs` is a first-party storage credential — a customer service-account key
  * for bring-your-own GCS storage. `s3` is its S3-compatible sibling — a
@@ -68,7 +70,7 @@ export type BuiltinToolGroupId =
  * connector auth", docs/plans/byo-google-storage.md, and
  * docs/plans/byo-s3-storage.md.
  */
-export const CONNECTOR_AUTH_TYPES = ['none', 'oauth', 'bearer', 'custom_header', 'gcs', 's3', 'imap', 'local', 'cli'] as const
+export const CONNECTOR_AUTH_TYPES = ['none', 'oauth', 'bearer', 'custom_header', 'cloudflare_service_token', 'gcs', 's3', 'imap', 'local', 'cli'] as const
 export type ConnectorAuthType = (typeof CONNECTOR_AUTH_TYPES)[number]
 
 export type BuiltinConnectorTool = {
