@@ -118,6 +118,8 @@ export type ToolContext = {
    * always set. See docs/architecture/engine/turn-ledger.md.
    */
   turnLedger?: TurnLedger
+  /** Stamped by each queryLoop. A nested worker has its own result history. */
+  readonly queryInvocationId?: string
   appId: string
   channelType: string
   channelId: string
@@ -562,9 +564,13 @@ export type ToolResultMeta = Record<string, string | number | boolean>
 /** Inline base64 image a tool produces for the model to SEE (not just read as text). */
 export type ToolResultImage = { mimeType: string; data: string }
 
+/** Trusted local tool admission refused the call before dispatch. External JSON cannot set this key. */
+export const TOOL_DISPATCH_REFUSED = Symbol.for('@use-brian/agent-runtime/tool-dispatch-refused')
+
 export type ToolResult<T = unknown> = {
   data: T
   isError?: boolean
+  [TOOL_DISPATCH_REFUSED]?: true
   /** Public native continuation. Staging an effect is not completing it. */
   continuation?: { kind: 'approval'; approvalId: string }
   meta?: ToolResultMeta

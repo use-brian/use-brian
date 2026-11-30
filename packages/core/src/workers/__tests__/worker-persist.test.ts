@@ -14,6 +14,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest'
+import { createOrdinaryWebSearchBudget, webSearchTool } from '../../tools/base/web-search.js'
 import { createWorkerManager } from '../worker.js'
 import type { WorkerRunsStore } from '../worker.js'
 import type {
@@ -335,6 +336,51 @@ describe('[COMP:core/worker-manager-persist] rehydrate', () => {
     expect(store.completions).toHaveLength(1)
     expect(store.completions[0].runId).toBe('cccccccc-cccc-cccc-cccc-cccccccccccc')
     expect(store.completions[0].workerId).toBe('worker_7')
+  })
+
+  it('shares the resumed ordinary search balance across owned sibling workers', async () => {
+    const store = makeStore()
+    const runIds = [1, 2, 3].map(i => `${i}`.repeat(8) + '-1111-4111-8111-111111111111')
+    runIds.forEach((runId, i) => store.loadResult.push({
+      runId, workerId: `worker_${i + 1}`, status: 'running', description: 'source lookup', prompt: 'lookup',
+      researchMode: false, model: 'gemini-flash', turnCount: 1, result: null,
+      history: [{ role: 'user', content: 'Find the fictional source' }],
+    }))
+    const responses: string[] = []
+    const provider = makeFakeProvider('finished')
+    let workerCount = 0
+    provider.stream = async function* ({ messages }) {
+      yield { type: 'message_start', model: 'gemini-flash' }
+      if (messages.some(row => Array.isArray(row.content) && row.content.some(block => block.type === 'tool_result'))) {
+        responses.push(JSON.stringify(messages))
+        yield { type: 'text_delta', text: 'Finished the lookup.' }
+        yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }
+      } else {
+        const id = `lookup_${++workerCount}`
+        yield { type: 'tool_use_start', id, name: 'webSearch' }
+        yield { type: 'tool_use_delta', id, input: JSON.stringify({ query: `fictional ${id}`, provider: 'serper' }) }
+        yield { type: 'tool_use_end', id }
+        yield { type: 'message_end', stopReason: 'tool_use', usage: { inputTokens: 1, outputTokens: 1 } }
+      }
+    }
+    const tools = new Map([['webSearch', webSearchTool]])
+    const manager = createWorkerManager({ provider, model: 'gemini-flash', tools })
+    manager.setPersistence({ store, sessionId: 's1', workspaceId: 'ws1' })
+    vi.stubEnv('SERPER_API_KEY', 'fictional-test-key')
+    const outbound = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json({
+      organic: [{ title: 'Fictional reference', link: 'https://example.org/references', snippet: 'Reference' }],
+    }))
+    try {
+      const budget = createOrdinaryWebSearchBudget(undefined, 1)
+      const reserve = vi.fn(async () => true)
+      budget.setCheckpointReservation(reserve)
+      expect(await manager.rehydrate('s1', { ...ctx, ordinaryWebSearchBudget: budget }, tools, runIds.slice(0, 2)))
+        .toMatchObject({ respawned: 2 })
+      await vi.waitFor(() => expect(store.completions).toHaveLength(2))
+      expect(outbound).toHaveBeenCalledTimes(1)
+      expect(reserve).toHaveBeenCalledExactlyOnceWith(1)
+      expect(responses.filter(response => response.includes('web_search_budget_exhausted'))).toHaveLength(1)
+    } finally { outbound.mockRestore(); vi.unstubAllEnvs() }
   })
 
   it('keeps each running row on its persisted model during runtime rehydration', async () => {

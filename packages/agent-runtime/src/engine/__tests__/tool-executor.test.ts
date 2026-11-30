@@ -4,7 +4,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { z } from 'zod'
 import { createToolExecutor, renderToolResultData } from '../tool-executor.js'
 import { createLoopDetector } from '../loop-detector.js'
-import { buildTool, type Tool, type ToolContext } from '../../tools/types.js'
+import { buildTool, TOOL_DISPATCH_REFUSED, type Tool, type ToolContext } from '../../tools/types.js'
 import { EvidenceAccumulator } from '../../security/evidence.js'
 import type { ContentBlock } from '../../providers/types.js'
 import type { ConfirmationResolver, ToolConfirmationRequest } from '../../mcp/types.js'
@@ -563,6 +563,21 @@ describe('[COMP:engine/tool-executor] loop detector integration', () => {
       consecutiveFailureLimit: 5,
     })
     expect(msg).not.toMatch(/reply|user|instruction/i)
+  })
+
+  it('preserves the real failure streak across a local dispatch refusal and counts every attempt', async () => {
+    const tool = makeTool({ name: 'lookup', fn: async ({ i }) => i === 4
+      ? { data: 'local admission refusal', isError: true, [TOOL_DISPATCH_REFUSED]: true }
+      : { data: 'provider failure', isError: true } })
+    const loopDetector = createLoopDetector()
+    const executor = createToolExecutor({ tools: new Map([[tool.name, tool]]), context: ctx, loopDetector })
+    for (let i = 0; i < 7; i++) executor.addTool(`lookup-${i}`, tool.name, { i })
+    const results = (await drainResults(executor)).filter(block => block.type === 'tool_result')
+    expect(results.map(result => result.content).slice(0, 6)).toEqual([
+      'provider failure', 'provider failure', 'provider failure', 'provider failure', 'local admission refusal', 'provider failure',
+    ])
+    expect(JSON.parse(String(results[6]?.content))).toMatchObject({ code: 'tool_failure_limit' })
+    expect(loopDetector.totalToolCalls).toBe(7)
   })
 })
 

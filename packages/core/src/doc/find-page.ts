@@ -100,7 +100,7 @@ export function rankPagesByTitle(
 function capMarkdown(md: string): { markdown: string; truncated: boolean } {
   if (md.length <= FIND_PAGE_MARKDOWN_CAP) return { markdown: md, truncated: false }
   return {
-    markdown: `${md.slice(0, FIND_PAGE_MARKDOWN_CAP)}\n\n…[truncated — call findPage again with this pageId, or getSection for one section]`,
+    markdown: `${md.slice(0, FIND_PAGE_MARKDOWN_CAP)}\n\n…[Page preview truncated. A repeated read returns the same preview. Use a section read if available.]`,
     truncated: true,
   }
 }

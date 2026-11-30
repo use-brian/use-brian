@@ -547,6 +547,7 @@ describe('[COMP:api/chat-route] buildActivePageInstruction', () => {
     const out = buildActivePageInstruction({ isEmptyPage: false, isCommentThread: false })
     expect(out).toContain('`delegateDocEdit`')
     expect(out).toContain('looking at THIS')
+    expect(out).toContain('open page id and that heading’s block id')
     expect(out).toMatch(/separate new page only when.*explicitly/i)
     expect(out).not.toContain('`patchPage`')
   })

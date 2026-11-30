@@ -135,7 +135,7 @@ const EXPLANATION =
   'I checked the Example Foundry records but could not verify a specific account manager from the available sources.'
 const PRIVATE_SYSTEM_MARKER = 'PRIVATE_RUNTIME_CONTEXT_DO_NOT_EXPOSE'
 
-async function runLoop(provider: LLMProvider, stateless = false): Promise<QueryEvent[]> {
+async function runLoop(provider: LLMProvider, stateless = false, workflowRunId?: string): Promise<QueryEvent[]> {
   const events: QueryEvent[] = []
   const conversation: Message[] = [
     { role: 'system', content: 'old system row that must be excluded' },
@@ -153,7 +153,7 @@ async function runLoop(provider: LLMProvider, stateless = false): Promise<QueryE
     systemPrompt: PRIVATE_SYSTEM_MARKER,
     messages: conversation,
     tools: new Map([['echo', echoTool]]),
-    context: baseContext,
+    context: { ...baseContext, workflowRunId },
     maxTurns: 10,
     maxToolCalls: 2,
     stateless,
@@ -456,6 +456,16 @@ describe('[COMP:engine/query-loop] Isolated terminal finalization', () => {
 
     expect(finalText(events)).toBe(TOOL_BUDGET_FALLBACK_REPLY)
     expect(streamedText(events)).toBe(TOOL_BUDGET_FALLBACK_REPLY)
+  })
+
+  it.each([undefined, 'workflow-run'])('gives workflow settings advice only to an originating workflow (%s)', async (workflowRunId) => {
+    const { provider } = scriptedProvider({
+      sessionScripts: [toolUseChunks('t1'), toolUseChunks('t2')],
+      finalizerError: new Error('unavailable'),
+    })
+    const reply = finalText(await runLoop(provider, false, workflowRunId))
+    expect(reply).toContain('tool-call limit')
+    expect(reply.includes('maxToolCalls')).toBe(Boolean(workflowRunId))
   })
 
   it('fails closed when the fresh provider request throws', async () => {

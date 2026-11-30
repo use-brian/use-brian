@@ -718,6 +718,7 @@ export async function* queryLoop(options: QueryLoopOptions): AsyncGenerator<Quer
     // invoking lane's ledger, so a worker or edit-agent loop starts its own
     // child trace on the same recorder without hand-threading.
     turnLedger: options.ledger,
+    queryInvocationId: outputOwner.invocationId,
     ...(watchdog
       ? {
           abortSignal: withStallSignal(options.context.abortSignal, watchdog),
@@ -993,7 +994,7 @@ async function* queryLoopCore(
       context.abortSignal.throwIfAborted()
       await assertModelInputAuthority(context)
       context.abortSignal.throwIfAborted()
-      const text = terminalFallbackReply(stopReason)
+      const text = terminalFallbackReply(stopReason, context)
       yield { type: 'text_delta', text }
       return fallbackTerminalResponse(text)
     }
@@ -2644,33 +2645,27 @@ export const FALLBACK_REPLY =
   'Could you try again with a more specific request?'
 
 export const MAX_TURNS_FALLBACK_REPLY =
-  "I couldn't finish because this task reached its maximum turn limit. " +
-  "For a workflow, increase the step's Max turns or turn on Research mode. " +
-  'You can also split the job into smaller, focused steps and try again.'
+  "I reached the step limit before I could finish this request."
 
 export const TOOL_BUDGET_FALLBACK_REPLY =
-  "I couldn't finish because this task reached its maximum tool-call limit. " +
-  'For a workflow, turn on Research mode or ask Brian to raise maxToolCalls. ' +
-  'You can also split the job into smaller, focused steps and try again.'
+  "I reached the tool-call limit before I could finish this request."
 
 export const TOOL_FAILURE_FALLBACK_REPLY =
-  "I couldn't finish because a tool kept failing. " +
-  "Check the workflow step's tool or connector configuration, " +
-  'or split the job into smaller, focused steps and try again.'
+  "I stopped before finishing because a tool kept failing."
 
 /**
  * The model-authored finalizer is best-effort, but its fallback diagnosis is
  * host-owned. Preserve the structural stop reason so a malformed finalizer
  * never turns a known execution cutoff into an unexplained generic retry.
  */
-function terminalFallbackReply(stopReason: TerminalStopReason): string {
+function terminalFallbackReply(stopReason: TerminalStopReason, context: ToolContext): string {
   switch (stopReason.code) {
     case 'max_turns':
-      return MAX_TURNS_FALLBACK_REPLY
+      return context.workflowRunId ? MAX_TURNS_FALLBACK_REPLY + ' Increase the workflow step’s Max turns setting or enable Research mode.' : MAX_TURNS_FALLBACK_REPLY
     case 'tool_budget_exhausted':
-      return TOOL_BUDGET_FALLBACK_REPLY
+      return context.workflowRunId ? TOOL_BUDGET_FALLBACK_REPLY + ' For this workflow step, enable Research mode or ask Brian to raise maxToolCalls.' : TOOL_BUDGET_FALLBACK_REPLY
     case 'tool_failure_limit':
-      return TOOL_FAILURE_FALLBACK_REPLY
+      return context.workflowRunId ? TOOL_FAILURE_FALLBACK_REPLY + ' Check the workflow step’s tool or connector configuration.' : TOOL_FAILURE_FALLBACK_REPLY
     case 'terminal_tool_turn':
       return FALLBACK_REPLY
   }
@@ -2998,7 +2993,7 @@ async function* finalizeTerminalResponse(params: {
     console.error('[query-loop] isolated terminal finalizer failed; using static fallback:', err)
   }
 
-  const fallbackReply = terminalFallbackReply(params.stopReason)
+  const fallbackReply = terminalFallbackReply(params.stopReason, params.context)
   const fallback = fallbackTerminalResponse(fallbackReply)
   yield { type: 'text_delta', text: fallbackReply }
   return fallback

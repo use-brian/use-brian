@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
+  createChatSearchCheckpoint,
   runSessionResume,
   type SessionResumeDeps,
   type SessionResumeReplay,
@@ -71,6 +72,7 @@ function makeApproval(overrides: Partial<PendingApproval> = {}): PendingApproval
 function makeStubResumeStore(point: SessionResumePoint | null) {
   return {
     create: vi.fn(),
+    reserveWebSearchQueries: vi.fn(),
     getBySessionId: vi.fn(),
     getByApprovalId: vi.fn().mockResolvedValue(point),
     deleteBySessionId: vi.fn().mockResolvedValue(true),
@@ -270,5 +272,27 @@ describe('[COMP:brain/session-resume-worker] runSessionResume', () => {
     expect(outcome.status).toBe('skipped')
     expect((outcome as { reason: string }).reason).toContain('superseded')
     expect(replay).not.toHaveBeenCalled()
+  })
+})
+
+describe('[COMP:api/session-resume-store] live checkpoint ownership', () => {
+  it.each([true, false])('charges only a checkpoint created by this turn (previous approval owned: %s)', async ownsFirst => {
+    const live = createChatSearchCheckpoint(() => false)
+    const store = makeStubResumeStore(SAMPLE_POINT)
+    const writes = vi.spyOn(store, 'create').mockResolvedValue(SAMPLE_POINT)
+    const reserve = vi.spyOn(store, 'reserveWebSearchQueries').mockResolvedValue(true)
+    const checkpoint = { ...SAMPLE_POINT, workerRunIds: [], startingAccessCeiling: STARTING_ACCESS }
+    if (ownsFirst) await live.write(store, checkpoint)
+    // The table keeps exactly one row per session until the turn completes.
+    await live.write(store, { ...checkpoint, approvalId: 'app-2' })
+    const send = vi.fn(async () => ({ data: 'source' }))
+    await live.budget.dispatch({ query: 'fictional topic' }, {
+      assistantId: 'a', userId: 'u', sessionId: SAMPLE_POINT.sessionId, appId: 'Use Brian',
+      channelType: 'web', channelId: 'c', abortSignal: new AbortController().signal,
+    }, send)
+    expect(writes).toHaveBeenLastCalledWith(expect.objectContaining({ approvalId: 'app-2', webSearchAllowance: 4 }))
+    expect(send).toHaveBeenCalledTimes(ownsFirst ? 1 : 0)
+    if (ownsFirst) expect(reserve).toHaveBeenCalledWith(SAMPLE_POINT.sessionId, SAMPLE_POINT.approvalId, 1)
+    else expect(reserve).not.toHaveBeenCalled()
   })
 })

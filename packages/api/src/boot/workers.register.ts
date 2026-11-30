@@ -116,6 +116,7 @@ export async function registerWorkers(scope: WorkersScope) {
     .catch((err) => console.error('[boot] deferred confirmation cleanup failed:', err))
 
   const sessionResumeReplay = createSessionResumeReplay({
+    sessionResumeStore,
     configuredProviders,
     provider,
     resolveWorkspaceCustomLlm,

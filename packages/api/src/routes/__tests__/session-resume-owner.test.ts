@@ -173,6 +173,21 @@ describe('[COMP:brain/session-resume-worker] complete resume turn ownership', ()
     expect(mocks.usage).toHaveBeenCalledWith(expect.objectContaining({userId:'workspace-payer',actorUserId:session.userId,triggerKey:'session_resume'}))
     expect(held).toBeNull()
   })
+  it.each([
+    { checkpoint: {}, remaining: 0 },
+    { checkpoint: { selectedTier: 'research' }, remaining: undefined },
+    { checkpoint: { webSearchAllowance: 'research' as const }, remaining: undefined },
+    { checkpoint: { webSearchAllowance: 2, selectedTier: 'research' }, remaining: 2 },
+  ])('restores the verified search route and executes the approved action with $checkpoint', async ({ checkpoint, remaining }) => {
+    const observed: Array<number | undefined> = []
+    const probe = buildTool({ name: 'fixtureSend', description: 'Approved fixture action', inputSchema: z.object({ value: z.string() }),
+      async execute(_input, context) { observed.push(context.ordinaryWebSearchBudget?.snapshot()); return { data: 'Approved work completed' } } })
+    expect(await replay({ tools: new Map([[probe.name, probe]]),
+      sessionResumeStore: { reserveWebSearchQueries: async () => true } })(params(checkpoint))).toBe('completed')
+    expect(observed).toEqual([remaining])
+    expect(JSON.stringify(providerRequests[0]?.messages)).toContain('Approved work completed')
+  })
+
   it('prepares and runs on its canonical session_resume execution with the accepted Brief, as every lane does', async () => {
     const contexts:Array<import('@use-brian/agent-runtime/tools/types.js').ToolContext>=[], configs:Array<Record<string,unknown>>=[]
     const probe=buildTool({name:'fixtureSend', description:'Fictional approved action', inputSchema:z.object({value:z.string()}),

@@ -1,7 +1,7 @@
 import { debugDocumentFlow } from './document-flow-debug.js'
 import {toolInputTextProblem} from './rejected-tool-input.js'
 import { missingToolCapability } from '../tools/capability-gate.js'
-import type { Tool, ToolContext, ToolResult, ToolResultMeta } from '../tools/types.js'
+import { TOOL_DISPATCH_REFUSED, type Tool, type ToolContext, type ToolResult, type ToolResultMeta } from '../tools/types.js'
 import type { ContentBlock } from '../providers/types.js'
 import type { LoopDetector, LoopAction } from './loop-detector.js'
 import { FAIL_STREAK_LIMIT } from './loop-detector.js'
@@ -1025,9 +1025,11 @@ export function createToolExecutor(options: ToolExecutorOptions) {
       }
       t.meta = { ...result.meta, outputTruncated: debugTruncated }
       t.status = 'completed'
-      // Feed the consecutive-failure breaker with this real outcome (a tool may
-      // signal a soft failure via result.isError without throwing).
-      options.loopDetector.recordOutcome(t.name, result.isError === true)
+      // A locally refused attempt already counted against the total limit.
+      // Preserve the preceding run of real outcomes until another call executes.
+      if (result[TOOL_DISPATCH_REFUSED] !== true) {
+        options.loopDetector.recordOutcome(t.name, result.isError === true)
+      }
     } catch (err) {
       debugDocumentFlow('tool_completion', { toolName: t.name, sessionId: options.context.sessionId, error: true, timeout: timeoutController.signal.aborted, aborted: mergedSignal.aborted })
       if (timer) clearTimeout(timer)

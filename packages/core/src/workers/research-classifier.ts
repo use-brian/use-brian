@@ -29,6 +29,8 @@ import type {
   DecisionResponse,
 } from '../decisions/index.js'
 
+const SINGLE_SOURCE_GUIDANCE = 'Locating, summarizing, or applying one named article, video, or document is ordinary chat. If the source is ambiguous, ask for the link. Applying earlier findings to a page also stays ordinary unless the user requests new evidence.'
+
 const CLASSIFIER_SYSTEM_PROMPT = `You are an isolated research-assessment worker. Decide whether the current request needs fresh multi-source investigation and choose the smallest sufficient effort.
 Return JSON only. No explanation.
 
@@ -39,6 +41,7 @@ Input is JSON with:
 Use recentConversation to resolve whether currentMessage is a follow-up. A follow-up that only explains, reframes, or strategizes material already discussed is OFF.
 A follow-up that needs NEW evidence, source verification or a new comparison can be ON.
 Assess the current evidence need, not whether the word research appears.
+${SINGLE_SOURCE_GUIDANCE}
 
 Research mode is ON when the request needs MULTI-SOURCE INVESTIGATION — multi-source web synthesis,
 comparative analysis across products / papers / events, in-depth competitive scans, structured
@@ -186,9 +189,9 @@ export function detectOperateSiteIntent(message: string): boolean {
 
 const RESEARCH_OPERATION = {
   id: 'research.intent',
-  version: '2',
+  version: '4',
   stateVersion: '1',
-  questionVersion: '2',
+  questionVersion: '4',
 } as const
 
 function primaryResearchResult(response: DecisionResponse): ResearchClassifyResult | null {
@@ -332,7 +335,7 @@ async function classifyResearchIntentCurrent(
       llm: { provider, modelId: model },
       request: {
         runId: options.runId ?? `research-intent-${Date.now()}`,
-        operation: combined ? { ...RESEARCH_OPERATION, version: '3', stateVersion: '2', questionVersion: '3' } : RESEARCH_OPERATION,
+        operation: combined ? { ...RESEARCH_OPERATION, version: '5', stateVersion: '2', questionVersion: '5' } : RESEARCH_OPERATION,
         state: { currentMessage: message, recentConversation, ...(combined ? { tools: selection?.catalog ?? [] } : {}) },
         assertInputAuthority: options.assertInputAuthority,
         signal: options.signal,
@@ -341,7 +344,7 @@ async function classifyResearchIntentCurrent(
           id: 'intent',
           prompt: (combined ? CLASSIFIER_SYSTEM_PROMPT.replace('Return JSON only. No explanation.', 'Answer the intent choice question; do not output a separate JSON object.') + '\n' : '') + 'Assess fresh evidence needs using recent dialogue. Existing-context explanation is ordinary; new evidence can require research even in a short follow-up. Choose the smallest sufficient research effort. One named site is a site operation.',
           options: [
-            { value: 'ordinary', description: 'Normal request or contextual follow-up' },
+            { value: 'ordinary', description: 'Normal request or contextual follow-up. ' + SINGLE_SOURCE_GUIDANCE },
             { value: 'research_focused', description: 'Narrow multi-source investigation: two angles, one wave' },
             { value: 'research', description: 'Standard multi-source comparison: three workers, two waves' },
             { value: 'research_deep', description: 'Broad, exhaustive or conflicting evidence: five workers, four waves' },

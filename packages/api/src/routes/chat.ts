@@ -92,6 +92,7 @@ import { prepareSlashCommand, resolveNativeSlashCommand, buildSlashCommandBlock,
 import { COORDINATOR_BASE_ADDENDUM, COORDINATOR_RESEARCH_ADDENDUM } from '@use-brian/core/system-prompt.js'
 import { parsePresentedDocumentInput, type PresentedDocumentInput } from '@use-brian/core/tools/base/present-document.js'
 import { runPreflight, buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { createOrdinaryWebSearchBudget } from '@use-brian/core/tools/base/web-search.js'
 import { detectOperateSiteIntent } from '@use-brian/core/workers/research-classifier.js'
 import { latestWorkflowProposalReceipt } from '@use-brian/core/workflow/tools.js'
 import { AttachmentCollector } from '@use-brian/core/workspace-files/attachments.js'
@@ -228,7 +229,7 @@ import type { DeferredConfirmationStore } from '../db/deferred-confirmation-stor
 import type { JobStore } from '@use-brian/core/scheduling/types.js'
 import type { PendingApprovalsStore, ApprovalKind } from '../db/pending-approvals-store.js'
 import { appendDecisionEvent } from '../db/decision-event-store.js'
-import type { SessionResumeStore } from '../db/session-resume-store.js'
+import type { CreateSessionResumePointParams, SessionResumePoint, SessionResumeStore } from '../db/session-resume-store.js'
 import type { WorkspaceSkillStore } from '../db/skill-store.js'
 import { createUpdateViewedSkillTool, workspaceSkillRevision } from '../skills/update-viewed-skill-tool.js'
 import { deploymentCapabilities } from '../edition.js'
@@ -1262,7 +1263,8 @@ export function buildActivePageInstruction(args: {
     'finished result. The user is looking at THIS page, so tell the isolated editor to ' +
     'organize, rewrite, or extend it in place — even when they paste raw notes and ask you ' +
     'to "create" or "structure" something from them. Request a separate new page only when ' +
-    'the user explicitly asks for one.' +
+    'the user explicitly asks for one. If the requested destination is a heading in this outline, ' +
+    'pass the open page id and that heading’s block id to the editor. Page title search does not find headings.' +
     (args.isCommentThread
       ? ' This turn is a comment-thread reply anchored to this page, so the request is ' +
         'about this page — the brief must require an in-place edit.'
@@ -1879,6 +1881,25 @@ async function generateTitle(provider: LLMProvider, messages: Message[], model: 
 //   packages/api/migrations/124_session_resume_points.sql
 // ─────────────────────────────────────────────────────────────────────
 
+export function createChatSearchCheckpoint(isResearch: () => boolean) {
+  const budget = createOrdinaryWebSearchBudget(isResearch)
+  const turnApprovals = new Set<string>()
+  function write(store: SessionResumeStore, params: CreateSessionResumePointParams) {
+    const research = isResearch()
+    turnApprovals.add(params.approvalId)
+    const checkpoint = store.create({ ...params, webSearchAllowance: research ? 'research' : budget.snapshot() })
+    // A worker can search while the insert is in flight. Install this guard
+    // synchronously, then debit whichever of this turn's approvals owns the row.
+    if (!research) budget.setCheckpointReservation(async queries => {
+      const point = await checkpoint
+      if (point.sessionId !== params.sessionId || !turnApprovals.has(point.approvalId)) return false
+      return store.reserveWebSearchQueries(point.sessionId, point.approvalId, queries)
+    })
+    return checkpoint
+  }
+  return { budget, write }
+}
+
 /** Resolved approval outcome handed to a replay callback. */
 export type ResumeReplayApprovalStatus = 'approved' | 'rejected' | 'expired'
 
@@ -1896,6 +1917,7 @@ export type ResumeReplayParams = {
   selectedTier?: string
   selectedLegacyByo?: boolean
   selectedMeteredModel?: string
+  webSearchAllowance?: SessionResumePoint['webSearchAllowance']
   /** Exact durable worker runs captured with this suspension checkpoint. */
   workerRunIds?: string[]
   /** Pinned original authoring/security principal for durable replay. */
@@ -2020,6 +2042,7 @@ export async function runSessionResume(
       ...(point.selectedTier ? { selectedTier: point.selectedTier } : {}),
       ...(point.selectedLegacyByo !== undefined ? { selectedLegacyByo: point.selectedLegacyByo } : {}),
       ...(point.selectedMeteredModel ? { selectedMeteredModel: point.selectedMeteredModel } : {}),
+      ...(point.webSearchAllowance !== undefined ? { webSearchAllowance: point.webSearchAllowance } : {}),
       ...(point.workerRunIds !== undefined ? { workerRunIds: point.workerRunIds } : {}),
       ...(point.startingAccessCeiling ? { startingAccessCeiling: point.startingAccessCeiling } : {}),
       approvalStatus: approval.status,
@@ -2328,6 +2351,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     //   - undefined   → adaptive: run the research-intent classifier (mig 196 phase)
     //                    and let it decide. Same downstream effect as 'research'.
     let researchMode = requestedMode === 'research'
+    const searchCheckpoint = programmatic ? undefined : createChatSearchCheckpoint(() => researchMode)
+    const ordinaryWebSearchBudget = searchCheckpoint?.budget
     let assessedResearchEffort: ResearchEffort = 'deep'
 
     // Text, ordinary files, or staged recordings may independently start a
@@ -7170,6 +7195,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                   scopeAccumulator,
                   abortSignal: abortController.signal,
                   requestTools: preflightTools,
+                  ordinaryWebSearchBudget,
                 },
                 // A local preflight worker is real COGS, separate from splitter
                 // overhead and the main-loop owner's cumulative response charge.
@@ -7591,6 +7617,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // The turn's user message — doc page-creation tools snapshot it
             // as the new page's `origin_prompt` (the History "first prompt").
             userMessageId: storedUserMsg.id,
+            ordinaryWebSearchBudget,
             userMessageText:
               typeof message === 'string' && message.trim() ? message.trim() : undefined,
             currentTurnAttachmentIds,
@@ -7711,8 +7738,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                 sessionId: session.id,
                 toolCallId: event.toolCallId,
               })
-              if (!programmatic && options.sessionResumeStore) {
-                options.sessionResumeStore.create({
+              if (searchCheckpoint && options.sessionResumeStore) {
+                searchCheckpoint.write(options.sessionResumeStore, {
                   sessionId: session.id,
                   approvalId: event.approvalId,
                   suspendedToolName: event.toolName,
@@ -8361,9 +8388,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // replay the suspended tool after a Cloud Run restart. Best-
             // effort — a failed checkpoint write degrades to Path A
             // (in-memory only) rather than blocking the user.
-            if (!programmatic && options.sessionResumeStore) {
+            if (searchCheckpoint && options.sessionResumeStore) {
               try {
-                await authority.execute(() => options.sessionResumeStore!.create({
+                await authority.execute(() => searchCheckpoint.write(options.sessionResumeStore!, {
                   sessionId: session.id,
                   approvalId: event.approvalId,
                   suspendedToolName: event.toolName,

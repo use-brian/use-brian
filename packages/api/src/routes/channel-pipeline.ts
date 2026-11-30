@@ -67,6 +67,7 @@ import {
   buildWorkflowSlashCommandBlock,
 } from '@use-brian/core/skills/slash-command.js'
 import { runPreflight, buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { createOrdinaryWebSearchBudget } from '@use-brian/core/tools/base/web-search.js'
 import { latestWorkflowProposalReceipt } from '@use-brian/core/workflow/tools.js'
 import { AttachmentCollector } from '@use-brian/core/workspace-files/attachments.js'
 import { buildWorkspaceFilesContext, selectWorkspaceFilesContextRows } from '@use-brian/core/workspace-files/context-builder.js'
@@ -1859,6 +1860,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   // Tier budget (chat-route parity) — research mode gets 100/100. Other
   // tiers inherit the queryLoop defaults via `null`.
   const tierBudget = chatTierBudget({ model: logicalModel, researchMode: modelAlias === 'research' })
+  let channelResearchActive = modelAlias === 'research'
+  const ordinaryWebSearchBudget = createOrdinaryWebSearchBudget(() => channelResearchActive)
 
   // v2 (brain_extraction_v2_enabled): per-turn regex pattern extraction
   // retired. Channel-side facts (Slack / Telegram / Feishu-Lark / WhatsApp) now land
@@ -2408,6 +2411,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       attribution: backgroundUsageAttribution, signal: abortController.signal, measure: timing.time,
     })
     const adaptiveResearchActive = routing.route.research.active
+    channelResearchActive ||= adaptiveResearchActive
     // The routed native topic publishes its annotation now, as the sequential
     // classifier did; a legacy turn keeps the routed classification.
     const topic = routing.topic
@@ -2987,6 +2991,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
               providerKeySource: backgroundUsageAttribution.providerKeySource },
             abortSignal: abortController.signal,
             requestTools: preflightTools,
+            ordinaryWebSearchBudget,
             activeCapabilities,
             sensitivity: sensitivityAccumulator,
             compartmentAccumulator,
@@ -3258,6 +3263,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         ...executionToolContext(executionContext, { appId: 'Use Brian' }),
         channelSessionId: sessionChannelId,
         taskAuthority,
+        ordinaryWebSearchBudget,
         workerRuntime: customLlmRuntime
           ? {
               provider: customLlmRuntime.provider,
