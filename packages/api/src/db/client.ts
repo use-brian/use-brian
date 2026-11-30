@@ -513,10 +513,16 @@ export async function applyRLSGucs(
   client: pg.PoolClient,
   userId: string,
   verifiedAssistantId?: string,
+  options?: { statementTimeoutMs: number },
 ): Promise<void> {
   const settings = rlsGucSettings(userId, verifiedAssistantId)
-  await client.query('SELECT set_config(setting.name, setting.value, true) FROM unnest($1::text[], $2::text[]) AS setting(name, value)',
-    [settings.map(([name]) => name), settings.map(([, value]) => value)])
+  const names = settings.map(([name]) => name)
+  const values = settings.map(([, value]) => value)
+  if (options) {
+    names.push('statement_timeout')
+    values.push(`${options.statementTimeoutMs}ms`)
+  }
+  await client.query('SELECT set_config(setting.name, setting.value, true) FROM unnest($1::text[], $2::text[]) AS setting(name, value)', [names, values])
 }
 
 /** Verified host context for a transaction or a single implicit-transaction read. */

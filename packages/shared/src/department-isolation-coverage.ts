@@ -80,6 +80,7 @@ export const DEPARTMENT_ISOLATION_SUITES: readonly DepartmentIsolationSuite[] = 
     'src/db/__tests__/compartment-enforcement.integration.test.ts','src/db/__tests__/context-scope-schema.integration.test.ts',
     'src/context-scope/__tests__/department-execution.integration.test.ts',
     'src/routes/__tests__/custom-connectors.integration.test.ts',
+    'src/routes/__tests__/scoped-detail-read.integration.test.ts',
     'src/routes/__tests__/assistant-connector-contract.integration.test.ts']},
   {id:'workflow-authority',packageDir:'packages/api',integration:true,testFiles:[
     'src/context-scope/__tests__/workflow-authority.integration.test.ts',

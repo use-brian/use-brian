@@ -689,6 +689,16 @@ export async function updateSelfEntityAttributes(params: {
   return toEntity(merged.rows[0])
 }
 
+function entityPointReadPredicate(ctx: AccessContext) {
+  const access = buildAccessPredicate(ctx, { startIdx: 3 })
+  return {
+    sql: `valid_from <= COALESCE($2::timestamptz, now())
+      AND (valid_to IS NULL OR valid_to > COALESCE($2::timestamptz, now()))
+      AND ${access.sql}`,
+    params: access.params,
+  }
+}
+
 export async function getEntityById(
   ctx: AccessContext,
   id: string,
@@ -697,18 +707,32 @@ export async function getEntityById(
 ): Promise<EntityRecord | null> {
   // WU-4.2b: universal projection (workspace + visibility-double +
   // optional clearance) gates cross-workspace UUID lookups.
-  const ap = buildAccessPredicate(ctx, { startIdx: 3 })
+  const ap = entityPointReadPredicate(ctx)
   const sql = `SELECT ${FULL_SELECT} FROM entities
-     WHERE id = $1
-       AND valid_from <= COALESCE($2::timestamptz, now())
-       AND (valid_to IS NULL OR valid_to > COALESCE($2::timestamptz, now()))
-       AND ${ap.sql}`
+     WHERE id = $1 AND ${ap.sql}`
   const values = [id, opts.asOf ?? null, ...ap.params]
   const result = transactionClient
     ? await transactionClient.query<EntityRow>(sql, values)
     : await queryWithRLS<EntityRow>(ctx.userId, sql, values)
   if (result.rows.length === 0) return null
   return toEntity(result.rows[0])
+}
+
+async function getEntityDisplayNamesById(
+  ctx: AccessContext,
+  ids: readonly string[],
+): Promise<Map<string, string>> {
+  const distinctIds = [...new Set(ids)]
+  if (distinctIds.length === 0) return new Map()
+
+  const ap = entityPointReadPredicate(ctx)
+  const result = await queryWithRLS<Pick<EntityRow, 'id' | 'displayName'>>(
+    ctx.userId,
+    `SELECT id, display_name AS "displayName" FROM entities
+      WHERE id = ANY($1::uuid[]) AND ${ap.sql}`,
+    [distinctIds, null, ...ap.params],
+  )
+  return new Map(result.rows.map(({ id, displayName }) => [id, displayName]))
 }
 
 /**
@@ -2477,10 +2501,13 @@ export async function promoteEntityToCrm(
  * @param deps.entityLinks  Required for the `getEntity` rollup
  *                          (edge summary + embedded edges).
  */
-export function createDbEntitiesStore(deps: { entityLinks: EntityLinksStore }): EntityStore {
+export function createDbEntitiesStore(deps: { entityLinks: EntityLinksStore }): EntityStore & {
+  getDisplayNamesById: typeof getEntityDisplayNamesById
+} {
   return {
     create: (params) => createEntity(params),
     getById: (ctx, id, opts) => getEntityById(ctx, id, opts ?? {}),
+    getDisplayNamesById: getEntityDisplayNamesById,
     findByName: (ctx, displayName, opts) =>
       findEntityByName(ctx, displayName, opts ?? {}),
     findByNameSystem: (actorUserId, workspaceId, displayName, opts) =>

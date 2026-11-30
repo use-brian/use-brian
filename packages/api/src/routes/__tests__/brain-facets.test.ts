@@ -20,7 +20,7 @@ vi.mock('../../db/client.js', () => ({
 
 import { brainRoutes } from '../brain.js'
 import { query } from '../../db/client.js'
-import type { EntityLinksStore, EntityStore } from '@use-brian/core/entities/types.js'
+import type { EntityLinksStore } from '@use-brian/core/entities/types.js'
 import type { RetrievalStore, SearchResultRow } from '@use-brian/core/retrieval/types.js'
 
 const mockQuery = vi.mocked(query)
@@ -32,18 +32,12 @@ const assistantRow = {
   rowCount: 1,
 } as never
 
-function makeEntityStore(): EntityStore {
+function makeEntityStore(): Parameters<typeof brainRoutes>[0]['entitiesStore'] {
   return {
-    create: vi.fn(),
-    getById: vi.fn(),
-    findByName: vi.fn(),
-    findByNameSystem: vi.fn(),
-    findByCanonicalId: vi.fn(),
-    findByCanonicalIdSystem: vi.fn(),
+    getDisplayNamesById: vi.fn(),
     listForWorkspace: vi.fn(),
-    update: vi.fn(),
     getEntity: vi.fn(),
-  } as unknown as EntityStore
+  }
 }
 
 function makeEntityLinksStore(): EntityLinksStore {

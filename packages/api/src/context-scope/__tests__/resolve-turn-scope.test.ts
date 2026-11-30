@@ -92,6 +92,7 @@ function store(overrides: Partial<ContextScopeStore> = {}): ContextScopeStore {
       defaultProjectId: null,
     }),
     getTeamSystem: vi.fn().mockResolvedValue(team()),
+    getTeamSummary: vi.fn(),
     getProjectSystem: vi.fn().mockResolvedValue(project()),
     getProjectDetail: vi.fn(),
     listTeams: vi.fn(),

@@ -2,6 +2,7 @@ import { createMemory } from '../../db/memories.js'
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { getAppPool, getPool, queryWithRLS } from '../../db/client.js'
+import { chatDatabaseTimingSnapshot, withChatDatabaseTiming } from '../../db/chat-database-timing.js'
 import { createSearchAdapters, readSearchItem } from '../adapters.js'
 import * as searchDb from '../database.js'
 import { createWorkspaceSearchService } from '../service.js'
@@ -130,6 +131,96 @@ describe('[COMP:search/workspace-service] Real PostgreSQL search authority and s
     expect(await read()).toMatchObject({id,text:'',target:{type:'office',id,family:'document'}})
   })
 
+  it('uses four driver round trips per active family and skips exhausted families on uneven pages', async () => {
+    const f = await fixture()
+    const tasks = await q(`INSERT INTO tasks(workspace_id,title,created_by_user_id)
+      SELECT $1,'needle ' || n,$2 FROM generate_series(1,7) AS n RETURNING id`, [f.workspaceId,f.userId])
+    const workflow = await q(`INSERT INTO workflows(workspace_id,created_by,name,definition)
+      VALUES($1,$2,'needle','{}') RETURNING id`, [f.workspaceId,f.userId])
+    const workflowKey = `workflow:${workflow.rows[0].id}`
+
+    // Establish each connection and finish its sentinel query before counting.
+    const app = getAppPool()
+    const clients = await Promise.all(Array.from({ length: 8 }, () => app.connect()))
+    try { await Promise.all(clients.map(client => client.query('SELECT 1'))) }
+    finally { clients.forEach(client => client.release()) }
+
+    let cursor: string | undefined
+    const keys: string[] = []
+    for (const activeFamilies of [8,2,2]) {
+      const { page, timing } = await withChatDatabaseTiming(async () => {
+        const page = await search(f, { q: 'needle', limit: 3, cursor })
+        return { page, timing: chatDatabaseTimingSnapshot() }
+      })
+      expect(timing.db_app_checkout_count).toBe(activeFamilies)
+      expect(timing.db_app_query_count).toBe(activeFamilies * 4)
+      expect(page.completeness).toBe('complete')
+      keys.push(...page.items.map(item => item.key))
+      cursor = page.nextCursor ?? undefined
+    }
+    expect(keys[0]).toBe(workflowKey)
+    expect([...keys].sort()).toEqual([workflowKey, ...tasks.rows.map(({ id }) => `task:${id}`)].sort())
+    expect(cursor).toBeUndefined()
+  })
+
+  it('rechecks active and point-read authority and detects a newly pending Office revision during pagination', async () => {
+    const f = await fixture()
+    const department = randomUUID(), key = `team:${department}`
+    await q(`INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key)
+      VALUES($1,$2,'Fixture department',$3,'team',$1::uuid::text,$4)`, [department,f.workspaceId,f.other,key])
+    await q(`INSERT INTO workspace_compartments(workspace_id,key,label,created_by,managed_by,managed_ref_id)
+      VALUES($1,$2,'Fixture department',$3,'team',$4)`, [f.workspaceId,key,f.other,department])
+    await q(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin)
+      VALUES($1,$2,'user',$3,'confidential','store')`, [f.workspaceId,department,f.userId])
+    const tasks = await q(`INSERT INTO tasks(workspace_id,title,sensitivity,compartments,created_by_user_id)
+      VALUES($1,'needle','internal','{}',$2),($1,'needle next','internal','{}',$2),
+        ($1,'needle confidential','confidential',$3,$2) RETURNING id`, [f.workspaceId,f.userId,[key]])
+    const [firstId,nextId,revokedId] = tasks.rows.map(row => row.id)
+    const insertOffice = (title: string) => q(`INSERT INTO office_artifacts(workspace_id,family,title,creator_user_id,owner_user_id,capability_version,sensitivity)
+      VALUES($1,'document',$2,$3,$3,1,'internal') RETURNING id`, [f.workspaceId,title,f.userId])
+    const ready = await insertOffice('needle')
+    await projectAll()
+    const first = await search(f, { q: 'needle', limit: 2 })
+    expect(first.items.map(item => item.id)).toEqual([ready.rows[0].id, firstId])
+    expect(first.completeness).toBe('complete')
+    const read = () => readSearchItem(f, 'tasks', `task:${revokedId}`, new AbortController().signal)
+    expect(await read()).toMatchObject({ id: revokedId })
+
+    await q('DELETE FROM department_edges WHERE department_id=$1 AND user_id=$2', [department,f.userId])
+    const office = await insertOffice('needle Office')
+    const second = await search(f, { q: 'needle', limit: 1, cursor: first.nextCursor! })
+    expect(second.items.map(item => item.id)).toEqual([nextId])
+    expect(second).toMatchObject({ completeness: 'partial', unavailableFamilies: ['office'] })
+    expect(await read()).toBeNull()
+
+    await projectAll()
+    const last = await search(f, { q: 'needle', limit: 1, cursor: second.nextCursor! })
+    expect(last.items.map(item => item.id)).toEqual([office.rows[0].id])
+    expect(last).toMatchObject({ completeness: 'complete', nextCursor: null, unavailableFamilies: [] })
+  })
+
+  it('applies current actor and read-only timeout together and keeps an independently timed-out family partial', async () => {
+    const f = await fixture()
+    const signal = new AbortController().signal
+    expect(await searchDb.searchDatabase(f, signal, `SELECT current_setting('app.current_user_id') AS actor,
+      current_setting('transaction_read_only') AS read_only, current_setting('statement_timeout') AS timeout`, []))
+      .toEqual([{ actor: f.userId, read_only: 'on', timeout: '1500ms' }])
+    await q(`INSERT INTO tasks(workspace_id,title,created_by_user_id) VALUES($1,'needle',$2)`, [f.workspaceId,f.userId])
+    let failure: unknown
+    const slow = createWorkspaceSearchService({ ...sources, files: async input => {
+      await searchDb.searchDatabase(input, input.signal, 'SELECT pg_sleep($1)', [5]).catch(error => {
+        failure = error
+        throw error
+      })
+      return []
+    } })
+    const result = await slow(f, { q: 'needle' })
+    expect(result.items).toMatchObject([{ kind: 'tasks' }])
+    expect(result).toMatchObject({ completeness: 'partial', unavailableFamilies: ['files'] })
+    expect(result.nextCursor).toBeTruthy()
+    expect(failure).toMatchObject({ code: '57014' })
+  })
+
   it('searches extracted file text and recording transcripts once per canonical artifact',async()=>{
     const f=await fixture()
     const file=(await q(`INSERT INTO workspace_files(workspace_id,name,path,storage_uri,created_by_user_id,user_id)
@@ -255,22 +346,8 @@ describe('[COMP:search/workspace-service] Real PostgreSQL search authority and s
     expect(await run(f,'office')).toEqual([])
   })
 
-  it('enumerates stable real source pages without repeats and ranks Unicode/CJK titles ahead of body matches',async()=>{
-    const f=await fixture(),expected:string[]=[]
-    for(let i=0;i<17;i++) {
-      expected.push((await q("INSERT INTO tasks(workspace_id,title,created_by_user_id) VALUES($1,$2,$3) RETURNING id",[f.workspaceId,`needle ${i}`,f.userId])).rows[0].id)
-      expected.push((await q("INSERT INTO workflows(workspace_id,created_by,name,definition) VALUES($1,$2,$3,'{}') RETURNING id",[f.workspaceId,f.userId,`needle ${i}`])).rows[0].id)
-    }
-    const actual:string[]=[]
-    let cursor:string|undefined
-    do {
-      const page=await search(f,{q:'needle',limit:5,cursor})
-      expect(page.completeness).toBe('complete')
-      actual.push(...page.items.map(item=>item.id))
-      cursor=page.nextCursor??undefined
-      expect(actual.length).toBeLessThanOrEqual(expected.length)
-    } while(cursor)
-    expect(actual.sort()).toEqual(expected.sort())
+  it('ranks Unicode/CJK titles ahead of body matches',async()=>{
+    const f=await fixture()
     await q(`INSERT INTO tasks(workspace_id,title,attributes,created_by_user_id)
       VALUES($1,'ＡＴＬＡＳ','{}',$2),($1,'季度產品計劃','{}',$2),($1,'A weak suggestion','{"description":"產品"}',$2)`,[f.workspaceId,f.userId])
     expect((await run(f,'tasks','atlas'))[0]?.match).toBe('exact')

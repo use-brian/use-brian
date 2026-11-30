@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { createHmac } from 'node:crypto'
+import { describe, expect, it, vi } from 'vitest'
 import { WORKSPACE_SEARCH_FAMILIES, classifyWorkspaceSearchMatch, type WorkspaceSearchFamily } from '@use-brian/shared'
 import { createWorkspaceSearchService, compareSearchCandidates, parseSearchRequest, type SearchAdapter, type SearchAdapters, type SearchCandidate } from '../service.js'
 
@@ -53,6 +54,67 @@ describe('[COMP:search/workspace-service] Workspace lexical search', () => {
     await expect(search(scope, { q: 'Atlas', cursor: `${cursor}x` })).rejects.toThrow()
     expect(Buffer.from(cursor.split('.')[0]!, 'base64url').toString()).not.toContain('Atlas')
     expect((await search(scope, { q: ' ＡＴＬＡＳ ', cursor })).items[0]?.id).toBe('2')
+  })
+
+  it('reads legacy cursors and skips only fully consumed families on subsequent complete pages', async () => {
+    const key = Buffer.from('legacy fixture key')
+    const sign = (value: string) => createHmac('sha256', key).update(value).digest('base64url')
+    const binding = sign(JSON.stringify([scope.userId, scope.workspaceId, 'atlas', null, 1]))
+    const payload = Buffer.from(JSON.stringify({ version: 1, binding, offsets: { pages: 1 } })).toString('base64url')
+    const data = {
+      pages: [candidate('1'), candidate('2'), candidate('3')],
+      tasks: [candidate('1', 'tasks')],
+    }
+    const sources = adapters(data)
+    const pages = vi.spyOn(sources, 'pages')
+    const tasks = vi.spyOn(sources, 'tasks')
+    const files = vi.spyOn(sources, 'files')
+    const office = vi.spyOn(sources, 'office')
+    const search = createWorkspaceSearchService(sources, { key })
+
+    const second = await search(scope, { q: 'Atlas', limit: 1, cursor: `${payload}.${sign(payload)}` })
+    expect(second.items.map(item => item.key)).toEqual(['pages:2'])
+    expect(files).toHaveBeenCalledOnce()
+    expect(tasks).toHaveBeenCalledOnce()
+
+    data.pages.push(candidate('4'))
+    const third = await search(scope, { q: 'Atlas', limit: 2, cursor: second.nextCursor! })
+    expect(third.items.map(item => item.key)).toEqual(['pages:3', 'pages:4'])
+    expect(files).toHaveBeenCalledOnce()
+    expect(tasks).toHaveBeenCalledTimes(2)
+
+    const last = await search(scope, { q: 'Atlas', limit: 1, cursor: third.nextCursor! })
+    expect(last.items.map(item => item.key)).toEqual(['tasks:1'])
+    expect(last.nextCursor).toBeNull()
+    expect(pages).toHaveBeenCalledTimes(2)
+    expect(tasks).toHaveBeenCalledTimes(3)
+    expect(office).toHaveBeenCalledTimes(3)
+  })
+
+  it('retries unavailable families from their last offsets and rediscovers exhausted families on a fresh search', async () => {
+    const data = { tasks: [candidate('1', 'tasks'), candidate('2', 'tasks')], pages: [] as SearchCandidate[] }
+    const sources = adapters(data)
+    const files = vi.spyOn(sources, 'files').mockRejectedValueOnce(new Error('fixture unavailable'))
+    const pages = vi.spyOn(sources, 'pages')
+    const tasks = vi.spyOn(sources, 'tasks')
+    const search = createWorkspaceSearchService(sources)
+    const first = await search(scope, { q: 'Atlas', limit: 1 })
+    expect(first).toMatchObject({ completeness: 'partial', unavailableFamilies: ['files'] })
+
+    data.tasks.push(candidate('3', 'tasks'))
+    const second = await search(scope, { q: 'Atlas', limit: 1, cursor: first.nextCursor! })
+    expect(second.items.map(item => item.key)).toEqual(['tasks:2'])
+    expect(second.completeness).toBe('complete')
+    expect(pages).toHaveBeenCalledTimes(2)
+    expect(files).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 0 }))
+    expect(tasks).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 1 }))
+
+    data.pages.push(candidate('1'))
+    const last = await search(scope, { q: 'Atlas', limit: 1, cursor: second.nextCursor! })
+    expect(last.items.map(item => item.key)).toEqual(['tasks:3'])
+    expect(pages).toHaveBeenCalledTimes(2)
+    expect(files).toHaveBeenCalledTimes(2)
+    expect((await search(scope, { q: 'Atlas' })).items.map(item => item.key)).toContain('pages:1')
   })
 
   it('bounds failed or non-cooperative sources, cancels work and keeps successful results partial', async () => {

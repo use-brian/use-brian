@@ -15,8 +15,7 @@ export async function searchDatabase<T extends QueryResultRow>(scope: SearchScop
   signal.addEventListener('abort', abort, { once: true })
   try {
     await client.query('BEGIN READ ONLY')
-    await applyRLSGucs(client, scope.userId)
-    await client.query("SET LOCAL statement_timeout = '1500ms'")
+    await applyRLSGucs(client, scope.userId, undefined, { statementTimeoutMs: 1500 })
     const result = await client.query<T>(sql, values)
     await client.query('COMMIT')
     return result.rows

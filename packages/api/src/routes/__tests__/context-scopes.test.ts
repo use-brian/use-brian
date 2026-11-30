@@ -53,6 +53,7 @@ function makeApp(role: 'owner' | 'admin' | 'member' | null = 'owner', opts: { de
     }),
   } as unknown as WorkspaceGroupStore
   const contextStore = {
+    getTeamSummary: vi.fn().mockResolvedValue(null),
     listTeams: vi.fn().mockResolvedValue([]),
     listProjects: vi.fn().mockResolvedValue([]),
     getTeamSystem: vi.fn().mockResolvedValue({
@@ -187,16 +188,30 @@ describe('[COMP:api/context-scope-routes] Teams and Projects REST contract', () 
   })
 
   it('updates Team metadata through the first-class registry route', async () => {
-    const { app, groupStore,executeAccessCommand } = makeApp('admin')
-    vi.mocked(groupStore.listGroups).mockResolvedValueOnce([{id:GID,workspaceId:WID,kind:'team',name:'Finance',color:'#334455'}] as never)
+    const { app, contextStore, executeAccessCommand } = makeApp('admin')
+    vi.mocked(contextStore.getTeamSummary).mockResolvedValueOnce({ id: GID, name: 'Finance', color: '#334455' } as never)
     const response = await request(app)
       .patch(`/api/workspaces/${WID}/groups/${GID}`).set(reviewHeaders)
       .send({ name: 'Finance', description: 'Close and reporting', color: '#334455' })
     expect(response.status).toBe(200)
     expect(response.body.group).toMatchObject({ id: GID, name: 'Finance', color: '#334455' })
+    expect(contextStore.getTeamSummary).toHaveBeenCalledWith('user-1', WID, GID)
     expect(executeAccessCommand).toHaveBeenCalledWith(WID,'user-1', {
       type:'department.update',teamId:GID,name: 'Finance', description: 'Close and reporting', color: '#334455',
     },{type:'access.command.apply',reviewId:reviewHeaders['X-Brian-Access-Review-Id'],payloadHash:reviewHeaders['X-Brian-Access-Review-Hash']})
+  })
+
+  it('reads the created Team by the applied subject ID and omits a missing projection', async () => {
+    const { app, contextStore, executeAccessCommand } = makeApp('admin')
+    const input = { name: 'Finance', key: 'finance' }
+    const created = { id: GID, ...input }
+    vi.mocked(contextStore.getTeamSummary).mockResolvedValueOnce(created as never)
+    const create = () => request(app).post(`/api/workspaces/${WID}/groups`).set(reviewHeaders).send(input)
+    expect((await create().expect(201)).body).toEqual({ group: created })
+    expect(contextStore.getTeamSummary).toHaveBeenCalledWith('user-1', WID, GID)
+    executeAccessCommand.mockResolvedValueOnce({ appliedCommand: { subjectId: undefined } } as never)
+    expect((await create().expect(201)).body).toEqual({})
+    expect(contextStore.getTeamSummary).toHaveBeenCalledTimes(1)
   })
 
   it('reads bounded project content as a member and rejects invalid query shape', async () => {

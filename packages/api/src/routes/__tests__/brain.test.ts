@@ -21,7 +21,6 @@ import type {
   EntityLinksStore,
   EntityRecord,
   EntityRollup,
-  EntityStore,
 } from '@use-brian/core/entities/types.js'
 import type { RetrievalStore, SearchResultRow } from '@use-brian/core/retrieval/types.js'
 
@@ -73,18 +72,15 @@ const baseEntity = {
   updatedAt: new Date('2026-01-01T00:00:00Z'),
 } as unknown as EntityRecord
 
-function makeEntityStore(getEntityResult: EntityRollup | null): EntityStore {
+type BrainEntityStore = Parameters<typeof brainRoutes>[0]['entitiesStore']
+
+function makeEntityStore(getEntityResult: EntityRollup | null): BrainEntityStore {
   return {
-    create: vi.fn(),
-    getById: vi.fn(async (_ctx, _id) => baseEntity),
-    findByName: vi.fn(),
-    findByNameSystem: vi.fn(),
-    findByCanonicalId: vi.fn(),
-    findByCanonicalIdSystem: vi.fn(),
     listForWorkspace: vi.fn(),
-    update: vi.fn(),
+    getDisplayNamesById: vi.fn<BrainEntityStore['getDisplayNamesById']>(async (_ctx, ids) =>
+      new Map(ids.map((id) => [id, baseEntity.displayName]))),
     getEntity: vi.fn(async () => getEntityResult),
-  } as unknown as EntityStore
+  }
 }
 
 function makeRetrievalStore(rows: SearchResultRow[] = []): Pick<RetrievalStore, 'search'> {
@@ -139,7 +135,7 @@ function makeEntityLinksStore(): EntityLinksStore {
 }
 
 function makeApp(
-  store: EntityStore,
+  store: BrainEntityStore,
   retrievalStore: Pick<RetrievalStore, 'search'> = makeRetrievalStore(),
   entityLinksStore: EntityLinksStore = makeEntityLinksStore(),
   knowledgeStore: ReturnType<typeof makeKnowledgeStore> = makeKnowledgeStore(),
@@ -421,7 +417,7 @@ describe('[COMP:brain/entity-rollup-http] strict entity identity header', () => 
     expect(response.body).toEqual({ error: 'superseded' })
     expect(JSON.stringify(response.body)).not.toContain(currentId)
     expect(JSON.stringify(response.body)).not.toContain(current.displayName)
-    expect(store.getById).not.toHaveBeenCalled()
+    expect(store.getDisplayNamesById).not.toHaveBeenCalled()
   })
 
   it('keeps a current strict entity response identical to the existing flat web DTO', async () => {
@@ -446,7 +442,7 @@ describe('[COMP:brain/entity-rollup-http] strict entity identity header', () => 
       .set('X-Strict-Identity', 'true').expect(404)
     expect(response.body).toEqual({ error: 'Not found' })
     expect(vi.mocked(store.getEntity).mock.calls[0]).toEqual([expect.anything(), id])
-    expect(store.getById).not.toHaveBeenCalled()
+    expect(store.getDisplayNamesById).not.toHaveBeenCalled()
   })
 
   it.each([undefined, 'false', 'TRUE', '1'])('preserves normal auto-follow when the header value is %s', async header => {
@@ -483,7 +479,7 @@ describe('[COMP:brain/entity-rollup-http] strict entity identity header', () => 
       .set('X-Strict-Identity', 'true').expect(404)
     expect(response.body).toEqual({ error: 'Not found' })
     expect(vi.mocked(store.getEntity).mock.calls[0]).toEqual([expect.anything(), oldId])
-    expect(store.getById).not.toHaveBeenCalled()
+    expect(store.getDisplayNamesById).not.toHaveBeenCalled()
   })
 
   it('preserves the member and selected assistant read ceiling on strict lookup', async () => {
@@ -876,18 +872,11 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
 // authentication/RLS in application-platform/__tests__/knowledge-http.integration.test.ts.
 
 describe('[COMP:brain/graph-http] GET /api/brain/graph — knowledge nodes + edges', () => {
-  function makeEntityStoreWithList(entityRows: { id: string; kind: string; displayName: string; sensitivity: string }[]): EntityStore {
+  function makeEntityStoreWithList(entityRows: { id: string; kind: string; displayName: string; sensitivity: string }[]): BrainEntityStore {
     return {
-      create: vi.fn(),
-      getById: vi.fn(async () => null),
-      findByName: vi.fn(),
-      findByNameSystem: vi.fn(),
-      findByCanonicalId: vi.fn(),
-      findByCanonicalIdSystem: vi.fn(),
+      ...makeEntityStore(null),
       listForWorkspace: vi.fn(async () => entityRows as unknown as EntityRecord[]),
-      update: vi.fn(),
-      getEntity: vi.fn(),
-    } as unknown as EntityStore
+    }
   }
 
   it('emits knowledge nodes + related_ids edges even when the workspace has no entities', async () => {

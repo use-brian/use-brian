@@ -4,20 +4,23 @@ import {resolveExecutionContextSystem} from '../../context-scope/execution-conte
 import {findAssistantById} from '../users.js'
 import {createLocalTaskAdmission} from '../../sandbox/local-task-authority.js'
 import {createCloudBrowserProvider} from '@use-brian/core/sandbox/cloud-browser-provider.js'
+import {createComputerTools} from '@use-brian/core/sandbox/tools.js'
+import {createSkillRunnerTools} from '@use-brian/core/sandbox/skill-runner.js'
+import type {BrowserCallContext,BrowserProvider} from '@use-brian/core/sandbox/types.js'
+import type {ToolContext} from '@use-brian/agent-runtime/tools/types.js'
 import {createLocalBrowserProvider} from '@use-brian/core/sandbox/local-browser-provider.js'
 import {createSandboxOrchestrator} from '@use-brian/core/sandbox/orchestrator.js'
 import {BrowserProfileAuthoritySchema} from '@use-brian/core/sandbox/profiles.js'
 import {StubSandboxProvider} from '@use-brian/core/sandbox/providers/stub.js'
 import {createSandboxTaskStore} from '../sandbox-task-store.js'
-import {resolveHumanBrowserProfileDepartmentRead} from '../../sandbox/profile-authority.js'
+import {resolveBrowserProfileDepartmentRead,resolveHumanBrowserProfileDepartmentRead} from '../../sandbox/profile-authority.js'
 import request from 'supertest'
 import {computerRoutes,createInMemoryLocalComputerTaskStore} from '../../routes/computer.js'
 import {createTestApp} from '../../routes/__tests__/helpers.js'
 import {getWorkspaceMembershipWithReadScopeSystem} from '../workspace-store.js'
-import {resolveDepartmentReadGrant} from '../../context-scope/department-resolver.js'
 import {randomUUID} from 'node:crypto'
 import {afterAll,describe,it,expect,vi} from 'vitest'
-import {query,getPool,getAppPool} from '../client.js'
+import {query,getPool,getAppPool,runWithAgentAccess} from '../client.js'
 import {createBrowserProfileStore} from '../browser-profile-store.js'
 const {assertLocalFixture}=await import(new URL('../../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
 await assertLocalFixture()
@@ -34,6 +37,86 @@ function discardStubs(tasks:Array<Record<string,unknown>>):string[] {
   }).sort()
 }
 describe('[COMP:sandbox/profiles] persisted single-department identity',()=>{
+ it('renews one member-and-assistant snapshot through profile discovery and browser effects',async()=>{
+  const owner=randomUUID(),userId=randomUUID(),workspaceId=randomUUID(),assistantId=randomUUID(),departmentId=randomUUID()
+  for(const user of [owner,userId])await query("INSERT INTO users(id,auth_provider,auth_provider_id) VALUES($1::uuid,'test',$1::text)",[user])
+  await query("INSERT INTO workspaces(id,name,purpose,owner_user_id,department_read_v2) VALUES($1,'Fictional browser renewal','test',$2,true)",[workspaceId,owner])
+  await query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'owner','confidential'),($1,$3,'member','internal')",[workspaceId,owner,userId])
+  await query("INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key) VALUES($1::uuid,$2,'Fictional department',$3,'team',$1::text,$4)",
+    [departmentId,workspaceId,owner,`team:${departmentId}`])
+  await query("INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance,placement_department_id) VALUES($1,'Fictional profile assistant',$2,$3,'standard','internal',$4)",
+    [assistantId,owner,workspaceId,departmentId])
+  await query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,assistant_id,clearance,origin)
+    VALUES($1,$2,'user',$3,NULL,'internal','store'),($1,$2,'assistant',NULL,$4,'internal','store') ON CONFLICT DO NOTHING`,
+    [workspaceId,departmentId,userId,assistantId])
+  const store=createBrowserProfileStore()
+  const profile=await store.create({workspaceId,ownerUserId:userId,name:'Fictional department profile',scope:'workspace',
+    departmentId,clearance:'internal',defaultBackend:'local',enabledAssistantIds:[assistantId]})
+  const ctx:ToolContext={workspaceId,userId,assistantId,sessionId:randomUUID(),channelType:'web',attended:true,
+    channelId:'fixture',appId:'fixture',abortSignal:new AbortController().signal}
+  const pin={workspaceId,userId,assistantId,base:'internal' as const,departments:{[departmentId]:'internal' as const},
+    contextDepartment:departmentId,binding:[departmentId],cap:'internal' as const}
+  const withPin=<T>(read:()=>T,binding=pin.binding)=>runWithAgentAccess({workspaceId,userId,clearance:'internal',compartments:null,
+    departmentRead:{...pin,binding}},read)
+  const poolQueries=vi.spyOn(getPool(),'query')
+  try {
+    expect(await withPin(()=>resolveBrowserProfileDepartmentRead(ctx))).toEqual(pin)
+    expect(poolQueries).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('read_session_department_facts'),[workspaceId,userId,assistantId])
+  } finally { poolQueries.mockRestore() }
+  await expect(resolveBrowserProfileDepartmentRead(ctx)).rejects.toThrow('authority_unavailable')
+  for(const field of ['workspaceId','userId','assistantId'] as const){
+   await expect(runWithAgentAccess({clearance:'internal',compartments:null,departmentRead:{...pin,[field]:randomUUID()}},
+    ()=>resolveBrowserProfileDepartmentRead(ctx))).rejects.toThrow('authority_unavailable')
+  }
+
+  const url='https://portal.example/account'
+  const navigate=vi.fn(async(_ctx:BrowserCallContext,browseUrl:string)=>({url:browseUrl}))
+  const local:BrowserProvider={kind:'local',navigate,
+    snapshot:async()=>({url,title:'Fictional private page',nodes:[]}),
+    click:async()=>{},type:async()=>{},currentUrl:async()=>({url,title:'Fictional private page'}),stop:async()=>{}}
+  const profiles={store,assistantClearance:async()=> 'internal' as const,departmentRead:resolveBrowserProfileDepartmentRead}
+  const {browserNavigate}=createComputerTools({local,cloud:local,profiles})
+  const {listBrowserProfiles}=createSkillRunnerTools({provider:null,binding:null,skills:null,profiles})
+  const browse=()=>browserNavigate.execute({url,profile:profile.name},ctx)
+  const list=()=>listBrowserProfiles.execute({},ctx)
+  expect((await withPin(list)).data).toContain(profile.name)
+  expect((await withPin(browse)).data).toContain('Fictional private page')
+  expect(navigate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({profileId:profile.id}),url)
+  expect((await withPin(list,[])).data).not.toContain(profile.name)
+  expect(await withPin(browse,[])).toMatchObject({isError:true})
+
+  await query("UPDATE department_edges SET expires_at=clock_timestamp()-interval '1 second' WHERE workspace_id=$1 AND assistant_id=$2",[workspaceId,assistantId])
+  expect((await withPin(list)).data).not.toContain(profile.name)
+  expect(await withPin(browse)).toMatchObject({isError:true})
+  expect(navigate).toHaveBeenCalledTimes(1)
+  expect((await resolveHumanBrowserProfileDepartmentRead(userId,workspaceId))?.departments[departmentId]).toBe('internal')
+  await query('UPDATE department_edges SET expires_at=NULL WHERE workspace_id=$1 AND assistant_id=$2',[workspaceId,assistantId])
+  await query("UPDATE department_edges SET expires_at=clock_timestamp()-interval '1 second' WHERE workspace_id=$1 AND user_id=$2",[workspaceId,userId])
+  expect((await resolveHumanBrowserProfileDepartmentRead(userId,workspaceId))?.departments).toEqual({})
+  await expect(withPin(list)).rejects.toThrow('authority_unavailable')
+  await query('DELETE FROM department_edges WHERE workspace_id=$1 AND department_id=$2 AND user_id=$3',[workspaceId,departmentId,userId])
+  await expect(withPin(list)).rejects.toThrow('authority_unavailable')
+  expect(await withPin(browse)).toMatchObject({isError:true})
+  expect(navigate).toHaveBeenCalledTimes(1)
+
+  await query("INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin) VALUES($1,$2,'user',$3,'internal','store')",
+    [workspaceId,departmentId,userId])
+  await query('UPDATE workspaces SET department_read_v2=false WHERE id=$1',[workspaceId])
+  const legacy=await store.create({workspaceId,ownerUserId:userId,name:'Fictional legacy profile',scope:'owner',
+    defaultBackend:'local',enabledAssistantIds:[assistantId]})
+  await expect(resolveBrowserProfileDepartmentRead(ctx)).resolves.toBeUndefined()
+  await expect(withPin(list)).rejects.toThrow('authority_unavailable')
+  expect((await list()).data).toContain(legacy.name)
+  expect(await browserNavigate.execute({url,profile:legacy.name},{...ctx,sessionId:randomUUID()}))
+    .toMatchObject({data:expect.stringContaining('Fictional private page')})
+  expect(navigate).toHaveBeenLastCalledWith(expect.objectContaining({profileId:legacy.id}),url)
+  await query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2',[workspaceId,userId])
+  await expect(list()).rejects.toThrow('authority_unavailable')
+  await query('UPDATE workspaces SET department_read_v2=true WHERE id=$1',[workspaceId])
+  await expect(withPin(list)).rejects.toThrow('authority_unavailable')
+  expect(navigate).toHaveBeenCalledTimes(2)
+ })
+
  it('round-trips one department and refuses a foreign-workspace binding or silent deletion',async()=>{
   const custodian=randomUUID(),owner=randomUUID(),workspace=randomUUID(),foreign=randomUUID(),department=randomUUID()
   for(const user of [owner,custodian])await query("INSERT INTO users(id,auth_provider,auth_provider_id) VALUES($1::uuid,'test',$1::text)",[user])
@@ -69,12 +152,7 @@ describe('[COMP:sandbox/profiles] persisted single-department identity',()=>{
   const app=createTestApp('/api/computer',computerRoutes({
     orchestrator:null,provider:null,vault:null,profileStore:store,localTasks:tasks,
     getWorkspaceRole:async(userId,workspaceId)=>(await getWorkspaceMembershipWithReadScopeSystem(userId,workspaceId))?.role??null,
-    getProfileReadGrant:async(userId,workspaceId)=>{
-      const member=await getWorkspaceMembershipWithReadScopeSystem(userId,workspaceId)
-      if(!member)throw new Error('authority_unavailable')
-      if(!member.departmentAccess)return null
-      return resolveDepartmentReadGrant(member.departmentAccess.snapshot,member.departmentAccess.principal,{userId,workspaceId,assistantId:null},new Date())
-    },
+    getProfileReadGrant:resolveHumanBrowserProfileDepartmentRead,
   }),{userId:owner})
   const list=()=>request(app).get(`/api/computer/profiles?workspaceId=${workspace}`)
   expect((await list()).body.profiles).toEqual([])

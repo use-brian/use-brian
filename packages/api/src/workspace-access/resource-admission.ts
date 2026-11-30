@@ -6,10 +6,11 @@ import { readAdmissionPolicy } from './admission-policy-read.js'
 import type { PoolClient } from 'pg'
 import { intersectScopeGrants, scopeGrantContains, type ScopeGrant } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ResourceAdmission, ResourceDestination, WorkspaceAccessMode, WorkspaceResourceEnvelope } from '@use-brian/shared'
+import type { DepartmentReadGrant } from '@use-brian/agent-runtime/security/department-read.js'
 import { currentAgentAccess } from '../db/agent-access-context.js'
 import { WorkspaceAccessError } from './policy.js'
 import { loadDepartmentSnapshot } from '../context-scope/department-resolver.js'
-import { write as referenceWrite, type Row } from '../context-scope/reference-predicate.js'
+import { write as referenceWrite, type AccessSnapshot, type Principal, type Row } from '../context-scope/reference-predicate.js'
 
 const ranks = { public: 0, internal: 1, confidential: 2 } as const
 const canonical = (values: readonly string[]) => [...new Set(values)].sort()
@@ -227,6 +228,40 @@ async function admitDepartmentWrite(
   if (destination && !(await client.query("SELECT 1 FROM workspace_groups WHERE workspace_id=$1 AND id=$2 AND kind='team' AND status='active'", [workspaceId, destination])).rowCount) {
     throw new WorkspaceAccessError('context_not_available', 404)
   }
+  const destinationProject = input.destination?.kind === 'project' ? input.destination.projectId : null
+  if (destinationProject && !(snapshot.activeProjects ?? []).includes(destinationProject)) {
+    throw new WorkspaceAccessError('context_not_available', 404)
+  }
+  const home = await readDepartmentWriteHome(client, workspaceId, userId, grant?.assistantId ?? null)
+  await client.query("SELECT set_config('app.explicit_general',$1,true)", [input.destination?.kind === 'general' ? 'true' : 'false'])
+  const admitted = resolveDepartmentResourceAdmission(policy, { snapshot, principal, home }, grant, input, new Date())
+  if (input.writerKind) {
+    await client.query("SELECT set_config('app.creation_admission',$1,true)", [JSON.stringify({
+      protocol: 1, kind: input.writerKind, workspaceId, actor: userId,
+      policyRevision: admitted.policyRevision, envelope: admitted.envelope,
+      rowVisibility: input.rowVisibility ?? { userId: null, assistantId: null },
+    })])
+  }
+  return admitted
+}
+
+export async function readDepartmentWriteHome(
+  client: PoolClient, workspaceId: string, userId: string, assistantId: string | null,
+): Promise<string | null> {
+  return (await client.query<{ home: string | null }>(
+    `SELECT coalesce((SELECT a.home_department_id FROM assistants a WHERE a.id=$3 AND a.workspace_id=$1),
+                     (SELECT m.home_department_id FROM workspace_members m WHERE m.workspace_id=$1 AND m.user_id=$2)) AS home`,
+    [workspaceId, userId, assistantId])).rows[0]?.home ?? null
+}
+
+/** Evaluate a v2 destination against the caller's current, transaction-local facts. */
+export function resolveDepartmentResourceAdmission(
+  policy: AdmissionPolicy,
+  { snapshot, principal, home }: { snapshot: AccessSnapshot; principal: Principal; home: string | null },
+  grant: DepartmentReadGrant | undefined, input: AdmissionInput, now: Date,
+): ResourceAdmission {
+  const workspaceId = snapshot.workspaceId
+  const destination = input.destination?.kind === 'department' ? input.destination.departmentId : null
   const department = (key: string) => key.startsWith(TEAM) ? key.slice(TEAM.length) : null
   const project = (key: string) => key.startsWith(PROJECT) ? key.slice(PROJECT.length) : null
   const parent = input.inherited
@@ -244,30 +279,22 @@ async function admitDepartmentWrite(
       ...(sourceProjects.length ? { projectScopeIds: [...new Set(sourceProjects)] } : {}) })
   }
   const destinationProject = input.destination?.kind === 'project' ? input.destination.projectId : null
-  if (destinationProject && !(snapshot.activeProjects ?? []).includes(destinationProject)) {
-    throw new WorkspaceAccessError('context_not_available', 404)
-  }
   // D24: a write naming no department lands in the writer's home department
   // (the acting assistant's, else the person's). An explicit General choice by
   // the person keeps General, and tells the stamp trigger so for this write.
   const explicitGeneral = input.destination?.kind === 'general'
-  const home = (await client.query<{ home: string | null }>(
-    `SELECT coalesce((SELECT a.home_department_id FROM assistants a WHERE a.id=$3 AND a.workspace_id=$1),
-                     (SELECT m.home_department_id FROM workspace_members m WHERE m.workspace_id=$1 AND m.user_id=$2)) AS home`,
-    [workspaceId, userId, grant?.assistantId ?? null])).rows[0]?.home ?? null
-  await client.query("SELECT set_config('app.explicit_general',$1,true)", [explicitGeneral ? 'true' : 'false'])
   const result = referenceWrite(snapshot, {
     principal,
     assistant: grant?.assistantId ? { kind: 'assistant', id: grant.assistantId } : null,
-    credential: grant?.cap ? { issuerUserId: userId, cap: grant.cap, binding: grant.binding, scope: 'read_write' } : null,
+    credential: grant?.cap ? { issuerUserId: grant.userId, cap: grant.cap, binding: grant.binding, scope: 'read_write' } : null,
   }, { requestedTier: input.sensitivity, sources, homeDepartment: home, explicitGeneral, destinationProject }, {
-    workspaceId, department: destination ?? grant?.contextDepartment ?? null, now: new Date(),
+    workspaceId, department: destination ?? grant?.contextDepartment ?? null, now,
   })
   if (!result.allowed) throw new WorkspaceAccessError('context_not_available', 404)
   const visibility = parent?.visibility === 'private' ? 'private' : input.visibility
   const projectIds = canonical([...(parent?.projectIds ?? []), ...(input.destination?.projectId ? [input.destination.projectId] : []),
     ...(input.requestedLabels?.projectIds ?? [])])
-  const admitted: ResourceAdmission = {
+  return {
     policyRevision: policy.revision,
     origin: parent ? 'inherited' : visibility === 'private' ? 'private' : 'explicit',
     departmentId: destination ?? grant?.contextDepartment ?? (result.row.departmentIds.length === 1 && !parent ? result.row.departmentIds[0] : null),
@@ -275,12 +302,4 @@ async function admitDepartmentWrite(
       compartments: canonical([...result.row.departmentIds.map(d => TEAM + d), ...(result.row.projectScopeIds ?? []).map(id => PROJECT + id), ...otherKeys]),
       projectIds },
   }
-  if (input.writerKind) {
-    await client.query("SELECT set_config('app.creation_admission',$1,true)", [JSON.stringify({
-      protocol: 1, kind: input.writerKind, workspaceId, actor: userId,
-      policyRevision: admitted.policyRevision, envelope: admitted.envelope,
-      rowVisibility: input.rowVisibility ?? { userId: null, assistantId: null },
-    })])
-  }
-  return admitted
 }

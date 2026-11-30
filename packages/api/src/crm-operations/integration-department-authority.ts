@@ -1,15 +1,17 @@
 /** Durable credential ceiling plus current v2 authority. [COMP:api/crm-integration-auth] */
 import { z } from 'zod'
 import type { PoolClient } from 'pg'
+import type { ResourceAdmission } from '@use-brian/shared'
 import { CrmCredentialDepartmentSelectionSchema, CrmCredentialParentSchema, type CrmCredentialParent } from '@use-brian/core/crm/integration-authority.js'
 import { CrmOperationsError, crmOperationsSha256 } from '@use-brian/core/crm/operations-types.js'
 import { type AuthoringAuthority, accessCeilingContains, pinAccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import { intersectScopeGrants } from '@use-brian/agent-runtime/security/context-scope.js'
 import { intersectDepartmentReadGrants, type DepartmentReadGrant } from '@use-brian/agent-runtime/security/department-read.js'
 import { minSensitivity, RANK } from '@use-brian/agent-runtime/security/sensitivity.js'
-import { loadDepartmentSnapshot, resolveDepartmentReadGrant } from '../context-scope/department-resolver.js'
+import { loadDepartmentSnapshot, resolveDepartmentReadGrant, type DepartmentReadInput } from '../context-scope/department-resolver.js'
 import { currentAgentAccess, runWithAgentAccess } from '../db/agent-access-context.js'
-import { admitWorkspaceResource } from '../workspace-access/resource-admission.js'
+import { admitWorkspaceResource, readDepartmentWriteHome, resolveDepartmentResourceAdmission, type AdmissionInput } from '../workspace-access/resource-admission.js'
+import { readAdmissionPolicy } from '../workspace-access/admission-policy-read.js'
 import { WorkspaceAccessError } from '../workspace-access/policy.js'
 import { createDbContextScopeStore } from '../db/context-scope-store.js'
 import { resolveOperationCeilingsSystem } from '../db/workspace-store.js'
@@ -121,51 +123,60 @@ async function currentExecutionLimits(client: Pick<PoolClient, 'query'>, workspa
   } catch { throw unavailable() }
 }
 
-async function currentGrant(client: Pick<PoolClient, 'query'>, grant: DepartmentReadGrant): Promise<DepartmentReadGrant> {
-  const input = { workspaceId: grant.workspaceId, userId: grant.userId, assistantId: grant.assistantId,
-    contextDepartment: grant.contextDepartment, credential: { binding: grant.binding, cap: grant.cap } }
+async function currentDepartmentFacts(client: Pick<PoolClient, 'query'>, input: DepartmentReadInput) {
   try {
-    const { snapshot, principal } = await loadDepartmentSnapshot(
+    const facts = await loadDepartmentSnapshot(
       <R>(sql: string, values: unknown[]) => client.query(sql, values) as unknown as Promise<{ rows: R[] }>, input)
-    if (principal.kind !== 'user') throw unavailable()
-    return resolveDepartmentReadGrant(snapshot, principal, input, new Date())
+    if (facts.principal.kind !== 'user') throw unavailable()
+    return facts
   } catch (error) {
     if (error instanceof Error && error.message === 'authority_unavailable') throw unavailable()
     throw error
   }
 }
 
-async function admitIntegrationDestination(
-  client: PoolClient, workspaceId: string, userId: string,
-  selection: z.output<typeof CrmIntegrationDepartmentSelectionSchema>,
-) {
-  const empty: DepartmentReadGrant = { workspaceId, userId, assistantId: selection.assistantId ?? null,
-    base: 'public', departments: {}, contextDepartment: null, binding: null, cap: selection.cap }
-  let grant = await currentGrant(client, empty)
-  const access = currentAgentAccess()
+async function currentGrant(client: Pick<PoolClient, 'query'>, grant: DepartmentReadGrant): Promise<DepartmentReadGrant> {
+  const input = { workspaceId: grant.workspaceId, userId: grant.userId, assistantId: grant.assistantId,
+    contextDepartment: grant.contextDepartment, credential: { binding: grant.binding, cap: grant.cap } }
+  const { snapshot, principal } = await currentDepartmentFacts(client, input)
+  return resolveDepartmentReadGrant(snapshot, principal, input, new Date())
+}
+
+type BindingSelection = z.output<typeof CrmIntegrationDepartmentSelectionSchema>
+type BindingActor = ReturnType<typeof currentAgentAccess>
+
+function ambientExecution(access: BindingActor, workspaceId: string, userId: string) {
   if (access && (access.workspaceId !== workspaceId || access.userId !== userId)) throw unavailable()
   const execution = access ? executionSchema.safeParse({ clearance: access.clearance, compartments: access.compartments,
     mutationCompartments: access.mutationCompartments, projectIds: access.projectIds,
     visibilityAssistantIds: access.visibilityAssistantIds, sharedAudience: access.sharedAudience === true }) : null
   if (execution && !execution.success) throw unavailable()
-  const ambient = access?.departmentRead
-  if (ambient) grant = intersectDepartmentReadGrants(grant, ambient)
-  const admitted = await runWithAgentAccess({ workspaceId, userId, clearance: 'confidential', compartments: null,
-    departmentRead: grant }, () => admitWorkspaceResource(client, workspaceId, userId, {
+  return execution?.data
+}
+
+function destinationInput(selection: BindingSelection): AdmissionInput {
+  return {
     visibility: 'workspace', sensitivity: selection.cap,
-    ...(selection.departmentIds?.length === 0 ? { destination: { kind: 'general' as const } }
+    ...(selection.departmentIds?.length === 0 ? { destination: { kind: 'general' } }
       : selection.departmentIds ? { requestedLabels: { compartments: selection.departmentIds.map(id => `team:${id}`) } } : {}),
-  }))
+  }
+}
+
+function canBindDepartment(grant: DepartmentReadGrant, id: string, cap: BindingSelection['cap']) {
+  const clearance = grant.departments[id]
+  return clearance !== undefined && RANK[clearance] >= RANK[cap] && (grant.binding === null || grant.binding.includes(id))
+}
+
+function admittedBinding(admitted: ResourceAdmission, grant: DepartmentReadGrant, cap: BindingSelection['cap']) {
   const binding = [...new Set(admitted.envelope.compartments.map(key => {
     if (!key.startsWith('team:')) throw unavailable()
     return key.slice(5)
   }))].sort()
   for (const id of binding) {
-    if (!grant.departments[id] || RANK[grant.departments[id]] < RANK[selection.cap]
-      || (grant.binding !== null && !grant.binding.includes(id))) throw unavailable()
+    if (!canBindDepartment(grant, id, cap)) throw unavailable()
   }
-  if (binding.length === 0 && RANK[grant.base] < RANK[selection.cap]) throw unavailable()
-  return { ...grant, version: 1 as const, binding, cap: selection.cap, execution: execution?.data }
+  if (binding.length === 0 && RANK[grant.base] < RANK[cap]) throw unavailable()
+  return binding
 }
 
 /** Call under the workspace admission lock, before inserting the new key. */
@@ -174,11 +185,22 @@ export async function admitCrmIntegrationBinding(
   raw: z.input<typeof CrmIntegrationDepartmentSelectionSchema> = {}, parent?: CrmCredentialParent,
 ): Promise<CrmIntegrationDepartmentBinding> {
   if (parent) await assertCrmCredentialParent(client, parent, workspaceId, userId)
-  const { execution, ...admitted } = await admitIntegrationDestination(client, workspaceId, userId,
-    CrmIntegrationDepartmentSelectionSchema.parse(raw))
+  const selection = CrmIntegrationDepartmentSelectionSchema.parse(raw)
+  const input = { workspaceId, userId, assistantId: selection.assistantId ?? null, credential: { cap: selection.cap } }
+  const { snapshot, principal } = await currentDepartmentFacts(client, input)
+  const access = currentAgentAccess()
+  const execution = ambientExecution(access, workspaceId, userId)
+  const fresh = resolveDepartmentReadGrant(snapshot, principal, input, new Date())
+  const grant = access?.departmentRead ? intersectDepartmentReadGrants(fresh, access.departmentRead) : fresh
+  const admitted = await runWithAgentAccess({ workspaceId, userId, clearance: 'confidential', compartments: null,
+    departmentRead: grant }, () => admitWorkspaceResource(client, workspaceId, userId, destinationInput(selection)))
+  const binding = admittedBinding(admitted, grant, selection.cap)
   const limits = intersectCrmIntegrationExecutionLimits(execution,
-    await currentExecutionLimits(client, workspaceId, userId, admitted.assistantId))
-  return bindingSchema.parse({ ...admitted, ...(parent ? { parent } : {}),
+    await currentExecutionLimits(client, workspaceId, userId, grant.assistantId))
+  // The v1 binding can authorize departments and General. Shared Project
+  // roster admission is a separate axis and must have explicit saved evidence.
+  const { projects: _projects, ...departmentGrant } = grant
+  return bindingSchema.parse({ ...departmentGrant, version: 1, binding, cap: selection.cap, ...(parent ? { parent } : {}),
     ...(limits ? { execution: limits } : {}) })
 }
 
@@ -214,38 +236,81 @@ export async function previewCrmIntegrationBindings(
   const selection = CrmIntegrationBindingOptionsSchema.parse(raw)
   const v2 = (await client.query('SELECT department_read_v2 AS v2 FROM workspaces WHERE id=$1', [workspaceId])).rows[0]?.v2
   if (!v2) return { mode: 'legacy' as const, choices: [], assistants: [], validForMs: 30_000 }
-  const assistants = (await client.query<{ id: string; name: string }>(
+  type NamedResource = { id: string; name: string }
+  const readAssistants = async () => (await client.query<NamedResource>(
     'SELECT id,name FROM assistants WHERE workspace_id=$1 AND public.assistant_placement_visible($2,id) ORDER BY name,id',
     [workspaceId, userId])).rows
-  if (selection.assistantId && !assistants.some(row => row.id === selection.assistantId)) throw unavailable()
-  let grant = await currentGrant(client, { workspaceId, userId, assistantId: selection.assistantId ?? null,
-    base: 'public', departments: {}, contextDepartment: null, binding: null, cap: selection.cap })
-  const ambient = currentAgentAccess()?.departmentRead
-  if (ambient) grant = intersectDepartmentReadGrants(grant, ambient)
-  const departments = (await client.query<{ id: string; name: string }>(
-    "SELECT id,name FROM workspace_groups WHERE workspace_id=$1 AND kind='team' AND status='active' AND id=ANY($2::uuid[]) ORDER BY name,id",
-    [workspaceId, Object.keys(grant.departments)])).rows
-  const candidates = [selection, { ...selection, departmentIds: [] },
-    ...departments.map(row => ({ ...selection, departmentIds: [row.id] }))]
-  const choices = []
-  for (const candidate of candidates) {
-    try {
-      const { binding } = bindingSchema.parse(await admitIntegrationDestination(client, workspaceId, userId, candidate))
-      choices.push({ selection: candidate, binding, departments: departments.filter(row => binding.includes(row.id)) })
-    } catch (error) {
-      if (!bindingDenied(error)) throw error
-    }
-  }
+  const assistants = await readAssistants()
   const result = { mode: 'department-v2' as const, assistants, validForMs: 30_000 }
-  if (!choices.length) return { ...result, choices }
-  // Execution limits depend on the actor and assistant, without a destination.
-  // Revalidate at the returning boundary after all destination admissions.
+  if (selection.assistantId && !assistants.some(row => row.id === selection.assistantId)) throw unavailable()
+  const access = currentAgentAccess()
   try {
-    await currentExecutionLimits(client, workspaceId, userId, grant.assistantId)
+    ambientExecution(access, workspaceId, userId)
   } catch (error) {
     if (!bindingDenied(error)) throw error
-    return { ...result, choices: [], assistants: assistants.filter(row => row.id !== grant.assistantId) }
+    return { ...result, choices: [] }
   }
-  return { ...result, choices }
+  const policy = await readAdmissionPolicy(client, workspaceId)
+  if (!policy) return { ...result, choices: [] }
+  const ambient = access?.departmentRead
+  const input = { workspaceId, userId, assistantId: selection.assistantId ?? null, credential: { cap: selection.cap } }
+  const executionAssistantId = input.assistantId ?? ambient?.assistantId ?? null
+  const writeAssistantId = ambient?.assistantId ?? input.assistantId
+
+  const resolveGrant = ({ snapshot, principal }: Awaited<ReturnType<typeof currentDepartmentFacts>>, now: Date) => {
+    const fresh = resolveDepartmentReadGrant(snapshot, principal, input, now)
+    return ambient ? intersectDepartmentReadGrants(fresh, ambient) : fresh
+  }
+  const readChoiceFacts = async () => {
+    const writeFacts = await currentDepartmentFacts(client, { ...input, assistantId: writeAssistantId })
+    const readFacts = input.assistantId && input.assistantId !== writeAssistantId
+      ? await currentDepartmentFacts(client, input) : writeFacts
+    const home = await readDepartmentWriteHome(client, workspaceId, userId, writeAssistantId)
+    const grant = resolveGrant(readFacts, new Date())
+    const departmentIds = Object.keys(grant.departments).filter(id => canBindDepartment(grant, id, selection.cap))
+    const directory = (await client.query<NamedResource>(
+      "SELECT id,name FROM workspace_groups WHERE workspace_id=$1 AND kind='team' AND status='active' AND id=ANY($2::uuid[]) ORDER BY name,id",
+      [workspaceId, departmentIds])).rows
+    return { writeFacts, readFacts, home, directory }
+  }
+  const resolveChoices = ({ writeFacts, readFacts, home, directory }: Awaited<ReturnType<typeof readChoiceFacts>>, firstOnly = false) => {
+    const now = new Date()
+    const grant = resolveGrant(readFacts, now)
+    const writeGrant = ambient ? intersectDepartmentReadGrants(ambient, grant) : grant
+    const departments = directory.filter(row => canBindDepartment(grant, row.id, selection.cap))
+    const departmentOrder = new Map(departments.map((row, index) => [row.id, index]))
+    const candidates = [selection, { ...selection, departmentIds: [] },
+      ...departments.map(row => ({ ...selection, departmentIds: [row.id] }))]
+    const choices = []
+    for (const candidate of candidates) {
+      try {
+        const admitted = resolveDepartmentResourceAdmission(policy, { ...writeFacts, home }, writeGrant, destinationInput(candidate), now)
+        const binding = admittedBinding(admitted, grant, selection.cap)
+        const names = binding.flatMap(id => departmentOrder.get(id) ?? []).sort((a, b) => a - b).map(index => departments[index])
+        choices.push({ selection: candidate, binding, departments: names })
+        if (firstOnly) break
+      } catch (error) {
+        if (!bindingDenied(error)) throw error
+      }
+    }
+    return choices
+  }
+
+  const choices = resolveChoices(await readChoiceFacts(), executionAssistantId !== null)
+  if (!choices.length || !executionAssistantId) return { ...result, choices }
+  // Renew after the common execution lookup in case authority changes or
+  // a supporting edge expires while the lookup is in flight.
+  let renewedFacts: Awaited<ReturnType<typeof readChoiceFacts>> | undefined
+  try {
+    await currentExecutionLimits(client, workspaceId, userId, executionAssistantId)
+    renewedFacts = await readChoiceFacts()
+  } catch (error) {
+    if (!bindingDenied(error)) throw error
+  }
+  const renewedAssistants = await readAssistants()
+  if (renewedFacts && renewedAssistants.some(row => row.id === executionAssistantId)) {
+    return { ...result, choices: resolveChoices(renewedFacts), assistants: renewedAssistants }
+  }
+  return { ...result, choices: [], assistants: renewedAssistants.filter(row => row.id !== executionAssistantId) }
 }
 
