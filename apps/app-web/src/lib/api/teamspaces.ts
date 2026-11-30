@@ -14,6 +14,8 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 
 import { authFetch } from "@/lib/auth-fetch";
 import {
+  joinableTeamspaceSchema,
+  type JoinableTeamspace,
   teamspaceMetadataSchema,
   teamspaceSchema,
   type Teamspace,
@@ -22,7 +24,7 @@ import {
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 
-export type { Teamspace, TeamspaceMetadata };
+export type { Teamspace, TeamspaceMetadata, JoinableTeamspace };
 export type TeamspaceSensitivity = TeamspaceMetadata["sensitivity"];
 
 /** One roster row from `GET /teamspaces/:id/members`. */
@@ -81,6 +83,23 @@ export async function listTeamspaces(workspaceId: string): Promise<Teamspace[]> 
   );
   const data = await json<{ teamspaces?: unknown }>(res);
   return teamspaceSchema.array().parse(data.teamspaces ?? []);
+}
+
+export async function listJoinableTeamspaces(workspaceId: string): Promise<JoinableTeamspace[]> {
+  const res = await authFetch(
+    `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/teamspaces/joinable`,
+    { cache: "no-store" },
+  );
+  const data = await json<{ teamspaces: unknown }>(res);
+  return joinableTeamspaceSchema.array().parse(data.teamspaces);
+}
+
+export async function joinTeamspace(workspaceId: string, teamspaceId: string): Promise<void> {
+  const res = await authFetch(
+    `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/teamspaces/${encodeURIComponent(teamspaceId)}/join`,
+    { method: "POST" },
+  );
+  if (!res.ok) await json<never>(res);
 }
 
 /** Create a teamspace; the creator is auto-joined server-side. */

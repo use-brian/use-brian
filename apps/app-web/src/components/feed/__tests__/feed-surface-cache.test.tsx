@@ -67,9 +67,16 @@ vi.mock("next/navigation", () => ({
   useSearchParams: () => new URLSearchParams(),
   useParams: () => ({ workspaceId: "ws-1", platform: "threads" }),
 }));
+const teamspaces = vi.hoisted(() => ({ list: vi.fn(), join: vi.fn(), reload: vi.fn(), prompt: vi.fn(), joinDepartment: vi.fn() }));
+vi.mock("@/lib/api/departments", () => ({ breakGlassDepartment: teamspaces.joinDepartment }));
+vi.mock("@/components/ui/prompt-dialog", () => ({ promptDialog: teamspaces.prompt }));
+vi.mock("@/lib/api/teamspaces", () => ({
+  listJoinableTeamspaces: teamspaces.list, joinTeamspace: teamspaces.join,
+}));
 vi.mock("@/components/doc/doc-sidebar-data", () => ({
   useSidebarData: () => ({
     feedProfiles: null,
+    reloadSidebar: teamspaces.reload,
     sidebarCollapsed: false,
     setSidebarCollapsed: vi.fn(),
   }),
@@ -322,6 +329,37 @@ describe("[COMP:app-web/feed-surface-cache] the sidebar post list", () => {
     nav.pathname = "/w/ws-1/feed/threads/posts";
   });
 
+  it("lets the owner join one selected teamspace and refreshes the shared sidebar", async () => {
+    await loadSurfaceCache(feedWorkspaceCacheKey("ws-1"), async () => record({ role: "owner" }));
+    const department = { id: "field", name: "Field Operations" };
+    teamspaces.list.mockResolvedValue([
+      { id: "design", name: "Design", department: null },
+      { id: "ops", name: "Operations", department },
+      { id: "notes", name: "Notes", department },
+    ]);
+    mount(<FeedSidebarPanel workspaceId="ws-1" />);
+    expect(teamspaces.list).not.toHaveBeenCalled();
+    const trigger = [...host!.querySelectorAll("button")].find(b => b.textContent === en.docPage.teamspaceJoinTitle)!;
+    await act(async () => { trigger.click(); });
+    expect(teamspaces.list).toHaveBeenCalledWith("ws-1");
+    const join = host!.querySelector<HTMLButtonElement>('[aria-label="Join Design"]')!;
+    await act(async () => { join.click(); });
+    expect(teamspaces.join).toHaveBeenCalledExactlyOnceWith("ws-1", "design");
+    expect(teamspaces.reload).toHaveBeenCalledOnce();
+    expect(host!.textContent).toContain("You joined Design.");
+    expect(host!.querySelector('[aria-label="Join Design"]')).toBeNull();
+    const linked = host!.querySelector<HTMLButtonElement>('[aria-label="Join Operations"]')!;
+    teamspaces.prompt.mockResolvedValueOnce(null).mockResolvedValueOnce("  Coverage  ");
+    await act(async () => { linked.click(); });
+    expect(teamspaces.joinDepartment).not.toHaveBeenCalled();
+    expect(teamspaces.prompt).toHaveBeenCalledWith(expect.objectContaining({ title: "Join Field Operations as a department owner?" }));
+    await act(async () => { linked.click(); });
+    expect(teamspaces.joinDepartment).toHaveBeenCalledExactlyOnceWith("ws-1", "field", "Coverage");
+    expect(teamspaces.join).toHaveBeenCalledTimes(1);
+    expect(host!.querySelector('[aria-label="Join Notes"]')).toBeNull();
+    expect(host!.textContent).toContain(en.docPage.teamspaceJoinEmpty);
+  });
+
   it("paints the rows from the warmed keys with both fetches pending, and never waterfalls", async () => {
     await loadSurfaceCache(feedWorkspaceCacheKey("ws-1"), async () => record());
     await loadSurfaceCache(feedSessionsCacheKey("ws-1", "threads"), async () => sessions);
@@ -330,6 +368,7 @@ describe("[COMP:app-web/feed-surface-cache] the sidebar post list", () => {
 
     mount(<FeedSidebarPanel workspaceId="ws-1" />);
 
+    expect(host!.textContent).not.toContain(en.docPage.teamspaceJoinTitle);
     expect(host!.textContent).toContain("Spring drop");
     expect(host!.textContent).toContain("Founder note");
     // Both revalidations started on mount - the sessions loader resolves its
