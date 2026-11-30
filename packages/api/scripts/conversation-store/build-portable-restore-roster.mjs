@@ -20,7 +20,7 @@ import {parseArgs} from 'node:util'
 import {createHash} from 'node:crypto'
 import {portableLegacyConversionTables,portableOwnerPolicies,restoreStrippedFields} from './portable-restore-seals.mjs'
 import {harnessTables,harnessTriggerReview,harnessClassificationFrom8334} from './portable-harness-review.mjs'
-import {connectorCredentialsClassification,migration as currentHead} from './installation-authentication-8360.mjs'
+import {recordingAuthorityClassification,migration as currentHead} from './installation-authentication-8361.mjs'
 
 import {
  crmSummaryAuthorityEpochs,crmSummaryCredentialRule,crmSummaryDerivedRules,crmSummaryOriginStamps,
@@ -204,7 +204,7 @@ const reviewedWriterHelpers=['department_edges_reconcile','crm_projection_append
  'retract_admitted_native_memory','resume_private_legacy_session','capture_page_event_observation']
 const recordWriterHelpers=['classify_conversation_envelope','withdraw_conversation_record_targets']
 const configuredStructuralValidators=['protect_configured_task_receipt']
-const authorityEpochTables=['application_policy_contract_epoch','application_policy_workspace_epochs','application_native_crm_configuration_epochs','ledger_epoch',...crmSummaryAuthorityEpochs]
+const authorityEpochTables=['application_policy_contract_epoch','application_policy_workspace_epochs','application_native_crm_configuration_epochs','ledger_epoch','telegram_recording_authority_epochs',...crmSummaryAuthorityEpochs]
 const seedReplaceKeys={application_policy_contract_epoch:['singleton'],ledger_epoch:['id']}
 // Reviewed deviation from the inventory: enrollment is re-derived, not imported.
 const rederivedRule={native_conversation_conversion_pending:'D6-enrollment-maintenance'}
@@ -522,7 +522,7 @@ export function renderRosterMarkdown(roster){
 // Reviewed finite classification, composed from immutable release inputs. Never
 // infer membership from the target catalog or simply adopt its ledger length.
 export async function currentHeadClassification(){
- return connectorCredentialsClassification(harnessClassificationFrom8334(
+ return recordingAuthorityClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8')))
 }
 

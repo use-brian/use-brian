@@ -34,7 +34,7 @@ const sha=(value:string)=>createHash('sha256').update(value).digest('hex')
 type Claims={userId:string;sessionId:string;authVersion:number}
 type Saved={workspaceId:string;sessionId:string;assistantId:string;private:boolean;ownerClaims:Claims;through:number;turnToken:string}
 type Observation=Record<string,unknown>
-type State={knowledgeChunk?:{id:string;entryId:string};harness?:HarnessHistory;sessions:Saved[];actors:Record<string,Claims>;workspaces:string[];observations:Record<string,Observation>;
+type State={recordingEpoch?:{workspaceId:string;channelId:string;revision:string};knowledgeChunk?:{id:string;entryId:string};harness?:HarnessHistory;sessions:Saved[];actors:Record<string,Claims>;workspaces:string[];observations:Record<string,Observation>;
  export:{manifestSha256:string;transactionHorizon:string;rows:number;populatedTables:number};moduleExport:{manifestSha256:string};
  checkpoint:{checkpointSha256:string;records:number};erasedAfterExport:string;erasedBeforeExport:string;
  compiledRecordCount?:number;contractModule:string;contractSlots:string[];oids:{metadata:string;catalog:string;root:string};families:SeededFamilies}
@@ -119,6 +119,15 @@ describe.skipIf(phase!=='source').sequential('[COMP:api/portable-restore] portab
   // One admitted row per validator family that refused historical rows before the validator audit.
   const families=await seedRefusedFamilies()
   const harness=await seedHarnessHistory()
+  let recordingEpoch: State['recordingEpoch']
+  if ((await getPool().query("SELECT to_regclass('public.telegram_recording_authority_epochs') IS NOT NULL installed")).rows[0].installed) {
+   const workspaceId=workspaces[0], channelId=randomUUID()
+   await getPool().query("INSERT INTO channels(id,workspace_id,channel_type,display_name) VALUES($1,$2,'telegram','Fictional recording channel')",[channelId,workspaceId])
+   await getPool().query("UPDATE channels SET status='revoked' WHERE id=$1",[channelId])
+   const {rows}=await getPool().query('SELECT revision::text FROM telegram_recording_authority_epochs WHERE workspace_id=$1',[workspaceId])
+   expect(rows).toHaveLength(1)
+   recordingEpoch={workspaceId,channelId,revision:rows[0].revision}
+  }
   let knowledgeChunk: State['knowledgeChunk']
   if ((await getPool().query("SELECT 1 FROM _migrations WHERE name='8339_knowledge_source_path_identity.sql'")).rowCount) {
    const entryId=randomUUID(), chunkId=randomUUID(), workspaceId=workspaces[0], userId=actors['shared-owner'].userId
@@ -173,7 +182,7 @@ describe.skipIf(phase!=='source').sequential('[COMP:api/portable-restore] portab
    const checkpoint=await restore.exportErasureCheckpoint({ownerClient:client,destination:join(stateDirectory!,'checkpoint.enc'),key,roster:reviewedRoster})
    expect(checkpoint.records).toBeGreaterThan(0)
    const oids=(await client.query(`SELECT $1::regprocedure::oid::text metadata,$2::regprocedure::oid::text catalog,'public.native_turn_helpers_current()'::regprocedure::oid::text root`,contractSlots)).rows[0]
-   const state:State={knowledgeChunk,sessions,actors,workspaces,observations,export:exported,moduleExport,checkpoint,erasedAfterExport,erasedBeforeExport,compiledRecordCount,contractModule,contractSlots,oids,families,harness}
+   const state:State={recordingEpoch,knowledgeChunk,sessions,actors,workspaces,observations,export:exported,moduleExport,checkpoint,erasedAfterExport,erasedBeforeExport,compiledRecordCount,contractModule,contractSlots,oids,families,harness}
    await writeFile(join(stateDirectory!,'state.json'),JSON.stringify(state),{mode:0o600})
   }finally{await client.end()}
  },300_000)
@@ -270,6 +279,11 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
      ['acl',`GRANT EXECUTE ON FUNCTION public.harness_execution_human(uuid,uuid) TO app_user`,'portable_successor_catalog_changed'],
      ['trigger',`ALTER TABLE public.project_harness_runs DISABLE TRIGGER harness_run_audit`,'portable_successor_catalog_changed'],
      ['unknown-prefix',`CREATE FUNCTION public.harness_execution_unreviewed() RETURNS int LANGUAGE sql AS 'SELECT 1'`,'portable_successor_unknown_catalog_object'],
+     ...(head>='8361_recording_authority_fence.sql'?[
+      ['recording-authority-trigger-disabled',`ALTER TABLE public.channel_integrations DISABLE TRIGGER telegram_recording_authority_changed`,'installation_additional_catalog_changed'],
+      ['recording-authority-function-grant',`GRANT EXECUTE ON FUNCTION public.fence_telegram_recording_authority_change() TO app_user`,'installation_additional_catalog_changed'],
+      ['recording-authority-release-receipt',`DELETE FROM public._migrations WHERE name='8361_recording_authority_fence.sql'`,'portable_successor_migration_tail_missing'],
+     ]:[]),
      ...(head>='8360_connector_credentials_type_cloudflare_service_token.sql'?[
       ['connector-check-missing',`ALTER TABLE public.connector_instance DROP CONSTRAINT connector_instance_credentials_type_check`,'installation_additional_catalog_changed'],
       ['connector-check-weakened',`ALTER TABLE public.connector_instance DROP CONSTRAINT connector_instance_credentials_type_check;
@@ -396,6 +410,16 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
    if(s.knowledgeChunk){
     const chunk=await client.query('SELECT knowledge_entry_id FROM kb_chunks WHERE id=$1',[s.knowledgeChunk.id])
     expect(chunk.rows).toEqual([{knowledge_entry_id:s.knowledgeChunk.entryId}])
+   }
+   if(s.recordingEpoch){
+    const {workspaceId,channelId,revision}=s.recordingEpoch
+    const currentRevision=async()=>(await client.query('SELECT revision::text FROM telegram_recording_authority_epochs WHERE workspace_id=$1',[workspaceId])).rows[0].revision
+    expect(await currentRevision()).toBe(revision)
+    await client.query('BEGIN')
+    try {
+     await client.query("UPDATE channels SET status='active' WHERE id=$1",[channelId])
+     expect(BigInt(await currentRevision())).toBeGreaterThan(BigInt(revision))
+    } finally { await client.query('ROLLBACK') }
    }
    if(s.harness)await verifyHarnessHistory(s.harness,client)
    // Every seeded validator family arrives (record digests already proved each table exact).

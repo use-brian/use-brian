@@ -336,6 +336,20 @@ describe.sequential('[COMP:api/channel-recording] recovered public history reach
   expect(await nativeProof()).toMatchObject({proof:{admitted:true}})
   expect(await nativeProof(source)).toBeNull()
  })
+ it('admits two readers of the same recording while both proofs are in use', async () => {
+  const { rows } = await query<{ source: ScopeSource }>(`SELECT read_scope_source(workspace_id,'session_message',id) AS source
+    FROM session_messages WHERE session_id=$1 ORDER BY sequence_num LIMIT 1`, [recovered])
+  expect(rows).toHaveLength(1)
+  const sources = [rows[0].source]
+  await nativeProof(recovered, sources, async first => {
+   expect(first).toMatchObject({ admitted: true })
+   await nativeProof(recovered, sources, async second => {
+    expect(second).toMatchObject({ admitted: true })
+    await expect(query('SELECT id FROM channels WHERE id=$1 FOR UPDATE NOWAIT', [channel]))
+     .resolves.toMatchObject({ rows: [{ id: channel }] })
+   })
+  })
+ })
  it.each([
   ['stopped policy',"UPDATE channel_recording_policies SET enabled=false WHERE session_id=$1","UPDATE channel_recording_policies SET enabled=true WHERE session_id=$1",()=>[[recovered],[recovered]]],
   ['changed epoch',"UPDATE channel_recording_policies SET revision=revision+1 WHERE session_id=$1","UPDATE channel_recording_policies SET revision=revision-1 WHERE session_id=$1",()=>[[recovered],[recovered]]],

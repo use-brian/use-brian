@@ -2,8 +2,8 @@
   "format": 1,
   "status": "reviewed contract; fail closed on any unknown table, sequence, trigger, policy or reference",
   "inventory": {
-    "ledgerCount": 836,
-    "ledgerHead": "8360_connector_credentials_type_cloudflare_service_token.sql"
+    "ledgerCount": 837,
+    "ledgerHead": "8361_recording_authority_fence.sql"
   },
   "rules": {
     "D1-ledger": "Migration ledger. The target ledger is produced by the shipped installer; the archived source ledger is retained as original proof and must name the same shipped release.",
@@ -290,22 +290,22 @@
     "native_conversation_conversion_pending": "D6-enrollment-maintenance"
   },
   "counts": {
-    "tables": 606,
-    "durable": 581,
+    "tables": 607,
+    "durable": 582,
     "derived": 22,
     "rebound": 2,
     "rederived": 1,
-    "durableOrRebound": 583,
+    "durableOrRebound": 584,
     "regprocedureSlots": 4,
     "forceRls": 11,
     "seededTables": 4,
     "generatedTables": 5,
     "identityTables": 4,
-    "authorityEpochTables": 6,
+    "authorityEpochTables": 7,
     "transactionBoundTables": 13,
     "sequences": 6,
-    "triggers": 1447,
-    "suspendedTriggers": 398,
+    "triggers": 1450,
+    "suspendedTriggers": 401,
     "deferredReferences": 23
   },
   "tables": {
@@ -2502,6 +2502,10 @@
     "telegram_link_codes": {
       "class": "durable",
       "rule": "F1-durable-fact"
+    },
+    "telegram_recording_authority_epochs": {
+      "class": "durable",
+      "rule": "F2-authority-epoch"
     },
     "tool_result_cache": {
       "class": "durable",
@@ -5669,6 +5673,15 @@
         "update"
       ]
     },
+    "channel_assistants.telegram_recording_authority_changed": {
+      "function": "fence_telegram_recording_authority_change()",
+      "tgtype": 29,
+      "class": "suspended:derived-effect",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "channel_event_dedup.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -5710,6 +5723,15 @@
       "tgtype": 19,
       "class": "fires",
       "events": [
+        "update"
+      ]
+    },
+    "channel_integrations.telegram_recording_authority_changed": {
+      "function": "fence_telegram_recording_authority_change()",
+      "tgtype": 29,
+      "class": "suspended:derived-effect",
+      "events": [
+        "insert",
         "update"
       ]
     },
@@ -5823,6 +5845,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "channels.telegram_recording_authority_changed": {
+      "function": "fence_telegram_recording_authority_change()",
+      "tgtype": 29,
+      "class": "suspended:derived-effect",
       "events": [
         "insert",
         "update"

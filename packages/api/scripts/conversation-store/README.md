@@ -275,11 +275,15 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (836 entries, `8360_connector_credentials_type_cloudflare_service_token.sql`).
+head (837 entries, `8361_recording_authority_fence.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8360 classification successor; it never adopts
+roster through the registered 8361 classification successor; it never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
+
+Migration 8361 authenticates the recording proof and the three channel configuration
+triggers that advance its workspace revision. Restore suspends those triggers while
+importing channel configuration and transfers each revision exactly as an F2 authority epoch.
 
 The constraint-only 8360 release preserves the 8359 executable verifier, pins
 the migration bytes and receipt, and separately authenticates the exact

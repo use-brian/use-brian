@@ -11,7 +11,8 @@ import {createLocalFixture,assertLocalFixture} from '../../../../scripts/crm/loc
 import {harnessMigrationPins,readPinnedHarnessScope} from './installation-authentication-8337.mjs'
 import {authenticateConversationInstallation} from './installation-release.mjs'
 import {lineageDispatchSuccessors} from './installation-authentication-8359.mjs'
-import {connectorCredentialsClassification,migration as connectorCredentialsMigration} from './installation-authentication-8360.mjs'
+import {migration as connectorCredentialsMigration} from './installation-authentication-8360.mjs'
+import {recordingAuthorityClassification,migration as recordingAuthorityMigration} from './installation-authentication-8361.mjs'
 import {readReviewedCrmCatalog} from './crm-release-catalog.mjs'
 import {currentInstallationAuthenticationSource as predecessor} from './installation-authentication-8334.mjs'
 import {authenticateCrmSuccessor} from './crm-release-catalog.mjs'
@@ -56,8 +57,8 @@ try{
  const owner=new pg.Client({connectionString:fixture.adminUrl});await owner.connect()
  try{
   const successors=(await owner.query('SELECT name FROM public._migrations WHERE name>$1 ORDER BY name COLLATE "C"',['8354_conversation_evidence_collect.sql'])).rows.map(row=>row.name)
-  if(JSON.stringify(successors)!==JSON.stringify([...lineageDispatchSuccessors,connectorCredentialsMigration]))throw Error('portable_connector_credentials_successor_chain_changed')
-  const roster=await buildRoster(owner,connectorCredentialsClassification(classification))
+  if(JSON.stringify(successors)!==JSON.stringify([...lineageDispatchSuccessors,connectorCredentialsMigration,recordingAuthorityMigration]))throw Error('portable_recording_authority_successor_chain_changed')
+  const roster=await buildRoster(owner,recordingAuthorityClassification(classification))
   // Compute everything before changing either committed output.
   for(const [name,value] of [['portable-harness-catalog-8337.json',artifact],['portable-restore-roster.json',roster]]){
    const text=JSON.stringify(value,null,name.includes('catalog')?1:2)+'\n',path=new URL(name,here)
