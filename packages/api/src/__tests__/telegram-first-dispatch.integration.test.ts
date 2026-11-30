@@ -421,6 +421,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { title: 'recording channel lock release permits a waiting recent-text request', phase: 'recording-lock-release', incomingId: 5430 },
     { title: 'recording channel lock timeout withholds recent text', phase: 'recording-lock-timeout', incomingId: 5431 },
     { title: 'recording channel lock wait preserves audience withdrawal', phase: 'recording-lock-audience', incomingId: 5432 },
+    { title: 'recording channel lock without a policy change permits a follow-up about the previous photo', phase: 'recording-lock-unchanged', incomingId: 5480 },
     { title: 'reports that no action ran on history failure', phase: 'history-failure', incomingId: 2010 },
     { title: 'reports that no action ran on topic failure', phase: 'history-topic-failure', incomingId: 2013 },
     { title: 'keeps action-check guidance for sibling tool', phase: 'history-sibling-tool', incomingId: 2011 },
@@ -491,6 +492,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         providerMessageId: String(incomingId * 100), text: note })).toBeTruthy()
     }
     const hasAttachment = phase === 'recent-attachment' || phase === 'full-attachment'
+    const previousPhoto = phase === 'recording-lock-unchanged'
+    let sendingPhoto = previousPhoto
     const quotedLookup = phase === 'quoted-url' || phase === 'quoted-url-full'
     const targetQuoteSequence = phase === 'quoted-url-full' ? fullQuoteSequence : quoteSequence
     const expectedQuote = phase === 'quoted-url-full' ? fullLookupQuote : retainedQuote
@@ -526,7 +529,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       expect(quoted.sequence_num).toBeLessThan(rows - 8)
       quotedRowId = quoted.id
     }
-    if (isRecent) {
+    if (isRecent && !previousPhoto) {
       const recentRows = isPagination ? [...paginationOlder, ...(needsThirdPage ? paginationHeld : []), ...paginationNewer] : recentThenFull || mixedHistoryLookup
         ? [...Array.from({length:historyRetry ? 16 : 8},(_,index)=>`Fictional intervening observatory note ${index+1}.`),recentMarker]
         : [recentMarker,withheldRecentMarker]
@@ -698,11 +701,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       expect(outcome.rowCount).toBe(1)
       heldInputId = outcome.rows[0].id
     }
-    async function holdRecordingChannel() {
+    async function holdAudienceWithdrawal() {
       const holder = channelHolder = await pool.connect()
       await holder.query('BEGIN')
       const { rows: [identity] } = await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
-      expect((await holder.query('SELECT id FROM channels WHERE id=$1 FOR UPDATE', [channelId])).rowCount).toBe(1)
+      const withdrawal = await holder.query(`UPDATE channel_integrations SET config=jsonb_set(config,'{deliveryAudienceBindings}','[]'::jsonb)
+        WHERE id=$1 AND jsonb_array_length(config->'deliveryAudienceBindings')>0`, [integrationId])
+      expect(withdrawal.rowCount).toBe(1)
       observedChannelWait = (async () => {
         await vi.waitFor(async () => {
           const { rows: [lock] } = await pool.query<{ blocked: boolean }>(`SELECT EXISTS(
@@ -711,13 +716,9 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           expect(lock.blocked).toBe(true)
         }, { timeout: 2_000, interval: 5 })
         if (phase === 'recording-lock-timeout') return
-        if (phase === 'recording-lock-audience') {
-          const changed = await holder.query(`UPDATE channel_integrations SET config=jsonb_set(config,'{deliveryAudienceBindings}','[]'::jsonb)
-            WHERE id=$1`, [integrationId])
-          expect(changed.rowCount).toBe(1)
-          configChanged = true
-        }
-        await holder.query('COMMIT')
+        const withdrawApproval = phase === 'recording-lock-audience'
+        await holder.query(withdrawApproval ? 'COMMIT' : 'ROLLBACK')
+        if (withdrawApproval) configChanged = true
         holder.release()
         channelHolder = undefined
       })()
@@ -763,8 +764,24 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         markMixed('model_' + modelCalls.length)
         if (historyToolRequestedAt !== undefined && historyContinuationMs === undefined) historyContinuationMs = receivedAt - historyToolRequestedAt
         console.info('[Telegram main model HTTP ingress]', { round: modelCalls.length, elapsedMs: Math.round(elapsedMs) })
-        if (isRecordingLock && modelCalls.length === 1) await holdRecordingChannel()
-        if (hold) {
+        if (isRecordingLock && !sendingPhoto && modelCalls.length === 1) {
+          if (phase === 'recording-lock-unchanged') {
+            channelHolder = await pool.connect()
+            await channelHolder.query('BEGIN')
+            expect((await channelHolder.query('SELECT id FROM channels WHERE id=$1 FOR UPDATE', [channelId])).rowCount).toBe(1)
+          } else await holdAudienceWithdrawal()
+        }
+        if (previousPhoto && !sendingPhoto && modelCalls.length === 2) {
+          expect(response('fixture-recent-text')).toContain(recentMarker)
+          await channelHolder!.query('ROLLBACK')
+          channelHolder!.release()
+          channelHolder = undefined
+        }
+        if (sendingPhoto) {
+          const partsWithImage = body.contents?.flatMap(message => message.parts)
+          expect(partsWithImage?.some(part => part.inlineData?.data === attachmentImage)).toBe(true)
+          parts = [{ text: recentMarker }]
+        } else if (hold) {
           if (phase === 'response' && !heldInputId) await holdPersistedInput()
           if (phase === 'member' && !memberRevoked) {
             const input = await pool.query<{sender_user_id: string}>(
@@ -1119,12 +1136,12 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           Admission is open to the public every Saturday, with the last visitor group entering one hour before closing.</p>
           </article></body></html>`, { headers: { 'Content-Type': 'text/html' } })
       }
-      if (hasAttachment && url.origin === 'https://api.telegram.org' && url.pathname === `/file/bot${token}/${attachmentPath}`) {
+      if ((hasAttachment || sendingPhoto) && url.origin === 'https://api.telegram.org' && url.pathname === `/file/bot${token}/${attachmentPath}`) {
         attachmentDownloads++
         return new Response(Buffer.from(attachmentImage, 'base64'), { headers: { 'content-type': 'image/png' } })
       }
       if (url.origin !== 'https://api.telegram.org' || !url.pathname.startsWith('/bot' + token + '/')) throw new Error('Unexpected benchmark network destination')
-      if (hasAttachment && url.pathname.endsWith('/getFile')) {
+      if ((hasAttachment || sendingPhoto) && url.pathname.endsWith('/getFile')) {
         expect(JSON.parse(String(init?.body))).toEqual({ file_id: attachmentFileId })
         return Response.json({ ok: true, result: { file_id: attachmentFileId, file_unique_id: attachmentFileId, file_path: attachmentPath } })
       }
@@ -1243,10 +1260,27 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
                 : { text: isFullReply ? retainedText(rows - 1) : providerQuotePreview }),
             } } : {}),
             from: { id: telegramSender, first_name: 'Observer', is_bot: false }, date: Math.floor(Date.now() / 1000),
-            ...(hasAttachment ? { caption: text, document: { file_id: attachmentFileId, mime_type: 'image/png', file_name: 'calibration.png' } } : { text }),
+            ...(sendingPhoto ? { photo: [{ file_id: attachmentFileId, file_unique_id: attachmentFileId, width: 1, height: 1 }] }
+              : hasAttachment ? { caption: text, document: { file_id: attachmentFileId, mime_type: 'image/png', file_name: 'calibration.png' } } : { text }),
           }
         })
       })
+      if (previousPhoto) {
+        expect((await postTelegram(incomingId - 1, '')).status).toBe(200)
+        await vi.waitFor(async () => {
+          expect(delivered).toContain(recentMarker)
+          const receipt = await pool.query(`SELECT 1 FROM session_messages m JOIN sessions s ON s.id=m.session_id
+            WHERE s.id=$1 AND s.status='idle' AND s.turn_lease_token IS NULL AND m.role='assistant' AND m.content=$2::jsonb`,
+          [sessionId, JSON.stringify([{ type: 'text', text: recentMarker }])])
+          expect(receipt.rowCount).toBe(1)
+        }, { timeout: 15_000, interval: 100 })
+        expect(attachmentDownloads).toBe(1)
+        expect(modelCalls).toHaveLength(1)
+        await analytics!.flush()
+        modelCalls.length = 0
+        delivered.length = 0
+        sendingPhoto = false
+      }
       if (foreignWarmup) {
         const warmup = await postTelegram(incomingId + 100, 'What did we just discuss about calibration?')
         expect(warmup.status).toBe(200)
@@ -1801,7 +1835,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         })
         return
       }
-      if (phase === 'recent-text' || phase === 'recent-attachment' || recentThenFull || phase === 'recording-lock-release') {
+      if (phase === 'recent-text' || phase === 'recent-attachment' || recentThenFull || phase === 'recording-lock-release' || phase === 'recording-lock-unchanged') {
         if (phase === 'recording-lock-release') {
           expect(observedChannelWait).toBeDefined()
           await observedChannelWait

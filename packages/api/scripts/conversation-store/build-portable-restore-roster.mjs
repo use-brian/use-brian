@@ -5,7 +5,7 @@
 // disposable fixture; never a customer or personal database):
 //   node scripts/crm/local-fixture.mjs --pg-bin <PG18> --ordinary-owner -- \
 //     node packages/api/scripts/conversation-store/build-portable-restore-roster.mjs \
-//       --inventory <restore-table-classification.json> [--cohort <head migration>] [--check]
+//       (--current-head | --inventory <restore-table-classification.json>) [--cohort <head migration>] [--check]
 // --cohort names a reviewed release cohort: the fixture chain must stop at that
 // file, and the cohort roster file is written or checked instead of the head roster.
 //
@@ -19,7 +19,8 @@ import {fileURLToPath} from 'node:url'
 import {parseArgs} from 'node:util'
 import {createHash} from 'node:crypto'
 import {portableLegacyConversionTables,portableOwnerPolicies,restoreStrippedFields} from './portable-restore-seals.mjs'
-import {harnessTables,harnessTriggerReview} from './portable-harness-review.mjs'
+import {harnessTables,harnessTriggerReview,harnessClassificationFrom8334} from './portable-harness-review.mjs'
+import {recordingAuthorityClassification,migration as currentHead} from './installation-authentication-8361.mjs'
 
 import {
  crmSummaryAuthorityEpochs,crmSummaryCredentialRule,crmSummaryDerivedRules,crmSummaryOriginStamps,
@@ -203,7 +204,7 @@ const reviewedWriterHelpers=['department_edges_reconcile','crm_projection_append
  'retract_admitted_native_memory','resume_private_legacy_session','capture_page_event_observation']
 const recordWriterHelpers=['classify_conversation_envelope','withdraw_conversation_record_targets']
 const configuredStructuralValidators=['protect_configured_task_receipt']
-const authorityEpochTables=['application_policy_contract_epoch','application_policy_workspace_epochs','application_native_crm_configuration_epochs','ledger_epoch',...crmSummaryAuthorityEpochs]
+const authorityEpochTables=['application_policy_contract_epoch','application_policy_workspace_epochs','application_native_crm_configuration_epochs','ledger_epoch','telegram_recording_authority_epochs',...crmSummaryAuthorityEpochs]
 const seedReplaceKeys={application_policy_contract_epoch:['singleton'],ledger_epoch:['id']}
 // Reviewed deviation from the inventory: enrollment is re-derived, not imported.
 const rederivedRule={native_conversation_conversion_pending:'D6-enrollment-maintenance'}
@@ -518,8 +519,15 @@ export function renderRosterMarkdown(roster){
  return lines.join('\n')+'\n'
 }
 
+// Reviewed finite classification, composed from immutable release inputs. Never
+// infer membership from the target catalog or simply adopt its ledger length.
+export async function currentHeadClassification(){
+ return recordingAuthorityClassification(harnessClassificationFrom8334(
+  await readFile(here+'portable-restore-roster-8334.json','utf8')))
+}
+
 async function main(){
- const {values}=parseArgs({options:{inventory:{type:'string'},check:{type:'boolean'},markdown:{type:'string'},cohort:{type:'string'}}})
+ const {values}=parseArgs({options:{inventory:{type:'string'},'current-head':{type:'boolean'},check:{type:'boolean'},markdown:{type:'string'},cohort:{type:'string'}}})
  if(values.markdown){
   const roster=JSON.parse(await readFile(rosterPath,'utf8')),start='<!-- portable-roster:start -->',end='<!-- portable-roster:end -->'
   const doc=await readFile(values.markdown,'utf8'),from=doc.indexOf(start),to=doc.indexOf(end)
@@ -529,14 +537,17 @@ async function main(){
   else await writeFile(values.markdown,next)
   return
  }
- if(!values.inventory)throw Error('An explicit --inventory path is required')
+ if(Boolean(values.inventory)===Boolean(values['current-head']))throw Error('Supply exactly one of --inventory or --current-head')
+ if(values['current-head']&&values.cohort!==undefined)throw Error('--current-head cannot select a historical cohort')
  const {assertLocalFixture}=await import(new URL('../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
  await assertLocalFixture()
  const client=new pg.Client({connectionString:process.env.DATABASE_URL});await client.connect()
  try{
   if(values.cohort!==undefined&&!cohortRosters[values.cohort])throw Error('portable_roster_cohort_unknown: '+values.cohort)
   const target=values.cohort===undefined?rosterPath:here+cohortRosters[values.cohort]
-  const roster=await buildRoster(client,JSON.parse(await readFile(values.inventory,'utf8')))
+  const inventory=values['current-head']?await currentHeadClassification():JSON.parse(await readFile(values.inventory,'utf8'))
+  const roster=await buildRoster(client,inventory)
+  if(values['current-head']&&roster.inventory.ledgerHead!==currentHead)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
   if(values.cohort!==undefined&&roster.inventory.ledgerHead!==values.cohort)throw Error('portable_roster_cohort_head_mismatch: '+roster.inventory.ledgerHead)
   const text=JSON.stringify(roster,null,values.cohort ? 1 : 2)+'\n'
   if(values.check){if(await readFile(target,'utf8')!==text)throw Error('portable_roster_stale');console.log('portable restore roster is current: '+target.slice(here.length))}

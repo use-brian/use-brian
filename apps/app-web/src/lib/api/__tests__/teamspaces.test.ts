@@ -10,6 +10,8 @@ vi.mock("@/lib/auth-fetch", () => ({ authFetch: vi.fn() }));
 import { authFetch } from "@/lib/auth-fetch";
 import {
   listTeamspaces,
+  listJoinableTeamspaces,
+  joinTeamspace,
   updateTeamspace,
   deleteTeamspace,
   listTeamspaceMembers,
@@ -36,6 +38,25 @@ describe("[COMP:app-web/teamspaces-sdk] list compatibility", () => {
   it("tolerates a missing `teamspaces` array (older/empty body)", async () => {
     mockAuthFetch.mockResolvedValueOnce(json({}));
     await expect(listTeamspaces("w-1")).resolves.toEqual([]);
+  });
+});
+
+describe("[COMP:app-web/teamspaces-sdk] owner self-join", () => {
+  it("preserves the governing department and joins a standalone space without a caller-supplied user ID", async () => {
+    const id = "e7a12c5e-09de-4185-8438-28fc2052bddc";
+    const department = { id: "7f249af0-a31b-464f-9b06-0fa4e9e96a8f", name: "Operations" };
+    const teamspaces = [{ id, name: "Field notes", department }];
+    mockAuthFetch.mockResolvedValueOnce(json({ teamspaces }));
+    expect(await listJoinableTeamspaces("workspace")).toEqual(teamspaces);
+    expect(mockAuthFetch.mock.calls[0][0]).toMatch(/workspace\/teamspaces\/joinable$/);
+    mockAuthFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await joinTeamspace("workspace", id);
+    expect(mockAuthFetch.mock.calls[1]).toEqual([expect.stringContaining(`/workspace/teamspaces/${id}/join`), { method: "POST" }]);
+  });
+
+  it("rejects an incomplete roster contract instead of treating a space as standalone", async () => {
+    mockAuthFetch.mockResolvedValueOnce(json({ teamspaces: [{ id: "e7a12c5e-09de-4185-8438-28fc2052bddc", name: "Field notes" }] }));
+    await expect(listJoinableTeamspaces("workspace")).rejects.toThrow();
   });
 });
 

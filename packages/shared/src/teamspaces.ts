@@ -18,6 +18,11 @@ export const teamspaceMetadataSchema = z.object({
   updatedAt: z.string(),
 })
 
+/** Owner discovery reveals only the space and the department a join would enter. */
+const namedSpaceSchema = z.object({ id: z.string().uuid(), name: z.string() })
+export const joinableTeamspaceSchema = namedSpaceSchema.extend({ department: namedSpaceSchema.nullable() })
+export type JoinableTeamspace = z.infer<typeof joinableTeamspaceSchema>
+
 /** List and create additionally report the roster count and caller's authority. */
 export const teamspaceSchema = teamspaceMetadataSchema.extend({
   memberCount: z.number().int().nonnegative(),

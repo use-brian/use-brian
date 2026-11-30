@@ -126,15 +126,13 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
  it('authenticates the compiled lineage dispatch and preserves the preceding release', { timeout: 15_000 }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
   const previous='8358_office_observation_content_identity.sql',head='8359_conversation_lineage_dispatch.sql'
-  const [oldSource,newSource,roster]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head),restore.loadPortableRoster()])
+  const [oldSource,newSource]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head)])
   expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,head])
   expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
   expect(newSource.additionalCatalogs).toEqual(oldSource.additionalCatalogs)
   expect(newSource.sql).toContain('conversation_context_cost_display_pin_changed')
   expect(newSource.sql).toContain('conversation_fields AS NOT MATERIALIZED')
   expect(oldSource.sql).not.toContain('conversation_fields AS NOT MATERIALIZED')
-  expect(roster.inventory.ledgerHead).toBe(head)
-  expect(roster.inventory.ledgerCount).toBe(835)
  })
 })
 
@@ -169,12 +167,67 @@ describe('[COMP:api/portable-restore] reviewed Office successors',()=>{
  })
 })
 
+describe('[COMP:api/portable-restore] constraint-only connector release',()=>{
+ it('authenticates the constraint without changing the 8359 executable verifier', {timeout:15_000}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const connector=await import(new URL('installation-authentication-8360.mjs',directory).href)
+  const previous='8359_conversation_lineage_dispatch.sql'
+  expect(releases.hasInstallationRelease(previous)).toBe(true)
+  expect(releases.hasInstallationRelease(connector.migration)).toBe(true)
+  const [oldSource,newSource]=await Promise.all([
+   releases.currentReleaseSource(previous),releases.currentReleaseSource(connector.migration),
+  ])
+  expect(newSource.sql).toBe(oldSource.sql)
+  expect(newSource.cleanup).toBe(oldSource.cleanup)
+  expect(newSource.functions).toBe(oldSource.functions)
+  expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
+  expect(newSource.portableSuccessor).toEqual({...oldSource.portableSuccessor,migrations:[...oldSource.portableSuccessor.migrations,connector.migration]})
+  expect(newSource.additionalCatalogs.slice(0,-1)).toEqual(oldSource.additionalCatalogs)
+  expect(newSource.additionalCatalogs.at(-1)).toEqual({scope:{functions:[],tables:['connector_instance'],types:[],triggers:[]},sha256:'dd6b387c166605d72a4d8e4c9d7f3d4008ba078c39069d5c02de22081684bd96'})
+
+ })
+ it('refuses altered constraint migration bytes',async()=>{
+  const connector=await import(new URL('installation-authentication-8360.mjs',directory).href)
+  const root=await mkdtemp(join(tmpdir(),'connector-release-pins-'));scratch.push(root)
+  await mkdir(join(root,'migrations'))
+  const bytes=await readFile(new URL('../../migrations/'+connector.migration,directory))
+  await writeFile(join(root,'migrations',connector.migration),bytes)
+  await expect(connector.readPinnedConnectorCredentialsMigration(root)).resolves.toBeUndefined()
+  await writeFile(join(root,'migrations',connector.migration),Buffer.concat([bytes,Buffer.from('\n-- changed')]))
+  await expect(connector.readPinnedConnectorCredentialsMigration(root)).rejects.toThrow('connector_credentials_migration_changed')
+ })
+})
+
+describe('[COMP:api/portable-restore] recording authority epochs',()=>{
+ it('binds the revised proof and writer triggers to the release and preserves epoch revisions on transfer', {timeout:15_000}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const {migration}=await import(new URL('installation-authentication-8361.mjs',directory).href)
+  const previous='8360_connector_credentials_type_cloudflare_service_token.sql'
+  const [oldSource,newSource,roster,classification]=await Promise.all([
+   releases.currentReleaseSource(previous),releases.currentReleaseSource(migration),restore.loadPortableRoster(),builder.currentHeadClassification(),
+  ])
+  expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,migration])
+  expect(newSource.sql).not.toBe(oldSource.sql)
+  expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
+  expect(newSource.additionalCatalogs.slice(0,-1)).toEqual(oldSource.additionalCatalogs)
+  expect(newSource.additionalCatalogs.at(-1).scope).toMatchObject({
+   functions:['fence_telegram_recording_authority_change'],tables:['telegram_recording_authority_epochs'],triggers:['telegram_recording_authority_changed'],
+  })
+  expect(roster.inventory).toMatchObject({ledgerCount:837,ledgerHead:migration})
+  expect(classification.ledgerCount).toBe(837)
+  expect(classification.tables.map((entry:{table:string})=>entry.table).sort()).toEqual(Object.keys(roster.tables).sort())
+  expect(roster.tables.telegram_recording_authority_epochs).toMatchObject({class:'durable',rule:'F2-authority-epoch'})
+  for(const table of ['channels','channel_assistants','channel_integrations'])
+   expect(roster.triggers[table+'.telegram_recording_authority_changed']).toMatchObject({class:'suspended:derived-effect'})
+ })
+})
+
 describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]
-  expect(entries).toHaveLength(606)
-  expect(roster.counts).toMatchObject({tables:606,derived:22,rederived:1,rebound:2,durable:581,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
+  expect(entries).toHaveLength(607)
+  expect(roster.counts).toMatchObject({tables:607,derived:22,rederived:1,rebound:2,durable:582,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
   expect(roster.tables.workspace_mcp_dispatch).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.triggers['workspace_mcp_runs.workspace_mcp_dispatch_sync']).toMatchObject({class:'suspended:derived-effect'})
   for(const [,entry] of entries)expect(Object.keys(roster.rules)).toContain(entry.rule)
@@ -192,7 +245,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    application_native_configuration_operations:['apply_handler'],
    application_native_field_contracts:['metadata_reader','catalog_reader','configuration_reader']})
   expect(entries.filter(([,entry])=>entry.rule==='F2-authority-epoch').map(([name])=>name).sort()).toEqual(
-   ['application_native_crm_configuration_epochs','application_policy_contract_epoch','application_policy_workspace_epochs','ledger_epoch',...crmSummaryEpochs].sort())
+   ['application_native_crm_configuration_epochs','application_policy_contract_epoch','application_policy_workspace_epochs','ledger_epoch','telegram_recording_authority_epochs',...crmSummaryEpochs].sort())
   expect(roster.inventoryOverrides).toEqual({native_conversation_conversion_pending:'D6-enrollment-maintenance'})
  })
  it('pins the 8273 release-cohort roster used by the existing-brain transfer',async()=>{
@@ -206,7 +259,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    'conversation_visibility_audit','conversation_visibility_notices','native_memory_query_write_intents','native_turn_completions','native_turn_contract_witness','workspace_mcp_dispatch',
    'crm_import_csv_index_chunks','crm_import_csv_indexes',...crmSummaryProjections,...crmSummaryDurableFacts,...crmSummaryEpochs,crmSummaryCredentials,
    'project_harness_products','project_harness_components','project_harness_revisions','project_harness_approvals',
-   'project_harness_runs','project_harness_evidence','project_harness_execution_audit'].sort())
+   'project_harness_runs','project_harness_evidence','project_harness_execution_audit','telegram_recording_authority_epochs'].sort())
   const forcedAtCohortOnly=['page_link_aliases','realtime_thread_targets','task_candidates','task_rules','task_tombstones','workspace_brand_versions','workspace_brands','workspace_link_aliases']
   const changed=[...forcedAtCohortOnly,...Object.keys(portableOwnerPolicies),'episode_extraction_items',...portableLegacyConversionTables].sort()
   expect(Object.keys(cohort.tables).filter(name=>JSON.stringify(cohort.tables[name])!==JSON.stringify(head.tables[name])).sort()).toEqual(changed)
@@ -260,7 +313,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    for(const key of builder.fixpointStamps)expect(triggers[key].class).not.toBe('suspended:origin-stamp')
    for(const key of expectedStamps)expect(triggers[key].events).toContain('insert')
   }
-  expect(head.counts.suspendedTriggers).toBe(398);expect(cohort.counts.suspendedTriggers).toBe(344)
+  expect(head.counts.suspendedTriggers).toBe(401);expect(cohort.counts.suspendedTriggers).toBe(344)
   expect(head.originStamps).toHaveLength(65);expect(builder.originStamps).toHaveLength(62);expect(builder.fixpointStamps).toHaveLength(17)
   expect(new Set([...builder.originStamps,...builder.fixpointStamps]).size).toBe(79)
   expect(cohort.inventory).toMatchObject({ledgerCount:756,ledgerHead:embedded.embeddedTransferCohort.through})

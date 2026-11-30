@@ -2,7 +2,8 @@
  * Teamspace routes (migration 313) — Notion-style page containers.
  *
  * Mounted at `/api` under `requireAuth`. Visibility rides the RLS policies
- * (a non-member never sees a teamspace); the sensitivity tier is enforced
+ * for membership and content. Owner discovery exposes names separately.
+ * The sensitivity tier is enforced
  * here, app-side, mirroring the page-clearance posture:
  *
  *  - **create**: any workspace member, `sensitivity ≤` their effective read
@@ -43,6 +44,7 @@ export type TeamspacesRouteOptions = {
   workspaceGroupStore: WorkspaceGroupStore
 }
 
+const uuid = z.string().uuid()
 const sensitivitySchema = teamspaceMetadataSchema.shape.sensitivity
 
 const createBodySchema = z.object({
@@ -174,6 +176,29 @@ export function teamspacesRoutes(opts: TeamspacesRouteOptions): Router {
         canManage: canRead(clearance, t.sensitivity),
       })),
     })
+  })
+
+  // Discovery is a narrow exception to roster visibility for the workspace owner.
+  router.get('/workspaces/:workspaceId/teamspaces/joinable', async (req, res) => {
+    const userId = req.userId
+    if (!userId) return unauthorized(res)
+    const workspaceId = req.params.workspaceId
+    if (!uuid.safeParse(workspaceId).success) return notFound(res, 'Workspace not found')
+    const membership = await getWorkspaceMembershipWithClearanceSystem(userId, workspaceId)
+    if (membership?.role !== 'owner') return res.status(403).json({ error: 'workspace_owner_required' })
+    res.setHeader('Cache-Control', 'no-store')
+    res.json({ teamspaces: await store.listJoinableForOwner(userId, workspaceId) })
+  })
+
+  router.post('/workspaces/:workspaceId/teamspaces/:id/join', async (req, res) => {
+    const userId = req.userId
+    if (!userId) return unauthorized(res)
+    const { workspaceId, id } = req.params
+    if (!uuid.safeParse(workspaceId).success || !uuid.safeParse(id).success) {
+      return notFound(res, 'Teamspace not found')
+    }
+    if (!await store.joinAsOwner(userId, workspaceId, id)) return notFound(res, 'Teamspace not found')
+    res.status(204).end()
   })
 
   // POST /workspaces/:workspaceId/teamspaces — create (any member)

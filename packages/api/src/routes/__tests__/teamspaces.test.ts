@@ -133,6 +133,31 @@ describe('[COMP:api/teamspaces-route] teamspace list + create', () => {
   })
 })
 
+describe('[COMP:api/teamspaces-route] owner self-join', () => {
+  const workspace = '00000000-0000-4000-8000-000000000001'
+  const id = '00000000-0000-4000-8000-000000000002'
+  const root = `/api/workspaces/${workspace}/teamspaces`
+
+  it.each(['admin', 'member'] as const)('refuses discovery to a workspace %s', async role => {
+    member(role, 'confidential')
+    const list = vi.fn()
+    expect((await request(app(makeStore({ listJoinableForOwner: list }))).get(root + '/joinable')).status).toBe(403)
+    expect(list).not.toHaveBeenCalled()
+  })
+
+  it('lists names, then joins only the authenticated owner in that workspace', async () => {
+    member('owner', 'confidential')
+    const list = vi.fn(async () => [{ id, name: 'Research' }])
+    const join = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+    const api = app(makeStore({ listJoinableForOwner: list, joinAsOwner: join }))
+    expect((await request(api).get(root + '/joinable')).body).toEqual({ teamspaces: [{ id, name: 'Research' }] })
+    expect(list).toHaveBeenCalledWith('u-1', workspace)
+    expect((await request(api).post(root + '/' + id + '/join').send({ userId: 'u-other' })).status).toBe(204)
+    expect(join).toHaveBeenCalledWith('u-1', workspace, id)
+    expect((await request(api).post(root + '/' + id + '/join')).status).toBe(404)
+  })
+})
+
 describe('[COMP:api/teamspaces-route] manage gate', () => {
   it('links only an active Team from the same workspace', async () => {
     member('owner', 'confidential')

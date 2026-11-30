@@ -16,6 +16,7 @@
  * Spec: docs/architecture/features/teamspaces.md. [COMP:api/teamspace-store]
  */
 
+import type { JoinableTeamspace } from '@use-brian/shared/teamspaces'
 import type { Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { readAdmissionPolicy, usesClassicModeAdmission } from '../workspace-access/admission-policy-read.js'
 import { WorkspaceAccessError } from '../workspace-access/policy.js'
@@ -184,6 +185,49 @@ export function createTeamspaceStore() {
         [workspaceId],
       )
       return result.rows
+    },
+
+    /** Only names and IDs are discoverable before the owner explicitly joins. */
+    async listJoinableForOwner(userId: string, workspaceId: string) {
+      const result = await query<JoinableTeamspace>(
+        `SELECT t.id, t.name, CASE WHEN d.id IS NOT NULL THEN
+                  json_build_object('id', d.id, 'name', d.name) END AS department
+           FROM teamspaces t
+           LEFT JOIN workspace_groups d ON d.id = t.workspace_group_id AND d.workspace_id = t.workspace_id
+           JOIN workspace_members wm ON wm.workspace_id = t.workspace_id
+          WHERE t.workspace_id = $1 AND wm.user_id = $2 AND wm.role = 'owner'
+            AND NOT t.is_default AND (
+              (t.workspace_group_id IS NULL AND NOT EXISTS (
+                SELECT 1 FROM teamspace_members tm WHERE tm.teamspace_id = t.id AND tm.user_id = wm.user_id
+              )) OR (
+                d.kind = 'team' AND d.status = 'active'
+                AND department_clearance_in('user', wm.user_id, d.id) IS NULL
+              )
+            )
+          ORDER BY t.name, t.id`,
+        [workspaceId, userId],
+      )
+      return result.rows
+    },
+
+    /** Lock the owner and target through the insert so a role or roster change
+     * cannot race the grant. An existing membership is a successful retry. */
+    async joinAsOwner(userId: string, workspaceId: string, teamspaceId: string): Promise<boolean> {
+      const result = await query<{ eligible: boolean }>(
+        `WITH target AS (
+           SELECT t.id, wm.user_id FROM teamspaces t
+             JOIN workspace_members wm ON wm.workspace_id = t.workspace_id
+            WHERE t.workspace_id = $1 AND wm.user_id = $2 AND wm.role = 'owner'
+              AND t.id = $3 AND NOT t.is_default AND t.workspace_group_id IS NULL
+            FOR SHARE OF t, wm
+         ), joined AS (
+           INSERT INTO teamspace_members (teamspace_id, user_id)
+           SELECT id, user_id FROM target ON CONFLICT DO NOTHING
+         )
+         SELECT EXISTS (SELECT 1 FROM target) AS eligible`,
+        [workspaceId, userId, teamspaceId],
+      )
+      return result.rows[0].eligible
     },
 
     /** Owner-pool fetch for route gates (the caller may not be a member yet). */

@@ -121,6 +121,31 @@ export function browserDocExtensions(opts?: {
   return [
     ...mapped,
     Extension.create({
+      name: "pageLinkActivation",
+      addProseMirrorPlugins() {
+        return [new Plugin({
+          props: {
+            handleDOMEvents: {
+              click(view, event) {
+                if (!view.editable || event.defaultPrevented || event.button !== 0 || event.shiftKey || event.altKey) return false;
+                const target = event.target;
+                if (!(target instanceof Element) || target.closest("[data-thread-id], [data-timecode-ms]")) return false;
+                const link = target.closest("a");
+                if (!link?.matches(".doc-link") || !link.getAttribute("href")?.trim()) return false;
+                // A drag or long press can finish on an anchor while selecting text.
+                if (view.dom.ownerDocument.getSelection()?.isCollapsed === false) return false;
+                event.preventDefault();
+                if (["https:", "http:", "mailto:", "tel:"].includes(link.protocol)) {
+                  window.open(link.href, "_blank", "noopener,noreferrer");
+                }
+                return true;
+              },
+            },
+          },
+        })];
+      },
+    }),
+    Extension.create({
       name: 'drawingClipboard',
       addProseMirrorPlugins() {
         let moving = false;

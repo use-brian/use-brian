@@ -45,7 +45,7 @@ export type ControlPlaneConnector = {
   authorizationHandoff: boolean
   /** Workspace-scoped Studio path; no credential material is embedded. */
   connectPath: string | null
-  authType: 'none' | 'oauth' | 'bearer' | 'custom_header' | 'api_key' | 'gcs' | 's3' | 'imap' | 'local' | 'cli'
+  authType: 'none' | 'oauth' | 'bearer' | 'custom_header' | 'cloudflare_service_token' | 'api_key' | 'gcs' | 's3' | 'imap' | 'local' | 'cli'
   scope: 'team-native' | 'team-grant' | 'available'
   sensitivity: 'public' | 'internal' | 'confidential'
 }

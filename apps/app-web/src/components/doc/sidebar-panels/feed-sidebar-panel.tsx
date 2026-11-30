@@ -70,6 +70,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { breakGlassDepartment } from "@/lib/api/departments";
+import { format } from "@/lib/i18n/format";
+import { promptDialog } from "@/components/ui/prompt-dialog";
+import { Button } from "@/components/ui/button";
+import { Skeleton } from "@/components/skeleton";
+import { joinTeamspace, listJoinableTeamspaces, type JoinableTeamspace } from "@/lib/api/teamspaces";
 import { useSidebarData } from "@/components/doc/doc-sidebar-data";
 import { requestSidebarClose } from "@/lib/sidebar-close";
 import { useLeasedResource } from "@/lib/offline/surface-content-cache";
@@ -79,7 +85,7 @@ export function FeedSidebarPanel({ workspaceId }: { workspaceId: string }) {
   const tf = t.feedPage;
   const pathname = usePathname() ?? "";
   const router = useRouter();
-  const { feedProfiles } = useSidebarData();
+  const { feedProfiles, reloadSidebar } = useSidebarData();
 
   // The Feed shell's workspace record, read from the SAME cache key the
   // `FeedProfilesProvider` reads (instant-navigation N2): the assistant set
@@ -245,6 +251,11 @@ export function FeedSidebarPanel({ workspaceId }: { workspaceId: string }) {
               </li>
             );
           })}
+          {workspace.data?.role === "owner" && workspace.data.workspaceId === workspaceId && (
+            <li>
+              <OwnerTeamspacePicker key={workspaceKey} workspaceId={workspaceId} onJoined={reloadSidebar} />
+            </li>
+          )}
         </ul>
       </div>
 
@@ -445,4 +456,88 @@ export function FeedSidebarPanel({ workspaceId }: { workspaceId: string }) {
       </div>
     </nav>
   );
+}
+
+function OwnerTeamspacePicker({ workspaceId, onJoined }: { workspaceId: string; onJoined: () => void }) {
+  const copy = useT();
+  const t = copy.docPage;
+  const [open, setOpen] = useState(false);
+  const [spaces, setSpaces] = useState<JoinableTeamspace[] | null>(null);
+  const [error, setError] = useState<"load" | "join" | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const [joined, setJoined] = useState("");
+  const [retry, setRetry] = useState(0);
+  const promptOwner = useRef<AbortController | null>(null);
+  useEffect(() => () => promptOwner.current?.abort(), []);
+
+  useEffect(() => {
+    if (!open) return;
+    let current = true;
+    setSpaces(null);
+    setError(null);
+    listJoinableTeamspaces(workspaceId).then(
+      rows => { if (current) setSpaces(rows); },
+      () => { if (current) setError("load"); },
+    );
+    return () => { current = false; };
+  }, [workspaceId, open, retry]);
+
+  async function join(space: JoinableTeamspace) {
+    setPending(space.id);
+    setError(null);
+    setJoined("");
+    try {
+      const department = space.department;
+      if (department) {
+        const controller = new AbortController();
+        promptOwner.current = controller;
+        const reason = (await promptDialog({
+          title: format(t.teamspaceJoinDepartment, { name: department.name }),
+          description: copy.departmentAccess.breakGlassDescription,
+          placeholder: copy.departmentAccess.breakGlassReason,
+          confirmLabel: copy.departmentAccess.breakGlass,
+          cancelLabel: copy.departmentAccess.cancel,
+          signal: controller.signal,
+        }))?.trim();
+        if (!reason || controller.signal.aborted) return;
+        await breakGlassDepartment(workspaceId, department.id, reason);
+      } else {
+        await joinTeamspace(workspaceId, space.id);
+      }
+      setSpaces(rows => rows?.filter(row => row.id !== space.id && (!department || row.department?.id !== department.id)) ?? null);
+      setJoined(department?.name ?? space.name);
+      onJoined();
+    } catch {
+      setError("join");
+    } finally {
+      setPending(null);
+    }
+  }
+
+  return <>
+    <Button variant="ghost" aria-expanded={open} disabled={pending !== null}
+      className="w-full justify-start gap-2 px-2 font-normal"
+      onClick={() => { setJoined(""); setOpen(!open); }}>
+      {t.teamspaceJoinTitle}
+      <ChevronDown aria-hidden className={cn("size-3.5", open && "rotate-180")} />
+    </Button>
+    {open && <div className="space-y-1 px-2 py-1.5 text-xs">
+      {joined && <p role="status">{format(t.teamspaceJoined, { name: joined })}</p>}
+      {error && <div role="alert">
+        <p>{error === "load" ? t.teamspaceJoinLoadFailed : t.teamspaceJoinFailed}</p>
+        <Button variant="link" size="sm" onClick={() => setRetry(n => n + 1)}>{copy.feedPage.shell.retry}</Button>
+      </div>}
+      {!spaces && !error && <Skeleton className="h-8 w-full" />}
+      {spaces?.length === 0 && <p className="text-muted-foreground">{t.teamspaceJoinEmpty}</p>}
+      {spaces?.map(space => <div key={space.id} className="flex items-center justify-between gap-2">
+        <span className="min-w-0 break-words">{space.name}
+          {space.department && <span className="block text-muted-foreground">{space.department.name}</span>}
+        </span>
+        <Button size="sm" variant="outline" disabled={pending !== null} aria-busy={pending === space.id}
+          aria-label={format(t.teamspaceJoinNamed, { name: space.name })} onClick={() => void join(space)}>
+          {t.teamspaceJoinAction}
+        </Button>
+      </div>)}
+    </div>}
+  </>;
 }

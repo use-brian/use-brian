@@ -51,6 +51,30 @@ describeIf('[COMP:api/teamspace-store] roster SQL against the migrated schema', 
     return { workspace, owner, member, outsider }
   }
 
+  it('lets only the workspace owner discover and join a chosen direct roster, including retries', async () => {
+    const { workspace, owner, member, outsider } = await fixture()
+    const other = await fixture()
+    await client.query("UPDATE workspace_members SET role = 'admin' WHERE workspace_id = $1 AND user_id = $2", [workspace, outsider])
+    const spaces = (await client.query<{ id: string; name: string }>(
+      `INSERT INTO teamspaces (workspace_id, name, created_by)
+       VALUES ($1, 'Design', $2), ($1, 'Research', $2) RETURNING id, name, NULL AS department`, [workspace, member],
+    )).rows
+    for (const space of spaces) await store.addMemberSystem(space.id, member)
+    const selected = spaces[0]
+    expect(await store.listJoinableForOwner(owner, workspace)).toEqual(spaces)
+    for (const viewer of [member, outsider, other.owner]) {
+      expect(await store.listJoinableForOwner(viewer, workspace)).toEqual([])
+      expect(await store.joinAsOwner(viewer, workspace, selected.id)).toBe(false)
+    }
+    expect(await store.joinAsOwner(other.owner, other.workspace, selected.id)).toBe(false)
+    expect(await store.isMemberSystem(selected.id, owner)).toBe(false)
+    expect(await store.joinAsOwner(owner, workspace, selected.id)).toBe(true)
+    expect(await store.joinAsOwner(owner, workspace, selected.id)).toBe(true)
+    expect(await store.isMemberSystem(selected.id, owner)).toBe(true)
+    expect(await store.listJoinableForOwner(owner, workspace)).toEqual([spaces[1]])
+    expect(await store.isMemberSystem(spaces[1].id, owner)).toBe(false)
+  })
+
   it('reads a direct roster after adding a member, even with the linked branch present', async () => {
     const { workspace, owner, member } = await fixture()
     const teamspace = (await client.query<{ id: string }>(
@@ -79,7 +103,7 @@ describeIf('[COMP:api/teamspace-store] roster SQL against the migrated schema', 
       `INSERT INTO workspace_groups
          (id, workspace_id, name, created_by, kind, key, compartment_key)
        VALUES ($1, $2, 'Roster team', $3, 'team', 'roster', $4)`,
-      [group, workspace, owner, compartment],
+      [group, workspace, member, compartment],
     )
     await client.query(
       `INSERT INTO workspace_compartments
@@ -99,6 +123,17 @@ describeIf('[COMP:api/teamspace-store] roster SQL against the migrated schema', 
       `INSERT INTO teamspaces (workspace_id, name, created_by, workspace_group_id)
        VALUES ($1, 'Linked roster', $2, $3) RETURNING id`, [workspace, owner, group],
     )).rows[0].id
+    await client.query("SELECT set_config('app.current_user_id', $1, true)", [member])
+    await client.query("SELECT department_remove_edge($1, 'user', $2, NULL)", [group, owner])
+    expect(await store.listJoinableForOwner(owner, workspace)).toEqual([{
+      id: teamspace, name: 'Linked roster', department: { id: group, name: 'Roster team' },
+    }])
+    expect(await store.joinAsOwner(owner, workspace, teamspace)).toBe(false)
+    await client.query("SELECT set_config('app.current_user_id', $1, true)", [owner])
+    await client.query("SELECT department_break_glass($1, 'Cover department review')", [group])
+    expect(await store.listJoinableForOwner(owner, workspace)).toEqual([])
+    expect((await client.query("SELECT reason FROM department_audit_events WHERE department_id = $1 AND action = 'break_glass'", [group])).rows)
+      .toEqual([{ reason: 'Cover department review' }])
     const roster = await store.listMembersSystem(teamspace)
     expect(roster.map(row => [row.userId, row.addedAt.toISOString()])).toEqual([
       [owner, '2026-01-01T00:00:00.000Z'],

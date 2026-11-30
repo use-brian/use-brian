@@ -20,6 +20,8 @@ function form(over: Partial<CustomConnectorForm> = {}): CustomConnectorForm {
     authType: "none",
     oauthClientId: "",
     oauthClientSecret: "",
+    cloudflareClientId: "",
+    cloudflareClientSecret: "",
     bearerToken: "",
     headerName: "",
     headerValue: "",
@@ -102,6 +104,58 @@ describe("[COMP:app-web/connector-auth-form] buildCustomConnectorPayload", () =>
         null,
       ),
     ).toEqual({ ok: false, error: "invalidHeaderName" });
+  });
+
+  describe("Cloudflare Access service token", () => {
+    const authType = "cloudflare_service_token" as const;
+    const current = { authType };
+    const pair = { cloudflareClientId: " client-id ", cloudflareClientSecret: " client-secret " };
+
+    it("sends only top-level write-only fields for creation and rotation", () => {
+      for (const stored of [null, current, { authType: "bearer" as const }]) {
+        expect(buildCustomConnectorPayload(form({ authType, ...pair }), stored)).toEqual({
+          ok: true,
+          payload: {
+            name: "Trading MCP", url: "https://mcp.example/sse", authType,
+            cloudflareClientId: "client-id", cloudflareClientSecret: "client-secret",
+          },
+        });
+      }
+    });
+
+    it("preserves the stored tuple only for a same-type edit with both fields blank", () => {
+      expect(buildCustomConnectorPayload(form({ authType, cloudflareClientId: " ", cloudflareClientSecret: " " }), current)).toEqual({
+        ok: true,
+        payload: { name: "Trading MCP", url: "https://mcp.example/sse", authType },
+      });
+      for (const stored of [null, { authType: "none" as const }, { authType: "bearer" as const }]) {
+        expect(buildCustomConnectorPayload(form({ authType }), stored)).toEqual({ ok: false, error: "secretRequired" });
+      }
+    });
+
+    it("rejects either partial pair on create, type change, and rotation", () => {
+      for (const stored of [null, current, { authType: "bearer" as const }]) {
+        for (const partial of [
+          { cloudflareClientId: "id" },
+          { cloudflareClientSecret: "secret" },
+          { cloudflareClientId: "id", cloudflareClientSecret: " " },
+          { cloudflareClientId: " ", cloudflareClientSecret: "secret" },
+        ]) {
+          expect(buildCustomConnectorPayload(form({ authType, ...partial }), stored)).toEqual({ ok: false, error: "secretRequired" });
+        }
+      }
+    });
+
+    it("does not leak stale fields from other auth types or after switching away", () => {
+      expect(buildCustomConnectorPayload(form({ authType, ...pair, bearerToken: "old-token", headerName: "X-Key", headerValue: "old-value", oauthClientId: "old-id", oauthClientSecret: "old-secret" }), null)).toEqual({
+        ok: true,
+        payload: { name: "Trading MCP", url: "https://mcp.example/sse", authType, cloudflareClientId: "client-id", cloudflareClientSecret: "client-secret" },
+      });
+      expect(buildCustomConnectorPayload(form({ authType: "none", ...pair }), current)).toEqual({
+        ok: true,
+        payload: { name: "Trading MCP", url: "https://mcp.example/sse", authType: "none" },
+      });
+    });
   });
 
   it("oauth pair is all-or-nothing", () => {

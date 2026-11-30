@@ -64,6 +64,9 @@ import { abortLocalTurn, TurnLeaseLostError, TurnStoppedError } from '../../turn
 import { processChannelMessage, type ChannelPipelineParams } from '../channel-pipeline.js'
 import { channelConfirmations } from '../channel-interactions.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
+import { resolveExecutionContextSystem } from '../../context-scope/execution-context.js'
+import { ContextNotAvailableError } from '../../context-scope/resolve-turn-scope.js'
+import { CONTEXT_NOT_AVAILABLE_MESSAGE } from '../_channel-error-text.js'
 
 const scope = { channelType: 'feishu', integrationId: 'integration', conversationId: 'conversation', senderId: 'sender' }
 
@@ -122,6 +125,24 @@ describe('[COMP:api/turn-kernel] channel preparation under the original owner', 
     expect(hooks.onCleanup).toHaveBeenCalledOnce()
     expect(mocks.release).toHaveBeenCalledExactlyOnceWith('session', 'failed', 'processing-token')
     expect(hooks.onCleanup.mock.invocationCallOrder[0]).toBeLessThan(mocks.release.mock.invocationCallOrder[0])
+  })
+
+  it('logs the context refusal reason without sending it to the provider', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { params, hooks } = turn()
+    vi.mocked(resolveExecutionContextSystem).mockRejectedValueOnce(new ContextNotAvailableError('project', 'archived'))
+    try {
+      await processChannelMessage(params)
+      expect(warning).toHaveBeenCalledWith('[feishu] channel context unavailable', {
+        sessionId: 'session', axis: 'project', reason: 'archived',
+      })
+      expect(hooks.sendError).toHaveBeenCalledExactlyOnceWith(new Error(CONTEXT_NOT_AVAILABLE_MESSAGE))
+      expect(hooks.onCleanup).toHaveBeenCalledOnce()
+      expect(mocks.claim).not.toHaveBeenCalled()
+      expect(mocks.persist).not.toHaveBeenCalled()
+    } finally {
+      warning.mockRestore()
+    }
   })
 
   it('does no progress/context/model work when canonical claim refuses', async () => {
