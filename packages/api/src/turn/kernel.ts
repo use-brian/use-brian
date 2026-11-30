@@ -60,6 +60,7 @@ import type { ToolContext, Tool, ToolResult } from '@use-brian/agent-runtime/too
 import {createTerminalPublicationOwner} from './terminal-publication.js'
 import { committedTurnCompletion, type BufferedWebPublication } from '../db/conversation-publication-recovery.js'
 import { ConversationHistoryUnavailableError } from '../db/conversation-store.js'
+import { isContextVerificationReadFailure, type ContextVerificationUnavailableError } from '../context-scope/delivery-failure.js'
 import { sanitizeDeliveryText } from '@use-brian/shared'
 import type { ProviderAvailability } from '@use-brian/shared/model-registry'
 import type { ResolvedWorkspaceCustomLlm } from '../custom-llm-runtime.js'
@@ -84,7 +85,7 @@ import type { TelegramTextWindow } from '../db/verified-channel-record.js'
 import { assertInitialReadEvidenceCurrent, closeInitialReadEvidence } from './initial-read-authority.js'
 import { resumePredecessorSlotWait, type ResumeSlotWaitOptions } from './resume-recovery.js'
 import { composeRecoveryMessage, type ComposeRecoveryMessageResult, type RecoveryPendingTurn } from './recovery-message.js'
-import { captureTurnModelPreparation, type TurnModelInvocation, type TurnModelServices, type TurnMainModelRequest, type PreparedTurnModel,
+import { captureTurnModelPreparation, hasDeferredPdfAttachment, type TurnModelInvocation, type TurnModelServices, type TurnMainModelRequest, type PreparedTurnModel,
   type TurnRunPreparationInput, type PreparedTurnRun, type PreparedBackgroundModel } from './prepare.js'
 
 export type TurnSinkKind = 'sse' | 'adapter' | 'json' | 'return' | 'none'
@@ -98,23 +99,31 @@ const CONTINUE_TELEGRAM_TEXT =
   'If the reference is unresolved or necessary earlier text is missing, follow nextCursor as cursor when available, even when a page contains no excerpts.'
 const TELEGRAM_CONTEXT_NEEDS =
   'Use conversation_text (the default) to find an earlier request, reply, or other dialogue. ' +
-  'Choose attachment for a needed file or media, referenced_material for context outside retained dialogue or the complete text ' +
+  'Choose referenced_material for context outside retained dialogue or the complete text ' +
   'of an already located clipped message, or missing_tool for a required capability absent from the current roster. ' +
   'Handle failures from an available tool through its normal error path. ' +
   'Use conversation_wide only for a whole-conversation read, comparison or summary. ' +
   'For any expansion need, identify the specific dependency in target.'
+const TELEGRAM_PAST_ATTACHMENT_UNAVAILABLE =
+  'Past attachment bytes are not retained in this chat. Use any authorized caption or earlier description, ' +
+  'an attachment supplied with the current message, or an independent file available through a permitted reader. ' +
+  'If the original is still needed, ask the sender to attach it to a new message.'
 
-function telegramHistoryInput(hasCursor?: (cursor: string) => boolean) {
+function telegramHistoryInput(hasCursor: ((cursor: string) => boolean) | undefined, currentPdfDeferred: boolean) {
   return z.object({
     need: z.enum(['conversation_text', 'attachment', 'referenced_material', 'missing_tool', 'conversation_wide']).optional()
       .describe('Choose conversation_text for dialogue (the default). Specify a concrete target for any other need.'),
     target: z.string().trim().min(1).optional()
       .describe('Omit for conversation_text. For any other need, give a short name or description of the required item, capability, or whole-conversation task.'),
+    ...(currentPdfDeferred ? {
+      attachmentSource: z.enum(['current', 'previous']).optional()
+        .describe('Required with need attachment. Choose current for the PDF supplied with this message or previous for an earlier attachment.'),
+    } : {}),
     mode: z.enum(['recent_text', 'full']).optional().describe(`${MODEL_HIDDEN_PARAM_MARKER}Legacy Telegram context mode.`),
     cursor: z.string().uuid().optional().describe(hasCursor
       ? 'Only for continuing conversation_text. Use a nextCursor returned in this turn.'
       : `${MODEL_HIDDEN_PARAM_MARKER}Unavailable without a retained transcript.`),
-  }).strict().superRefine(({ mode, need, target, cursor }, ctx) => {
+  }).strict().superRefine(({ mode, need, target, cursor, attachmentSource }, ctx) => {
     if (mode !== undefined && (need !== undefined || target !== undefined)) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['mode'], message: 'Use need and target without mode.' })
     }
@@ -128,8 +137,13 @@ function telegramHistoryInput(hasCursor?: (cursor: string) => boolean) {
     if (cursor !== undefined && (mode === 'full' || expanding || !hasCursor?.(cursor))) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['cursor'], message: 'Use a nextCursor returned in this turn for conversation_text. Omit cursor for the newest window or for other needs.' })
     }
-  }).transform(({ mode, need, cursor }) => mode === 'full' || (need !== undefined && need !== 'conversation_text')
-    ? { kind: 'expand' as const }
+    if (currentPdfDeferred && need === 'attachment' && attachmentSource === undefined) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['attachmentSource'], message: 'Choose current for the PDF attached to this message or previous for an earlier attachment.' })
+    } else if (attachmentSource !== undefined && need !== 'attachment') {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['attachmentSource'], message: 'Use attachmentSource only with need attachment.' })
+    }
+  }).transform(({ mode, need, cursor, attachmentSource }) => mode === 'full' || (need !== undefined && need !== 'conversation_text')
+    ? { kind: 'expand' as const, need, attachmentSource }
     : { kind: 'text' as const, cursor })
 }
 
@@ -272,7 +286,7 @@ const PREPARED_RUN_KEYS = ['systemPrompt', 'runtimeSystemContext', 'messages', '
 
 /** The original tool attempted only the first-round history discovery. */
 export class PreActionConversationHistoryUnavailableError extends Error {
-  constructor(cause: ConversationHistoryUnavailableError) {
+  constructor(cause: ConversationHistoryUnavailableError | ContextVerificationUnavailableError) {
     super('Conversation history could not be verified before action execution.', { cause })
     this.name = 'PreActionConversationHistoryUnavailableError'
   }
@@ -540,10 +554,24 @@ class AssistantTurnOwner {
         throw new Error('Recent channel text must retain the original turn session.')
       }
       const paged = telegramHistory && telegramHistory.source.kind !== 'unavailable'
-      const discoveryInput = telegramHistory ? telegramHistoryInput(paged && recentPages ? cursor => recentPages.has(cursor) : undefined) : z.object({}).strict()
+      const pastAttachmentUnavailable = telegramHistory?.retainedAttachmentBytes === 'unavailable'
+      const currentPdfDeferred = pastAttachmentUnavailable && hasDeferredPdfAttachment(input.messages, model)
+      const currentMediaSupplied = pastAttachmentUnavailable && input.messages.some(message =>
+        Array.isArray(message.content) && message.content.some(block => block.type === 'image'))
+      const attachmentLimit = pastAttachmentUnavailable
+        ? [TELEGRAM_PAST_ATTACHMENT_UNAVAILABLE,
+          'Use conversation_text for any retained descriptions.',
+          !currentPdfDeferred && currentMediaSupplied ? 'Use the attachment already supplied with the current message directly.' : '',
+        ].filter(Boolean).join(' ')
+        : 'Choose attachment for a needed file or media.'
+      const attachmentGuidance = currentPdfDeferred ? `${attachmentLimit} With need attachment, use attachmentSource: current for the PDF in this message and attachmentSource: previous for an earlier file.` : attachmentLimit
+      const discoveryInput = telegramHistory ? telegramHistoryInput(
+        paged && recentPages ? cursor => recentPages.has(cursor) : undefined, currentPdfDeferred) : z.object({}).strict()
       this.takeDiscoveredContext = ({ firstAndOnlyCallFailed }) => {
-        if (lane === 'channel' && firstAndOnlyCallFailed && failure?.error instanceof ConversationHistoryUnavailableError) {
-          throw new PreActionConversationHistoryUnavailableError(failure.error)
+        const error = failure?.error
+        if (lane === 'channel' && firstAndOnlyCallFailed && (error instanceof ConversationHistoryUnavailableError
+          || isContextVerificationReadFailure(error) && error.verificationPhase === 'conversation_history_capture')) {
+          throw new PreActionConversationHistoryUnavailableError(error)
         }
         if (failure) throw failure.error
         const next = ready
@@ -562,7 +590,7 @@ class AssistantTurnOwner {
       const discoveryTool: Tool = {
         name: CONVERSATION_CONTEXT_TOOL,
         description: telegramHistory
-          ? `Read retained conversation text and the available quoted message, or prepare specific additional material required for the task.${paged ? ` ${CONTINUE_TELEGRAM_TEXT}` : ''} Use available lookup tools for public links in the returned text.`
+          ? `Read retained conversation text and the available quoted message, or prepare specific additional material required for the task.${pastAttachmentUnavailable ? ` ${attachmentGuidance}` : ''}${paged ? ` ${CONTINUE_TELEGRAM_TEXT}` : ''} Use available lookup tools for public links in the returned text.`
           : 'Load permitted conversation history, referenced material, and additional tools. Use when the current request depends on earlier work or needs a tool that is not already available.',
         inputSchema: discoveryInput,
         isReadOnly: true, isConcurrencySafe: false, requiresConfirmation: false,
@@ -570,6 +598,9 @@ class AssistantTurnOwner {
         execute: async (input, toolContext) => {
           const signal = toolContext.abortSignal
           signal.throwIfAborted()
+          if (pastAttachmentUnavailable && input.kind === 'expand' && input.need === 'attachment' && input.attachmentSource !== 'current') {
+            return { data: { status: 'unavailable', reason: 'attachment_not_retained', detail: attachmentLimit } }
+          }
           if (telegramHistory && recentPages && input.kind === 'text') {
             const page = recentPages.get(input.cursor)
             if (!page) throw new Error('The conversation context cursor is unavailable.')
@@ -647,8 +678,12 @@ class AssistantTurnOwner {
           loading ??= this.frame('preparation', async () => {
             this.discovering = true
             try {
-              const frame = await discover(signal)
+              const discovered = await discover(signal)
               signal.throwIfAborted()
+              const frame = pastAttachmentUnavailable ? {
+                ...discovered, trustedContributions: [...discovered.trustedContributions ?? [],
+                  { name: 'attachment_retention', content: TELEGRAM_PAST_ATTACHMENT_UNAVAILABLE }],
+              } : discovered
               // Snapshot the adapter's messages, scoped tools and prompt now, before
               // a model promotion can yield to another task.
               const assemble = preparation.captureRun(frame, model, this.retainedPreparationAccumulator)
@@ -728,6 +763,7 @@ class AssistantTurnOwner {
           content: [
             `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL} when the request depends on earlier conversation, referenced material, or a tool that is not already available.`,
             telegramHistory ? TELEGRAM_CONTEXT_NEEDS : '',
+            telegramHistory ? attachmentGuidance : '',
             paged ? CONTINUE_TELEGRAM_TEXT : '',
             referenceHint,
             browserDiscoveryHint,

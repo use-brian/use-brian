@@ -383,6 +383,69 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     expect(scripted.captured[1].config.systemPrompt).toBe('Full agenda')
   })
 
+  it('reports unavailable historical attachment bytes while keeping current media and independent tools usable', async () => {
+    const tool = 'readChatHistory'
+    const scripted = capturingProvider([tool, 'urlReader'], undefined, 'tool_use', [
+      JSON.stringify({ need: 'attachment', target: 'Earlier observatory photo' }),
+    ])
+    const f = await fixture({ lane: 'channel', provider: scripted.provider })
+    const image: ContentBlock = { type: 'image', mimeType: 'image/jpeg', data: 'ZmFrZSBpbWFnZQ==' }
+    const message: Message = { role: 'user', content: [{ type: 'text', text: 'Compare this with the previous photo and the public site.' }, image] }
+    const discover = vi.fn(async () => { throw new Error('Unexpected full history load') })
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [message],
+      candidateTools: new Map([['urlReader', publicReadTool('urlReader')]]), contextDiscovery: discover,
+      telegramHistory: { source: { kind: 'unavailable' }, window: { beforeSequence: 3 }, bindSelection: vi.fn(), retainedAttachmentBytes: 'unavailable' } })
+
+    await expect(f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } }))
+      .resolves.toMatchObject({ finalText: 'Fictional prepared answer.' })
+
+    expect(discover).not.toHaveBeenCalled()
+    expect(selectRecentText).not.toHaveBeenCalled()
+    expect(scripted.captured).toHaveLength(1)
+    const [session] = scripted.captured
+    expect(session.config.runtimeSystemContext).toContain('Past attachment bytes are not retained')
+    expect(session.config.tools).toMatchObject([{ name: tool, description: expect.stringContaining('Past attachment bytes are not retained') }, { name: 'urlReader' }])
+    expect(session.sends[0]).toEqual([message])
+    expect(session.sends[1]).toMatchObject([{ role: 'user', content: [{ type: 'tool_result', name: tool,
+      toolUseId: 'fixture-call', content: expect.stringContaining('attachment_not_retained') }] }])
+    expect(JSON.stringify(session.sends[1])).toContain('attachment already supplied with the current message')
+    expect(session.sends[2]).toMatchObject([{ role: 'user', content: [{ type: 'tool_result', name: 'urlReader',
+      toolUseId: 'fixture-call-1', content: expect.stringContaining('urlReader') }] }])
+  })
+
+  it('distinguishes a deferred current PDF from an unavailable earlier attachment before discovery', async () => {
+    const tool = 'readChatHistory'
+    const scripted = capturingProvider([tool, tool, tool], undefined, 'tool_use', [
+      { need: 'attachment', target: 'Earlier photo' },
+      { need: 'attachment', target: 'Earlier photo', attachmentSource: 'previous' },
+      { need: 'attachment', target: 'Current PDF agenda', attachmentSource: 'current' },
+    ].map(input => JSON.stringify(input)))
+    const f = await fixture({ lane: 'channel', provider: scripted.provider, custom: true })
+    const file: ContentBlock = { type: 'image', mimeType: 'application/pdf', data: 'ZmFrZSBwZGY=' }
+    const messages: Message[] = [{ role: 'user', content: [file, { type: 'text', text: 'Compare this agenda with the earlier photo.' }] }]
+    const discover = vi.fn(async () => {
+      expect(scripted.captured[0].sends).toHaveLength(3)
+      return { systemPrompt: 'Expanded', messages, candidateTools: new Map() }
+    })
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages, candidateTools: new Map(), contextDiscovery: discover,
+      telegramHistory: { source: { kind: 'unavailable' }, window: { beforeSequence: 3 }, bindSelection: vi.fn(), retainedAttachmentBytes: 'unavailable' } })
+
+    await expect(f.owner.run({ loop: { ...owned(f.context), maxTurns: 4 }, sink: { kind: 'adapter' } }))
+      .resolves.toMatchObject({ finalText: 'Fictional prepared answer.' })
+
+    expect(discover).toHaveBeenCalledOnce()
+    const [initial, expanded] = scripted.captured
+    expect(initial.config.runtimeSystemContext).toContain('attachmentSource: current')
+    expect(initial.config.tools).toMatchObject([{ name: tool, parameters: { properties: { attachmentSource: { enum: ['current', 'previous'] } } } }])
+    expect(initial.sends[0][0].content).toMatchObject([{ type: 'text', text: expect.stringContaining('PDF attachment') }, { type: 'text' }])
+    expect(initial.sends[1]).toMatchObject([{ role: 'user', content: [{ type: 'tool_result', name: tool,
+      toolUseId: 'fixture-call', isError: true, content: expect.stringContaining('Choose current') }] }])
+    expect(initial.sends[2]).toMatchObject([{ role: 'user', content: [{ type: 'tool_result', name: tool,
+      toolUseId: 'fixture-call-1', content: expect.stringContaining('attachment_not_retained') }] }])
+    expect(expanded.sends[0][0].content).toEqual(messages[0].content)
+    expect(expanded.config.runtimeSystemContext).toContain('Past attachment bytes are not retained')
+  })
+
   it('terminates discovery when a rejected call precedes a recent text read failure in the same batch', async () => {
     const tool = 'readChatHistory'
     const send = vi.fn(async function* (): AsyncGenerator<StreamChunk> {

@@ -3208,6 +3208,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           quoteId: replyToMessageId != null && !topicMarker ? String(replyToMessageId) : undefined,
           includeUnaddressedDialogue: isSameRecipientDirect,
         },
+        retainedAttachmentBytes: params.recording || params.conversationContext ? 'unavailable' : undefined,
         bindSelection: selection => { recentTextSelection = selection },
         onReadTiming: ms => timing.add('context_recent_text', ms),
       }
@@ -3808,6 +3809,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         error_type: sanitizeAnalytics((err as Error)?.name ?? 'unknown'),
         error_message: sanitizeAnalytics(((err as Error)?.message ?? '').slice(0, 200)),
         stage: sanitizeAnalytics('query_loop'),
+        ...deliveryFailureAnalytics(err),
         ...timing.snapshot(),
       },
     })

@@ -422,7 +422,9 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { title: 'recording channel lock timeout withholds recent text', phase: 'recording-lock-timeout', incomingId: 5431 },
     { title: 'recording channel lock wait preserves audience withdrawal', phase: 'recording-lock-audience', incomingId: 5432 },
     { title: 'recording channel lock without a policy change permits a follow-up about the previous photo', phase: 'recording-lock-unchanged', incomingId: 5480 },
+    { title: 'asks for a fresh upload when a signed Telegram reply quotes an earlier photo', phase: 'quoted-photo', incomingId: 5482 },
     { title: 'reports that no action ran on history failure', phase: 'history-failure', incomingId: 2010 },
+    { title: 'reports that no action ran when the first history capture times out', phase: 'history-timeout', incomingId: 2014 },
     { title: 'reports that no action ran on topic failure', phase: 'history-topic-failure', incomingId: 2013 },
     { title: 'keeps action-check guidance for sibling tool', phase: 'history-sibling-tool', incomingId: 2011 },
     { title: 'keeps action-check guidance after prior tool', phase: 'history-after-tool', incomingId: 2012 },
@@ -492,7 +494,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         providerMessageId: String(incomingId * 100), text: note })).toBeTruthy()
     }
     const hasAttachment = phase === 'recent-attachment' || phase === 'full-attachment'
-    const previousPhoto = phase === 'recording-lock-unchanged'
+    const quotedPhoto = phase === 'quoted-photo'
+    const previousPhoto = phase === 'recording-lock-unchanged' || quotedPhoto
     let sendingPhoto = previousPhoto
     const quotedLookup = phase === 'quoted-url' || phase === 'quoted-url-full'
     const targetQuoteSequence = phase === 'quoted-url-full' ? fullQuoteSequence : quoteSequence
@@ -550,7 +553,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     }
     const isMail = phase === 'mailbox' || phase === 'mail-revoked' || phase === 'mail-release' || phase === 'mail-dispatch'
     const isLookup = mixedHistoryLookup || phase === 'lookup' || phase === 'lookup-guest'
-    const historyBeforeAction = phase === 'history-failure' || phase === 'history-topic-failure'
+    const historyBeforeAction = phase === 'history-failure' || phase === 'history-topic-failure' || phase === 'history-timeout'
     const historyFailure = historyBeforeAction || phase === 'history-sibling-tool' || phase === 'history-after-tool'
     const standaloneLookup = phase === 'knowledge-initial-hit' || phase === 'knowledge-initial-miss'
     const standaloneGuest = phase === 'knowledge-initial-guest'
@@ -583,7 +586,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       { name: 'calculate', id: 'fixture-calculator', args: { expression: '12.50 * 3' } },
     ]
     const lookupEvidence = [lookupUrl, lookupPage, '"result":"37.5"']
-    const analytics = phase === 'lookup' || isKnowledge || isRecent || isFullHistory ? new AnalyticsLogger(createDbAnalyticsStore()) : undefined
+    const analytics = phase === 'lookup' || isKnowledge || isRecent || isFullHistory || quotedPhoto || phase === 'history-timeout'
+      ? new AnalyticsLogger(createDbAnalyticsStore()) : undefined
     const lookupTools = isLookup || isRecentQuote || phase === 'member'
       ? new Map([createWebSearchTool(), createUrlReaderTool(), calculateTool].map(tool => [tool.name, tool]))
       : historyFailure ? new Map([[calculateTool.name, calculateTool]]) : new Map()
@@ -625,10 +629,12 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     } } : undefined
     const unavailableReply = 'I could not access that mailbox.'
     const cursorRefused = 'That conversation page was unavailable.'
+    const quotedPhotoReply = 'I can’t inspect the earlier photo here. Please attach it to a new message so I can read the dial.'
     const expectedReply = phase === 'mail-revoked' ? unavailableReply : isMail ? mailReply
       : standaloneGuest ? knowledgeGuestReply : isKnowledge ? knowledgeMiss ? knowledgeMissReply : knowledgeHitReply
       : mixedHistoryLookup ? mixedReply
       : phase === 'lookup' ? lookupReply : phase === 'lookup-guest' ? guestReply
+      : quotedPhoto ? quotedPhotoReply
       : quotedLookup ? lookupPage : phase === 'recent-quote-held' ? quoteUnavailableReply : isRecentQuote ? quoteAnswer
       : phase === 'recent-page-foreign' ? cursorRefused : isPagination ? paginationReply
       : needsCompleteChartDecision ? chartDecisionDetail
@@ -640,6 +646,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const authored = historyRetry ? 'Could you try again? Summarize the decisions from this entire topic and check the current admission price.' : phase === 'choice' ? '1' : isMail ? mailQuestion
       : mixedHistoryLookup ? 'What observing plan did we settle on, and what is general admission per person? Please give me the source.' : isLookup ? lookupQuestion
       : standaloneLookup || standaloneGuest ? standaloneKnowledgeQuestion : isKnowledge ? knowledgeQuestion
+      : quotedPhoto ? 'What number is on the dial in this photo?'
       : quotedLookup ? 'Does this link confirm the admission price?' : isRecentQuote || isFullReply ? 'Can you confirm that decision?'
       : phase === 'full-attachment' ? 'Compare the attached chart with the complete calibration decision it references.' : needsThirdPage ? reconnectQuestion
       : recentThenFull ? 'What observing decision did we make, and does the calibration record confirm that the instrument is ready?'
@@ -771,7 +778,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
             expect((await channelHolder.query('SELECT id FROM channels WHERE id=$1 FOR UPDATE', [channelId])).rowCount).toBe(1)
           } else await holdAudienceWithdrawal()
         }
-        if (previousPhoto && !sendingPhoto && modelCalls.length === 2) {
+        if (phase === 'recording-lock-unchanged' && !sendingPhoto && modelCalls.length === 2) {
           expect(response('fixture-recent-text')).toContain(recentMarker)
           await channelHolder!.query('ROLLBACK')
           channelHolder!.release()
@@ -781,6 +788,17 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           const partsWithImage = body.contents?.flatMap(message => message.parts)
           expect(partsWithImage?.some(part => part.inlineData?.data === attachmentImage)).toBe(true)
           parts = [{ text: recentMarker }]
+        } else if (quotedPhoto) {
+          expect(body.contents?.some(message => message.parts.some(part => part.inlineData))).toBe(false)
+          if (modelCalls.length === 1) {
+            parts = [contextCall('quoted-photo', { need: 'attachment', target: 'The quoted photo of the calibration dial' })]
+          } else {
+            expect(JSON.parse(response('quoted-photo')!)).toMatchObject({
+              status: 'unavailable', reason: 'attachment_not_retained',
+              detail: expect.stringContaining('attach it to a new message'),
+            })
+            parts = [{ text: quotedPhotoReply }]
+          }
         } else if (hold) {
           if (phase === 'response' && !heldInputId) await holdPersistedInput()
           if (phase === 'member' && !memberRevoked) {
@@ -1092,6 +1110,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const vanishedTopicAttempts: { chatId: string; topicId?: number }[] = []
     const guardedSendTargets: { chatId: string; topicId?: number }[] = []
     let failureNoticeAttempts = 0
+    let attachmentLookups = 0
     let attachmentDownloads = 0
     let messageId = incomingId * 10
     let replyReceiptId: string | undefined
@@ -1136,12 +1155,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           Admission is open to the public every Saturday, with the last visitor group entering one hour before closing.</p>
           </article></body></html>`, { headers: { 'Content-Type': 'text/html' } })
       }
-      if ((hasAttachment || sendingPhoto) && url.origin === 'https://api.telegram.org' && url.pathname === `/file/bot${token}/${attachmentPath}`) {
+      if ((hasAttachment || sendingPhoto || quotedPhoto) && url.origin === 'https://api.telegram.org' && url.pathname === `/file/bot${token}/${attachmentPath}`) {
         attachmentDownloads++
         return new Response(Buffer.from(attachmentImage, 'base64'), { headers: { 'content-type': 'image/png' } })
       }
       if (url.origin !== 'https://api.telegram.org' || !url.pathname.startsWith('/bot' + token + '/')) throw new Error('Unexpected benchmark network destination')
-      if ((hasAttachment || sendingPhoto) && url.pathname.endsWith('/getFile')) {
+      if ((hasAttachment || sendingPhoto || quotedPhoto) && url.pathname.endsWith('/getFile')) {
+        attachmentLookups++
         expect(JSON.parse(String(init?.body))).toEqual({ file_id: attachmentFileId })
         return Response.json({ ok: true, result: { file_id: attachmentFileId, file_unique_id: attachmentFileId, file_path: attachmentPath } })
       }
@@ -1179,7 +1199,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         if (body.text === expectedReply) {
           if (isKnowledge) knowledgeReplyTargets.push(target)
           if (isPagination) paginationReplyTargets.push(target)
-          if (mixedHistoryLookup || isFullHistory || boundedReference || hasAttachment) historyReplyTarget = target
+          if (mixedHistoryLookup || isFullHistory || boundedReference || hasAttachment || quotedPhoto) historyReplyTarget = target
           replyReceiptId = String(messageId)
           deliveredMs = performance.now() - ingress
           markMixed('telegram_receipt')
@@ -1204,7 +1224,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const captureStatement = phase === 'history-topic-failure'
       ? 'SELECT capture_conversation_query($1,$2,NULL,$3) AS value'
       : 'SELECT capture_conversation_query($1,$2,$3,$4) AS value'
-    const captureSpy = historyFailure || historyRetry ? vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function(this: pg.Client, ...args: unknown[]) {
+    const captureSpy = historyFailure || historyRetry || quotedPhoto ? vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function(this: pg.Client, ...args: unknown[]) {
       if (modelCalls.length && args[0] === captureStatement && Array.isArray(args[1]) && args[1][1] === sessionId) {
         if (historyRetry && snapshotChurn) {
           const startedAt = performance.now()
@@ -1223,6 +1243,9 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         }
         if (historyFailure) {
           rejectedCaptures.push(args[1])
+          if (phase === 'history-timeout' || phase === 'history-sibling-tool') {
+            return Reflect.apply(originalQuery, this, ["SET LOCAL statement_timeout='50ms'; SELECT pg_sleep(2)"])
+          }
           return Reflect.apply(originalQuery, this, [`DO $$BEGIN RAISE EXCEPTION 'scope_ancestry_unavailable' USING ERRCODE='42501'; END$$`])
         }
       }
@@ -1239,6 +1262,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       if (phase === 'unlinked') await changeConfig({ ...config, userAccessMode: 'allowlist' })
       if (phase === 'lookup-guest' || standaloneGuest) await changeConfig({ ...config, userAccessMode: 'allowlist', allowedUserIds: [String(unlinkedSender)] })
       if (knowledgeUnbound) await changeConfig({ ...config, deliveryAudienceBindings: [] })
+      const photo = [{ file_id: attachmentFileId, file_unique_id: attachmentFileId, width: 1, height: 1 }]
       const postTelegram = (id: number, text: string) => network(origin + '/webhook/telegram/' + channelId, {
         method: 'POST', headers: {
           'content-type': 'application/json',
@@ -1249,18 +1273,18 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
             ...(knowledgeDm ? { chat: { id: telegramSender, type: 'private', first_name: 'Observer' } } : {
               message_thread_id: topic, is_topic_message: true, chat: { id: chat, type: 'supergroup', is_forum: true, title: 'Fictional observatory' },
             }),
-            ...(isFullReply || boundedReference ? { reply_to_message: {
-              message_id: isForumAnchor ? topic : (isFullReply ? rows - 1 : targetQuoteSequence) + 1000,
+            ...(!sendingPhoto && (isFullReply || boundedReference || quotedPhoto) ? { reply_to_message: {
+              message_id: quotedPhoto ? incomingId - 1 : isForumAnchor ? topic : (isFullReply ? rows - 1 : targetQuoteSequence) + 1000,
               message_thread_id: topic, is_topic_message: true,
               chat: { id: chat, type: 'supergroup', is_forum: true, title: 'Fictional observatory' },
-              from: (isFullReply ? rows - 1 : targetQuoteSequence) % 2 === 0 ? { id: Number(botId), first_name: 'Observatory bot', is_bot: true }
+              from: !quotedPhoto && (isFullReply ? rows - 1 : targetQuoteSequence) % 2 === 0 ? { id: Number(botId), first_name: 'Observatory bot', is_bot: true }
                 : { id: sender, first_name: 'Observer', is_bot: false },
               date: Math.floor(Date.now() / 1000) - 60,
-              ...(isForumAnchor ? { forum_topic_created: { name: 'Fictional calibration' } }
+              ...(quotedPhoto ? { photo } : isForumAnchor ? { forum_topic_created: { name: 'Fictional calibration' } }
                 : { text: isFullReply ? retainedText(rows - 1) : providerQuotePreview }),
             } } : {}),
             from: { id: telegramSender, first_name: 'Observer', is_bot: false }, date: Math.floor(Date.now() / 1000),
-            ...(sendingPhoto ? { photo: [{ file_id: attachmentFileId, file_unique_id: attachmentFileId, width: 1, height: 1 }] }
+            ...(sendingPhoto ? { photo }
               : hasAttachment ? { caption: text, document: { file_id: attachmentFileId, mime_type: 'image/png', file_name: 'calibration.png' } } : { text }),
           }
         })
@@ -1276,6 +1300,12 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         }, { timeout: 15_000, interval: 100 })
         expect(attachmentDownloads).toBe(1)
         expect(modelCalls).toHaveLength(1)
+        if (quotedPhoto) {
+          const { rows: recordedPhoto } = await pool.query(`SELECT content FROM session_messages
+            WHERE session_id=$1 AND channel_message_id=$2 AND role='user'`, [sessionId, String(incomingId - 1)])
+          expect(recordedPhoto).toEqual([{ content: [{ type: 'text', text: '[photo]' }] }])
+          captureSpy!.mockClear()
+        }
         await analytics!.flush()
         modelCalls.length = 0
         delivered.length = 0
@@ -1361,6 +1391,12 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         if (phase !== 'history-topic-failure') expect(backgroundCalls).toEqual([])
         expect(delivered.filter(text => text.includes('I could not finish') || text.includes('I couldn’t load'))).toEqual([notice])
         expect(delivered.join('\n')).not.toContain('scope_ancestry_unavailable')
+        if (phase === 'history-timeout') {
+          await analytics!.flush()
+          const { rows: events } = await pool.query(`SELECT metadata FROM analytics_events
+            WHERE session_id=$1 AND event_name='chat_route_error' ORDER BY created_at DESC LIMIT 1`, [sessionId])
+          expect(events[0]?.metadata).toMatchObject({ verification_phase: 'conversation_history_capture', verification_sqlstate_class: '57' })
+        }
         expect(delivered.join('\n')).not.toContain(historicalAnswer)
         expect(guardedSendTargets.every(target => target.chatId === String(chat) && target.topicId === topic)).toBe(true)
         return
@@ -1660,6 +1696,14 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       expect(replyReceiptId).toBeDefined()
       const stored = await pool.query("SELECT content FROM session_messages WHERE session_id=$1 AND channel_message_id=$2 AND role='assistant'", [receivingSessionId, replyReceiptId])
       expect(stored.rows).toEqual([{ content: [{ type: 'text', text: expectedReply }] }])
+      if (quotedPhoto) {
+        expect(captureSpy!.mock.calls.some(([statement]) =>
+          typeof statement === 'string' && statement.includes('capture_conversation_query('))).toBe(false)
+        expect(attachmentLookups).toBe(1)
+        expect(attachmentDownloads).toBe(1)
+        expect(historyReplyTarget).toEqual({ chatId: String(chat), topicId: topic })
+        return
+      }
       if (historyRetry) {
         const historyResponses = ['retry-recent', 'retry-recent-again'].map((id, index) =>
           modelCalls[index + 1].body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === id)?.functionResponse?.response.result)
