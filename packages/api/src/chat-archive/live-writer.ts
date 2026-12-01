@@ -140,8 +140,7 @@ export function createLiveChatArchiveWriter(deps: {
           : await pool.query<{ id: string }>(
               `SELECT id FROM connector_instance
                 WHERE scope = 'workspace' AND workspace_id = $1 AND provider = $2
-                ORDER BY (config->>'managedBy' = 'local_chat_archive') ASC,
-                         connected DESC, created_at ASC
+                  AND config->>'managedBy' = 'local_chat_archive'
                 LIMIT 1`,
               [workspaceId, input.source],
             )

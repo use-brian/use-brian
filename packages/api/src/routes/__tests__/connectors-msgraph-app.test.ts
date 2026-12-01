@@ -246,6 +246,19 @@ describe('[COMP:api/msgraph-app-credentials] code exchange', () => {
     expect(unpackMsGraphTokens(blob)).toMatchObject({ accessToken: 'at', refreshToken: 'rt', tenantId: 'tid-1' })
   })
 
+  it('refuses retired archive consent before exchanging credentials or upgrading a grant', async () => {
+    const endpoint = stubTokenEndpoint(tokenBody)
+    const { app, createUserInstance } = makeApp({ workspaceApp: { clientId: 'fixture', clientSecret: 'secret' } })
+    const input = { code: 'c', redirectUri: REDIRECT, workspaceId: WS, createNew: true }
+    for (const retired of [{ chatOnly: true }, { archiveTenantId: WS }]) {
+      const response = await request(app).post(CALLBACK_PATH).send({ ...input, ...retired })
+      expect(response.status).toBe(410)
+      expect(response.body.error).toBe('archive_connection_retired')
+    }
+    expect(endpoint).not.toHaveBeenCalled()
+    expect(createUserInstance).not.toHaveBeenCalled()
+  })
+
   it('does NOT pin a deployment app into the envelope', async () => {
     process.env.MSGRAPH_CLIENT_ID = 'env-client'
     process.env.MSGRAPH_CLIENT_SECRET = 'env-secret'

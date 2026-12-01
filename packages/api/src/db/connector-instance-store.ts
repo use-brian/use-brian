@@ -18,6 +18,7 @@ import { encryptCredentials, decryptCredentials } from './credential-crypto.js'
 import type { ChannelCredentials } from './channel-integrations.js'
 import {
   normalizeStoredCredentials,
+  rotateLiveMsGraphCredential,
   credsTypeOf,
   editableConnectorConfigSql,
   type OAuthCredentials,
@@ -234,7 +235,7 @@ export type ConnectorInstanceStore = {
   findByUserProviderSystem(userId: string, provider: string): Promise<ConnectorInstance[]>
 
   /** List every team-native instance for a team. Used by the connector resolver at tool-injection time. */
-  listByWorkspaceSystem(workspaceId: string): Promise<ConnectorInstance[]>
+  listByWorkspaceSystem(workspaceId: string, providers?: readonly string[]): Promise<ConnectorInstance[]>
 
   /** List every user-scoped instance for a user. Used by the connector resolver at tool-injection time. */
   listByUserSystem(userId: string): Promise<ConnectorInstance[]>
@@ -288,6 +289,8 @@ export type ConnectorInstanceStore = {
    * correct here — a background worker holds no session user.
    */
   updateCredentialsSystem(id: string, credentials: ConnectorCredentials | OAuthCredentials): Promise<void>
+  /** Persist a live Graph rotation only while the exact grant is still active. */
+  rotateMsGraphCredentialsSystem(id: string, previous: string, next: string): Promise<boolean>
   /** Internal verified provider rotation; no caller-supplied credential/proof. */
   refreshShopifyCredentialsSystem?(id: string): Promise<ConnectorCredentials | null>
 
@@ -411,7 +414,7 @@ export function createConnectorInstanceStore(encryptionKey: Buffer | null): Conn
         `INSERT INTO connector_instance
            (scope, user_id, workspace_id, provider, label, connected_email, url,
             custom, credentials, credentials_type, config, sensitivity, connected, created_by)
-         VALUES ('user', $1, NULL, $2, $3, $4, $5, $6, $7, $8, ${editableConnectorConfigSql('$9', '$2')}, $10, $11, $12)
+         VALUES ('user', $1, NULL, $2, $3, $4, $5, $6, $7, $8, ${editableConnectorConfigSql('$9', '$2', !!params.credentials)}, $10, $11, $12)
          RETURNING ${PUBLIC_COLS}`,
         [
           params.userId,
@@ -442,7 +445,7 @@ export function createConnectorInstanceStore(encryptionKey: Buffer | null): Conn
            (scope, user_id, workspace_id, provider, label, connected_email, url,
             custom, credentials, credentials_type, config, sensitivity, connected,
             created_by, compartments, project_ids)
-         VALUES ('workspace', NULL, $1, $2, $3, $4, $5, $6, $7, $8, ${editableConnectorConfigSql('$9', '$2')}, $10, $11, $12, $13, $14)
+         VALUES ('workspace', NULL, $1, $2, $3, $4, $5, $6, $7, $8, ${editableConnectorConfigSql('$9', '$2', !!params.credentials)}, $10, $11, $12, $13, $14)
          RETURNING ${PUBLIC_COLS}`,
         [
           params.workspaceId,
@@ -479,7 +482,7 @@ export function createConnectorInstanceStore(encryptionKey: Buffer | null): Conn
       if (updates.compartments !== undefined) { sets.push(`compartments = $${idx}`); values.push(updates.compartments); idx++ }
       if (updates.projectIds !== undefined) { sets.push(`project_ids = $${idx}`); values.push(updates.projectIds); idx++ }
       if (updates.configPatch !== undefined) {
-        sets.push(`config = COALESCE(config, '{}') || (${editableConnectorConfigSql(`$${idx}`)})`)
+        sets.push(`config = COALESCE(config, '{}') || (${editableConnectorConfigSql(`$${idx}`, 'provider', !!updates.credentials)})`)
         values.push(JSON.stringify(updates.configPatch)); idx++
       }
       if(updates.compartments!==undefined||updates.projectIds!==undefined)sets.push("context_binding_origin = 'explicit'")
@@ -646,14 +649,14 @@ export function createConnectorInstanceStore(encryptionKey: Buffer | null): Conn
       return result.rows
     },
 
-    async listByWorkspaceSystem(workspaceId) {
+    async listByWorkspaceSystem(workspaceId, providers) {
       // `connector_instance` now exists in OSS too (migration 280_oss_connectors),
       // so this no longer needs the edition stub. See connector-store.list.
       const result = await query<PublicRow>(
         `SELECT ${PUBLIC_COLS} FROM connector_instance
-         WHERE scope = 'workspace' AND workspace_id = $1
+         WHERE scope = 'workspace' AND workspace_id = $1${providers ? ' AND provider = ANY($2::text[])' : ''}
          ORDER BY custom ASC, label ASC`,
-        [workspaceId],
+        providers ? [workspaceId, providers] : [workspaceId],
       )
       return result.rows
     },
@@ -763,6 +766,10 @@ export function createConnectorInstanceStore(encryptionKey: Buffer | null): Conn
 
     async refreshShopifyCredentialsSystem(id) {
       return refreshShopifyInstanceCredentials(getPool(), requireKey(encryptionKey, 'rotate Shopify credentials'), id)
+    },
+
+    async rotateMsGraphCredentialsSystem(id, previous, next) {
+      return rotateLiveMsGraphCredential(encryptionKey, id, previous, next)
     },
 
     async updateCredentialsSystem(id, credentials) {

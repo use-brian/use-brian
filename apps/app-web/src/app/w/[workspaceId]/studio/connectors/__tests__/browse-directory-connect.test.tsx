@@ -160,4 +160,27 @@ describe("[COMP:app-web/browse-directory] connector setup handoff", () => {
       expect.anything(),
     );
   });
+
+  it("offers the standard Teams connection from the connector directory", async () => {
+    directoryEntry = { ...directoryEntry, id: "msgraph", name: "Microsoft Teams", oauth_required: true };
+    const onConnectorConnect = vi.fn();
+    await act(async () => {
+      root.render(
+        <BrowseDirectory
+          open
+          onClose={vi.fn()}
+          onConnectorAdded={vi.fn()}
+          onConnectorConnect={onConnectorConnect}
+          onConfigureApp={vi.fn()}
+        />,
+      );
+    });
+
+    const buttons = [...host.querySelectorAll("button")];
+    const connect = buttons.find((button) => button.textContent?.trim() === "Connect");
+    expect(connect).toBeDefined();
+    expect(buttons.some((button) => button.textContent?.includes("archiving"))).toBe(false);
+    await act(async () => connect!.click());
+    expect(onConnectorConnect).toHaveBeenCalledWith(expect.objectContaining({ id: "msgraph" }));
+  });
 });

@@ -169,6 +169,7 @@ type ConnectorRowOut = {
   /** Pipeline-C state; drives the stronger removal confirmation in Studio. */
   ingestionEnabled?: boolean
   scopeVersion?: number
+  msGraphChatOnly?: boolean
   /** Google Drive connection capability: managed Picker or BYO full-Drive read. */
   driveAccessMode?: 'picked_files' | 'full_drive_readonly'
   custom?: boolean
@@ -391,6 +392,7 @@ function instanceRow(
     category: entry ? entry.category : 'community',
     connectedEmail: inst.connectedEmail ?? undefined,
     scopeVersion: typeof config.scopeVersion === 'number' ? config.scopeVersion : undefined,
+    ...(inst.provider === 'msgraph' && config.msGraphChatOnly === true ? { msGraphChatOnly: true } : {}),
     driveAccessMode: config.driveAccessMode === 'full_drive_readonly'
       ? 'full_drive_readonly'
       : inst.provider === 'gdrive' ? 'picked_files' : undefined,
@@ -2368,6 +2370,13 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       createNew?: boolean
       instanceId?: string
       label?: string
+      archiveTenantId?: string
+      chatOnly?: boolean
+    }
+    // A callback from an older Studio build must never turn an archive-only
+    // authorization code into a full-access connector instance.
+    if (body.chatOnly === true || body.archiveTenantId !== undefined) {
+      res.status(410).json({ error: 'archive_connection_retired' }); return
     }
     const code = typeof body.code === 'string' ? body.code : ''
     const redirectUri = typeof body.redirectUri === 'string' ? body.redirectUri : ''
@@ -2423,6 +2432,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
           client_secret: packMsGraphTokens({
             ...tokens,
             ...(claims.tenantId ? { tenantId: claims.tenantId } : {}),
+            ...(claims.objectId ? { objectId: claims.objectId } : {}),
             // Only a workspace-owned pair is pinned into the envelope. A
             // deployment app is re-resolvable from config at refresh time, and
             // copying it would freeze a rotated deployment secret into every
@@ -2434,7 +2444,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
         },
         email,
         label: body.label,
-        configPatch: null,
+        configPatch: { msGraphChatOnly: false },
         ...(body.instanceId ? { instanceId: body.instanceId } : {}),
         ...(body.createNew ? { createNew: true } : {}),
       })

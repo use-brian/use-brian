@@ -13,6 +13,8 @@ const {crmSummaryOriginStamps,crmSummaryStructuralValidators}=await import(new U
 const record=await import(new URL('executable-record.mjs',directory).href)
 const {sealJson}=await import(new URL('../../../../../scripts/operations/recovery-common.mjs',import.meta.url).href)
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex')
+// Paired profiles each rebuild and validate the full verifier chain.
+const pairedProfileTimeout=30_000
 const scratch:string[]=[]
 afterAll(async()=>{for(const path of scratch)await rm(path,{recursive:true,force:true})})
 
@@ -87,7 +89,7 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
   const releases=await import(new URL('installation-release.mjs',directory).href)
   expect(releases.hasInstallationRelease('8337_project_chat_creation_admission.sql')).toBe(true)
  })
- it('binds the packed Memory release without replacing the preceding release profile', { timeout: 15_000 }, async()=>{
+ it('binds the packed Memory release without replacing the preceding release profile', { timeout: pairedProfileTimeout }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
   const previous='8351_scope_derivation_parent_lookup.sql',head='8352_packed_memory_observation.sql'
   const [oldSource,newSource]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head)])
@@ -100,7 +102,7 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
    'observe_native_prompt_memory_field_once','read_native_memory_query_projection_once',
   ])
  })
- it('binds the recording lock migration and keeps the previous authentication profile', { timeout: 15_000 }, async()=>{
+ it('binds the recording lock migration and keeps the previous authentication profile', { timeout: pairedProfileTimeout }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
   const previous='8352_packed_memory_observation.sql',head='8353_recording_channel_lock_wait.sql'
   const [oldSource,newSource]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head)])
@@ -113,7 +115,7 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
   expect(newSource.sql).toContain(orderedLock)
   expect(oldSource.sql).not.toContain('lock_deadline:=clock_timestamp()+lock_wait_ms')
  })
- it('authenticates the ordered generic collector under a separate release', { timeout: 15_000 }, async()=>{
+ it('authenticates the ordered generic collector under a separate release', { timeout: pairedProfileTimeout }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
   const previous='8353_recording_channel_lock_wait.sql',head='8354_conversation_evidence_collect.sql'
   const [oldSource,newSource]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head)])
@@ -123,7 +125,7 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
   expect(newSource.sql).toContain('immutable:=array_append(immutable,source)')
   expect(oldSource.sql).not.toContain('immutable:=array_append(immutable,source)')
  })
- it('authenticates the compiled lineage dispatch and preserves the preceding release', { timeout: 15_000 }, async()=>{
+ it('authenticates the compiled lineage dispatch and preserves the preceding release', { timeout: pairedProfileTimeout }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
   const previous='8358_office_observation_content_identity.sql',head='8359_conversation_lineage_dispatch.sql'
   const [oldSource,newSource]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head)])
@@ -168,7 +170,7 @@ describe('[COMP:api/portable-restore] reviewed Office successors',()=>{
 })
 
 describe('[COMP:api/portable-restore] constraint-only connector release',()=>{
- it('authenticates the constraint without changing the 8359 executable verifier', {timeout:15_000}, async()=>{
+ it('authenticates the constraint without changing the 8359 executable verifier', { timeout: pairedProfileTimeout }, async()=>{
   const releases=await import(new URL('installation-release.mjs',directory).href)
   const connector=await import(new URL('installation-authentication-8360.mjs',directory).href)
   const previous='8359_conversation_lineage_dispatch.sql'
@@ -199,7 +201,7 @@ describe('[COMP:api/portable-restore] constraint-only connector release',()=>{
 })
 
 describe('[COMP:api/portable-restore] recording authority epochs',()=>{
- it('binds the revised proof and writer triggers to the release and preserves epoch revisions on transfer', {timeout:15_000}, async()=>{
+ it('binds the revised proof and writer triggers to the release and preserves epoch revisions on transfer', { timeout: pairedProfileTimeout }, async()=>{
   const releases=await import(new URL('installation-release.mjs',directory).href)
   const {migration}=await import(new URL('installation-authentication-8361.mjs',directory).href)
   const previous='8360_connector_credentials_type_cloudflare_service_token.sql'
@@ -222,12 +224,11 @@ describe('[COMP:api/portable-restore] recording authority epochs',()=>{
 
 describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
  // Both release profiles reconstruct and validate their full verifier SQL.
- it('authenticates the workspace-file Page guard and preserves the personal Page predecessor', { timeout: 30_000 }, async()=>{
+ it('authenticates the workspace-file Page guard and preserves the personal Page predecessor', { timeout: pairedProfileTimeout }, async()=>{
   const {migration}=await import(new URL('installation-authentication-8363.mjs',directory).href)
   const previous='8362_personal_page_publication.sql'
   const releases=await import(new URL('installation-release.mjs',directory).href)
-  const [roster,classification,oldSource,newSource]=await Promise.all([
-   restore.loadPortableRoster(),builder.currentHeadClassification(),
+  const [oldSource,newSource]=await Promise.all([
    releases.currentReleaseSource(previous),releases.currentReleaseSource(migration),
   ])
   expect(releases.hasInstallationRelease(previous)).toBe(true)
@@ -236,21 +237,56 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
   expect(newSource.sql).toContain('workspace_file_page_ancestry_guard_changed')
   expect(oldSource.sql).not.toContain('workspace_file_page_ancestry_guard_changed')
-  expect(roster.inventory).toMatchObject({ledgerCount:839,ledgerHead:migration})
-  expect(classification.ledgerCount).toBe(839)
+ })
+ it('authenticates the two Teams archive releases and transfers only durable selection data', {timeout:30_000}, async()=>{
+  const {archiveChatsRelease,archiveSubscriptionsRelease}=await import(new URL('installation-authentication-8365.mjs',directory).href)
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const [oldSource,chatSource,subSource,roster,classification]=await Promise.all([
+   releases.currentReleaseSource('8363_workspace_file_page_ancestry.sql'), releases.currentReleaseSource(archiveChatsRelease.migration),
+   releases.currentReleaseSource(archiveSubscriptionsRelease.migration), restore.loadPortableRoster(),builder.currentHeadClassification(),
+  ])
+  expect(chatSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,archiveChatsRelease.migration])
+  expect(subSource.portableSuccessor.migrations).toEqual([...chatSource.portableSuccessor.migrations,archiveSubscriptionsRelease.migration])
+  expect(subSource.additionalCatalogs.slice(0,-2)).toEqual(oldSource.additionalCatalogs)
+  expect(subSource.additionalCatalogs.slice(-2).map((c:{scope:{tables:string[]}})=>c.scope.tables)).toEqual([
+   ['ingest_outbox','msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions'],['msgraph_archive_subscriptions'],
+  ])
+  expect(roster.inventory.ledgerCount).toBe(842)
+  expect(classification.ledgerCount).toBe(842)
+  expect(roster.tables.msgraph_archive_subscriptions).toEqual({class:'derived',rule:'D-teams-subscription'})
+  expect(roster.tables.msgraph_archive_chats.stripOnTransfer).toEqual(['lease_id','lease_until','next_link','scan_started_at','last_sync_at','last_error'])
+  for(const table of ['msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions'])
+   expect(roster.tables[table].class).toBe('durable')
+ })
+ it('authenticates the schedule handoff trigger after the Teams archive and suspends it during restore', { timeout: pairedProfileTimeout }, async()=>{
+  const {migration}=await import(new URL('installation-authentication-8366.mjs',directory).href)
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const [roster,classification,oldSource,newSource]=await Promise.all([
+   restore.loadPortableRoster(),builder.currentHeadClassification(),
+   releases.currentReleaseSource('8365_msgraph_archive_subscriptions.sql'),releases.currentReleaseSource(migration),
+  ])
+  expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,migration])
+  expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
+  const name='retire_reviewed_workflow_firing_rows'
+  expect(newSource.additionalCatalogs).toEqual([...oldSource.additionalCatalogs,expect.objectContaining({
+   scope:{functions:[name],tables:[],types:[],triggers:[name]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/),
+  })])
+  expect(roster.inventory).toMatchObject({ledgerCount:842,ledgerHead:migration})
+  expect(classification.ledgerCount).toBe(842)
+  expect(roster.triggers[`workflows.${name}`]).toMatchObject({class:'suspended:derived-effect',events:['update']})
  })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]
-  expect(entries).toHaveLength(607)
-  expect(roster.counts).toMatchObject({tables:607,derived:22,rederived:1,rebound:2,durable:582,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
+  expect(entries).toHaveLength(611)
+  expect(roster.counts).toMatchObject({tables:611,derived:23,rederived:1,rebound:2,durable:585,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
   expect(roster.tables.workspace_mcp_dispatch).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.triggers['workspace_mcp_runs.workspace_mcp_dispatch_sync']).toMatchObject({class:'suspended:derived-effect'})
   for(const [,entry] of entries)expect(Object.keys(roster.rules)).toContain(entry.rule)
   expect(entries.filter(([,entry])=>entry.class==='derived').map(([name])=>name).sort()).toEqual(
    ['_migrations','conversation_envelope_backfill_checkpoint','conversation_settings_transitions','crm_erasure_journal_targets',
     'crm_import_csv_index_chunks','crm_import_csv_indexes','native_memory_query_write_intents','native_retained_contract_helpers','native_turn_contract_helpers','native_turn_contract_witness','private_session_display_contract',
-    ...crmSummaryProjections,crmSummaryCredentials].sort())
+    'msgraph_archive_subscriptions',...crmSummaryProjections,crmSummaryCredentials].sort())
   for(const name of crmSummaryProjections)expect(roster.tables[name]).toEqual({class:'derived',rule:'D10-crm-summary-projection'})
   for(const name of crmSummaryDurableFacts)expect(roster.tables[name]).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.tables[crmSummaryCredentials]).toEqual({class:'derived',rule:'D11-crm-summary-credential'})
@@ -275,7 +311,8 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    'conversation_visibility_audit','conversation_visibility_notices','native_memory_query_write_intents','native_turn_completions','native_turn_contract_witness','workspace_mcp_dispatch',
    'crm_import_csv_index_chunks','crm_import_csv_indexes',...crmSummaryProjections,...crmSummaryDurableFacts,...crmSummaryEpochs,crmSummaryCredentials,
    'project_harness_products','project_harness_components','project_harness_revisions','project_harness_approvals',
-   'project_harness_runs','project_harness_evidence','project_harness_execution_audit','telegram_recording_authority_epochs'].sort())
+   'project_harness_runs','project_harness_evidence','project_harness_execution_audit','telegram_recording_authority_epochs',
+   'msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions','msgraph_archive_subscriptions'].sort())
   const forcedAtCohortOnly=['page_link_aliases','realtime_thread_targets','task_candidates','task_rules','task_tombstones','workspace_brand_versions','workspace_brands','workspace_link_aliases']
   const changed=[...forcedAtCohortOnly,...Object.keys(portableOwnerPolicies),'episode_extraction_items',...portableLegacyConversionTables].sort()
   expect(Object.keys(cohort.tables).filter(name=>JSON.stringify(cohort.tables[name])!==JSON.stringify(head.tables[name])).sort()).toEqual(changed)
@@ -329,7 +366,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    for(const key of builder.fixpointStamps)expect(triggers[key].class).not.toBe('suspended:origin-stamp')
    for(const key of expectedStamps)expect(triggers[key].events).toContain('insert')
   }
-  expect(head.counts.suspendedTriggers).toBe(401);expect(cohort.counts.suspendedTriggers).toBe(344)
+  expect(head.counts.suspendedTriggers).toBe(402);expect(cohort.counts.suspendedTriggers).toBe(344)
   expect(head.originStamps).toHaveLength(65);expect(builder.originStamps).toHaveLength(62);expect(builder.fixpointStamps).toHaveLength(17)
   expect(new Set([...builder.originStamps,...builder.fixpointStamps]).size).toBe(79)
   expect(cohort.inventory).toMatchObject({ledgerCount:756,ledgerHead:embedded.embeddedTransferCohort.through})

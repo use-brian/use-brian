@@ -28,7 +28,7 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   await getPool().query('DELETE FROM users WHERE id=ANY($1::uuid[])',[guests.splice(0)])})
  afterAll(async()=>{await getAppPool().end();await getPool().end()})
  type FailureCase = 'paired' | 'unpaired-write' | 'unpaired-read' | 'absent' | 'denied' | 'revoked' | 'preflight-refused' | 'ambiguous-delivery'
- async function setup(input:{adaptive?:boolean;withdrawDuringAssessment?:boolean;guest?:boolean;quarantinedHistory?:boolean;failure?:FailureCase}={}){
+ async function setup(input:{adaptive?:boolean;withdrawDuringAssessment?:boolean;guest?:boolean;quarantinedHistory?:boolean;failure?:FailureCase;lowerClearanceAssistant?:boolean}={}){
   fixture=await persistentContextFixture();const f=fixture
   const actor=input.guest?randomUUID():f.ownerId
   if(input.guest){guests.push(actor);await f.pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)',[actor])}
@@ -41,6 +41,10 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
     VALUES($1,$2,'missing_stamp')`,[prior.id,excluded.id])
   }
   if(input.adaptive)await f.pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1",[f.workspaceId])
+  if(input.lowerClearanceAssistant){
+   await f.pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1',[f.workspaceId])
+   await f.pool.query("UPDATE assistants SET clearance='internal' WHERE id=$1",[f.assistantId])
+  }
   const assessmentInputs:string[]=[],assessmentAuthored:boolean[]=[],prompts:unknown[]=[],providerMessages:string[]=[]
   const assistant=await findAssistantById(f.assistantId);if(!assistant)throw new Error('Missing actual fixture assistant')
   const sourceSets:ScopeSource[][]=[],saved:string[]=[],responses:string[]=[],errors:Error[]=[],committed:boolean[]=[]
@@ -70,7 +74,8 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
    {type:'tool_use_delta',id:'fictional-channel-query',input:JSON.stringify({read:input.failure!=='denied'})},{type:'tool_use_end',id:'fictional-channel-query'},
    {type:'message_end',stopReason:'tool_use',usage}],
    [{type:'message_start',model:'fixture'},{type:'text_delta',text:'Fictional admitted channel response'},{type:'message_end',stopReason:'end_turn',usage}]]
-  if(input.guest)scripts.shift()
+  if(input.lowerClearanceAssistant)scripts.splice(0,1)
+  else if(input.guest)scripts.shift()
   else scripts.unshift([
     {type:'message_start',model:'fixture'},
     {type:'tool_use_start',id:'fixture-context',name:'readChatHistory'},
@@ -158,6 +163,12 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
    else if (failure==='ambiguous-delivery'||failure==='preflight-refused') expect(closing).toEqual([{content:[{type:'text',text:current.confirmedReply}],channel_message_id:null}])
    else expect(closing).toEqual([])
   },30_000)
+ it('replies to a linked workspace owner in a private DM with a lower-clearance assistant',async()=>{
+  const current=await setup({lowerClearanceAssistant:true})
+  await current.run()
+  expect(current.errors).toEqual([])
+  expect(current.responses).toEqual(['Fictional admitted channel response'])
+ })
  it('receives a new verified guest direct message only at the Public General record floor',async()=>{
   const current=await setup({guest:true});await current.run()
   expect(current.errors).toEqual([])

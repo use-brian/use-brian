@@ -2465,6 +2465,69 @@ describe('[COMP:api/mcp-surface] msgraph workspace overlays', () => {
     expect(connectorInstanceStore.getCredentialsSystem).toHaveBeenCalledWith('ci-ms-exposed')
   })
 
+  it.each(['personal', 'exposed', 'owned'] as const)('fences a pending %s refresh and denies the cached tool after reconnect', async lane => {
+    const { connectorStore, connectorInstanceStore, connectorGrantStore } = stores()
+    const instanceId = lane === 'personal' ? 'ci-ms-personal' : exposedInstance.id
+    const old = { accessToken: 'expired', refreshToken: 'predecessor', expiresAt: '2000-01-01T00:00:00Z',
+      tenantId: 'tenant-A', objectId: 'account-A' }
+    const predecessor = JSON.stringify(old)
+    let blob = predecessor
+    const read = async () => ({ client_id: 'msgraph_oauth', client_secret: blob })
+    const rotate = vi.fn(async (id: string, expected: string, next: string) => {
+      expect(id).toBe(instanceId)
+      if (expected !== blob) return false
+      blob = next
+      return true
+    })
+    connectorStore.getCredentials.mockImplementation(read)
+    connectorInstanceStore.getCredentialsSystem.mockImplementation(read)
+    const personal = { ...connectorStore, rotateMsGraphCredentials: (userId: string, ...args: Parameters<typeof rotate>) => {
+      expect(userId).toBe('owner-1')
+      return rotate(...args)
+    } }
+    const instances = { ...connectorInstanceStore, rotateMsGraphCredentialsSystem: rotate }
+    if (lane === 'exposed') connectorGrantStore.listForTargetSystem.mockResolvedValue(explicitConnectorBindings([
+      { grantedByUserId: 'grantor-1', instance: exposedInstance },
+    ]))
+    if (lane === 'owned') instances.listByWorkspaceSystem.mockResolvedValue(explicitConnectorBindings([
+      { ...exposedInstance, scope: 'workspace', userId: null, workspaceId: 'ws-1' },
+    ]))
+    await composeForTest({ userId: 'owner-1', assistantId: 'a-1', tools: new Map(),
+      connectorStore: personal as never, connectorInstanceStore: instances as never,
+      connectorGrantStore: connectorGrantStore as never, settingsStore: settingsStoreStub() as never,
+      assistantTeamId: lane === 'personal' ? undefined : 'ws-1', keepBuiltinsDirect: true,
+    })
+    const resolveToken = msGraphTokenResolvers.at(-1)!
+    const replacement = JSON.stringify({ ...old, chatOnly: true, accessToken: 'restricted', refreshToken: 'new',
+      expiresAt: '2099-01-01T00:00:00Z' })
+    const refresh = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      // The callback commits while Microsoft is processing the old refresh request.
+      blob = replacement
+      return Response.json({ access_token: 'stale-rotated', refresh_token: 'stale-refresh', expires_in: 3600 })
+    })
+    try {
+      await expect(resolveToken()).rejects.toThrow('connection changed')
+      expect(rotate).toHaveBeenCalledWith(instanceId, predecessor, expect.stringContaining('stale-rotated'))
+      expect(blob).toBe(replacement)
+      await expect(resolveToken()).rejects.toThrow('connection changed')
+      for (const changed of [{ tenantId: 'tenant-B' }, { objectId: 'account-B' }]) {
+        blob = JSON.stringify({ ...old, ...changed, accessToken: 'replacement-account', expiresAt: '2099-01-01T00:00:00Z' })
+        await expect(resolveToken()).rejects.toThrow('connection changed')
+      }
+      expect(refresh).toHaveBeenCalledTimes(1)
+      blob = predecessor
+      refresh.mockImplementationOnce(async () => {
+        blob = replacement
+        return Response.json({ error: 'invalid_grant' }, { status: 400 })
+      })
+      await expect(resolveToken()).rejects.toThrow('connection changed')
+      expect(connectorStore.upsert).not.toHaveBeenCalled()
+      expect(connectorInstanceStore.updateCredentialsSystem).not.toHaveBeenCalled()
+    } finally {
+      refresh.mockRestore()
+    }
+  })
+
   it('announces a reconnect instead of injecting when the granted instance is dead', async () => {
     const tools = new Map()
     const { connectorStore, connectorInstanceStore, connectorGrantStore } = stores()

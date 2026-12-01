@@ -523,6 +523,28 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     }
   })
 
+  it('sends and executes a bound workspace archive read on the first model request', async () => {
+    const scripted = capturingProvider(['listChatChannels'], undefined, 'end_turn')
+    const f = await fixture({ lane: 'channel', provider: scripted.provider })
+    const messages: Message[] = [{ role: 'user', content: 'What was the latest message in the workspace archive?' }]
+    const bound = { ...readTool('listChatChannels', 'workspace history'), requiresPersonalAudience: false,
+      workspaceChatArchiveDescription: 'List the permitted workspace conversations.', workspaceChatArchiveSources: ['WhatsApp'] }
+    const personal = { ...readTool('searchChatHistory'), workspaceChatArchiveDescription: 'Workspace search', requiresPersonalAudience: true }
+    const load = vi.fn(async () => [bound, personal, readTool('saveChatMedia')])
+    const discover = vi.fn(async () => { throw new Error('Unexpected full discovery') })
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages, candidateTools: new Map([[personal.name, personal]]),
+      initialWorkspaceChatArchiveReads: load, contextDiscovery: discover })
+    expect(load).toHaveBeenCalledOnce()
+    await expect(f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })).resolves.toMatchObject({ finalText: 'Fictional prepared answer.' })
+    expect(toolNames(scripted.captured[0])).toEqual(['readChatHistory', 'listChatChannels'])
+    expect(scripted.captured[0].config.runtimeSystemContext).toContain('You have access to archived WhatsApp messages in this chat')
+    expect(scripted.captured[0].config.runtimeSystemContext).toContain('You can list recent conversations')
+    expect(scripted.captured[0].config.runtimeSystemContext).not.toContain('You can search archived messages')
+    expect(scripted.captured[0].sends[1]).toMatchObject([{ role: 'user', content: [{ type: 'tool_result', name: 'listChatChannels',
+      content: expect.stringContaining('workspace history') }] }])
+    expect(discover).not.toHaveBeenCalled()
+  })
+
   it('dispatches the ordinary Knowledge search lazily and completes without earlier conversation', async () => {
     const scripted = capturingProvider(['searchKnowledge'], undefined, 'end_turn')
     const f = await fixture({ lane: 'channel', provider: scripted.provider })

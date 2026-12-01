@@ -14,7 +14,9 @@ import { resourceScopeKey } from '@use-brian/agent-runtime/security/derived-scop
 import type { TurnCapabilityRequest } from '../turn/capabilities.js'
 import type { TelegramHistorySource } from '../turn/history.js'
 import type { BoundTelegramHistorySelection, TurnRunPreparationInput } from '../turn/prepare.js'
-import type { SurfaceCapabilities, SurfaceCapabilityOptions } from '../mcp/surface.js'
+import { channelConnectorDisplayName } from '../db/channel-connector-provider.js'
+import { CapabilityCatalogUnavailableError } from '../mcp/discovery-diagnostics.js'
+import { prepareChannelWorkspaceArchiveGrants, type SurfaceCapabilities, type SurfaceCapabilityOptions } from '../mcp/surface.js'
 import { assertInitialReadEvidenceCurrent, hasInitialReadEvidence, retainInitialReadEvidence } from '../turn/initial-read-authority.js'
 import { runTurnSessionStateDiff } from '../turn/session-state.js'
 import { withTurnInference } from '../turn/runtime.js'
@@ -200,7 +202,7 @@ import {
   DeliveryAudienceUnverifiedError,
   isDeliveryAudienceUnverifiedError,
 } from '../context-scope/delivery-authority.js'
-import { scopeEvidenceFailureOf, validateAudienceScopeEvidence } from '../context-scope/caller-evidence.js'
+import { assertScopeEvidenceFitsCeiling, scopeEvidenceFailureOf, validateAudienceScopeEvidence } from '../context-scope/caller-evidence.js'
 import { deliveryFailureAnalytics } from '../context-scope/delivery-failure.js'
 import type { ChannelIntegrationStore } from '../db/channel-integrations.js'
 import { conversationAnchorWriteAdmissionActive, verifiedChannelPublicationActive } from '../db/conversation-visibility.js'
@@ -1343,7 +1345,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     return current && (!recentTextSelection || await recentTextSelection.isCurrent())
   }
   const channelWrite = !params.recording && recordAddress && recordEnvelope && verifiedChannelPublicationActive()
-    ? {address:recordAddress,version:recordEnvelope.version} : undefined
+    ? {address:recordAddress,version:recordEnvelope.version,visibility:recordEnvelope.visibility} : undefined
   const memberMode = assistant.workspaceId === null
     ? undefined
     : senderWorkspaceRole === null
@@ -2024,10 +2026,27 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       && !room && session.userId === userId && turnPolicy.deliveryCeiling.recipientType === 'individual' && archiveRecipientCurrent
       ? assertArchiveRecipientCurrent : undefined
 
-  const personalAudienceLimit = isGroupChat && !groupPersonalAccess
-    ? "Personal archive access in this shared conversation is restricted. If someone asks for their own messages, tell them: “This chat is shared. Ask me in your linked private chat and I can check your message archive there.” This permission applies only to this chat and only to personal archives. Other connections and live sync have their own status."
+  const sharedArchive = isGroupChat && !groupPersonalAccess
+  const workspaceArchiveAudience = sharedArchive && senderIsWorkspaceMember && isIdentified && !isolatedAudience
+    && connectorToolsAllowed && audienceEnvelope?.allowed && audienceEnvelope.source === 'binding'
+    && executionContext.identity.kind === 'attended' && executionContext.identity.principal.kind === 'workspace_member'
+    && executionContext.identity.principal.authenticationKind === 'verified_channel'
+    && (channelType !== 'telegram' || params.senderLinkedIdentity && speakerLinkCurrent)
+    ? (evidence: ScopeEvidence) => {
+        if (recordEnvelope && !channelEvidenceFitsEnvelope(recordEnvelope, evidence)) return false
+        try {
+          assertScopeEvidenceFitsCeiling(evidence, audienceEnvelope.ceiling, 'audience')
+          return true
+        } catch (error) {
+          if (scopeEvidenceFailureOf(error)) return false
+          throw error
+        }
+      }
     : undefined
-  const channelPolicy: string[] = personalAudienceLimit ? [personalAudienceLimit] : []
+  const personalArchiveLimit = 'Personal archive access in this shared conversation requires a linked private chat.'
+  const channelPolicy: string[] = sharedArchive ? [workspaceArchiveAudience
+    ? 'For questions about message access, use the archive operations and sources listed for this chat. If a source is missing, check tool discovery. Earlier replies about access can be outdated. A request for recent messages can use the archive listing directly.'
+    : personalArchiveLimit] : []
   const activeWorkspaceContext = formatActiveWorkspaceContext(dataTurnScope)
   if (activeWorkspaceContext) channelPolicy.push(activeWorkspaceContext)
   if (params.realtimeThreadTarget) {
@@ -2306,7 +2325,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         connectorUserId: string,
         tools: Map<string, Tool>,
         knowledgeRepoWriter?: SurfaceCapabilityOptions['knowledgeRepoWriter'],
-      ): Promise<TurnCapabilityRequest> => {
+        includeWorkspaceArchives = false,
+      ): Promise<Extract<TurnCapabilityRequest, { composition: { kind: 'surface-options' } }>> => {
         // Independently impose the actual sender's current native floor. A legacy
         // assistant-mode toggle or room audience cannot confer staff connectors.
         const turnScope = await resolveConnectorTurnScopeForChannelTurn({
@@ -2326,6 +2346,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           scopeAccumulator,
           assistantId: assistant.id,
           tools,
+          workspaceArchiveAudience: includeWorkspaceArchives ? workspaceArchiveAudience : undefined,
           connectorStore,
           settingsStore: mcpSettingsStore,
           assistantConnectorStore,
@@ -2373,6 +2394,39 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       }
     : undefined
 
+  const bindWorkspaceArchiveTools = (
+    workspaceArchiveCandidates: ReadonlyMap<string, Tool>,
+    workspaceChatArchive: SurfaceCapabilities['workspaceChatArchive'],
+  ): Map<string, Tool> => {
+    const bound = new Map<string, Tool>()
+    for (const [name, tool] of workspaceArchiveCandidates) {
+      const grant = workspaceChatArchive?.get(name)
+      if (!grant || !tool.workspaceChatArchiveDescription) continue
+      const { workspaceId, ownerUserId, instances } = grant
+      const assertCurrent = async () => {
+        if (speakerLinkCurrent && !await speakerLinkCurrent()) throw new AuthorityChangedError()
+        await grant.assertCurrent()
+      }
+      // A schema reveals an available connector, even if the reply uses only
+      // metadata. Keep its evidence for subsequent provider calls and delivery.
+      scopeAccumulator.note(grant.evidence)
+      retainInitialReadEvidence(executionContext, grant.key, assertCurrent)
+      const providers = [...new Set(instances.map(instance => channelConnectorDisplayName(instance.source)))]
+      bound.set(name, { ...tool, requiresPersonalAudience: false, workspaceChatArchiveSources: providers,
+        description: tool.workspaceChatArchiveDescription + ` Available sources: ${providers.join(', ')}.`, async execute(input, context) {
+        if (context.executionContext !== executionContext || context.scopeAccumulator !== scopeAccumulator
+          || context.userId !== userId || context.workspaceId !== workspaceId) throw new AuthorityChangedError()
+        await assertCurrent()
+        await assertDeliveryAudience()
+        const result = await tool.execute(input, { ...context, workspaceChatArchive: { workspaceId, ownerUserId, instances } })
+        await assertCurrent()
+        await assertDeliveryAudience()
+        return result
+      } })
+    }
+    return bound
+  }
+
   // Metadata inspection and full discovery use the same audience-scoped tool
   // assembly. Full discovery checks grants again before adopting executable tools.
   const prepareChannelTools = async (purpose: 'inspect' | 'execute') => {
@@ -2395,11 +2449,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const allTools = isolatedAudience
       ? new Map<string, Tool>()
       : filterToolsByCapabilities(new Map(tools), activeCapabilities)
+    const workspaceArchiveCandidates = new Map<string, Tool>()
     if (isGroupChat || channelType === 'telegram') {
       for (const [name, tool] of allTools) {
         if (!tool.requiresPersonalAudience) continue
         if (!personalAccess) {
           allTools.delete(name)
+          if (workspaceArchiveAudience && tool.workspaceChatArchiveDescription && tool.isReadOnly) workspaceArchiveCandidates.set(name, tool)
           continue
         }
         if (purpose === 'inspect') {
@@ -2458,6 +2514,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const connectorUserId = await resolveConnectorUserId()
     let unavailableCapabilities: string[] = []
     let discoveryEvidence: SurfaceCapabilities['discoveryEvidence']
+    let workspaceChatArchive: SurfaceCapabilities['workspaceChatArchive']
     let knowledgeCapturePrompt: string | undefined
     let searchableSources: string[] = []
     let admittedConnectorIds: ReadonlySet<string> = new Set()
@@ -2481,12 +2538,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         },
       })
       try {
-        const request = await createConnectorCapabilityRequest(connectorUserId, allTools, knowledgeRepoWriter)
+        const request = await createConnectorCapabilityRequest(connectorUserId, allTools, knowledgeRepoWriter, workspaceArchiveCandidates.size > 0)
         const injection = purpose === 'inspect'
           ? await turnOwner.inspectCapabilities(request)
           : await turnOwner.prepareCapabilities(request)
         unavailableCapabilities = injection.unavailable
         discoveryEvidence = injection.discoveryEvidence
+        workspaceChatArchive = injection.workspaceChatArchive
         searchableSources = injection.searchableSources
         admittedConnectorIds = injection.admittedConnectorIds ?? admittedConnectorIds
         knowledgeCapturePrompt = injection.knowledgeCapturePrompt
@@ -2496,8 +2554,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       }
     }
 
+    const boundArchives = bindWorkspaceArchiveTools(workspaceArchiveCandidates, workspaceChatArchive)
+    for (const [name, tool] of boundArchives) if (!allTools.has(name)) allTools.set(name, tool)
+    const archiveAudience = sharedArchive ? boundArchives.size
+      ? 'This shared conversation can read archived messages from its permitted workspace connectors. Use the matching archive operation here.'
+      : personalArchiveLimit : undefined
     return { allTools, activeCapabilities, connectorUserId, unavailableCapabilities, searchableSources,
-      admittedConnectorIds, knowledgeCapturePrompt, discoveryEvidence }
+      admittedConnectorIds, knowledgeCapturePrompt, discoveryEvidence, archiveAudience }
   }
 
   // Further discovery can run tools through preflight after history is ready.
@@ -3287,6 +3350,20 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       conversationReference,
       trustedContributions: [{ name: 'runtime', content: runtimeSystemContext }],
       userVisibleContributions: [{ name: 'turn', content: userVisibleContext }],
+      initialWorkspaceChatArchiveReads: createConnectorCapabilityRequest && workspaceArchiveAudience
+        ? async () => {
+            const candidates = new Map([...tools].filter(([, tool]) => tool.requiresPersonalAudience
+              && tool.isReadOnly && tool.workspaceChatArchiveDescription))
+            if (!candidates.size) return []
+            const permitted = filterToolsByCapabilities(candidates, new Set(await capabilityStore.listActive(assistant.id)))
+            if (!permitted.size) return []
+            const request = await createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map(), undefined, true)
+            const grants = await prepareChannelWorkspaceArchiveGrants(request.composition.params).catch(error => {
+              if (error instanceof CapabilityCatalogUnavailableError) return undefined
+              throw error
+            })
+            return [...bindWorkspaceArchiveTools(permitted, grants).values()]
+          } : undefined,
       initialChatArchiveReads: channelType === 'telegram' && !isGroupChat && isIdentified
         && params.senderLinkedIdentity === true && incoming?.userId === channelId && session.userId === userId
         && turnPolicy.deliveryCeiling.recipientType === 'individual' && archiveRecipientCurrent
@@ -3315,7 +3392,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
               retainInitialReadEvidence(executionContext, 'telegram:catalog-speaker-link', assertCatalogSpeakerCurrent)
             }
             return { tools: roster.allTools, activeCapabilities: roster.activeCapabilities, unavailable: roster.unavailableCapabilities,
-              discoveryEvidence: roster.discoveryEvidence, personalAudienceLimit,
+              discoveryEvidence: roster.discoveryEvidence, archiveAudience: roster.archiveAudience,
               currentCapabilities: () => capabilityStore.listActive(assistant.id) }
           }
         : undefined,

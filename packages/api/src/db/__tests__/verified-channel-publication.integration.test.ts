@@ -1,6 +1,7 @@
 /** A live provider append holds its record before the ordinary-role writer. [COMP:api/conversation-visibility] */
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
+import type { PoolClient } from 'pg'
 import { afterAll,beforeAll,describe,expect,it } from 'vitest'
 import { persistentContextFixture } from '../../application-platform/__tests__/fixtures/persistent-context.js'
 import { applyRLSGucs,getAppPool,getPool,queryWithRLS,rollbackAndRelease } from '../client.js'
@@ -14,6 +15,40 @@ await assertLocalFixture()
 describe('[COMP:api/conversation-visibility] verified provider publication pin',()=>{
   beforeAll(async()=>{await initializeConversationVisibility();expect(verifiedChannelPublicationActive()).toBe(true)})
   afterAll(async()=>{await getAppPool().end();await getPool().end()})
+
+  it('checks an exact private recipient without carrying recipient grants into the reply write',async()=>{
+    const f=await persistentContextFixture()
+    try {
+      await f.pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1',[f.workspaceId])
+      await f.pool.query("UPDATE assistants SET clearance='internal' WHERE id=$1",[f.assistantId])
+      const session=await findOrCreateSession({assistantId:f.assistantId,userId:f.ownerId,channelType:'telegram',channelId:'15550001332'})
+      const token=(await claimTurnLease(session.id,f.assistantId))!
+      const {version,cap}=(await f.pool.query<{version:string;cap:string}>(
+        'SELECT version::text,cap FROM public.conversation_envelopes WHERE session_id=$1',[session.id])).rows[0]
+      expect(cap).toBe('confidential')
+      const binding:ChannelRecordPublication={address:{session,workspaceId:f.workspaceId,assistantId:f.assistantId,userId:f.ownerId,
+        member:true,room:false},version,visibility:'private_by_kind'}
+      const appTransaction=async<T>(actor:string,run:(tx:PoolClient)=>Promise<T>)=>{
+        const tx=await getAppPool().connect()
+        try {
+          await tx.query('BEGIN');await applyRLSGucs(tx,actor,f.assistantId)
+          await tx.query("SELECT set_config('app.v2_cap','internal',true)")
+          return await run(tx)
+        } finally { await rollbackAndRelease(tx) }
+      }
+      await appTransaction(f.ownerId,async tx=>{
+        expect(await pinVerifiedChannelPublication(tx,binding,token,'native_reply')).toMatchObject({version,cap})
+        expect((await tx.query(`SELECT current_setting('app.v2_assistant_id') AS assistant,
+          current_setting('app.v2_cap') AS cap`)).rows[0]).toEqual({assistant:f.assistantId,cap:'internal'})
+      })
+      await expect(appTransaction(f.firstId,tx=>pinVerifiedChannelPublication(tx,binding,token,'native_reply')))
+        .rejects.toMatchObject({code:'scope_source_changed'})
+      await expect(appTransaction(f.ownerId,tx=>pinVerifiedChannelPublication(tx,binding,randomUUID(),'native_reply')))
+        .rejects.toMatchObject({code:'scope_source_changed'})
+      await expect(appTransaction(f.ownerId,tx=>pinVerifiedChannelPublication(tx,{...binding,version:String(BigInt(version)+1n)},token,'native_reply')))
+        .rejects.toMatchObject({code:'scope_source_changed'})
+    } finally { await f.cleanup() }
+  })
 
   it('binds the exact current member, verified address and original lease through an app-role append and a later hold',async()=>{
     const f=await persistentContextFixture()

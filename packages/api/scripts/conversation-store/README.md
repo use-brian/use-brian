@@ -275,11 +275,16 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (839 entries, `8363_workspace_file_page_ancestry.sql`).
+head (842 entries, `8366_workflow_schedule_review_firing_rows.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8363 classification successor; it never adopts
+roster through the registered 8366 classification successor; it never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
+
+Migration 8366 authenticates the workflow firing-row retirement function and
+its trigger. Restore suspends the trigger while replaying workflow rows. The
+migration runner recognizes the earlier `8364_workflow_schedule_review_firing_rows.sql`
+receipt without reapplying the DDL.
 
 Migration 8362 authenticates the Page receipt checks for an owner writing to a personal Chat.
 Its portable roster advances the ledger and retains the existing table and trigger classifications.
@@ -587,3 +592,5 @@ The portable verifier applies the same reviewed body replacements and checks
 the compiled fused routines against their historical inputs. Verify the
 numbered SQL with
 `node packages/api/scripts/conversation-store/build-conversation-context-cost.mjs --check`.
+
+Releases 8364 and 8365 authenticate the legacy Teams archive tables, grants, row policies, indexes and migration receipts. Transfer preserves the historical account, chat selections and pending deletions as inactive records. To resume capture, deploy the standalone Teams archive connector, connect the Microsoft account and select its chats in the message store. Back up the connector’s state separately from the platform database.

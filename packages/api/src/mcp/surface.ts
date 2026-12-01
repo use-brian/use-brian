@@ -50,7 +50,7 @@ import { registerLazyCanonicalCalendarRead, type RoutineCalendarActivation } fro
 import type { EngineHooks } from '@use-brian/agent-runtime/engine/hooks.js'
 import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
 import type { AccessContext } from '@use-brian/agent-runtime/security/access-context.js'
-import type { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import type { ContextScopeAccumulator, ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import type { ConnectorResumeTarget, Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { APP_LEVEL_ASSISTANT_ID, OFFICIAL_CONNECTORS } from '@use-brian/shared'
@@ -67,8 +67,8 @@ import type { ConnectorStore } from '../db/connector-store.js'
 import type { KnowledgeCaptureRuleStore } from '../knowledge/capture-rules.js'
 import type { ActorIdentity } from './auth-headers.js'
 import {
-  CapabilityActivationUnavailableError, restrictSources, surfaceProfile,
-  type CapabilitySurface, type CatalogActionGrantReader, type CatalogPolicyReader, type SurfaceProfile,
+  CapabilityActivationUnavailableError, prepareWorkspaceArchiveProjection, restrictSources, surfaceProfile,
+  type CapabilitySurface, type CatalogActionGrantReader, type CatalogPolicyReader, type SurfaceProfile, type WorkspaceChatArchiveGrant,
 } from './catalog.js'
 import { dynamicCapabilityFamilies, prepareComposedCatalog, type ComposedCatalog } from './composition.js'
 import type { DescriptorLifecycle } from './descriptors.js'
@@ -144,6 +144,7 @@ export type SurfaceCapabilityOptions = {
   emailInboxProvider?: EmailInboxProvider | null
   /** Trusted turn grant used to withhold unbounded or cross-scope connectors. */
   contextScope?: ConnectorTurnGrant
+  workspaceArchiveAudience?: (evidence: ScopeEvidence) => boolean
   /** Host-only protected source adapter, current execution and exact turn accumulator. */
   connectorSourceRuntimeFactory?: ConnectorSourceRuntimeFactory
   executionContext?: ExecutionContext
@@ -167,6 +168,7 @@ export type SurfaceCapabilities = {
   discoveryEvidence?: { key: string; assertCurrent(): Promise<void>; search?: Tool }
   /** Connector types with an admitted current native account binding. */
   admittedConnectorIds?: ReadonlySet<string>
+  workspaceChatArchive?: ReadonlyMap<string, WorkspaceChatArchiveGrant>
   enrichConfirmation: ConfirmationEnricher
   /** Capabilities that are unavailable (not connected, disabled, reconnect, scope), computed once. */
   unavailable: string[]
@@ -196,20 +198,16 @@ export function surfaceProfileFor(surface: CapabilitySurface, options: Pick<Surf
   })
 }
 
-/** Prepare the composed catalog for one entrypoint surface. */
-export function prepareSurfaceCatalog(surface: CapabilitySurface, options: SurfaceCapabilityOptions, onlyNativeConnector?: string): Promise<ComposedCatalog> {
-  const profile = surfaceProfileFor(surface, options)
-  const introspection = !onlyNativeConnector && options.introspectionTools?.length
-    ? [{ kind: 'local' as const, serverName: 'introspection', tools: options.introspectionTools }] : undefined
-  return prepareComposedCatalog({
-    profile,
-    onlyNativeConnector,
+function surfaceCatalogAccess(surface: CapabilitySurface, options: SurfaceCapabilityOptions) {
+  return {
+    profile: surfaceProfileFor(surface, options),
     assistant: { id: options.assistantId, workspaceId: options.assistantTeamId ?? null },
     connectorUserId: options.userId,
     actorUserId: options.actorIdentity?.userId,
     executionContext: options.executionContext,
     scopeAccumulator: options.scopeAccumulator,
     contextScope: options.contextScope,
+    workspaceArchiveAudience: options.workspaceArchiveAudience,
     bindingMaximum: options.bindingMaximum,
     onAdmittedBinding: options.onAdmittedBinding,
     stores: {
@@ -219,6 +217,20 @@ export function prepareSurfaceCatalog(surface: CapabilitySurface, options: Surfa
       assistantConnectorStore: options.assistantConnectorStore,
     },
     ...(options.policyReader ? { policyReader: options.policyReader } : {}),
+  }
+}
+
+export function prepareChannelWorkspaceArchiveGrants(options: SurfaceCapabilityOptions) {
+  return prepareWorkspaceArchiveProjection(surfaceCatalogAccess('channel', options))
+}
+
+/** Prepare the composed catalog for one entrypoint surface. */
+export function prepareSurfaceCatalog(surface: CapabilitySurface, options: SurfaceCapabilityOptions, onlyNativeConnector?: string): Promise<ComposedCatalog> {
+  const introspection = !onlyNativeConnector && options.introspectionTools?.length
+    ? [{ kind: 'local' as const, serverName: 'introspection', tools: options.introspectionTools }] : undefined
+  return prepareComposedCatalog({
+    ...surfaceCatalogAccess(surface, options),
+    onlyNativeConnector,
     // No grants store wired (legacy call sites, tests) ⇒ no grant visibility filter, as before.
     actionGrantReader: options.actionGrantReader !== undefined ? options.actionGrantReader
       : options.assistantConnectorGrantsStore ? undefined : null,
@@ -364,6 +376,7 @@ export async function inspectChannelCapabilities(options: SurfaceCapabilityOptio
     ])).sort()
     return createHash('sha256').update(JSON.stringify([
       [...catalog.admittedBindings].sort(),
+      [...catalog.workspaceChatArchive ?? []].map(([name, grant]) => [name, grant.key]).sort(),
       catalog.plan.admitted.filter(row => row.lane === 'personal')
         .map(row => [row.instanceId, instanceBindingFingerprint({ ...row, id: row.instanceId, userId: options.userId })]).sort(),
       rows,
@@ -555,6 +568,7 @@ export async function applySurfaceCapabilities(tools: Map<string, Tool>, compose
 
   return {
     admittedConnectorIds: catalog.admittedConnectorIds,
+    workspaceChatArchive: catalog.workspaceChatArchive,
     enrichConfirmation: async (toolName, input) => {
       // A Calendar mutation awaiting approval has activated its family already;
       // a direct call path may not have, so activate exactly that tool.

@@ -138,6 +138,13 @@ export function createExternalSinkRelay(deps: ExternalSinkRelayDeps): ExternalSi
       await deps.outbox.deadLetter(row.id, 'sink no longer exists')
       return
     }
+    // Older releases queued delegated Graph chat selections into the local sink.
+    // Those grants belong to the retired platform producer. Manual sinks and
+    // Teams channel deliveries have their own authorization.
+    if (sink.managedBy === 'local_chat_archive' && row.source === 'msgraph') {
+      await deps.outbox.deadLetter(row.id, 'Platform archive selection retired')
+      return
+    }
     if (!sink.enabled) {
       // claimDue filters enabled sinks; a disable that raced the claim just
       // re-queues — the row resumes when the sink re-enables.

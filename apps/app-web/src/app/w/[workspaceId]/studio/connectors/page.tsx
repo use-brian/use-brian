@@ -1850,6 +1850,10 @@ function ConnectorsList() {
       // Entra's own AADSTS900144 page, which names Microsoft rather than the
       // thing the user can actually fix.
       setConnecting(rid);
+      opts = {
+        ...opts,
+        instanceId: opts?.instanceId ?? (opts?.addAnother || c.readonly ? undefined : c.connectorInstanceId),
+      };
       const status = await fetchMsGraphAppStatus();
       setConnecting(null);
       if (shouldCollectWorkspaceMsGraphApp(status, opts?.preferWorkspaceApp === true)) {
@@ -3760,7 +3764,7 @@ function ConnectorsList() {
       loadWsToolPolicies(sel.connectorInstanceId);
     }
     const toolKey = sel.id === "cli" ? sel.connectorInstanceId : sel.id;
-    if (!workspaceOwned && (sel.connected || isBuiltinPrimitive(sel)) && toolKey && !toolsMap[toolKey]) {
+    if (!workspaceOwned && !sel.msGraphChatOnly && (sel.connected || isBuiltinPrimitive(sel)) && toolKey && !toolsMap[toolKey]) {
       loadTools(sel.id, sel.id === "cli" ? sel.connectorInstanceId : undefined);
     }
     if (sel.custom) {
@@ -4271,7 +4275,7 @@ function ConnectorsList() {
 
                   {/* Shared per-tool allow/ask/block — the WORKSPACE policy the
                       team assistant enforces (not the per-user one). */}
-                  {!STORAGE_CONNECTOR_IDS.has(sel.id) && (
+                  {!sel.msGraphChatOnly && !STORAGE_CONNECTOR_IDS.has(sel.id) && (
                     <div className="space-y-2">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                         {tc.wsToolPolicyTitle}
@@ -4497,15 +4501,15 @@ function ConnectorsList() {
                 {/* Connector-health reconnect banner (migration 294): the
                     credentials stopped working (a 401/403 at call time) even
                     though the connector still reads as connected. */}
-                {sel.connected && sel.healthStatus === "auth_failed" && (
+                {sel.connected && (sel.msGraphChatOnly || sel.healthStatus === "auth_failed") && (
                   <div className="flex items-start gap-2 text-[11px] bg-amber-500/10 border border-amber-500/30 rounded-lg px-3 py-2 text-amber-600 dark:text-amber-400">
                     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" className="shrink-0 mt-0.5">
                       <path d="M8 5v3m0 2.5v.5" strokeLinecap="round" />
                       <circle cx="8" cy="8" r="6.5" />
                     </svg>
                     <div className="min-w-0">
-                      <div className="font-medium">{tc.healthReconnectTitle}</div>
-                      <div className="mt-0.5 opacity-80">{tc.healthReconnectDesc}</div>
+                      <div className="font-medium">{sel.msGraphChatOnly ? tc.reconnectNeeded : tc.healthReconnectTitle}</div>
+                      <div className="mt-0.5 opacity-80">{sel.msGraphChatOnly ? tc.restrictedGrantReconnect : tc.healthReconnectDesc}</div>
                       <button
                         onClick={() => handleConnect(sel)}
                         disabled={connecting === rid}
@@ -5445,7 +5449,7 @@ function ConnectorsList() {
                     what surfaces a connector on this workspace's config
                     pickers (the Knowledge GitHub picker), not just what
                     teammates see. */}
-                {sel.connected && !builtin && (
+                {!sel.msGraphChatOnly && sel.connected && !builtin && (
                   <div className="rounded-lg border border-border px-4 py-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -5528,13 +5532,13 @@ function ConnectorsList() {
                 {/* A personal connection (neither exposed nor transferred) is
                     not related to this workspace: no Tools / Settings tabs,
                     only a placeholder pointing at the Expose / Transfer card. */}
-                {personalOnly && !STORAGE_CONNECTOR_IDS.has(sel.id) && (
+                {!sel.msGraphChatOnly && personalOnly && !STORAGE_CONNECTOR_IDS.has(sel.id) && (
                   <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-[13px] text-muted-foreground">
                     {tc.personalConnectorPlaceholder}
                   </div>
                 )}
 
-                {(sel.connected || builtin) && !personalOnly && !STORAGE_CONNECTOR_IDS.has(sel.id) && (
+                {!sel.msGraphChatOnly && (sel.connected || builtin) && !personalOnly && !STORAGE_CONNECTOR_IDS.has(sel.id) && (
                   <>
                     <div className="flex gap-0 border-b border-border">
                       <button

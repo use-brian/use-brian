@@ -9,13 +9,13 @@ import { ensureChannelConnectorInstance } from './channel-connector-instance.js'
 export type EnsureSlackCiInput = {
   channelIntegrationId: string
   actingUserId: string
+  expectedIdentityGeneration?: number
 }
 
 export function ensureSlackConnectorInstance(input: EnsureSlackCiInput): Promise<string> {
   return ensureChannelConnectorInstance({
     ...input,
     provider: 'slack',
-    fallbackLabel: 'Slack',
     buildConfig: ({ teamId }) => ({ slack_team_id: teamId }),
   })
 }

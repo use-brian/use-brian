@@ -351,14 +351,27 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
 
   // ── Forward inbound to brian-api ──
 
-  async function forwardToApi(message: WhatsAppIncomingMessage) {
+  function socketPhone(sock: WASocket): string | undefined {
+    return [sock.user?.id, sock.user?.phoneNumber]
+      .map(id => id?.match(/^(\d{5,15})(?::\d+)?(?:@s\.whatsapp\.net)?$/)?.[1])
+      .find(Boolean)
+  }
+
+  function relayHeaders(managed: ManagedSocket): Record<string, string> {
+    const account = socketPhone(managed.sock)
+    return {
+      'Content-Type': 'application/json',
+      'X-Connector-Secret': connectorSecret,
+      ...(account ? { 'X-WhatsApp-Account': account } : {}),
+    }
+  }
+
+  async function forwardToApi(managed: ManagedSocket, headers: Record<string, string>, message: WhatsAppIncomingMessage) {
+    if (sockets.get(managed.channelId) !== managed) return
     try {
       const res = await fetch(`${apiUrl}/internal/whatsapp/inbound`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Connector-Secret': connectorSecret,
-        },
+        headers,
         body: JSON.stringify(message),
       })
       if (!res.ok) {
@@ -383,7 +396,9 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
    * costs display names, never messages, and the next sync event retries
    * naturally.
    */
-  async function forwardContacts(channelId: string, entries: ContactSyncEntry[]): Promise<void> {
+  async function forwardContacts(managed: ManagedSocket, entries: ContactSyncEntry[]): Promise<void> {
+    const { channelId } = managed
+    const headers = relayHeaders(managed)
     const contactsById = new Map<string, {
       contactId: string
       savedName?: string
@@ -413,14 +428,12 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
     const contacts = [...contactsById.values()]
     if (contacts.length === 0) return
     for (let i = 0; i < contacts.length; i += 200) {
+      if (sockets.get(channelId) !== managed) return
       const batch = contacts.slice(i, i + 200)
       try {
         const res = await fetch(`${apiUrl}/internal/whatsapp/contacts`, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Connector-Secret': connectorSecret,
-          },
+          headers,
           body: JSON.stringify({ channelId, contacts: batch }),
         })
         if (!res.ok) {
@@ -438,7 +451,8 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
   // to it — the bytes never sit in connector memory. Returns the GCS reference to
   // relay, or throws so the caller degrades to placeholder text.
   async function streamMediaToGcs(
-    channelId: string,
+    managed: ManagedSocket,
+    headers: Record<string, string>,
     msg: WAMessage,
     mediaInfo: { mimeType: string; fileName?: string; fileLength?: number },
   ): Promise<NonNullable<WhatsAppIncomingMessage['mediaRef']>> {
@@ -446,10 +460,12 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
       : mediaInfo.mimeType.startsWith('video/') ? 'video'
         : mediaInfo.mimeType.startsWith('audio/') ? 'voice' : 'file'
 
+    const { channelId } = managed
     const mint = async (sha256?: string) => {
+      if (sockets.get(channelId) !== managed) throw new Error('WhatsApp socket was replaced')
       const res = await fetch(`${apiUrl}/internal/whatsapp/media-upload-url`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Connector-Secret': connectorSecret },
+        headers,
         body: JSON.stringify({
           channelId,
           providerMessageId: msg.key.id,
@@ -589,14 +605,12 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
   // it can flip the integration to 'revoked' (the UI then stops showing the
   // number connected and prompts a reconnect). Best-effort — a missed notify
   // only leaves the UI stale until the next status poll/reconnect.
-  async function notifyDisconnected(channelId: string, reason: string) {
+  async function notifyDisconnected(managed: ManagedSocket, reason: string) {
+    const { channelId } = managed
     try {
       await fetch(`${apiUrl}/internal/whatsapp/disconnected`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Connector-Secret': connectorSecret,
-        },
+        headers: relayHeaders(managed),
         body: JSON.stringify({ channelId, reason }),
       })
     } catch (err) {
@@ -767,7 +781,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
           managed.status = 'connected'
           managed.connectedAt = Date.now()
           managed.qr = undefined
-          const phone = sock.user?.id?.split(':')[0] ?? sock.user?.id ?? 'unknown'
+          const phone = socketPhone(sock) ?? 'unknown'
           managed.phoneNumber = phone
           console.log(`[socket-manager] Connected: ${channelId} (${phone})`)
           listeners?.onConnected?.(phone)
@@ -788,7 +802,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
             console.log(`[socket-manager] Logged out: ${channelId}`)
             releaseConnection(channelId)
             deleteCredsFor(channelId, backend).catch(() => {})
-            notifyDisconnected(channelId, 'logged_out').catch(() => {})
+            notifyDisconnected(managed, 'logged_out').catch(() => {})
             listeners?.onError?.('logged_out')
           } else if (statusCode === 440) {
             // Session conflict — another device claimed the session
@@ -852,18 +866,18 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
     // owner actually uses, not just by number. `contacts.upsert` fires in bulk
     // at pairing (app-state sync) and incrementally afterwards.
     sock.ev.on('contacts.upsert', (contacts) => {
-      forwardContacts(channelId, contacts).catch((err) => {
+      forwardContacts(managed, contacts).catch((err) => {
         console.error(`[socket-manager] contacts.upsert relay error for ${channelId}:`, err)
       })
     })
     sock.ev.on('contacts.update', (updates) => {
-      forwardContacts(channelId, updates).catch((err) => {
+      forwardContacts(managed, updates).catch((err) => {
         console.error(`[socket-manager] contacts.update relay error for ${channelId}:`, err)
       })
     })
     sock.ev.on('messaging-history.set', (history: { contacts?: ContactSyncEntry[] }) => {
       if (!history.contacts || history.contacts.length === 0) return
-      forwardContacts(channelId, history.contacts).catch((err) => {
+      forwardContacts(managed, history.contacts).catch((err) => {
         console.error(`[socket-manager] history contacts relay error for ${channelId}:`, err)
       })
     })
@@ -879,6 +893,8 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
     sock: WASocket,
     msg: WAMessage,
   ) {
+    if (sockets.get(channelId) !== managed) return
+    const headers = relayHeaders(managed)
     const id = msg.key?.id
     const remoteJid = msg.key?.remoteJid
     if (!remoteJid || !id) return
@@ -961,7 +977,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
         mediaFileName = mediaInfo.fileName
         if (shouldStreamMedia(mediaInfo, MAX_MEDIA_BYTES)) {
           try {
-            mediaRef = await streamMediaToGcs(channelId, msg, mediaInfo)
+            mediaRef = await streamMediaToGcs(managed, headers, msg, mediaInfo)
           } catch (err) {
             console.error(`[socket-manager] Media stream-to-GCS failed for ${channelId}:`, err)
             // Fall through with placeholder text — degraded but functional.
@@ -974,7 +990,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
             } else {
               // fileLength under-reported the true size — stream it instead of dropping.
               try {
-                mediaRef = await streamMediaToGcs(channelId, msg, mediaInfo)
+                mediaRef = await streamMediaToGcs(managed, headers, msg, mediaInfo)
               } catch (err) {
                 console.error(`[socket-manager] Media stream fallback failed for ${channelId}:`, err)
               }
@@ -1021,7 +1037,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
       ...(mediaRef && { mediaRef }),
     }
 
-    await forwardToApi(incomingMessage)
+    await forwardToApi(managed, headers, incomingMessage)
   }
 
   // ── Reconnection with exponential backoff ──

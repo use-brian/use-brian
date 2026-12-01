@@ -41,21 +41,34 @@ export function runWithAgentClearance<T>(clearance: string | null | undefined, f
   return runWithAgentAccess({clearance:validated,compartments:undefined},fn)
 }
 
+type AgentAccessInput = {
+  workspaceId?: string
+  userId?: string
+  visibilityAssistantIds?: string[] | null
+  sharedAudience?: boolean
+  clearance: string | null | undefined
+  compartments: string[] | null | undefined
+  mutationCompartments?: string[] | null
+  projectIds?: string[] | null | undefined
+  departmentRead?: DepartmentReadGrant
+}
+
 /** Carry both sensitivity and the resolved Team grant for assistant page access. */
-export function runWithAgentAccess<T>(
-  access: {
-    workspaceId?: string
-    userId?: string
-    visibilityAssistantIds?: string[] | null
-    sharedAudience?: boolean
-    clearance: string | null | undefined
-    compartments: string[] | null | undefined
-    mutationCompartments?: string[] | null
-    projectIds?: string[] | null | undefined
-    departmentRead?: DepartmentReadGrant
-  },
-  fn: () => T,
-): T {
+export function runWithAgentAccess<T>(access: AgentAccessInput, fn: () => T): T {
+  return withAgentAccess(access, fn)
+}
+
+/** Only a transport that has resolved the live receiver may bind a different SQL assistant.
+ * The actor and all parent access limits remain in force. */
+export function runWithVerifiedReceiverAccess<T>(access: AgentAccessInput, assistantId: string, fn: () => T): T {
+  const parent = agentAccessStorage.getStore()
+  if ((access.departmentRead || parent?.departmentRead) && access.departmentRead?.assistantId !== assistantId) {
+    throw new Error('access_assistant_mismatch')
+  }
+  return withAgentAccess(access, fn, assistantId)
+}
+
+function withAgentAccess<T>(access: AgentAccessInput, fn: () => T, receiverAssistantId?: string): T {
   const clearance = AGENT_CLEARANCES.find((candidate) => candidate === access.clearance)
   if (!clearance) return fn()
   if(access.departmentRead && (
@@ -67,6 +80,9 @@ export function runWithAgentAccess<T>(
     ||parent?.userId!==undefined&&access.userId!==undefined&&parent.userId!==access.userId)throw new Error('access_actor_mismatch')
   const intersect=(a:string[]|null|undefined,b:string[]|null|undefined)=>
     a===undefined&&b===undefined?undefined:intersectScopeGrants(a??null,b??null)
+  const department = parent?.departmentRead && access.departmentRead
+    ? intersectDepartmentReadGrants(parent.departmentRead, access.departmentRead)
+    : parent?.departmentRead ?? access.departmentRead
   return agentAccessStorage.run({
     workspaceId:parent?.workspaceId??access.workspaceId,userId:parent?.userId??access.userId,
     clearance:parent?minSensitivity(parent.clearance,clearance):clearance,
@@ -77,9 +93,9 @@ export function runWithAgentAccess<T>(
     projectIds:intersect(parent?.projectIds,access.projectIds),
     visibilityAssistantIds:intersect(parent?.visibilityAssistantIds,access.visibilityAssistantIds),
     ...(parent?.sharedAudience||access.sharedAudience?{sharedAudience:true}:{}),
-    // Nested executions only narrow the v2 grant; one never replaces another.
-    ...(parent?.departmentRead&&access.departmentRead?{departmentRead:intersectDepartmentReadGrants(parent.departmentRead,access.departmentRead)}
-      :parent?.departmentRead??access.departmentRead?{departmentRead:(parent?.departmentRead??access.departmentRead)!}:{}),
+    // Ordinary nested wrappers retain the current SQL identity. The verified
+    // transport may switch that identity, but only after intersecting grants.
+    ...(department ? { departmentRead: receiverAssistantId ? { ...department, assistantId: receiverAssistantId } : department } : {}),
   },fn)
 }
 

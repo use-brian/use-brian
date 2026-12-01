@@ -3,14 +3,15 @@ import { z } from 'zod'
 import type { ConnectorInstanceStore } from '../db/connector-instance-store.js'
 import type { WorkspaceStore } from '../db/workspace-store.js'
 import type { UsableConnector } from '../connectors/usable-connectors.js'
-import { createMsGraphTokenManager, packMsGraphTokens, unpackMsGraphTokens, unpackMsGraphAppCredentials } from '../msgraph/token.js'
+import { createMsGraphTokenManager, unpackMsGraphTokens, unpackMsGraphAppCredentials } from '../msgraph/token.js'
+import { createLiveMsGraphTokenStore } from '../msgraph/live-grant.js'
 import { CalendarError, createOutlookCalendarClient, type CalendarContext } from './client.js'
 
 export type CalendarMemberContext = Omit<CalendarContext, 'calendarId'>
 export const CalendarConfiguration = z.object({ enabled: z.literal(true), calendarId: z.string().min(1).max(1024).refine(value => !/[\r\n\x00]/.test(value)) }).strict()
 export function createCalendarCredentials(deps: {
   workspaceStore: Pick<WorkspaceStore, 'getRole'>
-  instances: Pick<ConnectorInstanceStore, 'getAuthCredentialsSystem' | 'updateCredentialsSystem' | 'setConfig'>
+  instances: Pick<ConnectorInstanceStore, 'getAuthCredentialsSystem' | 'rotateMsGraphCredentialsSystem' | 'setConfig'>
   listUsable(userId: string, workspaceId: string): Promise<UsableConnector[]>
   fetchImpl?: typeof fetch
 }) {
@@ -18,7 +19,7 @@ export function createCalendarCredentials(deps: {
     if (!await deps.workspaceStore.getRole(context.userId, context.workspaceId)) throw new CalendarError('calendar_membership_required', 403)
     const usable = (await deps.listUsable(context.userId, context.workspaceId)).find(row => row.instance.id === context.connectorInstanceId)
     const instance = usable?.instance
-    if (!instance || usable?.source !== 'personal' || instance.scope !== 'user' || instance.userId !== context.userId || instance.provider !== 'msgraph' || !instance.connected) throw new CalendarError('calendar_connector_forbidden', 403)
+    if (!instance || instance.config.msGraphChatOnly === true || usable?.source !== 'personal' || instance.scope !== 'user' || instance.userId !== context.userId || instance.provider !== 'msgraph' || !instance.connected) throw new CalendarError('calendar_connector_forbidden', 403)
     return instance
   }
   // Serializes refresh + mutations for this adapter's instance within one process.
@@ -50,13 +51,10 @@ export function createCalendarCredentials(deps: {
       const blob = await readBlob(), app = unpackMsGraphAppCredentials(blob)
       if (!app || !unpackMsGraphTokens(blob)) throw new CalendarError('calendar_oauth_configuration_missing')
       const manager = createMsGraphTokenManager({ ...app, fetchImpl: (url, init) => (deps.fetchImpl ?? fetch)(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(30_000) }),
-        store: {
-          getTokens: async () => unpackMsGraphTokens(await readBlob()),
-          persistTokens: async tokens => {
-            await authorized()
-            await deps.instances.updateCredentialsSystem(context.connectorInstanceId, { client_id: 'msgraph_oauth', client_secret: packMsGraphTokens(tokens) })
-          },
-        },
+        store: createLiveMsGraphTokenStore(blob, readBlob, async (previous, next) => {
+          await authorized()
+          return deps.instances.rotateMsGraphCredentialsSystem(context.connectorInstanceId, previous, next)
+        }, () => new CalendarError('calendar_configuration_changed', 409)),
       })
       return await operation(createOutlookCalendarClient({ getAccessToken: () => manager.getAccessToken(), fetchImpl: deps.fetchImpl })({ ...context, calendarId: config.calendarId }))
     } finally {

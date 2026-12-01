@@ -369,6 +369,7 @@ async function dispatchFeishuIngest(params: {
     connectorInstanceId = await ensureFeishuConnectorInstance({
       channelIntegrationId: integration.id,
       actingUserId: ownerId,
+      expectedIdentityGeneration: integration.identityGeneration,
     })
   }
   if (addressed || !(config.ambientIngestChatIds ?? []).includes(eventMessage.chatId)) return
@@ -1236,6 +1237,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       // Provider resource references must not enter the durable archive until
       // they have a staged archive asset. Text still archives normally.
       archiveIncoming: { ...incoming, mediaUrl: undefined, files: undefined, raw: undefined },
+      archiveConnectorInstanceId: connectorInstanceId,
       modelAlias: routing.modelAlias,
       adaptiveResearchEnabled: true,
       abortController: new AbortController(),

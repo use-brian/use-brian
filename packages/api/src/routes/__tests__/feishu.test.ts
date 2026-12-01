@@ -1329,6 +1329,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
       mime: 'image/png',
     }))
     expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
+      archiveConnectorInstanceId: 'archive-instance-1',
       archiveIncoming: expect.objectContaining({
         archiveMediaRef: expect.objectContaining({ assetId: 'asset-1' }),
       }),

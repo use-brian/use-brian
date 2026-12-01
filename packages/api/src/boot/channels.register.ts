@@ -231,7 +231,7 @@ export async function registerChannels(scope: ChannelsScope) {
               timestamp: input.timestamp,
               raw: null,
             },
-            archiveConnectorInstanceId: channel.connectorInstanceId,
+            archiveConnectorInstanceId: input.archiveConnectorInstanceId,
             archiveInboundAlreadyPersisted: input.archiveInboundPersisted,
             modelAlias: undefined,
             adaptiveResearchEnabled: true,

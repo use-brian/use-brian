@@ -29,9 +29,10 @@ import {
 import { createKnowledgeTools, type KnowledgeWriteCaptureRule } from '@use-brian/core/tools/base/knowledge.js'
 import { resolveToolPolicy, type ToolPolicy as Policy } from '@use-brian/agent-runtime/mcp/policy.js'
 import { classifyTool, defaultPolicy } from '@use-brian/agent-runtime/mcp/classifier.js'
-import type { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
+import { canRead, isSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
-import type { ConnectorResumeTarget, Tool } from '@use-brian/agent-runtime/tools/types.js'
+import type { ConnectorResumeTarget, Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import {
   ALL_EXACT_INSTANCE_GOVERNANCE_CONNECTOR_IDS,
   APP_LEVEL_ASSISTANT_ID,
@@ -67,8 +68,11 @@ import {
   type DescriptorRecord,
   type DynamicSourceRef,
 } from './descriptors.js'
+import { CHANNEL_CONNECTOR_ACCOUNT_IDENTIFIED_SQL, CHANNEL_CONNECTOR_PROVIDERS, isChannelConnectorProvider } from '../db/channel-connector-provider.js'
 import { getConnectorConfig } from '../connector-config.js'
-import { CONNECTOR_SCOPE_RESTRICTION } from './discovery-diagnostics.js'
+import { CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_SEARCH_TOOL } from '../chat-archive/tool-catalog.js'
+import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
+import { CapabilityCatalogUnavailableError, CONNECTOR_SCOPE_RESTRICTION } from './discovery-diagnostics.js'
 import type { ProviderFamily, ProviderModule, ToolDescriptor } from './providers/types.js'
 import { NOT_CONNECTED_CAPABILITIES, notConnectedNotice } from './providers/notices.js'
 import { instanceToolSuffix, NOT_CONNECTED_DISPLAY_NAME } from './tool-names.js'
@@ -348,6 +352,8 @@ export type PrepareCapabilityCatalogInput = {
   executionContext?: ExecutionContext
   scopeAccumulator?: ContextScopeAccumulator
   contextScope?: ConnectorTurnGrant
+  /** Server-supplied destination admission for workspace archive reads on a channel turn. */
+  workspaceArchiveAudience?: (evidence: ScopeEvidence) => boolean
   bindingMaximum?: Readonly<Record<string, string>>
   onAdmittedBinding?: (key: string, fingerprint: string) => void
   stores: {
@@ -426,6 +432,7 @@ export type CapabilityCatalog = {
   searchableSources: string[]
   admittedConnectorIds: ReadonlySet<string>
   admittedBindings: ReadonlyMap<string, string>
+  workspaceChatArchive?: ReadonlyMap<string, WorkspaceChatArchiveGrant>
   restrictedSearchToolNames?: string[]
   /**
    * A restricted profile's sources before the restriction, undiscovered ones
@@ -437,6 +444,13 @@ export type CapabilityCatalog = {
   activate(selection: CapabilitySelection): Promise<Tool[]>
   plan: CatalogActivationPlan
   resolveSuspendedDynamicTool(name: string, target?: ConnectorResumeTarget): Promise<Tool | undefined>
+}
+
+/** One operation's authority over stored records, independent of socket liveness. */
+export type WorkspaceChatArchiveGrant = NonNullable<ToolContext['workspaceChatArchive']> & {
+  evidence: ScopeEvidence
+  key: string
+  assertCurrent(): Promise<void>
 }
 
 // ── Helpers ──────────────────────────────────────────────────
@@ -487,9 +501,10 @@ function nativeToolVersion(version: string | null, binding: unknown): string {
 
 // ── Catalog ──────────────────────────────────────────────────
 
-export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogInput): Promise<CapabilityCatalog> {
+async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archive?: { currentAuthority?: CatalogActivationPlan['runtimeAuthority'] }) {
   const { profile, assistant, connectorUserId, contextScope, bindingMaximum, onAdmittedBinding, stores, onlyNativeConnector } = input
-  const includesConnector = (id: string) => onlyNativeConnector === undefined || onlyNativeConnector === id
+  const archiveOnly = Boolean(archive)
+  const includesConnector = (id: string) => (onlyNativeConnector === undefined || onlyNativeConnector === id) && (!archiveOnly || isChannelConnectorProvider(id))
   const onlyKnowledge = onlyNativeConnector === 'knowledge'
   const assistantId = assistant.id
   const workspaceId = assistant.workspaceId
@@ -509,15 +524,15 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   }
 
   // 1. One runtime authority (workspace assistants only).
-  let runtimeAuthority: CatalogActivationPlan['runtimeAuthority']
-  if (workspaceId) {
+  let runtimeAuthority = archive?.currentAuthority
+  if (workspaceId && !runtimeAuthority) {
     try {
       runtimeAuthority = await (input.createRuntimeAuthority ?? createConnectorRuntimeAuthority)({
         workspaceId, assistantId, initiatingUserId: runtimeActorId, identityUserId: input.actorUserId,
       })
     } catch {
       note(CONNECTOR_SCOPE_RESTRICTION)
-      return empty()
+      return { empty: empty() } as const
     }
   }
 
@@ -543,7 +558,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     }
     if (!admittedBindings.has(key)) {
       admittedBindings.set(key, fingerprint)
-      onAdmittedBinding?.(key, fingerprint)
+      if (!archiveOnly) onAdmittedBinding?.(key, fingerprint)
     }
     if (typeof instance.provider === 'string' && instance.connected === true && instance.healthStatus !== 'auth_failed') {
       admittedConnectorIds.add(instance.provider)
@@ -556,6 +571,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   if (!onlyKnowledge && !workspaceId) {
     try {
       for (const row of await stores.connectorStore.list(connectorUserId)) {
+        if (row.connectorId === 'msgraph' && row.config?.msGraphChatOnly === true) continue
         if (!includesConnector(row.connectorId)) continue
         admitted.push({ lane: 'personal', instanceId: row.id, provider: row.connectorId, label: row.name, url: row.url,
           custom: row.custom, connected: row.connected, config: row.config ?? {}, updatedAt: row.updatedAt ?? null,
@@ -569,16 +585,17 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   } else if (!onlyKnowledge && workspaceId) {
     const [instances, grants] = await Promise.all([
       stores.connectorInstanceStore
-        ? stores.connectorInstanceStore.listByWorkspaceSystem(workspaceId).catch((error) => {
+        ? stores.connectorInstanceStore.listByWorkspaceSystem(workspaceId, archiveOnly ? CHANNEL_CONNECTOR_PROVIDERS : undefined).catch((error) => {
           console.error('[mcp-catalog] workspace connector listing failed:', error); return null })
         : Promise.resolve([]),
-      stores.connectorGrantStore
+      stores.connectorGrantStore && !archiveOnly
         ? stores.connectorGrantStore.listForTargetSystem('workspace', workspaceId).catch((error) => {
           console.error('[mcp-catalog] exposure listing failed:', error); return null })
         : Promise.resolve([]),
     ])
     if (instances === null || grants === null) listingFailed = true
     for (const instance of instances ?? []) {
+      if (instance.provider === 'msgraph' && instance.config?.msGraphChatOnly === true) continue
       if (!includesConnector(instance.provider) || !exposureAllowed(instance)) continue
       // A snapshot: activation pins exactly what was admitted, whatever later happens to the listed object.
       admitted.push({ ...toInstanceRow(instance, 'workspace'), bindingKey: connectorBindingKey(instance), fingerprint: connectorBindingFingerprint(instance), binding: structuredClone(instance) })
@@ -586,6 +603,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     const orderedGrants = [...(grants ?? [])].sort((a, b) => (a.instance.createdAt?.getTime() ?? 0) - (b.instance.createdAt?.getTime() ?? 0)
       || String(a.instance.id).localeCompare(String(b.instance.id)))
     for (const grant of orderedGrants) {
+      if (grant.instance.provider === 'msgraph' && grant.instance.config?.msGraphChatOnly === true) continue
       if (!includesConnector(grant.instance.provider) || !exposureAllowed(grant)) continue
       admitted.push({ ...toInstanceRow(grant.instance, 'grant', grant), bindingKey: connectorBindingKey(grant), fingerprint: connectorBindingFingerprint(grant), binding: structuredClone(grant) })
     }
@@ -603,7 +621,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
       : Promise.resolve([]),
     onlyKnowledge ? Promise.resolve([]) : (input.policyReader ?? readPoliciesSystem)({ assistantIds: [APP_LEVEL_ASSISTANT_ID, assistantId], userIds: policyUsers, workspaceId })
       .catch((error) => { console.error('[mcp-catalog] policy read failed:', error); return null }),
-    onlyKnowledge || input.actionGrantReader === null
+    onlyKnowledge || archiveOnly || input.actionGrantReader === null
       ? Promise.resolve(null)
       : (input.actionGrantReader ?? readActionGrantsSystem)(assistantId)
         .catch((error) => { console.error('[mcp-catalog] action-grant read failed:', error); return 'failed' as const }),
@@ -614,7 +632,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
       })
       : Promise.resolve([]),
   ])
-  let incomplete = listingFailed || enablementRows === null || policyRows === null || grantRows === 'failed' || assignedAgentmailIds === null
+  const incomplete = listingFailed || enablementRows === null || policyRows === null || grantRows === 'failed' || assignedAgentmailIds === null
   const enablement = new Map((enablementRows ?? []).map((row) => [row.connectorId, row.enabled]))
   const isEnabled = (governanceId: string, fallback?: string) => enablementRows !== null
     && (enablement.get(governanceId) ?? (fallback ? enablement.get(fallback) : undefined) ?? true)
@@ -643,6 +661,117 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   const principalOf = (row: AdmittedConnector) => row.lane === 'workspace'
     ? { kind: 'workspace' as const }
     : { kind: 'user' as const, userId: row.grantedByUserId ?? connectorUserId }
+
+  return { profile, assistantId, workspaceId, connectorUserId, contextScope, onlyNativeConnector, includesConnector, runtimeActorId,
+    lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, admitted, listingFailed, incomplete,
+    archivePoliciesAvailable: !listingFailed && enablementRows !== null && policyRows !== null,
+    assignedAgentmailIds, isEnabled, policyFor, principalOf, actionGranted } as const
+}
+
+type CatalogAccess = Awaited<ReturnType<typeof prepareCatalogAccess>>
+
+async function readWorkspaceArchiveGrants(input: PrepareCapabilityCatalogInput, access: CatalogAccess) {
+  const grants = new Map<string, WorkspaceChatArchiveGrant>()
+  const audience = input.workspaceArchiveAudience
+  const actor = input.executionContext?.security.access
+  if (access.empty || !audience || !actor || !input.stores.assistantConnectorStore || !access.archivePoliciesAvailable) return grants
+  const { profile, workspaceId, assistantId, runtimeActorId, connectorUserId, runtimeAuthority, admitted, isEnabled, policyFor } = access
+  if (profile.surface !== 'channel' || !workspaceId || !runtimeAuthority || actor.workspaceId !== workspaceId
+    || actor.userId !== runtimeActorId || actor.assistantId !== assistantId) return grants
+
+  const candidates = admitted.flatMap(row => {
+    const binding = row.binding as ConnectorInstance | undefined
+    if (row.lane !== 'workspace' || !binding || binding.scope !== 'workspace' || binding.workspaceId !== workspaceId
+      || !isChannelConnectorProvider(row.provider) || !row.connected || row.custom || row.config.managedBy === 'local_chat_archive'
+      || !row.fingerprint || !isEnabled(`${row.provider}:${row.instanceId}`, row.provider)
+      || !isSensitivity(binding.sensitivity) || !canRead(actor.clearance, binding.sensitivity)) return []
+    const labels = { sensitivity: binding.sensitivity, compartments: binding.compartments, projectIds: binding.projectIds }
+    return audience(labels) ? [{ row, fingerprint: row.fingerprint, labels }] : []
+  })
+  if (!candidates.length) return grants
+
+  // Require both sides of the provisioner's channel/instance pairing. The
+  // storage owner partitions historical rows while runtime authority belongs
+  // to the speaker and destination. Neither a personal grant nor an internal
+  // capture placeholder establishes this provenance.
+  const bindings = await query<{ instance_id: string; integration_id: string; channel_id: string; account: unknown }>(
+    `SELECT i.id AS instance_id, ci.id AS integration_id, c.id AS channel_id,
+            jsonb_build_array(c.updated_at, ci.identity_generation, ci.team_id, ci.bot_user_id,
+              CASE WHEN i.provider = 'whatsapp' THEN ci.team_name END) AS account
+       FROM connector_instance i
+       JOIN channel_integrations ci ON ci.connector_instance_id = i.id AND ci.channel_type = i.provider
+                                    AND ci.id::text = i.config->>'channel_integration_id'
+       JOIN channels c ON c.id = ci.channel_id AND c.channel_type = ci.channel_type AND c.workspace_id = i.workspace_id
+       JOIN workspaces w ON w.id = c.workspace_id
+       JOIN workspace_members member ON member.workspace_id = w.id AND member.user_id = $4
+      WHERE i.id = ANY($1::uuid[]) AND i.scope = 'workspace' AND i.workspace_id = $2
+        AND w.owner_user_id = $3 AND ci.status = 'active' AND c.status = 'active'
+        AND ${CHANNEL_CONNECTOR_ACCOUNT_IDENTIFIED_SQL}`,
+    [candidates.map(({ row }) => row.instanceId), workspaceId, connectorUserId, actor.userId],
+  )
+  const paired = new Map(bindings.rows.map(row => [row.instance_id, row]))
+  const operations = new Map<string, Omit<WorkspaceChatArchiveGrant, 'key' | 'assertCurrent'>>()
+  const proofs: unknown[] = []
+  for (const { name, defaultPolicy: fallback } of [CHAT_ARCHIVE_SEARCH_TOOL, CHAT_ARCHIVE_CHANNELS_TOOL]) {
+    const evidence = new ContextScopeAccumulator()
+    const sources = candidates.flatMap(({ row, labels, fingerprint }) => {
+      const pair = paired.get(row.instanceId)
+      if (!pair || policyFor({ kind: 'workspace' }, { appServer: row.provider, assistantServer: `${row.provider}:${row.instanceId}`,
+        assistantFallback: row.provider, toolName: name, fallback }) !== 'allow') return []
+      evidence.note(labels)
+      return [{ instance: { instanceId: row.instanceId, source: row.provider }, fingerprint, pair }]
+    }).sort((a, b) => a.instance.instanceId.localeCompare(b.instance.instanceId))
+    if (!sources.length) continue
+    proofs.push([name, sources])
+    operations.set(name, { workspaceId, ownerUserId: connectorUserId, instances: sources.map(s => s.instance), evidence: evidence.evidence })
+  }
+
+  // The schema itself discloses authority. All operations in a projection
+  // retain one witness, checked by fresh local metadata reads at each boundary.
+  const key = nativeToolVersion('workspace-chat-archive', [workspaceId, connectorUserId, proofs])
+  let refused = false
+  const assertCurrent = async () => {
+    if (!refused) {
+      try {
+        await runtimeAuthority.assertCurrent()
+        const now = await readWorkspaceArchiveGrants(input, await prepareCatalogAccess(input, { currentAuthority: runtimeAuthority }))
+        if (now.values().next().value?.key !== key) refused = true
+      } catch {
+        refused = true
+      }
+    }
+    if (refused) throw new AuthorityChangedError()
+  }
+  for (const [name, operation] of operations) grants.set(name, { ...operation, key, assertCurrent })
+  return grants
+}
+
+/** Initial channel disclosure runs only the configured archive sources' local permission reads. */
+export async function prepareWorkspaceArchiveProjection(input: PrepareCapabilityCatalogInput): Promise<ReadonlyMap<string, WorkspaceChatArchiveGrant>> {
+  if (!input.workspaceArchiveAudience || !input.assistant.workspaceId || !input.executionContext) return new Map()
+  const access = await prepareCatalogAccess(input, {})
+  if (access.empty || !access.archivePoliciesAvailable) throw new CapabilityCatalogUnavailableError()
+  try {
+    return await readWorkspaceArchiveGrants(input, access)
+  } catch (error) {
+    if (isAuthorityChangedError(error)) throw error
+    console.error('[mcp-catalog] workspace archive binding lookup failed:', error)
+    throw new CapabilityCatalogUnavailableError()
+  }
+}
+
+export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogInput): Promise<CapabilityCatalog> {
+  const access = await prepareCatalogAccess(input)
+  if (access.empty) return access.empty
+  const { profile, assistantId, workspaceId, connectorUserId, contextScope, onlyNativeConnector, includesConnector, runtimeActorId,
+    lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, admitted, listingFailed,
+    assignedAgentmailIds, isEnabled, policyFor, principalOf, actionGranted } = access
+  let incomplete = access.incomplete
+  const workspaceChatArchive = await readWorkspaceArchiveGrants(input, access).catch(error => {
+    console.error('[mcp-catalog] workspace archive binding lookup failed:', error)
+    incomplete = true
+    return new Map<string, WorkspaceChatArchiveGrant>()
+  })
 
   const descriptors: CatalogDescriptor[] = []
   const visible = (descriptor: CatalogDescriptor) => !(profile.excludeConfirmationRequired
@@ -1001,6 +1130,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     searchableSources,
     admittedConnectorIds,
     admittedBindings,
+    ...(workspaceChatArchive.size ? { workspaceChatArchive } : {}),
     ...(restrictedSearchToolNames ? { restrictedSearchToolNames, unrestrictedSources: sources } : {}),
     ...(knowledgeCapturePrompt ? { knowledgeCapturePrompt } : {}),
     plan,

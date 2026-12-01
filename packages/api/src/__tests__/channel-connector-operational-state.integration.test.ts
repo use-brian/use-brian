@@ -25,6 +25,8 @@ import {readSessionById} from '../db/sessions.js'
 import {createDecisionRuntime} from '../decision-runtime.js'
 import {createChatArchiveTools} from '../chat-archive/chat-tools.js'
 import {MessageStoreClient} from '../chat-archive/message-store-client.js'
+import {ensureChannelConnectorInstance} from '../ingest/channel-connector-instance.js'
+import {ensureWhatsappConnectorInstance} from '../ingest/whatsapp-connector-instance.js'
 import {processChannelMessage,type ChannelPipelineParams} from '../routes/channel-pipeline.js'
 import {channelUserErrorText} from '../routes/_channel-error-text.js'
 
@@ -103,6 +105,66 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
   // The owned clone is disposed by the maintained fixture runner. Keep immutable
   // recording ancestry intact until that complete database cleanup.
   await getAppPool().end();await getPool().end()
+ })
+
+ it('[COMP:api/channel-connector-instance] rotates a paired WhatsApp source exactly once across concurrent provisioning', async () => {
+  const channelId = randomUUID()
+  await query("INSERT INTO channels(id,workspace_id,channel_type,enabled_capabilities,display_name) VALUES($1,$2,'whatsapp','{ingest}','Fictional source')", [channelId, workspace])
+  const pair = (phone: string) => integrationStore.upsert({ channelId, channelType: 'whatsapp', teamId: null,
+   teamName: phone, botUserId: null, botUsername: null, credentials: { phone_number: phone }, actingUserId: owner })
+  const first = await pair('+1 202 555 0110')
+  const provision = (generation: number) => ensureWhatsappConnectorInstance({
+   channelIntegrationId: first.id, actingUserId: owner, expectedIdentityGeneration: generation })
+  const original = await provision(first.identityGeneration!)
+  const refresh = await pair('12025550110')
+  expect(refresh).toMatchObject({ connectorInstanceId: original, identityGeneration: first.identityGeneration })
+  await integrationStore.setStatusByChannelSystem(channelId, 'whatsapp', 'revoked')
+  const reactivated = await pair('12025550110')
+  expect(reactivated.connectorInstanceId).toBe(original)
+  expect(reactivated.identityGeneration).toBeGreaterThan(refresh.identityGeneration!)
+  const replacement = await pair('12025550111')
+  expect(replacement.connectorInstanceId).toBeNull()
+  expect(await integrationStore.setStatusByChannelSystem(channelId, 'whatsapp', 'revoked',
+   { id: first.id, identityGeneration: reactivated.identityGeneration! })).toBe(false)
+  expect((await integrationStore.getByChannelForWebhook(channelId, 'whatsapp'))?.connectorInstanceId).toBeNull()
+  await expect(provision(reactivated.identityGeneration!)).rejects.toThrow(/identity changed/)
+  const provisioned = await Promise.all(Array.from({ length: 4 }, () => provision(replacement.identityGeneration!)))
+  expect(new Set(provisioned).size).toBe(1)
+  expect(provisioned[0]).not.toBe(original)
+  expect((await integrationStore.getByChannelForWebhook(channelId, 'whatsapp'))?.connectorInstanceId).toBe(provisioned[0])
+  const existing = await query<{ id: string }>("SELECT id FROM connector_instance WHERE workspace_id=$1 AND config->>'channel_integration_id'=$2", [workspace, first.id])
+  expect(existing.rows.map(row => row.id).sort()).toEqual([original, provisioned[0]].sort())
+  const unknown = await pair('unknown')
+  expect(unknown.connectorInstanceId).toBeNull()
+  await expect(provision(unknown.identityGeneration!)).rejects.toThrow(/integration is unavailable/)
+ })
+
+ it.each(['slack', 'feishu', 'msteams'] as const)('[COMP:api/channel-connector-instance] rotates the %s source only when its provider identity changes', async provider => {
+  const channelId = randomUUID()
+  await query("INSERT INTO channels(id,workspace_id,channel_type,display_name) VALUES($1,$2,$3,'Fictional source')", [channelId, workspace, provider])
+  const connect = (teamId: string, teamName: string) => integrationStore.upsert({ channelId, channelType: provider, teamId, teamName,
+   botUserId: 'fixture-bot', botUsername: null, actingUserId: owner, credentials: {
+    slack: { bot_token: 'fixture', signing_secret: 'fixture' },
+    feishu: { app_id: teamId, app_secret: 'fixture', brand: 'feishu' as const },
+    msteams: { app_id: 'fixture-bot', app_password: 'fixture', tenant_id: teamId },
+   }[provider] })
+  const first = await connect('initial-team', 'Original label')
+  const id = await ensureChannelConnectorInstance({ provider, channelIntegrationId: first.id, fallbackLabel: provider, actingUserId: owner })
+  expect((await connect('initial-team', 'Renamed label')).connectorInstanceId).toBe(id)
+  expect((await connect('replacement-team', 'Renamed label')).connectorInstanceId).toBeNull()
+ })
+
+ it('[COMP:api/channel-connector-instance] rotates a Cloud WhatsApp source by Meta phone ID', async () => {
+  const channelId = randomUUID()
+  await query("INSERT INTO channels(id,workspace_id,channel_type,display_name) VALUES($1,$2,'whatsapp','Fictional cloud source')", [channelId, workspace])
+  const connect = (id: string, label: string) => integrationStore.upsert({ channelId, channelType: 'whatsapp', teamId: '10000001', teamName: label,
+   botUserId: id, botUsername: null, credentials: { provider: 'cloud_api', phone_number_id: id, waba_id: '10000001',
+    access_token: 'fixture', app_secret: 'fixture', verify_token: 'fixture', display_phone_number: '+12025550109', graph_api_version: 'v21.0' },
+   actingUserId: owner })
+  const first = await connect('10000002', 'Fictional observatory')
+  const id = await ensureChannelConnectorInstance({ provider: 'whatsapp', channelIntegrationId: first.id, fallbackLabel: 'WhatsApp', actingUserId: owner })
+  expect((await connect('10000002', 'New label')).connectorInstanceId).toBe(id)
+  expect((await connect('10000003', 'New label')).connectorInstanceId).toBeNull()
  })
 
  async function runTurn(id:string,authorityChange:boolean,credentialCurrent?:()=>Promise<boolean>,hold?:'before-progress'|'before-release'){

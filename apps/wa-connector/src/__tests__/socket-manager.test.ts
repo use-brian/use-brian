@@ -436,10 +436,32 @@ describe('[COMP:wa-connector/dedup-store] outbound self-echo suppression', () =>
 
     await emitInbound({ id: 'settling-1', fromMe: false }) // decrypted arrival
     expect(inboundForwards(fetchMock)).toHaveLength(1) // gets through
+    expect(inboundForwards(fetchMock)[0][1].headers['X-WhatsApp-Account']).toBe('15551234567')
 
     // A genuine duplicate of the now-forwarded message is suppressed.
     await emitInbound({ id: 'settling-1', fromMe: false })
     expect(inboundForwards(fetchMock)).toHaveLength(1)
+    vi.unstubAllGlobals()
+  })
+
+  it('drops a callback still resolving the sender when a different socket replaces it', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', fetchMock)
+    const mgr = await connected()
+    let resume!: (jid: string) => void
+    const lookup = fakeSockets[0].signalRepository.lidMapping.getPNForLID
+    lookup.mockImplementation(() => new Promise<string>(resolve => { resume = resolve }))
+    fakeSockets[0].ev.emit('messages.upsert', { type: 'notify', messages: [{
+      key: { id: 'stale-socket', remoteJid: 'sender@lid' }, message: { conversation: 'Fictional note' },
+    }] })
+    expect(lookup).toHaveBeenCalledOnce()
+    await mgr.disconnect('a-1')
+    await mgr.connect('a-1')
+    fakeSockets[1].user.id = '12025550102:1@s.whatsapp.net'
+    fakeSockets[1].ev.emit('connection.update', { connection: 'open' })
+    resume('12025550101@s.whatsapp.net')
+    await new Promise(resolve => setImmediate(resolve))
+    expect(inboundForwards(fetchMock)).toHaveLength(0)
     vi.unstubAllGlobals()
   })
 
@@ -647,8 +669,9 @@ describe('[COMP:wa-connector/media-routing] inbound media relay routing', () => 
     const { Readable } = await import('node:stream')
     vi.mocked(downloadMediaMessage).mockResolvedValue(Readable.from([Buffer.from('vid')]) as never)
     const mints: unknown[] = []
-    const fetchMock = vi.fn(async (url: unknown, init?: { method?: string; body?: string }) => {
+    const fetchMock = vi.fn(async (url: unknown, init?: { method?: string; body?: string; headers?: Record<string, string> }) => {
       if (String(url).endsWith('/internal/whatsapp/media-upload-url')) {
+        expect(init?.headers?.['X-WhatsApp-Account']).toBe('15551234567')
         const body = JSON.parse(init!.body!)
         mints.push(body)
         if (!body.sha256) return { ok: true, json: async () => ({ target: 'archive' }) }
@@ -952,6 +975,7 @@ describe('[COMP:wa-connector/socket-manager] contact directory relay', () => {
     ])
     const headers = (call![1] as { headers: Record<string, string> }).headers
     expect(headers['X-Connector-Secret']).toBe('secret')
+    expect(headers['X-WhatsApp-Account']).toBe('15551234567')
   })
 
   it('relays the pairing-time history contact set the same way', async () => {

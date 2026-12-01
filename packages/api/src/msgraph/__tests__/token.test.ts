@@ -195,10 +195,10 @@ describe('[COMP:msgraph/token] Microsoft Graph OAuth token manager', () => {
     const store = memoryStore(staleTokens())
     const wrapped: MsGraphTokenStore = {
       getTokens: store.getTokens,
-      async persistTokens(tokens) {
+      async persistTokens(tokens, previous) {
         await new Promise((r) => setTimeout(r, 5))
         order.push('persist')
-        await store.persistTokens(tokens)
+        await store.persistTokens(tokens, previous)
       },
     }
     mockFetch.mockResolvedValue(jsonResponse(ROTATED))
@@ -394,7 +394,7 @@ describe('[COMP:msgraph/token] Microsoft Graph OAuth token manager', () => {
 
   it('survives a rotation through the real pack/unpack envelope', async () => {
     // Round-trips the way production does: unpack → refresh → pack.
-    let blob = packMsGraphTokens(staleTokens({ tenantId: 'contoso-tid' }))
+    let blob = packMsGraphTokens(staleTokens({ tenantId: 'contoso-tid', objectId: 'tenant-guest' }))
     const store: MsGraphTokenStore = {
       getTokens: async () => unpackMsGraphTokens(blob),
       persistTokens: async (t) => {
@@ -409,7 +409,17 @@ describe('[COMP:msgraph/token] Microsoft Graph OAuth token manager', () => {
       accessToken: 'access_v2',
       refreshToken: 'refresh_v2',
       tenantId: 'contoso-tid',
+      objectId: 'tenant-guest',
     })
+  })
+
+  it('refuses stored archive-only grants before returning or refreshing an access token', async () => {
+    for (const tokens of [staleTokens({ chatOnly: true }), liveTokens({ chatOnly: true })]) {
+      const store = memoryStore(unpackMsGraphTokens(packMsGraphTokens(tokens))!)
+      await expect(managerFor(store, mockFetch as unknown as typeof fetch).getAccessToken()).rejects.toThrow('not connected')
+      expect(store.persisted).toHaveLength(0)
+    }
+    expect(mockFetch).not.toHaveBeenCalled()
   })
 
   it('omits tenantId when the tenant did not grant openid', () => {

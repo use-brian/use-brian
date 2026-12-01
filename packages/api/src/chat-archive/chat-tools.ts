@@ -16,12 +16,21 @@
 import { z } from 'zod'
 import { rawArchiveProviderMessageId } from './normalize.js'
 import { toolFailure } from '@use-brian/agent-runtime/tools/tool-failure.js'
-import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_SEARCH_TOOL } from './tool-catalog.js'
 import type { MessageStoreClient } from './message-store-client.js'
 
 export type ChatArchiveToolDeps = {
   client: MessageStoreClient
+}
+
+function archiveAudience(context: ToolContext) {
+  const scope = context.workspaceChatArchive
+  if (!scope) return { ownerUserId: context.userId }
+  if (scope.workspaceId !== context.workspaceId || !scope.instances.length || !scope.ownerUserId) {
+    throw new Error('The workspace archive grant is unavailable in this conversation.')
+  }
+  return { workspaceChatArchive: scope }
 }
 
 /**
@@ -58,6 +67,7 @@ export function createChatArchiveTools(deps: ChatArchiveToolDeps): Tool[] {
   const searchTool = buildTool({
     name: CHAT_ARCHIVE_SEARCH_TOOL.name,
     requiresPersonalAudience: true,
+    workspaceChatArchiveDescription: 'Search the message archive for workspace chat connectors available in this conversation. Use a channel handle from listChatChannels to narrow the search to one conversation, or filter by date. Returns matching message text and attachment descriptions.',
     description: CHAT_ARCHIVE_SEARCH_TOOL.description,
     inputSchema: z.object({
       query: z.string().min(1).describe('What to find in chat history, in natural language.'),
@@ -73,7 +83,7 @@ export function createChatArchiveTools(deps: ChatArchiveToolDeps): Tool[] {
     async execute(input, context) {
       try {
         const result = await deps.client.search({
-          ownerUserId: context.userId,
+          ...archiveAudience(context),
           query: input.query,
           channel: input.channel,
           since: input.since,
@@ -106,8 +116,9 @@ export function createChatArchiveTools(deps: ChatArchiveToolDeps): Tool[] {
         return toolFailure(err, {
           tool: CHAT_ARCHIVE_SEARCH_TOOL.name,
           target: `query "${input.query}"`,
-          next:
-            'This is a failure of the archive lookup, NOT an empty result. The archive holds only chats synced for THIS user, so a `channel` handle that was never synced finds nothing to search — ' +
+          next: context.workspaceChatArchive
+            ? 'Archive lookup failed. Verify that the message store supports workspace connector reads before retrying.'
+            : 'This is a failure of the archive lookup, NOT an empty result. The archive holds only chats synced for THIS user, so a `channel` handle that was never synced finds nothing to search — ' +
             'widen or drop the filter before deciding the history is empty, and never present a public-web answer as if it came from the user\'s own chats.',
         })
       }
@@ -117,6 +128,7 @@ export function createChatArchiveTools(deps: ChatArchiveToolDeps): Tool[] {
   const channelsTool = buildTool({
     name: CHAT_ARCHIVE_CHANNELS_TOOL.name,
     requiresPersonalAudience: true,
+    workspaceChatArchiveDescription: 'List recently active conversations and their latest message previews from the workspace message archive available here. Use this for latest messages or to find a channel handle for searchChatHistory. Narrow by sender, text, or date.',
     description: CHAT_ARCHIVE_CHANNELS_TOOL.description,
     inputSchema: z.object({
       query: z.string().min(1).optional().describe('Substring of a sender name or recent message text.'),
@@ -131,7 +143,7 @@ export function createChatArchiveTools(deps: ChatArchiveToolDeps): Tool[] {
     async execute(input, context) {
       try {
         const channels = await deps.client.listChannels({
-          ownerUserId: context.userId,
+          ...archiveAudience(context),
           query: input.query,
           since: input.since,
           until: input.until,

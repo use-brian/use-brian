@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { createChatArchiveTools } from '../chat-tools.js'
-import type { MessageStoreClient } from '../message-store-client.js'
+import { MessageStoreClient, WORKSPACE_SEARCH_CONTRACT_V1 } from '../message-store-client.js'
 
 function fakeClient(overrides: Partial<MessageStoreClient> = {}): MessageStoreClient {
   return {
@@ -31,6 +31,62 @@ describe('[COMP:tools/chat-archive] chat archive tools', () => {
     const shape = (searchTool!.inputSchema as never as { shape: Record<string, unknown> }).shape
     expect(Object.keys(shape)).not.toContain('ownerUserId')
     expect(Object.keys(shape)).not.toContain('userId')
+  })
+
+  const workspaceChatArchive = { workspaceId: 'w1', ownerUserId: 'archive-owner',
+    instances: [{ instanceId: 'first', source: 'whatsapp' }, { instanceId: 'second', source: 'slack' }] }
+  const sharedContext = { userId: 'group-speaker', workspaceId: 'w1', workspaceChatArchive } as never
+
+  it('binds shared reads to the connector owner, workspace and granted instances on the wire', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ hits: [], channels: [] }))
+    const [search, list] = createChatArchiveTools({
+      client: new MessageStoreClient({ baseUrl: 'http://archive.test', secret: 'fixture', fetchImpl }),
+    })
+    const injected = { ownerUserId: 'stranger', workspaceId: 'wrong', instances: [{ instanceId: 'personal', source: 'slack' }] }
+    await search!.execute({ ...injected, query: 'invoice', channel: 'first:billing' }, sharedContext)
+    await list!.execute({ ...injected, limit: 3 }, sharedContext)
+
+    const [searchRequest, listRequest] = fetchImpl.mock.calls
+    expect(new URL(String(searchRequest![0])).pathname).toBe('/workspace/search')
+    expect(JSON.parse(String(searchRequest![1]?.body))).toEqual({
+      contract: WORKSPACE_SEARCH_CONTRACT_V1, owner_user_id: 'archive-owner', workspace_id: 'w1',
+      instances: [{ instance_id: 'first', source: 'whatsapp' }, { instance_id: 'second', source: 'slack' }], query: 'invoice', channel: 'first:billing',
+    })
+    const listUrl = new URL(String(listRequest![0]))
+    expect(listUrl.pathname).toBe('/workspace/channels')
+    expect([...listUrl.searchParams]).toEqual([
+      ['owner_user_id', 'archive-owner'], ['workspace_id', 'w1'], ['instance', 'first:whatsapp'], ['instance', 'second:slack'], ['limit', '3'],
+    ])
+  })
+
+  it('never falls back to personal reads on an old store or returns out-of-scope rows', async () => {
+    for (const response of [
+      () => new Response('unknown route', { status: 404 }),
+      () => Response.json({ hits: [{ instance_id: 'first', source: 'slack', segment_text: 'private contents' }], channels: [{ instance_id: 'first', source: 'slack', last_message_preview: 'private contents' }] }),
+    ]) {
+      const fetchImpl = vi.fn<typeof fetch>(async () => response())
+      const [search, list] = createChatArchiveTools({
+        client: new MessageStoreClient({ baseUrl: 'http://archive.test', secret: 'fixture', fetchImpl }),
+      })
+      for (const result of [await search!.execute({ query: 'invoice' }, sharedContext), await list!.execute({}, sharedContext)]) {
+        expect(result.isError).toBe(true)
+        expect(JSON.stringify(result)).not.toContain('private contents')
+      }
+      expect(fetchImpl.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/workspace/search', '/workspace/channels'])
+    }
+  })
+
+  it('refuses incomplete grants and grants from another workspace before contacting the store', async () => {
+    const client = fakeClient()
+    for (const scope of [{ ...workspaceChatArchive, workspaceId: 'elsewhere' }, { ...workspaceChatArchive, instances: [] }]) {
+      const tools = createChatArchiveTools({ client })
+      for (const tool of tools) {
+        const result = await tool.execute({ query: 'invoice' }, { workspaceId: 'w1', workspaceChatArchive: scope } as never)
+        expect(result.isError).toBe(true)
+      }
+    }
+    expect(client.search).not.toHaveBeenCalled()
+    expect(client.listChannels).not.toHaveBeenCalled()
   })
 
   it('hands back a reusable channel handle on every hit', async () => {
