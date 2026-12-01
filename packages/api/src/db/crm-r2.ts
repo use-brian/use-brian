@@ -828,20 +828,6 @@ export type CrmRecordRow = {
   updatedAt: string
 }
 
-function entityToCrmRecordRow(entity: EntityRecord): CrmRecordRow {
-  return {
-    id: entity.id,
-    kind: entity.kind as CrmEntityKind,
-    name: entity.displayName,
-    attributes: entity.attributes,
-    aliases: entity.aliases,
-    archivedAt: typeof entity.attributes.crm_archived_at === 'string'
-      ? entity.attributes.crm_archived_at
-      : null,
-    updatedAt: entity.updatedAt.toISOString(),
-  }
-}
-
 /** Cold-load one CRM record without depending on a collection page. */
 export async function getCrmR2Record(
   ctx: AccessContext,

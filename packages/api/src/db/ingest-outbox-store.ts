@@ -73,14 +73,6 @@ type Queryable = Pick<pg.ClientBase, 'query'>
 /** Lease window while a row is mid-POST (the extraction-outbox precedent). */
 const LEASE_TTL_MS = 5 * 60 * 1000
 
-/**
- * Retry backoff: 2^attempt × 15s, capped at 1 hour. Attempt 1 → 30s,
- * 2 → 1m, 3 → 2m … then flat hourly. Unbounded attempts by design (X7).
- */
-function backoffMs(attempt: number): number {
-  return Math.min(2 ** attempt * 15_000, 60 * 60 * 1000)
-}
-
 const COLS = `
   id,
   sink_id               AS "sinkId",

@@ -19,7 +19,6 @@ const SHAPES = ["rectangle", "roundedRectangle", "ellipse", "triangle", "line"] 
 const ALIGNMENTS = ["start", "center", "end", "justify"] as const;
 const VERTICAL = ["top", "middle", "bottom"] as const;
 
-function supportsText(object: PresentationObject): boolean { return object.kind === "text" || object.kind === "shape"; }
 function colorIsValid(value: string): boolean { return /^#[0-9A-Fa-f]{6}(?:[0-9A-Fa-f]{2})?$/.test(value); }
 
 export function PresentationFormattingToolbar({ objects, disabled, onTextFormat, onProperty }: {

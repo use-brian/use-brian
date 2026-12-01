@@ -101,10 +101,6 @@ function subscribe(listener: () => void) {
   };
 }
 
-function getSnapshot(): IntakeState {
-  return state;
-}
-
 const EMPTY: IntakeItem[] = [];
 const workspaceSnapshots = new Map<string, { source: IntakeItem[]; items: IntakeItem[] }>();
 

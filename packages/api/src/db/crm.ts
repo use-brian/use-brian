@@ -148,18 +148,7 @@ async function initialCrmCustomValues(userId:string,workspaceId:string,entityKin
   if(values===undefined) return {values:undefined,references:[] as EntityRecord[]}
   return (await import('./crm-r2.js')).prepareCrmInitialCustomFields({ctx:access,entityKind,values,standardFields},client)
 }
-async function combinedCrmCustomValues(userId:string,id:string,values:Record<string,unknown>|undefined,access:AccessContext,client:pg.PoolClient) {
-  if(values===undefined) return undefined
-  return (await import('./crm-r2.js')).prepareCrmCustomFieldPatch({ctx:access,entityId:id,values},client)
-}
-
 type CrmMutationOptions = { expectedVersion?: string;afterCommit?: CrmWriteTransaction['afterCommit'] }
-async function typedMutationSource(userId: string,id: string,kind: string,access: AccessContext|undefined,client: pg.PoolClient) {
-  if (access) return readCrmMutationSource(access,id,[kind],client)
-  const initial=await updateEntity(userId,id,{},undefined,client)
-  return initial ? readCrmMutationSource(dedupeAccessContext(userId,initial.workspaceId),id,[kind],client) : null
-}
-
 // ── Shared helpers ───────────────────────────────────────────────────
 
 function attrTags(a: Record<string, unknown>): string[] {

@@ -148,21 +148,6 @@ function isValidPrimitive(s: string): s is BrainInboxPrimitive {
   return (VALID_PRIMITIVES as string[]).includes(s)
 }
 
-/**
- * The `brain_verifications.target_kind` CHECK allows `entity | entity_link |
- * task | workspace_file` only — it predates the CRM→entity unification.
- * Post-unification a contact/company/deal row IS its entity (same id), so
- * CRM audits record under `entity`. Passing the CRM primitive raw violates
- * the CHECK and 500s the response AFTER the store write already persisted
- * (found 2026-07-22 via the CRM operator surface's inline edits; the same
- * latent bug sat under CRM verify/delete/name-adjust since unification).
- */
-function auditKind(primitive: BrainInboxPrimitive): BrainInboxPrimitive {
-  return primitive === 'contact' || primitive === 'company' || primitive === 'deal'
-    ? 'entity'
-    : primitive
-}
-
 /** Accepted values for the conventional `attributes.priority` key (the
  *  frozen-v1 tasks schema has no typed priority column — tasks.md design
  *  decision #1). Validated here at the REST boundary only; the store layer
