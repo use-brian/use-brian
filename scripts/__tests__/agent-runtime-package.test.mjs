@@ -74,7 +74,8 @@ test('[COMP:engine/agent-runtime] the old core path of every moved file is gone:
   const ws = createWorkspace({ ossRoot: root })
   const members = expandFileset(ws, '@scripts/testing/runtime-file-set.txt', root).files
     .filter((id) => !/(^|\/)__tests__\/|\.test\.[cm]?[jt]sx?$/.test(id))
-  assert.equal(members.length, 73)
+  // The original 73 moved files plus providers/stream-timing.ts.
+  assert.equal(members.length, 74)
   for (const member of members) {
     const rel = member.replace(/^packages\/agent-runtime\/src\//, '')
     assert.notEqual(rel, member, `${member} is outside packages/agent-runtime/src`)

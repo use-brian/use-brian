@@ -113,7 +113,9 @@ describe('[COMP:platform/local-rig] no-paid administrative fixture', () => {
     assert.match(api, /startLocalSubscriptionProvider: !adminOnly/)
     assert.match(api, /if \(!adminOnly\) dotenv.config/)
     const boot = source('../../packages/api/src/boot.ts')
-    const tree = ts.createSourceFile('boot.ts', boot, ts.ScriptTarget.Latest, true)
+    assert.match(boot, /await registerProviders\(/)
+    const registration = source('../../packages/api/src/boot/providers.register.ts')
+    const tree = ts.createSourceFile('providers.register.ts', registration, ts.ScriptTarget.Latest, true)
     let guard
     const findGuard = node => {
       if (ts.isIfStatement(node) && node.expression.getText(tree).includes('opts.startLocalSubscriptionProvider')) guard = node

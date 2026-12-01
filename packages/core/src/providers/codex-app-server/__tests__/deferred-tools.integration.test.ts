@@ -88,7 +88,7 @@ describe('[COMP:providers/codex-deferred-tools] offline pinned runtime', () => {
     for (const request of result.requests) {
       expect(request.input.filter(item => item.type === 'additional_tools')).toEqual([])
       expect(request.tools).toEqual([
-        { ...wireBasic.tools[0], parameters: { type: 'object', properties: {} } },
+        wireBasic.tools[0],
         { type: 'function', name: 'echo', description: deferredNamespace.tools[0]!.description, strict: false,
           parameters: { type: 'object', properties: echoSchema.properties, required: ['value'] } },
       ])
@@ -198,7 +198,6 @@ function expectSurface(request: ModelRequest, deferred: boolean, adapter = false
   expect(tools).toHaveLength(deferred ? 2 : 1)
   expect(tools[0]).toEqual(adapter ? {
     ...wireBasic, name: 'brian', description: 'Admitted Brian tools',
-    tools: [{ ...wireBasic.tools[0], parameters: { type: 'object', properties: {} } }],
   } : legacyWire ? wireBasic.tools[0] : wireBasic)
   if (deferred) {
     expect(tools[1]).toMatchObject({
