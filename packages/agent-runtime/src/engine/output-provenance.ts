@@ -93,6 +93,7 @@ export function createQueryOutputOwner(maxTurns: number) {
       ...(changed ? { response: structuredClone(response) } : {}) }
   }
   return {
+    invocationId,
     setTurnLimit(limit: number) {
       originBudget = Number.isSafeInteger(limit) && limit >= 0 ? limit + 1 : 0
       if (records.length > originBudget) qualified = false

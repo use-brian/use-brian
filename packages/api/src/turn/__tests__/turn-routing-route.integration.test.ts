@@ -25,6 +25,7 @@ import request from 'supertest'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { LLMProvider, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { askQuestionTool } from '@use-brian/agent-runtime/tools/base/ask-question.js'
+import { webSearchTool } from '@use-brian/core/tools/base/web-search.js'
 
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 await assertLocalFixture()
@@ -133,11 +134,13 @@ function provider(fixed: Fixed, calls: Record<Lane | 'other' | 'main', number>, 
         calls.main++
         observePrompt?.(options.systemPrompt + '\n' + (options.runtimeSystemContext ?? ''))
         if (options.tools?.some(tool => tool.name === 'readChatHistory')) {
-          expect(options.tools.map(tool => tool.name)).toEqual(['readChatHistory'])
+          expect(options.tools.map(tool => tool.name)).toEqual(fixed.surface === 'channel'
+            ? ['readChatHistory', 'discoverAvailableTools'] : ['readChatHistory'])
           expect(messages).toHaveLength(1)
           expect(JSON.stringify(messages)).not.toContain('Earlier fictional question about tools.')
           if (fixed.reply || fixed.message !== 'thanks') {
-            yield* toolCall('readChatHistory', 'fixture-context', fixed.surface === 'channel' ? {mode:'full'} : {})
+            yield* toolCall('readChatHistory', 'fixture-context', fixed.surface === 'channel'
+              ? { need: 'missing_tool', target: 'Search for current pricing of the fictional tools.' } : {})
             return
           }
         }
@@ -220,6 +223,67 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
     } finally { await f.cleanup() }
   }, 120_000)
 
+  it('returns a sourced reply after parallel ordinary web searches reach their shared limit', async () => {
+    const f = await persistentContextFixture('internal')
+    const search = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      expect(new URL(String(input)).hostname).toBe('api.search.brave.com')
+      return Response.json({ web: { results: [{ title: 'Fictional programme', url: 'https://example.org/programme',
+        description: 'The programme names the workshop Fern.' }] } })
+    })
+    vi.stubEnv('BRAVE_SEARCH_API_KEY', 'fixture-search-key')
+    try {
+      await f.pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1", [f.workspaceId])
+      const device = (await authSessionStore.create(f.ownerId, { deviceLabel: 'Fictional browser', userAgent: null, ipAddress: null }))!
+      const session = await createPersonalWebSession({
+        assistantId: f.assistantId, userId: f.ownerId, workspaceId: f.workspaceId, channelType: 'web', channelId: randomUUID(), appOrigin: 'chat',
+      }, { actorUserId: f.ownerId, authSessionId: device.id, authVersion: device.authVersion })
+      const counts = { main: 0, other: 0, research: 0, topic: 0, split: 0 }
+      const llm = provider(FIXED[0]!, counts)
+      const answer = 'The programme names the workshop Fern. https://example.org/programme'
+      let requested = false
+      llm.createSession = options => ({ async *send(messages) {
+        counts.main++
+        if (options.tools?.some(tool => tool.name === 'readChatHistory') && !options.tools.some(tool => tool.name === 'webSearch')) {
+          yield* toolCall('readChatHistory', 'programme-history', { mode: 'full' })
+          return
+        }
+        if (!requested) {
+          requested = true
+          expect(options.tools?.some(tool => tool.name === 'webSearch')).toBe(true)
+          yield { type: 'message_start', model: 'fixture' }
+          const queries = ['programme', 'programme', 'workshop agenda', 'schedule', 'event list',
+            'organizer listing', 'speaker list', 'workshop event', 'workshop page', 'published agenda', 'archived programme', 'workshop flyer']
+          for (const [i, query] of queries.entries()) {
+            yield* toolCall('webSearch', `programme-search-${i}`, { query }).slice(1, -1)
+          }
+          yield { type: 'message_end', stopReason: 'tool_use', usage }
+          return
+        }
+        const evidence = JSON.stringify(messages)
+        for (const result of ['The programme names the workshop Fern', 'web_search_duplicate', 'web_search_budget_exhausted']) expect(evidence).toContain(result)
+        yield { type: 'message_start', model: 'fixture' }
+        yield { type: 'text_delta', text: answer }
+        yield { type: 'message_end', stopReason: 'end_turn', usage }
+      } })
+      const app = express()
+      app.use(express.json(), (req, _res, next) => {
+        req.userId = f.ownerId; req.authSessionId = device.id; req.authVersion = device.authVersion; next()
+      })
+      app.use('/chat', chatRoutes({ provider: llm, tools: new Map([[webSearchTool.name, webSearchTool]]), systemPrompt: 'Answer the question.',
+        memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(), pendingApprovalsStore: createPendingApprovalsStore() }))
+      const response = await request(app).post('/chat').send({ sessionId: session.id, assistantId: f.assistantId, workspaceId: f.workspaceId,
+        model: 'pro', message: 'Find the programme for the fictional workshop.' })
+      expect(response.status).toBe(200)
+      expect(response.text).not.toContain('event: error')
+      expect(response.text).toContain(answer)
+      expect(search).toHaveBeenCalledTimes(4)
+    } finally {
+      search.mockRestore()
+      vi.unstubAllEnvs()
+      await f.cleanup()
+    }
+  }, 120_000)
+
   it('resolves an unthreaded Telegram question answer through the first model dispatch and discovery', async () => {
     const f = await persistentContextFixture('internal')
     try {
@@ -239,7 +303,9 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
         const prompt = [options.systemPrompt, options.runtimeSystemContext].join('\n')
         if (answering) frames.push({ messages: JSON.stringify(messages), prompt })
         if (options.tools?.some(tool => tool.name === 'readChatHistory')) {
-          yield* toolCall('readChatHistory', answering ? 'answer-context' : 'question-context', {mode:'full'})
+          yield* toolCall('readChatHistory', answering ? 'answer-context' : 'question-context', answering
+            ? { need: 'referenced_material', target: 'The pending question that the color answer refers to.' }
+            : { need: 'missing_tool', target: 'Ask the user to choose a sample color.' })
         } else if (!answering) {
           yield* toolCall('askQuestion', 'fixture-badge-question', { question, options: ['Blue', 'Green'] })
         } else {
@@ -263,7 +329,7 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
       await send('blue')
       expect(errors).toEqual([])
       expect(frames).toHaveLength(2)
-      expect(frames[0]?.prompt).toContain('This message has a conversation reference.')
+      expect(frames[0]?.prompt).toContain('Call readChatHistory with need referenced_material')
       expect(frames[0]?.messages).toContain('Blue')
       expect(frames[0]?.messages).not.toContain(question)
       expect(frames[1]?.messages).toContain(question)

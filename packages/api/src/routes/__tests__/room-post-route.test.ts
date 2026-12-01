@@ -546,42 +546,7 @@ describe('[COMP:api/room-mechanics] GET /api/sessions/:id/stream — follow mode
     await new Promise<void>((resolve) => server.listen(0, resolve))
     const port = (server.address() as AddressInfo).port
 
-    try {
-      const done = new Promise<string>((resolve, reject) => {
-        const req = http.get(
-          `http://127.0.0.1:${port}/api/sessions/s-room/stream`,
-          (res) => {
-            expect(res.statusCode).toBe(200)
-            let data = ''
-            res.on('data', (chunk: Buffer) => {
-              data += chunk.toString()
-              // Once every expected frame arrived, hang up client-side —
-              // follow mode never sends `done` on idle.
-              if (
-                data.includes('turn_completed') &&
-                data.includes('event: activity') &&
-                data.includes('event: snapshot') &&
-                data.includes('event: user_message_saved')
-              ) {
-                req.destroy()
-                resolve(data)
-              }
-            })
-            res.on('error', () => resolve(data))
-          },
-        )
-        req.on('error', () => {
-          /* destroyed by us */
-        })
-        setTimeout(() => reject(new Error('timed out waiting for SSE frames')), 5000)
-      })
-
-      // Wait for the route's subscription, then replay the turn the sender
-      // is driving over their own POST: a tool step, the throttled
-      // text+reasoning snapshot, a teammate's post, and the turn end.
-      await vi.waitFor(() => {
-        expect(subscribers.length).toBeGreaterThan(0)
-      })
+    const replayTurn = () => {
       const feed = (e: SessionEvent) => subscribers.forEach((cb) => cb(e))
       feed({
         kind: 'turn_activity',
@@ -603,8 +568,44 @@ describe('[COMP:api/room-mechanics] GET /api/sessions/:id/stream — follow mode
         sessionId: 's-room',
         payload: { senderUserId: 'u-1' },
       })
+    }
 
-      const received = await done
+    try {
+      const received = await new Promise<string>((resolve, reject) => {
+        const req = http.get(
+          `http://127.0.0.1:${port}/api/sessions/s-room/stream`,
+          { signal: AbortSignal.timeout(4000) },
+          (res) => {
+            if (res.statusCode !== 200) {
+              reject(new Error(`Expected a room stream, received HTTP ${res.statusCode}`))
+              req.destroy()
+              return
+            }
+            let data = ''
+            let replayed = false
+            res.on('data', (chunk: Buffer) => {
+              data += chunk.toString()
+              // The room's first presence frame confirms the viewer is following.
+              if (!replayed && data.includes('event: presence')) {
+                replayed = true
+                replayTurn()
+              }
+              if (
+                data.includes('event: turn_completed') &&
+                data.includes('event: activity') &&
+                data.includes('event: snapshot') &&
+                data.includes('event: user_message_saved')
+              ) {
+                resolve(data)
+                req.destroy()
+              }
+            })
+            res.on('error', reject)
+            res.on('end', () => reject(new Error('Room stream closed before all frames arrived')))
+          },
+        )
+        req.on('error', reject)
+      })
 
       expect(received).toContain('event: status')
       // The turn's tool step, as the sender's own feed would render it.

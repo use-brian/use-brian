@@ -1,7 +1,4 @@
-/** [COMP:api/conversation-visibility] Real receiving proof of the unactivated
- * canonical read/metadata template. Existing 8294 readers and policies remain
- * unchanged until the authenticated successor transfers every consumer. */
-import {readFile} from 'node:fs/promises'
+/** [COMP:api/conversation-visibility] Installed native read authority and record capture. */
 import {randomUUID} from 'node:crypto'
 import {setTimeout as delay} from 'node:timers/promises'
 import {afterAll,beforeAll,describe,expect,it} from 'vitest'
@@ -17,24 +14,7 @@ const {boundScopeSources}=await import('@use-brian/agent-runtime/security/source
 const {ContextScopeAccumulator}=await import('@use-brian/agent-runtime/security/context-scope.js')
 const {readAdmittedSessionQuery}=await import('../../db/conversation-store.js')
 const {writeSessionContextRevision}=await import('../../db/session-context-revisions.js')
-const signatures=['guard_conversation_record_capture()','withdraw_conversation_record_rows()','withdraw_conversation_record_targets(jsonb)',
- 'conversation_record_rows(conversation_envelopes,integer,integer,boolean,uuid,boolean)',
- 'capture_native_conversation_record(uuid,uuid,uuid,integer,integer,integer,integer)',
- 'capture_conversation_record_current(uuid,uuid,integer,integer,integer,jsonb)','conversation_record_member_allowed(uuid,uuid,uuid)',
- 'read_conversation_record_source(uuid,uuid)','conversation_test_two_principals(uuid,uuid,uuid)','read_conversation_visibility(uuid,uuid,integer)','conversation_visibility_metadata_current(uuid,uuid)',
- 'conversation_member_read_allowed(uuid,uuid,uuid)','conversation_member_read_current(uuid,uuid,uuid)',
- 'conversation_member_tier_current(uuid,uuid,uuid)','read_conversation_member_tiers(uuid[],boolean)',
- 'conversation_envelope_for_reader(uuid,uuid)',
- 'conversation_consent_current(uuid)','conversation_authority_state(uuid)','conversation_hard_project_ids(text[])',
- 'conversation_office_anchor_current(uuid,uuid)']
 beforeAll(async()=>{
- await getPool().query(await readFile(new URL('../../../scripts/conversation-store/conversation-authority.sql',import.meta.url),'utf8'))
- await getPool().query(await readFile(new URL('../../../scripts/conversation-store/conversation-legacy-enrollment.sql',import.meta.url),'utf8'))
- await getPool().query(await readFile(new URL('../../../scripts/conversation-store/conversation-record.sql',import.meta.url),'utf8'))
- // The receiving test exposes only the native metadata wrapper, exactly as the
- // authenticated successor will. Inner owner functions stay non-callable.
- await getPool().query('GRANT EXECUTE ON FUNCTION read_conversation_visibility(uuid,uuid,integer) TO app_user')
- await getPool().query('GRANT EXECUTE ON FUNCTION capture_native_conversation_record(uuid,uuid,uuid,integer,integer,integer,integer) TO app_user')
  await getPool().query(`CREATE FUNCTION conversation_test_two_principals(w uuid,sid uuid,recipient uuid) RETURNS boolean
  LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $test$
  DECLARE caller uuid:=nullif(current_setting('app.current_user_id',true),'')::uuid;
@@ -45,14 +25,7 @@ beforeAll(async()=>{
  GRANT EXECUTE ON FUNCTION conversation_test_two_principals(uuid,uuid,uuid) TO app_user;`)
 })
 afterAll(async()=>{
- await getPool().query('DROP TRIGGER IF EXISTS conversation_record_capture_immutable ON private_transcript_observations')
- for(const [name,table] of [['message','session_messages'],['annotation','session_message_annotation_heads'],
-  ['quarantine','conversation_message_quarantine'],['review','scope_resource_states'],
-  ['revision','session_context_scope_revisions'],['revision_content','session_context_revision_contents']])
-  await getPool().query(`DROP TRIGGER IF EXISTS conversation_record_${name}_withdrawal ON ${table}`)
- for(const signature of signatures)await getPool().query(`DROP FUNCTION IF EXISTS ${signature}`)
- await getPool().query('DROP FUNCTION enroll_conversation_legacy_history(uuid),conversation_legacy_enrolled(uuid,uuid,uuid,uuid)')
- await getPool().query('DROP TABLE conversation_legacy_history_enrollments')
+ await getPool().query('DROP FUNCTION IF EXISTS conversation_test_two_principals(uuid,uuid,uuid)')
  await getAppPool().end();await getPool().end()
 })
 const read=async(w:string,s:string,u:string)=>(await getPool().query<{allowed:boolean}>(
@@ -200,7 +173,7 @@ describe.sequential('[COMP:api/conversation-visibility] canonical native read au
     .rejects.toMatchObject({code:'conversation_access_denied'})
   }finally{await f.cleanup()}
  })
- it('withdraws edited, held, released, deleted and historical-inserted captured dialogue without resurrecting an old capture',async()=>{
+ it('withdraws edited, held, released and deleted dialogue without reviving a capture when its position is reused',async()=>{
   const f=await persistentContextFixture('internal')
   try{
    const rows=await f.history()
@@ -221,10 +194,11 @@ describe.sequential('[COMP:api/conversation-visibility] canonical native read au
    const released=await capture()
    await f.pool.query('DELETE FROM session_messages WHERE id=$1',[rows[2].id])
    expect(await live(released.source.resourceId)).toBe(false)
-   const before=(await f.pool.query('SELECT version FROM conversation_envelopes WHERE session_id=$1',[f.session.id])).rows[0].version
-   await addSessionMessage({sessionId:f.session.id,role:'user',content:[{type:'text',text:'Fictional historical replacement'}],scope:f.envelope})
-   const after=(await f.pool.query('SELECT version FROM conversation_envelopes WHERE session_id=$1',[f.session.id])).rows[0].version
-   expect(BigInt(after)).toBeGreaterThan(BigInt(before))
+   const replacement=await addSessionMessage({sessionId:f.session.id,role:'user',
+    content:[{type:'text',text:'Fictional historical replacement'}],scope:f.envelope})
+   expect(replacement.sequenceNum).toBe(rows[2].sequenceNum)
+   expect((await capture()).rows.map(row=>row.id)).toContain(replacement.id)
+   expect(await live(released.source.resourceId)).toBe(false)
   }finally{await f.cleanup()}
  })
  it('serializes two concurrent first captures and keeps a later append outside the captured bounds',async()=>{

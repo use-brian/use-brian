@@ -1567,6 +1567,14 @@ export async function commitPageCreatedEvent(
 
 // ── Reparent / reorder ────────────────────────────────────────────────
 
+export type ReparentViewInput = {
+  nestParentId: string | null;
+  position: number;
+  siblingAnchor?: { id: string; side: "before" | "after" };
+  teamspaceId?: string | null;
+  contextMoveConfirmed?: boolean;
+};
+
 /**
  * Move a page in the nested sidebar tree: set its parent and its
  * position among the new parent's children. `nestParentId: null`
@@ -1582,18 +1590,13 @@ export async function commitPageCreatedEvent(
  * server-side regardless.
  *
  * Maps to `PATCH /api/views/:id/reparent` with body
- * `{ nestParentId, position, teamspaceId?, contextMoveConfirmed? }` → returns
+ * `{ nestParentId, position, siblingAnchor?, teamspaceId?, contextMoveConfirmed? }` → returns
  * the updated `ViewMetadata`. A context-changing move sends the confirmation
  * flag only after the user accepts the sidebar's preflight dialog.
  */
 export async function reparentView(
   viewId: string,
-  body: {
-    nestParentId: string | null;
-    position: number;
-    teamspaceId?: string | null;
-    contextMoveConfirmed?: boolean;
-  },
+  body: ReparentViewInput,
 ): Promise<ViewMetadata> {
   const res = await authFetch(`${API_URL}/api/views/${viewId}/reparent`, {
     method: "PATCH",

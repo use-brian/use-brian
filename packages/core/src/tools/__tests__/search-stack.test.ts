@@ -6,7 +6,7 @@ import { serpApiProvider } from '../base/search-serpapi.js'
 import { tavilyProvider } from '../base/search-tavily.js'
 import { baiduProvider } from '../base/search-baidu.js'
 import { duckDuckGoProvider } from '../base/search-ddg.js'
-import { webSearchTool } from '../base/web-search.js'
+import { createOrdinaryWebSearchBudget, webSearchTool } from '../base/web-search.js'
 import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { createToolExecutor, NO_TOOL_TIMEOUT } from '@use-brian/agent-runtime/engine/tool-executor.js'
 import { createLoopDetector } from '@use-brian/agent-runtime/engine/loop-detector.js'
@@ -330,6 +330,132 @@ describe('[COMP:tools/search] webSearch exact-provider panels', () => {
       resultMode: 'measurement',
       trackDomains: ['not a domain'],
     }).success).toBe(false)
+  })
+
+  it('bounds exploratory requests across concurrent and later calls while preserving complete provider panels', async () => {
+    const turn = { ...ctx, ordinaryWebSearchBudget: createOrdinaryWebSearchBudget() }
+    const sibling = { ...turn }
+    fetchSpy.mockImplementation(async (input) => {
+      const result = { title: 'Primary source', snippet: 'Source details' }
+      const url = 'https://example.org/source'
+      return Response.json(String(input).includes('brave.com')
+        ? { web: { results: [{ ...result, url, description: result.snippet }] } }
+        : { organic: [{ ...result, link: url }] })
+    })
+    const invalid = await webSearchTool.execute({ query: '', provider: 'serper' }, turn)
+    expect(invalid.isError).toBe(true)
+    const panel = ['measurement one', 'measurement two']
+    const [first, second, panelResult, excess] = await Promise.all([
+      webSearchTool.execute({ query: 'original publication' }, turn),
+      webSearchTool.execute({ query: 'alternate title', provider: 'serper' }, sibling),
+      webSearchTool.execute({ queries: panel, provider: 'serper', resultMode: 'measurement' }, sibling),
+      webSearchTool.execute({ query: 'original title speaker biography' }, turn),
+    ])
+    for (const served of [first, second]) expect(served.isError).toBeUndefined()
+    expect(panelResult.data).toMatchObject({ expectedQueries: 2, completed: 2, failed: 0 })
+    expect(panelResult.meta?.searchProviderUnits).toBe(2)
+    const refused = await webSearchTool.execute({ query: 'another title', provider: 'serper' }, sibling)
+    for (const result of [excess, refused]) {
+      expect(result).toMatchObject({ isError: true, data: { error: 'web_search_budget_exhausted', retryable: false } })
+      expect(result.meta).toBeUndefined()
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(4)
+
+    const nextTurn = { ...ctx, ordinaryWebSearchBudget: createOrdinaryWebSearchBudget() }
+    expect((await webSearchTool.execute({ query: 'another title' }, nextTurn)).isError).toBeUndefined()
+    const unrestricted = await Promise.all(Array.from({ length: 5 }, (_, index) =>
+      webSearchTool.execute({ query: `independent research ${index}` }, ctx)))
+    expect(unrestricted.every(result => !result.isError)).toBe(true)
+    expect(fetchSpy).toHaveBeenCalledTimes(10)
+  })
+
+  it('refuses oversized panels before dispatch, preserves remaining queries, and allows full panels in Research', async () => {
+    let research = false
+    const turn = { ...ctx, ordinaryWebSearchBudget: createOrdinaryWebSearchBudget(() => research) }
+    const input = { provider: 'serper' as const, queries: Array.from({ length: 25 }, (_, i) => `measurement ${i}`) }
+    fetchSpy.mockImplementation(async () => Response.json({ organic: [
+      { title: 'Source', link: 'https://example.org/source', snippet: 'Source details' },
+    ] }))
+
+    const oversized = await webSearchTool.execute(input, turn)
+    expect(oversized).toMatchObject({ isError: true, data: {
+      error: 'web_search_panel_exceeds_budget', requestedQueries: 25, remainingQueries: 4,
+    } })
+    expect(oversized.meta).toBeUndefined()
+    expect(fetchSpy).not.toHaveBeenCalled()
+
+    const [first, tooLarge] = await Promise.all([
+      webSearchTool.execute({ ...input, queries: input.queries.slice(0, 2) }, turn),
+      webSearchTool.execute({ ...input, queries: input.queries.slice(2, 5) }, { ...turn }),
+    ])
+    expect(first.data).toMatchObject({ expectedQueries: 2, completed: 2 })
+    expect(tooLarge.data).toMatchObject({ error: 'web_search_panel_exceeds_budget', requestedQueries: 3, remainingQueries: 2 })
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
+    const remaining = turn.ordinaryWebSearchBudget.snapshot()
+    expect(remaining).toBe(2)
+    const resumed = { ...ctx, ordinaryWebSearchBudget: createOrdinaryWebSearchBudget(() => research, remaining) }
+    const exact = await webSearchTool.execute({ ...input, queries: input.queries.slice(2, 4) }, resumed)
+    expect(exact.data).toMatchObject({ completed: 2 })
+    const exhausted = await webSearchTool.execute({ provider: 'serper', query: 'once more' }, resumed)
+    expect(exhausted.data).toMatchObject({ error: 'web_search_budget_exhausted', remainingQueries: 0 })
+    expect(fetchSpy).toHaveBeenCalledTimes(4)
+
+    research = true
+    const promoted = await webSearchTool.execute(input, resumed)
+    expect(promoted.data).toMatchObject({ expectedQueries: 25, completed: 25, failed: 0 })
+    expect(fetchSpy).toHaveBeenCalledTimes(29)
+  })
+
+  it.each(['exhausted', 'unavailable'] as const)('requires a durable reservation after suspension when the checkpoint is %s', async state => {
+    const budget = createOrdinaryWebSearchBudget()
+    const turn = { ...ctx, ordinaryWebSearchBudget: budget, queryInvocationId: 'running-worker' }
+    fetchSpy.mockImplementation(async () => Response.json({ organic: [{ title: 'Source', link: 'https://example.org' }] }))
+    const reserve = vi.fn(async (queries: number) => {
+      if (queries === 2) return true
+      if (state === 'unavailable') throw new Error('checkpoint unavailable')
+      return false
+    })
+    await webSearchTool.execute({ query: 'first', provider: 'serper' }, turn)
+    budget.setCheckpointReservation(reserve)
+    const [panel, duplicate] = await Promise.all([turn, { ...turn }].map(context =>
+      webSearchTool.execute({ queries: ['second', 'third'], provider: 'serper' }, context)))
+    expect(panel.data).toMatchObject({ completed: 2 })
+    expect(duplicate.data).toMatchObject({ error: 'web_search_duplicate' })
+    const refused = await webSearchTool.execute({ query: 'fourth', provider: 'serper' }, turn)
+    expect(refused).toMatchObject({ isError: true, data: { error: 'web_search_budget_unavailable', remainingQueries: 0 } })
+    expect(budget.snapshot()).toBe(0)
+    await webSearchTool.execute({ query: 'new request', provider: 'serper' }, turn)
+    expect(reserve.mock.calls).toEqual([[2], [1]])
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
+  })
+
+  it('deduplicates exact requests within one loop while retaining separate provider inputs and worker evidence', async () => {
+    const turn = { ...ctx, ordinaryWebSearchBudget: createOrdinaryWebSearchBudget(), queryInvocationId: 'main-loop' }
+    const worker = { ...turn, queryInvocationId: 'worker-loop' }
+    fetchSpy.mockImplementation(async () => Response.json({ organic: [
+      { title: 'Source', link: 'https://example.org/source', snippet: 'Evidence' },
+    ] }))
+    const input = { query: 'workshop programme', provider: 'serper' as const }
+    const [original, pending] = await Promise.all([webSearchTool.execute(input, turn), webSearchTool.execute(input, { ...turn })])
+    const repeated = await webSearchTool.execute(input, turn)
+    expect(original.data).toMatchObject({ completed: 1 })
+    for (const duplicate of [pending, repeated]) {
+      expect(duplicate.data).toMatchObject({ error: 'web_search_duplicate', retryable: false })
+      expect(duplicate.meta).toBeUndefined()
+    }
+    expect((await webSearchTool.execute({ ...input, maxResults: 2 }, turn)).data).toMatchObject({ completed: 1 })
+    expect((await webSearchTool.execute(input, worker)).data).toMatchObject({ completed: 1 })
+    expect(fetchSpy).toHaveBeenCalledTimes(3)
+  })
+
+  it('allows retry of an identical failed request within the remaining allowance', async () => {
+    const turn = { ...ctx, ordinaryWebSearchBudget: createOrdinaryWebSearchBudget(), queryInvocationId: 'main-loop' }
+    fetchSpy.mockResolvedValueOnce(new Response('denied', { status: 403 }))
+    fetchSpy.mockResolvedValueOnce(Response.json({ organic: [{ title: 'Source', link: 'https://example.org' }] }))
+    const input = { query: 'programme', provider: 'serper' as const }
+    expect((await webSearchTool.execute(input, turn)).isError).toBe(true)
+    expect((await webSearchTool.execute(input, turn)).data).toMatchObject({ completed: 1 })
+    expect(fetchSpy).toHaveBeenCalledTimes(2)
   })
 
   it('uses only the selected provider and makes its provenance model-visible', async () => {

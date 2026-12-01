@@ -266,21 +266,25 @@ export type ReceiptItem =
   | { kind: "step"; tool: ToolUsed }
   | { kind: "group"; key: string; label: string; tools: ToolUsed[] };
 
-/**
- * Errored calls that nothing followed. Every errored call is `retried` in the
- * data; the label is derived here: a later call of the same tool means the
- * model tried again ("Retried"), no later call means the turn moved on
- * without it ("Failed").
- */
+/** A different search or URL read is a separate lookup, even on the same host. */
+function retryKey(tool: ToolUsed): string {
+  if (tool.name !== "webSearch" && tool.name !== "urlReader") return groupKeyOf(tool);
+  const input = tool.input;
+  const target = input && Object.keys(input).length
+    ? Object.entries(input).sort(([a], [b]) => a.localeCompare(b))
+    : tool.name === "urlReader" && tool.url ? tool.url : tool.id;
+  return JSON.stringify([tool.workerId, tool.name, target]);
+}
+
 export function terminalFailureIds(tools: ReadonlyArray<ToolUsed>): Set<string> {
-  const lastIndexByKey = new Map<string, number>();
-  tools.forEach((tool, index) => lastIndexByKey.set(groupKeyOf(tool), index));
+  const seen = new Set<string>();
   const failed = new Set<string>();
-  tools.forEach((tool, index) => {
-    if (tool.status === "retried" && lastIndexByKey.get(groupKeyOf(tool)) === index) {
-      failed.add(tool.id);
-    }
-  });
+  for (let i = tools.length - 1; i >= 0; i--) {
+    const tool = tools[i]!;
+    const key = retryKey(tool);
+    if (tool.status === "retried" && !seen.has(key)) failed.add(tool.id);
+    seen.add(key);
+  }
   return failed;
 }
 

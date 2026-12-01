@@ -23,7 +23,7 @@
  * [COMP:app-web/sidebar-tree]
  */
 
-import type { NameOrigin, ViewEntity, ViewListRow, ViewType } from "@/lib/api/views";
+import type { NameOrigin, ReparentViewInput, ViewEntity, ViewListRow, ViewType } from "@/lib/api/views";
 
 /**
  * A node in the rendered tree. Carries the original row plus its
@@ -52,19 +52,21 @@ export type Crumb = {
   nameOrigin: NameOrigin;
 };
 
-export type ContextAwareReparentMove = {
+export type ContextAwareReparentMove = ReparentViewInput & {
   viewId: string;
-  nestParentId: string | null;
-  /** Target sibling index among the new parent's children. */
-  position: number;
-  /**
-   * Target teamspace for a root drop: an id files the page into that
-   * Teamspace, `null` files it Private, and omission keeps the current one.
-   */
-  teamspaceId?: string | null;
-  /** Explicit user acceptance when the destination changes access context. */
-  contextMoveConfirmed?: boolean;
 };
+
+/** Anchor a sibling placement to the row the user chose, even if another
+ * collaborator reorders the tree before this move reaches the server. */
+export function siblingMove(viewId: string, target: ViewListRow, side: "before" | "after"): ContextAwareReparentMove {
+  return {
+    viewId,
+    nestParentId: target.nestParentId,
+    position: target.position + (side === "after" ? 1 : 0),
+    siblingAnchor: { id: target.id, side },
+    ...(target.nestParentId === null ? { teamspaceId: target.teamspaceId ?? null } : {}),
+  };
+}
 
 /**
  * Whether a sidebar reparent changes the moved page's Teamspace or Project.

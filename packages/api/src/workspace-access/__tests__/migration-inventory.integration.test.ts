@@ -1,6 +1,7 @@
 import {createDbWorkspaceGroupStore} from '../../db/workspace-group-store.js'
 import {randomUUID} from 'node:crypto'
-import {afterAll,expect,it} from 'vitest'
+import type {PoolClient} from 'pg'
+import {afterAll,expect,it,vi} from 'vitest'
 import {getPool,getAppPool} from '../../db/client.js'
 import {inspectMigrationInventory,getMigrationInventory,MIGRATION_INVENTORY_FAMILIES} from '../migration-inventory.js'
 const {assertLocalFixture}=await import(new URL('../../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
@@ -26,7 +27,27 @@ it('bounds metadata pages, reconciles before-cursor insert/update/delete, never 
   const page=()=>inspectMigrationInventory(w,u,p,{family:'sessions'})
   await pool.query("INSERT INTO assistant_chat_links(assistant_id,token,created_by) VALUES($1,'SECRET-LINK-TOKEN',$2)",[a,u])
   const permissionsBefore=(await pool.query('SELECT revision,access_mode FROM workspace_access_policies WHERE workspace_id=$1',[w])).rows
-  expect((await page()).rows).toHaveLength(50)
+  const snapshotStatements: string[] = []
+  let restoreQuery: (() => void) | undefined
+  const observe = (client: PoolClient) => {
+    const original = client.query.bind(client) as (...args: unknown[]) => unknown
+    const spy = vi.spyOn(client, 'query').mockImplementation(((...args: unknown[]) => {
+      if (typeof args[0] === 'string' && args[0].includes('workspace_access_inventory_snapshots')) snapshotStatements.push(args[0])
+      return original(...args)
+    }) as PoolClient['query'])
+    restoreQuery = () => spy.mockRestore()
+  }
+  pool.once('acquire', observe)
+  try {
+    const batch = await page()
+    expect(batch.rows).toHaveLength(50)
+    expect(batch.rows.map(row => row.id)).toEqual(batch.rows.map(row => row.id).sort())
+    expect(batch.pageCounts).toEqual({ changed: 50, deleted: 0, expired: 0 })
+    expect(snapshotStatements).toHaveLength(1)
+  } finally {
+    pool.off('acquire', observe)
+    restoreQuery?.()
+  }
   expect((await page()).rows).toHaveLength(1)
   expect((await page()).quiet).toBe(true)
   const saved=await getMigrationInventory(w,u,p,{family:'sessions'})

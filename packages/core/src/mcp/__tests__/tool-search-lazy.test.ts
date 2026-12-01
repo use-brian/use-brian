@@ -228,6 +228,22 @@ describe('[COMP:core/tool-search-lazy] descriptor-only local entries', () => {
     expect(resolve).toHaveBeenCalledOnce()
   })
 
+  it('inspects stored metadata without discovering cold sources or activating a schema-less hit', async () => {
+    const discover = vi.fn(async () => descriptors)
+    const resolve = vi.fn(async () => writeTool().tool)
+    const cold = lazySource(resolve, { serverName: 'planner', descriptors: [], discover })
+    const partial = lazySource(resolve, { descriptors: [{ ...descriptors[1]!, inputSchema: undefined }] })
+    const { search, byName } = searchPair([cold, partial])
+    const ctx = context({ requestTools: byName,
+      admittedToolCatalog: { mode: 'eager', metadataOnly: true, definitions: [], loadSchemas() {} } })
+    const result = await search.execute({ query: 'planner calendar event', limit: 5 }, ctx)
+    expect(result.data).toEqual({ operations: [
+      { name: 'calendarCreateEvent', description: 'Create a calendar event', source: 'calendar' },
+    ], moreMatches: false, coverage: expect.stringContaining('require full tool discovery') })
+    expect(discover).not.toHaveBeenCalled()
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
   it('advertises an undiscovered source by name and discovers it only when a search names it', async () => {
     const write = writeTool()
     const discover = vi.fn(async () => [descriptors[1]!])

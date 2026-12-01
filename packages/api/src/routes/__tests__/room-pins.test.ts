@@ -230,14 +230,11 @@ describe('[COMP:api/room-pins] pin CRUD is pins-gated and attributed (T14, chat-
   })
 })
 
-// ── Assembly-half (T15): buildPinnedContextBlock over a mocked db ──
+// ── Assembly-half (T15): resolvePinnedContext over a mocked db ──
 
 import { query } from '../../db/client.js'
 import { listSessionPins, type SessionPin } from '../../db/session-pins-store.js'
-import {
-  buildPinnedContextBlock,
-  resolvePinnedContext,
-} from '../../resolve-session-pins.js'
+import { resolvePinnedContext } from '../../resolve-session-pins.js'
 
 const mockQuery = vi.mocked(query)
 const mockListPins = vi.mocked(listSessionPins)
@@ -341,7 +338,7 @@ describe('[COMP:api/room-pins] assembly resolution is an index, not stuffing (T1
       }
       return { rows: [], rowCount: 0 } as never
     })
-    const block = await buildPinnedContextBlock({
+    const { block } = await resolvePinnedContext({
       sessionId: 's-room',
       workspaceId: 'ws-1',
       clearance: 'internal',
@@ -357,7 +354,7 @@ describe('[COMP:api/room-pins] assembly resolution is an index, not stuffing (T1
         pin({ kind: 'instruction', text: `[i${i}] ${'x'.repeat(1_990)}`, refId: null, id: `pin-${i}` } as Partial<SessionPin>),
       ),
     )
-    const block = await buildPinnedContextBlock({
+    const { block } = await resolvePinnedContext({
       sessionId: 's-room',
       workspaceId: 'ws-1',
       clearance: 'internal',
@@ -373,8 +370,8 @@ describe('[COMP:api/room-pins] assembly resolution is an index, not stuffing (T1
   it('returns null for a room with no pins', async () => {
     mockListPins.mockResolvedValue([])
     expect(
-      await buildPinnedContextBlock({ sessionId: 's-room', workspaceId: 'ws-1', clearance: 'internal' }),
-    ).toBeNull()
+      await resolvePinnedContext({ sessionId: 's-room', workspaceId: 'ws-1', clearance: 'internal' }),
+    ).toEqual({ block: null, pageTargets: [] })
   })
 })
 

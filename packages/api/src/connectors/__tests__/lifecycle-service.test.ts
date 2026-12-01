@@ -4,6 +4,7 @@ import type { ConnectorEntry } from '@use-brian/shared'
 
 import type { ConnectorStore } from '../../db/connector-store.js'
 import type { ConnectorInstance, ConnectorInstanceStore } from '../../db/connector-instance-store.js'
+import type { ConnectorGrantStore } from '../../db/connector-grant-store.js'
 import {
   ConnectorLifecycleError,
   createConnectorLifecycleService,
@@ -11,6 +12,18 @@ import {
 
 const USER = '11111111-1111-4111-8111-111111111111'
 const OTHER = '22222222-2222-4222-8222-222222222222'
+
+vi.mock('../../db/workspace-store.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../db/workspace-store.js')>(),
+  getWorkspaceMembershipWithReadScopeSystem: async (id: string, workspaceId: string) => ({
+    role: 'member', clearance: 'internal',
+    departmentAccess: {
+      principal: { kind: 'user', id },
+      snapshot: { workspaceId, base: { [`user:${id}`]: 'internal' }, edges: [] },
+    },
+  }),
+}))
+vi.mock('../../db/department-store.js', () => ({ departmentClearancesForUserSystem: async () => new Map() }))
 
 function instance(over: Partial<ConnectorInstance> = {}): ConnectorInstance {
   return {
@@ -90,6 +103,34 @@ function harness(
 }
 
 describe('[COMP:connectors/lifecycle] shared connector lifecycle', () => {
+  it('reads one personal inventory for both halves of a workspace list', async () => {
+    const oldest = instance()
+    const newest = instance({ id: 'newer', createdAt: new Date('2026-02-01') })
+    const shared = instance({ id: 'granted', userId: OTHER })
+    const listByUser = vi.fn(async () => [newest, oldest])
+    const listByWorkspace = vi.fn(async () => [])
+    const listForTargetSystem = vi.fn(async () => [
+      { grantedByUserId: USER, instance: oldest },
+      { grantedByUserId: OTHER, instance: shared },
+    ])
+    const service = createConnectorLifecycleService({
+      instanceStore: { listByUser, listByWorkspace } as unknown as ConnectorInstanceStore,
+      legacyStore: {} as ConnectorStore,
+      grantStore: { listForTargetSystem } as unknown as ConnectorGrantStore,
+      policy: { directoryInstall: 'reuse_primary' },
+    })
+
+    const result = await service.list(USER, OTHER)
+
+    expect(result.personal).toEqual([oldest, newest])
+    expect(result.workspace).toEqual([
+      { instance: oldest, source: 'personal' },
+      { instance: shared, source: 'granted', grantedByUserId: OTHER },
+    ])
+    expect(listForTargetSystem).toHaveBeenCalledWith('workspace', OTHER)
+    expect(listByUser.mock.calls).toEqual([[USER, USER]])
+  })
+
   it.each(['open', 'hosted'])('runs the same normalized operation fixture for the %s adapter', async () => {
     const h = harness()
     const directory = await h.service.directory(USER)

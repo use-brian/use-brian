@@ -92,6 +92,7 @@ import { prepareSlashCommand, resolveNativeSlashCommand, buildSlashCommandBlock,
 import { COORDINATOR_BASE_ADDENDUM, COORDINATOR_RESEARCH_ADDENDUM } from '@use-brian/core/system-prompt.js'
 import { parsePresentedDocumentInput, type PresentedDocumentInput } from '@use-brian/core/tools/base/present-document.js'
 import { runPreflight, buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { createOrdinaryWebSearchBudget } from '@use-brian/core/tools/base/web-search.js'
 import { detectOperateSiteIntent } from '@use-brian/core/workers/research-classifier.js'
 import { latestWorkflowProposalReceipt } from '@use-brian/core/workflow/tools.js'
 import { AttachmentCollector } from '@use-brian/core/workspace-files/attachments.js'
@@ -183,7 +184,7 @@ import type { CacheStore } from '@use-brian/agent-runtime/compaction/cache-tool.
 import type { EngineHooks } from '@use-brian/agent-runtime/engine/hooks.js'
 import type { McpSettingsStore, ConfirmationDecision, ConfirmationResolver } from '@use-brian/agent-runtime/mcp/types.js'
 import type { Message, LLMProvider, ContentBlock, TokenUsage } from '@use-brian/agent-runtime/providers/types.js'
-import type { ConnectorResumeTarget, Tool, WorkerResult } from '@use-brian/agent-runtime/tools/types.js'
+import type { ConnectorResumeTarget, CurrentAuthorityBoundary, Tool, ToolContext, WorkerResult } from '@use-brian/agent-runtime/tools/types.js'
 
 import { MODEL_MAP, resolveModel, ensureServableModel, backgroundModelFor, isStandardTier, chatTierBudget, planNudgeCap, tierForModel, isExplicitMeteredModelSelection } from '../model-resolution.js'
 import { isRegistryModelAvailable, registryRow } from '@use-brian/shared/model-registry'
@@ -228,7 +229,7 @@ import type { DeferredConfirmationStore } from '../db/deferred-confirmation-stor
 import type { JobStore } from '@use-brian/core/scheduling/types.js'
 import type { PendingApprovalsStore, ApprovalKind } from '../db/pending-approvals-store.js'
 import { appendDecisionEvent } from '../db/decision-event-store.js'
-import type { SessionResumeStore } from '../db/session-resume-store.js'
+import type { CreateSessionResumePointParams, SessionResumePoint, SessionResumeStore } from '../db/session-resume-store.js'
 import type { WorkspaceSkillStore } from '../db/skill-store.js'
 import { createUpdateViewedSkillTool, workspaceSkillRevision } from '../skills/update-viewed-skill-tool.js'
 import { deploymentCapabilities } from '../edition.js'
@@ -1262,7 +1263,8 @@ export function buildActivePageInstruction(args: {
     'finished result. The user is looking at THIS page, so tell the isolated editor to ' +
     'organize, rewrite, or extend it in place — even when they paste raw notes and ask you ' +
     'to "create" or "structure" something from them. Request a separate new page only when ' +
-    'the user explicitly asks for one.' +
+    'the user explicitly asks for one. If the requested destination is a heading in this outline, ' +
+    'pass the open page id and that heading’s block id to the editor. Page title search does not find headings.' +
     (args.isCommentThread
       ? ' This turn is a comment-thread reply anchored to this page, so the request is ' +
         'about this page — the brief must require an in-place edit.'
@@ -1879,6 +1881,25 @@ async function generateTitle(provider: LLMProvider, messages: Message[], model: 
 //   packages/api/migrations/124_session_resume_points.sql
 // ─────────────────────────────────────────────────────────────────────
 
+export function createChatSearchCheckpoint(isResearch: () => boolean) {
+  const budget = createOrdinaryWebSearchBudget(isResearch)
+  const turnApprovals = new Set<string>()
+  function write(store: SessionResumeStore, params: CreateSessionResumePointParams) {
+    const research = isResearch()
+    turnApprovals.add(params.approvalId)
+    const checkpoint = store.create({ ...params, webSearchAllowance: research ? 'research' : budget.snapshot() })
+    // A worker can search while the insert is in flight. Install this guard
+    // synchronously, then debit whichever of this turn's approvals owns the row.
+    if (!research) budget.setCheckpointReservation(async queries => {
+      const point = await checkpoint
+      if (point.sessionId !== params.sessionId || !turnApprovals.has(point.approvalId)) return false
+      return store.reserveWebSearchQueries(point.sessionId, point.approvalId, queries)
+    })
+    return checkpoint
+  }
+  return { budget, write }
+}
+
 /** Resolved approval outcome handed to a replay callback. */
 export type ResumeReplayApprovalStatus = 'approved' | 'rejected' | 'expired'
 
@@ -1896,6 +1917,7 @@ export type ResumeReplayParams = {
   selectedTier?: string
   selectedLegacyByo?: boolean
   selectedMeteredModel?: string
+  webSearchAllowance?: SessionResumePoint['webSearchAllowance']
   /** Exact durable worker runs captured with this suspension checkpoint. */
   workerRunIds?: string[]
   /** Pinned original authoring/security principal for durable replay. */
@@ -2020,6 +2042,7 @@ export async function runSessionResume(
       ...(point.selectedTier ? { selectedTier: point.selectedTier } : {}),
       ...(point.selectedLegacyByo !== undefined ? { selectedLegacyByo: point.selectedLegacyByo } : {}),
       ...(point.selectedMeteredModel ? { selectedMeteredModel: point.selectedMeteredModel } : {}),
+      ...(point.webSearchAllowance !== undefined ? { webSearchAllowance: point.webSearchAllowance } : {}),
       ...(point.workerRunIds !== undefined ? { workerRunIds: point.workerRunIds } : {}),
       ...(point.startingAccessCeiling ? { startingAccessCeiling: point.startingAccessCeiling } : {}),
       approvalStatus: approval.status,
@@ -2069,6 +2092,46 @@ export async function runSessionResume(
 /** A client may narrow chat admission to its own personal conversation. */
 export function mayUsePersonalChatSession(session: Parameters<typeof classifySession>[0] & { userId: string }, userId: string): boolean {
   return session.userId === userId && isPersonalChat(classifySession(session))
+}
+
+/** [COMP:api/doc-reply-fallback] Route the draft through the current turn's Doc edit gateway. */
+export async function applyDocReplyFallback({
+  pageId, anchorBlockId, turns, writtenPageIds, delegateDocEdit, authority, readPage, context,
+}: {
+  pageId: string
+  anchorBlockId?: string
+  turns: ReadonlyArray<{ content: readonly ContentBlock[] }>
+  writtenPageIds: ReadonlySet<string>
+  delegateDocEdit?: Pick<Tool, 'execute'>
+  authority: Pick<CurrentAuthorityBoundary, 'execute'>
+  readPage: (userId: string, pageId: string) => Promise<{ page: { blocks: readonly unknown[] } } | null>
+  context: ToolContext
+}): Promise<{ placed: boolean; reason: 'ok' | 'delegate_failed'; anchored: boolean } | null> {
+  if (writtenPageIds.has(pageId) || !delegateDocEdit) return null
+  const replyText = turns
+    .flatMap((turn) => turn.content)
+    .filter((block): block is { type: 'text'; text: string } => block.type === 'text')
+    .map((block) => block.text)
+    .join('\n\n')
+  if (!replyText.trim()) return null
+  const current = await authority.execute(() => readPage(context.userId, pageId))
+  if (!anchorBlockId && current?.page.blocks.length !== 0) return null
+  const placement = anchorBlockId
+    ? `Insert the content immediately after block ${anchorBlockId}.`
+    : 'The open page is empty; build it in place.'
+  const result = await authority.execute(() => delegateDocEdit.execute({
+    intent: 'edit',
+    pageId,
+    instruction: [
+      `Edit page ${pageId} in place.`,
+      placement,
+      'Turn the following assistant draft into concise, readable Doc blocks. Do not include this wrapper text.',
+      '',
+      replyText,
+    ].join('\n'),
+  }, context))
+  const placed = result.isError !== true
+  return { placed, reason: placed ? 'ok' : 'delegate_failed', anchored: Boolean(anchorBlockId) }
 }
 
 /**
@@ -2288,6 +2351,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     //   - undefined   → adaptive: run the research-intent classifier (mig 196 phase)
     //                    and let it decide. Same downstream effect as 'research'.
     let researchMode = requestedMode === 'research'
+    const searchCheckpoint = programmatic ? undefined : createChatSearchCheckpoint(() => researchMode)
+    const ordinaryWebSearchBudget = searchCheckpoint?.budget
     let assessedResearchEffort: ResearchEffort = 'deep'
 
     // Text, ordinary files, or staged recordings may independently start a
@@ -7130,6 +7195,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                   scopeAccumulator,
                   abortSignal: abortController.signal,
                   requestTools: preflightTools,
+                  ordinaryWebSearchBudget,
                 },
                 // A local preflight worker is real COGS, separate from splitter
                 // overhead and the main-loop owner's cumulative response charge.
@@ -7551,6 +7617,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // The turn's user message — doc page-creation tools snapshot it
             // as the new page's `origin_prompt` (the History "first prompt").
             userMessageId: storedUserMsg.id,
+            ordinaryWebSearchBudget,
             userMessageText:
               typeof message === 'string' && message.trim() ? message.trim() : undefined,
             currentTurnAttachmentIds,
@@ -7671,8 +7738,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                 sessionId: session.id,
                 toolCallId: event.toolCallId,
               })
-              if (!programmatic && options.sessionResumeStore) {
-                options.sessionResumeStore.create({
+              if (searchCheckpoint && options.sessionResumeStore) {
+                searchCheckpoint.write(options.sessionResumeStore, {
                   sessionId: session.id,
                   approvalId: event.approvalId,
                   suspendedToolName: event.toolName,
@@ -8321,9 +8388,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // replay the suspended tool after a Cloud Run restart. Best-
             // effort — a failed checkpoint write degrades to Path A
             // (in-memory only) rather than blocking the user.
-            if (!programmatic && options.sessionResumeStore) {
+            if (searchCheckpoint && options.sessionResumeStore) {
               try {
-                await authority.execute(() => options.sessionResumeStore!.create({
+                await authority.execute(() => searchCheckpoint.write(options.sessionResumeStore!, {
                   sessionId: session.id,
                   approvalId: event.approvalId,
                   suspendedToolName: event.toolName,
@@ -8940,39 +9007,26 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         await autoTitle
       }
 
-      // Doc reply-to-page safety net — the "New draft" build never answers
-      // only in chat. A build anchored to an empty page is told to author it
-      // in place, but can still end with just a text reply and NO page op
-      // (e.g. it researched to the per-turn tool-call budget and was forced to
-      // synthesize a chat answer, or it answered conversationally). Without
-      // this the reply lands only in the chat session and the page snaps back
-      // to its placeholder — the silent "nothing happened" build. So when the
-      // anchored page is still EMPTY and the AI wrote nothing to it this turn,
-      // write the reply onto the page via the live `patchPage` path. Runs
-      // BEFORE the auto-title pass so the now-non-empty page gets named: the
-      // synthetic patch's `onEvent` adds it to `docWrittenPageIds`. See
-      // doc.md → "Reply-to-page safety net".
+      // The delegated edit reports page writes before the auto-title pass.
       if (
         docCtx &&
         typeof requestedDocViewId === 'string' &&
         requestedDocViewId &&
-        !docWrittenPageIds.has(requestedDocViewId) &&
         !res.writableEnded
       ) {
         try {
-          const replyText = pendingAssistantTurns
-            .flatMap((t) => t.content)
-            .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
-            .map((b) => b.text)
-            .join('\n\n')
-          const delegateDocEdit = discovered?.allTools.get('delegateDocEdit')
-          if (replyText.trim() && delegateDocEdit) {
-            const { createDbDocPageStore } = await import('../db/doc-page-store.js')
-            const current = await authority.execute(() => createDbDocPageStore().getVersionedPage(
-              user.id,
-              requestedDocViewId,
-            ))
-            const fallbackContext = {
+          const receipt = await applyDocReplyFallback({
+            pageId: requestedDocViewId,
+            anchorBlockId: typeof requestedDocAnchorBlockId === 'string' ? requestedDocAnchorBlockId : undefined,
+            turns: pendingAssistantTurns,
+            writtenPageIds: docWrittenPageIds,
+            delegateDocEdit: discovered?.allTools.get('delegateDocEdit'),
+            authority,
+            readPage: async (userId, pageId) => {
+              const { createDbDocPageStore } = await import('../db/doc-page-store.js')
+              return createDbDocPageStore().getVersionedPage(userId, pageId)
+            },
+            context: {
               userId: user.id,
               assistantId: assistant.id,
               sessionId: session.id,
@@ -8982,41 +9036,14 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               workspaceId: assistant.workspaceId ?? undefined,
               assistantKind: assistant.kind,
               abortSignal: abortController.signal,
-            }
-            const anchorBlockId =
-              typeof requestedDocAnchorBlockId === 'string' && requestedDocAnchorBlockId
-                ? requestedDocAnchorBlockId
-                : undefined
-            // Preserve the old net's scope: an anchored Space-for-AI response
-            // always belongs at the cursor; otherwise only rescue an empty
-            // open page. The rescue itself crosses the same context-clean
-            // gateway as the primary edit — no raw write tool leaks back into
-            // the conversational registry.
-            if (anchorBlockId || current?.page.blocks.length === 0) {
-              const placement = anchorBlockId
-                ? `Insert the content immediately after block ${anchorBlockId}.`
-                : 'The open page is empty; build it in place.'
-              const result = await authority.execute(() => delegateDocEdit.execute({
-                intent: 'edit',
-                pageId: requestedDocViewId,
-                instruction: [
-                  `Edit page ${requestedDocViewId} in place.`,
-                  placement,
-                  'Turn the following assistant draft into concise, readable Doc blocks. Do not include this wrapper text.',
-                  '',
-                  replyText,
-                ].join('\n'),
-              }, fallbackContext))
-              options.analytics?.logEvent({
-                userId: user.id, assistantId: assistant.id, sessionId: session.id,
-                eventName: 'doc_reply_to_page', channelType: 'web',
-                metadata: {
-                  placed: result.isError !== true,
-                  reason: sanitize(result.isError ? 'delegate_failed' : 'ok'),
-                  anchored: Boolean(anchorBlockId),
-                },
-              })
-            }
+            },
+          })
+          if (receipt) {
+            options.analytics?.logEvent({
+              userId: user.id, assistantId: assistant.id, sessionId: session.id,
+              eventName: 'doc_reply_to_page', channelType: 'web',
+              metadata: { ...receipt, reason: sanitize(receipt.reason) },
+            })
           }
         } catch (err) {
           if (isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err)) throw err

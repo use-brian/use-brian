@@ -317,15 +317,6 @@ export async function resolvePinnedContext(params: {
   }
 }
 
-/** Compatibility wrapper for callers that only need the user-visible index. */
-export async function buildPinnedContextBlock(params: {
-  sessionId: string
-  workspaceId: string
-  clearance: string | null
-}): Promise<string | null> {
-  return (await resolvePinnedContext(params)).block
-}
-
 /**
  * Chip labels for the pins UI (`GET /:id/pins`), resolved under the SAME
  * session-clearance ceiling as assembly (the gate already guarantees every

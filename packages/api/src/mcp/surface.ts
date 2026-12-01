@@ -31,6 +31,7 @@
  * [COMP:api/mcp-catalog]
  * See docs/architecture/integrations/mcp.md → "Entrypoint surfaces".
  */
+import { createHash } from 'node:crypto'
 import { ownsRoutineCalendarRead } from '@use-brian/core/engine/routine-read-ownership.js'
 import type { CachedFile } from '@use-brian/core/files/types.js'
 import type {
@@ -58,6 +59,7 @@ import type { ConnectorSourceRuntimeFactory } from '../application-platform/sour
 import type { ConnectorActionAudit } from '../connector-action-port.js'
 import type { ConnectorTurnGrant } from '../context-scope/connector-exposure.js'
 import { AuthorityChangedError } from '../context-scope/authority-lease.js'
+import { CapabilityCatalogUnavailableError } from './discovery-diagnostics.js'
 import { retainInitialReadEvidence } from '../turn/initial-read-authority.js'
 import { captureRetainedToolPolicy, instanceBindingFingerprint } from './activation.js'
 import type { AssistantConnectorStore } from '../db/assistant-connector-store.js'
@@ -161,6 +163,8 @@ export type SurfaceCapabilityOptions = {
 
 /** What a surface hands its entrypoint. */
 export type SurfaceCapabilities = {
+  /** Retained admission of the metadata offered by initial channel discovery. */
+  discoveryEvidence?: { key: string; assertCurrent(): Promise<void>; search?: Tool }
   /** Connector types with an admitted current native account binding. */
   admittedConnectorIds?: ReadonlySet<string>
   enrichConfirmation: ConfirmationEnricher
@@ -342,6 +346,40 @@ export async function composeSurfaceCapabilities(surface: CapabilitySurface, opt
     discoveryQuery: options.discoveryQuery,
     routineCalendarRead: options.routineCalendarRead,
   })
+}
+
+/** Retain the scoped catalog behind the initial metadata search. Revalidation
+ * reads local metadata for the original bindings, descriptors and policies. */
+export async function inspectChannelCapabilities(options: SurfaceCapabilityOptions): Promise<SurfaceCapabilities> {
+  const read = () => prepareSurfaceCatalog('channel', options)
+  const composed = await read()
+  const { profile } = composed.catalog
+  if (profile.keepBuiltinsDirect || profile.keepDynamicToolsDirect || profile.restrictSearchToToolNames) throw new AuthorityChangedError()
+  const fingerprint = ({ catalog }: ComposedCatalog) => {
+    if (catalog.incomplete) throw new CapabilityCatalogUnavailableError()
+    const rows = catalog.sources.map(source => JSON.stringify([
+      source.serverName, source.label, !!source.discover,
+      source.tools.map(tool => [tool.name, tool.description]).sort(),
+      source.descriptors?.map(tool => [tool.name, tool.description, tool.version]).sort(),
+    ])).sort()
+    return createHash('sha256').update(JSON.stringify([
+      [...catalog.admittedBindings].sort(),
+      catalog.plan.admitted.filter(row => row.lane === 'personal')
+        .map(row => [row.instanceId, instanceBindingFingerprint({ ...row, id: row.instanceId, userId: options.userId })]).sort(),
+      rows,
+      catalog.descriptors.map(tool => [tool.serverName, tool.name, tool.instanceId, tool.effectivePolicy, tool.version]).sort(),
+    ])).digest('hex')
+  }
+  const key = fingerprint(composed)
+  const initialSearch = options.tools.get('mcp_search')
+  const result = await applySurfaceCapabilities(options.tools, composed, { settingsStore: options.settingsStore })
+  const search = options.tools.get('mcp_search')
+  return { ...result, discoveryEvidence: {
+    key, search: search !== initialSearch ? search : undefined,
+    async assertCurrent() {
+      if (fingerprint(await read()) !== key) throw new AuthorityChangedError()
+    },
+  } }
 }
 
 /**

@@ -1,35 +1,17 @@
-/** [COMP:api/conversation-visibility] Exact successor profile and capture epochs. */
+/** [COMP:api/conversation-visibility] Installed capture epochs. */
 import { afterAll, describe, expect, it } from 'vitest'
 import { persistentContextFixture } from '../../application-platform/__tests__/fixtures/persistent-context.js'
 import { authSessionStore } from '../auth-session-store.js'
-import { getAppPool, getPool, rollbackAndRelease } from '../client.js'
+import { getAppPool, getPool } from '../client.js'
 import { captureNativeConversationRecord } from '../conversation-record.js'
 import { addSessionMessage, truncateMessagesFrom } from '../sessions.js'
 
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 await assertLocalFixture()
-const { buildRecordFloorCandidate } = await import(new URL('../../../scripts/conversation-store/build-conversation-record-floor.mjs', import.meta.url).href)
-const { recordFloorInstallationSource } = await import(new URL('../../../scripts/conversation-store/installation-authentication-8307.mjs', import.meta.url).href)
 
 afterAll(async () => { await getAppPool().end(); await getPool().end() })
 
 describe.sequential('[COMP:api/conversation-visibility] publication floor and capture epoch', () => {
-  it('authenticates the reviewed successor and refuses changed fused admission metadata', async () => {
-    const client = await getPool().connect()
-    try {
-      const reviewed = await recordFloorInstallationSource(await buildRecordFloorCandidate())
-      await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
-      const proof = await client.query(reviewed.sql)
-      expect((Array.isArray(proof) ? proof.at(-1) : proof)?.rows[0]).toMatchObject({ functions: 472, witness_current: true })
-      await client.query(reviewed.cleanup)
-      await client.query('ROLLBACK')
-
-      await client.query('BEGIN')
-      await client.query('ALTER FUNCTION fused_l_message_snapshot(jsonb,uuid,uuid,jsonb) COST 101')
-      await expect(client.query(reviewed.sql)).rejects.toThrow('installation_current_guard_changed')
-    } finally { await rollbackAndRelease(client) }
-  }, 60_000)
-
   it('withdraws both overlapping captures and preserves the new capture across reused reply positions', async () => {
     const f = await persistentContextFixture('internal')
     try {

@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createSaveChatMediaTool, MAX_SAVE_CHAT_MEDIA_BYTES } from '@use-brian/core/workspace-files/save-chat-media.js'
 import type { MessageStoreClient } from '../message-store-client.js'
 import type { FilesApi } from '@use-brian/core/workspace-files/api.js'
+import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
 
 const SHA = 'a'.repeat(64)
 
@@ -55,6 +56,21 @@ describe('[COMP:tools/chat-archive-save-media] saveChatMedia', () => {
     expect((await tool.execute({ sha256: SHA }, context)).isError).toBe(true)
     expect(client.downloadMedia).not.toHaveBeenCalled()
     expect(filesApi.stat).not.toHaveBeenCalled()
+    expect(filesApi.writeBytes).not.toHaveBeenCalled()
+  })
+
+  it('withholds the workspace write when personal delivery authority changes during the download', async () => {
+    let linked = true
+    const client = fakeClient({ downloadMedia: vi.fn(async () => {
+      linked = false
+      return { bytes: Buffer.from('fictional media'), mime: 'image/jpeg' }
+    }) })
+    const filesApi = fakeFilesApi()
+    const tool = createSaveChatMediaTool({ client, filesApi })
+    await expect(tool.execute({ sha256: SHA }, { ...context as object, assertPersonalAudienceCurrent: async () => {
+      if (!linked) throw new AuthorityChangedError()
+    } } as never)).rejects.toBeInstanceOf(AuthorityChangedError)
+    expect(client.downloadMedia).toHaveBeenCalledOnce()
     expect(filesApi.writeBytes).not.toHaveBeenCalled()
   })
 

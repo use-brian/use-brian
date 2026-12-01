@@ -7,8 +7,9 @@ import {createFilesApi} from '../../files/files-api.js'
 import {createDbWorkspaceFilesStore} from '../../db/workspace-files-store.js'
 import {randomUUID} from 'node:crypto'
 import express,{type ErrorRequestHandler} from 'express'
+import pg from 'pg'
 import request from 'supertest'
-import {afterAll,beforeAll,describe,expect,it} from 'vitest'
+import {afterAll,beforeAll,describe,expect,it,vi} from 'vitest'
 import {getPool,getAppPool,queryWithRLS} from '../../db/client.js'
 import {createDbWorkspaceGroupStore} from '../../db/workspace-group-store.js'
 import {createDbWorkflowStore,createDbWorkflowRunStore} from '../../db/workflow-store.js'
@@ -67,6 +68,29 @@ async function fixture() {
   .set('Authorization',`Bearer ${bearer}`).send({reviewId:review.reviewId,payloadHash:review.payloadHash})
  return {w,u,a,team,session:session!,token,jobs,jobIds,workflowIds,retained,preview,apply}
 }
+
+async function observeCutover<T>(run:()=>Promise<T>) {
+ const scans={before:[] as string[],after:[] as string[]}
+ let postwrite=false,assistantSelectionReads=0
+ const query=pg.Client.prototype.query
+ const observed=vi.spyOn(pg.Client.prototype,'query').mockImplementation(function(this:pg.Client,...args:unknown[]){
+  const input=args[0]
+  const sql=typeof input==='string'?input:(input as {text?:string}|undefined)?.text??''
+  if(sql.includes("UPDATE workspace_access_policies SET setup_state='ready'"))postwrite=true
+  if(sql.includes('DECLARE organization_cutover_records'))scans[postwrite?'after':'before'].push(sql)
+  if(sql.includes('home_department_id IS DISTINCT FROM $2'))assistantSelectionReads++
+  return Reflect.apply(query,this,args)
+ } as typeof query)
+ try {return {result:await run(),scans,assistantSelectionReads}}
+ finally {observed.mockRestore()}
+}
+
+function expectRetainedScans(scans:string[]) {
+ expect(scans.map(sql=>sql.match(/\bFROM ([a-z_]+) r\b/)?.[1]).sort()).toEqual([
+  'entities','entity_links','episodes','kb_chunks','knowledge_entries','memories','office_artifacts','tasks','workspace_files',
+ ])
+}
+
 describe('[COMP:api/organization-cutover] owner-reviewed atomic activation (PG18)',()=>{
  it('starts unacknowledged, reviews complete coverage, and atomically certifies readiness without changing classification',async()=>{
   const f=await fixture()
@@ -198,8 +222,12 @@ describe('[COMP:api/organization-cutover] owner-reviewed atomic activation (PG18
   expect(reviewed.body.status,JSON.stringify(reviewed.body)).toBe('prepared')
   expect(reviewed.body.inventory.families).toHaveLength(73)
   expect(JSON.stringify(reviewed.body)).not.toContain('Private synthetic')
-  const result=await f.apply(reviewed.body)
+  const {result,scans,assistantSelectionReads}=await observeCutover(async()=>f.apply(reviewed.body))
   expect(result.status,JSON.stringify(result.body)).toBe(200)
+  expect(scans.before).toHaveLength(73)
+  expectRetainedScans(scans.after)
+  expect(assistantSelectionReads).toBe(1)
+  expect(result.body.inventoryManifest).toBe(reviewed.body.inventory.manifestVersion)
   expect(result.body).toMatchObject({setupState:'ready',recordsDeleted:0,grantsChanged:false})
   expect(result.body.scheduleConversions.sort()).toEqual([...f.jobIds].sort())
   expect((await f.apply(reviewed.body)).body).toEqual(result.body)
@@ -223,6 +251,30 @@ describe('[COMP:api/organization-cutover] owner-reviewed atomic activation (PG18
   expect((await f.apply(reviewed.body)).body).toEqual({error:'cutover_review_changed'})
   expect((await pool.query('SELECT setup_state FROM workspace_access_policies WHERE workspace_id=$1',[f.w])).rows[0].setup_state).toBe('legacy')
   expect((await pool.query('SELECT id FROM scheduled_jobs WHERE id=ANY($1::uuid[]) AND workflow_authoring_snapshot IS NOT NULL',[f.jobIds])).rows).toEqual([])
+ })
+ it('rolls back cutover when a policy-triggered write changes retained content',async()=>{
+  const f=await fixture(),reviewed=await f.preview()
+  expect(reviewed.body.status,JSON.stringify(reviewed.body)).toBe('prepared')
+  const before=(await pool.query('SELECT title FROM office_artifacts WHERE id=$1',[f.retained.id])).rows[0]
+  await pool.query(`CREATE FUNCTION cutover_fixture_retained_change() RETURNS trigger LANGUAGE plpgsql AS $$
+   BEGIN
+    IF NEW.workspace_id='${f.w}'::uuid AND NEW.setup_state='ready' THEN
+     UPDATE office_artifacts SET title='Changed synthetic retained draft' WHERE id='${f.retained.id}'::uuid;
+    END IF;
+    RETURN NEW;
+   END $$`)
+  try {
+   await pool.query(`CREATE TRIGGER cutover_fixture_retained_change AFTER UPDATE OF setup_state
+    ON workspace_access_policies FOR EACH ROW EXECUTE FUNCTION cutover_fixture_retained_change()`)
+   expect((await f.apply(reviewed.body)).body).toEqual({error:'cutover_retained_content_changed'})
+   expect((await pool.query('SELECT title FROM office_artifacts WHERE id=$1',[f.retained.id])).rows[0]).toEqual(before)
+   expect((await pool.query('SELECT setup_state,completed_cutover_id FROM workspace_access_policies WHERE workspace_id=$1',[f.w])).rows[0])
+    .toEqual({setup_state:'legacy',completed_cutover_id:null})
+   expect((await pool.query('SELECT id FROM scheduled_jobs WHERE id=ANY($1::uuid[]) AND workflow_authoring_snapshot IS NOT NULL',[f.jobIds])).rows).toEqual([])
+  } finally {
+   await pool.query('DROP TRIGGER IF EXISTS cutover_fixture_retained_change ON workspace_access_policies')
+   await pool.query('DROP FUNCTION cutover_fixture_retained_change()')
+  }
  })
  it('does not activate during an outstanding dispatch lease, and fences an expired discovery after conversion',async()=>{
   const f=await fixture()
@@ -378,8 +430,11 @@ describe('[COMP:api/organization-upgrade-worker] unattended setup completion (PG
   const f=await fixture()
   await pool.query('UPDATE workspace_access_policies SET default_department_id=NULL WHERE workspace_id=$1',[f.w])
   const before=(await pool.query('SELECT to_jsonb(a) AS row FROM assistants a WHERE workspace_id=$1',[f.w])).rows
-  const result=await completeOrganizationUpgrade(f.w)
+  const {result,scans,assistantSelectionReads}=await observeCutover(()=>completeOrganizationUpgrade(f.w))
   expect(result.status,JSON.stringify(result)).toBe('applied')
+  expect(scans.before).toHaveLength(146)
+  expectRetainedScans(scans.after)
+  expect(assistantSelectionReads).toBe(0)
   expect((await pool.query('SELECT default_department_id FROM workspace_access_policies WHERE workspace_id=$1',[f.w])).rows[0].default_department_id).toBeNull()
   expect((await pool.query('SELECT to_jsonb(a) AS row FROM assistants a WHERE workspace_id=$1',[f.w])).rows).toEqual(before)
  })

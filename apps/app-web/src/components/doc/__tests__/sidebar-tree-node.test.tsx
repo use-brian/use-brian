@@ -70,6 +70,9 @@ function render(
             draftPruneByid={{ [node.row.id]: in28Days }}
             keptByAncestry={keptByAncestry}
             draggingId={null}
+            onPlaceSibling={noop}
+            moveDisabled={false}
+            dropDisabled={false}
             indentOffset={indentOffset}
           />
         </ul>

@@ -139,6 +139,19 @@ describe('[COMP:api/session-resume-store] create', () => {
     expect(mockQuery.mock.calls[0][1]?.[3]).toBe(JSON.stringify(storedInput))
   })
 
+  it.each([
+    [{}, undefined],
+    [{ webSearchAllowance: 'research' }, 'research'],
+    [{ webSearchAllowance: 2 }, 2],
+    [{ webSearchAllowance: false }, 0],
+    [{ webSearchAllowance: -1 }, 0],
+  ])('decodes only host-owned search policy from the checkpoint envelope %j', async (host, expected) => {
+    mockQuery.mockResolvedValueOnce({ rows: [{ ...SAMPLE_ROW, suspendedToolInput: {
+      __useBrianResumeVersion: 3, toolInput: { webSearchAllowance: 'research' }, ...host,
+    } }], rowCount: 1 } as never)
+    expect((await store.getBySessionId('sess-1'))?.webSearchAllowance).toBe(expected)
+  })
+
   it('decodes legacy envelopes without inventing a starting authority ceiling', async () => {
     mockQuery.mockResolvedValueOnce({
       rows: [{

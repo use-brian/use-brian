@@ -23,6 +23,7 @@
 import type { DrawingEditOp, DrawingEditResult } from '@use-brian/shared/drawing'
 import type { DocGateway } from '@use-brian/core/doc/tools.js'
 import type { Page } from '@use-brian/core/views/blocks.js'
+import { captureSubPageMoveAuthority } from './sub-page-move-authority.js'
 
 export type DocGatewayOptions = {
   /** ws(s):// sync URL; the internal HTTP endpoint is the http(s) twin. */
@@ -81,17 +82,22 @@ export function createDocGateway(
   if (!resolved) return undefined
   const { httpBase, syncSecret, doFetch, timeoutMs } = resolved
 
-  async function request(userId: string, pageId: string, ops: unknown[]): Promise<Awaited<ReturnType<DocGateway['applyOps']>> & { drawings?: Record<string, DrawingEditResult> }> {
+  type Apply = Parameters<DocGateway['applyOps']>[0]
+  async function request(userId: string, pageId: string, ops: unknown[], moveGuard?: Apply['moveGuard'], moveContext?: Apply['moveContext']): Promise<Awaited<ReturnType<DocGateway['applyOps']>> & { drawings?: Record<string, DrawingEditResult> }> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
     try {
-      const res = await doFetch(`${httpBase}/internal/apply`, {
+      // Older sync services accept /internal/apply prefixes and ignore
+      // unknown JSON fields. A guarded move must never degrade to that route.
+      const path = moveGuard ? '/internal/checked-sub-page-move' : '/internal/apply'
+      const moveAuthority = moveGuard ? await captureSubPageMoveAuthority(userId, moveContext) : undefined
+      const res = await doFetch(`${httpBase}${path}`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           'x-doc-sync-secret': syncSecret,
         },
-        body: JSON.stringify({ pageId, ops, userId }),
+        body: JSON.stringify({ pageId, ops, userId, moveGuard, moveAuthority }),
         signal: controller.signal,
       })
       if (!res.ok) {
@@ -131,7 +137,7 @@ export function createDocGateway(
     }
   }
   return {
-    applyOps: ({ userId, pageId, ops }) => request(userId, pageId, ops),
+    applyOps: ({ userId, pageId, ops, moveGuard, moveContext }) => request(userId, pageId, ops, moveGuard, moveContext),
     async drawing({ userId, pageId, blockId, namespace, actions }) {
       const op: DrawingEditOp = { op: 'drawing', blockId, namespace, actions }
       const result = await request(userId, pageId, [op])

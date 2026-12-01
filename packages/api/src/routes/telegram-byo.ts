@@ -96,7 +96,6 @@ import { cacheInboundImage } from './channel-file-cache.js'
 import { mediaByteLimit, type ChatArchiveLiveMedia } from '../chat-archive/live-media.js'
 import { archiveUnroutedInbound, resolveChatArchiveInstanceId } from '../chat-archive/live-writer.js'
 import { archiveProviderMessageId } from '../chat-archive/normalize.js'
-import { CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_SEARCH_TOOL } from '../chat-archive/tool-catalog.js'
 import { billingPartyForAssistant } from '../billing-party.js'
 import { buildFileContentBlocks } from './route-helpers.js'
 import { handleConnectCommand } from './_connect-command.js'
@@ -2068,7 +2067,6 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
         senderName: incoming.senderDisplay ?? null,
         text: incoming.text,
         channelMessageId: incoming.messageId ?? null,
-        postNotice: async (text) => { await adapter.sendMessage(incoming.channelId, { text }) },
       }).catch((err: unknown) => console.error('[telegram-byo] room post failed:', err))
     }
     // If the intake seam is unwired there was nothing to file, and returning
@@ -2362,9 +2360,8 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
   const linkedAccountStore = params.linkedAccountStore
   const linkedIdentity = params.linkedIdentity
   const speakerAddress = incoming.userId
-  // The first-dispatch archive and same-recipient transcript keep the exact intake link.
-  const directRecipientCurrent = linkedAccountStore && linkedIdentity && isIdentified && !incoming.isGroupChat
-    && speakerAddress === incoming.channelId
+  // Retain the exact account link that identified the speaker at intake.
+  const speakerLinkCurrent = linkedAccountStore && linkedIdentity && isIdentified
     ? async () => {
       const readOriginalLink = async () => {
         const current = await linkedAccountStore.findByProvider('telegram', speakerAddress)
@@ -2378,8 +2375,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
         return role && await readOriginalLink() ? role : null
       })
     } : undefined
-  const initialChatArchiveRecipientCurrent = params.tools.has(CHAT_ARCHIVE_CHANNELS_TOOL.name) || params.tools.has(CHAT_ARCHIVE_SEARCH_TOOL.name)
-    ? directRecipientCurrent : undefined
+  const directRecipientCurrent = !incoming.isGroupChat && speakerAddress === incoming.channelId ? speakerLinkCurrent : undefined
   await processChannelMessage({
     admittedAnswerContext: admission,
     interactionScope: params.interactionScope,
@@ -2402,8 +2398,9 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     channelIntegrationId: params.integrationId,
     channelIntegrationStore: params.integrationStore,
     telegramProviderIdentity: params.providerIdentity,
-    initialChatArchiveRecipientCurrent,
+    initialChatArchiveRecipientCurrent: directRecipientCurrent,
     telegramHistoryRecipientCurrent: directRecipientCurrent,
+    groupSpeakerLinkCurrent: incoming.isGroupChat ? speakerLinkCurrent : undefined,
     actorChannelId: byoUsername ? `@${byoUsername}` : null,
     messageText: combinedText,
     userContentBlocks,
@@ -2459,9 +2456,6 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     capabilityStore: params.capabilityStore,
     voiceTranscriptionUsage,
     hooks: {
-      async postNotice(text) {
-        await adapter.sendMessage(incoming.channelId, { text })
-      },
       async onProcessingStart() {
         await adapter.sendTypingIndicator(incoming.channelId)
       },

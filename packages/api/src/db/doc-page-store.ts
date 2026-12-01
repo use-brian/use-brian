@@ -37,6 +37,33 @@ import { nativeSourceAssistant } from '../context-scope/native-invocation-eviden
 import { runWithAgentAccess } from './agent-access-context.js'
 import { queryWithRLS, withRLSTransaction } from './client.js'
 import { readPageThreadAudienceAuthority } from '../context-scope/page-thread-audience.js'
+import type { PoolClient } from 'pg'
+
+/** Hold the current placement and edit grant through the actual source
+ * mutation. The two writers differ only in where their Page bodies live. */
+export async function withSubPageMoveAuthority<T>(
+  userId: string, parentId: string, childId: string, expectedVersion: number,
+  write: (client: PoolClient) => Promise<T>,
+): Promise<T | null> {
+  return withRLSTransaction(userId, async client => {
+    const ids = [parentId, childId]
+    const workspace = await client.query(`SELECT w.id FROM workspaces w JOIN saved_views p ON p.workspace_id=w.id
+      JOIN workspace_members m ON m.workspace_id=w.id AND m.user_id=$2 WHERE p.id=$1 FOR SHARE OF w,m`, [parentId,userId])
+    if (!workspace.rowCount) return null
+    const locked = await client.query(`SELECT id FROM saved_views WHERE id=ANY($1::uuid[]) ORDER BY id FOR UPDATE`, [ids])
+    if (locked.rowCount !== 2) return null
+    await client.query('SELECT id FROM page_grants WHERE page_id=ANY($1::uuid[]) ORDER BY id FOR SHARE',[ids])
+    const admitted = await client.query(`SELECT p.id FROM saved_views p JOIN saved_views c
+      ON c.nest_parent_id=p.id AND c.workspace_id=p.workspace_id AND c.clearance=p.clearance
+        AND c.teamspace_id IS NOT DISTINCT FROM p.teamspace_id AND c.project_id IS NOT DISTINCT FROM p.project_id
+        AND c.shared_project_id IS NOT DISTINCT FROM p.shared_project_id
+      LEFT JOIN documents d ON d.page_id=p.id
+      WHERE p.id=$1 AND c.id=$2 AND coalesce(d.seq,p.version)=$3
+      AND saved_view_edit_operation_scope_allows(p.id) AND saved_view_edit_operation_scope_allows(c.id)`,
+      [parentId,childId,expectedVersion])
+    return admitted.rowCount ? write(client) : null
+  })
+}
 
 // ── Row projections ────────────────────────────────────────────────────
 
@@ -170,7 +197,21 @@ export function createDbDocPageStore(): DocPageStore {
       }
     },
 
-    async applyPatch({ userId, pageId, expectedVersion, nextPage, undo }) {
+    async applyPatch({ userId, pageId, expectedVersion, nextPage, undo, moveGuard }) {
+      if (moveGuard) {
+        return withSubPageMoveAuthority(userId,pageId,moveGuard.childId,expectedVersion,async client => {
+          const updated = await client.query<{ version: number }>(`UPDATE saved_views p
+            SET page=$1::jsonb,version=p.version+1,last_undo=$2::jsonb,updated_at=now()
+            FROM saved_views child
+            WHERE p.id=$3 AND p.version=$4 AND p.page=$5::jsonb
+              AND child.id=$6 AND child.nest_parent_id=p.id AND child.page=$7::jsonb
+              AND NOT EXISTS(SELECT 1 FROM documents WHERE page_id IN (p.id,child.id))
+            RETURNING p.version`,
+            [JSON.stringify(nextPage), JSON.stringify(undo), pageId, expectedVersion,
+              JSON.stringify(moveGuard.parent), moveGuard.childId, JSON.stringify(moveGuard.child)])
+          return updated.rows[0] ? { newVersion: updated.rows[0].version } : null
+        })
+      }
       // Atomic compare-and-swap. The whole patch lands or none of it
       // does — Lock #8 in `docs/plans/doc-v1-execution.md`. The
       // `RETURNING version` projection lets us read the post-bump

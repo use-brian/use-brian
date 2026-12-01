@@ -1,5 +1,14 @@
 # Complete organization cutover
 
+## Automatic background completion
+
+Since November 2026, the shared API worker discovers and completes eligible v2
+Departments workspace setup in the background. It reuses the frozen inventory,
+runtime checks and atomic conversion with system-attributed review evidence.
+The Organization and Settings screens expose normal access controls. The
+attended HTTP endpoints below continue to support compatibility and explicit
+operations tooling.
+
 This specification completes the runtime transition after the reviewed legacy
 cleanup. It does not equate an empty General inventory with a working `ready`
 workspace. The implementation must preserve ordinary creation, Office use,
@@ -100,10 +109,11 @@ must start with an absent acknowledgement instead of pre-seeding completion.
 
 ### Legacy knowledge-source binding
 
-An unbound legacy knowledge source requires attended configuration before setup
-can finish. Organization migration progress exposes this independently of owner
-finalization, so a current workspace admin who can read the selected department
-can configure the source without granting the workspace owner data access.
+An unbound legacy knowledge source blocks setup completion. Operations tooling
+can list it through `GET /api/workspaces/:workspaceId/access/knowledge-bindings`.
+A current workspace admin who can read the selected department can configure
+the source via authenticated `preview` and `apply` under that path,
+independently of owner finalization and without granting the owner data access.
 Prepare and apply require the same live human session and an explicit department
 choice. The review shows the source ID, future scope and retained entry count;
 it captures source/entry fingerprints, policy revision and expiry. Revalidation
@@ -190,23 +200,15 @@ cannot retain the global writer barrier indefinitely. All API
 and worker processes must run the cutover-capable release before activation;
 deployment itself is not performed by the migration client.
 
-## Owner completion surface
+Both cutover paths still capture the full inventory before mutating protected
+state. The postwrite retained-content check reads the nine families whose
+fingerprints are carried in the receipt. A mismatch rolls back the cutover.
 
-Organization migration progress exposes Finish setup only to the actual workspace
-owner on permission model v2. It uses the normal revocable browser session and
-prepares a server review for the currently displayed default department. The
-confirmation shows that retained content and grants stay unchanged, the number
-of schedule conversions, the reviewed inventory count, revision, hash and expiry.
-An authority refresh cancels confirmation; apply rechecks all evidence. Blocked
-reviews display remaining record IDs and never offer activation. Network retries
-reuse the confirmed review. Completion refreshes mode, registry and migration
-progress through the normal organization event/cache path.
+## Completion and existing proposals
 
-Completed setup also reconciles fully applied Department migration plans in the
-same transaction, so the refreshed list does not retain obsolete finalizer
-blockers. Paused/cancelled and empty plans retain their state. A plan targeting
-a different mode remains explicitly unresolved rather than claiming that its
-original target was applied.
+Completion reconciles fully applied Department migration plans in the same
+transaction. Paused, cancelled and empty plans retain their state. A different
+target mode remains unresolved in operations evidence.
 
 ## Authenticated API
 
@@ -219,9 +221,6 @@ requires a new preview. The mode projection returns `cutoverReceiptId` and
 
 ## Completing setup after deployment
 
-Deploy the migrations and updated API/worker processes together. Sign in as the
-workspace owner, open **Organization → Access → Migration progress**, and choose
-**Finish setup**. Review the existing default department and saved schedule
-conversion count, then confirm. If the workspace is busy or evidence changes,
-retry with a fresh review. The mode changes to Ready only after the atomic
-receipt commits. Deployment alone does not activate a workspace.
+Deploy the migrations and updated API/worker processes together. The worker
+attempts completion automatically and retries technical blockers. The mode
+changes to Ready after the atomic receipt commits.

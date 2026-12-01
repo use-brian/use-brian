@@ -40,7 +40,7 @@ export type GroupMember = { userId: string; name: string | null; email: string |
 
 const TEAM_KEY_RE = /^[a-z0-9][a-z0-9-]{0,38}$/
 
-export function validateTeamKey(key: string): string {
+function validateTeamKey(key: string): string {
   if (!TEAM_KEY_RE.test(key)) throw new Error('invalid_team_key')
   return key
 }
@@ -62,7 +62,6 @@ export type WorkspaceGroupStore = {
     readAll: boolean
     compartmentKeys: string[]
   }): Promise<void>
-  setTeamAssistants(userId: string, groupId: string, assistantIds: string[]): Promise<void>
   setTeamAssistant(userId: string, groupId: string, assistantId: string, enabled: boolean): Promise<void>
   updateTeam(userId: string, groupId: string, input: {
     name?: string
@@ -280,26 +279,6 @@ export function createDbWorkspaceGroupStore(transactionClient?: pg.PoolClient): 
                (group_id, compartment_key, granted_by_user_id)
              VALUES ($1, $2, $3)`,
             [groupId, key, userId],
-          )
-        }
-        if (!transactionClient) await client.query('COMMIT')
-      } finally {
-        if (!transactionClient) await rollbackAndRelease(client)
-      }
-    },
-
-    async setTeamAssistants(userId, groupId, assistantIds) {
-      const client = transactionClient ?? await getAppPool().connect()
-      try {
-        if (!transactionClient) await client.query('BEGIN')
-        await applyRLSGucs(client, userId)
-        await client.query('DELETE FROM workspace_group_assistants WHERE group_id = $1', [groupId])
-        for (const assistantId of [...new Set(assistantIds)]) {
-          await client.query(
-            `INSERT INTO workspace_group_assistants
-               (group_id, assistant_id, added_by_user_id)
-             VALUES ($1, $2, $3)`,
-            [groupId, assistantId, userId],
           )
         }
         if (!transactionClient) await client.query('COMMIT')

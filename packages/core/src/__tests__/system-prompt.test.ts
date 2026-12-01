@@ -49,6 +49,12 @@ describe('[COMP:context-engine/layer-1-system-prompt] system-prompt constants', 
     expect(LAYER_1_SYSTEM_PROMPT).toMatch(/haven't checked/)
   })
 
+  it('requires discovery before denying access on a partial tool list', () => {
+    expect(LAYER_1_SYSTEM_PROMPT).toContain('use the available capability discovery before denying')
+    expect(LAYER_1_SYSTEM_PROMPT).toContain('access could not be verified')
+    expect(LAYER_1_SYSTEM_PROMPT).not.toContain('Unlisted = not supported')
+  })
+
   it('bans the em dash and never demonstrates it', () => {
     // Founder rule 2026-07-22: assistants must never emit "—" — humans type
     // "-", and the long dash reads as AI-generated. The prompt few-shots style

@@ -20,6 +20,7 @@ import {
   queryWithRLS,
   rollbackAndRelease,
 } from './client.js'
+import type { WorkspaceGroup } from './workspace-group-store.js'
 
 export type ContextTeam = {
   id: string
@@ -33,6 +34,14 @@ export type ContextTeam = {
   readAll: boolean
   readBundle: ScopeGrant
 }
+
+type TeamSummary = Pick<WorkspaceGroup,
+  'id' | 'name' | 'key' | 'description' | 'color' | 'status' | 'readAll' | 'memberCount' | 'createdAt'
+> & { readGrantGroupIds: string[] }
+
+const memberTeamReadReach = 'public.effective_member_read_compartments($2, $1)'
+const teamLabelInReach = (label: string, reach = memberTeamReadReach) =>
+  `(${reach} IS NULL OR ${label} = ANY(${reach}))`
 
 export type WorkspaceProject = {
   id: string
@@ -114,10 +123,14 @@ function mapProject(row: {
   }
 }
 
+const sharedProjectProjection = `EXISTS (SELECT 1 FROM project_shared_scopes s
+  WHERE s.project_id = workspace_projects.id AND s.workspace_id = workspace_projects.workspace_id) AS shared`
+
 export type ContextScopeStore = {
   resolveMemberTeamPrincipalSystem(userId: string, workspaceId: string): Promise<MemberTeamPrincipal | null>
   resolveAssistantPrincipalSystem(assistantId: string, workspaceId: string): Promise<AssistantContextPrincipal | null>
   getTeamSystem(workspaceId: string, groupId: string): Promise<ContextTeam | null>
+  getTeamSummary(userId: string, workspaceId: string, groupId: string): Promise<TeamSummary | null>
   getProjectSystem(workspaceId: string, projectId: string): Promise<WorkspaceProject | null>
   getProjectDetail(userId: string, workspaceId: string, projectId: string): Promise<WorkspaceProjectDetail | null>
   listTeams(userId: string, workspaceId: string): Promise<ContextTeam[]>
@@ -305,13 +318,54 @@ export function createDbContextScopeStore(transactionClient?: pg.PoolClient): Co
       }
     },
 
+    async getTeamSummary(userId, workspaceId, groupId) {
+      // Anchor the directory lookup on the primary key before projecting
+      // the roster count and the visible recipients of its direct bundle.
+      const result = await queryWithRLS<Omit<TeamSummary, 'createdAt'> & { createdAt: Date }>(
+        userId,
+        `WITH requested_team AS MATERIALIZED (
+           SELECT id, workspace_id, name, kind, key, description, color, status, compartment_key, read_all, created_at
+             FROM workspace_groups g
+            WHERE g.id = $3
+         ), reach AS MATERIALIZED (SELECT ${memberTeamReadReach} AS labels)
+         SELECT g.id, g.name, g.key, g.description, g.color, g.status,
+                g.read_all AS "readAll", g.created_at AS "createdAt",
+                (SELECT COUNT(*)::int FROM workspace_group_members gm WHERE gm.group_id = $3) AS "memberCount",
+                CASE WHEN NOT g.read_all AND ${teamLabelInReach('g.compartment_key', 'reach.labels')}
+                     THEN ARRAY(
+                       SELECT g.id
+                       UNION
+                       SELECT sibling.id
+                         FROM workspace_group_compartment_grants grant_row
+                         CROSS JOIN LATERAL (
+                           SELECT candidate.id, candidate.kind
+                             FROM workspace_groups candidate
+                            WHERE candidate.workspace_id = g.workspace_id
+                              AND candidate.compartment_key = grant_row.compartment_key
+                            LIMIT 1
+                         ) sibling
+                        WHERE grant_row.group_id = $3
+                          AND sibling.kind = 'team'
+                          AND ${teamLabelInReach('grant_row.compartment_key', 'reach.labels')}
+                       ORDER BY 1
+                     )
+                     ELSE ARRAY[]::uuid[]
+                END AS "readGrantGroupIds"
+           FROM requested_team g CROSS JOIN reach
+          WHERE g.workspace_id = $1 AND g.kind = 'team'`,
+        [workspaceId, userId, groupId],
+      )
+      const row = result.rows[0]
+      return row ? { ...row, createdAt: row.createdAt.toISOString() } : null
+    },
+
     async getProjectSystem(workspaceId, projectId) {
       const result = await systemQuery<Parameters<typeof mapProject>[0]>(
         `SELECT id, workspace_id AS "workspaceId", name,
                 normalized_name AS "normalizedName", description, icon, status,
                 entity_id AS "entityId", created_by AS "createdBy",
                 created_at AS "createdAt", updated_at AS "updatedAt",
-                EXISTS (SELECT 1 FROM project_shared_scopes s WHERE s.project_id = workspace_projects.id) AS shared
+                ${sharedProjectProjection}
            FROM workspace_projects
           WHERE id = $1 AND workspace_id = $2`,
         [projectId, workspaceId],
@@ -325,7 +379,8 @@ export function createDbContextScopeStore(transactionClient?: pg.PoolClient): Co
         `SELECT id, workspace_id AS "workspaceId", name,
                 normalized_name AS "normalizedName", description, icon, status,
                 entity_id AS "entityId", created_by AS "createdBy",
-                created_at AS "createdAt", updated_at AS "updatedAt"
+                created_at AS "createdAt", updated_at AS "updatedAt",
+                ${sharedProjectProjection}
            FROM workspace_projects
           WHERE id = $1 AND workspace_id = $2`,
         [projectId, workspaceId],
@@ -382,16 +437,12 @@ export function createDbContextScopeStore(transactionClient?: pg.PoolClient): Co
                 g.compartment_key AS "compartmentKey",
                 g.read_all AS "readAll",
                 COALESCE(array_agg(gcg.compartment_key ORDER BY gcg.compartment_key)
-                  FILTER (WHERE gcg.compartment_key IS NOT NULL AND (public.effective_member_read_compartments($2,$1) IS NULL
-                    OR gcg.compartment_key=ANY(public.effective_member_read_compartments($2,$1)))), '{}') AS grants
+                  FILTER (WHERE gcg.compartment_key IS NOT NULL
+                    AND ${teamLabelInReach('gcg.compartment_key')}), '{}') AS grants
           FROM workspace_groups g
           LEFT JOIN workspace_group_compartment_grants gcg ON gcg.group_id = g.id
           WHERE g.workspace_id = $1 AND g.kind = 'team'
-            AND (
-              public.effective_member_read_compartments($2, $1) IS NULL
-              OR ARRAY[g.compartment_key]::text[] <@
-                 public.effective_member_read_compartments($2, $1)
-            )
+            AND ${teamLabelInReach('g.compartment_key')}
           GROUP BY g.id
           ORDER BY g.status, g.name`,
         [workspaceId, userId],

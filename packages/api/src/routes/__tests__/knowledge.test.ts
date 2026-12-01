@@ -105,7 +105,7 @@ beforeEach(() => {
   } as never)
   mockRls.mockResolvedValue({ rows: [{ role: 'member' }], rowCount: 1 } as never)
   mockAccess.mockResolvedValue({
-    assistant: { id: 'a-1', name: 'A', workspaceId: 'ws-1', clearance: 'internal' },
+    assistant: { id: 'a-1', name: 'A', workspaceId: 'ws-1', kind: 'standard', clearance: 'internal' },
     role: 'member',
   } as never)
   knowledgeStore.listSources.mockResolvedValue([])
@@ -177,6 +177,13 @@ describe('[COMP:api/knowledge-route] GET /entries', () => {
     ).toBe(403)
   })
 
+  it('requires a workspace on the admitted assistant before reading entries', async () => {
+    mockAccess.mockResolvedValueOnce({ assistant: { id: 'a-1', workspaceId: null }, role: 'member' } as never)
+    const res = await request(app('u-1')).get('/api/assistants/a-1/knowledge/entries')
+    expect(res.status).toBe(400)
+    expect(knowledgeStore.listByPath).not.toHaveBeenCalled()
+  })
+
   it('browses entries by path', async () => {
     knowledgeStore.listByPath.mockResolvedValueOnce([
       { id: 'e-1', path: 'docs/x', title: 'X', summary: 's', tags: [], sensitivity: 'internal' },
@@ -184,6 +191,11 @@ describe('[COMP:api/knowledge-route] GET /entries', () => {
     const res = await request(app('u-1')).get('/api/assistants/a-1/knowledge/entries')
     expect(res.status).toBe(200)
     expect(res.body.entries[0].id).toBe('e-1')
+    expect(mockAccess.mock.calls).toEqual([['u-1', 'a-1']])
+    expect(mockQuery).not.toHaveBeenCalled()
+    expect(knowledgeStore.listByPath).toHaveBeenCalledWith({
+      userId: 'u-1', workspaceId: 'ws-1', assistantId: 'a-1', assistantKind: 'standard', clearance: 'internal',
+    }, '', undefined, undefined)
   })
 
   it('searches entries when a q param is supplied', async () => {

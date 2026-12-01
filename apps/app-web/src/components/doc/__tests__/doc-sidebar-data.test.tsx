@@ -36,7 +36,7 @@ vi.mock("@/components/ui/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
 vi.mock("@/components/ui/prompt-dialog", () => ({ promptDialog: vi.fn() }));
 vi.mock("@/lib/i18n/client", () => ({
   useT: () => ({
-    docPage: { pageListSlow: "Page list slow", pageListFailed: "Page list failed: {message}" },
+    docPage: { saveFailed: "Save failed: {message}", pageListSlow: "Page list slow", pageListFailed: "Page list failed: {message}" },
   }),
   format: (s: string, vars?: Record<string, string>) =>
     s.replace(/\{(\w+)\}/g, (_, k: string) => vars?.[k] ?? ""),
@@ -46,6 +46,7 @@ vi.mock("@/lib/user", () => ({
 }));
 
 const listViews = vi.fn();
+const reparentView = vi.fn();
 const listTeamspaces = vi.fn();
 vi.mock("@/lib/api/views", () => ({
   listViews: (...args: unknown[]) => listViews(...args),
@@ -53,7 +54,7 @@ vi.mock("@/lib/api/views", () => ({
   deleteView: vi.fn(),
   getView: vi.fn(),
   renameView: vi.fn(),
-  reparentView: vi.fn(),
+  reparentView: (...args: unknown[]) => reparentView(...args),
   saveView: vi.fn(),
   setViewIcon: vi.fn(),
   unsaveView: vi.fn(),
@@ -236,6 +237,33 @@ describe("[COMP:app-web/sidebar-data] paints the dock and the tree from the cach
       await settle();
     });
     expect(text("dock")).toBe("dock:fresh");
+  });
+
+  it("refreshes the authoritative order when a relative move loses its acknowledgement", async () => {
+    await loadSurfaceCache(sidebarTreeCacheKey("w1"), async () => tree("Warm"));
+    let move!: ReturnType<typeof useSidebarData>["handleMove"];
+    function Mover() {
+      move = useSidebarData().handleMove;
+      return null;
+    }
+    await act(async () => {
+      root!.render(<DocSidebarDataProvider workspaceId="w1"><Probe /><Mover /></DocSidebarDataProvider>);
+      await settle();
+    });
+    expect(text("saved")).toBe("Warm page");
+
+    reparentView.mockRejectedValueOnce(new Error("connection lost"));
+    const rows = [{ id: "b", name: "Beta" }, { id: "a", name: "Alpha" }];
+    listViews.mockImplementation(async ({ state }) => state === "saved" ? rows : []);
+    listTeamspaces.mockResolvedValue([]);
+    const destination = { nestParentId: null, position: 0, siblingAnchor: { id: "a", side: "before" as const } };
+    await act(async () => {
+      await move({ viewId: "b", ...destination });
+      await settle();
+    });
+    expect(reparentView).toHaveBeenCalledWith("b", destination);
+    expect(text("saved")).toBe("Beta,Alpha");
+    expect(text("banner")).toContain("connection lost");
   });
 
   it("a user reload keeps the last good tree up until the new lists land", async () => {

@@ -722,17 +722,10 @@ async function injectScopedSkills(opts: InjectSkillsOptions): Promise<InjectSkil
       assistantSkillSettings.filter((s: { enabled: boolean }) => !s.enabled).map((s: { skillId: string }) => s.skillId),
     )
 
-    // NOTE (residual of the 2026-06-01 connector-scoping fix): the skill
-    // *listing* above is now workspace-scoped, but this connector-availability
-    // gate still lists `connectorUserId`'s personal connectors — for a shared
-    // workspace that is the OWNER. The capability catalog already suppresses the
-    // owner's personal connector *tools* for shared workspaces, so a
-    // connector-gated skill surfaced here would be offered without working
-    // tools, and the set leaks which providers the owner has connected. The
-    // correct fix derives the connected set from `resolveConnectorInstances`
-    // (team-native + grants), which needs the connectorInstance/grant stores
-    // threaded into injectSkills — tracked as Stage-5 cleanup. No data access
-    // (the tools aren't injected); only skill *availability* may over-report.
+    // Prefer the admitted connector IDs from the capability catalog. Callers
+    // that omit them still use a legacy personal inventory for skill discovery,
+    // which can over-report availability for workspace assistants. The catalog
+    // independently enforces the workspace connector boundary for execution.
     const connectedIds = new Set<string>(opts.availableConnectorIds)
     if (opts.availableConnectorIds === undefined && connectorStore) {
       const connectors = await connectorStore.list(connectorUserId)

@@ -444,7 +444,6 @@ export function discordRoutes(options: DiscordRouteOptions): Router {
           senderName: author?.global_name ?? author?.username ?? null,
           text: incoming.text,
           channelMessageId: incoming.messageId ?? null,
-          postNotice: async (text) => { await adapter.sendMessage(incoming.channelId, { text }) },
         })
         return
       }
@@ -710,9 +709,6 @@ export function discordRoutes(options: DiscordRouteOptions): Router {
       crmEmailDraftStore: options.crmEmailDraftStore,
       capabilityStore: options.capabilityStore,
       hooks: {
-        async postNotice(text) {
-          await adapter.sendMessage(channelId, { text })
-        },
         ...progress.hooks,
         async onGoalAccepted(message) {
           await adapter.sendMessage(channelId, { text: message })

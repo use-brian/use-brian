@@ -99,8 +99,8 @@ describe('[COMP:api/workspace-access] canonical request and approval transaction
     const event=(await pool.query("SELECT changes FROM workspace_access_events WHERE workspace_id=$1 AND kind='member.access.set'",[f.workspaceId])).rows[0]
     expect(event.changes).toMatchObject({before:{role:'member',clearance:'internal',team_scope_mode:'assigned'},after:{role:'member',clearance:'public',team_scope_mode:'assigned'}})
     expect((await pool.query('SELECT 1 FROM workspace_group_members WHERE group_id=$1 AND user_id=$2',[f.target.id,f.member])).rows).toHaveLength(0)
-    const {resolveReadClearanceSystem}=await import('../../db/workspace-store.js')
-    expect(await resolveReadClearanceSystem(f.member,f.workspaceId,'confidential')).toBe('public')
+    const {resolveOperationCeilingsSystem}=await import('../../db/workspace-store.js')
+    expect((await resolveOperationCeilingsSystem(f.member,f.workspaceId,'confidential',null,true)).clearance).toBe('public')
   })
   it('refuses stale member permission reviews and never silently repeats their mutation',async()=>{
     const f=await fixture(),view=await getWorkspaceAccess(f.workspaceId,f.owner)

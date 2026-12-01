@@ -12,7 +12,7 @@ import { WORKSPACE_IDENTITY_REFRESH_EVENT } from '@/lib/workspace-identity-event
 import { DepartmentChangeFeedback, useDepartmentChange } from '@/components/workspace-access/use-department-change';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
-const mocks=vi.hoisted(()=>({registry:vi.fn(),fetch:vi.fn(),prepare:vi.fn(),save:vi.fn(),confirm:vi.fn(),detail:vi.fn(),config:vi.fn(),viewer:{workspaceId:'workspace',me:{id:'owner'},role:'owner'}}));
+const mocks=vi.hoisted(()=>({registry:vi.fn(),fetch:vi.fn(),prepare:vi.fn(),save:vi.fn(),confirm:vi.fn(),config:vi.fn(),viewer:{workspaceId:'workspace',me:{id:'owner'},role:'owner'}}));
 vi.mock('@/lib/workspace-context',()=>({useWorkspaceContext:()=>mocks.viewer}));
 vi.mock('@/lib/api/workspace-access',()=>({fetchWorkspaceAccess:mocks.fetch,fetchWorkspaceDepartmentRegistry:mocks.registry,prepareWorkspaceAccessCommand:mocks.prepare,saveWorkspaceAccessCommand:mocks.save,ORGANIZATION_CHANGED_EVENT:'brian:organization-changed'}));
 vi.mock('@/components/ui/confirm-dialog',()=>({confirmDialog:mocks.confirm}));
@@ -22,9 +22,8 @@ vi.mock('@/components/organization/department-access-panel',()=>({AssistantHomeD
 vi.mock('@/lib/auth-fetch',()=>({authFetch:vi.fn(async(url:string)=>({ok:true,json:async()=>url.includes('/assistants?')?{assistants:[{id:'assistant',name:'Research assistant'}]}:{members:[{userId:'person',userName:'Riley'}]}}))}));
 const team={id:'team',name:'Research',key:'research',description:null,color:null,status:'active',readAll:false,readGrantGroupIds:[],memberCount:0,members:[],assistantIds:[]};
 vi.mock('@/lib/api/context-scopes',()=>({
-  listContextTeams:vi.fn(async()=>[team]),getContextTeam:mocks.detail,
+  listContextTeams:vi.fn(async()=>[team]),
   listContextProjects:vi.fn(async()=>[]),getAssistantContext:mocks.config,
-  getContextExplanation:vi.fn(async()=>null),
 }));
 function registry(validForMs=30000){return protectProjection({workspaceId:'workspace',policyRevision:'15',directoryRevision:'1',validForMs,canAdminister:true,teams:[{...team,memberIds:[],orgUnits:[{id:'unit',name:'Published unit'}]}],people:[{id:'person',name:'Riley'}],assistants:[{id:'assistant',name:'Research assistant'}],requestPolicy:{defaultDays:30,maxDays:90,ongoingAdminOnly:true}},performance.now());}
 let root:Root,host:HTMLDivElement;
@@ -39,7 +38,7 @@ beforeEach(()=>{
   mocks.viewer.me.id='owner';mocks.viewer.role='owner';mocks.fetch.mockReset().mockResolvedValue({policyRevision:'15'});
   mocks.prepare.mockReset().mockImplementation(async(_w,command)=>({id:'review',payloadHash:'a'.repeat(64),command,changes:[],expiresAt:'2030-01-01T00:00:00Z',validForMs:30000,policyRevision:'15'}));
   mocks.save.mockReset().mockResolvedValue({appliedCommand:{subjectId:'new-team'}});mocks.confirm.mockReset().mockResolvedValue(true);
-  mocks.detail.mockReset().mockResolvedValue(team);mocks.config.mockReset().mockResolvedValue({teamMode:'all',teamIds:[],defaultGroupId:null,projectMode:'all',projectIds:[],defaultProjectId:null});
+  mocks.config.mockReset().mockResolvedValue({teamMode:'all',teamIds:[],defaultGroupId:null,projectMode:'all',projectIds:[],defaultProjectId:null});
   host=document.createElement('div');document.body.append(host);root=createRoot(host);
 });
 afterEach(async()=>{await act(async()=>root.unmount());host.remove();vi.useRealTimers();});

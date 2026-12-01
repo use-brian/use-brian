@@ -56,7 +56,7 @@ vi.mock('@whiskeysockets/baileys', async (importOriginal) => {
 })
 
 vi.mock('../gcs-auth-state.js', () => ({
-  useGCSAuthState: vi.fn().mockResolvedValue({ state: { creds: {}, keys: {} }, saveCreds: vi.fn() }),
+  useGCSAuthState: vi.fn().mockResolvedValue({ state: { creds: {}, keys: {} }, saveCreds: vi.fn().mockResolvedValue(undefined) }),
   authStateExists: vi.fn(),
   deleteAuthState: vi.fn().mockResolvedValue(undefined),
   listStoredChannels: vi.fn().mockResolvedValue([]),
@@ -64,8 +64,8 @@ vi.mock('../gcs-auth-state.js', () => ({
 }))
 
 import { createSocketManager } from '../socket-manager.js'
-import { listStoredChannels, deleteAuthState } from '../gcs-auth-state.js'
-import { makeWASocket } from '@whiskeysockets/baileys'
+import { listStoredChannels, deleteAuthState, useGCSAuthState } from '../gcs-auth-state.js'
+import { fetchLatestBaileysVersion, makeWASocket } from '@whiskeysockets/baileys'
 
 const mockListStored = vi.mocked(listStoredChannels)
 const mockDeleteAuth = vi.mocked(deleteAuthState)
@@ -134,6 +134,19 @@ describe('[COMP:wa-connector/socket-manager] connect + connection lifecycle', ()
     expect(fakeSockets).toHaveLength(2)
   })
 
+  it('saves credentials only for the socket that still owns the channel', async () => {
+    const mgr = manager()
+    await mgr.connect('a-1')
+    const { saveCreds } = await vi.mocked(useGCSAuthState).mock.results[0]!.value
+    fakeSockets[0].ev.emit('creds.update', {})
+    expect(saveCreds).toHaveBeenCalledTimes(1)
+    await mgr.connect('a-1')
+    fakeSockets[0].ev.emit('creds.update', {})
+    expect(saveCreds).toHaveBeenCalledTimes(1)
+    fakeSockets[1].ev.emit('creds.update', {})
+    expect(saveCreds).toHaveBeenCalledTimes(2)
+  })
+
   it('a connect-replace does NOT reconnect the replaced socket (QR-retry storm guard)', async () => {
     vi.useFakeTimers()
     try {
@@ -152,6 +165,74 @@ describe('[COMP:wa-connector/socket-manager] connect + connection lifecycle', ()
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('spends one retry budget across setup failures and pre-open close events', async () => {
+    vi.useFakeTimers()
+    try {
+      const mgr = manager()
+      const onError = vi.fn()
+      await mgr.connect('a-1', { onError })
+      const close = () => fakeSockets.at(-1)!.ev.emit('connection.update', {
+        connection: 'close', lastDisconnect: { error: { output: { statusCode: 503 } } },
+      })
+      close()
+      close() // A duplicate close must not schedule another replacement.
+      vi.mocked(makeWASocket).mockImplementationOnce(() => { throw new Error('socket setup failed') })
+      await vi.advanceTimersByTimeAsync(2000)
+      for (let attempt = 1; attempt < 12; attempt++) {
+        await vi.advanceTimersToNextTimerAsync()
+        expect(fakeSockets).toHaveLength(attempt + 1)
+        close()
+      }
+      expect(onError).toHaveBeenCalledExactlyOnceWith('max_reconnect_attempts')
+      expect(mgr.getStatus('a-1')).toBeUndefined()
+      expect(vi.getTimerCount()).toBe(0)
+      expect(mockDeleteAuth).not.toHaveBeenCalled()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('backs off on consecutive failures and starts again at two seconds after open', async () => {
+    vi.useFakeTimers()
+    try {
+      const mgr = manager()
+      await mgr.connect('a-1')
+      fakeSockets[0].ev.emit('connection.update', { connection: 'close' })
+      await vi.advanceTimersByTimeAsync(2000)
+      fakeSockets[1].ev.emit('connection.update', { connection: 'close' })
+      await vi.advanceTimersByTimeAsync(3599)
+      expect(fakeSockets).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(1)
+      fakeSockets[2].ev.emit('connection.update', { connection: 'open' })
+      fakeSockets[2].ev.emit('connection.update', { connection: 'close' })
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(fakeSockets).toHaveLength(4)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('keeps a pending reconnect from reclaiming a replaced or stopped channel', async () => {
+    vi.useFakeTimers()
+    try {
+      const mgr = manager()
+      await mgr.connect('a-1')
+      fakeSockets[0].ev.emit('connection.update', { connection: 'close' })
+      let resumeSetup!: () => void
+      vi.mocked(fetchLatestBaileysVersion).mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => { resumeSetup = resolve })
+        return { version: [2, 3000, 0], isLatest: true }
+      })
+      await vi.advanceTimersByTimeAsync(2000)
+      const current = await mgr.connect('a-1')
+      resumeSetup()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(mgr.getStatus('a-1')).toBe(current)
+      expect(fakeSockets).toHaveLength(2)
+      fakeSockets[1].ev.emit('connection.update', { connection: 'close' })
+      await mgr.disconnectAll()
+      await vi.runAllTimersAsync()
+      expect(fakeSockets).toHaveLength(2)
+      expect(mgr.getStatus('a-1')).toBeUndefined()
+    } finally { vi.useRealTimers() }
   })
 })
 

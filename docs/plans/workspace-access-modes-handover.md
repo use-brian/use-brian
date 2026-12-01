@@ -88,7 +88,7 @@ Paths below are relative to `packages/api/src` unless stated otherwise.
 
 - Shopify production OAuth start/callback/manual routes, protected reconnect projection and UI use encrypted pending setup, bound nonce/session/workspace, exact account/root/permission consent, and transactional activation. Reconnect preserves saved bindings. Review evidence is reauthorized before disclosure and has server lifetimes capped by setup/session expiry; the UI subtracts elapsed request time.
 - Managed Shopify rotation persists a durable pre-exchange fence. Verification retries reuse encrypted returned credentials, never re-exchange a consumed refresh token. Lost responses require reviewed recovery. All real-store MCP paths use the durable coordinator, not generic refresh fallback. Slow verification/publication lifetime checks are covered.
-- `apps/app-web` includes protected migration progress/reviews, mode-aware shared chat/manual workflow creation, ready-Simple summaries/navigation, admin recovery, Shopify consent/reconnect, cache invalidation and `en`, `ja`, `zh-cn`, `zh` strings. Follow `apps/app-web/AGENTS.md` and the component map for further work.
+- `apps/app-web` includes mode-aware shared chat/manual workflow creation, admin scope review, Shopify consent/reconnect, cache invalidation and `en`, `ja`, `zh-cn`, `zh` strings. The API worker handles automatic setup completion. Follow `apps/app-web/AGENTS.md` and the component map for further work.
 
 ## Remaining work by lane
 

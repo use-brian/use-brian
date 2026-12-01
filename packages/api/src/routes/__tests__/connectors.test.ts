@@ -16,9 +16,10 @@ vi.mock('../../mcp/client.js', () => ({
   discoverMcpServer: (...a: unknown[]) => mockDiscover(...a),
 }))
 
-const mockListUsable = vi.fn().mockResolvedValue([])
-vi.mock('../../connectors/usable-connectors.js', () => ({
-  listUsableWorkspaceConnectors: (...a: unknown[]) => mockListUsable(...a),
+const mockReadScope = vi.fn()
+vi.mock('../../db/workspace-store.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../db/workspace-store.js')>(),
+  getWorkspaceMembershipWithReadScopeSystem: (...args: unknown[]) => mockReadScope(...args),
 }))
 
 import { connectorRoutes } from '../connectors.js'
@@ -71,6 +72,7 @@ function makeApp(userId?: string) {
     listForUser: vi.fn().mockResolvedValue([]),
     listByUser: vi.fn().mockResolvedValue([]),
     listByWorkspace: vi.fn().mockResolvedValue([]),
+    listForTargetSystem: vi.fn().mockResolvedValue([]),
     get: vi.fn().mockResolvedValue(instance()),
     createUserInstance: vi.fn().mockResolvedValue(instance()),
     update: vi.fn().mockResolvedValue(instance()),
@@ -109,7 +111,7 @@ function makeApp(userId?: string) {
   app.use('/api/connectors', connectorRoutes({
     connectorStore,
     connectorInstanceStore,
-    connectorGrantStore: {} as never,
+    connectorGrantStore: { listForTargetSystem: m.listForTargetSystem } as never,
     mcpSettingsStore: { getPolicy: m.getPolicy, setPolicy: m.setPolicy } as never,
     shopifyVerifyToken: m.shopifyVerifyToken,
   }))
@@ -192,7 +194,7 @@ describe('[COMP:api/connectors-route] /api/connectors', () => {
   })
 
   it('GET /?workspaceId classifies workspace-owned storage outside Personal', async () => {
-    const { app, listByUser } = makeApp('u1')
+    const { app, listByUser, listByWorkspace, listForTargetSystem } = makeApp('u1')
     const workspaceId = '22222222-2222-2222-2222-222222222222'
     const localInstance = instance({
       id: '33333333-3333-3333-3333-333333333333',
@@ -206,17 +208,22 @@ describe('[COMP:api/connectors-route] /api/connectors', () => {
     listByUser.mockResolvedValue([
       instance({ provider: 'gcal', label: 'Personal calendar' }),
     ])
-    mockListUsable.mockResolvedValue([
-      { instance: localInstance, source: 'team_native' },
-    ])
+    listByWorkspace.mockResolvedValue([localInstance])
+    mockReadScope.mockResolvedValueOnce({
+      role: 'member', clearance: 'internal',
+      departmentAccess: {
+        principal: { kind: 'user', id: 'u1' },
+        snapshot: { workspaceId, base: { 'user:u1': 'internal' }, edges: [] },
+      },
+    })
 
     const res = await request(app).get(`/api/connectors?workspaceId=${workspaceId}`)
 
     expect(res.status).toBe(200)
-    expect(mockListUsable).toHaveBeenCalledWith(expect.objectContaining({
-      userId: 'u1',
-      workspaceId,
-    }))
+    expect(listByUser.mock.calls).toEqual([['u1', 'u1']])
+    expect(listByWorkspace).toHaveBeenCalledWith('u1', workspaceId)
+    expect(listForTargetSystem).toHaveBeenCalledWith('workspace', workspaceId)
+    expect(mockReadScope).toHaveBeenCalledWith('u1', workspaceId)
     const rows = res.body.connectors as Array<Record<string, unknown>>
     expect(rows.find((row) => row.connectorInstanceId === localInstance.id)).toMatchObject({
       id: 'local',
@@ -234,7 +241,7 @@ describe('[COMP:api/connectors-route] /api/connectors', () => {
 
     expect(res.status).toBe(400)
     expect(res.body.error).toBe('Invalid workspaceId')
-    expect(mockListUsable).not.toHaveBeenCalled()
+    expect(mockReadScope).not.toHaveBeenCalled()
   })
 
   it('GET / hides internal WhatsApp channel instances', async () => {

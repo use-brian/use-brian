@@ -227,6 +227,18 @@ describe("[COMP:app-web/chat-transcript] group-chat timeline metadata", () => {
     expect(meta[1].startsGroup).toBe(false);
   });
 
+  it("groups restricted rows without their stored sender attribution", () => {
+    const base = new Date(2026, 7, 6, 10, 0);
+    const meta = computeTranscriptRowMeta([
+      msg({ timestamp: base, role: "assistant", senderAssistantId: "a-1" }),
+      msg({ timestamp: base, role: "assistant", senderAssistantId: "a-1", historyUnavailable: true }),
+      msg({ timestamp: base, role: "assistant", publishedSenderName: "Brian", historyUnavailable: true }),
+      msg({ timestamp: base, senderName: "Alice", historyUnavailable: true }),
+      msg({ timestamp: base, senderName: "Alice" }),
+    ]);
+    expect(meta.map((row) => row.startsGroup)).toEqual([true, true, false, true, true]);
+  });
+
   it("never draws a separator off an unparseable timestamp", () => {
     const meta = computeTranscriptRowMeta([
       msg({ timestamp: new Date(NaN) }),

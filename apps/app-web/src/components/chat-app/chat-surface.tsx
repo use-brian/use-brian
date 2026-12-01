@@ -3168,16 +3168,8 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     remoteActive &&
     !!activeSessionId;
 
-  const displayTimeline = useMemo(() => (chat.state.messages as SurfaceMessage[]).map((message, canonicalIndex) => ({
-    historicalDisplayOnly: message.historyUnavailable === true, message, canonicalIndex,
-    row: { id: message.id, role: message.role, timestamp: Number.isNaN(message.timestamp.getTime()) ? "" : message.timestamp.toISOString(), sequence: canonicalIndex + 1,
-      available: false, text: null },
-  })), [chat.state.messages]);
-  // Group the visible conversation, including owner-readable historical replies.
-  // Canonical indexes still address only actionable/currently admitted messages.
-  const transcriptMeta = useMemo(() => computeTranscriptRowMeta(displayTimeline.map(entry =>
-    entry.historicalDisplayOnly ? { role: entry.row.role, timestamp: new Date(entry.row.timestamp) } : entry.message)),
-    [displayTimeline]);
+  const transcriptMessages = chat.state.messages as SurfaceMessage[];
+  const transcriptMeta = useMemo(() => computeTranscriptRowMeta(transcriptMessages), [transcriptMessages]);
 
   /** The typing indicator's line: one named typist, two named, or several. */
   const typingLabel = useMemo(() => {
@@ -4078,7 +4070,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                 }
               }}
             />}
-            {displayTimeline.length === 0 &&
+            {transcriptMessages.length === 0 &&
               !(activeSessionId && historyRecoverySessionId === activeSessionId) &&
               !chat.state.isStreaming &&
               !remoteActive &&
@@ -4105,18 +4097,18 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                   {panePolicy.post ? t.sharedTranscriptEmpty : t.transcriptEmpty}
                 </p>
               ))}
-            {displayTimeline.map((entry, displayIndex) => {
-              const meta = transcriptMeta[displayIndex];
-              if (entry.historicalDisplayOnly) return <Fragment key={`display-${entry.row.id}`}>
+            {transcriptMessages.map((m, messageIndex) => {
+              const meta = transcriptMeta[messageIndex];
+              if (m.historyUnavailable) return <Fragment key={`display-${m.id}`}>
                 {meta?.daySeparator && <div className="flex items-center justify-center" role="separator">
                   <span className="rounded-full bg-muted px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
                     {formatTranscriptDayLabel(meta.daySeparator, new Date(), locale, { today: t.dayToday, yesterday: t.dayYesterday })}
                   </span>
                 </div>}
-                <ChatDisplayHistoryRow row={entry.row} meta={meta} avatar={avatarFor(null)}
-                  authorName={entry.row.role === "assistant" ? assistantNameFor(null) ?? undefined : undefined} />
+                <ChatDisplayHistoryRow row={{ role: m.role, timestamp: Number.isNaN(m.timestamp.getTime()) ? "" : m.timestamp.toISOString(),
+                  available: false, text: null }} meta={meta} avatar={avatarFor(null)}
+                  authorName={m.role === "assistant" ? assistantNameFor(null) ?? undefined : undefined} />
               </Fragment>;
-              const { message: m, canonicalIndex: messageIndex } = entry;
               const timeKnown = !Number.isNaN(m.timestamp.getTime());
               // Day separator — a centered chip whenever the local calendar
               // day turns over, the group-chat timeline anchor.

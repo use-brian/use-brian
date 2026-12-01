@@ -59,14 +59,14 @@ export function parseConversationRecord(raw:unknown,selection:ConversationRecord
  if(value.source.workspaceId!==selection.workspaceId||manifest.afterSequence!==selection.afterSequence
   ||manifest.throughSequence!==selection.throughSequence||manifest.topicThroughSequence!==selection.topicThroughSequence
   ||manifest.rowCount!==value.rows.length||manifest.annotationCount!==value.annotations.length)changed()
- const ids=new Map<string,number>();let previous=selection.afterSequence
+ const ids=new Map<string,{sequence:number;role:string}>();let previous=selection.afterSequence
  for(const row of value.rows){
   if(row.sessionId!==selection.sessionId||row.sequenceNum<=previous||row.sequenceNum>selection.throughSequence||ids.has(row.id))changed()
-  ids.set(row.id,row.sequenceNum);previous=row.sequenceNum
+  ids.set(row.id,{sequence:row.sequenceNum,role:row.role});previous=row.sequenceNum
  }
  const annotations=new Map<string,z.infer<typeof annotationSchema>>();previous=0
  for(const annotation of value.annotations){
-  if(ids.get(annotation.id)!==annotation.sequenceNum||annotation.sequenceNum<=previous
+  if(ids.get(annotation.id)?.sequence!==annotation.sequenceNum||annotation.sequenceNum<=previous
    ||annotation.sequenceNum>selection.topicThroughSequence||annotations.has(annotation.id))changed()
   annotations.set(annotation.id,annotation);previous=annotation.sequenceNum
  }
@@ -80,7 +80,7 @@ export function parseConversationRecord(raw:unknown,selection:ConversationRecord
    topicConfidence:annotation?.topicConfidence??null},[source])]
  })
  const record=Object.freeze({source,rows:bindScopeSources(rows,[source]),generation:value.generation,dataRevision:value.dataRevision,manifest})
- recordSelection.set(record,new Map(value.rows.map(row=>[row.id,{sequence:row.sequenceNum,role:row.role}])))
+ recordSelection.set(record,ids)
  return record
 }
 

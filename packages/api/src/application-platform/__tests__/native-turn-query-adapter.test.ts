@@ -30,6 +30,18 @@ describe('[COMP:api/native-turn-frame] canonical conversation capture',()=>{
   await expect(captureConversationQuery(f.client,workspaceId,selection)).rejects.toBe(refusal)
   expect(f.query).toHaveBeenCalledTimes(1)
  })
+ it('identifies a timed-out capture without retrying or accepting a provider imitation', async () => {
+  const message = 'canceling statement due to statement timeout'
+  const timeout = Object.assign(new pg.DatabaseError(message, 0, 'error'), {code: '57014'})
+  const f = connection(timeout)
+  await expect(captureConversationQuery(f.client, workspaceId, selection)).rejects.toMatchObject({
+   name: 'ContextVerificationUnavailableError', verificationPhase: 'conversation_history_capture',
+   verificationFailure: 'statement_timeout', cause: timeout,
+  })
+  expect(f.query).toHaveBeenCalledTimes(1)
+  const imitation = Object.assign(new Error(message), {code: '57014'})
+  await expect(captureConversationQuery(connection(imitation).client, workspaceId, selection)).rejects.toBe(imitation)
+ })
  it.each([
   ['full', (client:Pick<PoolClient,'query'>)=>captureConversationQuery(client,workspaceId,selection)],
   ['topic-only', (client:Pick<PoolClient,'query'>)=>captureSessionTopics(client,workspaceId,selection.sessionId,selection.topicThroughSequence)],

@@ -64,7 +64,7 @@ import { z } from 'zod'
 import { createDrawingTools } from './drawing-tools.js'
 import type { DrawingAction, DrawingEditResult } from '@use-brian/shared/drawing'
 import { stripFollowUps } from '@use-brian/shared'
-import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
+import type { Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { buildDrawingAwareTool as buildTool } from './drawing-result.js'
 import { formatToolError } from '@use-brian/agent-runtime/engine/tool-executor.js'
 import type { CrmStore } from '../crm/types.js'
@@ -90,6 +90,7 @@ import { normalizeMarkdownBlocks, normalizeMarkdownOps, markdownToBlocks } from 
 import { pageToMarkdown } from './to-markdown.js'
 import { buildOutline, computePatchDelta } from './outline.js'
 import { buildUndoEntry, type UndoEntry } from './undo.js'
+import { moveBlocksToSubPage, subPageMoveSchema, type SubPageMoveGuard } from './sub-page-move.js'
 import { emptyPage } from './page-types.js'
 import type {
   Block,
@@ -216,6 +217,7 @@ export type DocPageStore = {
     nextPage: Page
     /** Undo payload (inverse ops + metadata) for `last_undo` JSONB. */
     undo: UndoEntry
+    moveGuard?: SubPageMoveGuard
   }): Promise<{ newVersion: number } | null>
 }
 
@@ -250,6 +252,8 @@ export type DocGateway = {
     userId: string
     pageId: string
     ops: Op[]
+    moveGuard?: SubPageMoveGuard
+    moveContext?: ToolContext
   }): Promise<
     | {
         idMap: Record<string, string>
@@ -500,6 +504,7 @@ const createSubPageInputSchema = z.object({
     .max(512)
     .describe('Title of the new sub-page. Also used as its sidebar name.'),
   icon: iconInputSchema.optional(),
+  move: subPageMoveSchema.optional().describe('Move existing parent blocks exactly, then replace them with a link at the requested position. Use instead of page when extracting existing content.'),
   page: liftedPageSchema
     .optional()
     .describe(
@@ -737,6 +742,16 @@ export function createPatchPageTool(deps: DocToolDeps): Tool {
       // before validation/application — the model can append it when a
       // chip-enabled chat surface drives the edit; it's never page content.
       const sanitized = sanitizeOpsFollowups(input.ops)
+      // A link to a child produced by this edit plus removal of parent
+      // blocks is a cross-Page extraction. Generic per-block patches have
+      // no destination receipt and may partially apply on the live writer.
+      if (sanitized.some(op => op.op === 'delete') && sanitized.some(op =>
+        op.op === 'add' && op.block.kind === 'child_page' && deps.turnCreatedPageIds?.has(op.block.childPageId))) {
+        return {
+          isError: true,
+          data: 'Use createSubPage with move, the original parent block IDs, version and link position to extract content. The parent has not been changed.',
+        }
+      }
 
       // 1. Load the current page.
       const current = await deps.docPageStore.getVersionedPage(
@@ -1721,6 +1736,7 @@ export function createCreateSubPageTool(deps: DocToolDeps): Tool {
     description:
       'Create a new page NESTED UNDER an existing doc page — the Notion sub-page primitive. ' +
       'Use this when the user wants a child page filed under the validated Page currently in scope (open or pinned), e.g. "add a sub-page for Q3 planning" or "break this section out into its own page". ' +
+      'For an existing section or other existing content, pass move with its block IDs, parent version and the desired link position. This copies the exact content and replaces the source blocks with a link in one checked operation. Do not reconstruct or separately delete the source blocks. ' +
       'When the server supplies a validated Page anchor, the child is always filed under that Page (or under a Page created earlier in this same edit), even if an older parent id appears in conversation history. ' +
       '\n\n' +
       'The new page shows up indented under its parent in the sidebar tree. Nesting is recorded on the page itself (its `nest_parent_id`), so you do NOT need to also add a block to the parent — though you may insert a `child_page` block (`{ kind: "child_page", id, childPageId }`) into the parent via `patchPage` if you also want an inline clickable link to the sub-page in the parent\'s body. ' +
@@ -1765,6 +1781,7 @@ export function createCreateSubPageTool(deps: DocToolDeps): Tool {
       }
 
       const title = input.title
+      if (input.move && input.page) return { data: 'Supply move for existing blocks or page for new content.', isError: true }
       const page: Page = input.page ?? emptyPage
 
       // Default the legacy entity/viewType columns from the first data
@@ -1778,7 +1795,10 @@ export function createCreateSubPageTool(deps: DocToolDeps): Tool {
         : ({ entity: 'tasks', viewType: 'table' } as BindingConfig)
 
       try {
-        const draft = await deps.savedViewStore.createDraft({
+        const moved = input.move
+          ? await moveBlocksToSubPage(deps, context, parent, title, input.move, input.icon)
+          : null
+        const draft = moved?.child ?? await deps.savedViewStore.createDraft({
           userId: context.userId,
           workspaceId: context.workspaceId!,
           // Assistant-authored — see PageWriteActor (page self-loop guard).
@@ -1803,14 +1823,14 @@ export function createCreateSubPageTool(deps: DocToolDeps): Tool {
         })
 
         const versionedPage: VersionedPage = {
-          blocks: page.blocks,
-          version: 1,
-          title,
+          blocks: moved?.document.page.blocks ?? draft.page?.blocks ?? [],
+          version: moved?.document.version ?? 1,
+          title: moved?.document.title ?? draft.name,
         }
         const outline: Outline = buildOutline(versionedPage, {
           pageId: draft.id,
-          pageVersion: 1,
-          title,
+          pageVersion: versionedPage.version,
+          title: versionedPage.title,
         })
 
         // Register the freshly-minted sub-page so a same-turn `patchPage` to it
@@ -1829,7 +1849,7 @@ export function createCreateSubPageTool(deps: DocToolDeps): Tool {
           data: {
             kind: 'doc_sub_page' as const,
             pageId: draft.id,
-            version: 1,
+            version: versionedPage.version,
             outline,
           },
         }

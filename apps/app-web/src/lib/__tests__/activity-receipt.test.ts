@@ -258,6 +258,17 @@ describe("[COMP:app-web/activity-receipt] terminalFailureIds", () => {
     input: { server: "shopify", tool },
   });
 
+  it("keeps distinct web requests separate when identifying retries", () => {
+    const read = (id: string, path: string, workerId = "w"): ToolUsed => ({
+      id, workerId, name: "urlReader", status: "retried", input: { url: "https://example.org/" + path },
+    });
+    const search = (id: string, query: string): ToolUsed => ({
+      id, name: "webSearch", status: "retried", input: { query },
+    });
+    expect(terminalFailureIds([read("1", "a"), read("2", "b"), read("3", "a"), read("4", "b", "other"),
+      search("5", "topic one"), search("6", "topic two")])).toEqual(new Set(["2", "3", "4", "5", "6"]));
+  });
+
   it("marks an errored call Failed only when no later call of the same tool followed", () => {
     const failed = terminalFailureIds([
       call("c1", "shopifyListOrders", "retried"), // followed by c2 → Retried

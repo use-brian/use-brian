@@ -98,10 +98,18 @@ export async function readVerifiedChannelEnvelope(address: ChannelRecordAddress,
 /** Intersect the retained conversation record with the provider's existing
  * history projection. This does not authorize any independent source. */
 export async function readVerifiedChannelRecordIds(address: ChannelRecordAddress, version: string, candidateIds: readonly string[]) {
-  const result = await query<{ ids: string[] }>(`SELECT ARRAY(SELECT m.id FROM public.session_messages candidate
-    CROSS JOIN LATERAL public.conversation_record_rows(bound.envelope,candidate.sequence_num-1,candidate.sequence_num,
-      legacy.allowed,$6,false) m
-    WHERE candidate.session_id=(bound.envelope).session_id AND candidate.id=ANY($10::uuid[]) AND m.id=candidate.id) AS ids
+  const result = await query<{ ids: string[] }>(`SELECT ARRAY(
+    WITH candidates AS MATERIALIZED (
+      SELECT id,sequence_num FROM public.session_messages
+      WHERE session_id=(bound.envelope).session_id AND id=ANY($10::uuid[])
+    ), ranges AS (
+      SELECT range_agg(int8range(sequence_num::bigint, sequence_num::bigint + 1)) AS slots FROM candidates
+    )
+    SELECT m.id FROM ranges CROSS JOIN LATERAL unnest(ranges.slots) span(bounds)
+    CROSS JOIN LATERAL public.conversation_record_rows(bound.envelope,
+      (lower(span.bounds) - 1)::int, (upper(span.bounds) - 1)::int, legacy.allowed, $6, false) m
+    JOIN candidates ON candidates.id=m.id
+  ) AS ids
     FROM (${addressedEnvelope}) bound
     JOIN public.sessions s ON s.id=(bound.envelope).session_id
     CROSS JOIN LATERAL (SELECT CASE WHEN (bound.envelope).visibility='private_by_kind' THEN

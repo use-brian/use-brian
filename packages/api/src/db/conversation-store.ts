@@ -14,6 +14,7 @@ import {commitTransaction,getPool,rollbackAndRelease} from './client.js'
 import {bufferedWebPublicationDescriptor,recordTurnCompletion,bindTurnCompletion,verifyTurnCompletionReceipt,type BufferedWebPublication,type TurnCompletionBinding} from './conversation-publication-recovery.js'
 import {bufferedTerminalCandidate,acceptCommittedTerminalPublication,type BoundBufferedTerminalCommand} from '../turn/terminal-publication.js'
 import {admitModelInput} from '../context-scope/admission.js'
+import {contextVerificationUnavailable} from '../context-scope/delivery-failure.js'
 import {admitVerifiedSharedRoomResumeEvidence} from '../context-scope/native-invocation-evidence.js'
 import type {AccessCeiling} from '@use-brian/agent-runtime/security/access-ceiling.js'
 import {boundScopeSource} from '@use-brian/agent-runtime/security/source-evidence.js'
@@ -66,8 +67,13 @@ async function captureConversationValue(client:Pick<PoolClient,'query'>,workspac
  try{
   return (await client.query<{value:unknown}>(sql,[...args])).rows[0]?.value
  }catch(error){
-  if(error instanceof pg.DatabaseError&&error.code==='42501'&&error.routine==='exec_stmt_raise'
-   &&error.message==='scope_ancestry_unavailable')throw new ConversationHistoryUnavailableError(error)
+  if(error instanceof pg.DatabaseError){
+   if(error.code==='42501'&&error.routine==='exec_stmt_raise'&&error.message==='scope_ancestry_unavailable'){
+    throw new ConversationHistoryUnavailableError(error)
+   }
+   const interrupted=contextVerificationUnavailable(error,'conversation_history_capture')
+   if(interrupted)throw interrupted
+  }
   throw error
  }
 }

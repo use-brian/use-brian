@@ -5,7 +5,6 @@ vi.mock("@/lib/auth-fetch", () => ({ authFetch: vi.fn() }));
 
 import { authFetch } from "@/lib/auth-fetch";
 import {
-  getContextExplanation,
   updateConnectorContext,
   updateContextProject,
 } from "../context-scopes";
@@ -28,20 +27,6 @@ describe("[COMP:app-web/context-scope] registry and binding SDK", () => {
     const [url, init] = mockAuthFetch.mock.calls[0] as [string, RequestInit];
     expect(url).toContain("/workspaces/workspace-1/projects/project-1");
     expect(init.method).toBe("PATCH");
-  });
-
-  it("requests an explainable access path for a selected Team", async () => {
-    mockAuthFetch.mockResolvedValueOnce(json({
-      memberTeams: [],
-      assistant: null,
-      activeTeam: { id: "team-1", name: "Finance" },
-      activeProject: null,
-      effective: { teamIds: ["team-1"], projectIds: [], teamUniverse: false, projectUniverse: true },
-      rule: "intersection",
-    }));
-    const result = await getContextExplanation("workspace-1", { groupId: "team-1" });
-    expect(result.activeTeam?.name).toBe("Finance");
-    expect(mockAuthFetch.mock.calls[0][0]).toContain("context/explain?groupId=team-1");
   });
 
   it("binds a connector exposure without sending raw compartment keys", async () => {

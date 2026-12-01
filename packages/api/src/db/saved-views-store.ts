@@ -25,10 +25,12 @@ import type {
   PageTreeNeighborhood,
 } from '@use-brian/core/doc/page-tree-context.js'
 import type { Page } from '@use-brian/core/views/blocks.js'
+import { isDeepStrictEqual } from 'node:util'
 import type {
   BindingConfig,
   CreateDraftInput,
   NameOrigin,
+  PageSiblingAnchor,
   SavedView,
   SavedViewListFilters,
   SavedViewListRow,
@@ -301,10 +303,34 @@ function requireTreeIds(expected: string[], actual: string[], locked?: Set<strin
 
 type TreeRow = {
   id: string; workspaceId: string; name: string; nestParentId: string | null
-  position: number; teamspaceId: string | null; projectId: string | null
+  position: number; teamspaceId: string | null; projectId: string | null; sharedProjectId: string | null
+  updatedAt: Date
 }
 const TREE_SELECT = `id, workspace_id AS "workspaceId", name,
-  nest_parent_id AS "nestParentId", position, teamspace_id AS "teamspaceId", project_id AS "projectId"`
+  nest_parent_id AS "nestParentId", position, teamspace_id AS "teamspaceId", project_id AS "projectId",
+  shared_project_id AS "sharedProjectId", updated_at AS "updatedAt"`
+
+/** Resolve an insertion against the same live ordering as the displayed tree. */
+function anchoredOrder(siblings: TreeRow[], moving: TreeRow, anchor: PageSiblingAnchor) {
+  siblings.sort((a, b) => a.position - b.position
+    || b.updatedAt.getTime() - a.updatedAt.getTime() || a.id.localeCompare(b.id))
+  const index = siblings.findIndex(row => row.id === anchor.id)
+  if (index < 0) throw new Error(TREE_REFUSAL)
+  const insertion = anchor.side === 'after' ? index + 1 : index
+  siblings.splice(insertion, 0, moving)
+  const shifts = siblings.flatMap((row, index) =>
+    row.id !== moving.id && row.position !== index ? [{ id: row.id, position: index }] : [])
+  return { insertion, shifts }
+}
+
+async function writeSiblingPositions(client: PoolClient, changes: { id: string; position: number }[], locked: Set<string>) {
+  if (!changes.length) return
+  const ids = changes.map(row => row.id)
+  const result = await client.query<{ id: string }>(`UPDATE saved_views sv SET position=dest.position
+    FROM unnest($1::uuid[], $2::int[]) AS dest(id, position)
+    WHERE sv.id=dest.id RETURNING sv.id`, [ids, changes.map(row => row.position)])
+  requireTreeIds(ids, result.rows.map(row => row.id), locked)
+}
 
 async function lockTreeChanges(client: PoolClient, ids: string[]): Promise<Set<string>> {
   const locked = await client.query<{ id: string }>(
@@ -610,12 +636,14 @@ export function createDbSavedViewStore(
       // Snapshot the genesis prompt (migration 231). Trim + cap so a pasted
       // wall of text can't bloat the page row — the History card only previews
       // it. Empty / whitespace-only → NULL (no origin entry shown).
-      const originPromptValue = originPrompt?.trim().slice(0, 2000) || null
+      const moving = options?.provenance.kind === 'page-block-move'
+      const originPromptValue = moving ? null : originPrompt?.trim().slice(0, 2000) || null
       // Born auto-title-eligible unless the caller already supplied a real
       // title (renderPage/createSubPage pass 'user'). Migration 218.
       const origin: NameOrigin = nameOrigin ?? 'placeholder'
       let replay = false
-      const result = await withPagePlacement(workspaceId, userId, { teamspaceId, projectId, nestParentId, ...(sharedProjectId !== undefined ? { sharedProjectId } : {}) }, async (client, placement) => {
+      const result = await withPagePlacement(workspaceId, userId, { teamspaceId, projectId, nestParentId, ...(sharedProjectId !== undefined ? { sharedProjectId } : {}) }, async (client, placement, source) => {
+        if (moving && (!source || !isDeepStrictEqual(source.page, page))) throw new Error('Canonical move source changed before the copy.')
         const privateProof = options?.provenance.kind === 'research-private' ? options.provenance : null
         if (privateProof) {
           if (id !== privateProof.pageId || !(await readResearchDefaultPageSource(client, { userId,workspaceId,activityId:privateProof.activityId,requestMessageId:privateProof.requestMessageId,pageId:privateProof.pageId })).private) throw researchSourceUnavailable()
@@ -676,7 +704,7 @@ export function createDbSavedViewStore(
           entity,
           viewType,
           JSON.stringify(binding),
-          JSON.stringify(page),
+          JSON.stringify(source?.page ?? page),
           nestParentId ?? null,
           icon ?? null,
           originPromptValue,
@@ -819,7 +847,7 @@ export function createDbSavedViewStore(
 
     // ── Doc page-tree (migration 210) ──────────────────────────────
 
-    async reparent(userId, id, newNestParentId, position, writtenBy, teamspaceId, projectId, contextMoveConfirmed) {
+    async reparent(userId, id, newNestParentId, position, writtenBy, teamspaceId, projectId, contextMoveConfirmed, siblingAnchor) {
       const client = await getAppPool().connect()
       try {
         await client.query('BEGIN')
@@ -860,12 +888,18 @@ export function createDbSavedViewStore(
           if (reparentWouldCycle(id, newNestParentId, parentId => rows.get(parentId)?.nestParentId)) throw new Error(TREE_REFUSAL)
           const affected = new Set([id])
           const siblings = related.rows.filter(row => row.id !== id && row.nestParentId === newNestParentId
-            && (newNestParentId !== null || row.teamspaceId === destTeamspaceId))
-          const projected = siblings.map(row => ({ id: row.id, position: row.position >= position ? row.position + 1 : row.position }))
-          for (const row of siblings) if (row.position >= position) affected.add(row.id)
-          projected.push({ id, position })
-          projected.sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-          projected.forEach((row, index) => { if (row.position !== index) affected.add(row.id) })
+            && (newNestParentId !== null || row.teamspaceId === destTeamspaceId)
+            && (!siblingAnchor || row.sharedProjectId === root.sharedProjectId))
+          const order = siblingAnchor ? anchoredOrder(siblings, root, siblingAnchor) : null
+          if (order) {
+            for (const row of order.shifts) affected.add(row.id)
+          } else {
+            const projected = siblings.map(row => ({ id: row.id, position: row.position >= position ? row.position + 1 : row.position }))
+            for (const row of siblings) if (row.position >= position) affected.add(row.id)
+            projected.push({ id, position })
+            projected.sort((a, b) => a.position - b.position || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+            projected.forEach((row, index) => { if (row.position !== index) affected.add(row.id) })
+          }
           if (contextChanged) {
             const descendants = new Set([id])
             let changed = true
@@ -877,23 +911,34 @@ export function createDbSavedViewStore(
             }
             for (const descendant of descendants) affected.add(descendant)
           }
-          return { root, destTeamspaceId, destProjectId, contextChanged, affected: [...affected] }
+          return { root, destTeamspaceId, destProjectId, contextChanged, order, affected: [...affected] }
         }
 
         const before = await plan(), locked = await lockTreeChanges(client, before.affected)
         const current = await plan()
         requireTreeIds(before.affected, current.affected, locked)
+        const { order } = current
+        const movedPosition = order?.insertion ?? position
+        if (order && !order.shifts.length && current.root.nestParentId === newNestParentId
+          && !current.contextChanged && current.root.position === movedPosition) {
+          await client.query('COMMIT')
+          return true
+        }
         await client.query("SELECT set_config('app.page_event_moved_id',$1,true)", [id])
-        const gapParams = [newNestParentId, id, position, workspaceId, current.destTeamspaceId]
-        const gapWhere = `nest_parent_id IS NOT DISTINCT FROM $1 AND id<>$2 AND position>=$3
-          AND workspace_id=$4 AND ($1::uuid IS NOT NULL OR teamspace_id IS NOT DISTINCT FROM $5::uuid)`
-        const gap = (await client.query<{ id: string }>(`SELECT id FROM saved_views WHERE ${gapWhere}`, gapParams)).rows.map(row => row.id)
-        requireTreeIds(gap, gap, locked)
-        const shifted = await client.query<{ id: string }>(`UPDATE saved_views SET position=position+1 WHERE ${gapWhere} RETURNING id`, gapParams)
-        requireTreeIds(gap, shifted.rows.map(row => row.id), locked)
+        if (order) {
+          await writeSiblingPositions(client, order.shifts, locked)
+        } else {
+          const gapParams = [newNestParentId, id, position, workspaceId, current.destTeamspaceId]
+          const gapWhere = `nest_parent_id IS NOT DISTINCT FROM $1 AND id<>$2 AND position>=$3
+            AND workspace_id=$4 AND ($1::uuid IS NOT NULL OR teamspace_id IS NOT DISTINCT FROM $5::uuid)`
+          const gap = (await client.query<{ id: string }>(`SELECT id FROM saved_views WHERE ${gapWhere}`, gapParams)).rows.map(row => row.id)
+          requireTreeIds(gap, gap, locked)
+          const shifted = await client.query<{ id: string }>(`UPDATE saved_views SET position=position+1 WHERE ${gapWhere} RETURNING id`, gapParams)
+          requireTreeIds(gap, shifted.rows.map(row => row.id), locked)
+        }
         const moved = await client.query<{ id: string }>(`UPDATE saved_views
           SET nest_parent_id=$1,position=$2,teamspace_id=$4,project_id=$5 WHERE id=$3 RETURNING id`,
-        [newNestParentId, position, id, current.destTeamspaceId, current.destProjectId])
+        [newNestParentId, movedPosition, id, current.destTeamspaceId, current.destProjectId])
         requireTreeIds([id], moved.rows.map(row => row.id), locked)
 
         if (current.contextChanged) {
@@ -909,18 +954,20 @@ export function createDbSavedViewStore(
           requireTreeIds(expected, propagated.rows.map(row => row.id), locked)
         }
 
-        const ordered = `WITH ordered AS (
-          SELECT id,ROW_NUMBER() OVER(ORDER BY position ASC,id ASC)-1 AS rn FROM saved_views
-          WHERE nest_parent_id IS NOT DISTINCT FROM $1 AND workspace_id=$2
-            AND ($1::uuid IS NOT NULL OR teamspace_id IS NOT DISTINCT FROM $3::uuid)
-        )`
-        const orderParams = [newNestParentId, workspaceId, current.destTeamspaceId]
-        const expectedOrder = (await client.query<{ id: string }>(`${ordered} SELECT sv.id FROM saved_views sv
-          JOIN ordered ON sv.id=ordered.id WHERE sv.position<>ordered.rn`, orderParams)).rows.map(row => row.id)
-        requireTreeIds(expectedOrder, expectedOrder, locked)
-        const normalized = await client.query<{ id: string }>(`${ordered} UPDATE saved_views sv
-          SET position=ordered.rn FROM ordered WHERE sv.id=ordered.id AND sv.position<>ordered.rn RETURNING sv.id`, orderParams)
-        requireTreeIds(expectedOrder, normalized.rows.map(row => row.id), locked)
+        if (!order) {
+          const ordered = `WITH ordered AS (
+            SELECT id,ROW_NUMBER() OVER(ORDER BY position ASC,id ASC)-1 AS rn FROM saved_views
+            WHERE nest_parent_id IS NOT DISTINCT FROM $1 AND workspace_id=$2
+              AND ($1::uuid IS NOT NULL OR teamspace_id IS NOT DISTINCT FROM $3::uuid)
+          )`
+          const orderParams = [newNestParentId, workspaceId, current.destTeamspaceId]
+          const expectedOrder = (await client.query<{ id: string }>(`${ordered} SELECT sv.id FROM saved_views sv
+            JOIN ordered ON sv.id=ordered.id WHERE sv.position<>ordered.rn`, orderParams)).rows.map(row => row.id)
+          requireTreeIds(expectedOrder, expectedOrder, locked)
+          const normalized = await client.query<{ id: string }>(`${ordered} UPDATE saved_views sv
+            SET position=ordered.rn FROM ordered WHERE sv.id=ordered.id AND sv.position<>ordered.rn RETURNING sv.id`, orderParams)
+          requireTreeIds(expectedOrder, normalized.rows.map(row => row.id), locked)
+        }
         const eventRow = (await client.query<{ pageEventRevision: string }>(
           'SELECT page_event_revision AS "pageEventRevision" FROM saved_views WHERE id=$1', [id])).rows[0]
         if (!eventRow) throw new Error(TREE_REFUSAL)

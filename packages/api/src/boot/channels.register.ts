@@ -152,7 +152,7 @@ export async function registerChannels(scope: ChannelsScope) {
         ingestCharge: ports.ingestCharge,
         scheduledBatching: ports.whatsappScheduledBatching,
         // D4: an un-triggered message in a bound group is a room post.
-        postPassive: async ({ ctx: channel, input, postNotice }) => {
+        postPassive: async ({ ctx: channel, input }) => {
           if (!channel.assistantId || !input.isGroup || !input.text.trim()) return
           const integration = await integrationStore.getByChannelForWebhook(input.channelId, 'whatsapp')
           if (!integration) return
@@ -174,7 +174,6 @@ export async function registerChannels(scope: ChannelsScope) {
             senderName: input.senderName ?? null,
             text: input.text,
             channelMessageId: input.messageId,
-            postNotice,
           })
         },
         runPipeline: async ({ ctx: channel, input, hooks, abortController }) => {

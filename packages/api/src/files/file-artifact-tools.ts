@@ -8,8 +8,8 @@
 // `fileId` IS a model input (uuid) — manifests hand the artifact id to the
 // model in-transcript, unlike the synthesis loop's closure-pinned recording
 // tool. The actor is built per call from the ToolContext (chat threads
-// clearance directly; the callee executor threads resolveReadCeilingsSystem
-// output), so every read is ceiling-correct on every injection path.
+// the resolved turn scope directly, and the callee executor builds its own),
+// so every read carries the current scope on every injection path.
 //
 // Registered ONCE in the boot base toolset beside readFileContent, so chat,
 // the callee/inter-assistant executor, and workflows all get it by
