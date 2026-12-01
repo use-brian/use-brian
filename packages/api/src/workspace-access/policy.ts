@@ -53,25 +53,3 @@ export function assertApproveReadRequest(input: {
   if (input.beneficiaryKind==='team' || input.expiresAt===null) throw new WorkspaceAccessError('admin_approval_required')
   if (input.expiresAt.getTime()-input.startsAt.getTime()>MAX_DELEGATED_GRANT_DAYS*DAY_MS) throw new WorkspaceAccessError('admin_approval_required')
 }
-
-export type ReadGrant = {
-  beneficiaryKind:'member'|'team';beneficiaryId:string;targetCompartment:string
-  startsAt:Date;expiresAt:Date|null;revokedAt:Date|null;targetActive:boolean
-}
-
-/** Only a human's read projection consumes these grants. Never feed the result
- * into a mutation predicate or an assistant principal's own audience bundle. */
-export function resolveGrantedReadCompartments(input: {
-  base:readonly string[]|null;userId:string;directTeamIds:ReadonlySet<string>;grants:readonly ReadGrant[];now:Date
-}): {compartments:string[]|null;earliestExpiry:Date|null} {
-  const result = new Set(input.base ?? [])
-  let earliestExpiry:Date|null=null
-  for(const grant of input.grants) {
-    if (grant.revokedAt || !grant.targetActive || grant.startsAt>input.now || (grant.expiresAt && grant.expiresAt<=input.now))continue
-    const beneficiary=grant.beneficiaryKind==='member'?grant.beneficiaryId===input.userId:input.directTeamIds.has(grant.beneficiaryId)
-    if(!beneficiary)continue
-    result.add(grant.targetCompartment)
-    if(grant.expiresAt && (!earliestExpiry || grant.expiresAt<earliestExpiry))earliestExpiry=grant.expiresAt
-  }
-  return {compartments:input.base===null?null:[...result].sort(),earliestExpiry}
-}

@@ -49,7 +49,7 @@ export type WhatsappByonRuntimeDeps = {
   ingestCharge?: (episode: { id: string; workspaceId: string; sourceKind: string; createdByUserId: string }) => Promise<void>
   scheduledBatching?: boolean
   /** An un-triggered group message: a room post when the group is bound (D4). */
-  postPassive?: (args: { ctx: BotChannelContext; input: WhatsappBotInput; postNotice: (text: string) => Promise<void> }) => Promise<void>
+  postPassive?: (args: { ctx: BotChannelContext; input: WhatsappBotInput }) => Promise<void>
   runPipeline: (args: {
     ctx: BotChannelContext
     input: WhatsappBotInput
@@ -192,15 +192,7 @@ export function createWhatsappByonRuntime(deps: WhatsappByonRuntimeDeps) {
     send: async () => ({ messageId: '' }),
     postPassive: async (ctx, input) => {
       if (!ctx.assistantId || !deps.postPassive) return
-      const adapter = createWhatsAppAdapter({
-        connectorUrl: deps.connectorUrl,
-        connectorSecret: deps.connectorSecret,
-        connectionId: input.channelId,
-      })
-      await deps.postPassive({
-        ctx, input,
-        postNotice: async (text) => { await adapter.sendMessage(input.chatJid, { text }) },
-      })
+      await deps.postPassive({ ctx, input })
     },
     runAssistant: async (ctx, input) => {
       if (!ctx.assistantId) return
@@ -215,7 +207,6 @@ export function createWhatsappByonRuntime(deps: WhatsappByonRuntimeDeps) {
       }
       if (channelConfirmations.handle(scope, { kind: 'text', text: input.text }).handled) return
       const hooks: ChannelHooks = {
-        postNotice: async (text) => { await adapter.sendMessage(input.chatJid, { text }) },
         onProcessingStart: async () => {
           await adapter.sendTypingIndicator(input.chatJid).catch(() => {})
           if (ctx.ackReaction) await adapter.sendReaction(input.chatJid, input.messageId, ctx.ackReaction).catch(() => {})

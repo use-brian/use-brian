@@ -155,7 +155,7 @@ export function createSearchAdapters(): SearchAdapters {
       SELECT coalesce(jsonb_agg(page ORDER BY match_order,relevance DESC,"updatedAt" DESC NULLS LAST,key COLLATE "C"),'[]') AS items,
         EXISTS(SELECT 1 FROM authorized WHERE status='index_pending') AS pending FROM page`
     const result = await searchDatabase<{ items: Array<SearchCandidate & { match_order: number }>; pending: boolean }>(input, input.signal, sql,
-      [input.workspaceId,input.userId,input.query,input.query.split(' '),input.limit,input.offset])
+      [input.workspaceId,input.userId,input.query,input.query.split(' '),input.limit,input.offset], { lockSourceAuthority: kind === 'files' })
     if (result[0]?.pending) throw new Error('Office search projection pending')
     const rows = result[0]?.items ?? []
     return rows.map(({ match_order, ...row }) => ({ ...row, kind, source: kind,
@@ -176,7 +176,8 @@ export async function readSearchItem(scope: {userId:string;workspaceId:string}, 
   const rows=await searchDatabase<{key:string;id:string;title:string;body:string;target:SearchCandidate['target'];status:string|null}>(scope,signal,
     `SELECT key,id,title,left(body,4000) AS body,target,status
      FROM (${branches[prefix]}) authorized WHERE status IS DISTINCT FROM 'index_pending'
-       AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2) LIMIT 1`,[scope.workspaceId,scope.userId,id])
+       AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2) LIMIT 1`,
+    [scope.workspaceId,scope.userId,id], { lockSourceAuthority: kind === 'files' })
   const row=rows[0]
   return row ? {key:row.key,id:row.id,title:row.title,text:row.body,target:row.target,kind,status:row.status} : null
 }

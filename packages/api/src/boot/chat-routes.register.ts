@@ -241,7 +241,7 @@ export function registerChatRoutes(scope: ChatRoutesScope) {
       const connectorBindings: Record<string, string> = {}
       const connectorUserId = await getConnectorUserId(context.userId, context.workspaceId)
       const connectors = await composeSurfaceCapabilities('workspace-mcp', {
-        userId: await getConnectorUserId(context.userId, context.workspaceId),
+        userId: connectorUserId,
         assistantId: context.assistantId, assistantTeamId: context.workspaceId,
         tools, connectorStore, settingsStore: mcpSettingsStore, assistantConnectorStore,
         connectorGrantStore, connectorInstanceStore, workspaceToolPolicyStore,

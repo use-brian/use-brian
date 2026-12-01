@@ -38,7 +38,12 @@ export function parseSearchRequest(raw: Record<string, unknown>): Required<Pick<
   return { q, limit, kind: raw.kind as WorkspaceSearchFamily | undefined, cursor: raw.cursor as string | undefined }
 }
 
-type Cursor = { version: 1; binding: string; offsets: Partial<Record<WorkspaceSearchFamily, number>> }
+type Cursor = {
+  version: 1
+  binding: string
+  offsets: Partial<Record<WorkspaceSearchFamily, number>>
+  exhausted?: WorkspaceSearchFamily[]
+}
 const processKey = randomBytes(32)
 
 /** No query or result text in cursors, logs, or errors; every page rechecks access. */
@@ -60,6 +65,8 @@ export function createWorkspaceSearchService(adapters: SearchAdapters, options: 
       for (const [family, offset] of Object.entries(value.offsets)) {
         if (!(WORKSPACE_SEARCH_FAMILIES as readonly string[]).includes(family) || !Number.isSafeInteger(offset) || offset < 0) throw new InvalidSearchRequest()
       }
+      if (value.exhausted !== undefined && (!Array.isArray(value.exhausted) || value.exhausted.length > WORKSPACE_SEARCH_FAMILIES.length
+        || value.exhausted.some(family => family === 'office' || !WORKSPACE_SEARCH_FAMILIES.includes(family)))) throw new InvalidSearchRequest()
       return value
     } catch { throw new InvalidSearchRequest() }
   }
@@ -67,8 +74,9 @@ export function createWorkspaceSearchService(adapters: SearchAdapters, options: 
     const query = normalizeWorkspaceSearchText(request.q)
     const limit = request.limit ?? 30
     const binding = sign(JSON.stringify([scope.userId, scope.workspaceId, query, request.kind ?? null, 1]))
-    const state = request.cursor ? decode(request.cursor, binding) : { version: 1 as const, binding, offsets: {} as Cursor['offsets'] }
-    const families = request.kind ? [request.kind] : [...WORKSPACE_SEARCH_FAMILIES]
+    const state: Cursor = request.cursor ? decode(request.cursor, binding) : { version: 1, binding, offsets: {} }
+    const exhausted = new Set(state.exhausted)
+    const families = (request.kind ? [request.kind] : WORKSPACE_SEARCH_FAMILIES).filter(family => !exhausted.has(family))
     const controller = new AbortController()
     const abort = () => controller.abort()
     signal?.addEventListener('abort', abort, { once: true })
@@ -95,10 +103,17 @@ export function createWorkspaceSearchService(adapters: SearchAdapters, options: 
       const selected = candidates.slice(0, limit)
       const offsets = { ...state.offsets }
       for (const item of selected) offsets[item.family] = (offsets[item.family] ?? 0) + 1
-      const hasMore = candidates.length > selected.length || results.some(result => result.rows?.length === limit + 1)
+      // Office can become pending between pages, even after consuming its last hit.
+      if (!unavailableFamilies.length) {
+        for (const { family, rows } of results) {
+          const consumed = (offsets[family] ?? 0) - (state.offsets[family] ?? 0)
+          if (family !== 'office' && rows && rows.length <= limit && rows.length === consumed) exhausted.add(family)
+        }
+      }
       return {
         items: selected.map(({ row: { relevance: _relevance, ...row } }) => ({ ...row, snippet: [...row.snippet].slice(0, 240).join('') })),
-        nextCursor: hasMore || unavailableFamilies.length ? encode({ version: 1, binding, offsets }) : null,
+        nextCursor: candidates.length > selected.length || unavailableFamilies.length
+          ? encode({ version: 1, binding, offsets, exhausted: [...exhausted] }) : null,
         completeness: unavailableFamilies.length ? 'partial' : 'complete', unavailableFamilies,
       }
     } finally {

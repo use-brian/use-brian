@@ -128,18 +128,14 @@ export function projectConversionHash(input: { projectId: string; ownerUserId: s
   })).digest('hex')
 }
 
-/** The caller's role in one shared Project, read inside the actor transaction. */
-async function roleOf(client: PoolClient, actor: string, projectId: string): Promise<ProjectSharedRole | null> {
-  const row = (await client.query<{ owner: boolean; member: boolean; workspaceOwner: boolean }>(
-    `SELECT EXISTS (SELECT 1 FROM project_shared_owners o WHERE o.project_id=$1 AND o.user_id=$2) AS owner,
-            project_member_live($1,'user',$2) AS member,
-            EXISTS (SELECT 1 FROM project_shared_scopes s JOIN workspace_members m ON m.workspace_id=s.workspace_id
-                     WHERE s.project_id=$1 AND m.user_id=$2 AND m.role='owner') AS "workspaceOwner"`, [projectId, actor])).rows[0]
-  if (!row) return null
-  if (row.owner && row.member) return 'owner'
-  if (row.member) return 'participant'
-  return row.workspaceOwner ? 'oversight' : null
-}
+/** Current actor ($2) role on the scope row already admitted by RLS. */
+const projectRoleSql = `CASE
+  WHEN project_member_live(s.project_id,'user',$2) THEN
+    CASE WHEN EXISTS (SELECT 1 FROM project_shared_owners o WHERE o.project_id=s.project_id AND o.user_id=$2)
+      THEN 'owner' ELSE 'participant' END
+  WHEN EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=s.workspace_id AND m.user_id=$2 AND m.role='owner')
+    THEN 'oversight'
+END AS "myRole"`
 
 export function createProjectSharedStore() {
   const notify = (workspaceId: string) => notifyWorkspaceChange(workspaceId, 'workspace_config', 'update')
@@ -178,19 +174,19 @@ export function createProjectSharedStore() {
     /** Shared summaries for the Projects the caller can see (RLS hides the rest). */
     async summaries(actor: string, workspaceId: string): Promise<ProjectSharedSummary[]> {
       return asActor(actor, async (client) => {
-        const rows = (await client.query<{ projectId: string; status: 'active' | 'quarantined'; revision: string }>(
-          `SELECT project_id AS "projectId", status, revision::text FROM project_shared_scopes WHERE workspace_id=$1 ORDER BY project_id`, [workspaceId])).rows
-        const out: ProjectSharedSummary[] = []
-        for (const row of rows) out.push({ projectId: row.projectId, status: row.status, revision: Number(row.revision), myRole: await roleOf(client, actor, row.projectId) })
-        return out
+        const { rows } = await client.query<Omit<ProjectSharedSummary, 'revision'> & { revision: string }>(
+          `SELECT s.project_id AS "projectId", s.status, s.revision::text, ${projectRoleSql}
+             FROM project_shared_scopes s WHERE s.workspace_id=$1 ORDER BY s.project_id`, [workspaceId, actor])
+        return rows.map(row => ({ ...row, revision: Number(row.revision) }))
       })
     },
 
     /** The roster as the caller may see it; a nonmember who is not the workspace owner gets not_found. */
     async roster(actor: string, workspaceId: string, projectId: string): Promise<ProjectRoster> {
       return asActor(actor, async (client) => {
-        const scope = (await client.query<{ status: 'active' | 'quarantined'; origin: 'created' | 'converted'; revision: string }>(
-          'SELECT status, origin, revision::text FROM project_shared_scopes WHERE project_id=$1 AND workspace_id=$2', [projectId, workspaceId])).rows[0]
+        const scope = (await client.query<Pick<ProjectRoster, 'status' | 'origin' | 'myRole'> & { revision: string }>(
+          `SELECT s.status, s.origin, s.revision::text, ${projectRoleSql}
+             FROM project_shared_scopes s WHERE s.project_id=$1 AND s.workspace_id=$3`, [projectId, actor, workspaceId])).rows[0]
         if (!scope) throw new WorkspaceAccessError('project_not_found', 404)
         const members = (await client.query<{ kind: 'user' | 'assistant'; id: string; name: string | null; email: string | null; isOwner: boolean; expiresAt: Date | null; origin: string }>(
           `SELECT e.principal_kind AS kind, coalesce(e.user_id, e.assistant_id) AS id, coalesce(u.name, a.name) AS name, u.email,
@@ -209,7 +205,7 @@ export function createProjectSharedStore() {
           `SELECT action, actor_user_id AS "actorUserId", principal_kind AS "principalKind", principal_id AS "principalId", reason, created_at AS "createdAt"
              FROM project_shared_audit_events WHERE project_id=$1 ORDER BY created_at DESC, id DESC LIMIT 50`, [projectId])).rows
         return {
-          projectId, status: scope.status, origin: scope.origin, revision: Number(scope.revision), myRole: await roleOf(client, actor, projectId),
+          projectId, status: scope.status, origin: scope.origin, revision: Number(scope.revision), myRole: scope.myRole,
           members: members.map(m => ({ principal: { kind: m.kind, id: m.id }, name: m.name, email: m.email, isOwner: m.isOwner,
             expiresAt: m.expiresAt ? m.expiresAt.toISOString() : null, origin: m.origin })),
           oversight,

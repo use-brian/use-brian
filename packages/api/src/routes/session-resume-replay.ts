@@ -25,6 +25,7 @@
  * [COMP:brain/session-resume-worker]
  */
 
+import { createOrdinaryWebSearchBudget } from '@use-brian/core/tools/base/web-search.js'
 import { withTurnInference } from '../turn/runtime.js'
 import { renderCharterBlock, resolveCharter } from '@use-brian/shared'
 import { openAssistantTurn, openTurnSqlScope, turnUsageIdentity, type TurnSqlScope } from '../turn/kernel.js'
@@ -96,6 +97,7 @@ import {
 
 export type SessionResumeReplayDeps = {
   provider: LLMProvider
+  sessionResumeStore?: Pick<import('../db/session-resume-store.js').SessionResumeStore, 'reserveWebSearchQueries'>
   /** Resolve the workspace default custom endpoint for the resumed user turn. */
   resolveWorkspaceCustomLlm: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver | null
   /** The deployment's configured providers; the turn kernel serves the continuation through `ensureServableModel`. */
@@ -554,6 +556,13 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
       const execution = resumeExecution(session, { ...assistant, workspaceId: assistant.workspaceId! }, params.approvalId,
         turnScope, bounded, lease, abortController.signal)
       const context = buildContext(session, turnScope, execution)
+      const allowance = params.webSearchAllowance ?? (params.selectedTier === 'research' ? 'research' : 0)
+      if (allowance !== 'research') {
+        const store = deps.sessionResumeStore
+        const budget = createOrdinaryWebSearchBudget(undefined, store ? allowance : 0)
+        if (store) budget.setCheckpointReservation(queries => store.reserveWebSearchQueries(sessionId, params.approvalId, queries))
+        context.ordinaryWebSearchBudget = budget
+      }
       const sessionKind = classifySession(session)
       const roomRecipient = session.channelType === 'web' && sessionKind.audience === 'workspace'
         && sessionKind.anchor.kind === 'none' && sessionKind.surface === 'chat'

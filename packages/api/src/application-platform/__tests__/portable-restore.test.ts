@@ -213,8 +213,6 @@ describe('[COMP:api/portable-restore] recording authority epochs',()=>{
   expect(newSource.additionalCatalogs.at(-1).scope).toMatchObject({
    functions:['fence_telegram_recording_authority_change'],tables:['telegram_recording_authority_epochs'],triggers:['telegram_recording_authority_changed'],
   })
-  expect(roster.inventory).toMatchObject({ledgerCount:837,ledgerHead:migration})
-  expect(classification.ledgerCount).toBe(837)
   expect(classification.tables.map((entry:{table:string})=>entry.table).sort()).toEqual(Object.keys(roster.tables).sort())
   expect(roster.tables.telegram_recording_authority_epochs).toMatchObject({class:'durable',rule:'F2-authority-epoch'})
   for(const table of ['channels','channel_assistants','channel_integrations'])
@@ -223,6 +221,24 @@ describe('[COMP:api/portable-restore] recording authority epochs',()=>{
 })
 
 describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
+ // Both release profiles reconstruct and validate their full verifier SQL.
+ it('authenticates the workspace-file Page guard and preserves the personal Page predecessor', { timeout: 30_000 }, async()=>{
+  const {migration}=await import(new URL('installation-authentication-8363.mjs',directory).href)
+  const previous='8362_personal_page_publication.sql'
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const [roster,classification,oldSource,newSource]=await Promise.all([
+   restore.loadPortableRoster(),builder.currentHeadClassification(),
+   releases.currentReleaseSource(previous),releases.currentReleaseSource(migration),
+  ])
+  expect(releases.hasInstallationRelease(previous)).toBe(true)
+  expect(releases.hasInstallationRelease(migration)).toBe(true)
+  expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,migration])
+  expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
+  expect(newSource.sql).toContain('workspace_file_page_ancestry_guard_changed')
+  expect(oldSource.sql).not.toContain('workspace_file_page_ancestry_guard_changed')
+  expect(roster.inventory).toMatchObject({ledgerCount:839,ledgerHead:migration})
+  expect(classification.ledgerCount).toBe(839)
+ })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]

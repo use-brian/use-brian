@@ -366,7 +366,6 @@ export async function postPassiveChannelMessage(params: {
   text: string
   channelMessageId?: string | null
   replyToText?: string | null
-  postNotice?: (text: string) => Promise<void>
 }): Promise<boolean> {
   const binding = await resolveRoomBinding({
     assistant: params.assistant,

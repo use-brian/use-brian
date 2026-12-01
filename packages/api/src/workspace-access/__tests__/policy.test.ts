@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { assertApproveReadRequest, assertManageTeamMembers, grantInterval, resolveGrantedReadCompartments, type ReadGrant } from '../policy.js'
+import { assertApproveReadRequest, assertManageTeamMembers, grantInterval } from '../policy.js'
 
 const now=new Date('2026-01-01T00:00:00Z'),end=new Date('2026-01-31T00:00:00Z')
 const approval={actorUserId:'approver',role:'member' as const,capabilities:['approve_read_requests' as const],requesterUserId:'requester',beneficiaryKind:'member' as const,beneficiaryId:'beneficiary',beneficiaryMemberIds:[],startsAt:now,expiresAt:end,requestExpiresAt:new Date('2026-01-15T00:00:00Z'),now,targetActive:true}
@@ -33,14 +33,5 @@ describe('[COMP:api/workspace-access] independent management and read-grant poli
     expect(()=>assertApproveReadRequest({...approval,expiresAt:new Date('2026-04-01T00:00:00Z')})).not.toThrow()
     expect(()=>assertApproveReadRequest({...approval,requestExpiresAt:now})).toThrow('request_expired_or_unavailable')
     expect(()=>assertApproveReadRequest({...approval,targetActive:false})).toThrow('request_expired_or_unavailable')
-  })
-  it('adds only exact target compartments for live direct human beneficiaries and exposes the expiry boundary',()=>{
-    const base=['team:own'];const grant:ReadGrant={beneficiaryKind:'member',beneficiaryId:'reader',targetCompartment:'team:finance',startsAt:now,expiresAt:end,revokedAt:null,targetActive:true}
-    const input={base,userId:'reader',directTeamIds:new Set(['team-beneficiary']),grants:[grant,{...grant,beneficiaryKind:'team' as const,beneficiaryId:'team-beneficiary',targetCompartment:'team:product'}],now}
-    expect(resolveGrantedReadCompartments(input)).toEqual({compartments:['team:finance','team:own','team:product'],earliestExpiry:end})
-    expect(base).toEqual(['team:own'])
-    expect(resolveGrantedReadCompartments({...input,now:end})).toEqual({compartments:base,earliestExpiry:null})
-    expect(resolveGrantedReadCompartments({...input,userId:'stranger',directTeamIds:new Set()})).toEqual({compartments:base,earliestExpiry:null})
-    for(const extra of [{revokedAt:now},{targetActive:false},{startsAt:new Date('2026-01-02T00:00:00Z')}])expect(resolveGrantedReadCompartments({...input,grants:[{...grant,...extra}]}).compartments).toEqual(base)
   })
 })

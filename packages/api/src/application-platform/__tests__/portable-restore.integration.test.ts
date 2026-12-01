@@ -279,6 +279,10 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
      ['acl',`GRANT EXECUTE ON FUNCTION public.harness_execution_human(uuid,uuid) TO app_user`,'portable_successor_catalog_changed'],
      ['trigger',`ALTER TABLE public.project_harness_runs DISABLE TRIGGER harness_run_audit`,'portable_successor_catalog_changed'],
      ['unknown-prefix',`CREATE FUNCTION public.harness_execution_unreviewed() RETURNS int LANGUAGE sql AS 'SELECT 1'`,'portable_successor_unknown_catalog_object'],
+     ...(head>='8363_workspace_file_page_ancestry.sql'?[
+      ['workspace-file-page-ancestry-guard',`ALTER FUNCTION public.derived_page_scope_visible(uuid,text,uuid,text) COST 101`,'workspace_file_page_ancestry_guard_changed'],
+      ['workspace-file-page-ancestry-receipt',`DELETE FROM public._migrations WHERE name='8363_workspace_file_page_ancestry.sql'`,'portable_successor_migration_tail_missing'],
+     ]:[]),
      ...(head>='8361_recording_authority_fence.sql'?[
       ['recording-authority-trigger-disabled',`ALTER TABLE public.channel_integrations DISABLE TRIGGER telegram_recording_authority_changed`,'installation_additional_catalog_changed'],
       ['recording-authority-function-grant',`GRANT EXECUTE ON FUNCTION public.fence_telegram_recording_authority_change() TO app_user`,'installation_additional_catalog_changed'],

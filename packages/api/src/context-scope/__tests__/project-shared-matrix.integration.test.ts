@@ -13,10 +13,12 @@ import type pg from 'pg'
 import { getAppPool, getPool, queryWithRLS } from '../../db/client.js'
 import { createDbSavedViewStore } from '../../db/saved-views-store.js'
 import { createDbPageGrantStore } from '../../db/page-grant-store.js'
+import { addSessionMessage, createWorkspaceChatSession } from '../../db/sessions.js'
 import { projectAggregates, projectContent } from '../../db/project-aggregates.js'
 import { runWithAgentAccess } from '../../db/agent-access-context.js'
 import { admitWorkspaceResource } from '../../workspace-access/resource-admission.js'
 import { decideSessionRead } from '../../session-read-access.js'
+import { roomInputScope } from '../../channel-room/room.js'
 import { accessCeilingContains } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import { createAuthorityLease } from '../authority-lease.js'
 import { automaticContextAccess, projectRoomAudienceCeiling, resolveLiveAccessCeilingSystem, type TurnScopeAssistant } from '../resolve-turn-scope.js'
@@ -261,10 +263,14 @@ describe('[COMP:access/project-shared-matrix] Shared Project foundation: referen
 
   it('chats: a shared Project chat carries the label and follows admission; a private Project chat stays personal', async () => {
     const r = readers()
-    const shared = (await q(`INSERT INTO sessions(assistant_id,user_id,channel_type,channel_id,visibility,workspace_id,effective_clearance,context_project_id)
-      VALUES($1,$2,'web',gen_random_uuid()::text,'workspace',$3,'internal',$4) RETURNING id, context_compartments`, [ASSISTANTS.brian.id, PEOPLE.maya.id, WORKSPACE, PROJECTS.atlas])).rows[0]
-    expect(shared.context_compartments).toEqual([`project:${PROJECTS.atlas}`])
-    await q(`INSERT INTO session_messages(session_id,role,content,sequence_num) VALUES($1,'user','"Atlas kickoff"'::jsonb,1)`, [shared.id])
+    const shared = await createWorkspaceChatSession({
+      assistantId: ASSISTANTS.brian.id, starterUserId: PEOPLE.maya.id, workspaceId: WORKSPACE,
+      effectiveClearance: 'internal', contextProjectId: PROJECTS.atlas, authenticatedHuman: true,
+    })
+    expect(shared.contextCompartments).toEqual([`project:${PROJECTS.atlas}`])
+    await addSessionMessage({ sessionId: shared.id, role: 'user', senderUserId: PEOPLE.maya.id,
+      content: [{ type: 'text', text: 'Atlas kickoff' }], scope: roomInputScope(shared, WORKSPACE),
+    })
     const sees = async (reader: Reader, id: string) => ({
       session: (await viaRls(reader, 'SELECT id FROM sessions WHERE id=$1', [id])).rowCount === 1,
       messages: (await viaRls(reader, 'SELECT id FROM session_messages WHERE session_id=$1', [id])).rowCount! > 0,
@@ -284,7 +290,7 @@ describe('[COMP:access/project-shared-matrix] Shared Project foundation: referen
       const query = <R>(sql: string, v: unknown[]) => pool.query(sql, v) as unknown as Promise<{ rows: R[] }>
       const departmentAccess = await loadDepartmentSnapshot(query, { workspaceId: WORKSPACE, userId, assistantId: null })
       return decideSessionRead({ callerUserId: userId, assistantWorkspaceId: WORKSPACE, membershipClearance: 'internal', departmentAccess,
-        session: { userId: PEOPLE.maya.id, visibility: 'workspace', mode: null, effectiveClearance: 'internal', contextCompartments: shared.context_compartments } }).readable
+        session: { userId: PEOPLE.maya.id, visibility: 'workspace', mode: null, effectiveClearance: 'internal', contextCompartments: shared.contextCompartments } }).readable
     }
     expect({ priya: await decide(PEOPLE.priya.id), jun: await decide(PEOPLE.jun.id), ava: await decide(PEOPLE.ava.id) }).toEqual({ priya: true, jun: false, ava: true })
   })

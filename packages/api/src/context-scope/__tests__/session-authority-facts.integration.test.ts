@@ -18,10 +18,46 @@ import {findAssistantById} from '../../db/users.js'
 import {createTurnDeliveryAdmission} from '../admission.js'
 import {readAdmittedSessionQuery} from '../../db/conversation-store.js'
 import {readSessionAuthorityFacts} from '../session-authority-facts.js'
+import { isolateDocEditToolContext } from '@use-brian/core/doc/edit-agent.js'
+import { runWithAgentAccess } from '../../db/agent-access-context.js'
+import { withSubPageMoveAuthority } from '../../db/doc-page-store.js'
+import { createDocGateway } from '../../doc/doc-gateway.js'
+import { withSubPageMoveInvocation } from '../../doc/sub-page-move-authority.js'
 const {assertLocalFixture}=await import(new URL('../../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
 await assertLocalFixture()
 afterAll(async()=>{await getAppPool().end();await getPool().end()})
 describe.sequential('[COMP:api/authority-lease] coherent session facts',()=>{
+ it('[COMP:api/doc-model-gateway] preserves the isolated editor scope across the move gateway and renews it before writing', async () => {
+  const f = await persistentContextFixture()
+  try {
+   const space = randomUUID(), parent = randomUUID(), child = randomUUID()
+   await f.pool.query("INSERT INTO teamspaces(id,workspace_id,name,sensitivity,created_by) VALUES($1,$2,'Editorial','internal',$3)", [space,f.workspaceId,f.ownerId])
+   await f.pool.query('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES($1,$2)', [space,f.ownerId])
+   for (const [id, under] of [[parent,null],[child,parent]]) {
+    await f.pool.query(`INSERT INTO saved_views(id,nest_parent_id,workspace_id,created_by,name,entity,view_type,page,state,clearance,teamspace_id)
+      VALUES($1,$2,$3,$4,'Editorial notes','tasks','table','{"blocks":[]}','saved','internal',$5)`, [id,under,f.workspaceId,f.ownerId,space])
+   }
+   const execution = await f.execution()
+   const editor = isolateDocEditToolContext(executionToolContext(execution, {appId:'use-brian'}))
+   let received: unknown
+   const gateway = createDocGateway({ syncUrl:'http://sync.example', syncSecret:'fixture', fetchImpl: async (_url, init) => {
+    received = JSON.parse(String(init?.body)).moveAuthority
+    return Response.json({ idMap:{}, skipped:[] })
+   } })!
+   const send = () => gateway.applyOps({ userId:f.ownerId,pageId:parent,ops:[],moveContext:editor,
+    moveGuard:{expectedVersion:1,parent:{blocks:[]},child:{blocks:[]},childId:child} })
+   const apply = (renew: () => Promise<void>) => withSubPageMoveAuthority(f.ownerId,parent,child,1, async () => { await renew(); return true })
+   const receive = () => withSubPageMoveInvocation(f.ownerId, received, apply)
+   expect(await apply(async () => {})).toBe(true)
+   expect(await runWithAgentAccess({ ...execution.security.access,clearance:'public' }, send)).not.toHaveProperty('error')
+   expect(await receive()).toBeNull()
+   expect(await send()).not.toHaveProperty('error')
+   expect(await receive()).toBe(true)
+   await f.pool.query("UPDATE assistants SET clearance='public' WHERE id=$1", [f.assistantId])
+   await expect(receive()).rejects.toThrow('Page move authority unavailable')
+   await expect(withSubPageMoveInvocation(f.ownerId, {kind:'user'}, apply)).rejects.toThrow('Page move authority unavailable')
+  } finally { await f.cleanup() }
+ })
  it.each([false,true])('reads live facts once under department model %s',async v2=>{
   const f=await persistentContextFixture()
   try{

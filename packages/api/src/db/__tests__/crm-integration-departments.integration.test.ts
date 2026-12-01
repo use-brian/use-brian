@@ -14,6 +14,7 @@ import pg from 'pg'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createCrmIntegrationStore } from '../crm-integration-store.js'
 import { createCrmIntegrationRecordReadStore } from '../crm-integration-records.js'
+import { createProjectSharedStore } from '../project-shared-store.js'
 import { runWithAgentAccess } from '../agent-access-context.js'
 import { captureAuthoringAuthoritySystem } from '../../context-scope/workflow-authority.js'
 import { applyRLSGucs,getPool,getAppPool } from '../client.js'
@@ -32,13 +33,24 @@ const input = { label: 'Fictional integration', expiresAt: '2099-01-01T00:00:00Z
   { operation: 'crm.records.read' as const, selectors: {} }, { operation: 'crm.records.write' as const, selectors: {} },
 ] }
 
-async function fixture() {
+async function waitForBlockedPreview(holderPid: number) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const { rowCount } = await owner.query('SELECT 1 FROM pg_stat_activity WHERE $1::int=ANY(pg_blocking_pids(pid))', [holderPid])
+    if (rowCount) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  throw new Error('Credential preview did not wait for the authority change')
+}
+
+async function fixture(extraDepartments = 0) {
   const workspaceId = randomUUID(), userId = randomUUID(), custodian = randomUUID()
   const cedar = randomUUID(), harbor = randomUUID()
+  const departments = [[cedar, 'Cedar'], [harbor, 'Harbor'],
+    ...Array.from({ length: extraDepartments }, (_, i) => [randomUUID(), `Department ${i + 1}`])]
   await owner.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text),($2::uuid,$2::text)', [userId, custodian])
   await owner.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Fictional credential workspace',$2)", [workspaceId, custodian])
   await owner.query("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'owner'),($1,$3,'admin')", [workspaceId, custodian, userId])
-  for (const [id, name] of [[cedar, 'Cedar'], [harbor, 'Harbor']]) {
+  for (const [id, name] of departments) {
     await owner.query(`INSERT INTO workspace_groups(id,workspace_id,kind,name,created_by,compartment_key,key)
       VALUES($1::uuid,$2,'team',$3,$4,$5,$1::text)`, [id, workspaceId, name, custodian, `team:${id}`])
     await owner.query("INSERT INTO workspace_compartments(workspace_id,key,label,managed_by,managed_ref_id) VALUES($1,$2,$3,'team',$4)", [workspaceId, `team:${id}`, name, id])
@@ -53,7 +65,7 @@ async function fixture() {
       VALUES($1,$2,'person','Fictional contact','manual',$3,$4,$5,$6)`, [id, workspaceId, custodian, sensitivity, departments.map(d => `team:${d}`), privateUser])
     return id
   }
-  return { workspaceId, userId, custodian, cedar, harbor, edge, record }
+  return { workspaceId, userId, custodian, cedar, harbor, departments, edge, record }
 }
 
 describe('[COMP:api/crm-integration-auth] Departmental credential issuance and record access', () => {
@@ -218,7 +230,20 @@ describe('[COMP:api/crm-integration-auth] Departmental credential issuance and r
     const record = await f.record([], 'internal')
     const records = createCrmIntegrationRecordReadStore((await keys.authenticate(key.oneTimeSecret))!, owner)
     expect(await records.get(record)).toMatchObject({ id: record })
-    await owner.query("UPDATE oauth_authorizations SET access_token_hash='rotated-verifier' WHERE id=$1", [authorizationId])
+    expect((await keys.bindingOptions(f.workspaceId, f.userId, {}, authority, parent)).choices)
+      .toContainEqual(expect.objectContaining({ binding: [] }))
+    const revoker = await owner.connect()
+    try {
+      await revoker.query('BEGIN')
+      const holderPid = (await revoker.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+      await revoker.query("UPDATE oauth_authorizations SET access_token_hash='rotated-verifier' WHERE id=$1", [authorizationId])
+      const denial = keys.bindingOptions(f.workspaceId, f.userId, {}, authority, parent).catch(error => error as unknown)
+      await waitForBlockedPreview(holderPid)
+      await revoker.query('COMMIT')
+      expect(await denial).toMatchObject({ code: 'not_authorized' })
+    } finally {
+      await revoker.query('ROLLBACK'); revoker.release()
+    }
     expect(await keys.authenticate(key.oneTimeSecret)).toBeNull()
     expect(await native.listCrmCredentials.execute({}, context)).toMatchObject({ isError: true })
     await expect(records.get(record)).rejects.toMatchObject({ code: 'not_authorized' })
@@ -315,6 +340,10 @@ describe('[COMP:api/crm-integration-auth] Departmental credential issuance and r
     expect(preview.choices.map(row => row.binding)).toEqual([[f.cedar], [], [f.cedar]])
     expect(JSON.stringify(preview)).not.toContain(f.harbor)
     expect(preview.choices[0].departments).toEqual([{ id: f.cedar, name: 'Cedar' }])
+    await f.edge(f.harbor)
+    await owner.query("UPDATE department_edges SET expires_at=clock_timestamp()-interval '1 second' WHERE workspace_id=$1 AND department_id=$2 AND user_id=$3",
+      [f.workspaceId, f.harbor, f.userId])
+    expect(await keys.bindingOptions(f.workspaceId, f.userId, { cap: 'confidential' })).toEqual(preview)
     await owner.query("UPDATE department_edges SET clearance='public' WHERE workspace_id=$1 AND user_id=$2", [f.workspaceId, f.userId])
     const renewed = await keys.bindingOptions(f.workspaceId, f.userId, { cap: 'confidential' })
     expect(renewed.choices.map(row => row.binding)).toEqual([[]])
@@ -324,6 +353,171 @@ describe('[COMP:api/crm-integration-auth] Departmental credential issuance and r
     expect((await owner.query("SELECT id FROM workspace_audit_log WHERE workspace_id=$1 AND event_type='crm.integration_credential_created'", [f.workspaceId])).rows).toEqual([])
     await owner.query('UPDATE workspaces SET department_read_v2=false WHERE id=$1', [f.workspaceId])
     expect(await keys.bindingOptions(f.workspaceId, f.userId)).toEqual({ mode: 'legacy', choices: [], assistants: [], validForMs: 30000 })
+  })
+
+  it('shares current destination facts and takes one workspace lock across ten admitted departments', async () => {
+    const f = await fixture(8), assistantId = randomUUID()
+    await owner.query(`INSERT INTO assistants(id,workspace_id,name,kind,clearance,placement_department_id)
+      VALUES($1,$2,'Fictional assistant','standard','internal',$3)`, [assistantId, f.workspaceId, f.cedar])
+    await owner.query(`INSERT INTO department_owners(workspace_id,department_id,user_id,added_by)
+      VALUES($1,$2,$4,$4),($1,$3,$4,$4) ON CONFLICT DO NOTHING`, [f.workspaceId, f.cedar, f.harbor, f.custodian])
+    for (const [id] of f.departments) {
+      await f.edge(id)
+      await owner.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,assistant_id,clearance,origin)
+        VALUES($1,$2,'assistant',$3,'internal','store') ON CONFLICT DO NOTHING`, [f.workspaceId, id, assistantId])
+    }
+    await owner.query('UPDATE assistants SET home_department_id=$2 WHERE id=$1', [assistantId, f.cedar])
+    const statements: string[] = []
+    const isExecutionRead = (sql: string) => sql.includes('default_workspace_group_id AS "defaultWorkspaceGroupId"')
+    const executionReads = () => statements.filter(isExecutionRead)
+    const workspaceLocks = () => statements.filter(sql => sql.includes('FROM workspaces WHERE id=$1 FOR UPDATE'))
+    const factsReads = () => statements.filter(sql => sql.includes('read_session_department_facts'))
+    let namedDepartmentIds: string[] = []
+    let expireBeforeExecution = false
+    let revokeBeforeExecution = false
+    const recordingPool = {
+      async connect() {
+        const client = await app.connect()
+        return {
+          async query(sql: string, values?: unknown[]) {
+            if (sql.includes('FROM workspace_groups') && sql.includes('id=ANY($2::uuid[])')) namedDepartmentIds = values?.[1] as string[]
+            if (expireBeforeExecution && isExecutionRead(sql)) {
+              await applyRLSGucs(client, f.custodian)
+              await client.query("SELECT public.department_set_edge($1,'user',$2,'confidential',clock_timestamp()+interval '200 milliseconds',NULL)",
+                [f.harbor, f.userId])
+              await applyRLSGucs(client, f.userId)
+              await client.query('SELECT pg_sleep(0.25)')
+              expireBeforeExecution = false
+            }
+            if (revokeBeforeExecution && isExecutionRead(sql)) {
+              expect(workspaceLocks()).toHaveLength(1)
+              expect(factsReads()).toHaveLength(1)
+              const other = await owner.connect()
+              try {
+                await other.query('BEGIN')
+                await other.query("SET LOCAL lock_timeout='100ms'")
+                await expect(other.query("UPDATE workspace_members SET role='member' WHERE workspace_id=$1 AND user_id=$2",
+                  [f.workspaceId, f.userId])).rejects.toMatchObject({ code: '55P03' })
+                await other.query('ROLLBACK')
+                await other.query('BEGIN')
+                await applyRLSGucs(other, f.custodian)
+                await expect(other.query('SELECT id FROM workspaces WHERE id=$1 FOR UPDATE NOWAIT',
+                  [f.workspaceId])).rejects.toMatchObject({ code: '55P03' })
+              } finally {
+                await other.query('ROLLBACK'); other.release()
+              }
+              // A separate writer would wait on the workspace lock. Apply the
+              // normal owner command here, then restore the preview actor.
+              await applyRLSGucs(client, f.custodian)
+              await client.query("SELECT public.department_remove_edge($1,'user',$2,NULL)", [f.cedar, f.userId])
+              await applyRLSGucs(client, f.userId)
+              revokeBeforeExecution = false
+            }
+            statements.push(sql)
+            return client.query(sql, values)
+          },
+          release: () => client.release(),
+        }
+      },
+    } as unknown as pg.Pool
+    const recordingKeys = createCrmIntegrationStore(owner, recordingPool)
+    const options = { assistantId, cap: 'internal' as const }
+    const preview = await recordingKeys.bindingOptions(f.workspaceId, f.userId, options)
+    expect(preview.choices.slice(0, 2).map(choice => choice.binding)).toEqual([[f.cedar], []])
+    expect(preview.choices.slice(2).flatMap(choice => choice.binding).sort()).toEqual(f.departments.map(([id]) => id).sort())
+    expect(executionReads()).toHaveLength(1)
+    expect(workspaceLocks()).toHaveLength(1)
+    expect(factsReads()).toHaveLength(3)
+    expect(statements.length).toBeLessThan(30)
+    expect(statements.some(sql => sql.includes("set_config('app.explicit_general'"))).toBe(false)
+    expect([...namedDepartmentIds].sort()).toEqual(f.departments.map(([id]) => id).sort())
+
+    const limited = await runWithAgentAccess({ workspaceId: f.workspaceId, userId: f.userId, clearance: 'internal',
+      compartments: null, mutationCompartments: null, projectIds: null, visibilityAssistantIds: [assistantId],
+      departmentRead: {
+        workspaceId: f.workspaceId, userId: f.userId, assistantId, base: 'internal',
+        departments: Object.fromEntries(f.departments.map(([id]) => [id, 'internal' as const])),
+        contextDepartment: null, binding: [f.cedar], cap: 'internal',
+      } }, () => recordingKeys.bindingOptions(f.workspaceId, f.userId, options))
+    expect(namedDepartmentIds).toEqual([f.cedar])
+    expect(limited.choices.map(choice => choice.binding)).toEqual([[f.cedar], [], [f.cedar]])
+
+    expireBeforeExecution = true
+    const expired = await recordingKeys.bindingOptions(f.workspaceId, f.userId, options)
+    expect(expireBeforeExecution).toBe(false)
+    expect(expired.assistants).toEqual(preview.assistants)
+    expect(expired.choices).toEqual(preview.choices.filter(choice => !choice.binding.includes(f.harbor)))
+    expect(namedDepartmentIds).not.toContain(f.harbor)
+    await expect(keys.create(f.workspaceId, f.userId, {
+      ...input, departmentBinding: preview.choices.find(choice => choice.binding.includes(f.harbor))!.selection,
+    })).rejects.toThrow()
+    await owner.query('UPDATE department_edges SET expires_at=NULL WHERE workspace_id=$1 AND department_id=$2 AND user_id=$3',
+      [f.workspaceId, f.harbor, f.userId])
+
+    statements.length = 0
+    const capped = await recordingKeys.bindingOptions(f.workspaceId, f.userId, { ...options, cap: 'confidential' })
+    expect(capped.choices).toEqual([])
+    expect(executionReads()).toHaveLength(0)
+    expect(namedDepartmentIds).toEqual([])
+
+    const incomplete = await runWithAgentAccess({ workspaceId: f.workspaceId, userId: f.userId, clearance: 'internal', compartments: null },
+      () => recordingKeys.bindingOptions(f.workspaceId, f.userId, options))
+    expect(incomplete.choices).toEqual([])
+    expect(executionReads()).toHaveLength(0)
+
+    statements.length = 0
+    revokeBeforeExecution = true
+    const revoked = await recordingKeys.bindingOptions(f.workspaceId, f.userId, options)
+    expect(revokeBeforeExecution).toBe(false)
+    expect(revoked).toMatchObject({ choices: [], assistants: [] })
+    expect(executionReads()).toHaveLength(1)
+    await expect(keys.create(f.workspaceId, f.userId, { ...input, departmentBinding: preview.choices[0].selection }))
+      .rejects.toMatchObject({ code: 'not_authorized' })
+    await owner.query("UPDATE workspace_members SET role='member' WHERE workspace_id=$1 AND user_id=$2", [f.workspaceId, f.userId])
+    await expect(recordingKeys.bindingOptions(f.workspaceId, f.userId, options)).rejects.toMatchObject({ code: 'not_authorized' })
+  })
+
+  it('allows a Project participant to issue a department credential that still denies Project-labelled records', async () => {
+    const f = await fixture()
+    await f.edge(f.cedar)
+    const sharedProjects = createProjectSharedStore()
+    await sharedProjects.setCapability(f.custodian, f.workspaceId, true)
+    const projectId = await sharedProjects.create(f.custodian, f.workspaceId, {
+      name: 'Fictional protected project', userIds: [f.userId], assistantIds: [],
+    })
+    const implementationEvidence = (await owner.query('SELECT read_session_department_facts($1,$2,NULL) AS snapshot',
+      [f.workspaceId, f.userId])).rows[0].snapshot
+    expect(implementationEvidence.projectEdges).toContainEqual(expect.objectContaining({ id: f.userId, projectId }))
+    const visible = await f.record([f.cedar], 'internal')
+    const projectRecord = randomUUID()
+    await owner.query(`INSERT INTO entities(id,workspace_id,kind,display_name,source,created_by_user_id,sensitivity,compartments,project_ids)
+      VALUES($1,$2,'person','Fictional project contact','manual',$3,'internal',$4,$5)`,
+    [projectRecord, f.workspaceId, f.userId, [`team:${f.cedar}`, `project:${projectId}`], [projectId]])
+    const preview = await keys.bindingOptions(f.workspaceId, f.userId)
+    const choice = preview.choices.find(row => 'departmentIds' in row.selection && row.selection.departmentIds[0] === f.cedar)!
+    expect(choice.binding).toEqual([f.cedar])
+    const key = await keys.create(f.workspaceId, f.userId, { ...input, departmentBinding: choice.selection })
+    expect(key.departmentBinding).not.toHaveProperty('projects')
+    const principal = (await keys.authenticate(key.oneTimeSecret))!
+    expect(principal.departmentRead).not.toHaveProperty('projects')
+    const records = createCrmIntegrationRecordReadStore(principal, owner)
+    expect(await records.get(visible)).toMatchObject({ id: visible })
+    expect(await records.get(projectRecord)).toBeNull()
+    const projectWriter = await app.connect()
+    try {
+      await projectWriter.query('BEGIN')
+      await applyRLSGucs(projectWriter, f.custodian)
+      const holderPid = (await projectWriter.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
+      await projectWriter.query("SELECT public.project_shared_remove_member($1,'user',$2,NULL)", [projectId, f.userId])
+      const pending = keys.bindingOptions(f.workspaceId, f.userId)
+      await waitForBlockedPreview(holderPid)
+      await projectWriter.query('COMMIT')
+      expect(await pending).toEqual(preview)
+    } finally {
+      await projectWriter.query('ROLLBACK'); projectWriter.release()
+    }
+    expect(await records.get(visible)).toMatchObject({ id: visible })
+    expect(await records.get(projectRecord)).toBeNull()
   })
 
   it('does not let a workspace admin issue a department binding without an edge', async () => {

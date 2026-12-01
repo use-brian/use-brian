@@ -35,7 +35,10 @@ import {
   DndContext,
   type DragEndEvent,
   type DragStartEvent,
-  PointerSensor,
+  DragOverlay,
+  MouseSensor,
+  TouchSensor,
+  pointerWithin,
   useDroppable,
   useSensor,
   useSensors,
@@ -81,6 +84,7 @@ import {
   groupRowsBySharedProject,
   groupRowsByTeamspace,
   savedAncestorIds,
+  siblingMove,
   type ContextAwareReparentMove,
   type TreeNode,
 } from "@/lib/sidebar-tree";
@@ -368,8 +372,14 @@ export function DocSidebar(props: Props) {
   // ── DnD ──────────────────────────────────────────────────────────────
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const sensors = useSensors(
-    useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(MouseSensor, { activationConstraint: { distance: 4 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 220, tolerance: 6 } }),
   );
+
+  const draggedRow = draggingId ? allRows.find((row) => row.id === draggingId) : undefined;
+  function appendPosition(siblings: ViewListRow[]) {
+    return siblings.reduce((end, row) => Math.max(end, row.position + 1), 0);
+  }
 
   function handleDragStart(event: DragStartEvent) {
     setDraggingId(String(event.active.id));
@@ -403,15 +413,16 @@ export function DocSidebar(props: Props) {
     // whole subtree) at that teamspace's root, appended after its roots.
     const section = parseSectionDropId(String(over.id));
     if (section) {
+      if (draggedRow?.sharedProjectId) return;
       const sectionRoots = allRows.filter(
         (r) =>
           r.nestParentId === null &&
-          (r.teamspaceId ?? null) === section.teamspaceId,
+          !r.sharedProjectId && (r.teamspaceId ?? null) === section.teamspaceId,
       );
       await confirmAndMove({
         viewId: draggedId,
         nestParentId: null,
-        position: sectionRoots.length,
+        position: appendPosition(sectionRoots),
         teamspaceId: section.teamspaceId,
       });
       return;
@@ -421,6 +432,9 @@ export function DocSidebar(props: Props) {
     if (!target) return;
     if (target.nodeId === draggedId) return; // dropped on self
 
+    const targetRow = allRows.find((r) => r.id === target.nodeId);
+    if (!targetRow || (targetRow.sharedProjectId ?? null) !== (draggedRow?.sharedProjectId ?? null)) return;
+
     if (target.intent === "onto") {
       // Reparent under the target; append to the end of its children. The
       // child adopts the target's teamspace server-side — no teamspaceId here.
@@ -428,78 +442,29 @@ export function DocSidebar(props: Props) {
       await confirmAndMove({
         viewId: draggedId,
         nestParentId: target.nodeId,
-        position: siblings.length,
+        position: appendPosition(siblings),
       });
       return;
     }
 
-    // intent === "after": reorder as a sibling directly after target. Root
-    // siblings are scoped to the target's SECTION (root positions order
-    // within a teamspace group), and the move carries that teamspace so a
-    // cross-section gap drop files the page where it visually landed.
-    const targetRow = allRows.find((r) => r.id === target.nodeId);
-    if (!targetRow) return;
-    const parentId = targetRow.nestParentId;
-    const targetTeamspaceId = targetRow.teamspaceId ?? null;
-    const siblings = allRows
-      .filter((r) =>
-        parentId === null
-          ? r.nestParentId === null &&
-            (r.teamspaceId ?? null) === targetTeamspaceId
-          : r.nestParentId === parentId,
-      )
-      .sort((a, b) => a.position - b.position);
-    const targetIdx = siblings.findIndex((r) => r.id === target.nodeId);
-    // Insert after the target. The server re-packs positions, so a
-    // 1-based "after" index is a safe target.
-    await confirmAndMove({
-      viewId: draggedId,
-      nestParentId: parentId,
-      position: targetIdx + 1,
-      ...(parentId === null ? { teamspaceId: targetTeamspaceId } : {}),
+    await confirmAndMove(siblingMove(draggedId, targetRow, target.intent));
+  }
+
+  function moveToRoot(id: string) {
+    const moved = allRows.find((row) => row.id === id);
+    if (!moved) return;
+    const roots = allRows.filter((row) =>
+      row.nestParentId === null && row.teamspaceId === moved.teamspaceId &&
+      row.sharedProjectId === moved.sharedProjectId,
+    );
+    props.onMove({
+      viewId: id,
+      nestParentId: null,
+      position: appendPosition(roots),
+      teamspaceId: moved.teamspaceId ?? null,
     });
   }
 
-  // One recursive tree row, shared by every section so they render
-  // identically (chevron toggle, nesting, DnD); the node itself shows the
-  // Save action + prune caption only on `state: 'draft'` rows.
-  const renderRoot = (node: TreeNode, indentOffset = 0) => (
-    <SidebarTreeNode
-      key={node.row.id}
-      node={node}
-      indentOffset={indentOffset}
-      activeId={activeId}
-      expanded={expanded}
-      onToggleExpand={toggleExpand}
-      onSelect={props.onSelect}
-      onAddChild={props.onAddChild}
-      onRename={props.onRename}
-      onDuplicate={props.onDuplicate}
-      onSave={props.onSave}
-      onUnsave={props.onUnsave}
-      onDelete={props.onDelete}
-      draftPruneByid={props.draftPruneByid}
-      keptByAncestry={keptByAncestry}
-      onMoveToRoot={(id) => {
-        // "Move to root" stays WITHIN the row's own section — appended after
-        // that teamspace group's current roots.
-        const moved = allRows.find((r) => r.id === id);
-        const tsKey = moved?.teamspaceId ?? null;
-        props.onMove({
-          viewId: id,
-          nestParentId: null,
-          position: allRows.filter(
-            (r) => r.nestParentId === null && (r.teamspaceId ?? null) === tsKey,
-          ).length,
-          teamspaceId: tsKey,
-        });
-      }}
-      draggingId={draggingId}
-    />
-  );
-
-  // A section's body — the tree, or a muted empty caption when expanded with
-  // nothing inside (mirrors the per-row "No pages inside" treatment).
   const renderSectionBody = (nodes: TreeNode[], indentOffset = 0) =>
     nodes.length === 0 ? (
       <div
@@ -509,7 +474,34 @@ export function DocSidebar(props: Props) {
         {t.sidebarNoPagesInside}
       </div>
     ) : (
-      <ul className="space-y-0.5">{nodes.map((node) => renderRoot(node, indentOffset))}</ul>
+      <ul className="space-y-0.5">
+        {nodes.map((node, index) => (
+          <SidebarTreeNode
+            key={node.row.id}
+            node={node}
+            indentOffset={indentOffset}
+            activeId={activeId}
+            expanded={expanded}
+            onToggleExpand={toggleExpand}
+            onSelect={props.onSelect}
+            onAddChild={props.onAddChild}
+            onRename={props.onRename}
+            onDuplicate={props.onDuplicate}
+            onSave={props.onSave}
+            onUnsave={props.onUnsave}
+            onDelete={props.onDelete}
+            draftPruneByid={props.draftPruneByid}
+            keptByAncestry={keptByAncestry}
+            onMoveToRoot={moveToRoot}
+            previous={nodes[index - 1]?.row}
+            next={nodes[index + 1]?.row}
+            onPlaceSibling={(id, target, side) => void confirmAndMove(siblingMove(id, target, side))}
+            moveDisabled={offline}
+            dropDisabled={(draggedRow?.sharedProjectId ?? null) !== (node.row.sharedProjectId ?? null)}
+            draggingId={draggingId}
+          />
+        ))}
+      </ul>
     );
 
   return (
@@ -604,6 +596,8 @@ export function DocSidebar(props: Props) {
             the page at that section's root. */}
           <DndContext
             sensors={sensors}
+            collisionDetection={pointerWithin}
+            onDragCancel={() => setDraggingId(null)}
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
           >
@@ -625,6 +619,7 @@ export function DocSidebar(props: Props) {
                 onNewPage={() => props.onNewDraft(ts.id)}
                 newPageDisabled={props.busyNewDraft}
                 dragging={draggingId !== null}
+                dropDisabled={!!draggedRow?.sharedProjectId}
                 onOpenSettings={(tab) => props.onTeamspaceSettings(ts.id, tab)}
                 onLeave={() => props.onLeaveTeamspace(ts.id)}
                 onDelete={() => props.onDeleteTeamspace(ts.id)}
@@ -685,11 +680,17 @@ export function DocSidebar(props: Props) {
               onNewPage={() => props.onNewDraft(null)}
               newPageDisabled={props.busyNewDraft}
               dragging={draggingId !== null}
+              dropDisabled={!!draggedRow?.sharedProjectId}
             >
-              {privateTree.length > 0 && (
-                <ul className="space-y-0.5">{privateTree.map((node) => renderRoot(node))}</ul>
-              )}
+              {privateTree.length > 0 && renderSectionBody(privateTree)}
             </PrivateGroupSection>
+            <DragOverlay dropAnimation={null}>
+              {draggedRow && (
+                <div className="pointer-events-none w-fit max-w-full translate-x-3 translate-y-full truncate rounded-md bg-sidebar-accent px-2 py-1 text-sm text-sidebar-accent-foreground shadow-sm">
+                  {draggedRow.name?.trim() || t.breadcrumbUntitled}
+                </div>
+              )}
+            </DragOverlay>
           </DndContext>
           </>
         )}
@@ -781,6 +782,7 @@ function TeamspaceRow({
   newPageDisabled,
   newPageTitle,
   dragging,
+  dropDisabled,
   onOpenSettings,
   onLeave,
   onDelete,
@@ -794,13 +796,14 @@ function TeamspaceRow({
   newPageTitle?: string;
   /** True while any sidebar row is being dragged (hides hover actions). */
   dragging: boolean;
+  dropDisabled: boolean;
   onOpenSettings: (tab: "general" | "members") => void;
   onLeave: () => void;
   onDelete: () => void;
   children: React.ReactNode;
 }) {
   const t = useT().docPage;
-  const drop = useDroppable({ id: sectionDropId(teamspace.id) });
+  const drop = useDroppable({ id: sectionDropId(teamspace.id), disabled: dropDisabled });
   const title = teamspace.name?.trim() ? teamspace.name : t.breadcrumbUntitled;
   return (
     <>
@@ -809,7 +812,7 @@ function TeamspaceRow({
         className={[
           "group/row relative flex items-center gap-0.5 rounded-md pr-1 text-sm",
           "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-          drop.isOver ? "ring-1 ring-primary" : "",
+          drop.isOver ? "ring-1 ring-sidebar-foreground" : "",
         ].join(" ")}
       >
         {/* Leading icon↔chevron toggle, exactly like a page row — the
@@ -912,45 +915,46 @@ function PrivateGroupSection({
   newPageDisabled,
   newPageTitle,
   dragging,
+  dropDisabled,
   children,
 }: {
   onNewPage: () => void;
   newPageDisabled: boolean;
   newPageTitle?: string;
   dragging: boolean;
+  dropDisabled: boolean;
   children: React.ReactNode;
 }) {
   const t = useT().docPage;
-  const drop = useDroppable({ id: sectionDropId(null) });
+  const drop = useDroppable({ id: sectionDropId(null), disabled: dropDisabled });
   return (
     <section className="mt-4">
       <div
         ref={drop.setNodeRef}
         className={[
           "group/priv mb-1 flex items-center rounded px-1",
-          drop.isOver ? "ring-1 ring-primary" : "",
+          drop.isOver ? "ring-1 ring-sidebar-foreground" : "",
         ].join(" ")}
       >
         <span className="min-w-0 flex-1 truncate text-[11px] font-semibold uppercase tracking-wide text-sidebar-foreground/45">
           {t.sidebarPrivate}
         </span>
-        {!dragging && (
-          <div className="flex items-center opacity-100 transition-opacity md:pointer-events-none md:opacity-0 md:group-hover/priv:opacity-100 md:group-hover/priv:pointer-events-auto">
-            <button
-              type="button"
-              aria-label={t.sidebarSectionNewPageAria}
-              disabled={newPageDisabled}
-              title={newPageTitle}
-              onClick={(e) => {
-                e.stopPropagation();
-                onNewPage();
-              }}
-              className="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 md:size-5"
-            >
-              <Plus className="size-3.5" />
-            </button>
-          </div>
-        )}
+        {/* Keep the header height stable while the pointer tracks a page edge. */}
+        <div style={{ visibility: dragging ? "hidden" : undefined }} className="flex items-center opacity-100 transition-opacity md:pointer-events-none md:opacity-0 md:group-hover/priv:opacity-100 md:group-hover/priv:pointer-events-auto">
+          <button
+            type="button"
+            aria-label={t.sidebarSectionNewPageAria}
+            disabled={newPageDisabled}
+            title={newPageTitle}
+            onClick={(e) => {
+              e.stopPropagation();
+              onNewPage();
+            }}
+            className="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 md:size-5"
+          >
+            <Plus className="size-3.5" />
+          </button>
+        </div>
       </div>
       {children}
     </section>

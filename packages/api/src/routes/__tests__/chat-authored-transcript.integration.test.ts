@@ -22,6 +22,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { LLMProvider, Message, SessionOptions, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
+import { webSearchTool } from '@use-brian/core/tools/base/web-search.js'
 import { askQuestionTool } from '@use-brian/agent-runtime/tools/base/ask-question.js'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { FeedCompositionError } from '@use-brian/doc-model/feed.js'
@@ -36,7 +37,8 @@ vi.mock('@use-brian/core/media/preflight.js', async (original) => ({
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 await assertLocalFixture()
 
-const { chatRoutes } = await import('../chat.js')
+const { chatRoutes, runSessionResume } = await import('../chat.js')
+const { createSessionResumeReplay } = await import('../session-resume-replay.js')
 const providerClosing = await import('../chat-provider-error.js')
 const feedAdmission = await import('../../content-planning/collaboration-service.js')
 const { FeedCollaborationError } = await import('../../db/feed-collaboration-store.js')
@@ -80,11 +82,11 @@ const toolRound = (id: string, name: string): StreamChunk[] => [...callTool(id, 
 const frames = (body: string, event: string) => body.split('\n\n').filter(block => block.includes(`event: ${event}\n`))
   .map(block => JSON.parse(block.split('\n').find(line => line.startsWith('data: '))!.slice(6)) as Record<string, unknown>)
 
-async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool], background?: LLMProvider['stream']) {
+async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool], background?: LLMProvider['stream'], audience: 'personal' | 'workspace' = 'personal') {
   const f = await persistentContextFixture('confidential')
   await f.pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1", [f.workspaceId])
   const device = (await authSessionStore.create(f.ownerId, { deviceLabel: 'Fictional browser', userAgent: null, ipAddress: null }))!
-  const session = await createPersonalWebSession({ assistantId: f.assistantId, userId: f.ownerId, workspaceId: f.workspaceId,
+  const session = audience === 'workspace' ? f.session : await createPersonalWebSession({ assistantId: f.assistantId, userId: f.ownerId, workspaceId: f.workspaceId,
     channelType: 'web', channelId: randomUUID(), appOrigin: 'chat' },
     { actorUserId: f.ownerId, authSessionId: device.id, authVersion: device.authVersion })
   const calls: Calls = []
@@ -113,7 +115,7 @@ async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool],
   const stored = async () => (await f.pool.query<{ role: string; content: unknown }>(
     'SELECT role, content FROM session_messages WHERE session_id=$1 ORDER BY sequence_num', [session.id])).rows
   const follow = async () => (await sendChat(`/sessions/${session.id}/stream`)).text()
-  return { f, app, session, calls, send, follow, stored, fileStore }
+  return { f, app, session, calls, send, follow, stored, fileStore, sessionResumeStore }
 }
 
 describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
@@ -273,6 +275,49 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
 })
 
 describe.sequential('[COMP:api/session-display-history] a suspended question survives publication and reload (M5Q-13)', () => {
+  it('checkpoints the remaining searches and atomically charges workers before an interrupted replay', async () => {
+    const h = await harness(round => {
+      const search = round === 0
+      const id = search ? 'fictional_lookup' : 'fictional_clarification'
+      const input = search ? { query: 'fictional colour reference', provider: 'serper' } : { question: QUESTION }
+      return [{ type: 'message_start', model: 'fixture' }, { type: 'tool_use_start', id, name: search ? 'webSearch' : 'askQuestion' },
+        { type: 'tool_use_delta', id, input: JSON.stringify(input) }, { type: 'tool_use_end', id },
+        { type: 'message_end', stopReason: 'tool_use', usage }]
+    }, [webSearchTool, askQuestionTool], undefined, 'workspace')
+    vi.stubEnv('SERPER_API_KEY', 'fictional-test-key')
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
+      organic: [{ title: 'Fictional reference', link: 'https://example.org/colours', snippet: 'Colours' }],
+    }))
+    try {
+      await h.send({ message: 'Look up the fictional colour and ask me which one to use.' })
+      const point = await h.sessionResumeStore.getBySessionId(h.session.id)
+      expect(fetch).toHaveBeenCalled()
+      expect(point).toMatchObject({ suspendedToolName: 'askQuestion', webSearchAllowance: 3 })
+      const reserve = (n: number) => h.sessionResumeStore.reserveWebSearchQueries(h.session.id, point!.approvalId, n)
+      expect(await h.sessionResumeStore.reserveWebSearchQueries(h.session.id, randomUUID(), 1)).toBe(false)
+      // Independent processes racing two-query panels can spend the balance just once.
+      expect((await Promise.all([reserve(2), reserve(2)])).sort()).toEqual([false, true])
+      // A process that loses its provider response already spent the reservation.
+      const reopened = createDbSessionResumeStore()
+      expect(await reopened.getByApprovalId(point!.approvalId)).toMatchObject({ webSearchAllowance: 1 })
+      const beforeReplay = fetch.mock.calls.length
+      const answer = await request(h.app).post(`/sessions/${h.session.id}/answer/${point!.approvalId}`).send({ answer: 'Blue' }).expect(200)
+      expect(answer.body.resume.kind).toBe('enqueued')
+      const replayCalls: Calls = []
+      const replay = createSessionResumeReplay({ sessionResumeStore: reopened, provider: provider(round => round < 2 ? [
+        { type: 'message_start', model: 'fixture' }, { type: 'tool_use_start', id: `resume_${round}`, name: 'webSearch' },
+        { type: 'tool_use_delta', id: `resume_${round}`, input: JSON.stringify({ query: `fictional colour reference ${round + 1}`, provider: 'serper' }) },
+        { type: 'tool_use_end', id: `resume_${round}` }, { type: 'message_end', stopReason: 'tool_use', usage },
+      ] : text('Blue fits the fictional reference.'), replayCalls), tools: new Map([['webSearch', webSearchTool]]),
+        systemPrompt: 'Fictional fixture.', resolveWorkspaceCustomLlm: null, resolveWorkspaceByoGeminiKey: null, buildWorkspaceProvider: null })
+      expect(await runSessionResume({ sessionResumeStore: reopened, pendingApprovalsStore: createPendingApprovalsStore(), replay },
+        { sessionId: h.session.id, approvalId: point!.approvalId })).toMatchObject({ status: 'completed' })
+      expect(JSON.stringify(replayCalls[2]?.messages)).toContain('web_search_budget_exhausted')
+      expect(fetch.mock.calls.length).toBe(beforeReplay + 1)
+      expect(JSON.stringify(await h.stored())).toContain('Blue fits the fictional reference.')
+    } finally { fetch.mockRestore(); vi.unstubAllEnvs(); await h.f.cleanup() }
+  })
+
   it('stores the question round with its text and payload; live frames, /pending and history agree', async () => {
     const h = await harness(() => [{ type: 'message_start', model: 'fixture' },
       { type: 'tool_use_start', id: 'call_fictional_ask', name: 'askQuestion' },

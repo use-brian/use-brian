@@ -227,6 +227,26 @@ const RICHTEXT_KINDS = new Set([
  */
 const PLAINTEXT_KINDS = new Set(['text', 'heading'])
 
+/** An empty editor document can contain paragraph shells. Inline atoms such as
+ * mentions carry meaningful content even without a text field. */
+function emptyRichText(value: unknown): boolean {
+  if (value == null) return true
+  if (typeof value !== 'object' || Array.isArray(value)) return false
+  const { type, text, content } = value as RichTextContent
+  if (type === 'text') return typeof text === 'string' && text.trim() === ''
+  if (type !== undefined && type !== 'doc' && type !== 'paragraph') return false
+  if (content === undefined) return true
+  return Array.isArray(content) && content.every(emptyRichText)
+}
+
+/** Both complete blocks and partial edit payloads use the same precedence. */
+function liftRichTextField(input: Record<string, unknown>): Record<string, unknown> {
+  const { text, ...rest } = input
+  if (typeof text !== 'string') return input
+  if (emptyRichText(rest.richText)) return { ...rest, richText: inlineRich(text.trim(), 'mark') }
+  return rest
+}
+
 /**
  * Lift ONE table cell from the model's stray shapes into the canonical opaque
  * richText doc a `table` block stores (`{ type:'doc', content:[paragraph] }`).
@@ -295,7 +315,7 @@ export function liftTableRows(rows: unknown): unknown {
  * parsing inline marks exactly like a Markdown-authored bullet. It must run
  * as a `z.preprocess` step (see `page-schemas.ts` → `liftedBlockSchema`) so
  * it sees the `text` key *before* validation drops it. Conservative +
- * idempotent: fires only when `text` is a string and `richText` is absent;
+ * idempotent: the plain field supplies content when the rich field is empty;
  * every other shape (already-`richText` lists, real `text`/`heading` blocks,
  * non-objects) passes through by reference.
  *
@@ -341,11 +361,9 @@ export function liftListItemText(raw: unknown): unknown {
   if (
     typeof next.kind === 'string' &&
     RICHTEXT_KINDS.has(next.kind) &&
-    typeof next.text === 'string' &&
-    next.richText === undefined
+    typeof next.text === 'string'
   ) {
-    const { text, ...rest } = next
-    next = { ...rest, richText: inlineRich((text as string).trim()) }
+    next = liftRichTextField(next)
   }
 
   // richText → text: a plain kind authored with the rich shape (repair #1).
@@ -936,13 +954,11 @@ function expandForEdit(
     // `patchPage` edit path. Convert it to the canonical `richText` patch
     // (parsing inline marks) and drop the stray `text`.
     if (target && RICHTEXT_KINDS.has(target.kind)) {
-      const rest = { ...patch }
-      delete rest.text
       return [
         {
           op: 'edit',
           blockId: op.blockId,
-          patch: { ...rest, richText: inlineRich(text.trim()) },
+          patch: liftRichTextField(patch),
         },
       ]
     }

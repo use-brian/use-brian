@@ -21,14 +21,8 @@
  *
  * Drag-and-drop is wired by the parent `<DocSidebar>`'s single
  * `<DndContext>` (separate from the page-renderer's). Each node is a
- * draggable *and* exposes two droppable zones:
- *  - the row body → "drop ONTO" → reparent the dragged page *under*
- *    this one (intent `"onto"`).
- *  - a thin gap strip below the row → "drop BETWEEN" → reorder the
- *    dragged page as a *sibling* directly after this one (intent
- *    `"after"`).
- * The droppable id encodes `nodeId::intent` so the context's
- * `onDragEnd` can decode the target without prop drilling.
+ * draggable and exposes three pointer targets. The upper and lower edges
+ * place a sibling before or after the row. Its center nests the page.
  *
  * Indentation is driven by `depth` (12px per level) plus an optional
  * `indentOffset` (a teamspace adds one level so its pages sit in from
@@ -41,7 +35,6 @@
 import { useState } from "react";
 import { warmDocPage } from "@/lib/surface-prefetch";
 import { useDraggable, useDroppable } from "@dnd-kit/core";
-import { CSS } from "@dnd-kit/utilities";
 import { MeetingTagRulesMenuItem, MeetingTagRulesDialog } from "@/components/recordings/meeting-tags-panel";
 import { ChevronRight, MoreHorizontal, Plus } from "lucide-react";
 import { daysUntilPrune, derivePageIcon } from "@/lib/api/views";
@@ -58,7 +51,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 
 /** Encodes a drop target as `nodeId::intent`. */
-export type DropIntent = "onto" | "after";
+export type DropIntent = "before" | "onto" | "after";
 function dropId(nodeId: string, intent: DropIntent): string {
   return `${nodeId}::${intent}`;
 }
@@ -69,7 +62,7 @@ export function parseDropId(
   if (idx < 0) return null;
   const nodeId = raw.slice(0, idx);
   const intent = raw.slice(idx + 2) as DropIntent;
-  if (intent !== "onto" && intent !== "after") return null;
+  if (intent !== "before" && intent !== "onto" && intent !== "after") return null;
   return { nodeId, intent };
 }
 
@@ -99,6 +92,11 @@ type SidebarTreeNodeProps = {
   keptByAncestry: Set<string>;
   /** Id of the row currently being dragged (for drop-target highlight). */
   draggingId: string | null;
+  previous?: TreeNode["row"];
+  next?: TreeNode["row"];
+  onPlaceSibling: (id: string, target: TreeNode["row"], side: "before" | "after") => void;
+  moveDisabled: boolean;
+  dropDisabled: boolean;
   /**
    * Extra content indent in px, added at every depth. Teamspace trees pass
    * one nesting step so page icons sit in from the teamspace icon while the
@@ -124,6 +122,9 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
     draftPruneByid,
     keptByAncestry,
     draggingId,
+    previous,
+    next,
+    onPlaceSibling,
     indentOffset = 0,
   } = props;
   const t = useT().docPage;
@@ -158,22 +159,15 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
   });
   const title = row.name?.trim() ? row.name : t.breadcrumbUntitled;
 
-  // Draggable handle for the whole row.
-  const drag = useDraggable({ id: row.id });
-  // Drop ONTO the row body → reparent under this node.
-  const dropOnto = useDroppable({ id: dropId(row.id, "onto") });
-  // Drop AFTER (gap strip) → reorder as a sibling after this node.
-  const dropAfter = useDroppable({ id: dropId(row.id, "after") });
-
-  // Don't let a node be a drop target for itself while dragging.
-  const isSelfDragging = draggingId === row.id;
-  const ontoActive = !isSelfDragging && dropOnto.isOver;
-  const afterActive = !isSelfDragging && dropAfter.isOver;
-
-  const indentStyle = { paddingLeft: `${depth * 12 + 4 + indentOffset}px` };
-  const dragStyle = drag.transform
-    ? { transform: CSS.Translate.toString(drag.transform), opacity: 0.6 }
-    : undefined;
+  const moveDisabled = props.moveDisabled || row.canEdit === false;
+  const drag = useDraggable({ id: row.id, disabled: moveDisabled });
+  // A page cannot nest under itself or anywhere inside its own subtree.
+  const dropDisabled = props.dropDisabled || draggingId === row.id;
+  const dropBefore = useDroppable({ id: dropId(row.id, "before"), disabled: dropDisabled });
+  const dropOnto = useDroppable({ id: dropId(row.id, "onto"), disabled: dropDisabled });
+  const dropAfter = useDroppable({ id: dropId(row.id, "after"), disabled: dropDisabled });
+  const indent = depth * 12 + 4 + indentOffset;
+  const indentStyle = { paddingLeft: indent };
 
   return (
     <li>
@@ -183,6 +177,7 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
           the inner row div and wouldn't reach the caption below it). */}
       <div
         onMouseEnter={() => {
+          if (draggingId) return;
           setRowHovered(true);
           // Warm this page's metadata so opening it paints instantly
           // (lib/surface-prefetch.ts).
@@ -191,19 +186,26 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
         onMouseLeave={() => setRowHovered(false)}
       >
       <div
-        ref={(el) => {
-          drag.setNodeRef(el);
-          dropOnto.setNodeRef(el);
-        }}
-        style={dragStyle}
+        ref={drag.setNodeRef}
         className={[
           "group/row relative flex items-center gap-0.5 rounded-md pr-1 text-sm",
           isActive
             ? "doc-nav-active"
             : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-          ontoActive ? "ring-1 ring-primary" : "",
+          dropOnto.isOver ? "ring-1 ring-sidebar-foreground" : "",
+          drag.isDragging ? "opacity-50" : "",
         ].join(" ")}
       >
+        <div aria-hidden ref={dropBefore.setNodeRef} className="pointer-events-none absolute inset-x-0 -top-px bottom-[68%]" />
+        <div aria-hidden ref={dropOnto.setNodeRef} className="pointer-events-none absolute inset-x-0 inset-y-[32%]" />
+        <div aria-hidden ref={dropAfter.setNodeRef} className="pointer-events-none absolute inset-x-0 top-[68%] -bottom-px" />
+        {(dropBefore.isOver || dropAfter.isOver) && (
+          <span
+            aria-hidden
+            style={{ left: indent }}
+            className={`pointer-events-none absolute right-1 z-10 border-t-2 border-sidebar-foreground ${dropBefore.isOver ? "top-0" : "bottom-0"}`}
+          />
+        )}
         {/* Leading slot — an always-available disclosure toggle. It shows
             the page icon at rest and swaps to a chevron on hover / while
             expanded (Notion's icon↔chevron); the two overlap in a fixed box
@@ -277,8 +279,8 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
           type="button"
           onClick={() => onSelect(row.id)}
           title={title}
-          className="doc-nav-title flex min-w-0 flex-1 items-center py-1 pr-[4.5rem] text-left md:pr-0 md:group-hover/row:pr-14 md:group-focus-within/row:pr-14"
-          {...drag.attributes}
+          ref={drag.setActivatorNodeRef}
+          className="doc-nav-title flex min-h-11 min-w-0 md:min-h-0 flex-1 items-center py-1 pr-24 text-left md:pr-0 md:group-hover/row:pr-14 md:group-focus-within/row:pr-14"
           {...drag.listeners}
         >
           <span
@@ -292,7 +294,7 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
         </button>
 
         {/* Row affordances — overflow menu (…) then add-child (+), matching
-            Notion's row order. Always visible below `md` at 32px (responsive
+            Notion's row order. Always visible below `md` at 44px (responsive
             contract M2: Move to root / Add child have no other host on a
             phone, and the title tap navigates AND closes the drawer). From
             `md` they are absolutely positioned so they cost no width at rest
@@ -307,7 +309,7 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
                   type="button"
                   aria-label={t.sidebarRowMenu}
                   onClick={(e) => e.stopPropagation()}
-                  className="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:size-6"
+                  className="flex size-11 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:size-6"
                 >
                   <MoreHorizontal className="size-3.5" />
                 </button>
@@ -321,8 +323,22 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
               <DropdownMenuItem onClick={() => onDuplicate(row.id)}>
                 {t.sidebarRowDuplicate}
               </DropdownMenuItem>
+              <DropdownMenuItem
+                className="min-h-11 md:min-h-0"
+                disabled={moveDisabled || !previous}
+                onClick={() => previous && onPlaceSibling(row.id, previous, "before")}
+              >
+                {t.sidebarRowMoveUp}
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                className="min-h-11 md:min-h-0"
+                disabled={moveDisabled || !next}
+                onClick={() => next && onPlaceSibling(row.id, next, "after")}
+              >
+                {t.sidebarRowMoveDown}
+              </DropdownMenuItem>
               {row.nestParentId !== null && (
-                <DropdownMenuItem onClick={() => onMoveToRoot(row.id)}>
+                <DropdownMenuItem disabled={moveDisabled} onClick={() => onMoveToRoot(row.id)}>
                   {t.sidebarRowMoveToRoot}
                 </DropdownMenuItem>
               )}
@@ -354,7 +370,7 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
               e.stopPropagation();
               onAddChild(row.id);
             }}
-            className="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:size-6"
+            className="flex size-11 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:size-6"
           >
             <Plus className="size-3.5" />
           </button>
@@ -388,21 +404,6 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
       )}
       </div>
 
-      {/* Between-siblings drop strip — a thin zone under the row that,
-          when hovered during a drag, shows an insertion line. */}
-      <div
-        ref={dropAfter.setNodeRef}
-        className="relative h-1"
-        aria-hidden
-      >
-        {afterActive && (
-          <div
-            className="absolute left-0 right-1 top-0 h-0.5 rounded-full bg-interaction"
-            style={indentStyle}
-          />
-        )}
-      </div>
-
       {/* Empty-but-expanded — Notion's muted "No pages inside" caption. The
           always-on toggle means any page can be opened; one with no children
           says so rather than collapsing silently. Indented to sit under the
@@ -420,11 +421,14 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
           CSS hide, so deep trees don't pay for collapsed subtrees). */}
       {hasChildren && isExpanded && (
         <ul>
-          {children.map((child) => (
+          {children.map((child, index) => (
             <SidebarTreeNode
               key={child.row.id}
               {...props}
               node={child}
+              previous={children[index - 1]?.row}
+              next={children[index + 1]?.row}
+              dropDisabled={dropDisabled}
             />
           ))}
         </ul>

@@ -22,6 +22,7 @@ import { processChannelMessage } from '../routes/channel-pipeline.js'
 import { confirmChannelRecordingOwner, admitTelegramRecording, changeChannelRecording } from '../channel-recording.js'
 import { persistentContextFixture } from '../application-platform/__tests__/fixtures/persistent-context.js'
 import { conversationAnchorWriteAdmissionActive,initializeConversationVisibility } from '../db/conversation-visibility.js'
+import { readVerifiedChannelEnvelope, readVerifiedChannelRecordIds } from '../db/verified-channel-record.js'
 
 const enabled = Boolean(process.env.TELEGRAM_CONTEXT_TEST_DATABASE_URL)
 const { assertLocalFixture } = await import(new URL('../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
@@ -83,6 +84,36 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     await expect(s.f.pool.query('UPDATE sessions SET recording_privacy_held=false WHERE id=$1',[held.id])).rejects.toThrow('recording_privacy_review_required')
     await expect(s.f.pool.query('UPDATE sessions SET provider_conversation_context=true WHERE id=$1',[held.id])).rejects.toThrow('provider_context_identity_immutable')
     expect((await s.f.pool.query('SELECT recording_owner_user_id FROM channel_integrations WHERE id=$1',[s.integrationId])).rows[0].recording_owner_user_id).toBeNull()
+  })
+
+  it('intersects dense and sparse record selections with the same live topic and holds', async () => {
+    const s = await setup()
+    const topic = (await findTelegramConversationContext(s.input))!
+    const sibling = (await findTelegramConversationContext({...s.input, conversationId:'-1000000019:topic:8'}))!
+    const append = async (room: typeof topic, sequence: number) => (await appendChannelRoomMessage({
+      sessionId: room.id, role: 'user', content: [{type:'text', text:`Fictional topic message ${sequence}`}],
+      channelMessageId: String(sequence), senderUserId: s.f.ownerId, scope: roomInputScope(room, s.f.workspaceId),
+      providerContext: {identity: room.providerContextIdentity!, generation: room.providerContextGeneration!},
+    })).message.id
+    const ids: string[] = []
+    for (let sequence = 1; sequence <= 7; sequence++) ids.push(await append(topic, sequence))
+    const siblingId = await append(sibling, 1)
+    const heldId = ids[1]
+    await s.f.pool.query('UPDATE session_messages SET scope_held=true WHERE id=$1', [heldId])
+    const address = {session:topic, workspaceId:s.f.workspaceId, assistantId:s.f.assistantId,
+      userId:s.f.secondId, member:true, room:true, integrationId:s.integrationId}
+    const envelope = await readVerifiedChannelEnvelope(address)
+    expect(envelope).toBeDefined()
+    const version = envelope!.version
+    await expect(readVerifiedChannelRecordIds(address, version, [...ids, siblingId, ids[0]]))
+      .resolves.toEqual(new Set(ids.filter(id => id !== heldId)))
+    await expect(readVerifiedChannelRecordIds(address, version, [ids[0], heldId, ids[4], ids[5], siblingId]))
+      .resolves.toEqual(new Set([ids[0], ids[4], ids[5]]))
+    await expect(readVerifiedChannelRecordIds(address, version, [])).resolves.toEqual(new Set())
+    await expect(readVerifiedChannelRecordIds(address, String(BigInt(version) + 1n), [ids[0]])).resolves.toBeNull()
+    await s.f.pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [s.f.workspaceId, s.f.secondId])
+    await expect(readVerifiedChannelRecordIds(address, version, [ids[0]])).resolves.toBeNull()
+    await expect(readVerifiedChannelRecordIds(address, version, [])).resolves.toBeNull()
   })
 
   it('sends previous visible turns and current image to the real provider boundary after reconstruction',async()=>{
@@ -212,34 +243,69 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     expect((await s.f.pool.query('SELECT xmin::text,last_active_at FROM sessions WHERE id=$1',[room.id])).rows[0]).toEqual(before)
   })
 
-  it('rechecks context consent before the main model when it stops during an auxiliary call',async()=>{
+  it('withholds full history and the reply when topic consent stops during classification',async()=>{
     const s=await setup(),room=(await findTelegramConversationContext(s.input))!
+    const retainedText = 'The earlier calibration schedule used a five-minute interval.'
+    await appendChannelRoomMessage({
+      sessionId: room.id, role: 'user', content: [{type:'text', text:retainedText}],
+      channelMessageId: '719530', senderUserId: s.f.ownerId, scope: roomInputScope(room, s.f.workspaceId),
+      providerContext: {identity: room.providerContextIdentity!, generation: room.providerContextGeneration!},
+    })
     await confirmChannelRecordingOwner(s.integrationId,s.f.ownerId)
     const recording=(await admitTelegramRecording({integrationId:s.integrationId,conversationId:s.conversationId,
       assistantId:s.f.assistantId,senderUserId:s.f.ownerId,providerMessageId:'future-consent-seed',text:'Future recording mirror'}))!
-    let stopped=false,mainSends=0,delivered=0
+    let stop: ReturnType<typeof changeChannelRecording> | undefined
+    const requests: string[] = []
+    const classifierRequests: string[] = []
+    const deliver = vi.fn()
     const errors:unknown[]=[]
     const usage={inputTokens:2,outputTokens:2}
-    const provider:LLMProvider={name:'fictional-context-stop',models:['fixture'],async *stream(){
-      if(!stopped){await changeChannelRecording({integrationId:s.integrationId,actorId:s.f.ownerId,id:recording.policy.id,
-        revision:recording.policy.revision,destination:'personal',projectId:null,enabled:false});stopped=true}
+    const provider:LLMProvider={name:'fictional-context-stop',models:['fixture'],async *stream(request){
+      expect(requests).toHaveLength(1)
+      classifierRequests.push(JSON.stringify(request.messages))
+      stop ??= changeChannelRecording({integrationId:s.integrationId,actorId:s.f.ownerId,id:recording.policy.id,
+        revision:recording.policy.revision,destination:'personal',projectId:null,enabled:false})
+      await stop
       yield {type:'message_start',model:'fixture'}
       yield {type:'text_delta',text:'{"topic_label":"Fixture","state":"continue","confidence":0.9}'}
       yield {type:'message_end',stopReason:'end_turn',usage}
-    },createSession(){return {send(){return (async function*(){mainSends++;yield {type:'message_start' as const,model:'fixture'}
-      yield {type:'text_delta' as const,text:'Must not reach provider'};yield {type:'message_end' as const,stopReason:'end_turn' as const,usage}
+    },createSession(options){return {send(turn){return (async function*(){
+      requests.push(JSON.stringify(turn))
+      yield {type:'message_start' as const,model:'fixture'}
+      if (requests.length === 1) {
+        expect(options.tools?.find(tool => tool.name === 'readChatHistory')).toBeDefined()
+        yield {type:'tool_use_start' as const,id:'fictional-consent-history',name:'readChatHistory'}
+        yield {type:'tool_use_delta' as const,id:'fictional-consent-history',input:JSON.stringify({
+          need:'conversation_wide',target:'Summarize prior decisions from the calibration discussion',
+        })}
+        yield {type:'tool_use_end' as const,id:'fictional-consent-history'}
+        yield {type:'message_end' as const,stopReason:'tool_use' as const,usage}
+        return
+      }
+      yield {type:'text_delta' as const,text:'The calibration interval was five minutes.'}
+      yield {type:'message_end' as const,stopReason:'end_turn' as const,usage}
     })()}}}}
     const linked=await linkedSender(s.f,s.f.ownerId)
+    const messageText = 'Summarize how we decided on the calibration schedule across the whole conversation.'
     try{await processChannelMessage({...linked,ownerId:s.f.ownerId,assistant:(await findAssistantById(s.f.assistantId))!,
-      incomingMessage:{userId:linked.actorChannelId,channelId:s.conversationId,messageId:'719531',text:'Review the schedule',isGroupChat:true,timestamp:Date.now(),raw:{} },
+      incomingMessage:{userId:linked.actorChannelId,channelId:s.conversationId,messageId:'719531',text:messageText,isGroupChat:true,timestamp:Date.now(),raw:{} },
       conversationContext:room,channelType:'telegram',channelId:s.conversationId,channelIntegrationId:s.integrationId,
+      telegramProviderIdentity:room.providerContextIdentity!,
       channelIntegrationStore:createDbChannelIntegrationStore(s.key),isGroupChat:true,incomingChannelMessageId:'719531',
-      messageText:'Review the schedule',userContentBlocks:[{type:'text',text:'Review the schedule'}],modelAlias:'standard',
+      messageText,userContentBlocks:[{type:'text',text:messageText}],modelAlias:'standard',adaptiveResearchEnabled:false,
       abortController:new AbortController(),provider,systemPrompt:'Fixture',tools:new Map(),memoryStore:createDbMemoryStore(),
       capabilityStore:createDbCapabilityStore(),hooks:{async onConfirmationRequired(){throw Error('Unexpected confirmation')},
-        async sendError(error){errors.push(error)},async sendResponse(){delivered++}}})
+        async sendError(error){errors.push(error)},sendResponse:deliver}})
     }catch(error){errors.push(error)}
-    expect(stopped).toBe(true);expect(mainSends).toBe(0);expect(delivered).toBe(0);expect(errors.length).toBeGreaterThan(0)
+    expect(stop).toBeDefined()
+    await stop
+    await expect(assertTelegramConversationCurrent(room)).rejects.toThrow('provider_context_unavailable')
+    expect(classifierRequests).toContainEqual(expect.stringContaining(retainedText))
+    expect(requests).toHaveLength(1)
+    expect(requests[0]).toContain(messageText)
+    expect(requests[0]).not.toContain(retainedText)
+    expect(deliver).not.toHaveBeenCalled()
+    expect(errors.length).toBeGreaterThan(0)
   },60_000)
 
   it('normalizes the actual PostgreSQL bigint before the real store-to-context handoff',async()=>{

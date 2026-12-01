@@ -1,5 +1,6 @@
 import { withConnectWorkspace } from "@/lib/connector-auto-expose";
 import { INTERNAL_API_URL } from "@/lib/internal-api-url";
+import { publicAppUrl } from "@/lib/primary-auth";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import {
@@ -37,6 +38,7 @@ const NOTION_CLIENT_SECRET = process.env.NOTION_CLIENT_SECRET ?? "";
  */
 export async function GET(request: Request) {
   const url = new URL(request.url);
+  const appOrigin = publicAppUrl(url).origin;
   const code = url.searchParams.get("code");
   const stateRaw = url.searchParams.get("state") ?? ""; // "notion[:add]:<workspaceId>:<nonce>"
   const error = url.searchParams.get("error");
@@ -49,7 +51,7 @@ export async function GET(request: Request) {
     const forward = buildLoopbackForwardUrl(desktopState, { code, error });
     if (!forward) {
       return NextResponse.redirect(
-        new URL(connectorsPath(desktopState.workspaceId, { error: "invalid_state" }), request.url),
+        new URL(connectorsPath(desktopState.workspaceId, { error: "invalid_state" }), appOrigin),
       );
     }
     return NextResponse.redirect(forward);
@@ -60,7 +62,7 @@ export async function GET(request: Request) {
 
   if (error || !code || !validIntent) {
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "consent_denied" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "consent_denied" }), appOrigin),
     );
   }
 
@@ -71,13 +73,12 @@ export async function GET(request: Request) {
   const cookieNonce = cookieStore.get(CONNECTOR_OAUTH_STATE_COOKIE)?.value;
   if (!verifyConnectorState({ stateNonce: nonce, cookieNonce })) {
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "invalid_state" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "invalid_state" }), appOrigin),
     );
   }
 
   try {
-    const origin = new URL(request.url).origin;
-    const redirectUri = `${origin}/api/auth/callback/notion`;
+    const redirectUri = `${appOrigin}/api/auth/callback/notion`;
 
     // Notion uses HTTP Basic Auth for token exchange
     const credentials = Buffer.from(
@@ -100,7 +101,7 @@ export async function GET(request: Request) {
     if (!tokenRes.ok) {
       console.error("[notion] token exchange failed:", await tokenRes.text());
       return NextResponse.redirect(
-        new URL(connectorsPath(workspaceId, { error: "token_exchange_failed" }), request.url),
+        new URL(connectorsPath(workspaceId, { error: "token_exchange_failed" }), appOrigin),
       );
     }
 
@@ -114,14 +115,14 @@ export async function GET(request: Request) {
     if (!tokens.access_token) {
       console.error("[notion] no access_token returned");
       return NextResponse.redirect(
-        new URL(connectorsPath(workspaceId, { error: "no_access_token" }), request.url),
+        new URL(connectorsPath(workspaceId, { error: "no_access_token" }), appOrigin),
       );
     }
 
     // Get JWT from cookie to authenticate with Express backend
     const accessToken = cookieStore.get("access_token")?.value;
     if (!accessToken) {
-      return NextResponse.redirect(new URL("/login", request.url));
+      return NextResponse.redirect(new URL("/login", appOrigin));
     }
 
     // Send Notion access token to Express backend to store encrypted
@@ -147,7 +148,7 @@ export async function GET(request: Request) {
     if (!storeRes.ok) {
       console.error("[notion] store credentials failed:", await storeRes.text());
       return NextResponse.redirect(
-        new URL(connectorsPath(workspaceId, { error: "store_failed" }), request.url),
+        new URL(connectorsPath(workspaceId, { error: "store_failed" }), appOrigin),
       );
     }
 
@@ -165,7 +166,7 @@ export async function GET(request: Request) {
       provider: "notion",
       connectorInstanceId: stored.connectorInstanceId,
     });
-    if (resumedPath) return NextResponse.redirect(new URL(resumedPath, request.url));
+    if (resumedPath) return NextResponse.redirect(new URL(resumedPath, appOrigin));
 
     return NextResponse.redirect(
       new URL(
@@ -173,13 +174,13 @@ export async function GET(request: Request) {
           connected: "notion",
           instance: stored.connectorInstanceId,
         }),
-        request.url,
+        appOrigin,
       ),
     );
   } catch (err) {
     console.error("[notion] callback error:", err);
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "unexpected" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "unexpected" }), appOrigin),
     );
   }
 }

@@ -32,10 +32,8 @@ import type { Sensitivity } from './sensitivity.js'
  * compartment) and the DB-layer predicate drops the compartment clause. A
  * finite array restricts reads to rows whose compartment set is a subset of
  * the grant (`row.compartments <@ $grant`); an empty array (`[]`) is a viewer
- * cleared into nothing, matching only uncompartmented rows. For a workspace
- * turn the effective grant is `member ∩ assistant`
- * (`resolveReadCompartmentsSystem`). Not yet populated at entry points — the
- * read-gate machinery ships inert until wiring lands.
+ * cleared into nothing, matching only uncompartmented rows. The canonical
+ * turn scope intersects member and assistant grants for legacy reads.
  *
  * The runtime predicate helper lives in `packages/api/src/db/access-predicate.ts`
  * (`buildAccessPredicate(ctx, opts)`). This file owns just the type so it

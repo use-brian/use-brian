@@ -15,7 +15,7 @@ import { attachUserVisibleContext, formatUserVisibleContext } from './user-visib
 import { captureHarnessRunPreparation } from '../project-harness/turn-context.js'
 import type { ContextScopeAccumulator, ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import { captureBriefRunPreparation } from '../briefs/context.js'
-import type { InitialChatArchiveReads, InitialMailboxCapabilities, InitialReadCapabilities } from './capabilities.js'
+import type { CapabilityDiscoveryRoster, InitialChatArchiveReads, InitialMailboxCapabilities, InitialReadCapabilities } from './capabilities.js'
 import type { TelegramHistorySource } from './history.js'
 import type { TelegramTextWindow } from '../db/verified-channel-record.js'
 import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
@@ -40,11 +40,15 @@ export type BoundTelegramHistorySelection = {
 export type TurnRunPreparationInput = TurnRunFrame & {
   /** With discovery, only the current-turn reads eligible on this surface enter the initial roster. */
   contextDiscovery?: (signal: AbortSignal) => Promise<DiscoveredTurnFrame>
+  /** Metadata projection for an authorized channel. The full execution roster is admitted afresh. */
+  capabilityDiscovery?: () => Promise<CapabilityDiscoveryRoster>
   /** A retained message can satisfy its own reference. Other context requires full discovery. */
   conversationReference?: 'message' | 'context'
   telegramHistory?: {
     source: TelegramHistorySource
     window: TelegramTextWindow
+    /** The selected transcript retains at most dialogue and attachment placeholders. */
+    retainedAttachmentBytes?: 'unavailable'
     bindSelection(selection: BoundTelegramHistorySelection): void
     onReadTiming?(milliseconds: number): void
   }
@@ -90,14 +94,21 @@ export function readsNativePdf(model: PreparedTurnModel): boolean {
   return model.customLlm?.routeKind !== 'custom' && registryRow(model.model)?.capabilities.nativePdf === true
 }
 
+function isPdfAttachment(block: ContentBlock): boolean {
+  return block.type === 'image' && block.mimeType.split(';')[0]?.trim().toLowerCase() === 'application/pdf'
+}
+
+export function hasDeferredPdfAttachment(messages: readonly Message[], model: PreparedTurnModel): boolean {
+  return !readsNativePdf(model) && messages.some(message => Array.isArray(message.content) && message.content.some(isPdfAttachment))
+}
+
 /** Non-native PDF adaptation may make an auxiliary model call. Leave the
  * original attachment with its current-turn source for the discovery round. */
 function initialModelMessages(messages: Message[], model: PreparedTurnModel): Message[] {
   if (readsNativePdf(model)) return messages
-  const isPdf = (block: ContentBlock) => block.type === 'image' && block.mimeType.split(';')[0]?.trim().toLowerCase() === 'application/pdf'
   const initial = messages.map(message => {
-    if (!Array.isArray(message.content) || !message.content.some(isPdf)) return message
-    const blocks = message.content.map(block => isPdf(block)
+    if (!Array.isArray(message.content) || !message.content.some(isPdfAttachment)) return message
+    const blocks = message.content.map(block => isPdfAttachment(block)
       ? inheritScopeSources<ContentBlock>({ type: 'text', text: '[PDF attachment. Request conversation context to read it.]' }, block)
       : block)
     return inheritScopeSources({ ...message, content: inheritScopeSources(blocks, message.content) }, message)
@@ -105,7 +116,7 @@ function initialModelMessages(messages: Message[], model: PreparedTurnModel): Me
   return inheritScopeSources(initial, messages)
 }
 
-const TOOL_METADATA = ['isConcurrencySafe', 'isReadOnly', 'requiresConfirmation', 'requiresCapability', 'homeAppToolSet',
+const TOOL_METADATA = ['isConcurrencySafe', 'isReadOnly', 'requiresConfirmation', 'requiresCapability', 'requiresPersonalAudience', 'homeAppToolSet',
   'hiddenFromModel', 'deferredSchemaOnly', 'acceptsToolCatalog', 'allowPersistentApproval', 'confirmationMode', 'allowsRepeatCalls',
   'abortSiblingsOnError', 'interruptBehavior', 'timeoutMs', 'maxResultSizeChars'] as const
 

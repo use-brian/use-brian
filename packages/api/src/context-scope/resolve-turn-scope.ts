@@ -255,11 +255,11 @@ export async function resolveTurnScopeMetadataSystem(
   return resolveScope(input, deps, scope => scope)
 }
 
-/** Strict live actor metadata, never a replacement execution/source scope. */
-export async function resolveLiveTurnScopeSystem(
+/** Authority metadata only: lease renewal must not mistake inherited narrowing for revocation. */
+export async function resolveLiveAccessCeilingSystem(
   input: ResolveTurnScopeInput,
   deps: ResolveTurnScopeDeps = {},
-): Promise<ResolvedTurnScope> {
+): Promise<AccessCeiling> {
   const strictDeps: ResolveTurnScopeDeps = {
     ...deps,
     resolveReadCeilings: deps.resolveReadCeilings ?? ((userId, workspaceId, clearance, compartments) =>
@@ -268,15 +268,8 @@ export async function resolveLiveTurnScopeSystem(
   const memberMode = input.memberMode === 'assistant' || input.memberMode === 'external'
     ? input.memberMode
     : 'member'
-  return resolveScope({ ...input, memberMode }, strictDeps, scope => scope)
-}
-
-/** Authority metadata only: lease renewal must not mistake inherited narrowing for revocation. */
-export async function resolveLiveAccessCeilingSystem(
-  input: ResolveTurnScopeInput,
-  deps: ResolveTurnScopeDeps = {},
-): Promise<AccessCeiling> {
-  return pinAccessCeiling((await resolveLiveTurnScopeSystem(input, deps)).access)
+  const { access } = await resolveScope({ ...input, memberMode }, strictDeps, scope => scope)
+  return pinAccessCeiling(access)
 }
 
 async function resolveScope(

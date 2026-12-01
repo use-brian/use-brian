@@ -118,6 +118,8 @@ export type ToolContext = {
    * always set. See docs/architecture/engine/turn-ledger.md.
    */
   turnLedger?: TurnLedger
+  /** Stamped by each queryLoop. A nested worker has its own result history. */
+  readonly queryInvocationId?: string
   appId: string
   channelType: string
   channelId: string
@@ -263,6 +265,8 @@ export type ToolContext = {
   abortSignal: AbortSignal
   /** Sticky live authority. Once invalidated, this turn can never revive. */
   authority?: CurrentAuthorityBoundary
+  /** Original channel recipient check for tools moving personal data across multiple effects. */
+  assertPersonalAudienceCurrent?: () => Promise<void>
   /**
    * The enclosing loop's liveness clock. A long-running tool calls
    * `progress?.touch('<what>')` while it works so the loop's stall watchdog
@@ -371,6 +375,8 @@ export type ToolContext = {
     definitions: readonly ToolDefinition[]
     mode: ToolSchemaRegistrationMode
     loadSchemas(names: readonly string[]): void
+    /** Search stored descriptors only. Initial channel discovery cannot activate a connector. */
+    metadataOnly?: boolean
   }
   /** Worker manager for tracking background worker lifecycle. The loop reads
    * only the `WorkerCoordinator` port; core widens it to `WorkerManager`. */
@@ -562,9 +568,13 @@ export type ToolResultMeta = Record<string, string | number | boolean>
 /** Inline base64 image a tool produces for the model to SEE (not just read as text). */
 export type ToolResultImage = { mimeType: string; data: string }
 
+/** Trusted local tool admission refused the call before dispatch. External JSON cannot set this key. */
+export const TOOL_DISPATCH_REFUSED = Symbol.for('@use-brian/agent-runtime/tool-dispatch-refused')
+
 export type ToolResult<T = unknown> = {
   data: T
   isError?: boolean
+  [TOOL_DISPATCH_REFUSED]?: true
   /** Public native continuation. Staging an effect is not completing it. */
   continuation?: { kind: 'approval'; approvalId: string }
   meta?: ToolResultMeta
@@ -602,6 +612,8 @@ export type Tool<Input extends z.ZodType = z.ZodType> = {
    * See `packages/core/src/tools/capability-gate.ts`.
    */
   requiresCapability?: string
+  /** Group channel delivery requires an audience explicitly admitted for this speaker's personal data. */
+  requiresPersonalAudience?: boolean
   /** Optional named mini-app set; otherwise inferred from the app capability and isReadOnly. */
   homeAppToolSet?: HomeAppToolSet
 

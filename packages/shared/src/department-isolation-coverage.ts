@@ -41,7 +41,12 @@ export type DepartmentIsolationSuite = {
 
 export const TELEGRAM_DISPATCH_ACCEPTANCE = {
   testFile: 'src/__tests__/telegram-first-dispatch.integration.test.ts',
-  scenarioIds: ['history-web-timeout', 'quoted-url', 'quoted-url-full', 'recent-page-original', 'history-retry-search-failed'],
+  scenarioIds: [
+    'history-web-timeout', 'quoted-url', 'quoted-url-full', 'recent-page-original', 'history-retry-search-failed',
+    'discover-private-archive', 'discover-workspace-drive', 'discover-guest', 'discover-workspace-calendar',
+    'discover-revoked-calendar', 'discover-calendar-delivery', 'discover-private-unlink', 'discover-group-archive',
+    'discover-personal-recording', 'discover-private-inspection-unlink', 'discover-full-archive-unlink', 'archive-delivery-retry-unlink', 'knowledge-unbound',
+  ],
 } as const
 
 export const DEPARTMENT_ISOLATION_SUITES: readonly DepartmentIsolationSuite[] = Object.freeze([
@@ -77,7 +82,10 @@ export const DEPARTMENT_ISOLATION_SUITES: readonly DepartmentIsolationSuite[] = 
   {id:'operation-stores',packageDir:'packages/api',integration:true,testFiles:[
     'src/db/__tests__/entity-mutation-scope.integration.test.ts','src/db/__tests__/file-mutation-scope.integration.test.ts',
     'src/db/__tests__/execution-read-ceiling.integration.test.ts','src/db/__tests__/external-principal-scope.test.ts',
+    'src/db/__tests__/compartment-enforcement.integration.test.ts','src/db/__tests__/context-scope-schema.integration.test.ts',
+    'src/context-scope/__tests__/department-execution.integration.test.ts',
     'src/routes/__tests__/custom-connectors.integration.test.ts',
+    'src/routes/__tests__/scoped-detail-read.integration.test.ts',
     'src/routes/__tests__/assistant-connector-contract.integration.test.ts']},
   {id:'workflow-authority',packageDir:'packages/api',integration:true,testFiles:[
     'src/context-scope/__tests__/workflow-authority.integration.test.ts',
@@ -85,7 +93,7 @@ export const DEPARTMENT_ISOLATION_SUITES: readonly DepartmentIsolationSuite[] = 
     'src/context-scope/__tests__/caller-evidence.integration.test.ts',
     'src/workflow/__tests__/publication-consent.integration.test.ts']},
   {id:'entrypoints',packageDir:'packages/api',integration:false,testFiles:[
-    'src/context-scope/__tests__/path-security-matrix.test.ts','src/context-scope/__tests__/authority-lease.test.ts',
+    'src/context-scope/__tests__/authority-lease.test.ts',
     'src/context-scope/__tests__/execution-context.test.ts',
     'src/context-scope/__tests__/connector-exposure.test.ts','src/context-scope/__tests__/delivery-authority.test.ts',
     'src/context-scope/__tests__/delivery-replay.test.ts','src/inter-assistant/__tests__/delegation-scope.test.ts',
@@ -94,7 +102,8 @@ export const DEPARTMENT_ISOLATION_SUITES: readonly DepartmentIsolationSuite[] = 
     'src/workflow/__tests__/publication-consent.test.ts','src/routes/__tests__/workflow-publication.test.ts']},
   {id:'access-policy',packageDir:'packages/api',integration:false,testFiles:[
     'src/workspace-access/__tests__/policy.test.ts','src/workspace-access/__tests__/tools.test.ts',
-    'src/workspace-access/__tests__/readiness.test.ts','src/context-scope/__tests__/context-readiness.test.ts']},
+    'src/workspace-access/__tests__/readiness.test.ts','src/context-scope/__tests__/context-readiness.test.ts',
+    'src/workspace-access/__tests__/organization-upgrade-worker.test.ts']},
   {id:'access-store',packageDir:'packages/api',integration:true,testFiles:[
     'src/workspace-access/__tests__/read-grants.integration.test.ts','src/workspace-access/__tests__/service.integration.test.ts',
     'src/workspace-access/__tests__/command-review.integration.test.ts','src/workspace-access/__tests__/history.integration.test.ts']},
@@ -111,8 +120,8 @@ export const DEPARTMENT_ISOLATION_SUITES: readonly DepartmentIsolationSuite[] = 
   {id:'strict-intake',packageDir:'packages/api',integration:false,testFiles:[
     'src/ingest/__tests__/programmatic-capture.test.ts','src/ingest/__tests__/room-ingest.test.ts']},
   {id:'ui',packageDir:'apps/app-web',integration:false,testFiles:[
-    'src/components/workspace-access/__tests__/migration-progress.test.tsx',
-    'src/components/workspace-access/__tests__/legacy-knowledge-bindings.test.tsx',
+    'src/components/context/__tests__/mode-aware-context.test.tsx',
+    'src/components/settings-modal/__tests__/settings-modal-navigation.test.tsx',
     'src/components/workspace-access/__tests__/workspace-access.test.tsx',
     'src/components/workspace-access/__tests__/scope-review.test.tsx',
     'src/components/organization/__tests__/organization-chart.test.tsx',
@@ -136,7 +145,7 @@ export const DEPARTMENT_ISOLATION_CASES: ReadonlyArray<{
   assertions: readonly DepartmentIsolationAssertionSelector[]
 }> = Object.freeze([
   {id:'A01',assertions:[
-    selector('entrypoints','src/context-scope/__tests__/path-security-matrix.test.ts','projects Team and Project scope before every retrieval family expands'),
+    selector('operation-stores','src/context-scope/__tests__/department-execution.integration.test.ts','preserves actor and assistant grants through Feishu identity, tools, RLS, model output and revocation'),
     selector('operation-stores','src/db/__tests__/file-mutation-scope.integration.test.ts','checks current-member file authority'),
   ]},
   {id:'A02',assertions:[
@@ -231,12 +240,12 @@ export const DEPARTMENT_ISOLATION_CASES: ReadonlyArray<{
 ])
 
 export const DEPARTMENT_ISOLATION_BOUNDARIES = Object.freeze([
-  {id:'brain-retrieval',family:'original_sources',reader:'packages/api/src/db/{retrieval-store,knowledge-store,memories}.ts',writer:'packages/api/src/db/{memories,knowledge-store}.ts',evidenceField:'ScopeEvidence.sources',operationCheck:'buildAccessPredicate + current operation ceiling',deliverySink:null,capabilities:['row_store_coverage','turn_entry_points'],cases:['A01','A18'],sourcePaths:['packages/api/src/db/access-predicate.ts','packages/agent-runtime/src/security/source-evidence.ts'],tests:[selector('entrypoints','src/context-scope/__tests__/path-security-matrix.test.ts','projects Team and Project scope')]},
+  {id:'brain-retrieval',family:'original_sources',reader:'packages/api/src/db/{retrieval-store,knowledge-store,memories}.ts',writer:'packages/api/src/db/{memories,knowledge-store}.ts',evidenceField:'ScopeEvidence.sources',operationCheck:'buildAccessPredicate + current operation ceiling',deliverySink:null,capabilities:['row_store_coverage','turn_entry_points'],cases:['A01','A18'],sourcePaths:['packages/api/src/db/access-predicate.ts','packages/api/src/db/retrieval-store.ts','packages/api/src/db/memories.ts','packages/api/src/context-scope/resolve-turn-scope.ts','packages/agent-runtime/src/security/source-evidence.ts'],tests:[selector('operation-stores','src/db/__tests__/compartment-enforcement.integration.test.ts','a sales-only grant sees neither research nor finance chunks, only the untagged control'),selector('operation-stores','src/context-scope/__tests__/department-execution.integration.test.ts','preserves actor and assistant grants through Feishu identity, tools, RLS, model output and revocation')]},
   {id:'derived-memory',family:'derived_outputs',reader:'packages/api/src/db/memory-store.ts',writer:'packages/api/src/db/derived-scope-store.ts',evidenceField:'scope_derivations source version set',operationCheck:'canonical derived write transaction',deliverySink:null,capabilities:['write_inheritance','derived_writes'],cases:['A02','A04','A05'],sourcePaths:['packages/api/src/db/derived-scope-store.ts','packages/agent-runtime/src/security/derived-scope.ts'],tests:[selector('derived-store','src/db/__tests__/derived-scope-store.integration.test.ts','A02/A04 persists the full floor')]},
   {id:'consolidation',family:'derived_outputs',reader:'packages/core/src/consolidation/phases.ts',writer:'packages/core/src/consolidation/worker.ts',evidenceField:'complete input ScopeEvidence',operationCheck:'exact-envelope partition and source revalidation',deliverySink:null,capabilities:['background_lanes','derived_writes'],cases:['A02','A03','A04','A05'],sourcePaths:['packages/core/src/consolidation/phases.ts','packages/core/src/consolidation/worker.ts'],tests:[selector('kernel','src/consolidation/__tests__/department-isolation.test.ts','A03 routine REM')]},
   {id:'entity-crm',family:'original_sources',reader:'packages/api/src/db/crm.ts',writer:'packages/api/src/db/crm-r2.ts',evidenceField:'entity source envelope and operation receipt',operationCheck:'read/mutation predicate under current member',deliverySink:null,capabilities:['row_store_coverage','operation_separation','grant_expiry'],cases:['A01','A05','A09'],sourcePaths:['packages/api/src/db/crm.ts','packages/api/src/db/crm-r2.ts'],tests:[selector('operation-stores','src/db/__tests__/entity-mutation-scope.integration.test.ts','preserves confidentiality')]},
   {id:'files-office',family:'original_sources',reader:'packages/api/src/db/workspace-files.ts',writer:'packages/api/src/structured-documents/service.ts',evidenceField:'canonical root/source manifest',operationCheck:'file mutation ceiling and parent scope',deliverySink:'authenticated file/page responses',capabilities:['row_store_coverage','operation_separation'],cases:['A01','A09','A18'],sourcePaths:['packages/api/src/db/workspace-files.ts','packages/api/src/structured-documents/service.ts'],tests:[selector('operation-stores','src/db/__tests__/file-mutation-scope.integration.test.ts','checks current-member file authority')]},
-  {id:'sessions-teamspaces',family:'input_bindings',reader:'packages/api/src/db/sessions.ts',writer:'packages/api/src/db/context-scope-store.ts',evidenceField:'locked session Team/Project binding',operationCheck:'current member/assistant/session intersection',deliverySink:'interactive stream',capabilities:['session_isolation','teamspace_agent_access'],cases:['A01','A07','A08'],sourcePaths:['packages/api/src/db/sessions.ts','packages/api/src/db/context-scope-store.ts'],tests:[selector('entrypoints','src/context-scope/__tests__/path-security-matrix.test.ts','binds and locks both context axes')]},
+  {id:'sessions-teamspaces',family:'input_bindings',reader:'packages/api/src/db/sessions.ts',writer:'packages/api/src/db/context-scope-store.ts',evidenceField:'locked session Team/Project binding',operationCheck:'current member/assistant/session intersection',deliverySink:'interactive stream',capabilities:['session_isolation','teamspace_agent_access'],cases:['A01','A07','A08'],sourcePaths:['packages/api/src/db/sessions.ts','packages/api/src/db/context-scope-store.ts'],tests:[selector('operation-stores','src/db/__tests__/context-scope-schema.integration.test.ts','matches flat Team algebra in SQL and locks session context on first message')]},
   {id:'connectors',family:'input_bindings',reader:'packages/api/src/context-scope/connector-exposure.ts',writer:'packages/api/src/db/connector-grant-store.ts',evidenceField:'connector root and caller evidence',operationCheck:'provider-root capability and mutation ceiling',deliverySink:'connector adapter',capabilities:['connectors','operation_separation'],cases:['A01','A09','A18'],sourcePaths:['packages/api/src/context-scope/connector-exposure.ts','packages/api/src/db/connector-grant-store.ts'],tests:[selector('entrypoints','src/context-scope/__tests__/connector-exposure.test.ts','read')]},
   {id:'strict-ingest',family:'input_bindings',reader:'packages/api/src/ingest/{programmatic-capture,room-ingest}.ts',writer:'packages/api/src/db/pending-ingest-batches-store.ts',evidenceField:'scope_binding_origin + held envelope',operationCheck:'explicit/reviewed binding in strict mode',deliverySink:null,capabilities:['ingest','scope_review'],cases:['A16','A18'],sourcePaths:['packages/api/src/ingest/programmatic-capture.ts','packages/api/src/ingest/room-ingest.ts'],tests:[selector('strict-intake','src/ingest/__tests__/programmatic-capture.test.ts','persists a strict legacy binding on hold')]},
   {id:'ingest-application-replay',family:'replay',reader:'packages/api/src/ingest/application-service.ts',writer:'packages/api/src/db/extraction-application-store.ts',evidenceField:'immutable Episode scope version + frozen plan hash + fenced item receipt',operationCheck:'live source/member/mutation-envelope reauthorization per committing transaction',deliverySink:'authenticated recovery projection',capabilities:['ingest','derived_writes','replay_delivery','grant_expiry','scope_review'],cases:['A08','A15','A16'],sourcePaths:['packages/api/src/ingest/application-service.ts','packages/api/src/db/extraction-application-store.ts','packages/core/src/ingest/application.ts'],tests:[selector('ingest-application-replay','src/db/__tests__/extraction-application-store.integration.test.ts','reauthorizes reads and replay')]},

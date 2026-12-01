@@ -6,10 +6,7 @@ import {
   webAppUrl,
 } from "@/lib/primary-auth";
 import { usebrianEdition } from "@/lib/edition";
-import {
-  ossPublicAppOrigin,
-  ossSignedOutRedirect,
-} from "@/lib/oss-entry";
+import { ossSignedOutRedirect } from "@/lib/oss-entry";
 import { resolveAppLoginReturn } from "./login-return";
 
 /**
@@ -42,7 +39,7 @@ export function GET(request: Request): NextResponse {
   const ossEntry = ossSignedOutRedirect(returnPath);
   if (ossEntry) {
     return NextResponse.redirect(
-      new URL(ossEntry, ossPublicAppOrigin(requestUrl)),
+      new URL(ossEntry, requestUrl),
     );
   }
 

@@ -5,7 +5,7 @@ import {z} from 'zod'
 import {getPool} from '../db/client.js'
 import {getContextReadinessSystem,type ContextReadiness} from '../context-scope/context-readiness.js'
 import {hashCommandReviewIntent} from './command-review.js'
-import {lockOrganizationCutoverInventory,organizationCutoverInventory} from './migration-inventory.js'
+import {CUTOVER_RETAINED_TABLES,lockOrganizationCutoverInventory,organizationCutoverInventory,organizationCutoverRetainedInventory} from './migration-inventory.js'
 import {readWorkflowScheduleAuthority} from './operational-admission.js'
 import {parseAuthoringAuthority} from '@use-brian/agent-runtime/security/access-ceiling.js'
 import {resolveWorkflowAuthoringScope} from '../context-scope/workflow-authority.js'
@@ -72,8 +72,7 @@ async function inspect(c:PoolClient,w:string,request:CutoverRequest,automatic=fa
      &&check.missing?.length===1&&check.missing[0]==='reviewed_inventory_revision'))
    .map(check=>({code:`readiness_${check.id}`}))
  const retained:Record<string,string>={}
- for(const [kind,table] of Object.entries({memory:'memories',task:'tasks',entity:'entities',entity_link:'entity_links',
-  workspace_file:'workspace_files',episode:'episodes',knowledge_entry:'knowledge_entries',kb_chunk:'kb_chunks',office_artifact:'office_artifacts'})) {
+ for(const [kind,table] of Object.entries(CUTOVER_RETAINED_TABLES)) {
   checkDeadline(c)
   const rows=(await c.query<{id:string}>(`SELECT id FROM ${table} r WHERE workspace_id=$1
    AND (to_jsonb(r)->>'valid_to') IS NULL AND (to_jsonb(r)->>'retracted_at') IS NULL
@@ -84,11 +83,13 @@ async function inspect(c:PoolClient,w:string,request:CutoverRequest,automatic=fa
   const family=inventory.families.find(row=>row.family===kind)
   if(family)retained[kind]=family.fingerprint
  }
- const assistants=(await c.query<{id:string}>(`SELECT id FROM assistants WHERE workspace_id=$1 AND
-   (home_department_id IS DISTINCT FROM $2 OR default_workspace_group_id IS DISTINCT FROM $2 OR context_binding_origin='legacy') ORDER BY id`,[w,request.targetDepartmentId])).rows
  // V2 already governs each assistant's existing home. Background maintenance
  // preserves heterogeneous homes instead of requiring relocation to one team.
- if(!automatic)blockers.push(...assistants.map(row=>({code:'cutover_assistant_binding_required',kind:'assistant',id:row.id})))
+ if(!automatic){
+  const assistants=(await c.query<{id:string}>(`SELECT id FROM assistants WHERE workspace_id=$1 AND
+   (home_department_id IS DISTINCT FROM $2 OR default_workspace_group_id IS DISTINCT FROM $2 OR context_binding_origin='legacy') ORDER BY id`,[w,request.targetDepartmentId])).rows
+  blockers.push(...assistants.map(row=>({code:'cutover_assistant_binding_required',kind:'assistant',id:row.id})))
+ }
  const sources=(await c.query<{id:string}>(`SELECT id FROM workspace_knowledge_sources WHERE workspace_id=$1 AND
    (configured_by_user_id IS NULL OR binding_held OR binding_compartments IS NULL OR binding_project_ids IS NULL
     OR (sync_run_id IS NOT NULL AND sync_lease_until>clock_timestamp())) ORDER BY id`,[w])).rows
@@ -235,13 +236,13 @@ async function completeCutover(c:PoolClient,w:string,review:Review,current:Evide
   await revalidate()
   const postReadiness=await getContextReadinessSystem(w,(sql,values)=>c.query(sql,values),{legacyInventory:false})
   if(!postReadiness.readyForActivation)fail('cutover_post_readiness_failed')
-  const retained=await organizationCutoverInventory(c,w)
+  const retained=await organizationCutoverRetainedInventory(c,w)
   for(const [kind,fingerprint]of Object.entries(current.retained)) {
-   if(retained.families.find(row=>row.family===kind)?.fingerprint!==fingerprint)fail('cutover_retained_content_changed')
+   if(retained.find(row=>row.family===kind)?.fingerprint!==fingerprint)fail('cutover_retained_content_changed')
   }
   const receipt={reviewId:review.id,workspaceId:w,setupState:'ready',mode:'departments',defaultDepartmentId:review.target_department_id,
    policyRevision:updated.revision,scheduleConversions:current.schedules.filter(row=>!row.alreadyPinned).map(row=>row.id),
-   retained:current.retained,inventoryManifest:retained.manifestVersion,
+   retained:current.retained,inventoryManifest:current.inventory.manifestVersion,
    reviewedInventoryRevision:scopeInventory.coverage.registryRevision,
    readyForActivation:postReadiness.readyForActivation,recordsDeleted:0,grantsChanged:false}
   await c.query("UPDATE workspace_organization_cutover_reviews SET status='applied',result=$2,applied_at=clock_timestamp() WHERE id=$1",[review.id,JSON.stringify(receipt)])

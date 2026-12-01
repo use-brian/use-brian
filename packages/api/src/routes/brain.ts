@@ -24,7 +24,8 @@
  */
 
 import { Router } from 'express'
-import type { EntityKind, EntityLinksStore, EntityStore } from '@use-brian/core/entities/types.js'
+import type { EntityKind, EntityLinksStore } from '@use-brian/core/entities/types.js'
+import type { createDbEntitiesStore } from '../db/entities-store.js'
 import type { RetrievalStore, SearchResultRow } from '@use-brian/core/retrieval/types.js'
 import type { AccessContext } from '@use-brian/agent-runtime/security/access-context.js'
 import type { Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
@@ -468,7 +469,7 @@ function decodeListCursor(raw: unknown): ListCursorState | null {
 }
 
 export function brainRoutes(deps: {
-  entitiesStore: EntityStore
+  entitiesStore: Pick<ReturnType<typeof createDbEntitiesStore>, 'getEntity' | 'getDisplayNamesById' | 'listForWorkspace'>
   entityLinksStore: EntityLinksStore
   retrievalStore: Pick<RetrievalStore, 'search'>
   knowledgeStore: Pick<KnowledgeStore, 'listForBrain' | 'getById' | 'listForGraph' | 'listByIds' | 'getSource'> & Partial<Pick<KnowledgeStore,'getSourceForViewer'>>
@@ -544,24 +545,19 @@ export function brainRoutes(deps: {
       return
     }
 
-    // Resolve target-entity names for the edges section. The rollup
-    // returns the edge records; the web page needs each target's display
-    // name. Cheap parallel lookups; bounded by the per-rollup edge cap.
-    const edgePairs = await Promise.all(
-      rollup.embedded.edges.map(async (edge) => {
-        const targetId = edge.targetKind === 'entity' ? edge.targetId : null
-        let targetName = '(unknown)'
-        if (targetId) {
-          const target = await entitiesStore.getById(ctx, targetId)
-          if (target) targetName = target.displayName
-        }
-        return {
-          kind: edge.edgeType,
-          targetEntityId: targetId ?? '',
-          targetName,
-        }
-      }),
-    )
+    const edges = rollup.embedded.edges
+    const targetIds = edges.flatMap((edge) => edge.targetKind === 'entity' ? [edge.targetId] : [])
+    const targetNames = targetIds.length > 0
+      ? await entitiesStore.getDisplayNamesById(ctx, targetIds)
+      : new Map<string, string>()
+    const edgePairs = edges.map((edge) => {
+      const targetEntityId = edge.targetKind === 'entity' ? edge.targetId : ''
+      return {
+        kind: edge.edgeType,
+        targetEntityId,
+        targetName: targetNames.get(targetEntityId) ?? '(unknown)',
+      }
+    })
 
     const body: WebEntityRollup = {
       id: rollup.entity.id,

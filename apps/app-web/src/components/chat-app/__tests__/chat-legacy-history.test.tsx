@@ -35,7 +35,7 @@ describe('[COMP:app-web/chat-legacy-history] automatic private display',()=>{
   expect(container!.querySelector('[data-brian-chat-user]')?.textContent).toBe(page.rows[0].text)
   expect([...container!.querySelectorAll('button')].map(button=>button.textContent)).toEqual(['Continue'])
  })
- it('uses bounded pagination and renders withheld rows explicitly',async()=>{
+ it('uses bounded pagination, then atomically revalidates every displayed page',async()=>{
   mocks.read.mockResolvedValueOnce({...page,nextSequence:1})
   await render()
   mocks.read.mockResolvedValueOnce({...page,rows:[{...page.rows[0],id:'second',sequence:2,available:false,text:null}]})
@@ -43,6 +43,18 @@ describe('[COMP:app-web/chat-legacy-history] automatic private display',()=>{
   expect(mocks.read.mock.calls[1][2]).toBe(1)
   expect(container!.querySelectorAll('article')).toHaveLength(2)
   expect(container!.textContent).toContain(en.chatApp.legacyHistory.unavailableMessage)
+
+  const refreshedSecond=deferred<typeof page>()
+  mocks.read.mockResolvedValueOnce({...page,nextSequence:1,rows:[{...page.rows[0],text:'Refreshed first page'}]})
+    .mockReturnValueOnce(refreshedSecond.promise)
+  await act(async()=>window.dispatchEvent(new Event('focus')))
+  expect(mocks.read.mock.calls.slice(-2).map(args=>args[2])).toEqual([0,1])
+  expect(container!.textContent).toContain(page.rows[0].text)
+  expect(container!.textContent).not.toContain('Refreshed first page')
+  await act(async()=>refreshedSecond.resolve({...page,rows:[{...page.rows[0],id:'second',sequence:2,text:'Refreshed second page'}]}))
+  expect([...container!.querySelectorAll('[data-brian-chat-user]')].map(row=>row.textContent))
+    .toEqual(['Refreshed first page','Refreshed second page'])
+  expect([...container!.querySelectorAll('button')].map(button=>button.textContent)).toEqual(['Continue'])
  })
  it('drops late history from a previous chat',async()=>{
   const old=deferred<typeof page>();mocks.read.mockReturnValueOnce(old.promise)

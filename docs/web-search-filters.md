@@ -67,6 +67,8 @@ results. Baidu has a shorter query limit; its existing query behavior is unchang
 
 ## Execution and fallback
 
+Ordinary interactive chat shares four exploratory queries across a turn and its workers. Identical requests in the same loop can use the existing result. An exact-provider panel runs intact when all its queries fit the remaining allowance. An oversized panel leaves the allowance available for a smaller request. Research and unattended measurement jobs retain their own execution budgets.
+
 Add a fourth, optional filter argument after the existing abort signal in the
 provider/stack interfaces so existing callers keep working. Normal search keeps
 provider priority among those capable of honoring every requested filter.

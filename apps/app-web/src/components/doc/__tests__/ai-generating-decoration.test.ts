@@ -1,16 +1,11 @@
-/**
- * [COMP:app-web/ai-generating-decoration] In-flow "Generating…" widget.
- *
- * app-web's vitest is node-only, so we exercise the pure `anchorWidgetPos`
- * placement (the widget DOM + the meta-toggled plugin are an e2e concern). The
- * contract: the widget sits just after the matching top-level block, and no
- * position resolves for a missing/cleared anchor. Docs built via the shared
- * `@use-brian/doc-model` schema, matching `comment-decorations.test.ts`.
- */
+// @vitest-environment jsdom
+/** [COMP:app-web/ai-generating-decoration] Inline progress placement and streaming updates. */
 
 import { describe, expect, it } from "vitest";
-import { docSchema } from "@use-brian/doc-model";
-import { anchorWidgetPos } from "../ai-generating-decoration";
+import { Editor } from "@tiptap/core";
+import { docExtensions, docSchema } from "@use-brian/doc-model";
+import { publishBuildActivity } from "@/lib/build-activity";
+import { aiGeneratingKey, anchorWidgetPos, createAiGeneratingExtension } from "../ai-generating-decoration";
 
 const schema = docSchema();
 
@@ -43,4 +38,33 @@ describe("[COMP:app-web/ai-generating-decoration] anchorWidgetPos", () => {
     const expected = d.child(0).nodeSize + d.child(1).nodeSize;
     expect(anchorWidgetPos(d, "blk-b")).toBe(expected);
   });
+});
+
+it("updates a streaming line without re-inserting rows in the live region", () => {
+  const editor = new Editor({
+    extensions: [...docExtensions(), createAiGeneratingExtension({ generating: "Generating…", thinking: "Thinking" })],
+    content: doc().toJSON(),
+  });
+  const idle = { isStreaming: false, tools: [], text: "", reasoning: "", events: [], error: null };
+  const observer = new MutationObserver(() => {});
+  try {
+    publishBuildActivity(idle);
+    editor.view.dispatch(editor.state.tr.setMeta(aiGeneratingKey, { blockId: "blk-a" }));
+    const status = editor.view.dom.querySelector<HTMLElement>('[role="status"]')!;
+    const first = { id: "1", kind: "step" as const, text: "Reading page" };
+    const second = { id: "2", kind: "reasoning" as const, text: "Checking" };
+    publishBuildActivity({ ...idle, isStreaming: true, events: [first, second] });
+    observer.observe(status.firstElementChild!, { childList: true });
+    publishBuildActivity({ ...idle, isStreaming: true, events: [first, { ...second, text: "Checking totals" }] });
+
+    expect(status.querySelector(".is-newest")?.textContent).toBe("Thinking: Checking totals");
+    expect(observer.takeRecords()).toHaveLength(0);
+    publishBuildActivity(idle);
+    expect(status.textContent).toBe("");
+    expect(editor.view.dom.contains(status)).toBe(true);
+  } finally {
+    observer.disconnect();
+    editor.destroy();
+    publishBuildActivity(idle);
+  }
 });

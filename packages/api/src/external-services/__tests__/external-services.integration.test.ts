@@ -24,7 +24,10 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
  async function native(user:string){const session=await authSessionStore.create(user,{deviceLabel:'Fictional test browser',userAgent:null,ipAddress:null});if(!session)throw Error('session');return createTokens(user,secret,session).accessToken}
  beforeAll(async()=>{
   for(const user of [owner,member,outsider])await pool.query("INSERT INTO users(id,auth_provider,auth_provider_id) VALUES($1::uuid,'email',$1::text)",[user])
-  await pool.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Fictional service workspace',$2)",[workspaceId,owner])
+  await pool.query("UPDATE users SET name='Example Owner', email=$2, avatar_url=$3 WHERE id=$1",
+    [owner, `owner-${owner}@example.com`, 'https://profile.example/owner.png'])
+  await pool.query("INSERT INTO workspaces(id,name,owner_user_id,icon_url,icon_seed) VALUES($1,'Fictional service workspace',$2,$3,43)",
+    [workspaceId, owner, `https://host.example/api/workspace-icons/${workspaceId}`])
   for(const [user,role] of [[owner,'owner'],[member,'member']])await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,$3,'internal')",[workspaceId,user,role])
   for(const d of [department,otherDepartment])await pool.query("INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key) VALUES($1::uuid,$2,'Fictional department',$3,'team',$1::text,$4)",[d,workspaceId,owner,`team:${d}`])
   await pool.query("INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin) VALUES($1,$2,'user',$3,'confidential','store')",[workspaceId,department,member])
@@ -54,6 +57,16 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
  it('requires a native owner/admin for registration and safe redirect metadata',async()=>{
   for(const token of [memberToken,outsiderToken])expect((await request(app).post(`/api/external-services/workspaces/${workspaceId}`).set('Authorization',`Bearer ${token}`).send({name:'Fictional ERP',redirectUris:[redirectUri]})).status).toBe(403)
   expect((await request(app).post(`/api/external-services/workspaces/${workspaceId}`).set('Authorization',`Bearer ${ownerToken}`).send({name:'Fictional ERP',redirectUris:['http://unsafe.example/callback']})).status).toBe(400)
+ })
+ it('identifies the reviewing native member and the workspace alongside the requesting service',async()=>{
+  const service=await register()
+  const {review}=await consent(service)
+  expect(review.status).toBe(200)
+  expect(review.body.account).toEqual({id:member,name:null,email:null,avatarUrl:null})
+  expect(review.body.workspaces).toEqual([{id:workspaceId,name:'Fictional service workspace',iconUrl:`https://host.example/api/workspace-icons/${workspaceId}`,iconSeed:43}])
+  expect(review.body.clientName).toBe('Fictional ERP')
+  const ownerReview=await consent(service,ownerToken)
+  expect(ownerReview.review.body.account).toEqual({id:owner,name:'Example Owner',email:`owner-${owner}@example.com`,avatarUrl:'https://profile.example/owner.png'})
  })
  it('uses real PKCE consent, single-use codes, current department tiers and shared Project modes without module admission',async()=>{
   const service=await register(),c=await connect(service)

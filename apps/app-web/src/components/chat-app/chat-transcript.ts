@@ -56,14 +56,18 @@ function sameLocalDay(a: Date, b: Date): boolean {
   );
 }
 
-/** One sender for grouping purposes: the human (attributed rows group by
- *  name; unattributed rows are the viewer's own) or the answering assistant. */
-function transcriptSenderKey(message: {
+type TranscriptRow = {
   role: string;
+  timestamp: Date;
   senderName?: string;
   senderAssistantId?: string | null;
   publishedSenderName?: string | null;
-}): string {
+  historyUnavailable?: boolean;
+};
+
+/** Group by sender while leaving restricted rows unattributed. */
+function transcriptSenderKey(message: TranscriptRow): string {
+  if (message.historyUnavailable) return message.role === "user" ? "user:" : "assistant:";
   return message.role === "user"
     ? `user:${message.senderName ?? ""}`
     : message.publishedSenderName != null
@@ -77,13 +81,7 @@ function transcriptSenderKey(message: {
  * sender or a gap above the grouping window does.
  */
 export function computeTranscriptRowMeta(
-  messages: Array<{
-    role: string;
-    timestamp: Date;
-    senderName?: string;
-    senderAssistantId?: string | null;
-    publishedSenderName?: string | null;
-  }>,
+  messages: readonly TranscriptRow[],
 ): TranscriptRowMeta[] {
   return messages.map((message, index) => {
     const previous = index > 0 ? messages[index - 1] : null;

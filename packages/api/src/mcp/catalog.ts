@@ -411,6 +411,8 @@ function announcesNotConnected(connectorId: string): boolean {
 
 export type CapabilityCatalog = {
   profile: SurfaceProfile
+  /** A local metadata read failed; the visible projection cannot attest availability. */
+  incomplete?: true
   /** Sources for `buildToolIndex`. Native and dynamic sources are lazy. */
   sources: LocalSource[]
   /** Options the search pair must be built with for this surface. */
@@ -499,7 +501,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   const empty = (): CapabilityCatalog => {
     const plan: CatalogActivationPlan = { profile, assistantId, assistantTeamId: workspaceId, connectorUserId,
       admitted: [], bindingFingerprints: new Map(), descriptors: [], descriptorLifecycle: lifecycle }
-    return { profile, sources: [], searchOptions: { keepDynamicToolsDirect: profile.keepDynamicToolsDirect, exposeLocalReadTools: profile.exposeLocalReadTools },
+    return { profile, incomplete: true, sources: [], searchOptions: { keepDynamicToolsDirect: profile.keepDynamicToolsDirect, exposeLocalReadTools: profile.exposeLocalReadTools },
       descriptors: [], direct: { descriptors: [], tools: [] }, unavailable, searchableSources: [],
       admittedConnectorIds: new Set(), admittedBindings: new Map(), plan,
       activate: async () => { throw new CapabilityActivationUnavailableError() },
@@ -612,6 +614,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
       })
       : Promise.resolve([]),
   ])
+  let incomplete = listingFailed || enablementRows === null || policyRows === null || grantRows === 'failed' || assignedAgentmailIds === null
   const enablement = new Map((enablementRows ?? []).map((row) => [row.connectorId, row.enabled]))
   const isEnabled = (governanceId: string, fallback?: string) => enablementRows !== null
     && (enablement.get(governanceId) ?? (fallback ? enablement.get(fallback) : undefined) ?? true)
@@ -792,7 +795,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
         store.listSourcesForAssistant(assistantId),
         captureMode && workspaceId && captureRuleStore && captureText?.trim()
           ? captureRuleStore.listEnabledForWorkspace(workspaceId).catch((error) => {
-            console.error('[mcp-catalog] knowledge capture-rule lookup failed:', error); return [] })
+            console.error('[mcp-catalog] knowledge capture-rule lookup failed:', error); incomplete = true; return [] })
           : Promise.resolve([]),
       ])
       const matchedRules = captureText?.trim() ? matchKnowledgeCaptureRules(enabledRules, captureText) : []
@@ -838,6 +841,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
       }
     } catch (error) {
       console.error('[mcp-catalog] knowledge presence read failed:', error)
+      incomplete = true
     }
   }
   if (profile.excludeConfirmationRequired) {
@@ -988,6 +992,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   const searchableSources = [...new Set(indexed.map((source) => source.label ?? officialName.get(source.serverName) ?? source.serverName))]
   return {
     profile,
+    ...(incomplete ? { incomplete: true } : {}),
     sources: indexed,
     searchOptions: { keepDynamicToolsDirect: profile.keepDynamicToolsDirect, exposeLocalReadTools: profile.exposeLocalReadTools },
     descriptors,

@@ -165,17 +165,6 @@ export async function listTraceEvents(assistantMessageId: string): Promise<TurnE
   return res.rows.map(mapEventRow)
 }
 
-/** All trace roots for a session (distinct assistant_message_id, oldest first). */
-export async function listSessionTraces(sessionId: string): Promise<Array<{ assistantMessageId: string; startedAt: Date }>> {
-  const res = await query<{ assistant_message_id: string; started_at: Date }>(
-    `SELECT assistant_message_id, min(created_at) AS started_at
-       FROM turn_events WHERE session_id = $1
-      GROUP BY assistant_message_id ORDER BY started_at ASC`,
-    [sessionId],
-  )
-  return res.rows.map((r) => ({ assistantMessageId: r.assistant_message_id, startedAt: r.started_at }))
-}
-
 export async function getPayloadIndexRow(
   workspaceId: string | null | undefined,
   hash: string,

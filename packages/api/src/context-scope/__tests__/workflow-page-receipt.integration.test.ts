@@ -12,7 +12,7 @@ import { createDbWorkflowStore, createDbWorkflowRunStore, pauseWorkflowForPrimit
 import { captureAuthoringAuthoritySystem, resolveWorkflowRunScope } from '../workflow-authority.js'
 import { readWorkflowInputEvidence } from '../workflow-input-evidence.js'
 import { readWorkflowOutcomeWithLineage } from '../../crm-operations/workflow-copy-store.js'
-import { createWorkspaceFile, updateWorkspaceFileMeta } from '../../db/workspace-files.js'
+import { createWorkspaceFile, supersedeWorkspaceFile, updateWorkspaceFileMeta } from '../../db/workspace-files.js'
 import { createMemory } from '../../db/memories.js'
 import { describeScopeRefusal, DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { captureRecordingIntakeParent } from '../../db/recording-intake-admission.js'
@@ -129,6 +129,85 @@ describe('[COMP:api/workflow-input-evidence] canonical page event capture',()=>{
     expect(await rows(member)).toHaveLength(1)
     expect(await copyRows(member)).toHaveLength(1)
     expect(await readFileSegmentRange(actor,{fileId:file.id,fromIndex:0,toIndex:0})).toHaveLength(1)
+  })
+  it('keeps Page ancestry on a successor with only a native predecessor edge', async () => {
+    const f = await fixture()
+    const space = randomUUID()
+    const member = randomUUID()
+    await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)', [member])
+    await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'member','confidential')", [f.workspaceId, member])
+    await pool.query("INSERT INTO teamspaces(id,workspace_id,name,created_by) VALUES($1,$2,'Predecessor Page',$3)", [space, f.workspaceId, f.owner])
+    await pool.query('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES($1,$2),($1,$3)', [space, f.owner, member])
+    const page = await f.page(space)
+    const { rows: [snapshot] } = await pool.query(
+      "SELECT read_scope_source($1,'page_event_changed',$2) AS source",
+      [f.workspaceId, page.page_event_revision],
+    )
+    const predecessor = await createWorkspaceFile(f.owner, {
+      workspaceId: f.workspaceId, path: '/page-predecessor.txt', parentPath: '/', name: 'page-predecessor.txt',
+      mime: 'text/plain', sizeBytes: 1, storageUri: 'fixture://predecessor', createdByUserId: f.owner, source: 'extracted',
+    }, { derivation: { producer: 'page-predecessor-fixture', sources: [snapshot.source] } })
+    const successor = await supersedeWorkspaceFile(f.owner, f.workspaceId, predecessor.id, {
+      editorUserId: f.owner, sizeBytes: 2, storageUri: 'fixture://successor',
+    })
+    expect(successor).not.toBeNull()
+    const fileId = successor!.id
+    const { rows: [edges] } = await pool.query(`SELECT
+      (SELECT superseded_by FROM workspace_files WHERE id=$1) AS successor,
+      (SELECT count(*)::int FROM scope_derivations WHERE workspace_id=$2 AND resource_kind='workspace_file'
+        AND resource_id=$3) AS derivations`, [predecessor.id, f.workspaceId, fileId])
+    expect(edges).toEqual({ successor: fileId, derivations: 0 })
+    const visible = async () => (await queryWithRLS(member, 'SELECT id FROM workspace_files WHERE id=$1', [fileId])).rows
+    expect(await visible()).toEqual([{ id: fileId }])
+    await pool.query('DELETE FROM teamspace_members WHERE teamspace_id=$1 AND user_id=$2', [space, member])
+    expect(await visible()).toEqual([])
+  })
+  it('uses live edge definitions and falls back when the Page walk changes in the transaction', async () => {
+    const f = await fixture()
+    const file = await createWorkspaceFile(f.owner, {
+      workspaceId: f.workspaceId, path: '/plain-leaf.txt', parentPath: '/', name: 'plain-leaf.txt',
+      mime: 'text/plain', sizeBytes: 1, storageUri: 'fixture://plain-leaf', createdByUserId: f.owner, source: 'extracted',
+    })
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      await applyRLSGucs(client, f.owner)
+      const visible = async (
+        workspace: string | null = f.workspaceId, id: string | null = file.id, version: string | null = '1',
+      ) => (await client.query(
+        "SELECT derived_page_scope_visible($1,'workspace_file',$2,$3) AS visible",
+        [workspace, id, version],
+      )).rows[0].visible
+      expect(await visible()).toBe(true)
+      expect(await visible(null)).toBe(false)
+      expect(await visible(f.workspaceId, null)).toBe(false)
+      expect(await visible(f.workspaceId, file.id, null)).toBe(false)
+      expect(await visible(randomUUID())).toBe(false)
+      await client.query('SAVEPOINT canonical_definition')
+      const { rows: [edgeReader] } = await client.query(`SELECT pg_get_functiondef(
+        'public.application_scope_source_edges(uuid,text,uuid,text)'::regprocedure) AS definition`)
+      const rootEdge = ' RETURN QUERY SELECT e.kind,e.id,e.version FROM knowledge_version_source_edges(w,k,i,v) e;'
+      expect(edgeReader.definition).toContain(rootEdge)
+      await client.query(edgeReader.definition.replace(rootEdge, `${rootEdge}
+ IF k='workspace_file' AND i='${file.id}'::uuid THEN
+  RETURN QUERY SELECT 'page_event_changed'::text,'${randomUUID()}'::uuid,'1'::text;
+ END IF;`))
+      expect(await visible()).toBe(false)
+      await client.query('ROLLBACK TO SAVEPOINT canonical_definition')
+      expect(await visible()).toBe(true)
+
+      const { rows: [pageWalk] } = await client.query(`SELECT pg_get_functiondef(
+        'public.read_resource_page_dependencies(uuid,text,uuid,text)'::regprocedure) AS definition`)
+      const startWalk = 'BEGIN\n FOR node IN SELECT'
+      expect(pageWalk.definition).toContain(startWalk)
+      await client.query(pageWalk.definition.replace(startWalk, `BEGIN
+ IF i='${file.id}'::uuid THEN RAISE EXCEPTION 'page_ancestry_unavailable'; END IF;
+ FOR node IN SELECT`))
+      expect(await visible()).toBe(false)
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
+    }
   })
   it('refuses a page-derived memory as a typed error, saves nothing, and names the file path as recovery',async()=>{
     const f=await fixture(),assistantId=randomUUID()

@@ -3,10 +3,25 @@ import type { BrowserProfile } from '@use-brian/core/sandbox/profiles.js'
 import { intersectDepartmentReadGrants, type DepartmentReadGrant } from '@use-brian/agent-runtime/security/department-read.js'
 import { canRead } from '@use-brian/agent-runtime/security/sensitivity.js'
 import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
-import { loadDepartmentSnapshot, resolveDepartmentReadGrant } from '../context-scope/department-resolver.js'
+import { decodeDepartmentSnapshot, resolveDepartmentReadGrant, type DepartmentReadInput } from '../context-scope/department-resolver.js'
 import { currentAgentAccess } from '../db/agent-access-context.js'
 import { query } from '../db/client.js'
-import { getWorkspaceMembershipWithReadScopeSystem } from '../db/workspace-store.js'
+
+async function readProfileDepartmentFacts(input: DepartmentReadInput) {
+  const { workspaceId, userId, assistantId } = input
+  const { rows: [member] } = await query<{ v2: boolean; snapshot: unknown }>(
+    `SELECT w.department_read_v2 AS v2, CASE WHEN w.department_read_v2
+         THEN read_session_department_facts(wm.workspace_id, wm.user_id, $3) END AS snapshot
+       FROM workspace_members wm JOIN workspaces w ON w.id=wm.workspace_id
+      WHERE wm.workspace_id=$1 AND wm.user_id=$2`,
+    [workspaceId, userId, assistantId],
+  )
+  if (!member) throw new Error('authority_unavailable')
+  if (!member.v2) return null
+  const facts = decodeDepartmentSnapshot(input, member.snapshot)
+  if (facts.principal.kind !== 'user') throw new Error('authority_unavailable')
+  return facts
+}
 
 /** Caller must separately renew workspace membership. No administrative bypass. */
 export function humanCanReadBrowserProfile(profile: BrowserProfile, userId: string, grant: DepartmentReadGrant | null | undefined): boolean {
@@ -21,11 +36,9 @@ export function humanCanReadBrowserProfile(profile: BrowserProfile, userId: stri
 }
 
 export async function resolveHumanBrowserProfileDepartmentRead(userId: string, workspaceId: string): Promise<DepartmentReadGrant | null> {
-  const member = await getWorkspaceMembershipWithReadScopeSystem(userId, workspaceId)
-  if (!member) throw new Error('authority_unavailable')
-  if (!member.departmentAccess) return null
-  return resolveDepartmentReadGrant(member.departmentAccess.snapshot, member.departmentAccess.principal,
-    { workspaceId, userId, assistantId: null }, new Date())
+  const input = { workspaceId, userId, assistantId: null }
+  const facts = await readProfileDepartmentFacts(input)
+  return facts && resolveDepartmentReadGrant(facts.snapshot, facts.principal, input, new Date())
 }
 
 /** Preserve the caller's credential/context ceiling while renewing department edges. */
@@ -33,11 +46,11 @@ export async function resolveBrowserProfileDepartmentRead(context: ToolContext):
   const workspaceId = context.workspaceId
   if (!workspaceId) throw new Error('authority_unavailable')
   await context.executionContext?.security.authority.assertCurrent()
-  const member = await getWorkspaceMembershipWithReadScopeSystem(context.userId, workspaceId)
-  if (!member) throw new Error('authority_unavailable')
+  const input = { workspaceId, userId: context.userId, assistantId: context.assistantId }
+  const facts = await readProfileDepartmentFacts(input)
   const pins = [context.executionContext?.security.access.departmentRead, currentAgentAccess()?.departmentRead]
     .filter((grant): grant is DepartmentReadGrant => grant !== undefined)
-  if (!member.departmentAccess) {
+  if (!facts) {
     if (pins.length) throw new Error('authority_unavailable')
     return undefined
   }
@@ -47,10 +60,7 @@ export async function resolveBrowserProfileDepartmentRead(context: ToolContext):
       throw new Error('authority_unavailable')
     }
   }
-  const input = { workspaceId, userId: context.userId, assistantId: context.assistantId }
-  const { snapshot, principal } = await loadDepartmentSnapshot(
-    <R>(sql: string, values: unknown[]) => query<R & Record<string, unknown>>(sql, values), input)
-  let grant = resolveDepartmentReadGrant(snapshot, principal, input, new Date())
+  let grant = resolveDepartmentReadGrant(facts.snapshot, facts.principal, input, new Date())
   for (const pin of pins) grant = intersectDepartmentReadGrants(grant, pin)
   return grant
 }

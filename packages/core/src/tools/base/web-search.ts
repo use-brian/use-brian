@@ -11,6 +11,7 @@ import { encodeExternalCostMeta } from '../../billing/external-cost.js'
 import { flatSearchCostUsd } from '../../billing/search-provider-rates.js'
 import { NO_TOOL_TIMEOUT } from '@use-brian/agent-runtime/engine/tool-executor.js'
 import type { ExternalCredentialPool } from '@use-brian/agent-runtime/providers/credential-pool.js'
+import { TOOL_DISPATCH_REFUSED, type ToolContext, type ToolResult } from '@use-brian/agent-runtime/tools/types.js'
 
 import {
   SEARCH_PROVIDER_NAMES, searchFilterShape, refineSearchFilters, pickSearchFilters,
@@ -22,6 +23,82 @@ const PANEL_CONCURRENCY = 4
 const SEARCH_REQUEST_TIMEOUT_MS = 15_000
 const MAX_SEARCH_ATTEMPTS = 3
 const MAX_RETRY_DELAY_MS = 5_000
+const ORDINARY_WEB_SEARCH_QUERIES = 4
+
+declare module '@use-brian/agent-runtime/tools/types.js' {
+  interface ToolContextExtensions {
+    ordinaryWebSearchBudget?: ReturnType<typeof createOrdinaryWebSearchBudget>
+  }
+}
+
+/** Owned by one ordinary chat turn and shared with its delegated workers. */
+export function createOrdinaryWebSearchBudget(isResearch?: () => boolean, remainingQueries = ORDINARY_WEB_SEARCH_QUERIES) {
+  let remaining = Number.isInteger(remainingQueries)
+    ? Math.max(0, Math.min(remainingQueries, ORDINARY_WEB_SEARCH_QUERIES)) : 0
+  const requestsByLoop = new Map<string, Set<string>>()
+  let checkpointReservation: ((queries: number) => Promise<boolean>) | undefined
+  return {
+    snapshot: () => remaining,
+    setCheckpointReservation(reserve: (queries: number) => Promise<boolean>) { checkpointReservation = reserve },
+    async dispatch(
+      input: z.infer<typeof webSearchInputSchema>,
+      context: ToolContext,
+      search: () => Promise<ToolResult>,
+    ): Promise<ToolResult> {
+      if (isResearch?.()) return search()
+      // Each model invocation can refer back to its own results.
+      const loop = context.queryInvocationId
+      let seen = loop ? requestsByLoop.get(loop) : undefined
+      const key = JSON.stringify(input)
+      if (seen?.has(key)) return {
+        data: { error: 'web_search_duplicate', retryable: false,
+          message: 'This exact search was already requested in this run. Use its result from the tool responses.' },
+        isError: true,
+        [TOOL_DISPATCH_REFUSED]: true,
+      }
+      if (remaining === 0) return {
+        data: { error: 'web_search_budget_exhausted', remainingQueries: 0, retryable: false,
+          message: 'Web search is finished for this turn. Answer from the evidence already gathered, identify any gap, or ask for the specific missing source.' },
+        isError: true,
+        [TOOL_DISPATCH_REFUSED]: true,
+      }
+      const requestedQueries = input.queries?.length ?? 1
+      if (requestedQueries > remaining) return {
+        data: { error: 'web_search_panel_exceeds_budget', requestedQueries, remainingQueries: remaining, retryable: false,
+          message: `This panel exceeds the remaining allowance of ${remaining} web search queries. Submit a smaller panel within that allowance or answer from the evidence gathered.` },
+        isError: true,
+        [TOOL_DISPATCH_REFUSED]: true,
+      }
+      remaining -= requestedQueries
+      if (loop && !seen) {
+        seen = new Set()
+        requestsByLoop.set(loop, seen)
+      }
+      seen?.add(key)
+      let complete = false
+      try {
+        if (checkpointReservation) {
+          let granted = false
+          try { granted = await checkpointReservation(requestedQueries) } catch { /* Fall closed when the checkpoint cannot be reached. */ }
+          if (!granted) {
+            remaining = 0
+            return {
+              data: { error: 'web_search_budget_unavailable', remainingQueries: 0, retryable: false,
+                message: 'The search allowance for this continued turn could not be reserved. Answer from the evidence already gathered or ask for the specific missing source.' },
+              isError: true,
+              [TOOL_DISPATCH_REFUSED]: true,
+            }
+          }
+        }
+        const result = await search()
+        complete = !result.isError && !result.meta?.searchProviderErrors
+        return result
+      } finally {
+        if (!complete) seen?.delete(key)
+      }
+    },
+  }
+}
 
 async function withSearchDeadline<T>(
   parentSignal: AbortSignal,
@@ -226,8 +303,6 @@ export function createWebSearchTool(pool?: ExternalCredentialPool) {
     input = parsed.data
     const filters = pickSearchFilters(input)
     const filtered = hasSearchFilters(filters)
-    const filterData = (provider: SearchProviderName) => filtered ? searchFilterProvenance(provider, filters) : {}
-    const maxResults = Math.max(1, Math.min(10, input.maxResults ?? 5))
     const exactProvider = input.provider
 
     if (exactProvider) {
@@ -248,7 +323,25 @@ export function createWebSearchTool(pool?: ExternalCredentialPool) {
           isError: true,
         }
       }
+    }
 
+    const search = () => searchValidated(input, context, filters)
+    return context.ordinaryWebSearchBudget?.dispatch(input, context, search) ?? search()
+  },
+  })
+
+  async function searchValidated(
+    input: z.infer<typeof webSearchInputSchema>,
+    context: ToolContext,
+    filters: ReturnType<typeof pickSearchFilters>,
+  ): Promise<ToolResult> {
+    const filtered = hasSearchFilters(filters)
+    const filterData = (provider: SearchProviderName) => filtered ? searchFilterProvenance(provider, filters) : {}
+    const maxResults = Math.max(1, Math.min(10, input.maxResults ?? 5))
+    const exactProvider = input.provider
+
+    if (exactProvider) {
+      const selected = providersByName[exactProvider]
       const queries = input.queries ?? [input.query!]
       const measurement = input.resultMode === 'measurement'
       const trackedDomains = [...new Set((input.trackDomains ?? []).map(normalizeDomain).filter((domain): domain is string => Boolean(domain)))]
@@ -492,8 +585,7 @@ export function createWebSearchTool(pool?: ExternalCredentialPool) {
     return { data: { query: input.query!, results,
       ...(filtered && provider ? { provider, ...filterData(provider as SearchProviderName), excludedProviders } : {}),
     }, meta }
-  },
-  })
+  }
 }
 
 export const webSearchTool = createWebSearchTool()

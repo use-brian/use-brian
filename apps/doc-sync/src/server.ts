@@ -19,6 +19,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { WebSocketServer } from 'ws'
 import { Hocuspocus } from '@hocuspocus/server'
 import * as Y from 'yjs'
+import { subPageMoveGuardSchema } from '@use-brian/core/doc/sub-page-move.js'
+import { applyVerifiedSubPageMove } from './sub-page-move.js'
 import { getPool, query, queryWithRLS } from '@use-brian/api/db/client.js'
 import { resolveOfficeAccess } from '@use-brian/api/office/access.js'
 import {
@@ -445,7 +447,7 @@ async function handleInternalApply(
   }
   let body = ''
   for await (const chunk of req) body += chunk
-  let payload: { userId?: unknown; pageId?: unknown; ops?: DocOp[] }
+  let payload: { userId?: unknown; pageId?: unknown; ops?: DocOp[]; moveGuard?: unknown; moveAuthority?: unknown }
   try {
     payload = JSON.parse(body || '{}')
   } catch {
@@ -462,6 +464,14 @@ async function handleInternalApply(
     return
   }
   const pageId = parsedPageId.data
+  const moving = req.url === '/internal/checked-sub-page-move'
+  const move = moving ? subPageMoveGuardSchema.safeParse(payload.moveGuard) : null
+  if (move && (!move.success || move.data.childId === pageId)) {
+    res.writeHead(400)
+    res.end()
+    return
+  }
+  const guard = move?.success ? move.data : undefined
 
   const currentEdit = async () => {
     try {
@@ -481,6 +491,7 @@ async function handleInternalApply(
   // call already gated by the secret) but still runs onLoadDocument, so an
   // unopened page is loaded (or encoded from legacy) before we mutate it.
   const connection = await hocuspocus.openDirectConnection(pageId, { service: true })
+  let destination: typeof connection | undefined
   try {
     if (connection.document) {
       await revalidatePageRoom({
@@ -517,11 +528,44 @@ async function handleInternalApply(
       res.end(JSON.stringify({ error: 'brief_direction_protected' }))
       return
     }
-    await connection.transact((doc) => {
-      const yDoc = doc as unknown as import('yjs').Doc
-      result = applyOpsToYDoc(yDoc, ops)
-      snapshot = yDocToSnapshot(yDoc)
-    })
+    if (guard) {
+      await assertPageMutationAccess({ userId: userId.data, pageId: guard.childId, query: rlsQuery })
+      destination = await hocuspocus.openDirectConnection(guard.childId, { service: true })
+      const [{ withSubPageMoveAuthority }, { SubPageMoveAuthorityError, withSubPageMoveInvocation }] = await Promise.all([
+        import('@use-brian/api/db/doc-page-store.js'),
+        import('@use-brian/api/doc/sub-page-move-authority.js'),
+      ])
+      let moved: boolean | null
+      try {
+        moved = await withSubPageMoveInvocation(userId.data, payload.moveAuthority, renew =>
+          withSubPageMoveAuthority(userId.data,pageId,guard.childId,guard.expectedVersion,async () => {
+            await renew()
+            let verified = false
+            await connection.transact(doc => {
+              const parent = doc as unknown as Y.Doc
+              verified = !!destination?.document && applyVerifiedSubPageMove(parent, destination.document as unknown as Y.Doc, guard, ops)
+              if (verified) snapshot = yDocToSnapshot(parent)
+            })
+            return verified
+          }))
+      } catch (error) {
+        if (!(error instanceof SubPageMoveAuthorityError)) throw error
+        res.writeHead(403, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'sub_page_move_authority_unavailable' }))
+        return
+      }
+      if (!moved || !connection.document) {
+        res.writeHead(409, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'sub_page_move_changed' }))
+        return
+      }
+    } else {
+      await connection.transact(doc => {
+        const yDoc = doc as unknown as Y.Doc
+        result = applyOpsToYDoc(yDoc, ops)
+        snapshot = yDocToSnapshot(yDoc)
+      })
+    }
     // Mark this page as system-written for the next debounced settle, so the
     // content-edit page-event it fires is `isSystem` (the workflow self-loop
     // guard). `/internal/apply` is the ONLY AI/service write path into a doc;
@@ -545,12 +589,30 @@ async function handleInternalApply(
       blockId: deriveRunBlockId(writtenOps),
       toolName: writtenOps.at(-1)?.op === 'drawing' ? 'editDrawing' : 'patchPage',
     })
+    if (guard) {
+      // Direct disconnect flushes through Hocuspocus's ordinary guarded
+      // store hooks. Reconcile the persisted result before sending success.
+      await destination?.disconnect()
+      await connection.disconnect()
+      const persisted = await rlsQuery(userId.data, `SELECT 1 FROM documents d
+        JOIN saved_views c ON c.nest_parent_id=d.page_id AND c.id=$2::uuid
+        WHERE d.page_id=$1 AND EXISTS(SELECT 1 FROM jsonb_array_elements(d.snapshot_json->'blocks') b
+          WHERE b->>'kind'='child_page' AND b->>'childPageId'=$2::text)
+        AND NOT EXISTS(SELECT 1 FROM jsonb_array_elements(d.snapshot_json->'blocks') b WHERE b->>'id'=ANY($3::text[]))`,
+        [pageId,guard.childId,guard.child.blocks.map(block => block.id)])
+      if (!persisted.length) {
+        res.writeHead(409)
+        res.end()
+        return
+      }
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(
       JSON.stringify({ ...result, page: snapshot.page, title: snapshot.title }),
     )
   } finally {
-    await connection.disconnect()
+    if (destination?.document) await destination.disconnect()
+    if (connection.document) await connection.disconnect()
   }
 }
 
@@ -869,7 +931,7 @@ const httpServer = createServer((req: IncomingMessage, res: ServerResponse) => {
     res.end('ok')
     return
   }
-  if (req.method === 'POST' && req.url && req.url.startsWith('/internal/apply')) {
+  if (req.method === 'POST' && (req.url === '/internal/checked-sub-page-move' || req.url?.startsWith('/internal/apply'))) {
     handleInternalApply(req, res).catch((err) => {
       console.error('[doc-sync] /internal/apply error', err)
       if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'application/json' })

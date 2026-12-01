@@ -70,12 +70,10 @@ describeIf('[COMP:api/channel-room] converged rooms (database)', () => {
       })
       expect(binding).toEqual({ workspaceId: W, channelIntegrationId: integrations.get(transport) })
 
-      const notices: string[] = []
-      const postNotice = async (text: string) => { notices.push(text) }
       const base = {
         assistant: { id: ASSISTANT, name: 'Brian', workspaceId: W },
         channelType: transport, channelIntegrationId: integrations.get(transport),
-        isGroupChat: true, sessionChannelId: groupId, postNotice,
+        isGroupChat: true, sessionChannelId: groupId,
       }
       expect(await room.postPassiveChannelMessage({ ...base, senderUserId: MEMBER, senderName: 'Member Example', text: 'standup at 10', channelMessageId: 'm1' })).toBe(true)
       expect(await room.postPassiveChannelMessage({ ...base, senderUserId: GUEST, senderName: '@guest', text: 'can I join?', channelMessageId: 'm2' })).toBe(true)
@@ -111,8 +109,7 @@ describeIf('[COMP:api/channel-room] converged rooms (database)', () => {
       expect(archived.visibility).toBe('personal')
       expect((await db.query('SELECT 1 FROM session_messages WHERE session_id = $1', [legacy])).rows).toHaveLength(0)
 
-      // Passive room setup stays quiet; D16: hydrated once.
-      expect(notices).toHaveLength(0)
+      // D16: hydrated once.
       expect(await room.claimRoomHydration(roomId)).toBe(true)
       expect(await room.claimRoomHydration(roomId)).toBe(false)
 

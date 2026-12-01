@@ -609,6 +609,8 @@ export type CreateDraftInput = {
  */
 export type PageWriteActor = 'user' | 'system'
 
+export type PageSiblingAnchor = { id: string; side: 'before' | 'after' }
+
 // ── Store interface ───────────────────────────────────────────────────
 
 /** Internal-only provenance, never deserialized from request/tool JSON.
@@ -621,7 +623,7 @@ type SavedViewCreationOptions = {
     /** Server-only persisted research pointers, never caller-supplied authority.
      * This remains unsupported by ready-mode source-derived admission. */
     kind: 'research-private'; actorId: string; activityId: string; requestMessageId: string; pageId: string
-  }
+  } | { kind: 'page-block-move'; actorId: string; parentId: string; version: number; blockIds: string[] }
 }
 
 export type SavedViewStore = {
@@ -791,6 +793,8 @@ export type SavedViewStore = {
     projectId?: string | null,
     /** Required when the move changes Teamspace or Project for a subtree. */
     contextMoveConfirmed?: boolean,
+    /** Resolve the insertion against this live destination sibling under the workspace lock. */
+    siblingAnchor?: PageSiblingAnchor,
   ): Promise<boolean>
 
   /**

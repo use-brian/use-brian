@@ -672,8 +672,8 @@ async function createScheduledRun(params: Parameters<WorkflowRunStore['createRun
   let run: WorkflowRunRecord
   try {
     await client.query('BEGIN')
-    const policy = await lockOperationalPolicy(client, params.workspaceId)
     if (!params.scheduledJob) {
+      const policy = await lockOperationalPolicy(client, params.workspaceId)
       const pinned = (await client.query(`SELECT 1 FROM workflows WHERE id=$1 AND schedule_authoring_pinned
         UNION ALL SELECT 1 FROM scheduled_jobs WHERE workflow_id=$1 AND workflow_authoring_snapshot IS NOT NULL
         UNION ALL SELECT 1 FROM workflow_runs WHERE workflow_id=$1 AND scheduled_job_snapshot IS NOT NULL LIMIT 1`, [params.workflowId])).rows.length > 0

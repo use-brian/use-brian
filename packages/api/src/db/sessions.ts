@@ -21,6 +21,7 @@ import {
   bindScopeSource,
   bindScopeSources,
   boundScopeSources,
+  inheritScopeSources,
 } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { getPool, getAppPool, applyRLSGucs, query } from './client.js'
 import { readCurrentScopeSources, recordDerivedResource, validateDerivedMemoryInputs, validateDerivedWriteInputs } from './derived-scope-store.js'
@@ -1407,6 +1408,7 @@ export function toStampedMessages(
     currentAssistantId: string
   },
 ): Array<{ role: 'user' | 'assistant' | 'system'; content: unknown }> {
+  let formatter: Intl.DateTimeFormat | undefined
   return dbMessages.map((m) => {
     const observation = Array.isArray(m.content) && m.content.some(block => block?.type === 'host_observation') ? hostObservationReplay(m.content, {recordedAt:m.createdAt.toISOString(),timeZone:timezone||'UTC',
       assistant:m.senderAssistantId && assistantVoices
@@ -1448,7 +1450,8 @@ export function toStampedMessages(
     }
     if (m.role !== 'user' || !Array.isArray(m.content)) return base
 
-    const stamp = m.createdAt.toLocaleString('en-US', {
+    const time = m.createdAt.getTime()
+    const stamp = Number.isNaN(time) ? 'Invalid Date' : (formatter ??= new Intl.DateTimeFormat('en-US', {
       timeZone: timezone || 'UTC',
       weekday: 'short',
       month: 'short',
@@ -1457,7 +1460,7 @@ export function toStampedMessages(
       minute: '2-digit',
       hour12: true,
       timeZoneName: 'short',
-    })
+    })).format(time)
     const speaker =
       m.senderUserId && senderNames?.get(m.senderUserId)
         ? ` ${senderNames.get(m.senderUserId)}:`
@@ -1484,7 +1487,7 @@ export function toStampedMessages(
       ...base,
       content: [{ type: 'text', text: prefix }, ...content],
     }
-  }).map((message, index) => bindScopeSources(message, boundScopeSources(dbMessages[index])))
+  }).map((message, index) => inheritScopeSources(message, dbMessages[index]))
 }
 
 /**

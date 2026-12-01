@@ -1,6 +1,6 @@
 /**
- * Usable-connector resolver — the USER-facing companion to the engine's
- * `resolveConnectorInstances` (../mcp/resolve-connectors.ts).
+ * Usable-connector resolver for people configuring a workspace. The capability
+ * catalog (../mcp/catalog.ts) resolves connector bindings for assistant turns.
  *
  * Answers "which connectors can member U actually use inside workspace W?"
  * for the display + config surfaces (Studio → Connectors, the Knowledge
@@ -37,10 +37,9 @@
  * Department membership mirrors the runtime gate (`connectorExposureAllowed`);
  * v2 metadata visibility uses per-department tiers without a base-tier cap.
  *
- * The workspace-shared reads are SYSTEM reads (`listForTargetSystem` /
- * `listByWorkspace`) returning the public column set only (never credentials),
- * so a member can see a teammate-shared connector's existence + label + tier
- * without ever reading its secret. Credential resolution for actually *using*
+ * Personal and workspace-owned inventories are actor-scoped. The exposure
+ * inventory uses `listForTargetSystem`, which returns only public columns.
+ * Credential resolution for actually *using*
  * a shared connector lives in the caller (e.g. the KB picker's PAT resolver),
  * which re-checks grant + clearance before any system credential read.
  *
@@ -78,8 +77,14 @@ export type ListUsableWorkspaceConnectorsParams = {
   workspaceId: string
 }
 
+export async function listUsableWorkspaceConnectors(
+  params: ListUsableWorkspaceConnectorsParams,
+): Promise<UsableConnector[]> {
+  return (await listWorkspaceConnectorInventory(params)).workspace
+}
+
 /**
- * Resolve the connectors member `userId` can use inside `workspaceId`.
+ * Resolve the personal inventory and the usable workspace projection from one read.
  * Deduped by instance id; `personal` wins over `granted` for a connector the
  * member both owns and exposed (it's "shared by you", not "shared by a
  * teammate"), and `team_native` over `granted` is impossible (grants only
@@ -89,12 +94,12 @@ export type ListUsableWorkspaceConnectorsParams = {
  * `connector_grant` targets this workspace — ownership grants use-anywhere in
  * chat, not presence on every workspace's config surfaces.
  */
-export async function listUsableWorkspaceConnectors(
+export async function listWorkspaceConnectorInventory(
   params: ListUsableWorkspaceConnectorsParams,
-): Promise<UsableConnector[]> {
+): Promise<{ personal: ConnectorInstance[]; workspace: UsableConnector[] }> {
   const { connectorInstanceStore, connectorGrantStore, userId, workspaceId } = params
 
-  const [own, teamNative, granted, membership, departments] = await Promise.all([
+  const [personal, teamNative, granted, { membership, departments }] = await Promise.all([
     // RLS-gated: the caller's own personal (scope='user') instances.
     connectorInstanceStore.listByUser(userId, userId),
     // RLS-gated: legacy team-native (scope='workspace') instances — readable
@@ -103,13 +108,17 @@ export async function listUsableWorkspaceConnectors(
     // System read: every connector granted to this workspace (incl. teammates'
     // personal instances). Public columns only — never credentials.
     connectorGrantStore.listForTargetSystem('workspace', workspaceId),
-    getWorkspaceMembershipWithReadScopeSystem(userId, workspaceId),
-    departmentClearancesForUserSystem(userId, workspaceId),
+    getWorkspaceMembershipWithReadScopeSystem(userId, workspaceId).then(async (membership) => ({
+      membership,
+      departments: membership && !membership.departmentAccess
+        ? await departmentClearancesForUserSystem(userId, workspaceId)
+        : null,
+    })),
   ])
   const inAudience = (labels: readonly string[], sensitivity: Sensitivity): boolean =>
     labels.every((label) => {
       if (!label.startsWith('team:')) return true
-      const clearance = departments.get(label.slice(5))
+      const clearance = departments?.get(label.slice(5))
       return clearance !== undefined && canRead(clearance, sensitivity)
     })
 
@@ -138,7 +147,7 @@ export async function listUsableWorkspaceConnectors(
   //    but only where a live grant targets this workspace. Ungranted personal
   //    instances stay out of every workspace surface, the owner's included.
   const grantedInstanceIds = new Set(granted.map((g) => g.instance.id))
-  for (const inst of own) {
+  for (const inst of personal) {
     if (!grantedInstanceIds.has(inst.id)) continue
     byId.set(inst.id, { instance: inst, source: 'personal' })
   }
@@ -164,5 +173,5 @@ export async function listUsableWorkspaceConnectors(
     }
   }
 
-  return [...byId.values()]
+  return { personal, workspace: [...byId.values()] }
 }

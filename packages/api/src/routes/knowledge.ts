@@ -16,7 +16,7 @@
  *    one entry bounded by the member's effective clearance.
  */
 
-import { Router } from 'express'
+import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { query, queryWithRLS } from '../db/client.js'
 import { resolveAssistantAccess } from '../db/users.js'
@@ -610,17 +610,9 @@ export function knowledgeRoutes({
     return resolveWorkspaceGithubPat(connectorInstanceStore, connectorGrantStore, userId, workspaceId, connectorInstanceId, res)
   }
 
-  async function verifyMembership(
-    req: { userId?: string; params: { assistantId: string } },
-    res: import('express').Response,
-  ): Promise<string | null> {
-    const access = await verifyTeamOrAssistantAccess(req, res)
-    return access?.userId ?? null
-  }
-
   /**
    * Authorize access to team-level knowledge operations (picker + repo
-   * enumeration), returning the assistant's workspace.
+   * enumeration), returning the admitted assistant.
    *
    * Delegates to `resolveAssistantAccess` — the single access predicate
    * (`direct assistant_members grant OR workspace_members membership`). The
@@ -632,60 +624,43 @@ export function knowledgeRoutes({
    * assistants` first and 404'd on an unknown id, making a nonexistent assistant
    * distinguishable from one the caller cannot reach. Both collapse to 403.
    */
-  async function verifyTeamOrAssistantAccess(
-    req: { userId?: string; params: { assistantId: string } },
-    res: import('express').Response,
-  ): Promise<{ userId: string; workspaceId: string | null } | null> {
+  async function verifyTeamOrAssistantAccess(req: Request, res: Response) {
     const userId = req.userId
     if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return null }
 
-    const access = await resolveAssistantAccess(userId, req.params.assistantId)
+    const { assistantId } = req.params
+    const access = typeof assistantId === 'string' ? await resolveAssistantAccess(userId, assistantId) : null
     if (!access) {
       res.status(403).json({ error: 'Not a member of this assistant or its team' })
       return null
     }
-    return { userId, workspaceId: access.assistant.workspaceId }
+    return { userId, assistant: access.assistant }
   }
 
   // Resolve the assistant's team and clearance into an AccessContext.
   // KB reads are filtered by the assistant's clearance so the web UI
   // mirrors what the LLM sees; writes require a team.
-  async function resolveAssistantContext(
-    userId: string,
-    assistantId: string,
-    res: import('express').Response,
-  ): Promise<AccessContext | null> {
-    const result = await query<{
-      workspace_id: string | null
-      clearance: Sensitivity
-      kind: AccessContext['assistantKind']
-    }>(
-      `SELECT workspace_id, clearance, kind FROM assistants WHERE id = $1`,
-      [assistantId],
-    )
-    const row = result.rows[0]
-    if (!row) { res.status(404).json({ error: 'Assistant not found' }); return null }
-    if (!row.workspace_id) {
+  async function resolveAssistantContext(req: Request, res: Response): Promise<AccessContext | null> {
+    const access = await verifyTeamOrAssistantAccess(req, res)
+    if (!access) return null
+    const { userId, assistant } = access
+    if (!assistant.workspaceId) {
       res.status(400).json({ error: 'This assistant is not in a team — no knowledge base is available.' })
       return null
     }
     return {
-      workspaceId: row.workspace_id,
+      workspaceId: assistant.workspaceId,
       userId,
-      assistantId,
-      assistantKind: row.kind,
-      clearance: row.clearance,
+      assistantId: assistant.id,
+      assistantKind: assistant.kind,
+      clearance: assistant.clearance,
     }
   }
 
   // ── GET /entries — search or browse ─────────────────────────
 
   router.get('/entries', async (req, res) => {
-    const userId = await verifyMembership(req as any, res)
-    if (!userId) return
-
-    const { assistantId } = req.params as { assistantId: string }
-    const ctx = await resolveAssistantContext(userId, assistantId, res)
+    const ctx = await resolveAssistantContext(req, res)
     if (!ctx) return
 
     const { q, path } = req.query as { q?: string; path?: string }
@@ -734,11 +709,7 @@ export function knowledgeRoutes({
   // ── GET /entries/:id — read one entry ──────────────────────
 
   router.get('/entries/:id', async (req, res) => {
-    const userId = await verifyMembership(req as any, res)
-    if (!userId) return
-
-    const { assistantId } = req.params as { assistantId: string; id: string }
-    const ctx = await resolveAssistantContext(userId, assistantId, res)
+    const ctx = await resolveAssistantContext(req, res)
     if (!ctx) return
 
     try {
@@ -756,11 +727,7 @@ export function knowledgeRoutes({
   // ── POST /entries — create entry ──────────────────────────
 
   router.post('/entries', async (req, res) => {
-    const userId = await verifyMembership(req as any, res)
-    if (!userId) return
-
-    const { assistantId } = req.params as { assistantId: string }
-    const ctx = await resolveAssistantContext(userId, assistantId, res)
+    const ctx = await resolveAssistantContext(req, res)
     if (!ctx) return
 
     // Check if a source is connected (writes disabled)
@@ -789,7 +756,7 @@ export function knowledgeRoutes({
         content,
         tags,
         sensitivity: tier,
-        createdBy: userId,
+        createdBy: ctx.userId,
       })
       res.status(201).json(entry)
     } catch (err: any) {
@@ -805,11 +772,7 @@ export function knowledgeRoutes({
   // ── DELETE /entries/:id — delete entry ────────────────────
 
   router.delete('/entries/:id', async (req, res) => {
-    const userId = await verifyMembership(req as any, res)
-    if (!userId) return
-
-    const { assistantId } = req.params as { assistantId: string; id: string }
-    const ctx = await resolveAssistantContext(userId, assistantId, res)
+    const ctx = await resolveAssistantContext(req, res)
     if (!ctx) return
 
     try {
@@ -832,10 +795,10 @@ export function knowledgeRoutes({
   // Default (no denylist row) = enabled. See the PATCH below.
 
   router.get('/sources', async (req, res) => {
-    const userId = await verifyMembership(req as any, res)
-    if (!userId) return
+    const access = await verifyTeamOrAssistantAccess(req, res)
+    if (!access) return
 
-    const { assistantId } = req.params as { assistantId: string }
+    const assistantId = access.assistant.id
     try {
       const [sources, disabledIds] = await Promise.all([
         knowledgeStore.listSourcesForAssistant(assistantId),
@@ -858,11 +821,7 @@ export function knowledgeRoutes({
   // See docs/architecture/features/knowledge-base.md → "Per-assistant source scoping".
 
   router.patch('/sources/:id/enablement', async (req, res) => {
-    const userId = await verifyMembership(req as any, res)
-    if (!userId) return
-
-    const { assistantId } = req.params as { assistantId: string; id: string }
-    const ctx = await resolveAssistantContext(userId, assistantId, res)
+    const ctx = await resolveAssistantContext(req, res)
     if (!ctx) return
 
     const sourceId = (req.params as { id: string }).id
@@ -878,7 +837,7 @@ export function knowledgeRoutes({
       if (!source || source.workspaceId !== ctx.workspaceId) {
         res.status(404).json({ error: 'Source not found' }); return
       }
-      await knowledgeStore.setSourceDisabled({ assistantId, sourceId, disabled: !enabled, userId })
+      await knowledgeStore.setSourceDisabled({ assistantId: ctx.assistantId, sourceId, disabled: !enabled, userId: ctx.userId })
       res.json({ ok: true, enabled })
     } catch (err) {
       console.error('[knowledge] toggle source enablement failed:', err)
@@ -890,8 +849,8 @@ export function knowledgeRoutes({
   // Validates the repo has syncable markdown content before saving.
 
   router.post('/sources', async (req, res) => {
-    const userId = await verifyMembership(req as any, res)
-    if (!userId) return
+    const access = await verifyTeamOrAssistantAccess(req, res)
+    if (!access) return
 
     const { workspaceId, repo, branch, rootPath, connectorInstanceId } = req.body as {
       workspaceId?: string; repo?: string; branch?: string; rootPath?: string;
@@ -909,18 +868,14 @@ export function knowledgeRoutes({
     }
     await createGithubKnowledgeSource({
       knowledgeStore, connectorInstanceStore, connectorGrantStore,
-      userId, workspaceId, repo, branch, rootPath, connectorInstanceId, binding: req.body.binding, res,
+      userId: access.userId, workspaceId, repo, branch, rootPath, connectorInstanceId, binding: req.body.binding, res,
     })
   })
 
   // ── DELETE /sources/:id — disconnect + cleanup ────────────
 
   router.delete('/sources/:id', async (req, res) => {
-    const userId = await verifyMembership(req as any, res)
-    if (!userId) return
-
-    const { assistantId } = req.params as { assistantId: string; id: string }
-    const ctx = await resolveAssistantContext(userId, assistantId, res)
+    const ctx = await resolveAssistantContext(req, res)
     if (!ctx) return
 
     const sourceId = (req.params as { id: string }).id
@@ -943,11 +898,7 @@ export function knowledgeRoutes({
   // ── POST /sources/:id/sync — trigger manual sync ──────────
 
   router.post('/sources/:id/sync', async (req, res) => {
-    const userId = await verifyMembership(req as any, res)
-    if (!userId) return
-
-    const { assistantId } = req.params as { assistantId: string; id: string }
-    const ctx = await resolveAssistantContext(userId, assistantId, res)
+    const ctx = await resolveAssistantContext(req, res)
     if (!ctx) return
 
     const sourceId = (req.params as { id: string }).id
@@ -975,9 +926,9 @@ export function knowledgeRoutes({
   // The UI picks an instance first, then loads repos under it.
 
   router.get('/github/instances', async (req, res) => {
-    const access = await verifyTeamOrAssistantAccess(req as any, res)
+    const access = await verifyTeamOrAssistantAccess(req, res)
     if (!access) return
-    const { userId, workspaceId } = access
+    const { userId, assistant: { workspaceId } } = access
 
     try {
       if (!workspaceId) {
@@ -1005,9 +956,9 @@ export function knowledgeRoutes({
   // Requires `?connectorInstanceId=...`. Team-scoped instances only.
 
   router.get('/github/repos', async (req, res) => {
-    const access = await verifyTeamOrAssistantAccess(req as any, res)
+    const access = await verifyTeamOrAssistantAccess(req, res)
     if (!access) return
-    const { userId, workspaceId } = access
+    const { userId, assistant: { workspaceId } } = access
 
     try {
       if (!workspaceId) {
@@ -1045,9 +996,9 @@ export function knowledgeRoutes({
   // Same `?connectorInstanceId=...` selection rule as `/github/repos`.
 
   router.get('/github/repos/:owner/:repo/branches', async (req, res) => {
-    const access = await verifyTeamOrAssistantAccess(req as any, res)
+    const access = await verifyTeamOrAssistantAccess(req, res)
     if (!access) return
-    const { userId, workspaceId } = access
+    const { userId, assistant: { workspaceId } } = access
 
     const { owner, repo } = req.params as { assistantId: string; owner: string; repo: string }
 

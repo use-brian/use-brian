@@ -98,8 +98,11 @@ describe("[COMP:app-web/login-delegation] GET /login", () => {
     );
   });
 
-  it("routes a proxied OSS login to its public local-owner session", () => {
-    vi.stubEnv("APP_URL", "https://hinson.usebrian.ai");
+  it.each(["AUTHED_APP_URL", "APP_URL"])("uses %s for proxied OSS login", (setting) => {
+    vi.stubEnv("USEBRIAN_EDITION", "oss");
+    vi.stubEnv("AUTHED_APP_URL", undefined);
+    vi.stubEnv("NEXT_PUBLIC_AUTHED_APP_URL", undefined);
+    vi.stubEnv(setting, "https://hinson.usebrian.ai");
     mockedOssEntry.mockReturnValue(
       "/api/auth/local-session?next=%2Fw%2Fabc%2Fp",
     );

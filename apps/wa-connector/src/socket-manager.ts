@@ -118,20 +118,23 @@ type ManagedSocket = {
   qr?: string
   phoneNumber?: string
   connectedAt?: number
-  /**
-   * Set before we deliberately `sock.end()` a socket (connect-replace, or
-   * disconnect). The `connection: 'close'` handler reads it to suppress the
-   * automatic reconnect — otherwise replacing a socket (e.g. a second connect
-   * for the same channel, like a QR retry) would fire a phantom reconnect that
-   * races the new socket into a 440 session-conflict storm, and the fresh QR
-   * never reaches the client.
-   */
-  intentionalClose?: boolean
+}
+
+type ConnectionLifecycle = {
+  backend: CredBackend
+  attempts: number
+  timer?: ReturnType<typeof setTimeout>
 }
 
 type QrListener = (qr: string) => void
 type ConnectedListener = (phoneNumber: string) => void
 type ErrorListener = (error: string) => void
+
+type ConnectionListeners = {
+  onQr?: QrListener
+  onConnected?: ConnectedListener
+  onError?: ErrorListener
+}
 
 export type SocketManagerOptions = {
   bucket: Bucket
@@ -144,11 +147,7 @@ export type SocketManagerOptions = {
 export type SocketManager = {
   connect(
     channelId: string,
-    listeners?: {
-      onQr?: QrListener
-      onConnected?: ConnectedListener
-      onError?: ErrorListener
-    },
+    listeners?: ConnectionListeners,
     backend?: RequestedBackend,
   ): Promise<ManagedSocket>
   disconnect(channelId: string, deleteCreds?: boolean): Promise<void>
@@ -196,6 +195,7 @@ export type SocketManager = {
 export function createSocketManager(options: SocketManagerOptions): SocketManager {
   const { bucket, pool, apiUrl, connectorSecret } = options
   const sockets = new Map<string, ManagedSocket>()
+  const connections = new Map<string, ConnectionLifecycle>()
 
   /**
    * Resolve a connect request's backend hint to a concrete store. `db` always
@@ -674,15 +674,37 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
 
   // ── Create socket (ported from OpenClaw session.ts createWaSocket) ──
 
+  function releaseConnection(channelId: string) {
+    const current = connections.get(channelId)
+    if (current?.timer) clearTimeout(current.timer)
+    connections.delete(channelId)
+    sockets.delete(channelId)
+  }
+
+  function stopConnection(channelId: string) {
+    const managed = sockets.get(channelId)
+    releaseConnection(channelId)
+    try { managed?.sock.end(undefined) } catch { /* Already closed. */ }
+  }
+
+  async function startConnection(channelId: string, backend: CredBackend, listeners?: ConnectionListeners) {
+    stopConnection(channelId)
+    const lifecycle: ConnectionLifecycle = { backend, attempts: 0 }
+    connections.set(channelId, lifecycle)
+    try {
+      return await createSocket(channelId, lifecycle, listeners)
+    } catch (err) {
+      if (connections.get(channelId) === lifecycle) releaseConnection(channelId)
+      throw err
+    }
+  }
+
   async function createSocket(
     channelId: string,
-    backend: CredBackend,
-    listeners?: {
-      onQr?: QrListener
-      onConnected?: ConnectedListener
-      onError?: ErrorListener
-    },
+    lifecycle: ConnectionLifecycle,
+    listeners?: ConnectionListeners,
   ): Promise<ManagedSocket> {
+    const { backend } = lifecycle
     const logger = pino({ level: 'silent' })
     // Per-channel credential store: BYON → Postgres, official → GCS, dev → FS.
     const { state, saveCreds } =
@@ -693,6 +715,8 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
           : await useGCSAuthState(bucket, channelId)
     const { version } = await fetchLatestBaileysVersion()
 
+    // Credentials and the protocol version can resolve after replacement or shutdown.
+    if (connections.get(channelId) !== lifecycle) throw new Error('WhatsApp connection superseded')
     const sock = makeWASocket({
       auth: {
         creds: state.creds,
@@ -720,6 +744,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
 
     // Wire credential saves
     sock.ev.on('creds.update', () => {
+      if (sockets.get(channelId) !== managed) return
       saveCreds().catch((err) => {
         console.warn(`[socket-manager] creds save failed for ${channelId}:`, err)
       })
@@ -728,6 +753,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
     // Connection state handler (ported from OpenClaw session.ts + monitor.ts)
     sock.ev.on('connection.update', (update: Partial<ConnectionState>) => {
       try {
+        if (sockets.get(channelId) !== managed || managed.status === 'disconnected') return
         const { connection, lastDisconnect, qr } = update
 
         if (qr) {
@@ -737,6 +763,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
         }
 
         if (connection === 'open') {
+          lifecycle.attempts = 0
           managed.status = 'connected'
           managed.connectedAt = Date.now()
           managed.qr = undefined
@@ -753,31 +780,24 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
 
         if (connection === 'close') {
           managed.status = 'disconnected'
-          // We closed this socket on purpose (replace / disconnect) — just stop,
-          // so a connect-replace (e.g. a QR retry) doesn't spawn a competing
-          // socket. Do NOT touch the registry here: connect()/disconnect()
-          // already manage it, and a replace fires this close asynchronously
-          // AFTER the new socket has claimed this channelId, so deleting would
-          // evict the replacement.
-          if (managed.intentionalClose) return
           const statusCode =
             (lastDisconnect?.error as { output?: { statusCode?: number } })?.output?.statusCode ??
             (lastDisconnect?.error as { statusCode?: number })?.statusCode
 
           if (statusCode === LOGGED_OUT_STATUS) {
             console.log(`[socket-manager] Logged out: ${channelId}`)
-            sockets.delete(channelId)
+            releaseConnection(channelId)
             deleteCredsFor(channelId, backend).catch(() => {})
             notifyDisconnected(channelId, 'logged_out').catch(() => {})
             listeners?.onError?.('logged_out')
           } else if (statusCode === 440) {
             // Session conflict — another device claimed the session
             console.log(`[socket-manager] Session conflict (440): ${channelId}`)
-            sockets.delete(channelId)
+            releaseConnection(channelId)
             listeners?.onError?.('session_conflict')
           } else {
-            // Reconnect with backoff
-            handleReconnect(channelId, 0, backend, listeners)
+            console.log(`[socket-manager] Socket closed for ${channelId} (status ${typeof statusCode === 'number' ? statusCode : 'unknown'})`)
+            handleReconnect(channelId, lifecycle, listeners)
           }
         }
       } catch (err) {
@@ -1008,38 +1028,28 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
 
   function handleReconnect(
     channelId: string,
-    attempt: number,
-    backend: CredBackend,
-    listeners?: {
-      onQr?: QrListener
-      onConnected?: ConnectedListener
-      onError?: ErrorListener
-    },
+    lifecycle: ConnectionLifecycle,
+    listeners?: ConnectionListeners,
   ) {
-    if (attempt >= MAX_RECONNECT_ATTEMPTS) {
+    if (connections.get(channelId) !== lifecycle) return
+    if (lifecycle.attempts >= MAX_RECONNECT_ATTEMPTS) {
       console.error(`[socket-manager] Max reconnect attempts reached for ${channelId}`)
-      sockets.delete(channelId)
+      releaseConnection(channelId)
       listeners?.onError?.('max_reconnect_attempts')
       return
     }
 
-    const delay = Math.min(RECONNECT_BASE_MS * Math.pow(RECONNECT_FACTOR, attempt), RECONNECT_MAX_MS)
-    console.log(`[socket-manager] Reconnecting ${channelId} in ${Math.round(delay)}ms (attempt ${attempt + 1}/${MAX_RECONNECT_ATTEMPTS})`)
-
-    setTimeout(async () => {
+    const delay = Math.min(RECONNECT_BASE_MS * Math.pow(RECONNECT_FACTOR, lifecycle.attempts), RECONNECT_MAX_MS)
+    lifecycle.attempts++
+    console.log(`[socket-manager] Reconnecting ${channelId} in ${Math.round(delay)}ms (attempt ${lifecycle.attempts}/${MAX_RECONNECT_ATTEMPTS})`)
+    lifecycle.timer = setTimeout(async () => {
+      lifecycle.timer = undefined
       try {
-        await createSocket(channelId, backend, {
-          ...listeners,
-          onError: (error) => {
-            if (error === 'logged_out' || error === 'session_conflict') {
-              listeners?.onError?.(error)
-            }
-            // For other errors, the socket's connection.update will trigger reconnect
-          },
-        })
+        await createSocket(channelId, lifecycle, listeners)
       } catch (err) {
+        if (connections.get(channelId) !== lifecycle) return
         console.error(`[socket-manager] Reconnect failed for ${channelId}:`, err)
-        handleReconnect(channelId, attempt + 1, backend, listeners)
+        handleReconnect(channelId, lifecycle, listeners)
       }
     }, delay)
   }
@@ -1048,38 +1058,13 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
 
   return {
     async connect(channelId, listeners, backend) {
-      const resolved = resolveBackend(backend)
-      // Close existing socket if any. Mark it intentional so its close handler
-      // doesn't reconnect and race the replacement (the QR-retry storm).
-      const existing = sockets.get(channelId)
-      if (existing) {
-        existing.intentionalClose = true
-        try {
-          existing.sock.end(undefined)
-        } catch {
-          // ignore
-        }
-        sockets.delete(channelId)
-      }
-
-      return createSocket(channelId, resolved, listeners)
+      return startConnection(channelId, resolveBackend(backend), listeners)
     },
 
     async disconnect(channelId, deleteCreds = false) {
-      const managed = sockets.get(channelId)
-      // Backend defaults to GCS when the socket is already gone — only official
-      // (GCS) callers pass deleteCreds today; BYON deletion happens on logout
-      // where the live socket carries its backend.
-      const backend: CredBackend = managed?.backend ?? (LOCAL_CREDS_DIR ? 'local' : 'gcs')
-      if (managed) {
-        managed.intentionalClose = true
-        try {
-          managed.sock.end(undefined)
-        } catch {
-          // ignore
-        }
-        sockets.delete(channelId)
-      }
+      // Keep the credential store even if shutdown interrupts socket creation.
+      const backend = connections.get(channelId)?.backend ?? (LOCAL_CREDS_DIR ? 'local' : 'gcs')
+      stopConnection(channelId)
 
       await drainSaveQueue(channelId, backend)
 
@@ -1090,16 +1075,10 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
 
     async disconnectAll() {
       const promises: Promise<void>[] = []
-      for (const [id, managed] of sockets) {
-        managed.intentionalClose = true
-        try {
-          managed.sock.end(undefined)
-        } catch {
-          // ignore
-        }
-        promises.push(drainSaveQueue(id, managed.backend))
+      for (const [id, lifecycle] of connections) {
+        stopConnection(id)
+        promises.push(drainSaveQueue(id, lifecycle.backend))
       }
-      sockets.clear()
       await Promise.all(promises)
     },
 
@@ -1181,7 +1160,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
         for (const channelId of gcsIds) {
           try {
             console.log(`[socket-manager] Restoring GCS socket for ${channelId}`)
-            await createSocket(channelId, 'gcs')
+            if (!connections.has(channelId)) await startConnection(channelId, 'gcs')
           } catch (err) {
             console.error(`[socket-manager] Failed to restore GCS socket for ${channelId}:`, err)
           }
@@ -1199,7 +1178,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
         for (const channelId of localIds) {
           try {
             console.log(`[socket-manager] Restoring local socket for ${channelId}`)
-            await createSocket(channelId, 'local')
+            if (!connections.has(channelId)) await startConnection(channelId, 'local')
           } catch (err) {
             console.error(`[socket-manager] Failed to restore local socket for ${channelId}:`, err)
           }
@@ -1214,7 +1193,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
         for (const channelId of dbIds) {
           try {
             console.log(`[socket-manager] Restoring Postgres socket for ${channelId}`)
-            await createSocket(channelId, 'postgres')
+            if (!connections.has(channelId)) await startConnection(channelId, 'postgres')
           } catch (err) {
             console.error(`[socket-manager] Failed to restore Postgres socket for ${channelId}:`, err)
           }

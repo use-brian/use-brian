@@ -57,6 +57,7 @@ const channelFilter = z
 export function createChatArchiveTools(deps: ChatArchiveToolDeps): Tool[] {
   const searchTool = buildTool({
     name: CHAT_ARCHIVE_SEARCH_TOOL.name,
+    requiresPersonalAudience: true,
     description: CHAT_ARCHIVE_SEARCH_TOOL.description,
     inputSchema: z.object({
       query: z.string().min(1).describe('What to find in chat history, in natural language.'),
@@ -115,6 +116,7 @@ export function createChatArchiveTools(deps: ChatArchiveToolDeps): Tool[] {
 
   const channelsTool = buildTool({
     name: CHAT_ARCHIVE_CHANNELS_TOOL.name,
+    requiresPersonalAudience: true,
     description: CHAT_ARCHIVE_CHANNELS_TOOL.description,
     inputSchema: z.object({
       query: z.string().min(1).optional().describe('Substring of a sender name or recent message text.'),

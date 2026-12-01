@@ -120,10 +120,8 @@ describe("[COMP:app-web/settings-modal] mobile section navigation", () => {
     await render(true, 'ws-general');
     expect(document.querySelector('[role="dialog"]')).not.toBeNull();
     expect(document.body.textContent).toContain(en.chrome.settingsModal.workspace.general);
-    expect(document.body.textContent).not.toContain(en.accessMigration.title);
-    expect(document.body.textContent).not.toContain(en.accessMigration.legacy);
-    expect(document.body.textContent).not.toContain(en.accessMigration.finishSetup);
-    expect(document.body.textContent).not.toContain(en.modeContext.migration);
+    expect(document.body.textContent).not.toMatch(/Access mode and migration|Legacy setup|Finish setup/);
+    expect(document.body.textContent).not.toContain('Administrators can inspect saved migration plans');
   });
 
   it("redirects legacy Projects settings to the workspace Projects browser", async () => {

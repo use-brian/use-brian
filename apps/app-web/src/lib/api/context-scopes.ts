@@ -68,19 +68,6 @@ export type ProjectConversionPreview = {
   requestHash: string;
 };
 
-export type ContextReadiness = {
-  enforcementVersion: number;
-  readyForActivation: boolean;
-  checks: Array<{
-    id: string;
-    ready: boolean;
-    blocking: boolean;
-    detail: string;
-    missing?: string[];
-  }>;
-  legacyGeneral: Record<string, number>;
-};
-
 export type AssistantContextConfig = {
   teamMode: "legacy" | "all" | "assigned";
   teamIds: string[];
@@ -88,20 +75,6 @@ export type AssistantContextConfig = {
   projectMode: "all" | "assigned";
   projectIds: string[];
   defaultProjectId: string | null;
-};
-
-export type ContextExplanation = {
-  memberTeams: Array<{ id: string; name: string; readAll: boolean }>;
-  assistant: AssistantContextConfig | null;
-  activeTeam: { id: string; name: string } | null;
-  activeProject: Pick<ContextProject, "id" | "name" | "status"> | null;
-  effective: {
-    teamIds: string[];
-    projectIds: string[];
-    teamUniverse: boolean;
-    projectUniverse: boolean;
-  };
-  rule: string;
 };
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {
@@ -194,24 +167,6 @@ export async function setContextProjectAssistant(
   await json(
     `/api/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/assistants/${encodeURIComponent(assistantId)}`,
     { method: enabled ? "PUT" : "DELETE" },
-  );
-}
-
-export async function getContextReadiness(workspaceId: string): Promise<ContextReadiness> {
-  return json(`/api/workspaces/${encodeURIComponent(workspaceId)}/context/readiness`);
-}
-
-export async function getContextExplanation(
-  workspaceId: string,
-  context: { assistantId?: string; groupId?: string; projectId?: string } = {},
-): Promise<ContextExplanation> {
-  const query = new URLSearchParams();
-  if (context.assistantId) query.set("assistantId", context.assistantId);
-  if (context.groupId) query.set("groupId", context.groupId);
-  if (context.projectId) query.set("projectId", context.projectId);
-  const suffix = query.size > 0 ? `?${query.toString()}` : "";
-  return json(
-    `/api/workspaces/${encodeURIComponent(workspaceId)}/context/explain${suffix}`,
   );
 }
 

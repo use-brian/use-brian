@@ -37,6 +37,7 @@ export type SessionResumePoint = {
   selectedTier?: string
   selectedLegacyByo?: boolean
   selectedMeteredModel?: string
+  webSearchAllowance?: number | 'research'
   /** Exact durable worker runs owned by this suspension. Absent on legacy rows. */
   workerRunIds?: string[]
   /** Original authoring/security principal. Absent only on legacy rows. */
@@ -55,6 +56,7 @@ export type CreateSessionResumePointParams = {
   selectedTier?: string
   selectedLegacyByo?: boolean
   selectedMeteredModel?: string
+  webSearchAllowance?: number | 'research'
   workerRunIds: string[]
   startingAccessCeiling: AccessCeiling
 }
@@ -73,6 +75,9 @@ export type SessionResumeStore = {
    * already-suspended session returns the existing row instead of erroring,
    * so a retried suspension path is safe. */
   create(params: CreateSessionResumePointParams): Promise<SessionResumePoint>
+
+  /** Atomically reserve ordinary queries before dispatch across live workers and restart. */
+  reserveWebSearchQueries(sessionId: string, approvalId: string, queries: number): Promise<boolean>
 
   /** Lookup by session — used by the chat-route post-turn cleanup to spot a
    * lingering resume point that needs sweeping. */
@@ -104,6 +109,7 @@ function rowToPoint(row: Record<string, unknown>): SessionResumePoint {
         selectedCustomModel?: unknown
         selectedTier?: unknown
         selectedLegacyByo?: unknown
+        webSearchAllowance?: unknown
         selectedMeteredModel?: unknown
         startingAccessCeiling?: unknown
         workerRunIds?: unknown
@@ -143,6 +149,11 @@ function rowToPoint(row: Record<string, unknown>): SessionResumePoint {
     ...(typeof envelope?.selectedMeteredModel === 'string'
       ? { selectedMeteredModel: envelope.selectedMeteredModel }
       : {}),
+    ...(envelopeVersion === 3 && envelope && 'webSearchAllowance' in envelope
+      ? { webSearchAllowance: envelope.webSearchAllowance === 'research' ? 'research' as const
+          : typeof envelope.webSearchAllowance === 'number' && Number.isSafeInteger(envelope.webSearchAllowance)
+            ? Math.max(0, envelope.webSearchAllowance) : 0 }
+      : {}),
     ...(startingAccessCeiling ? { startingAccessCeiling } : {}),
     ...(envelopeVersion === 3
       ? {
@@ -181,6 +192,7 @@ export function createDbSessionResumeStore(): SessionResumeStore {
             selectedTier: params.selectedTier,
             selectedLegacyByo: params.selectedLegacyByo,
             selectedMeteredModel: params.selectedMeteredModel,
+            webSearchAllowance: params.webSearchAllowance,
             startingAccessCeiling: intersectAccessCeilings(
               params.startingAccessCeiling,
               params.startingAccessCeiling,
@@ -198,6 +210,21 @@ export function createDbSessionResumeStore(): SessionResumeStore {
         [params.sessionId],
       )
       return rowToPoint(existing.rows[0] as Record<string, unknown>)
+    },
+
+    async reserveWebSearchQueries(sessionId, approvalId, queries) {
+      if (!Number.isSafeInteger(queries) || queries < 1) return false
+      const result = await query(
+        `UPDATE session_resume_points
+            SET suspended_tool_input = jsonb_set(suspended_tool_input, '{webSearchAllowance}',
+                  to_jsonb((suspended_tool_input->>'webSearchAllowance')::numeric - $3::integer))
+          WHERE session_id = $1 AND approval_id = $2
+            AND suspended_tool_input @> '{"__useBrianResumeVersion":3}'
+            AND jsonb_typeof(suspended_tool_input->'webSearchAllowance') = 'number'
+            AND suspended_tool_input->'webSearchAllowance' >= to_jsonb($3::integer)`,
+        [sessionId, approvalId, queries],
+      )
+      return result.rowCount === 1
     },
 
     async getBySessionId(sessionId) {

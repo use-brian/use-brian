@@ -489,7 +489,7 @@ export async function runProactiveCompaction(
     : null
   const priorSummary = !recoveredTranscript && persistSessionSummary
     ? await readCompactSummary(session.id, binding) : null
-  if (recoveredTranscript) {
+  if (recoveredTranscript && recoveredTranscript !== suppliedRows) {
     const merged = new Map(recoveredTranscript.map(row => [row.id, row]))
     for (const row of suppliedRows) merged.set(row.id, row)
     sessionMessages = bindScopeSources([...merged.values()].sort((a,b) => a.sequenceNum-b.sequenceNum),

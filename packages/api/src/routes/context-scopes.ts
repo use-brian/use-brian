@@ -233,9 +233,9 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
    */
   async function visibleProject(access: { userId: string; workspaceId: string }, projectId: string) {
     if (!UUID.safeParse(projectId).success) return null
-    const project = await contextStore.getProjectDetail(access.userId, access.workspaceId, projectId)
-    if (!project) return null
-    const shared = (await sharedStore.summaries(access.userId, access.workspaceId)).find(row => row.projectId === project.id) ?? null
+    const detail = await contextStore.getProjectDetail(access.userId, access.workspaceId, projectId)
+    if (!detail) return null
+    const { shared, ...project } = detail
     return { project, shared }
   }
   const executeAccess = (req:Request,workspaceId:string,userId:string,command:unknown) =>
@@ -287,6 +287,11 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
       })
   }
 
+  async function teamRow(userId: string, workspaceId: string, groupId: unknown) {
+    const parsed = UUID.safeParse(groupId)
+    return parsed.success ? contextStore.getTeamSummary(userId, workspaceId, parsed.data) : null
+  }
+
   router.get('/workspaces/:workspaceId/groups', async (req, res) => {
     const access = await gate(req, res)
     if (!access) return
@@ -299,15 +304,14 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
     const parsed = createTeamBody.safeParse(req.body)
     if (!parsed.success) return invalid(res, parsed)
     const result=await executeAccess(req,access.workspaceId,access.userId,{type:'department.create',...parsed.data})
-    const group=(await teamRows(access.userId,access.workspaceId)).find(row=>row.id===result.appliedCommand?.subjectId)
-    res.status(201).json({group})
+    const group = await teamRow(access.userId, access.workspaceId, result.appliedCommand?.subjectId)
+    res.status(201).json({ group: group ?? undefined })
   })
 
   router.get('/workspaces/:workspaceId/groups/:groupId', async (req, res) => {
     const access = await gate(req, res)
     if (!access) return
-    const rows = await teamRows(access.userId, access.workspaceId)
-    const group = rows.find((row) => row.id === req.params.groupId)
+    const group = await teamRow(access.userId, access.workspaceId, req.params.groupId)
     if (!group) return void res.status(404).json({ error: 'not_found' })
     const [members, assistants] = await Promise.all([
       groupStore.listMembers(access.userId, group.id),
@@ -332,8 +336,8 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
     const parsed = updateTeamBody.safeParse(req.body)
     if (!parsed.success) return invalid(res, parsed)
     await executeAccess(req,access.workspaceId,access.userId,{type:'department.update',teamId:req.params.groupId,...parsed.data})
-    const group=(await teamRows(access.userId,access.workspaceId)).find(row=>row.id===req.params.groupId)
-    res.json({group})
+    const group = await teamRow(access.userId, access.workspaceId, req.params.groupId)
+    res.json({ group: group ?? undefined })
   })
 
   router.put('/workspaces/:workspaceId/groups/:groupId/members/:userId', async (req,res) => {
@@ -405,7 +409,7 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
         const id = await sharedStore.create(access.userId, access.workspaceId, {
           ...details, userIds: participants?.userIds ?? [], assistantIds: participants?.assistantIds ?? [],
         })
-        const project = await contextStore.getProjectDetail(access.userId, access.workspaceId, id)
+        const project = (await visibleProject(access, id))?.project ?? null
         return void res.status(201).json({ project, shared: await sharedStore.roster(access.userId, access.workspaceId, id) })
       }
       if (parsed.data.participants) return void res.status(409).json({ error: 'project_shared_disabled' })
@@ -455,7 +459,8 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
         const { status, entityId: _entityId, ...details } = parsed.data
         if (Object.keys(details).length) await sharedStore.updateDetails(member.userId, visible.project.id, details)
         if (status === 'active') await sharedStore.archive(member.userId, visible.project.id, false)
-        return void res.json({ project: await contextStore.getProjectDetail(member.userId, member.workspaceId, visible.project.id) })
+        const updated = await visibleProject(member, visible.project.id)
+        return void res.json({ project: updated?.project ?? null })
       } catch (error) { return fail(res, error) }
     }
     const access = await gate(req, res, true)

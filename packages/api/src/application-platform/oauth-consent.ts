@@ -19,10 +19,15 @@ const intersection = (first: string[], next: string[]) => first.filter(value => 
 
 /** Read authentication/consent metadata only; never read a record on an owner connection. */
 export async function loadApplicationOAuthClientSystem(appId: string) {
-  const result = await query<{ id: string; workspaceId: string; clientId: string; revision: string; name: string; redirectUris: string[]; origins: string[]; qualified: boolean }>(`SELECT
-    id,workspace_id AS "workspaceId",oauth_client_id AS "clientId",grant_revision::text AS revision,name,redirect_uris AS "redirectUris",origins,
-    (application_runtime_qualified(workspace_id,'application_data') OR application_scoped_qualified(workspace_id,id)) AS qualified FROM application_clients
-    WHERE id=$1 AND status='active' AND client_mode='external_frontend' AND oauth_client_id IS NOT NULL`, [appId])
+  const result = await query<{
+    id: string; name: string; workspaceId: string; workspaceName: string; iconUrl: string | null; iconSeed: number;
+    clientId: string; revision: string; redirectUris: string[]; origins: string[]; qualified: boolean
+  }>(`SELECT a.id, a.name, a.workspace_id AS "workspaceId", w.name AS "workspaceName", w.icon_url AS "iconUrl",
+      COALESCE(w.icon_seed, 0) AS "iconSeed", a.oauth_client_id AS "clientId", a.grant_revision::text AS revision,
+      a.redirect_uris AS "redirectUris", a.origins,
+      (application_runtime_qualified(a.workspace_id,'application_data') OR application_scoped_qualified(a.workspace_id,a.id)) AS qualified
+    FROM application_clients a JOIN workspaces w ON w.id=a.workspace_id
+    WHERE a.id=$1 AND a.status='active' AND a.client_mode='external_frontend' AND a.oauth_client_id IS NOT NULL`, [appId])
   return result.rows[0] ?? null
 }
 
@@ -61,7 +66,7 @@ export function createApplicationConsentAdapter(appId: string, signingSecret: st
       const review = signOAuthState(JSON.stringify({ kind: 'application-consent-review', appId, userId, workspaceId: maximum.workspaceId,
         activationVersion:maximum.activationVersion,revision: maximum.revision, grantIds: maximum.grantIds, maximumHash: maximum.maximumHash, requestHash: requestHash(request),
         exp: Math.min(request.exp, Math.floor(Date.now() / 1000) + 300) }), signingSecret)
-      return { workspaces: [{ id: maximum.workspaceId, name: client.name }], application: { id: appId, qualified: client.qualified, review,
+      return { workspaces: [{ id: maximum.workspaceId, name: client.workspaceName, iconUrl: client.iconUrl, iconSeed: client.iconSeed }], application: { id: appId, qualified: client.qualified, review,
         resources: maximum.maxima.map(path => ({ origin: path.grants[0].origin, typeKey: path.grants[0].typeKey, selector: path.grants[0].selector,
           actions: path.grants.reduce((keys, grant) => intersection(keys, grant.actions), path.grants[0].actions),
           readFields: path.grants.reduce((keys, grant) => intersection(keys, grant.readFields), path.grants[0].readFields),

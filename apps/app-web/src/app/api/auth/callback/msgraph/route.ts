@@ -1,5 +1,6 @@
 import { withConnectWorkspace } from "@/lib/connector-auto-expose";
 import { INTERNAL_API_URL } from "@/lib/internal-api-url";
+import { publicAppUrl } from "@/lib/primary-auth";
 import { NextResponse } from "next/server";
 import { cookies } from "next/headers";
 import {
@@ -35,6 +36,7 @@ import { completeConnectorAuthorizationAfterOAuth } from "@/lib/connector-author
  */
 export async function GET(request: Request) {
   const url = new URL(request.url);
+  const appOrigin = publicAppUrl(url).origin;
   const code = url.searchParams.get("code");
   const stateRaw = url.searchParams.get("state") ?? ""; // "msgraph[:add]:<workspaceId>:<nonce>"
   const error = url.searchParams.get("error");
@@ -44,7 +46,7 @@ export async function GET(request: Request) {
 
   if (error || !code || !validIntent) {
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "consent_denied" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "consent_denied" }), appOrigin),
     );
   }
 
@@ -55,20 +57,20 @@ export async function GET(request: Request) {
   const cookieNonce = cookieStore.get(CONNECTOR_OAUTH_STATE_COOKIE)?.value;
   if (!verifyConnectorState({ stateNonce: nonce, cookieNonce })) {
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "invalid_state" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "invalid_state" }), appOrigin),
     );
   }
 
   const accessToken = cookieStore.get("access_token")?.value;
   if (!accessToken) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    return NextResponse.redirect(new URL("/login", appOrigin));
   }
 
   try {
     // Must be byte-identical to the `redirect_uri` the authorize call sent -
     // Entra compares them, and a mismatch surfaces as AADSTS50011 rather than
     // as anything about the code.
-    const redirectUri = `${new URL(request.url).origin}/api/auth/callback/msgraph`;
+    const redirectUri = `${appOrigin}/api/auth/callback/msgraph`;
 
     const exchangeRes = await fetch(withConnectWorkspace(`${INTERNAL_API_URL}/api/connectors/msgraph/oauth-callback`, workspaceId), {
       method: "POST",
@@ -97,7 +99,7 @@ export async function GET(request: Request) {
         ? "app_credentials_missing"
         : "token_exchange_failed";
       return NextResponse.redirect(
-        new URL(connectorsPath(workspaceId, { error: reason }), request.url),
+        new URL(connectorsPath(workspaceId, { error: reason }), appOrigin),
       );
     }
 
@@ -115,7 +117,7 @@ export async function GET(request: Request) {
       provider: "msgraph",
       connectorInstanceId: stored.connectorInstanceId,
     });
-    if (resumedPath) return NextResponse.redirect(new URL(resumedPath, request.url));
+    if (resumedPath) return NextResponse.redirect(new URL(resumedPath, appOrigin));
 
     return NextResponse.redirect(
       new URL(
@@ -123,13 +125,13 @@ export async function GET(request: Request) {
           connected: "msgraph",
           instance: stored.connectorInstanceId,
         }),
-        request.url,
+        appOrigin,
       ),
     );
   } catch (err) {
     console.error("[msgraph] callback error:", err);
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "unexpected" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "unexpected" }), appOrigin),
     );
   }
 }

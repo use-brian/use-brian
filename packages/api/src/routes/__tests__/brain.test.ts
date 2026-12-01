@@ -21,23 +21,30 @@ import type {
   EntityLinksStore,
   EntityRecord,
   EntityRollup,
-  EntityStore,
 } from '@use-brian/core/entities/types.js'
 import type { RetrievalStore, SearchResultRow } from '@use-brian/core/retrieval/types.js'
 
 const mockQuery = vi.mocked(query)
 
-// Confidential member so the read-side member bound (min(member, assistant))
-// is a no-op in the assistant-resolution tests below — they assert the
-// assistant-derived ceiling. The member-bound cap has its own test.
-const memberRow = { rows: [{ role: 'member', clearance: 'confidential' }], rowCount: 1 } as never
 const noMemberRow = { rows: [], rowCount: 0 } as never
-// A low-clearance member, for the read-side clearance cap test.
-const internalMemberRow = { rows: [{ role: 'member', clearance: 'internal' }], rowCount: 1 } as never
-const assistantRow = {
-  rows: [{ id: 'a-1', clearance: 'confidential' }],
-  rowCount: 1,
-} as never
+
+function viewpointRow({
+  memberClearance = 'confidential',
+  assistantId = 'a-1',
+  assistantClearance = 'confidential',
+  selectedAssistantId = null,
+}: {
+  memberClearance?: 'public' | 'internal' | 'confidential'
+  assistantId?: string | null
+  assistantClearance?: 'public' | 'internal' | 'confidential' | null
+  selectedAssistantId?: string | null
+} = {}) {
+  return { rows: [{
+    role: 'member', clearance: memberClearance, compartments: null, mutationCompartments: null,
+    departmentReadV2: false, departmentSnapshot: null, malformedSelection: false, selectedAssistantId,
+    viewpointId: assistantId, viewpointClearance: assistantClearance,
+  }], rowCount: 1 } as never
+}
 
 const baseEntity = {
   id: 'e-1',
@@ -65,18 +72,15 @@ const baseEntity = {
   updatedAt: new Date('2026-01-01T00:00:00Z'),
 } as unknown as EntityRecord
 
-function makeEntityStore(getEntityResult: EntityRollup | null): EntityStore {
+type BrainEntityStore = Parameters<typeof brainRoutes>[0]['entitiesStore']
+
+function makeEntityStore(getEntityResult: EntityRollup | null): BrainEntityStore {
   return {
-    create: vi.fn(),
-    getById: vi.fn(async (_ctx, _id) => baseEntity),
-    findByName: vi.fn(),
-    findByNameSystem: vi.fn(),
-    findByCanonicalId: vi.fn(),
-    findByCanonicalIdSystem: vi.fn(),
     listForWorkspace: vi.fn(),
-    update: vi.fn(),
+    getDisplayNamesById: vi.fn<BrainEntityStore['getDisplayNamesById']>(async (_ctx, ids) =>
+      new Map(ids.map((id) => [id, baseEntity.displayName]))),
     getEntity: vi.fn(async () => getEntityResult),
-  } as unknown as EntityStore
+  }
 }
 
 function makeRetrievalStore(rows: SearchResultRow[] = []): Pick<RetrievalStore, 'search'> {
@@ -131,7 +135,7 @@ function makeEntityLinksStore(): EntityLinksStore {
 }
 
 function makeApp(
-  store: EntityStore,
+  store: BrainEntityStore,
   retrievalStore: Pick<RetrievalStore, 'search'> = makeRetrievalStore(),
   entityLinksStore: EntityLinksStore = makeEntityLinksStore(),
   knowledgeStore: ReturnType<typeof makeKnowledgeStore> = makeKnowledgeStore(),
@@ -182,17 +186,13 @@ describe('[COMP:brain/entity-rollup-http] GET /api/brain/entities/:id', () => {
   })
 
   it('returns 404 when getEntity returns null', async () => {
-    mockQuery
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const app = makeApp(makeEntityStore(null))
     await request(app).get('/api/brain/entities/missing?workspaceId=ws-1').expect(404)
   })
 
   it('projects the rollup to the web EntityRollup shape', async () => {
-    mockQuery
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
 
     const rollup: EntityRollup = {
       entity: baseEntity,
@@ -297,9 +297,7 @@ describe('[COMP:brain/entity-rollup-http] GET /api/brain/entities/:id', () => {
     // memory into `entities.attributes` on a `self=true` person entity;
     // without `attributes` in the rollup response there is no UI surface
     // that renders post-migration identity data.
-    mockQuery
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
 
     const selfEntity = {
       ...baseEntity,
@@ -338,9 +336,7 @@ describe('[COMP:brain/entity-rollup-http] GET /api/brain/entities/:id', () => {
   })
 
   it('falls back to internal clearance when the user has no assistant in the workspace', async () => {
-    mockQuery
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce({ rows: [], rowCount: 0 } as never)
+    mockQuery.mockResolvedValueOnce(viewpointRow({ assistantId: null, assistantClearance: null }))
 
     const rollup: EntityRollup = {
       entity: baseEntity,
@@ -409,7 +405,7 @@ describe('[COMP:brain/entity-rollup-http] strict entity identity header', () => 
     return store
   }
 
-  function admit() { mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow) }
+  function admit() { mockQuery.mockResolvedValueOnce(viewpointRow()) }
 
   it.each(['effective', 'legacy'] as const)('uses canonical %s resolution and returns an opaque 410 before HTTP enrichment', async state => {
     admit()
@@ -421,7 +417,7 @@ describe('[COMP:brain/entity-rollup-http] strict entity identity header', () => 
     expect(response.body).toEqual({ error: 'superseded' })
     expect(JSON.stringify(response.body)).not.toContain(currentId)
     expect(JSON.stringify(response.body)).not.toContain(current.displayName)
-    expect(store.getById).not.toHaveBeenCalled()
+    expect(store.getDisplayNamesById).not.toHaveBeenCalled()
   })
 
   it('keeps a current strict entity response identical to the existing flat web DTO', async () => {
@@ -446,7 +442,7 @@ describe('[COMP:brain/entity-rollup-http] strict entity identity header', () => 
       .set('X-Strict-Identity', 'true').expect(404)
     expect(response.body).toEqual({ error: 'Not found' })
     expect(vi.mocked(store.getEntity).mock.calls[0]).toEqual([expect.anything(), id])
-    expect(store.getById).not.toHaveBeenCalled()
+    expect(store.getDisplayNamesById).not.toHaveBeenCalled()
   })
 
   it.each([undefined, 'false', 'TRUE', '1'])('preserves normal auto-follow when the header value is %s', async header => {
@@ -483,15 +479,15 @@ describe('[COMP:brain/entity-rollup-http] strict entity identity header', () => 
       .set('X-Strict-Identity', 'true').expect(404)
     expect(response.body).toEqual({ error: 'Not found' })
     expect(vi.mocked(store.getEntity).mock.calls[0]).toEqual([expect.anything(), oldId])
-    expect(store.getById).not.toHaveBeenCalled()
+    expect(store.getDisplayNamesById).not.toHaveBeenCalled()
   })
 
   it('preserves the member and selected assistant read ceiling on strict lookup', async () => {
-    mockQuery.mockResolvedValueOnce(internalMemberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow({ memberClearance: 'internal', selectedAssistantId: 'a-1' }))
     const store = identityStore()
     await request(makeApp(store)).get(`/api/brain/entities/${currentId}?workspaceId=ws-1&assistantId=a-1`)
       .set('X-Strict-Identity', 'true').expect(200)
-    expect(mockQuery.mock.calls[1]?.[1]).toEqual(['a-1', 'ws-1'])
+    expect(mockQuery).toHaveBeenCalledWith(expect.any(String), ['ws-1', 'u-1', 'a-1'])
     expect(store.getEntity).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws-1', userId: 'u-1',
       assistantId: 'a-1', assistantKind: 'primary', clearance: 'internal' }), currentId)
   })
@@ -546,7 +542,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('projects search rows into the web BrainRow shape', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const retrieval = makeRetrievalStore([
       { primitive: 'memory', row_id: 'm-1', summary: 'Likes Tuesday standups', sensitivity: 'internal' },
       { primitive: 'company', row_id: 'c-1', name: 'Acme', sensitivity: 'confidential' },
@@ -564,7 +560,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('maps a kinds filter to a single retrieval scope', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const retrieval = makeRetrievalStore([])
     await request(makeApp(makeEntityStore(null), retrieval))
       .get('/api/brain/list?workspaceId=ws-1&kinds=memories')
@@ -578,7 +574,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
     // Regression: with the vector arm on, an unscoped query that embeds near
     // the workspace's own topic (e.g. the workspace name) surfaced rows that
     // don't contain the text at all — "All + search" looked broken.
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const retrieval = makeRetrievalStore([])
     await request(makeApp(makeEntityStore(null), retrieval))
       .get('/api/brain/list?workspaceId=ws-1&q=sidan')
@@ -588,7 +584,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
     expect(search.mock.calls[0][1]).toMatchObject({ query: 'sidan', semantic: false })
 
     // Scoped variant carries it too.
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const scoped = makeRetrievalStore([])
     await request(makeApp(makeEntityStore(null), scoped))
       .get('/api/brain/list?workspaceId=ws-1&kinds=memories&q=sidan')
@@ -600,7 +596,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('runs a single all-scopes search when kinds is absent', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const retrieval = makeRetrievalStore([])
     await request(makeApp(makeEntityStore(null), retrieval))
       .get('/api/brain/list?workspaceId=ws-1')
@@ -631,7 +627,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   ] as unknown as SearchResultRow[]
 
   it('hides done + archived tasks by default and projects status + tags + assigneeId', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const res = await request(makeApp(makeEntityStore(null), makeRetrievalStore(taskRows)))
       .get('/api/brain/list?workspaceId=ws-1&kinds=tasks')
       .expect(200)
@@ -649,7 +645,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('omits tags + assigneeId on task rows without them (lean wire)', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const res = await request(makeApp(makeEntityStore(null), makeRetrievalStore(taskRows)))
       .get('/api/brain/list?workspaceId=ws-1&kinds=tasks&taskStatus=completed')
       .expect(200)
@@ -660,7 +656,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('taskStatus=completed returns only done + archived tasks', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const res = await request(makeApp(makeEntityStore(null), makeRetrievalStore(taskRows)))
       .get('/api/brain/list?workspaceId=ws-1&kinds=tasks&taskStatus=completed')
       .expect(200)
@@ -668,7 +664,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('taskStatus=all returns every task regardless of status', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const res = await request(makeApp(makeEntityStore(null), makeRetrievalStore(taskRows)))
       .get('/api/brain/list?workspaceId=ws-1&kinds=tasks&taskStatus=all')
       .expect(200)
@@ -681,7 +677,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   // ILIKE fallback that actually returns files lives in `searchFilesScope`
   // (store-level; integration-tested) — here we assert the route wiring.
   it('Bug A: browse kinds=files (no q) issues a scope=file search and returns file rows', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const retrieval = makeRetrievalStore([
       {
         primitive: 'file',
@@ -712,7 +708,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   // row is a file. (The store-level vector-arm scope gate that fixes the
   // actual leak is covered by [COMP:retrieval/vector-scope-gate].)
   it('Bug B: search kinds=files runs only the file scope and returns only files', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const retrieval = makeRetrievalStore([
       {
         primitive: 'file',
@@ -732,7 +728,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('returns empty for a sessions-only filter (no retrieval scope)', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const retrieval = makeRetrievalStore([])
     const res = await request(makeApp(makeEntityStore(null), retrieval))
       .get('/api/brain/list?workspaceId=ws-1&kinds=sessions')
@@ -742,7 +738,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('returns empty for pending=true (v1 deferral)', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const res = await request(makeApp(makeEntityStore(null)))
       .get('/api/brain/list?workspaceId=ws-1&pending=true')
       .expect(200)
@@ -750,30 +746,17 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('caps clearance at the selected assistant when ?assistantId= is provided', async () => {
-    // Floating-pill picker writes the selected assistant id; the brain
-    // page forwards it. The route should look that assistant up by
-    // (id, workspaceId) and use ITS clearance — picking a `public`
-    // assistant must hide internal/confidential rows.
-    mockQuery
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce({
-        rows: [{ id: 'a-public', clearance: 'public' }],
-        rowCount: 1,
-      } as never)
+    mockQuery.mockResolvedValueOnce(viewpointRow({
+      assistantId: 'a-public', assistantClearance: 'public', selectedAssistantId: 'a-public',
+    }))
     const retrieval = makeRetrievalStore([
       { primitive: 'memory', row_id: 'm-1', summary: 'public-only', sensitivity: 'public' },
     ])
     await request(makeApp(makeEntityStore(null), retrieval))
       .get('/api/brain/list?workspaceId=ws-1&assistantId=a-public')
       .expect(200)
-    // The selected-assistant query filters by both id AND workspace_id —
-    // a cross-workspace id can't escape the workspace fence.
-    const selectedCall = mockQuery.mock.calls[1]
-    expect(selectedCall[0]).toMatch(/WHERE id = \$1 AND workspace_id = \$2/)
-    expect(selectedCall[1]).toEqual(['a-public', 'ws-1'])
-    // Only two queries: membership + selected assistant. No fallback
-    // "highest-clearance" query when the selection resolved cleanly.
-    expect(mockQuery.mock.calls).toHaveLength(2)
+    expect(mockQuery).toHaveBeenCalledOnce()
+    expect(mockQuery).toHaveBeenCalledWith(expect.any(String), ['ws-1', 'u-1', 'a-public'])
     // The retrieval store sees the selected assistant's clearance.
     const searchCtx = (retrieval.search as ReturnType<typeof vi.fn>).mock
       .calls[0][0] as { clearance: string }
@@ -785,12 +768,9 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
     // at min(member, assistant) = 'internal' — not the assistant's confidential.
     // Closes the read-side leak (the member would otherwise see confidential
     // brain rows through a higher-clearance assistant).
-    mockQuery
-      .mockResolvedValueOnce(internalMemberRow)
-      .mockResolvedValueOnce({
-        rows: [{ id: 'a-conf', clearance: 'confidential' }],
-        rowCount: 1,
-      } as never)
+    mockQuery.mockResolvedValueOnce(viewpointRow({
+      memberClearance: 'internal', assistantId: 'a-conf', selectedAssistantId: 'a-conf',
+    }))
     const retrieval = makeRetrievalStore([])
     await request(makeApp(makeEntityStore(null), retrieval))
       .get('/api/brain/list?workspaceId=ws-1&assistantId=a-conf')
@@ -805,34 +785,19 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
     // still point at an assistant from the previous workspace. The
     // server should fall back to the workspace's highest-clearance
     // assistant rather than 500'ing or silently failing closed.
-    mockQuery
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce({ rows: [], rowCount: 0 } as never)
-      .mockResolvedValueOnce({
-        rows: [{ id: 'a-high', clearance: 'confidential' }],
-        rowCount: 1,
-      } as never)
+    mockQuery.mockResolvedValueOnce(viewpointRow({ assistantId: 'a-high' }))
     const retrieval = makeRetrievalStore([])
     await request(makeApp(makeEntityStore(null), retrieval))
       .get('/api/brain/list?workspaceId=ws-1&assistantId=stale-from-other-ws')
       .expect(200)
-    expect(mockQuery.mock.calls).toHaveLength(3)
+    expect(mockQuery).toHaveBeenCalledOnce()
     const searchCtx = (retrieval.search as ReturnType<typeof vi.fn>).mock
       .calls[0][0] as { clearance: string }
     expect(searchCtx.clearance).toBe('confidential')
   })
 
-  it('resolves the viewpoint assistant by workspace, not owner_user_id', async () => {
-    // A workspace whose only assistant is a migration-110 §8g
-    // kind='primary' row has owner_user_id NULL. Keying the viewpoint
-    // lookup on owner_user_id silently excludes it and the brain view
-    // degrades to empty; the lookup must be workspace-scoped.
-    mockQuery
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce({
-        rows: [{ id: 'primary-1', clearance: 'internal' }],
-        rowCount: 1,
-      } as never)
+  it('passes the workspace reflector to the retrieval store', async () => {
+    mockQuery.mockResolvedValueOnce(viewpointRow({ assistantId: 'primary-1', assistantClearance: 'internal' }))
     const retrieval = makeRetrievalStore([
       { primitive: 'memory', row_id: 'm-1', summary: 'ported memory', sensitivity: 'internal' },
     ])
@@ -842,11 +807,9 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
     expect(res.body.results).toEqual([
       { id: 'm-1', kind: 'memories', name: 'ported memory', sensitivity: 'internal' },
     ])
-    // The assistant lookup carries no owner filter and is parameterized
-    // on workspaceId alone.
-    const assistantCall = mockQuery.mock.calls[1]
-    expect(assistantCall[0]).not.toMatch(/owner_user_id/)
-    expect(assistantCall[1]).toEqual(['ws-1'])
+    expect(retrieval.search).toHaveBeenCalledWith(expect.objectContaining({
+      workspaceId: 'ws-1', assistantId: 'primary-1', assistantKind: 'primary', clearance: 'internal',
+    }), expect.anything())
   })
 
   it('returns knowledge entries from knowledge_entries (not kb_chunks) when kinds=knowledge', async () => {
@@ -855,7 +818,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
     // every workspace with a synced KB saw an empty Brain. Read the doc-
     // level table directly. kb_chunks stays the substrate for the chat
     // `searchKnowledge` tool's chunk-granular RAG.
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const retrieval = makeRetrievalStore([])
     const knowledge = makeKnowledgeStore([
       { id: 'k-1', title: 'Pricing model', path: 'platform/pricing.md', sensitivity: 'internal' },
@@ -875,7 +838,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('includes knowledge entries alongside retrieval rows when kinds is absent', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const retrieval = makeRetrievalStore([
       { primitive: 'memory', row_id: 'm-1', summary: 'a memory', sensitivity: 'internal' },
     ])
@@ -895,7 +858,7 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
   })
 
   it('skips the knowledge store when kinds does not include knowledge', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const retrieval = makeRetrievalStore([])
     const knowledge = makeKnowledgeStore([])
     await request(makeApp(makeEntityStore(null), retrieval, undefined, knowledge))
@@ -909,22 +872,15 @@ describe('[COMP:brain/list-http] GET /api/brain/list', () => {
 // authentication/RLS in application-platform/__tests__/knowledge-http.integration.test.ts.
 
 describe('[COMP:brain/graph-http] GET /api/brain/graph — knowledge nodes + edges', () => {
-  function makeEntityStoreWithList(entityRows: { id: string; kind: string; displayName: string; sensitivity: string }[]): EntityStore {
+  function makeEntityStoreWithList(entityRows: { id: string; kind: string; displayName: string; sensitivity: string }[]): BrainEntityStore {
     return {
-      create: vi.fn(),
-      getById: vi.fn(async () => null),
-      findByName: vi.fn(),
-      findByNameSystem: vi.fn(),
-      findByCanonicalId: vi.fn(),
-      findByCanonicalIdSystem: vi.fn(),
+      ...makeEntityStore(null),
       listForWorkspace: vi.fn(async () => entityRows as unknown as EntityRecord[]),
-      update: vi.fn(),
-      getEntity: vi.fn(),
-    } as unknown as EntityStore
+    }
   }
 
   it('emits knowledge nodes + related_ids edges even when the workspace has no entities', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const knowledge = makeKnowledgeStore([], null, [
       { id: 'k-1', title: 'Identity healing', path: 'features/identity.md', sensitivity: 'confidential', relatedIds: ['k-2'] },
       { id: 'k-2', title: 'Memory model', path: 'features/memory.md', sensitivity: 'internal', relatedIds: ['k-1'] },
@@ -950,7 +906,7 @@ describe('[COMP:brain/graph-http] GET /api/brain/graph — knowledge nodes + edg
   })
 
   it('drops dangling related_ids pointing at filtered-out entries', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     // k-1 points at k-2 which is NOT returned (clearance-filtered).
     const knowledge = makeKnowledgeStore([], null, [
       { id: 'k-1', title: 'a', path: 'a.md', sensitivity: 'public', relatedIds: ['k-2'] },
@@ -963,7 +919,7 @@ describe('[COMP:brain/graph-http] GET /api/brain/graph — knowledge nodes + edg
   })
 
   it('projects native bundle resources only when skill_file is requested', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const links = makeEntityLinksStore()
     links.listForWorkspace = vi.fn(async () => [{
       id: 'edge-contains',
@@ -1002,7 +958,7 @@ describe('[COMP:brain/graph-http] GET /api/brain/graph — knowledge nodes + edg
   })
 
   it('projects an oversized source into a bounded overview and keeps the truncation sentinel', async () => {
-    mockQuery.mockResolvedValueOnce(memberRow).mockResolvedValueOnce(assistantRow)
+    mockQuery.mockResolvedValueOnce(viewpointRow())
     const entityRows = Array.from({ length: 5001 }, (_, index) => ({
       id: `entity-${index}`,
       kind: 'person',
@@ -1039,12 +995,9 @@ describe('[COMP:brain/graph-http] GET /api/brain/graph — knowledge nodes + edg
 
   it('opens a group scope and reveals a server-side focus match without returning the source graph', async () => {
     mockQuery
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce(assistantRow)
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce(assistantRow)
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce(assistantRow)
+      .mockResolvedValueOnce(viewpointRow())
+      .mockResolvedValueOnce(viewpointRow())
+      .mockResolvedValueOnce(viewpointRow())
     const entityRows = Array.from({ length: 1_000 }, (_, index) => ({
       id: `entity-${index}`,
       kind: index % 2 === 0 ? 'person' : 'company',
@@ -1078,10 +1031,8 @@ describe('[COMP:brain/graph-http] GET /api/brain/graph — knowledge nodes + edg
 
   it('marks exact focusIds: group counts at the overview, visible matches under reveal', async () => {
     mockQuery
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce(assistantRow)
-      .mockResolvedValueOnce(memberRow)
-      .mockResolvedValueOnce(assistantRow)
+      .mockResolvedValueOnce(viewpointRow())
+      .mockResolvedValueOnce(viewpointRow())
     const entityRows = Array.from({ length: 1_000 }, (_, index) => ({
       id: `entity-${index}`,
       kind: index % 2 === 0 ? 'person' : 'company',

@@ -1,6 +1,6 @@
 /** Fixed internal diagnostics and coarse copy classification. [COMP:api/delivery-authority] */
 const phases = ['native_proof', 'ancestry', 'anonymous_field_proof', 'current_source', 'ancestry_recheck',
-  'retained_context', 'prompt_memory_metadata', 'prompt_memory_capture', 'prompt_memory_projection', 'pool_checkout'] as const
+  'retained_context', 'conversation_history_capture', 'prompt_memory_metadata', 'prompt_memory_capture', 'prompt_memory_projection', 'pool_checkout'] as const
 export type DeliveryVerificationPhase = typeof phases[number]
 export type DeliveryFailureMetadata = {
   verificationPhase?: DeliveryVerificationPhase
@@ -58,6 +58,7 @@ type ContextVerificationFailure = 'statement_timeout' | 'statement_canceled' | '
 export class ContextVerificationUnavailableError extends Error {
   readonly code = 'context_verification_unavailable'
   readonly retrySafe = false
+  declare readonly verificationPhase?: DeliveryVerificationPhase
   constructor(readonly verificationFailure: ContextVerificationFailure, cause: unknown, phase: DeliveryVerificationPhase) {
     super('We couldn’t finish checking the context for this reply.', { cause })
     this.name = 'ContextVerificationUnavailableError'

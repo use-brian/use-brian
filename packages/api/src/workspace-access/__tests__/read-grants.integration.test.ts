@@ -31,10 +31,10 @@ async function fixture(){
   const research=await groups.createTeam(owner,workspaceId,{name:'Research',key:'research'})
   const delivery=await groups.createTeam(owner,workspaceId,{name:'Delivery',key:'delivery'})
   await groups.setTeamReadBundle(owner,finance.id,{readAll:false,compartmentKeys:[finance.compartmentKey!,research.compartmentKey!]})
-  async function grant(input:{kind?:'member'|'team';beneficiary?:string;approver?:string;expired?:boolean;expiresIn?:string}={}){
+  async function grant(input:{kind?:'member'|'team';beneficiary?:string;approver?:string;expired?:boolean;expiresIn?:string;startsIn?:string}={}){
     const id=randomUUID(),kind=input.kind??'member',beneficiary=input.beneficiary??member,approver=input.approver??owner
     await pool.query(`INSERT INTO workspace_access_requests(id,workspace_id,requester_user_id,beneficiary_kind,beneficiary_id,target_team_id,reason,starts_at,expires_at,payload_hash,policy_revision,status,decided_by,decided_at)
-      VALUES($1,$2,$3,$4,$5,$6,'Fixture request',now()-interval '2 days',now()+$7::interval,$8,1,'approved',$9,now())`,[id,workspaceId,member,kind,beneficiary,finance.id,input.expired?'-1 day':input.expiresIn??'28 days','a'.repeat(64),approver])
+      VALUES($1,$2,$3,$4,$5,$6,'Fixture request',now()+$10::interval,now()+$7::interval,$8,1,'approved',$9,now())`,[id,workspaceId,member,kind,beneficiary,finance.id,input.expired?'-1 day':input.expiresIn??'28 days','a'.repeat(64),approver,input.startsIn??'-2 days'])
     const result=await pool.query<{id:string}>(`INSERT INTO workspace_access_grants(workspace_id,request_id,beneficiary_kind,beneficiary_id,target_team_id,starts_at,expires_at,approved_by)
       SELECT workspace_id,id,beneficiary_kind,beneficiary_id,target_team_id,starts_at,expires_at,decided_by FROM workspace_access_requests WHERE id=$1 RETURNING id`,[id])
     return{requestId:id,id:result.rows[0].id}
@@ -60,6 +60,16 @@ describe('[COMP:api/workspace-access] database read grants and immutable authori
     await pool.query(`UPDATE workspace_access_grants SET revoked_at=now(),revoked_by=$2 WHERE id=$1`,[grant.id,f.owner])
     expect((await f.reach()).read).toEqual([])
     await expect(pool.query('UPDATE workspace_access_grants SET revoked_at=NULL,revoked_by=NULL WHERE id=$1',[grant.id])).rejects.toThrow('access_revocation_immutable')
+  })
+  it('keeps future grants and grants to archived targets outside current read reach', async () => {
+    const f = await fixture()
+    await f.groups.addMember(f.owner, f.delivery.id, f.member)
+    await f.grant({ startsIn: '1 day' })
+    expect(await f.reach()).toEqual({ mutation: [f.delivery.compartmentKey], read: [f.delivery.compartmentKey] })
+    await f.grant()
+    expect((await f.reach()).read).toEqual([f.delivery.compartmentKey, f.finance.compartmentKey].sort())
+    expect(await f.groups.archiveTeam(f.owner, f.finance.id)).toBe(true)
+    expect(await f.reach()).toEqual({ mutation: [f.delivery.compartmentKey], read: [f.delivery.compartmentKey] })
   })
   it('expires a read grant inside an already-open app transaction',async()=>{
     const f=await fixture();await f.grant({expiresIn:'2 seconds'})
@@ -298,8 +308,8 @@ describe('[COMP:api/workspace-access] database read grants and immutable authori
     expect(pinAccessCeiling(before.access).compartments).toEqual([f.delivery.compartmentKey])
     expect((await resolveTurnScopeSystem({...f.input,userId:f.owner})).access).toMatchObject({compartments:null,mutationCompartments:null})
   })
-  it('bounds directory cache lifetime by a visible grant expiry without exposing another member grant',async()=>{
-    const f=await fixture();await f.grant({expiresIn:'5 seconds'});
+  it('bounds directory cache lifetime by the earliest visible grant expiry without exposing another member grant',async()=>{
+    const f=await fixture();await f.grant({expiresIn:'20 seconds'});await f.grant({expiresIn:'5 seconds'});
     const client=await pool.connect();
     try {
       const ttl=await projectionLifetime(client,f.workspaceId,f.member);

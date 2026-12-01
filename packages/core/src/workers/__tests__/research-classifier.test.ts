@@ -419,7 +419,7 @@ describe('[COMP:workers/research-classifier] combined preparation decision', () 
       const result = await classifyResearchIntent({ provider, message: 'Check my calendar now', toolCandidates: candidates,
         decisionRuntime: executionFixture({ llm: provider, primary: fixtureDecisionProvider(evaluate) }) })
       expect(evaluate).toHaveBeenCalledOnce()
-      expect(evaluate.mock.calls[0][0].operation).toMatchObject({ id: 'research.intent', version: '3' })
+      expect(evaluate.mock.calls[0][0].operation).toMatchObject({ id: 'research.intent', version: '5' })
       expect(evaluate.mock.calls[0][0].questions).toHaveLength(4)
       expect(result).toMatchObject({ research: intent !== 'ordinary', toolNames: ['calendarListEvents'] })
       expect(provider.stream).not.toHaveBeenCalled()

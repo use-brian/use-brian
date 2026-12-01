@@ -1657,6 +1657,14 @@ describe('[COMP:api/views-routes] reparent (page tree)', () => {
     expect(res.status).toBe(400)
   })
 
+  it('refuses an invalid relative insertion instead of applying its fallback position', async () => {
+    const { app, stores } = makeApp({ userId: USER_ID })
+    const res = await request(app).patch('/api/views/sv-page-1/reparent')
+      .send({ nestParentId: null, position: 0, siblingAnchor: { id: PARENT_ID, side: 'above' } })
+    expect(res.status).toBe(400)
+    expect(stores.savedViewStore.reparent).not.toHaveBeenCalled()
+  })
+
   it('rejects a negative position', async () => {
     const { app } = makeApp({ userId: USER_ID })
     const res = await request(app)
@@ -1707,6 +1715,7 @@ describe('[COMP:api/views-routes] reparent (page tree)', () => {
       undefined,
       undefined,
       undefined,
+      undefined,
     )
     expect(res.body.nestParentId).toBe(PARENT_ID)
     expect(res.body.position).toBe(2)
@@ -1726,6 +1735,7 @@ describe('[COMP:api/views-routes] reparent (page tree)', () => {
       'sv-page-1',
       null,
       0,
+      undefined,
       undefined,
       undefined,
       undefined,

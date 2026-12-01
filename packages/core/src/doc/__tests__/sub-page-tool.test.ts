@@ -15,6 +15,8 @@ import type { SavedView, SavedViewStore } from '../../views/types.js'
 import { createDocTools, createCreateSubPageTool } from '../tools.js'
 import type { DocPageStore, DocToolDeps } from '../tools.js'
 import { outlineSchema } from '../page-schemas.js'
+import { blocksToMarkdown } from '../to-markdown.js'
+import type { Page } from '../page-types.js'
 
 const WORKSPACE_ID = '00000000-0000-0000-0000-000000000010'
 const USER_ID = '00000000-0000-0000-0000-000000000020'
@@ -126,8 +128,8 @@ function fakeSavedViewStore(opts: { parentExists?: boolean } = {}): SavedViewSto
     setState: vi.fn(),
     setAutoPruneAt: vi.fn(),
     setAutoTitle: vi.fn(),
-    createDraft: vi.fn().mockImplementation(async ({ name, entity, viewType, binding, page, nestParentId }) =>
-      makeSavedView({ id: 'sv-child', name, entity, viewType, binding, page, nestParentId: nestParentId ?? null }),
+    createDraft: vi.fn().mockImplementation(async ({ id, name, entity, viewType, binding, page, nestParentId }) =>
+      makeSavedView({ id: id ?? 'sv-child', name, entity, viewType, binding, page, nestParentId: nestParentId ?? null }),
     ),
     findIdByAnchorKey: vi.fn().mockResolvedValue(null),
     commitCreatedEvent: vi.fn().mockResolvedValue(true),
@@ -201,6 +203,28 @@ describe('[COMP:doc/sub-page-tool] createSubPage happy path', () => {
     )
   })
 
+  it('preserves authored text through model input validation, child persistence and export', async () => {
+    const d = deps()
+    const tool = createCreateSubPageTool(d)
+    const input = tool.inputSchema.parse({
+      parentPageId: PARENT_ID,
+      title: 'Decisions',
+      page: { blocks: [
+        { kind: 'bulleted_list_item', id: 'one', text: 'Ship **Monday**', richText: {} },
+        { kind: 'bulleted_list_item', id: 'two', text: 'Review the [scope](https://example.org/scope)',
+          richText: { type: 'doc', content: [{ type: 'paragraph' }] } },
+        { kind: 'bulleted_list_item', id: 'three', text: 'Fallback',
+          richText: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'pageMention', attrs: { title: 'Notes' } }] }] } },
+      ] },
+    })
+    const result = await tool.execute(input, ctx())
+    expect(result.isError).toBeUndefined()
+    const [{ page }] = vi.mocked(d.savedViewStore.createDraft).mock.calls[0]
+    expect(blocksToMarkdown(page!)).toContain('Ship **Monday**')
+    expect(blocksToMarkdown(page!)).toContain('[scope](https://example.org/scope)')
+    expect(blocksToMarkdown(page!)).toContain('Notes')
+  })
+
   it('emits a sub_page_created event on success', async () => {
     const onEvent = vi.fn()
     const tool = createCreateSubPageTool(deps({ onEvent }))
@@ -209,6 +233,63 @@ describe('[COMP:doc/sub-page-tool] createSubPage happy path', () => {
       expect.objectContaining({ type: 'sub_page_created', parentPageId: PARENT_ID, pageId: 'sv-child' }),
       expect.objectContaining({ userId: USER_ID }),
     )
+  })
+})
+
+describe('[COMP:doc/sub-page-tool] move existing blocks', () => {
+  const page: Page = { blocks: [
+    { kind: 'heading', id: 'section', level: 2, text: 'Planning' },
+    { kind: 'text', id: 'decision', text: 'Retain every qualifier.' },
+  ] }
+  const selection = { parentPageId: PARENT_ID, title: 'Decision', move: { expectedVersion: 4, blockIds: ['decision'], after: 'section' } }
+  const read = { page, title: 'Parent', version: 4, icon: null, nameOrigin: 'user' as const }
+
+  it('copies before removing, checks the current source and destination, and replays the original result', async () => {
+    const d = deps()
+    const tool = createCreateSubPageTool(d)
+    vi.mocked(d.docPageStore.getVersionedPage).mockResolvedValue(read)
+    vi.mocked(d.docPageStore.applyPatch).mockResolvedValue({ newVersion: 5 })
+    expect((await tool.execute(tool.inputSchema.parse(selection), ctx())).isError).toBeUndefined()
+    const [{ id: childId, page: child, state }] = vi.mocked(d.savedViewStore.createDraft).mock.calls[0]
+    const [patch] = vi.mocked(d.docPageStore.applyPatch).mock.calls[0]
+    expect(state).toBe('saved')
+    expect(child?.blocks).toEqual([page.blocks[1]])
+    expect(patch.moveGuard).toEqual({ expectedVersion: 4, parent: page, child, childId })
+    expect(patch.nextPage.blocks).toEqual([page.blocks[0], { id: childId, kind: 'child_page', childPageId: childId }])
+    vi.mocked(d.docPageStore.getVersionedPage).mockImplementation(async (_user, id) =>
+      id === PARENT_ID ? { ...read, version: 5, page: patch.nextPage }
+        : { ...read, title: 'Edited child', version: 7, page: child! })
+    vi.mocked(d.savedViewStore.getById).mockImplementation(async (_userId, id) =>
+      makeSavedView(id === PARENT_ID ? { id } : { id, nestParentId: PARENT_ID, page: child }))
+    expect((await tool.execute(tool.inputSchema.parse(selection), ctx())).data).toMatchObject({
+      version: 7, outline: { title: 'Edited child', pageVersion: 7 },
+    })
+    expect(d.savedViewStore.createDraft).toHaveBeenCalledTimes(1)
+    expect(d.docPageStore.applyPatch).toHaveBeenCalledTimes(1)
+  })
+
+  it('retains the source when the destination does not contain the selected content', async () => {
+    const d = deps()
+    const tool = createCreateSubPageTool(d)
+    vi.mocked(d.docPageStore.getVersionedPage).mockResolvedValue(read)
+    vi.mocked(d.savedViewStore.createDraft).mockResolvedValue(makeSavedView({ nestParentId: PARENT_ID }))
+    const result = await tool.execute(tool.inputSchema.parse(selection), ctx())
+    expect(result.isError).toBe(true)
+    expect(d.docPageStore.applyPatch).not.toHaveBeenCalled()
+  })
+
+  it('keeps a generic link-and-delete patch from partially applying a transfer', async () => {
+    const d = deps({ turnCreatedPageIds: new Set(['child']) })
+    const { patchPage } = createDocTools(d)
+    const result = await patchPage.execute(patchPage.inputSchema.parse({
+      pageId: PARENT_ID, expectedVersion: 4, ops: [
+        { op: 'add', after: 'section', block: { id: 'link', kind: 'child_page', childPageId: 'child' } },
+        { op: 'delete', blockId: 'decision' },
+      ],
+    }), ctx())
+    expect(result.isError).toBe(true)
+    expect(result.data).toContain('createSubPage with move')
+    expect(d.docPageStore.applyPatch).not.toHaveBeenCalled()
   })
 })
 

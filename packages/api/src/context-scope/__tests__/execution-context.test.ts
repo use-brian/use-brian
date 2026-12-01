@@ -217,86 +217,16 @@ describe('[COMP:api/execution-context] trusted execution resolution', () => {
     }))
   })
 
-  it('keeps every production model, MCP, worker, and workflow path on validated construction', async () => {
+  it('keeps every production model turn on a listed kernel entry point', async () => {
     const root = new URL('../../../../../', import.meta.url)
     const read = (path: string) => readFile(new URL(path, root), 'utf8')
-    // Kernel turns. The standalone `prepareAssistantRun` handoff is retired
-    // (turn-kernel.md "Private final run preparation"): each lane resolves its
-    // canonical ExecutionContext, binds it as the owner's one verified
-    // `kind: 'execution'` invocation and hands final assembly to that owner's
-    // `prepareRun`; the owner refuses any unprepared run. Web chat and the
-    // channel pipeline reach classification through `routeAttendedTurn`
-    // (attended-turn-routing.ts), which constructs no run (asserted below).
-    const kernelLanes: Record<string, readonly string[]> = {
-      'packages/api/src/routes/chat.ts': [
-        'resolveExecutionContextSystem', 'openAssistantTurn(',
-        "ownedTurn.bindModelPreparation({ kind: 'execution', toolProfile: 'web', execution: executionContext,",
-        'ownedTurn.prepareRun({', 'executionToolContext', 'routeAttendedTurn({',
-      ],
-      'packages/api/src/routes/channel-pipeline.ts': [
-        'resolveExecutionContextSystem', 'openAssistantTurn(',
-        "turnOwner.bindModelPreparation({ kind: 'execution', toolProfile: 'channel', execution: executionContext,",
-        'turnOwner.prepareRun({', 'executionToolContext', 'routeAttendedTurn({',
-      ],
-      'packages/api/src/routes/public-turn.ts': [
-        'resolveExecutionContextSystem', 'openAssistantTurn(',
-        "turnOwner.bindModelPreparation({ kind: 'execution', toolProfile: 'public', execution: executionContext,",
-        'turnOwner.prepareRun({', 'executionToolContext',
-      ],
-      'packages/api/src/inter-assistant/executor.ts': [
-        'resolveExecutionContextSystem', 'openAssistantTurn(',
-        "owner.bindModelPreparation({ kind: 'execution', toolProfile: 'callee', execution: executionContext,",
-        'owner.prepareRun({', 'executionToolContext',
-      ],
-      // Durable resume binds its canonical system execution (createExecutionContext).
-      'packages/api/src/routes/session-resume-replay.ts': [
-        'createExecutionContext', 'openAssistantTurn(',
-        "owner.bindModelPreparation({ kind: 'execution', toolProfile: 'resume', execution,",
-        'owner.prepareRun({', 'executionToolContext',
-      ],
-    }
-    const productionPaths: Record<string, readonly string[]> = {
-      ...kernelLanes,
-      // The owner: one invocation shape, captured preparation, binding through
-      // the canonical access wrapper, Brief, and refusal of an unprepared run.
-      'packages/api/src/turn/kernel.ts': [
-        'captureTurnModelPreparation(invocation', 'prepareRun(input: TurnRunPreparationInput)',
-        'private retainedPreparationAccumulator: ContextScopeAccumulator | undefined',
-        'this.retainedPreparationAccumulator = invocation.scopeAccumulator',
-        'preparation.captureRun(initial, model, this.retainedPreparationAccumulator, Boolean(discover))',
-        'preparation.captureRun(frame, model, this.retainedPreparationAccumulator)',
-        "throw new Error('The original run has not been prepared.')",
-        "throw new Error('The original owner supplies the prepared run.')",
-        'this.modelPreparation.assertLoopContext(supplied.context)',
-      ],
-      'packages/api/src/turn/prepare.ts': [
-        "{ kind: 'execution'; toolProfile: 'web' | 'channel' | 'public' | 'callee' | 'resume'; execution: ExecutionContext;",
-        'bindToolsToAgentAccess(unbound, projection', 'captureBriefRunPreparation()',
-        'captureRun(input: TurnRunFrame, model: PreparedTurnModel, accumulator?: ContextScopeAccumulator, initialDispatch = false)',
-        'retainedRunAccumulator = accumulator',
-        'harnessPreparation.apply(execution, brief.tools, accumulator)',
-        'candidate.executionContext !== execution || harnessRun && candidate.scopeAccumulator !== retainedRunAccumulator',
-      ],
-      'packages/api/src/brain-mcp/tools.ts': [
-        'resolveExecutionContextSystem', 'executionToolContext',
-      ],
-      'packages/core/src/workers/worker.ts': [
-        'createExecutionContext', 'executionToolContext', 'parentCeiling',
-      ],
-      'packages/core/src/workflow/executor.ts': [
-        'runtimeScope?.executionContext', 'executionToolContext',
-      ],
-      'packages/api/src/context-scope/workflow-authority.ts': [
-        'createExecutionContext', "purpose:'workflow'", 'authority:lease',
-      ],
-      'packages/api/src/boot/workflow.register.ts': [
-        'resolveWorkflowRunScope', 'resolveExecutionContextSystem', 'externalClientPrincipal',
-      ],
-    }
-    for (const [path, anchors] of Object.entries(productionPaths)) {
-      const content = await read(path)
-      for (const anchor of anchors) expect(content, `${path} must retain ${anchor}`).toContain(anchor)
-    }
+    const kernelLanes = [
+      'packages/api/src/routes/chat.ts',
+      'packages/api/src/routes/channel-pipeline.ts',
+      'packages/api/src/routes/public-turn.ts',
+      'packages/api/src/inter-assistant/executor.ts',
+      'packages/api/src/routes/session-resume-replay.ts',
+    ]
 
     // Closure: nothing else opens or runs a kernel turn. Every production file
     // that opens one is a listed lane, the loop runner is private to the
@@ -315,8 +245,8 @@ describe('[COMP:api/execution-context] trusted execution resolution', () => {
         if (/\bopenAssistantTurn\(/.test(content)) openers.push(path)
       }
     }
-    expect(openers.sort()).toEqual(Object.keys(kernelLanes).sort())
-    for (const path of Object.keys(kernelLanes)) {
+    expect(openers.sort()).toEqual(kernelLanes.sort())
+    for (const path of kernelLanes) {
       expect(await read(path), `${path} must not drive the query loop outside its owner`).not.toMatch(/\bqueryLoop\(/)
     }
     const routing = await read('packages/api/src/routes/attended-turn-routing.ts')

@@ -3,7 +3,38 @@ import {z} from 'zod';
 import {getAccessToken} from '@/lib/auth-fetch';
 import {publicRuntimeConfig} from '@/lib/runtime-public-config';
 const uuid=z.string().uuid();
-const reviewSchema=z.object({clientName:z.string().nullable(),clientUri:z.string().nullable(),scope:z.enum(['read','read_write']),workspaces:z.array(z.object({id:uuid,name:z.string()})).length(1),application:z.object({id:uuid,qualified:z.literal(true),review:z.string().min(1).max(65536),resources:z.array(z.object({typeKey:z.string(),selector:z.union([z.object({kind:z.literal('self')}),z.object({kind:z.literal('ids'),ids:z.array(z.string().min(1)).max(4096)})]),actions:z.array(z.string()),readFields:z.array(z.string()),writeFields:z.array(z.string())})).max(128)})});
+const reviewSchema = z.object({
+  account: z.object({
+    id: uuid,
+    name: z.string().trim().nullable(),
+    email: z.string().trim().nullable(),
+    avatarUrl: z.string().nullable().optional(),
+  }),
+  clientName: z.string().nullable(),
+  clientUri: z.string().nullable(),
+  scope: z.enum(['read', 'read_write']),
+  workspaces: z.array(z.object({
+    id: uuid,
+    name: z.string(),
+    iconUrl: z.string().nullable().optional(),
+    iconSeed: z.number().nullable().optional(),
+  })).length(1),
+  application: z.object({
+    id: uuid,
+    qualified: z.literal(true),
+    review: z.string().min(1).max(65536),
+    resources: z.array(z.object({
+      typeKey: z.string(),
+      selector: z.union([
+        z.object({ kind: z.literal('self') }),
+        z.object({ kind: z.literal('ids'), ids: z.array(z.string().min(1)).max(4096) }),
+      ]),
+      actions: z.array(z.string()),
+      readFields: z.array(z.string()),
+      writeFields: z.array(z.string()),
+    })).max(128),
+  }),
+});
 export type ApplicationConsentReview=z.infer<typeof reviewSchema>;
 function base(appId:string,service=false){return `${publicRuntimeConfig().apiUrl}/api/${service?'external-services':'applications'}/${uuid.parse(appId)}/${service?'oauth/':''}consent`;}
 function requestValue(req:string){if(!req||req.length>16384)throw Error('access_unavailable');return req;}

@@ -26,8 +26,11 @@
  * preparation". [COMP:api/turn-kernel]
  */
 import { routeTurn, type CapabilityDescriptorRef, type TurnRoute, type TurnRoutingInput } from '@use-brian/core/workers/turn-routing.js'
-import type { ConnectorResumeTarget, Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
-import { missingToolCapability } from '@use-brian/agent-runtime/tools/capability-gate.js'
+import type { ConnectorResumeTarget, Tool, ToolContext, ToolResult } from '@use-brian/agent-runtime/tools/types.js'
+import { z } from 'zod'
+import { filterToolsByCapabilities, missingToolCapability } from '@use-brian/agent-runtime/tools/capability-gate.js'
+import { admittedToolDefinitions, CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
+import { indexNativeToolDefinitions } from '@use-brian/agent-runtime/engine/tool-discovery.js'
 import { mailboxGetMessageInput, mailboxSearchInput } from '@use-brian/core/tools/base/mailbox.js'
 import { knowledgeSearchInput } from '@use-brian/core/tools/base/knowledge.js'
 import { ownsPublicCurrentTurnRead } from '@use-brian/core/tools/base/public-current-turn-read.js'
@@ -36,7 +39,7 @@ import { CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_SEARCH_TOOL } from '../chat-ar
 import { retainInitialReadEvidence } from './initial-read-authority.js'
 import type { ApplyMcpInjectionParams } from '../routes/route-helpers.js'
 import type { SurfaceCapabilities, SurfaceCapabilityOptions } from '../mcp/surface.js'
-import { CONNECTOR_PREPARATION_UNAVAILABLE } from '../mcp/discovery-diagnostics.js'
+import { CapabilityCatalogUnavailableError, CONNECTOR_PREPARATION_UNAVAILABLE } from '../mcp/discovery-diagnostics.js'
 
 export type TurnCapabilityProfile = 'web' | 'channel' | 'public' | 'callee' | 'workflow' | 'workspace-mcp' | 'home-app' | 'resume'
 
@@ -63,6 +66,79 @@ export type TurnCapabilityResult = SurfaceCapabilities
 export type InitialReadCapabilities = () => Promise<TurnCapabilityRequest | null>
 export type InitialMailboxCapabilities = InitialReadCapabilities
 export type InitialChatArchiveReads = { assertRecipientCurrent: () => Promise<void>; onRead: () => void }
+export type CapabilityDiscoveryRoster = {
+  personalAudienceLimit?: string
+  tools: ReadonlyMap<string, Tool>
+  activeCapabilities: ReadonlySet<string>
+  unavailable: readonly string[]
+  discoveryEvidence?: SurfaceCapabilities['discoveryEvidence']
+  currentCapabilities: () => Promise<readonly string[]>
+}
+
+/** Discover metadata while retaining the initial transcript and execution roster.
+ * Loading and invoking an operation still requires the ordinary full admission. */
+export function captureCapabilityDiscovery(
+  getRoster: (context: ToolContext) => Promise<CapabilityDiscoveryRoster>,
+  assertCurrent: () => Promise<void>,
+  bind: (tools: ReadonlyMap<string, Tool>) => Map<string, Tool>,
+): Tool {
+  return {
+    name: 'discoverAvailableTools',
+    description: 'Check which operations are available to this sender in this chat. Search by service and task, including when asked whether you can access a source. Returns tool metadata only. Use an available operation to check actual data or connection health. A failed catalog check leaves access unverified.',
+    inputSchema: z.object({ query: z.string().trim().min(1).max(500).describe('Service and task keywords or an exact tool name.') }).strict(),
+    isReadOnly: true, isConcurrencySafe: false, requiresConfirmation: false,
+    async execute({ query }, context) {
+      context.abortSignal.throwIfAborted()
+      await assertCurrent()
+      let roster: CapabilityDiscoveryRoster
+      try {
+        roster = await getRoster(context)
+      } catch (error) {
+        context.abortSignal.throwIfAborted()
+        if (!(error instanceof CapabilityCatalogUnavailableError)) throw error
+        return { isError: true, data: 'The tool catalog could not be verified. Access is unverified. Try full discovery or check again later.' }
+      }
+      context.abortSignal.throwIfAborted()
+      await assertCurrent()
+      const tools = bind(filterToolsByCapabilities(new Map(roster.tools), roster.activeCapabilities))
+      const definitions = admittedToolDefinitions(tools, false)
+      const search = tools.get('mcp_search')
+      // Reuse the admitted index's authority checks and visibility rules. Supplying
+      // a metadata catalog does not install schemas or a dispatcher on this frame.
+      const canSearchIndex = search?.acceptsToolCatalog && roster.discoveryEvidence?.search === roster.tools.get('mcp_search')
+        && allowsInitialDirectRead(search) && !search.confirmationMode
+      const result: ToolResult = canSearchIndex
+        ? await search.execute({ query, limit: 5 }, {
+          ...context, requestTools: tools, activeCapabilities: roster.activeCapabilities,
+          admittedToolCatalog: { definitions, mode: 'eager', metadataOnly: true, loadSchemas() {} },
+        })
+        : { data: { operations: indexNativeToolDefinitions(definitions.filter(tool =>
+            !['mcp_search', 'mcp_call', 'discoverTools'].includes(tool.name)))(String(query), 5)
+            .map(({ name, description }) => ({ name, description, source: 'Brian' })) } }
+      context.abortSignal.throwIfAborted()
+      await assertCurrent()
+      if (result.isError) return result
+      const execution = context.executionContext
+      if (!execution) throw new AuthorityChangedError()
+      if (roster.discoveryEvidence) {
+        const { key, assertCurrent: check } = roster.discoveryEvidence
+        retainInitialReadEvidence(execution, `catalog:${key}`, check)
+      }
+      const grants = JSON.stringify([...roster.activeCapabilities].sort())
+      retainInitialReadEvidence(execution, `catalog-grants:${grants}`, async () => {
+        if (JSON.stringify([...(await roster.currentCapabilities())].sort()) !== grants) throw new AuthorityChangedError()
+      })
+      return { ...result, data: {
+        matches: result.data,
+        ...(roster.personalAudienceLimit ? { audience: roster.personalAudienceLimit } : {}),
+        ...(roster.unavailable.length || search && !canSearchIndex ? { coverage: 'Results include the operations listed here. Other operations may be outside the current permissions.' } : {}),
+        scope: `Each listed operation is available to request here. If the user asks what they can do in this chat, answer with the matching operation in everyday language. No records have been read. If there is no match, try other keywords. To use a matching operation, load the permitted tools with ${CONVERSATION_CONTEXT_TOOL}`
+          + (context.executionContext?.lifecycle.channelType === 'telegram' ? ' using need missing_tool and a specific target' : '')
+          + ', then use the operation.',
+      } }
+    },
+  }
+}
 
 const INITIAL_CHAT_ARCHIVE_TOOLS = [CHAT_ARCHIVE_CHANNELS_TOOL.name, CHAT_ARCHIVE_SEARCH_TOOL.name]
 

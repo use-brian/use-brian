@@ -124,6 +124,17 @@ describe('[COMP:doc/find-page] findPage tool', () => {
     expect(data.content?.truncated).toBe(false)
   })
 
+  it('returns the same bounded preview for a title lookup and a direct read', async () => {
+    const page = { title: 'Notes', blocks: markdownToBlocks('A paragraph. '.repeat(800)) }
+    const tool = createFindPageTool(deps([row('Notes', 'p1')], { p1: page }))
+    const byTitle = await tool.execute({ title: 'Notes', includeContent: true }, ctx())
+    const byId = await tool.execute({ pageId: 'p1' }, ctx())
+    const preview = (byTitle.data as { content: { markdown: string; truncated: boolean } }).content
+    expect(preview.truncated).toBe(true)
+    expect(preview.markdown).toContain('Use a section read')
+    expect(byId.data).toMatchObject({ content: preview })
+  })
+
   it('includeContent with multiple matches returns no content (disambiguate first)', async () => {
     const tool = createFindPageTool(
       deps([row('Worker log A', 'a'), row('Worker log B', 'b')]),

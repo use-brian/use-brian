@@ -9,8 +9,9 @@
  */
 import { randomUUID } from 'node:crypto'
 import express from 'express'
+import pg from 'pg'
 import request from 'supertest'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { getAppPool, getPool } from '../client.js'
 import { contextScopeRoutes } from '../../routes/context-scopes.js'
@@ -66,12 +67,60 @@ const revision = async (projectId: string) => Number((await q('SELECT revision F
 describe('[COMP:api/project-shared-governance] Shared Project roster, ownership and conversion', () => {
   afterAll(async () => { await getAppPool().end(); await pool.end() })
 
+  it.each([1, 50])('bounds shared scope SQL for %i visible Projects through the list and selected detail', async (size) => {
+    const f = await fixture()
+    const selected = await store.create(f.lead, f.workspaceId, { name: 'Project 00', userIds: [f.member], assistantIds: [] })
+    const projectIds = [selected]
+    for (let i = 1; i < size; i++) {
+      projectIds.push(await store.create(f.lead, f.workspaceId, {
+        name: `Project ${String(i).padStart(2, '0')}`, userIds: [], assistantIds: [],
+      }))
+    }
+    const quarantined = projectIds.at(-1)!
+    await store.setStatus(f.owner, quarantined, 'quarantined', 'Fixture review')
+
+    const base = `/api/workspaces/${f.workspaceId}/projects`
+    const owner = request(appFor(f.owner))
+    const member = request(appFor(f.member))
+    const queries = vi.spyOn(pg.Client.prototype, 'query')
+    const scopeQueries = () => (queries.mock.calls as readonly unknown[][]).filter(([sql]) =>
+      typeof sql === 'string' && sql.includes('FROM project_shared_scopes'))
+
+    try {
+      const list = await owner.get(base)
+      const listQueries = scopeQueries().length
+      expect(list.status).toBe(200)
+      expect(list.body.projects.map((project: { id: string }) => project.id)).toEqual(projectIds)
+      expect(list.body.projects.at(-1).shared).toMatchObject({ status: 'quarantined', myRole: 'oversight' })
+
+      queries.mockClear()
+      const detail = await owner.get(`${base}/${selected}`)
+      const detailQueries = scopeQueries()
+      expect(detail.status).toBe(200)
+      expect(detail.body.project.shared).toMatchObject({ projectId: selected, myRole: 'oversight' })
+
+      queries.mockClear()
+      const denied = await request(appFor(f.admin)).get(`${base}/${selected}`)
+      const deniedQueries = scopeQueries().length
+      expect(denied.status).toBe(404)
+
+      const scoped = await member.get(base)
+      expect(scoped.body.projects.map((project: { id: string }) => project.id)).toEqual([selected])
+      expect(scoped.body.projects[0].shared.myRole).toBe('participant')
+      if (size > 1) expect((await member.get(`${base}/${quarantined}`)).status).toBe(404)
+
+      expect({ list: listQueries, detail: detailQueries.length, denied: deniedQueries }).toEqual({ list: 1, detail: 2, denied: 1 })
+      expect(detailQueries.every(([, values]) => Array.isArray(values) && values.includes(selected))).toBe(true)
+    } finally { queries.mockRestore() }
+  })
+
   it('provisions a Project, its restricted scope, creator ownership and the visible selection atomically (D17, D20, D21, D23)', async () => {
     const f = await fixture()
     const res = await request(appFor(f.lead)).post(`/api/workspaces/${f.workspaceId}/projects`)
       .send({ name: 'Atlas launch', participants: { userIds: [f.member], assistantIds: [f.brian] } })
     expect(res.status).toBe(201)
     const id = res.body.project.id
+    expect(res.body.project).not.toHaveProperty('shared')
     expect(res.body.shared).toMatchObject({ revision: 1, status: 'active', myRole: 'owner' })
     expect(await owners(id)).toEqual([f.lead])
     expect(await roster(id)).toEqual([
@@ -97,6 +146,8 @@ describe('[COMP:api/project-shared-governance] Shared Project roster, ownership 
     const off = await fixture({ enabled: false })
     const legacy = await request(appFor(off.lead)).post(`/api/workspaces/${off.workspaceId}/projects`).send({ name: 'Legacy' })
     expect(legacy.status).toBe(201)
+    const legacyDetail = await request(appFor(off.lead)).get(`/api/workspaces/${off.workspaceId}/projects/${legacy.body.project.id}`)
+    expect(legacyDetail.body.project.shared).toBeNull()
     expect((await q('SELECT count(*)::int n FROM project_shared_scopes WHERE workspace_id=$1', [off.workspaceId])).rows[0].n).toBe(0)
     const withParticipants = await request(appFor(off.lead)).post(`/api/workspaces/${off.workspaceId}/projects`)
       .send({ name: 'Other', participants: { userIds: [off.member], assistantIds: [] } })

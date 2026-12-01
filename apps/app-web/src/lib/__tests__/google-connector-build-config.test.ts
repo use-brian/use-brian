@@ -38,20 +38,6 @@ describe("[COMP:app-web/connector-oauth-callbacks] Google connector deployment c
     expect(nextConfig).not.toContain('from "./build-info.config"');
   });
 
-  it("uses the configured OSS public origin behind a loopback reverse proxy", () => {
-    const callback = read("../../app/api/auth/callback/google-connector/route.ts");
-
-    expect(callback).toContain(
-      "isOssEdition() ? process.env.APP_URL ?? request.url : request.url",
-    );
-    expect(callback).toContain(
-      "const redirectUri = `${appOrigin}/api/auth/callback/google-connector`",
-    );
-    expect(callback).not.toContain("const origin = new URL(request.url).origin");
-    expect(callback).not.toContain(
-      'new URL(connectorsPath(workspaceId, { error: "token_exchange_failed" }), request.url)',
-    );
-  });
 });
 
 describe("[COMP:app-web/studio-connectors] Google Drive connection choices", () => {
