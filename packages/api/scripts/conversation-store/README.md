@@ -588,4 +588,4 @@ the compiled fused routines against their historical inputs. Verify the
 numbered SQL with
 `node packages/api/scripts/conversation-store/build-conversation-context-cost.mjs --check`.
 
-Releases 8364 and 8365 authenticate the Teams archive tables, grants, row policies, indexes and migration receipts. Transfer preserves the selected Microsoft account, chats and pending deletions. Remote Graph subscriptions and worker leases belong to the source installation. The restored worker starts a fresh scan at the selected history boundary and registers its own callback.
+Releases 8364 and 8365 authenticate the legacy Teams archive tables, grants, row policies, indexes and migration receipts. Transfer preserves the historical account, chat selections and pending deletions as inactive records. To resume capture, deploy the standalone Teams archive connector, connect the Microsoft account and select its chats in the message store. Back up the connector’s state separately from the platform database.
