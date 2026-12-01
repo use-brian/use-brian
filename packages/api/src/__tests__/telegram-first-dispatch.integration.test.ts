@@ -2285,7 +2285,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       baseUrl: 'https://archive.example.invalid', secret: 'fictional-signing-secret', fetchImpl: searchArchive,
     }) })
     const app = express()
-    app.use(express.json())
+    app.use(express.json({ limit: '8mb' }))
     const calls: ModelRequest[] = []
     const lookupsBeforeDispatch: number[] = []
     app.post('/model/:model', async (req, res) => {
@@ -2413,11 +2413,11 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       expect(searchArchive).toHaveBeenCalledTimes(!guest && !capabilityOnly && tool === 'searchChatHistory' ? 1 : 0)
       expect(listDrive).toHaveBeenCalledTimes(isDrive ? 1 : 0)
       if (revoke === 'unlink') {
-        expect(deliveries.map(message => message.text)).not.toContain(hit)
+        expect(deliveries.some(message => message.text.includes(hit))).toBe(false)
       } else if (revoke === 'after' || revoke === 'inspect-unlink') {
         const result = calls[1].contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'discovery')
         expect(result?.functionResponse?.response.result).toContain(tool)
-        expect(deliveries.map(message => message.text)).not.toContain(available)
+        expect(deliveries.some(message => message.text.includes(available))).toBe(false)
       } else {
         expect(terminalStatus).toBe('idle')
         const expected = guest || revoke === 'before' ? absent : inspectOnly ? privateReply : capabilityOnly ? available : hit
