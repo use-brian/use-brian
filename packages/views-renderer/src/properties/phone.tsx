@@ -21,6 +21,7 @@ import { useEffect, useRef, useState, type JSX } from 'react'
 import type { A2UIRowValue } from '../types.js'
 import type { PropertyEditorProps, PropertyModule } from './types.js'
 import { Empty } from './empty.js'
+import { sortByStringKey } from './sort-by-string-key.js'
 
 /**
  * Accept-list: at least 5 characters from the dial-pad set. We avoid an
@@ -151,21 +152,12 @@ function sortKey(v: A2UIRowValue): string | null {
   return p.replace(/[^\d+]/g, '')
 }
 
-function sortFn(a: A2UIRowValue, b: A2UIRowValue): number {
-  const ak = sortKey(a)
-  const bk = sortKey(b)
-  if (ak === bk) return 0
-  if (ak === null) return 1
-  if (bk === null) return -1
-  return ak.localeCompare(bk)
-}
-
 export const PhoneProperty: PropertyModule = {
   kind: 'phone',
   Cell,
   Editor,
   Icon,
-  sortFn,
+  sortFn: sortByStringKey(sortKey),
 }
 
 // Re-export pure helpers for unit tests.
