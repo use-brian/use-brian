@@ -342,10 +342,12 @@ function createDelivery(
 
     let publicationApprovalId: string | undefined
     const authoredPublication = publication && !replyToTrigger && !question && !questionResponse ? publication : undefined
-    const authorizeAudience = options.authorizeDeliveryAudience ?? createDeliveryAudienceAuthorizer({
-      integrationStore: options.integrationStore,
-      verifyTelegramWorkflowRecipient: authoredPublication ? workflowTelegramRecipientCurrent : undefined,
-    })
+    // Unscoped legacy deliveries have no audience proof to initialize.
+    const authorizeAudience: AuthorizeDeliveryAudience = input => (options.authorizeDeliveryAudience
+      ?? createDeliveryAudienceAuthorizer({
+        integrationStore: options.integrationStore,
+        verifyTelegramWorkflowRecipient: authoredPublication ? workflowTelegramRecipientCurrent : undefined,
+      }))(input)
     const audienceInput: DeliveryAudienceInput = { workspaceId, assistantId, userId, channelType,
       channelId:targetChannelId,channelIntegrationId,recipientType:replyToTrigger?.recipientType,scopeEvidence }
     const refused = { status:'skipped',channelType,reason:'delivery_audience_unverified' } as const
