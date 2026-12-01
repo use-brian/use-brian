@@ -227,8 +227,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   const {migration}=await import(new URL('installation-authentication-8363.mjs',directory).href)
   const previous='8362_personal_page_publication.sql'
   const releases=await import(new URL('installation-release.mjs',directory).href)
-  const [roster,classification,oldSource,newSource]=await Promise.all([
-   restore.loadPortableRoster(),builder.currentHeadClassification(),
+  const [oldSource,newSource]=await Promise.all([
    releases.currentReleaseSource(previous),releases.currentReleaseSource(migration),
   ])
   expect(releases.hasInstallationRelease(previous)).toBe(true)
@@ -237,8 +236,23 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
   expect(newSource.sql).toContain('workspace_file_page_ancestry_guard_changed')
   expect(oldSource.sql).not.toContain('workspace_file_page_ancestry_guard_changed')
-  expect(roster.inventory).toMatchObject({ledgerCount:839,ledgerHead:migration})
-  expect(classification.ledgerCount).toBe(839)
+ })
+ it('authenticates the schedule handoff trigger and suspends it during restore', { timeout: pairedProfileTimeout }, async()=>{
+  const {migration}=await import(new URL('installation-authentication-8364.mjs',directory).href)
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const [roster,classification,oldSource,newSource]=await Promise.all([
+   restore.loadPortableRoster(),builder.currentHeadClassification(),
+   releases.currentReleaseSource('8363_workspace_file_page_ancestry.sql'),releases.currentReleaseSource(migration),
+  ])
+  expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,migration])
+  expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
+  const name='retire_reviewed_workflow_firing_rows'
+  expect(newSource.additionalCatalogs).toEqual([...oldSource.additionalCatalogs,expect.objectContaining({
+   scope:{functions:[name],tables:[],types:[],triggers:[name]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/),
+  })])
+  expect(roster.inventory).toMatchObject({ledgerCount:840,ledgerHead:migration})
+  expect(classification.ledgerCount).toBe(840)
+  expect(roster.triggers[`workflows.${name}`]).toMatchObject({class:'suspended:derived-effect',events:['update']})
  })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
@@ -330,7 +344,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    for(const key of builder.fixpointStamps)expect(triggers[key].class).not.toBe('suspended:origin-stamp')
    for(const key of expectedStamps)expect(triggers[key].events).toContain('insert')
   }
-  expect(head.counts.suspendedTriggers).toBe(401);expect(cohort.counts.suspendedTriggers).toBe(344)
+  expect(head.counts.suspendedTriggers).toBe(402);expect(cohort.counts.suspendedTriggers).toBe(344)
   expect(head.originStamps).toHaveLength(65);expect(builder.originStamps).toHaveLength(62);expect(builder.fixpointStamps).toHaveLength(17)
   expect(new Set([...builder.originStamps,...builder.fixpointStamps]).size).toBe(79)
   expect(cohort.inventory).toMatchObject({ledgerCount:756,ledgerHead:embedded.embeddedTransferCohort.through})
