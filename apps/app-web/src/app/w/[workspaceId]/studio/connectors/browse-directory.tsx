@@ -227,7 +227,8 @@ export function BrowseDirectory({ open, onClose, onConnectorAdded, onConnectorCo
     // body-requiring route can be called; the modal's generic empty POST would
     // otherwise fail UUID validation before the form ever appeared.
     if (onConnectorConnect) {
-      onConnectorConnect(entry, chatOnly ? { chatOnly: true } : undefined);
+      if (chatOnly) onConnectorConnect(entry, { chatOnly: true });
+      else onConnectorConnect(entry);
       return;
     }
     if (entry.id === "cli") {
