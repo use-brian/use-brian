@@ -18,8 +18,8 @@
 // real gate. `isOssEdition()` resolves the SERVER-side `USEBRIAN_EDITION` at
 // runtime as well as the build-inlined public var, so a prebuilt tree that was
 // compiled without the edition set still opens here when the deploy's env says
-// oss. Redirects use APP_URL because behind a reverse proxy request.url
-// resolves to the bound localhost address.
+// oss. Redirects use the configured public app URL because behind a reverse
+// proxy request.url can resolve to the bound localhost address.
 //
 // Accepts an optional `?next=<path>` (same-origin absolute paths only) so a
 // signed-out deep link routed here by the proxy resumes where it was headed.
@@ -33,9 +33,9 @@ import {
   userCookie,
   appendLegacyHostOnlyClears,
 } from "@/lib/auth-cookies";
-import { primaryAuthUrl } from "@/lib/primary-auth";
+import { primaryAuthUrl, publicAppUrl } from "@/lib/primary-auth";
 import { isOssEdition } from "@/lib/edition";
-import { ossPublicAppOrigin, sanitizeNext } from "@/lib/oss-entry";
+import { sanitizeNext } from "@/lib/oss-entry";
 import { authorizeCloudflareOwner } from "@/lib/cloudflare-access";
 
 // Same resolution as the app-web OAuth callback + refresh bridges:
@@ -46,12 +46,12 @@ export async function GET(request: Request) {
   // Behind a reverse proxy (Cloudflare Tunnel) Next resolves request.url to the
   // bound address (localhost:PORT), so absolute redirects must be built from the
   // configured public origin instead.
-  const appOrigin = ossPublicAppOrigin(request.url);
-  const nextPath = sanitizeNext(new URL(request.url).searchParams.get("next"));
-
   if (primaryAuthUrl() !== null || !isOssEdition()) {
     return new NextResponse("Not found", { status: 404 });
   }
+  const browserUrl = publicAppUrl(request.url);
+  const appOrigin = browserUrl.origin;
+  const nextPath = sanitizeNext(browserUrl.searchParams.get("next"));
 
   try {
     const ownerAuthorization = await authorizeCloudflareOwner(request);

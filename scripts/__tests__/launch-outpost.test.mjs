@@ -82,6 +82,13 @@ test('fixture identities can be customized independently of SMTP', () => {
   assert.equal(result.env.OUTPOST_AUTH_BOOTSTRAP_EMAILS, 'owner@local.example')
 })
 
+test('launcher preserves the configured app origin for OSS redirects without changing the listen port', () => {
+  const source = readFileSync(new URL('../launch.mjs', import.meta.url), 'utf8')
+  assert.match(source, /appWeb: 3003/)
+  assert.match(source, /APP_URL: process\.env\.APP_URL\?\.trim\(\) \|\| `http:\/\/localhost:\$\{PORTS\.appWeb\}`/)
+  assert.match(source, /new URL\('\/api\/auth\/local-session', env\.APP_URL\)\.href/)
+})
+
 test('launcher wires helper policy to child env, sidecar port and conditional mailbox spawn', () => {
   const source = readFileSync(new URL('../launch.mjs', import.meta.url), 'utf8')
   assert.match(source, /import \{ resolveDocSyncLaunch, resolveOutpostMailbox \} from '\.\/launch-outpost\.mjs'/)

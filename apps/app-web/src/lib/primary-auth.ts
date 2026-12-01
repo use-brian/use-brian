@@ -22,7 +22,7 @@
  * `/api/auth/logout` on usebrian.ai; if you change one, change the others.
  */
 
-import { usebrianEdition } from "@/lib/edition";
+import { isOssEdition, usebrianEdition } from "@/lib/edition";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import type { DeploymentProfile } from "@use-brian/shared/deployment-capabilities";
 
@@ -40,10 +40,13 @@ export function primaryAuthUrl(): string | null {
  * Rebuild a browser-facing app URL from the configured public app origin.
  * Next may expose a loopback origin in `request.url` behind ingress or during
  * remote development; only the path/query/hash are authoritative there.
+ * APP_URL is an OSS fallback; elsewhere it may be a marketing origin.
  */
 export function publicAppUrl(
   requestUrl: string | URL,
-  configured = process.env.AUTHED_APP_URL ?? process.env.NEXT_PUBLIC_AUTHED_APP_URL,
+  configured = process.env.AUTHED_APP_URL?.trim() ||
+    process.env.NEXT_PUBLIC_AUTHED_APP_URL?.trim() ||
+    (isOssEdition() ? process.env.APP_URL?.trim() : undefined),
 ): URL {
   const request = new URL(requestUrl);
   if (!configured?.trim()) return request;

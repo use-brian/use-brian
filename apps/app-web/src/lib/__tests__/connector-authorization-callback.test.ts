@@ -9,13 +9,22 @@ const approvalId = "22222222-2222-4222-8222-222222222222";
 const cookie = vi.hoisted(() => ({ nonce: "abcdefghijklmnopqrstuv" }));
 vi.mock("next/headers", () => ({ cookies: async () => ({ get: (key: string) => ({ value: key === "access_token" ? "fictional-token" : cookie.nonce }) }) }));
 vi.mock("@/lib/i18n/server", () => ({ getServerDictionary: async () => ({ dict: en, locale: "en" }) }));
-vi.mock("@/lib/edition", () => ({ isOssEdition: () => false }));
-function request(popup = true, error?: string) {
-  const state = buildConnectorState({ connector: "gcal", workspaceId: "workspace", nonce, continuation: { sessionId, approvalId }, popup });
-  return new Request(`https://app.example/api/auth/callback/google-connector?${new URLSearchParams({ state, ...(error ? { error } : { code: "fictional-code" }) })}`);
+const callbackPath = "/api/auth/callback/google-connector";
+const loopback = "https://localhost:3004";
+const publicOrigin = "https://studio.example";
+function request(popup = true, error?: string, origin = "https://app.example", connector = "gcal") {
+  const state = buildConnectorState({ connector, workspaceId: "workspace", nonce, continuation: { sessionId, approvalId }, popup });
+  return new Request(`${origin}${callbackPath}?${new URLSearchParams({ state, ...(error ? { error } : { code: "fictional-code" }) })}`);
 }
-beforeEach(() => { cookie.nonce = nonce; vi.spyOn(console, "error").mockImplementation(() => {}); });
-afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+beforeEach(() => {
+  cookie.nonce = nonce;
+  vi.stubEnv("USEBRIAN_EDITION", "hosted");
+  vi.stubEnv("AUTHED_APP_URL", undefined);
+  vi.stubEnv("NEXT_PUBLIC_AUTHED_APP_URL", undefined);
+  vi.stubEnv("APP_URL", undefined);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 function successfulFetch(complete = true) {
   const fetch = vi.fn()
     .mockResolvedValueOnce(Response.json({ refresh_token: "fictional-refresh" }))
@@ -67,5 +76,50 @@ describe("[COMP:app-web/connector-authorization] Google popup callback", () => {
   it("preserves the non-popup chat redirect", async () => {
     successfulFetch(); const response = await GET(request(false));
     expect(response.headers.get("location")).toBe(`https://app.example/w/workspace/chat?s=${sessionId}`);
+  });
+});
+
+describe("[COMP:app-web/connector-oauth-callbacks] Google callback behind ingress", () => {
+  it.each(["oss", "outpost", "hosted"])("exchanges and returns on AUTHED_APP_URL in %s", async (edition) => {
+    vi.stubEnv("USEBRIAN_EDITION", edition);
+    vi.stubEnv("AUTHED_APP_URL", publicOrigin);
+    vi.stubEnv("NEXT_PUBLIC_AUTHED_APP_URL", "https://old.example");
+    vi.stubEnv("APP_URL", loopback);
+    const fetch = successfulFetch();
+
+    const response = await GET(request(false, undefined, loopback));
+
+    expect(fetch.mock.calls[0][0]).toBe("https://oauth2.googleapis.com/token");
+    expect(fetch.mock.calls[0][1].body.get("redirect_uri")).toBe(publicOrigin + callbackPath);
+    expect(response.headers.get("location")).toBe(`${publicOrigin}/w/workspace/chat?s=${sessionId}`);
+  });
+
+  it.each([
+    ["oss", undefined, publicOrigin, publicOrigin],
+    ["outpost", publicOrigin, undefined, publicOrigin],
+    ["hosted", undefined, "https://marketing.example", loopback],
+  ])("uses the expected fallback for %s and keeps exchange failures on that origin", async (edition, legacyPublic, appUrl, expected) => {
+    vi.stubEnv("USEBRIAN_EDITION", edition);
+    vi.stubEnv("NEXT_PUBLIC_AUTHED_APP_URL", legacyPublic);
+    vi.stubEnv("APP_URL", appUrl);
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ error: "invalid_grant" }, { status: 400 }));
+    vi.stubGlobal("fetch", fetch);
+
+    const response = await GET(request(false, undefined, loopback));
+
+    expect(fetch.mock.calls[0][1].body.get("redirect_uri")).toBe(expected + callbackPath);
+    expect(response.headers.get("location")).toBe(`${expected}/w/workspace/studio/connectors?error=token_exchange_failed`);
+  });
+
+  it("passes the public URI to the API for a workspace-owned Drive client", async () => {
+    vi.stubEnv("AUTHED_APP_URL", publicOrigin);
+    const fetch = vi.fn().mockResolvedValueOnce(new Response("failed", { status: 400 }));
+    vi.stubGlobal("fetch", fetch);
+
+    const response = await GET(request(false, undefined, loopback, "gdrive-byo"));
+
+    expect(fetch.mock.calls[0][0]).toContain("/api/connectors/gdrive/oauth-callback");
+    expect(JSON.parse(fetch.mock.calls[0][1].body).redirectUri).toBe(publicOrigin + callbackPath);
+    expect(response.headers.get("location")).toBe(`${publicOrigin}/w/workspace/studio/connectors?error=token_exchange_failed`);
   });
 });

@@ -84,6 +84,48 @@ Each key is a service you choose to talk to. Nothing turns on by itself.
 | X search | `XAI_API_KEY` | Falls back to xAI Grok and enables the `xSearch` tool |
 | Google, Notion, Fathom connectors | Their OAuth client id + secret | Your own OAuth apps; every other connector connects inside the app |
 
+### Connect a Google account (Calendar, Gmail, Drive)
+
+Single-user OSS uses a local owner session to sign into Use Brian. Google OAuth
+here connects Google services under **Studio → Connectors**; it does not sign
+into Use Brian itself.
+
+1. In Google Cloud, configure the consent screen (add your Google account as a
+   test user if the app is External and in Testing), enable the APIs for the
+   connectors you want, and create a **Web application** OAuth client.
+2. Under **Authorized redirect URIs**, add the exact callback for the origin
+   you open Use Brian on. The default is
+   `http://localhost:3003/api/auth/callback/google-connector`. For a reverse
+   proxy or tunnel, use e.g.
+   `https://brian.example.com/api/auth/callback/google-connector`. The scheme,
+   hostname and port must match. Use the app origin, not the API address.
+3. In the repo root `.env` for `pnpm dev`, or in the runtime environment
+   of a deployed app-web and API, set `GOOGLE_CLIENT_ID` and
+   `GOOGLE_CLIENT_SECRET` from that same client. Behind a proxy or tunnel,
+   set `AUTHED_APP_URL=https://brian.example.com` on **app-web** to the exact
+   browser-facing origin. For single-user OSS, set `APP_URL` to the same
+   origin for the local launcher and API. These URLs do not change the listen port.
+   Keep your proxy's access controls in place and route the Google callback
+   to app-web, not the API. A standalone image does not run the local launcher;
+   pass the settings to the deployed services and recreate them.
+4. Restart Use Brian, open it on that exact origin, and start a new connection
+   under **Studio → Connectors**.
+
+If consent sends you to `localhost` unexpectedly, check `redirect_uri` in the
+Google authorization URL. If it already points to `localhost`, reopen Use Brian
+on its intended origin and restart consent. If it points to the correct public
+origin but the subsequent redirect goes to `localhost`, check the app-web
+runtime `AUTHED_APP_URL` (or the OSS `APP_URL` fallback). `APP_DOMAIN` alone
+classifies the hostname; it does not set the OAuth origin.
+
+Notion, Fathom, and Microsoft Graph use the same public app origin for both
+consent and token exchange. Register their matching paths with each provider:
+`/api/auth/callback/notion`, `/api/auth/callback/fathom`, and
+`/api/auth/callback/msgraph`. Shopify uses the public app origin for the
+return to Studio; its callback path is `/api/auth/callback/shopify`. For
+reviewed Shopify setup, configure the API's `AUTHED_APP_URL` as well, since the
+API supplies that flow's consent URL.
+
 ## Channels
 
 Every channel is configured in the app under **Studio → Channels**.
