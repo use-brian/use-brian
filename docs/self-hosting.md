@@ -84,6 +84,37 @@ Each key is a service you choose to talk to. Nothing turns on by itself.
 | X search | `XAI_API_KEY` | Falls back to xAI Grok and enables the `xSearch` tool |
 | Google, Notion, Fathom connectors | Their OAuth client id + secret | Your own OAuth apps; every other connector connects inside the app |
 
+### Connect a Google account (Calendar, Gmail, Drive)
+
+Single-user OSS uses a local owner session to sign into Use Brian. Google OAuth
+here connects Google services under **Studio → Connectors**; it does not sign
+into Use Brian itself.
+
+1. In Google Cloud, configure the consent screen (add your Google account as a
+   test user if the app is External and in Testing), enable the APIs for the
+   connectors you want, and create a **Web application** OAuth client.
+2. Under **Authorized redirect URIs**, add the exact callback for the origin
+   you open Use Brian on. The default is
+   `http://localhost:3003/api/auth/callback/google-connector`. For a reverse
+   proxy or tunnel, use e.g.
+   `https://brian.example.com/api/auth/callback/google-connector`. The scheme,
+   hostname and port must match. Use the app origin, not the API address.
+3. In the repo root `.env` (or runtime environment for app-web and the API),
+   set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` from that same client.
+   For OSS behind a proxy or tunnel, also set `APP_URL=https://brian.example.com`
+   to the browser-facing origin. This changes the OAuth callback's token
+   exchange and return URLs, not the port that app-web listens on. Keep your
+   proxy's access controls in place and route the Google callback to app-web,
+   not the API.
+4. Restart Use Brian, open it on that exact origin, and start a new connection
+   under **Studio → Connectors**.
+
+If consent sends you to `localhost` unexpectedly, check `redirect_uri` in the
+Google authorization URL. If it already points to `localhost`, reopen Use Brian
+on its intended origin and restart consent. If it points to the correct public
+origin but the subsequent redirect goes to `localhost`, check the app-web
+runtime `APP_URL`.
+
 ## Channels
 
 Every channel is configured in the app under **Studio → Channels**.
