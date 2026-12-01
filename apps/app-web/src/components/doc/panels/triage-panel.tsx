@@ -36,6 +36,7 @@ import {
 import { useCachedResource } from "@/lib/surface-cache";
 import { goalDetailCacheKey, triageCacheKey } from "@/lib/surface-prefetch";
 import { requestGoalRefresh } from "@/lib/goal-events";
+import { GoalListEmptyState, ListRowsSkeleton, SelectableGoalRow } from "./goal-list-presentation";
 import { Skeleton } from "@/components/skeleton";
 import { cn } from "@/lib/utils";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
@@ -102,7 +103,10 @@ export function TriagePanel() {
           // Cold cache only (N4); a re-open paints the cached queue.
           <ListRowsSkeleton />
         ) : rows.length === 0 ? (
-          <EmptyState />
+          <GoalListEmptyState title={t.triagePage.emptyTitle} body={t.triagePage.emptyBody}>
+            <path d="M9 11l3 3 8-8" />
+            <path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9" />
+          </GoalListEmptyState>
         ) : (
           <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3">
             <ul className="flex flex-col gap-1.5">
@@ -159,46 +163,6 @@ export function TriagePanel() {
   );
 }
 
-/** Cold-cache rows for the list column (N4) - the row recipe's geometry. */
-function ListRowsSkeleton() {
-  return (
-    <div className="flex-1 min-h-0 overflow-hidden px-3 py-3 flex flex-col gap-1.5" aria-busy>
-      {[0, 1, 2, 3, 4, 5].map((i) => (
-        <div key={i} className="rounded-md border border-border bg-card px-3 py-2.5 flex flex-col gap-2">
-          <Skeleton className="h-3.5" style={{ width: `${48 + ((i * 17) % 40)}%` }} />
-          <Skeleton className="h-3 w-24" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** The centred empty state (nothing waiting for triage - the good state). */
-function EmptyState() {
-  const t = useT();
-  return (
-    <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 px-6">
-      <svg
-        width="40"
-        height="40"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden
-        className="text-muted-foreground/40"
-      >
-        <path d="M9 11l3 3 8-8" />
-        <path d="M20 12v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h9" />
-      </svg>
-      <div className="font-medium">{t.triagePage.emptyTitle}</div>
-      <p className="text-sm text-muted-foreground max-w-md">{t.triagePage.emptyBody}</p>
-    </div>
-  );
-}
-
 /** One selectable row: the task title leads (the user thinks in tasks here);
  *  the drafted outcome is the support line. */
 function TriageListRow({
@@ -212,32 +176,19 @@ function TriageListRow({
 }) {
   const t = useT();
   return (
-    <li>
-      <button
-        type="button"
-        aria-pressed={selected}
-        onClick={onSelect}
-        className={cn(
-          "w-full text-left rounded-md border px-3 py-2.5 flex flex-col gap-1.5 transition-colors",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          selected
-            ? "border-primary/40 bg-primary/5"
-            : "border-border bg-card hover:bg-accent/40",
-        )}
-      >
-        <span className="text-sm font-medium text-foreground line-clamp-2">
-          {goal.hostTitle ?? goal.outcome}
-        </span>
-        {goal.hostTitle && (
-          <span className="text-xs text-muted-foreground line-clamp-2">{goal.outcome}</span>
-        )}
-        <span className="text-[11px] text-muted-foreground">
-          {format(t.triagePage.updated, {
-            when: new Date(goal.updatedAt).toLocaleDateString(),
-          })}
-        </span>
-      </button>
-    </li>
+    <SelectableGoalRow selected={selected} onSelect={onSelect}>
+      <span className="text-sm font-medium text-foreground line-clamp-2">
+        {goal.hostTitle ?? goal.outcome}
+      </span>
+      {goal.hostTitle && (
+        <span className="text-xs text-muted-foreground line-clamp-2">{goal.outcome}</span>
+      )}
+      <span className="text-[11px] text-muted-foreground">
+        {format(t.triagePage.updated, {
+          when: new Date(goal.updatedAt).toLocaleDateString(),
+        })}
+      </span>
+    </SelectableGoalRow>
   );
 }
 

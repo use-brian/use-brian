@@ -50,6 +50,7 @@ import { useCachedResource } from "@/lib/surface-cache";
 import { goalDetailCacheKey, goalsCacheKey } from "@/lib/surface-prefetch";
 import { requestGoalRefresh } from "@/lib/goal-events";
 import { openWorkspaceSettings } from "@/lib/workspace-settings-events";
+import { GoalListEmptyState, ListRowsSkeleton, SelectableGoalRow } from "./goal-list-presentation";
 import { Skeleton } from "@/components/skeleton";
 import { cn } from "@/lib/utils";
 import {
@@ -187,7 +188,11 @@ export function AutopilotPanel() {
           // re-open never reaches this branch - the cached board paints.
           <ListRowsSkeleton />
         ) : rows.length === 0 ? (
-          <EmptyState />
+          <GoalListEmptyState title={t.goalsPage.emptyTitle} body={t.goalsPage.emptyBody}>
+            <circle cx="12" cy="12" r="9" />
+            <circle cx="12" cy="12" r="5" />
+            <circle cx="12" cy="12" r="1" />
+          </GoalListEmptyState>
         ) : (
           <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 flex flex-col gap-4">
             <ul className="flex flex-col gap-1.5">
@@ -246,47 +251,6 @@ export function AutopilotPanel() {
   );
 }
 
-/** Cold-cache rows for the list column (N4) - the row recipe's geometry. */
-function ListRowsSkeleton() {
-  return (
-    <div className="flex-1 min-h-0 overflow-hidden px-3 py-3 flex flex-col gap-1.5" aria-busy>
-      {[0, 1, 2, 3, 4, 5].map((i) => (
-        <div key={i} className="rounded-md border border-border bg-card px-3 py-2.5 flex flex-col gap-2">
-          <Skeleton className="h-3.5" style={{ width: `${48 + ((i * 17) % 40)}%` }} />
-          <Skeleton className="h-3 w-24" />
-        </div>
-      ))}
-    </div>
-  );
-}
-
-/** The centred empty state (no goals at all). */
-function EmptyState() {
-  const t = useT();
-  return (
-    <div className="flex-1 flex flex-col items-center justify-center text-center gap-3 px-6">
-      <svg
-        width="40"
-        height="40"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-        aria-hidden
-        className="text-muted-foreground/40"
-      >
-        <circle cx="12" cy="12" r="9" />
-        <circle cx="12" cy="12" r="5" />
-        <circle cx="12" cy="12" r="1" />
-      </svg>
-      <div className="font-medium">{t.goalsPage.emptyTitle}</div>
-      <p className="text-sm text-muted-foreground max-w-md">{t.goalsPage.emptyBody}</p>
-    </div>
-  );
-}
-
 /** The draft / status chip, shared by the list row and the detail pane so a
  *  draft reads as "Draft" (not a misleading "Active") everywhere. */
 function GoalBadge({ goal }: { goal: { confirmedAt: string | null; status: GoalStatus } }) {
@@ -324,35 +288,22 @@ function GoalListRow({
 }) {
   const t = useT();
   return (
-    <li>
-      <button
-        type="button"
-        aria-pressed={selected}
-        onClick={onSelect}
-        className={cn(
-          "w-full text-left rounded-md border px-3 py-2.5 flex flex-col gap-1.5 transition-colors",
-          "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-          selected
-            ? "border-primary/40 bg-primary/5"
-            : "border-border bg-card hover:bg-accent/40",
-        )}
-      >
-        <div className="flex items-start gap-2">
-          <span className="flex-1 text-sm font-medium text-foreground line-clamp-2">
-            {goal.outcome}
-          </span>
-          <GoalBadge goal={goal} />
-        </div>
-        <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-          <span className="px-1.5 py-0.5 rounded bg-muted">{hostLabel}</span>
-          <span>
-            {format(t.goalsPage.updated, {
-              when: new Date(goal.updatedAt).toLocaleDateString(),
-            })}
-          </span>
-        </div>
-      </button>
-    </li>
+    <SelectableGoalRow selected={selected} onSelect={onSelect}>
+      <div className="flex items-start gap-2">
+        <span className="flex-1 text-sm font-medium text-foreground line-clamp-2">
+          {goal.outcome}
+        </span>
+        <GoalBadge goal={goal} />
+      </div>
+      <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+        <span className="px-1.5 py-0.5 rounded bg-muted">{hostLabel}</span>
+        <span>
+          {format(t.goalsPage.updated, {
+            when: new Date(goal.updatedAt).toLocaleDateString(),
+          })}
+        </span>
+      </div>
+    </SelectableGoalRow>
   );
 }
 
