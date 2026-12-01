@@ -65,7 +65,8 @@ vi.mock("@/contexts/workspace-context", () => ({
 vi.mock("@/components/workflow/publication-consent", () => ({ WorkflowPublicationConsent: () => null }));
 
 vi.mock("@/components/workflow/workflow-reviewer-setting", () => ({ WorkflowReviewerSetting: () => <div data-testid="reviewer-setting" /> }));
-vi.mock("@/components/ui/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
+const confirmSchedule = vi.hoisted(() => vi.fn());
+vi.mock("@/components/ui/confirm-dialog", () => ({ confirmDialog: confirmSchedule }));
 vi.mock("@/components/context/context-scope-picker", () => ({
   ContextScopePicker: () => <div data-testid="context-scope" />,
 }));
@@ -74,6 +75,7 @@ const api = vi.hoisted(() => ({
   getWorkflowFull: vi.fn<() => Promise<WorkflowFull | null>>(),
   runWorkflowNow: vi.fn(),
   updateWorkflow: vi.fn(),
+  prepareWorkflowScheduleReview: vi.fn(),
 }));
 
 vi.mock("@/lib/api/workflow", async (importOriginal) => ({
@@ -81,6 +83,7 @@ vi.mock("@/lib/api/workflow", async (importOriginal) => ({
   getWorkflowFull: api.getWorkflowFull,
   runWorkflowNow: api.runWorkflowNow,
   updateWorkflow: api.updateWorkflow,
+  prepareWorkflowScheduleReview: api.prepareWorkflowScheduleReview,
   listChannelDestinations: async () => [],
   listWorkspaceChannelOptions: async () => [],
   listWorkspaceSlackChannels: async () => [],
@@ -186,6 +189,8 @@ beforeEach(() => {
   api.getWorkflowFull.mockReset();
   api.runWorkflowNow.mockReset();
   api.updateWorkflow.mockReset();
+  api.prepareWorkflowScheduleReview.mockReset();
+  confirmSchedule.mockReset();
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
@@ -220,6 +225,29 @@ describe("[COMP:app-web/workflow-detail-cache] detail page", () => {
     expect(container.textContent).toContain(en.workflowPage.detail.runsSavedVersion);
     expect(api.updateWorkflow).not.toHaveBeenCalled();
   });
+  it.each([true, false])("only applies the exact reviewed schedule edit after confirmation (%s)", async (approved) => {
+    await loadSurfaceCache(workflowDetailCacheKey("w1", "wf-1"), async () => WF);
+    api.getWorkflowFull.mockImplementation(pending);
+    api.updateWorkflow.mockResolvedValueOnce({ ok: false, error: "workflow_schedule_reapproval_required" });
+    api.updateWorkflow.mockResolvedValueOnce({ ok: true, workflow: { ...WF, name: "New digest" } });
+    const review = { reviewId: "receipt", payloadHash: "hash", policyRevision: "3",
+      before: { name: WF.name, schedule_authoring_user_id: "prior" }, after: { name: "New digest", schedule_authoring_user_id: "current" } };
+    api.prepareWorkflowScheduleReview.mockResolvedValue({ ok: true, review });
+    confirmSchedule.mockResolvedValue(approved);
+    await render();
+    const field = await typeName("New digest");
+    await act(async () => field.dispatchEvent(new FocusEvent("focusout", { bubbles: true })));
+    const save = [...container.querySelectorAll<HTMLButtonElement>("button")].find(node => node.textContent === en.workflowPage.builder.saveChanges)!;
+    await act(async () => save.click());
+    const patch = api.updateWorkflow.mock.calls[0][1];
+    expect(api.prepareWorkflowScheduleReview).toHaveBeenCalledWith(WF.id, patch);
+    expect(confirmSchedule).toHaveBeenCalledWith(expect.objectContaining({ title: en.workflowPage.builder.scheduleReviewTitle }));
+    expect(api.updateWorkflow).toHaveBeenCalledTimes(approved ? 2 : 1);
+    if (approved) expect(api.updateWorkflow).toHaveBeenLastCalledWith(WF.id, { ...patch, reviewId: "receipt", payloadHash: "hash", expectedPolicyRevision: "3" });
+    else expect(container.textContent).toContain(en.workflowPage.builder.saveChanges);
+    expect(container.textContent).toContain("New digest");
+  });
+
   it("opens a contextual trigger inspector and closes it without saving", async () => {
     await loadSurfaceCache(workflowDetailCacheKey("w1", "wf-1"), async () => WF);
     api.getWorkflowFull.mockImplementation(pending);

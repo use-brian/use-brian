@@ -29,7 +29,11 @@ import { createWorkflowPublicationAuthorizer, createWorkflowPublicationDispatche
 import { createChannelQuestionStore, workflowQuestionActions, workflowQuestionReplyHint, type ChannelQuestionStore } from './channel-questions.js'
 import type { DeliverToChannel, DeliveryOutcome } from '@use-brian/core/workflow/executor.js'
 import { formatAssistantQuestion } from '@use-brian/agent-runtime/tools/base/ask-question.js'
-import { resolveWriteScope, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
+import { ContextScopeAccumulator, resolveWriteScope, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
+import { resolveExecutionContextSystem } from '../context-scope/execution-context.js'
+import { findAssistantById } from '../db/users.js'
+import { runWithVerifiedReceiverAccess } from '../db/agent-access-context.js'
+import { resolveLiveAccessCeilingSystem } from '../context-scope/resolve-turn-scope.js'
 import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { maxSensitivity, type Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { sanitizeDeliveryText } from '@use-brian/shared'
@@ -46,11 +50,11 @@ import {
 } from '@use-brian/channels'
 import type { ChannelIntegrationStore } from '../db/channel-integrations.js'
 import type { CustomChannelStore } from '../db/custom-channel-store.js'
-import { findOrCreateSession, addSessionMessage, setSessionMessageChannelId, type Session } from '../db/sessions.js'
+import { findOrCreateSession, addSessionMessage, readSessionById, setSessionMessageChannelId, type Session } from '../db/sessions.js'
 import { findRoomDeliveryAddress, findRoomForDelivery } from '../channel-room/room.js'
 import { getPool, query } from '../db/client.js'
 import { conversationAnchorWriteAdmissionActive } from '../db/conversation-visibility.js'
-import { hasWorkspaceConversationAudience, sessionKindSql } from '../session-kind.js'
+import { hasWorkspaceConversationAudience, policyFor, sessionKindSql } from '../session-kind.js'
 import { whatsappCloudUserAllowed } from '../whatsapp/cloud-access.js'
 import { createFeishuApi } from '../feishu/client.js'
 import type { FeishuCredentials } from '../db/channel-integrations.js'
@@ -61,6 +65,7 @@ import {
   type DeliveryAudienceInput,
 } from '../context-scope/delivery-authority.js'
 import type { PoolClient } from 'pg'
+import { deliveryFailureMetadata } from '../context-scope/delivery-failure.js'
 
 export type WorkflowChannelDeliveryOptions = {
   questionStore?: ChannelQuestionStore
@@ -170,7 +175,7 @@ async function readDeliveryEnvelope(input: DeliveryAudienceInput, sessionId: str
     FROM public.conversation_envelopes e JOIN public.sessions s ON s.id=e.session_id
     JOIN public.assistants sender ON sender.id=$3 AND sender.workspace_id=e.workspace_id
     ${write?.shared ? 'JOIN public.workspace_members actor ON actor.workspace_id=e.workspace_id AND actor.user_id=$4' : ''}
-    WHERE e.session_id=$1 AND e.workspace_id=$2 AND s.channel_type=$5 AND s.channel_id=$6
+    WHERE e.session_id=$1 AND e.workspace_id=$2 AND s.channel_type=$5 AND s.channel_id=$6 AND s.archived_at IS NULL
       AND (s.anchor_kind='channel' AND s.archived_at IS NULL AND ${sessionKindSql.workspaceEnvelope('e')}
        AND (s.provider_context_identity IS NULL OR s.provider_context_identity->>'integrationId'=$7)
        OR s.anchor_kind='none' AND s.assistant_id=$3 AND e.starter_user_id=$4 AND ${sessionKindSql.privateEnvelope('e')}
@@ -183,19 +188,22 @@ async function readDeliveryEnvelope(input: DeliveryAudienceInput, sessionId: str
   return result.rows[0]
 }
 
-async function persistDeliveryMessage(input: DeliveryAudienceInput, session: Pick<Session,'id'|'anchorKind'>, text: string, evidence: ScopeEvidence | undefined) {
+type DeliveryRecordDenial = 'missing_evidence' | 'destination_envelope' | 'destination_floor' | 'shared_audience' | 'quarantined' | 'source_or_write_denied'
+
+async function persistDeliveryMessage(input: DeliveryAudienceInput, session: Pick<Session,'id'|'anchorKind'>, text: string, evidence: ScopeEvidence | undefined,
+  onRefusal: (reason: DeliveryRecordDenial, error?: unknown) => void) {
   const sessionId=session.id
   const message = { sessionId,role:'assistant',content:[{type:'text',text}],senderAssistantId:input.assistantId }
   const derivation = evidence?.sources?.length ? { producer:'delivery:workflow',sources:evidence.sources } : undefined
   if (!conversationAnchorWriteAdmissionActive()) return { message:await addSessionMessage({...message,derivation}),version:null }
-  if (!evidence) return null
+  if (!evidence) { onRefusal('missing_evidence'); return null }
   const client = await getPool().connect()
   try {
     await client.query('BEGIN')
     await client.query('SELECT id FROM public.workspaces WHERE id=$1 FOR UPDATE',[input.workspaceId])
     const shared=session.anchorKind==='channel'
     const envelope = await readDeliveryEnvelope(input,sessionId,{client,shared})
-    if (!envelope) { await client.query('ROLLBACK'); return null }
+    if (!envelope) { await client.query('ROLLBACK'); onRefusal('destination_envelope'); return null }
     // The destination pin holds a SHARE lock for its authority proof. Serialize
     // actual sequence allocation with other append owners before writing.
     await client.query('SELECT id FROM public.sessions WHERE id=$1 FOR UPDATE',[sessionId])
@@ -203,7 +211,7 @@ async function persistDeliveryMessage(input: DeliveryAudienceInput, session: Pic
     if (maxSensitivity(floor.sensitivity,envelope.cap)!==envelope.cap
       || floor.compartments.some(label=>!envelope.compartments.includes(label))
       || floor.projectIds.some(project=>!envelope.projects.includes(project))) {
-      await client.query('ROLLBACK'); return null
+      await client.query('ROLLBACK'); onRefusal('destination_floor'); return null
     }
     if (shared) {
       if (envelope.projects.length) {
@@ -218,22 +226,66 @@ async function persistDeliveryMessage(input: DeliveryAudienceInput, session: Pic
       if (!current || !audience.allowed || maxSensitivity(floor.sensitivity,audience.ceiling.clearance)!==audience.ceiling.clearance
         || audience.ceiling.compartments!==null && floor.compartments.some(label=>!audience.ceiling.compartments?.includes(label))
         || audience.ceiling.projectIds!==null && floor.projectIds.some(project=>!audience.ceiling.projectIds?.includes(project))) {
-        await client.query('ROLLBACK'); return null
+        await client.query('ROLLBACK'); onRefusal('shared_audience'); return null
       }
     }
     const scope = { workspaceId:input.workspaceId,userId:hasWorkspaceConversationAudience(envelope.visibility) ? null : input.userId,
       assistantId:null,...floor }
     const saved = await addSessionMessage(derivation ? {...message,derivation,derivationTarget:scope} : {...message,scope},client)
     if ((await client.query('SELECT 1 FROM public.conversation_message_quarantine WHERE message_id=$1',[saved.id])).rows.length) {
-      await client.query('ROLLBACK'); return null
+      await client.query('ROLLBACK'); onRefusal('quarantined'); return null
     }
     await client.query('COMMIT')
     return { message:saved,version:envelope.version }
   } catch(error) {
     await client.query('ROLLBACK')
-    if (error instanceof DerivedScopeError || (error as {code?:string}).code==='42501') return null
+    if (error instanceof DerivedScopeError || (error as {code?:string}).code==='42501') {
+      onRefusal('source_or_write_denied', error)
+      return null
+    }
     throw error
   } finally { client.release() }
+}
+
+async function workflowTelegramRecipientCurrent(input: DeliveryAudienceInput): Promise<boolean> {
+  const linked = await query(`SELECT 1 FROM public.linked_identities
+    WHERE provider='telegram' AND provider_id=$1 AND user_id=$2`, [input.channelId, input.userId])
+  return linked.rowCount === 1
+}
+
+/** Use the native transcript writer for native lineage; the legacy system
+ * writer cannot certify application-field and session-revision ancestry. */
+async function persistWorkflowTelegramDm(input: DeliveryAudienceInput, sessionId: string, text: string, evidence: ScopeEvidence, runId: string) {
+  if (!await workflowTelegramRecipientCurrent(input)) return null
+  const [session, assistant, envelope] = await Promise.all([
+    readSessionById(sessionId), findAssistantById(input.assistantId), readDeliveryEnvelope(input, sessionId),
+  ])
+  if (!session || !assistant || !envelope || envelope.visibility !== 'private_by_kind'
+    || session.anchorKind !== 'none' || session.assistantId !== assistant.id || assistant.workspaceId !== input.workspaceId
+    || session.userId !== input.userId || session.channelId !== input.channelId || session.channelType !== 'telegram'
+    || policyFor(session).deliveryCeiling.ceiling !== 'owner') return null
+  const floor = resolveWriteScope({ evidence })
+  if (maxSensitivity(floor.sensitivity, envelope.cap) !== envelope.cap
+    || floor.compartments.some(label => !envelope.compartments.includes(label))
+    || floor.projectIds.some(project => !envelope.projects.includes(project))) return null
+  const live = await resolveLiveAccessCeilingSystem({ userId: input.userId, assistant, session })
+  return runWithVerifiedReceiverAccess(live, assistant.id, async () => {
+    const { executionContext: execution } = await resolveExecutionContextSystem({
+      userId: input.userId, assistant, session, sessionAuthority: session,
+      credentialCurrent: async () => await workflowTelegramRecipientCurrent(input)
+        && (await readDeliveryEnvelope(input, sessionId))?.version === envelope.version,
+      identity: { kind: 'delegated', actorUserId: input.userId, delegationId: runId, parentCeiling: live },
+      ownership: { kind: 'workspace', workspaceId: input.workspaceId },
+      lifecycle: { sessionId, channelType: 'telegram', channelId: input.channelId, abortSignal: new AbortController().signal },
+    })
+    const accumulator = new ContextScopeAccumulator(evidence)
+    const message = await addSessionMessage({ sessionId, role: 'assistant', content: [{ type: 'text', text }], senderAssistantId: assistant.id,
+      derivation: { producer: 'delivery:workflow', sources: evidence.sources ?? [] },
+      derivationTarget: { workspaceId: input.workspaceId, userId: input.userId, assistantId: null, ...floor },
+      authority: { execution, accumulator },
+    })
+    return { message, version: envelope.version }
+  })
 }
 
 function createDelivery(
@@ -289,17 +341,37 @@ function createDelivery(
     }
 
     let publicationApprovalId: string | undefined
-    const authorizeAudience = (input: DeliveryAudienceInput) => (options.authorizeDeliveryAudience
-      ?? createDeliveryAudienceAuthorizer({ integrationStore: options.integrationStore }))(input)
+    const authoredPublication = publication && !replyToTrigger && !question && !questionResponse ? publication : undefined
+    // Unscoped legacy deliveries have no audience proof to initialize.
+    const authorizeAudience: AuthorizeDeliveryAudience = input => (options.authorizeDeliveryAudience
+      ?? createDeliveryAudienceAuthorizer({
+        integrationStore: options.integrationStore,
+        verifyTelegramWorkflowRecipient: authoredPublication ? workflowTelegramRecipientCurrent : undefined,
+      }))(input)
     const audienceInput: DeliveryAudienceInput = { workspaceId, assistantId, userId, channelType,
       channelId:targetChannelId,channelIntegrationId,recipientType:replyToTrigger?.recipientType,scopeEvidence }
     const refused = { status:'skipped',channelType,reason:'delivery_audience_unverified' } as const
+    // Server-only diagnostics: never log source IDs, output, addresses, or SQL text.
+    const reportRefusal = (stage: 'audience' | 'record' | 'pre_dispatch' | 'publication', diagnostic: string | undefined, error?: unknown) => {
+      if (publication) console.warn('[workflow-delivery] scoped delivery refused', {
+        runId: publication.runId, stepId: publication.stepId, channelType, stage,
+        ...(diagnostic ? { diagnostic } : {}), ...deliveryFailureMetadata(error),
+      })
+    }
     let admittedEvidence = scopeEvidence
     let addressed: { sessionId:string; version:string } | undefined
     const append = async () => {
       const session = await deliverySession(audienceInput)
-      const stored = await persistDeliveryMessage(audienceInput,session,deliverable,admittedEvidence)
-      if (!stored) return false
+      const nativeDm = conversationAnchorWriteAdmissionActive() && authoredPublication && channelType === 'telegram'
+        && /^[1-9]\d*$/.test(targetChannelId) && admittedEvidence?.sources?.length && session.anchorKind !== 'channel'
+      const stored = nativeDm && admittedEvidence
+        ? await persistWorkflowTelegramDm(audienceInput, session.id, deliverable, admittedEvidence, authoredPublication.runId)
+        : await persistDeliveryMessage(audienceInput,session,deliverable,admittedEvidence,
+          (diagnostic, error) => reportRefusal('record', diagnostic, error))
+      if (!stored) {
+        if (nativeDm) reportRefusal('record', 'destination_envelope')
+        return false
+      }
       onPersisted(stored.message.id)
       if (stored.version!==null) addressed = { sessionId:session.id,version:stored.version }
       return true
@@ -307,8 +379,10 @@ function createDelivery(
     const dispatchAllowed = async () => {
       if (!addressed) return true // predecessor or separately consented external publication
       const current = await authorizeAudience(audienceInput)
-      if (!current.allowed) return false
-      return (await readDeliveryEnvelope(audienceInput,addressed.sessionId))?.version===addressed.version
+      if (!current.allowed) { reportRefusal('pre_dispatch', current.diagnostic, current); return false }
+      const unchanged = (await readDeliveryEnvelope(audienceInput,addressed.sessionId))?.version===addressed.version
+      if (!unchanged) reportRefusal('pre_dispatch', 'destination_changed')
+      return unchanged
     }
     const authorizePublication: AuthorizeWorkflowPublication = options.authorizeWorkflowPublication
       ?? (input => createWorkflowPublicationAuthorizer({ integrationStore: options.integrationStore })(input))
@@ -317,7 +391,8 @@ function createDelivery(
       ? { workspaceId, assistantId, userId, channelType, channelId: targetChannelId,
           channelIntegrationId, scopeEvidence, publication } : null
     if (publication && scopeEvidence === undefined) {
-      return { status: 'skipped', channelType, reason: 'delivery_audience_unverified' }
+      reportRefusal('audience', 'missing_evidence')
+      return refused
     }
 
     // Every unattended producer supplies a trusted snapshot, including the
@@ -328,9 +403,9 @@ function createDelivery(
       if (!audience.allowed) {
         const consent = publicationInput ? await authorizePublication(publicationInput) : null
         if (consent?.allowed) publicationApprovalId = consent.approvalId
-        else return {
-          status: 'skipped', channelType, reason: 'delivery_audience_unverified',
-          ...(audience.detail ? { detail: audience.detail } : {}),
+        else {
+          reportRefusal('audience', audience.diagnostic, audience)
+          return { ...refused, ...(audience.detail ? { detail: audience.detail } : {}) }
         }
       } else admittedEvidence = audience.evidence ?? scopeEvidence
     }
@@ -466,7 +541,7 @@ function createDelivery(
             // authority immediately before the provider call inside that boundary.
             const dispatch = options.dispatchWorkflowPublication ?? createWorkflowPublicationDispatcher({ integrationStore: options.integrationStore })
             const result = await dispatch(publicationInput, publicationApprovalId, send)
-            if (!result.allowed) return { status: 'skipped', channelType, reason: 'delivery_audience_unverified' }
+            if (!result.allowed) { reportRefusal('publication', 'approval_not_current'); return refused }
             tgMessageId = result.messageId
           } else {
             if (!await dispatchAllowed()) return refused

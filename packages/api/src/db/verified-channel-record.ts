@@ -28,7 +28,11 @@ export type ChannelRecordEnvelope = {
   compartments: string[]
   projects: string[]
 }
-export type ChannelRecordPublication = { address: ChannelRecordAddress; version: string }
+export type ChannelRecordPublication = {
+  address: ChannelRecordAddress
+  version: string
+  visibility?: ChannelRecordEnvelope['visibility']
+}
 const verifiedSelections = new WeakMap<ExecutionContext,ChannelRecordPublication>()
 
 /** The ingress binds the exact record to its original verified execution. */
@@ -54,14 +58,33 @@ const envelopeSchema = z.object({version:z.string().regex(/^[1-9][0-9]*$/),
   visibility:z.enum(['workspace','configured_private','private_by_kind']),cap:z.enum(['public','internal','confidential']),
   compartments:z.array(z.string()),projects:z.array(z.string().uuid())}).strict()
 
-export async function pinVerifiedChannelPublication(client: Pick<ClientBase,'query'>, binding: ChannelRecordPublication, token: string) {
+const recipientSettings = ['app.v2_assistant_id', 'app.v2_context_department', 'app.v2_binding', 'app.v2_cap']
+
+export async function pinVerifiedChannelPublication(client: Pick<ClientBase,'query'>, binding: ChannelRecordPublication, token: string,
+  mode: 'ingress' | 'native_reply' = 'ingress') {
   const {address,version}=binding
   try {
+    const privateRecipient = mode === 'native_reply' && address.member && !address.room && binding.visibility === 'private_by_kind'
+      && address.session.channelType === 'telegram' && /^[1-9]\d*$/.test(address.session.channelId)
+    // The pin checks whether the verified member can receive in their own DM,
+    // not whether the assistant is cleared for the entire retained transcript.
+    // Only this metadata check uses the recipient's grants. The actor, bot
+    // route, lease, exact version and live membership are still checked by SQL.
+    const prior = privateRecipient ? (await client.query<{ settings: string[] }>(`SELECT ARRAY(
+      SELECT coalesce(current_setting(name, true), '') FROM unnest($1::text[]) WITH ORDINALITY AS setting(name, ordinal)
+      ORDER BY ordinal) AS settings`, [recipientSettings])).rows[0]?.settings : undefined
+    if (privateRecipient && prior?.length !== recipientSettings.length) throw new DerivedScopeError('scope_source_changed')
+    const setSettings = (values: string[]) => client.query(`SELECT set_config(setting.name, setting.value, true)
+      FROM unnest($1::text[], $2::text[]) AS setting(name, value)`, [recipientSettings, values])
+    if (prior) await setSettings(prior.map(() => ''))
     const value=(await client.query<{ value:unknown }>(`SELECT public.pin_verified_channel_conversation_append(
       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) AS value`,[address.workspaceId,address.session.id,address.userId,address.assistantId,
       address.session.channelType,address.session.channelId,address.member,address.room,version,token,address.integrationId??null])).rows[0]?.value
+    // A rejected SQL call aborts the transaction; rollback also clears these
+    // settings. On success restore the original scope before publishing content.
+    if (prior) await setSettings(prior)
     const floor=envelopeSchema.parse(value)
-    if(floor.version!==version)throw new DerivedScopeError('scope_source_changed')
+    if(floor.version!==version || privateRecipient && floor.visibility!=='private_by_kind')throw new DerivedScopeError('scope_source_changed')
     return floor
   } catch(error) {
     if((error as {code?:string;message?:string}).code==='42501'&&(error as Error).message==='conversation_access_denied')

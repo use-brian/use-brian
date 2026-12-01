@@ -14,6 +14,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('../../db/sessions.js', () => ({
   findOrCreateSession: vi.fn(async () => ({ id: 'sess-1' })),
   addSessionMessage: vi.fn(async () => ({})),
+  findSessionByChannel: vi.fn(async () => null),
+  readSessionById: vi.fn(async () => null),
 }))
 vi.mock('../../db/client.js', () => ({
   query: vi.fn(async () => ({ rows: [] })),
@@ -536,6 +538,23 @@ describe('[COMP:workflow/channel-delivery] explicit prepared-output publication'
     }))
     expect(createTelegramAdapter).toHaveBeenLastCalledWith({ token: 'selected-token', strictTopic: true })
     expect(sendMessage).toHaveBeenCalledWith('-100123:topic:7', { text: 'per-person update', format: 'markdown', actions: undefined }, undefined)
+  })
+  it('logs a scoped refusal without including the address, output, or raw cause', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const outcome = await createWorkflowChannelDelivery({ integrationStore,
+        authorizeDeliveryAudience: async () => ({ allowed: false, reason: 'delivery_audience_unverified',
+          diagnostic: 'verification_error', verificationPhase: 'current_source', verificationSqlstateClass: '42' }),
+        authorizeWorkflowPublication: async () => ({ allowed: false }),
+      })(params())
+      expect(outcome).toEqual({ status: 'skipped', channelType: 'telegram', reason: 'delivery_audience_unverified' })
+      expect(warning).toHaveBeenCalledWith('[workflow-delivery] scoped delivery refused', {
+        runId: 'run', stepId: 'remind', channelType: 'telegram', stage: 'audience',
+        diagnostic: 'verification_error', verificationPhase: 'current_source', verificationSqlstateClass: '42',
+      })
+      expect(addSessionMessage).not.toHaveBeenCalled()
+      expect(sendMessage).not.toHaveBeenCalled()
+    } finally { warning.mockRestore() }
   })
   it('does not send after publication consent is revoked during preparation', async () => {
     const authorizeWorkflowPublication = vi.fn()

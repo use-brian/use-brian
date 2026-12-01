@@ -684,7 +684,33 @@ export type UpdateWorkflowInput = {
   lifecycleState?: "active";
   /** Recapture authoring authority from current access (legacy recovery). */
   confirmAuthority?: true;
+  reviewId?: string;
+  payloadHash?: string;
+  expectedPolicyRevision?: string;
 };
+
+export type WorkflowScheduleReview = {
+  reviewId: string;
+  payloadHash: string;
+  policyRevision: string;
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+};
+
+export async function prepareWorkflowScheduleReview(workflowId: string, input: UpdateWorkflowInput): Promise<
+  { ok: true; review: WorkflowScheduleReview } | { ok: false; error: string }
+> {
+  const res = await authFetch(`${API_URL}/api/workflows/${encodeURIComponent(workflowId)}/schedule-review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    return { ok: false, error: body.error ?? `HTTP ${res.status}` };
+  }
+  return { ok: true, review: (await res.json()) as WorkflowScheduleReview };
+}
 
 export type UpdateWorkflowResult =
   | { ok: true; workflow: WorkflowFull; warnings?: WorkflowIssue[] }

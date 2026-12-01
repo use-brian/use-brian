@@ -232,8 +232,8 @@ async function restFixture(mode: 'simple' | 'departments' = 'simple') {
   const body = { workspaceId: f.w, name: 'REST authored', definition: f.params.definition }
   const post = (patch = {}, verified = true, bearer = token) => request(mount(verified)).post('/api/workflows').set('Authorization', `Bearer ${bearer}`).send({ ...body, ...patch })
   const count = async () => (await pool.query('SELECT count(*)::int AS n FROM workflows WHERE workspace_id=$1', [f.w])).rows[0].n
-  const patch = (id: string, body: Record<string, unknown>) => request(mount(true)).patch(`/api/workflows/${id}`).set('Authorization', `Bearer ${token}`).send(body)
-  const prepare = (id: string, body: Record<string, unknown>) => request(mount(true)).post(`/api/workflows/${id}/schedule-review`).set('Authorization', `Bearer ${token}`).send(body)
+  const patch = (id: string, body: Record<string, unknown>, bearer = token) => request(mount(true)).patch(`/api/workflows/${id}`).set('Authorization', `Bearer ${bearer}`).send(body)
+  const prepare = (id: string, body: Record<string, unknown>, bearer = token) => request(mount(true)).post(`/api/workflows/${id}/schedule-review`).set('Authorization', `Bearer ${bearer}`).send(body)
   return { ...f, store, post, patch, prepare, token, secret, session: session!, legacyCapture, jobCreate, count }
 }
 
@@ -666,6 +666,39 @@ describe('authenticated workflow REST authoring (real JWT + PostgreSQL)', () => 
     expect(replay.body.trigger).toEqual(edit.trigger)
     const [job] = await createDbJobStore().listFiringJobsForWorkflowSystem(created.body.id)
     expect(job).toBeDefined()
+  })
+  it('replaces the prior author’s firing row when the owner approves a schedule edit', async () => {
+    const f = await restFixture()
+    const trigger = { kind: 'schedule', schedule: { type: 'once', datetime: '2099-01-01T00:00:00Z' } }
+    const created = await f.post({ trigger })
+    expect(created.status).toBe(201)
+    const id = created.body.id
+    const unrelated = await f.post({ name: 'Unrelated workflow', trigger })
+    expect(unrelated.status).toBe(201)
+    const jobs = createDbJobStore()
+    const [old] = await jobs.listFiringJobsForWorkflowSystem(id)
+    const [other] = await jobs.listFiringJobsForWorkflowSystem(unrelated.body.id)
+    expect(old).toMatchObject({ userId: f.member, enabled: true })
+
+    const ownerSession = await authSessionStore.create(f.owner, { deviceLabel: 'owner fixture', userAgent: null, ipAddress: null })
+    const bearer = createTokens(f.owner, f.secret, ownerSession!).accessToken
+    const edit = { trigger: { ...trigger, schedule: { ...trigger.schedule, datetime: '2099-02-01T00:00:00Z' } } }
+    const review = await f.prepare(id, edit, bearer)
+    expect(review.status).toBe(200)
+    expect(review.body.after.schedule_authoring_user_id).toBe(f.owner)
+    const patch = { ...edit, reviewId: review.body.reviewId, payloadHash: review.body.payloadHash }
+    expect((await f.patch(id, patch)).status).toBe(409)
+    const applied = await f.patch(id, patch, bearer)
+    expect(applied.body.error).toBeUndefined()
+    expect(applied.status).toBe(200)
+    expect(applied.body.createdBy).toBe(f.member)
+    expect((await f.patch(id, patch, bearer)).status).toBe(200)
+
+    const firing = await jobs.listFiringJobsForWorkflowSystem(id)
+    expect(firing).toHaveLength(1)
+    expect(firing[0]).toMatchObject({ userId: f.owner, enabled: true, schedule: edit.trigger.schedule })
+    expect(firing[0].id).not.toBe(old.id)
+    expect((await jobs.listFiringJobsForWorkflowSystem(unrelated.body.id)).map(job => job.id)).toEqual([other.id])
   })
   it('scheduled General retains old explicit null when mode and primary defaults change', async () => {
     const f = await restFixture('departments')

@@ -275,11 +275,16 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (841 entries, `8365_msgraph_archive_subscriptions.sql`).
+head (842 entries, `8366_workflow_schedule_review_firing_rows.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8365 classification successor; it never adopts
+roster through the registered 8366 classification successor; it never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
+
+Migration 8366 authenticates the workflow firing-row retirement function and
+its trigger. Restore suspends the trigger while replaying workflow rows. The
+migration runner recognizes the earlier `8364_workflow_schedule_review_firing_rows.sql`
+receipt without reapplying the DDL.
 
 Migration 8362 authenticates the Page receipt checks for an owner writing to a personal Chat.
 Its portable roster advances the ledger and retains the existing table and trigger classifications.

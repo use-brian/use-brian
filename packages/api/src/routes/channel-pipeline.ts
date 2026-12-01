@@ -1345,7 +1345,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     return current && (!recentTextSelection || await recentTextSelection.isCurrent())
   }
   const channelWrite = !params.recording && recordAddress && recordEnvelope && verifiedChannelPublicationActive()
-    ? {address:recordAddress,version:recordEnvelope.version} : undefined
+    ? {address:recordAddress,version:recordEnvelope.version,visibility:recordEnvelope.visibility} : undefined
   const memberMode = assistant.workspaceId === null
     ? undefined
     : senderWorkspaceRole === null

@@ -4,6 +4,7 @@
  * both names lets old and new releases safely skip the same migration.
  */
 const migrationRenames = [
+  ['8364_workflow_schedule_review_firing_rows.sql', '8366_workflow_schedule_review_firing_rows.sql'],
   ['8355_conversation_lineage_dispatch.sql', '8359_conversation_lineage_dispatch.sql'],
   ['8354_office_observation_content_identity.sql', '8358_office_observation_content_identity.sql'],
   ['393_chat_message_archive.sql', '405_chat_message_archive.sql'],
