@@ -60,7 +60,9 @@ import {
   listWorkspaceChannelOptions,
   listWorkspaceSlackChannels,
   runWorkflowNow,
+  prepareWorkflowScheduleReview,
   updateWorkflow,
+  type UpdateWorkflowInput,
   type ChannelDestination,
   type SlackChannelOption,
   type WorkspaceChannelOption,
@@ -630,6 +632,27 @@ export default function WorkflowDetailPage({
     adoptServerRow(result.workflow);
   };
 
+  const saveWithScheduleReview = async (patch: UpdateWorkflowInput): Promise<Awaited<ReturnType<typeof updateWorkflow>> | null> => {
+    const result = await updateWorkflow(workflow.id, patch);
+    if (result.ok || !["workflow_schedule_review_required", "workflow_schedule_reapproval_required"].includes(result.error)) return result;
+    const prepared = await prepareWorkflowScheduleReview(workflow.id, patch);
+    if (!prepared.ok) return prepared;
+    const { reviewId, payloadHash, policyRevision, before, after } = prepared.review;
+    const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+    const changed = keys.filter(key => JSON.stringify(before[key]) !== JSON.stringify(after[key]));
+    const reviewShape = (shape: Record<string, unknown>) => Object.fromEntries(changed.map(key => [key, shape[key] ?? null]));
+    const approved = await confirmDialog({
+      title: t.workflowPage.builder.scheduleReviewTitle,
+      description: t.workflowPage.builder.scheduleReviewDescription,
+      confirmLabel: t.workflowPage.builder.scheduleReviewConfirm,
+      content: <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all rounded bg-muted p-2 text-xs">{JSON.stringify({
+        before: reviewShape(before), after: reviewShape(after),
+      }, null, 2)}</pre>,
+    });
+    if (!approved) return null;
+    return updateWorkflow(workflow.id, { ...patch, reviewId, payloadHash, expectedPolicyRevision: policyRevision });
+  };
+
   const onSave = async () => {
     if (!draft) return;
     setError(null);
@@ -658,16 +681,24 @@ export default function WorkflowDetailPage({
       } catch {setError(t.routineIntake.unavailable);} finally {setSaving(false);}
       return;
     }
-    const result = await updateWorkflow(workflow.id, {
-      name: draft.name,
-      description: draft.description,
-      definition,
-      enabled: draft.enabled,
-      trigger: draft.trigger,
-      contextGroupId: draft.contextGroupId,
-      contextProjectId: draft.contextProjectId,
-    });
-    setSaving(false);
+    let result: Awaited<ReturnType<typeof saveWithScheduleReview>>;
+    try {
+      result = await saveWithScheduleReview({
+        name: draft.name,
+        description: draft.description,
+        definition,
+        enabled: draft.enabled,
+        trigger: draft.trigger,
+        contextGroupId: draft.contextGroupId,
+        contextProjectId: draft.contextProjectId,
+      });
+    } catch {
+      setError(t.workflowPage.builder.saveFail);
+      return;
+    } finally {
+      setSaving(false);
+    }
+    if (!result) return;
     if (!result.ok) {
       setError(result.error || t.workflowPage.builder.saveFail);
       const next = result.issues ?? [];
