@@ -345,7 +345,7 @@ async function publishNativeMessageBatch(input:NativeSessionMessageBatchInput,cl
   if(authority.execution!==execution||authority.accumulator!==accumulator)throw new DerivedScopeError('scope_source_changed')
   const annotation=assertSessionMessagePublicationFrame(db,authority)
   if(values.length===0&&!annotation)return []
-  const channelFloor=channelRecord&&await pinVerifiedChannelPublication(db,channelRecord,publication!.turnToken!)
+  const channelFloor=channelRecord&&await pinVerifiedChannelPublication(db,channelRecord,publication!.turnToken!,'native_reply')
   let result:unknown,completionResult:unknown
   const publicationCall=operationDescriptor?'publish_native_session_message_batch($1,$2,$3,$4,$5,$6,$7)'
     :'publish_native_session_message_batch($1,$2,$3,$4,$5,$6)'
