@@ -594,9 +594,13 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       const receiverBinding = params.contextGroupId !== undefined || params.contextProjectId !== undefined
         ? { contextGroupId: params.contextGroupId ?? null, contextProjectId: params.contextProjectId ?? null }
         : undefined
-      const receiverStarting = intersectAccessCeilings(starting, await resolveLiveAccessCeilingSystem({
+      const receiverLive = await resolveLiveAccessCeilingSystem({
         userId: starting.userId, assistant: receiver, workspaceId: receiver.workspaceId, key: receiverBinding,
-      }))
+      })
+      // The intersection preserves the first Department grant's assistant ID.
+      // Bind the SQL recheck to the verified receiver, while retaining the
+      // caller's ceiling as an upper bound and its separate live lease.
+      const receiverStarting = intersectAccessCeilings(receiverLive, starting)
       const validateReceiverEvidence = (evidence: NonNullable<CalleeQueryParams['callerScopeEvidence']>, ceiling: typeof receiverStarting) => {
         if (!receiver.workspaceId || !evidence.sources?.some(isConversationEvidenceRoot)) {
           return validateCallerScopeEvidence(evidence, ceiling)

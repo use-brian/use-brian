@@ -715,8 +715,20 @@ describe.sequential('[COMP:api/application-persistence] actual transcript persis
     expect(await independent.independentlyAuthorized()).toBe(true)
   })
 
-  it.each(['memory','session_context_revision'] as const)('carries actual caller %s through a delegated consult and canonical transcript',async(resourceKind)=>{
-    fixture=await persistentContextFixture();const f=fixture,parent=await f.execution(f.firstId)
+  it.each([
+    {resourceKind:'memory', distinctReceiver:false},
+    {resourceKind:'session_context_revision', distinctReceiver:false},
+    {resourceKind:'session_context_revision', distinctReceiver:true},
+  ] as const)('carries actual caller $resourceKind through a delegated consult (distinct receiver: $distinctReceiver)',async({resourceKind,distinctReceiver})=>{
+    fixture=await persistentContextFixture();const f=fixture
+    let receiverId=f.assistantId
+    if(distinctReceiver){
+      await f.pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1',[f.workspaceId])
+      receiverId=randomUUID()
+      await f.pool.query(`INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance)
+        VALUES($1,'Fictional receiving assistant',$2,$3,'standard','internal')`,[receiverId,f.ownerId,f.workspaceId])
+    }
+    const parent=await f.execution(f.firstId)
     const memory=await createMemory({workspaceId:f.workspaceId,userId:f.firstId,assistantId:f.assistantId,createdByUserId:f.firstId,summary:'Fictional private caller evidence',sensitivity:'internal'})
     const snapshot=(await f.pool.query<{source:ScopeSource & {held:boolean}}>("SELECT read_scope_source($1,'memory',$2) AS source",[f.workspaceId,memory.id])).rows[0].source
     expect(snapshot.held).toBe(false)
@@ -736,7 +748,8 @@ describe.sequential('[COMP:api/application-persistence] actual transcript persis
     const provider:LLMProvider={name:'fixture',models:[proModel],stream:answer,createSession(options){return{send:()=>answer({model:options.model,systemPrompt:options.systemPrompt,messages:[]})}}}
     const returned:ScopeEvidence[]=[],execute=createCalleeExecutor({provider,tools:new Map(),memoryStore:createDbMemoryStore(),capabilityStore:createDbCapabilityStore()})
     const invocation:Parameters<typeof execute>[0]={callerUserId:f.firstId,callerAssistantId:f.assistantId,callerAccessCeiling:parent.security.ceiling,
-      callerScopeEvidence:{sources:[source]},onScopeEvidence:evidence=>{returned.push(evidence)},calleeAssistantId:f.assistantId,
+      callerScopeEvidence:{sources:[source]},onScopeEvidence:evidence=>{returned.push(evidence)},calleeAssistantId:receiverId,
+      ...(distinctReceiver?{callerChannelType:'workflow',workflowRunId:randomUUID()}:{}),
       expectedWorkspaceId:f.workspaceId,callerSessionId:f.session.id,question:memory.summary}
     expect(await execute(invocation)).toBe('Fictional private consult result')
     expect(returned).toContainEqual(expect.objectContaining({sources:expect.arrayContaining([source])}))
