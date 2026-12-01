@@ -62,7 +62,12 @@ describe.sequential('[COMP:api/application-auth] [COMP:api/application-managemen
   expect((await pool.query('SELECT 1 FROM workspaces WHERE owner_user_id=$1',[portal.id])).rowCount).toBe(0)
   parentId=await grant(portal.id,{kind:'ids',ids:[ownId]},['read','query','history','patch','command:record_patch'])
   await grant(portal.id,{kind:'self'},['read','query','create','patch','command:record_create','command:record_patch'])
-  const review=await consent(flow.signed);expect(review.qualified).toBe(true)
+  const response=await request(http).get(base()+'/consent').query({req:flow.signed}).set('Authorization','Bearer '+portal.nativeToken).set('Origin','https://host.example')
+  expect(response.status).toBe(200)
+  expect(response.body.account).toMatchObject({id:portal.id,email:emails[0]})
+  expect(response.body.workspaces).toEqual([{id:workspaceId,name:'Fictional portal workspace',iconUrl:null,iconSeed:0}])
+  expect(response.body.clientName).toBe('Fictional customer portal')
+  const review=response.body.application;expect(review.qualified).toBe(true)
   const issued=await exchange(flow,review);token=issued.access_token;refreshToken=issued.refresh_token
   const client=sdk();expect(await client.get(typeKey,ownId)).toMatchObject({values:{description:{value:'Own permitted request'}}})
   expect((await client.get(typeKey,ownId)).values).not.toHaveProperty('privateCost')
