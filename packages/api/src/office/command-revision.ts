@@ -19,6 +19,7 @@ import {
   type OfficeArtifactSnapshot,
   type OfficeCommand,
 } from '@use-brian/office-model'
+import { responseText } from './model-generation-helpers.js'
 
 // Derive payload keys from the validator so new operations cannot silently
 // become names-only capabilities in the model's contract.
@@ -39,10 +40,6 @@ Source objects have id, but updateText, deleteObject and setObjectProperty ident
 
 The supplied target IDs are the user's authority boundary. Change only selected content and the owning section, slide, or worksheet structure needed by the explicit instruction. Never change stable IDs, artifact/workspace identity, schema/capability versions, locks, resources, or unrelated content. Never invent a resource. Existing resource IDs may be retained by supported inserted objects. Use canonical JSON shapes copied from the context. Preserve every fact, name, amount, date, identifier, term, and commitment unless the instruction explicitly changes it. Use the smallest command set that completes the instruction. Do not return a no-op.
 For appendSpreadsheetRecords select a table or its worksheet explicitly. Supply sheetId, tableId, optional prototypeRow (an existing data row; default last data row), and records keyed by stringified numeric table column IDs, each value {valueType,value}. Supply every input column; omit formula columns. Never use setObjectProperty to change tables or table headers. Totals rows, structured references, collisions and locks are unsupported. Context includes table refs, column IDs and prototype cells.`
-
-function responseText(response: { content: Array<{ type: string; text?: string }> }): string {
-  return response.content.map((block) => block.type === 'text' ? block.text ?? '' : '').join('').trim()
-}
 
 function parseJsonObject(raw: string): unknown {
   const cleaned = raw.replace(/^```(?:json)?\s*|\s*```$/g, '').trim()

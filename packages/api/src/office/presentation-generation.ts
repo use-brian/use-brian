@@ -22,6 +22,7 @@ import {
   type PresentationObject,
   type PresentationSnapshot,
 } from '@use-brian/office-model'
+import { parseJsonObject, responseText, withBrandVoice } from './model-generation-helpers.js'
 
 const TEXT_FIELD_TYPES = new Set<OfficeTemplateField['type']>(['plainText', 'richText', 'bulletList', 'date', 'number'])
 const MAX_FIT_ATTEMPTS = 3
@@ -69,17 +70,6 @@ type MaterializedPresentation = {
   readabilityExemptIds: string[]
   eligibleTargetIds?: string[]
   lockedTargetIds?: string[]
-}
-
-function responseText(response: { content: Array<{ type: string; text?: string }> }): string {
-  return response.content.map((block) => block.type === 'text' ? block.text ?? '' : '').join('').trim()
-}
-
-function parseJsonObject(raw: string): unknown {
-  const cleaned = raw.replace(/^```(?:json)?\s*|\s*```$/g, '').trim()
-  const match = cleaned.match(/\{[\s\S]*\}/)
-  if (!match) throw new Error('Office model response did not contain JSON')
-  return JSON.parse(match[0])
 }
 
 function planValidationDiagnostics(cause: unknown): Array<Record<string, unknown>> {
@@ -388,23 +378,6 @@ export function materializeOfficeTemplateBundleForGeneration(input: unknown, ide
   })
 }
 
-
-/**
- * Append the brand voice fragment to a generation system prompt.
- *
- * Office generation builds its own prompts and never routes through
- * `buildFullSystemPrompt`, so the `# Brand` L1 block never reached it — the
- * assistant honoured the brand voice in chat and ignored it when generating
- * the company's documents. This is the seam that closes that.
- *
- * Appended AFTER the format and factual rules, and the fragment says so
- * itself: a voice instruction must never be able to talk the model out of the
- * JSON shape or the never-invent-a-fact rules those prompts exist to enforce.
- */
-function withBrandVoice(systemPrompt: string, brandVoice?: string | null): string {
-  const fragment = brandVoice?.trim()
-  return fragment ? `${systemPrompt}\n\n${fragment}` : systemPrompt
-}
 
 export async function generatePresentationFromTemplate(params: {
   /** Production delegates the remaining bounded fit budget to the pipeline. */

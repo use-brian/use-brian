@@ -17,6 +17,7 @@ import {
   type SpreadsheetCell,
   type SpreadsheetSnapshot,
 } from '@use-brian/office-model'
+import { parseJsonObject, responseText, withBrandVoice } from './model-generation-helpers.js'
 
 const SpreadsheetValueSchema = z.discriminatedUnion('valueType', [
   z.object({ valueType: z.literal('blank'), value: z.null() }).strict(),
@@ -56,17 +57,6 @@ const GENERATION_SYSTEM_PROMPT = `You fill an admitted company spreadsheet templ
 
 const REVISION_SYSTEM_PROMPT = `You revise only the selected literal cells in a professional company spreadsheet. The bounded workbook context is read-only and exists only so you can preserve meaning and calculations. Preserve every fact, name, amount, date, identifier, term, and every unselected cell unless the instruction explicitly changes it. Return one JSON object and nothing else with this exact shape: {"replacements":[{"targetId":"uuid","valueType":"string|number|boolean|date|blank","value":"..."}]}. Include every supplied target exactly once and no other target. Use number with a JSON number; for percentage-formatted cells use the decimal fraction (10% is 0.1). Use date with a full ISO-8601 UTC timestamp. Use blank with null.`
 const IMAGE_REVISION_SYSTEM_PROMPT = `You edit only one selected embedded image in a professional spreadsheet. Return one JSON object and nothing else with this exact shape: {"targetId":"uuid","from":{"row":0,"column":0},"to":{"row":1,"column":1},"altText":"description","decorative":false}. Row and column positions are fractional zero-based cell coordinates. Keep targetId unchanged. The extent must have positive width and height and remain within row 1048576 and column 16384. Change only fields required by the instruction. If decorative is true, altText must be empty. You cannot replace, crop, regenerate, or inspect bitmap pixels.`
-
-function responseText(response: { content: Array<{ type: string; text?: string }> }): string {
-  return response.content.map((block) => block.type === 'text' ? block.text ?? '' : '').join('').trim()
-}
-
-function parseJsonObject(raw: string): unknown {
-  const cleaned = raw.replace(/^```(?:json)?\s*|\s*```$/g, '').trim()
-  const match = cleaned.match(/\{[\s\S]*\}/)
-  if (!match) throw new Error('Office model response did not contain JSON')
-  return JSON.parse(match[0])
-}
 
 function placeholdersInText(text: string): string[] {
   return [...text.matchAll(SPREADSHEET_PLACEHOLDER)].map((match) => match[1]!)
@@ -192,23 +182,6 @@ function normalizeReplacement(valueType: string | undefined, value: SpreadsheetC
   return SpreadsheetValueSchema.parse({ valueType: normalized, value })
 }
 
-
-/**
- * Append the brand voice fragment to a generation system prompt.
- *
- * Office generation builds its own prompts and never routes through
- * `buildFullSystemPrompt`, so the `# Brand` L1 block never reached it — the
- * assistant honoured the brand voice in chat and ignored it when generating
- * the company's documents. This is the seam that closes that.
- *
- * Appended AFTER the format and factual rules, and the fragment says so
- * itself: a voice instruction must never be able to talk the model out of the
- * JSON shape or the never-invent-a-fact rules those prompts exist to enforce.
- */
-function withBrandVoice(systemPrompt: string, brandVoice?: string | null): string {
-  const fragment = brandVoice?.trim()
-  return fragment ? `${systemPrompt}\n\n${fragment}` : systemPrompt
-}
 
 function spreadsheetResponseSchema(template: OfficeTemplateBundle, placeholders: string[]): Record<string, unknown> {
   const fields = new Map(template.fields.map(field => [field.name, field]));
