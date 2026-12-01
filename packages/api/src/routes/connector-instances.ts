@@ -217,7 +217,7 @@ export function workspaceConnectorInstanceRoutes(opts: ConnectorInstanceRouteOpt
     if (!gate) return
     try {
       const workspaceId = (req.params as Record<string, string>).workspaceId
-      const { policies } = await lifecycle.listWorkspaceToolPolicies({
+      const { policies, governanceId } = await lifecycle.listWorkspaceToolPolicies({
         userId: gate.userId,
         workspaceId,
         target: { kind: 'instance', instanceId: gate.instance.id, provider: gate.instance.provider },
@@ -233,7 +233,23 @@ export function workspaceConnectorInstanceRoutes(opts: ConnectorInstanceRouteOpt
         description: string
         classification: 'read' | 'write' | 'destructive' | 'unknown'
       }> = []
-      if (gate.instance.custom && gate.instance.url) {
+      if (gate.instance.provider === 'cli' && gate.instance.connected) {
+        const credentials = await opts.connectorInstanceStore.getAuthCredentials(gate.userId, gate.instance.id)
+        if (credentials?.type !== 'cli') {
+          res.status(409).json({ error: 'CLI connector credentials are missing or invalid' })
+          return
+        }
+        const { discoverCliServer } = await import('../mcp/cli-transport.js')
+        const { config, label } = gate.instance
+        const server = await discoverCliServer({
+          binaryPath: credentials.binaryPath,
+          args: credentials.args,
+          env: config?.env as Record<string, string> | undefined,
+          cwd: typeof config?.cwd === 'string' ? config.cwd : undefined,
+          timeoutMs: typeof config?.timeoutMs === 'number' ? config.timeoutMs : undefined,
+        }, label)
+        tools = await lifecycle.projectToolInventory({ userId: gate.userId, serverName: governanceId, tools: server.tools })
+      } else if (gate.instance.custom && gate.instance.url && gate.instance.provider !== 'cli') {
         const credentials = await opts.connectorInstanceStore.getAuthCredentials(gate.userId, gate.instance.id)
         const { discoverMcpServer } = await import('../mcp/client.js')
         const server = await discoverMcpServer(
