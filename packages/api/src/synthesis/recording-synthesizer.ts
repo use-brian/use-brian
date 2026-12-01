@@ -10,7 +10,8 @@
 
 import { createCrmTools } from '@use-brian/core/crm/tools.js'
 import type { CrmStore } from '@use-brian/core/crm/types.js'
-import { createDocTools, type DocPageStore } from '@use-brian/core/doc/tools.js'
+import type { DocPageStore } from '@use-brian/core/doc/tools.js'
+import { anchoredDocTools } from './synthesizer-tools.js'
 import type { Embedder } from '@use-brian/core/embeddings/embedder.js'
 import { createMemoryTools } from '@use-brian/core/memory/tools.js'
 import type { MemoryStore } from '@use-brian/core/memory/types.js'
@@ -255,20 +256,7 @@ export function createRecordingSynthesizer(deps: RecordingSynthesizerDeps): Reco
     // 3. Doc-write tools, pinned to the brief page at build time (patchPage targets
     //    `anchorPageId`). `renderPage` is excluded — it mints a NEW draft, which
     //    would orphan the page-first brief; the model authors via patchPage.
-    const buildDocTools = (anchorPageId: string): Map<string, Tool> => {
-      const docToolset = createDocTools({
-        savedViewStore: deps.savedViewStore,
-        docPageStore: deps.docPageStore,
-        taskStore: deps.taskStore,
-        crmStore: deps.crmStore,
-        workflowRunStore: deps.workflowRunStore,
-        workspaceDirectory: deps.workspaceDirectory,
-        anchorPageId,
-      })
-      return new Map<string, Tool>(
-        Object.entries(docToolset).filter(([name]) => name !== 'renderPage'),
-      )
-    }
+    const buildDocTools = anchoredDocTools(deps)
 
     // Brain-write tools — write `source='extracted'`, so they surface in
     // Brain Reviews, back-edged to the recording's Episode (recordingId IS

@@ -17,14 +17,12 @@
 //
 // See docs/architecture/brain/structural-synthesis.md → "The three fill modes".
 
-import { createCrmTools } from '@use-brian/core/crm/tools.js'
+import { anchoredDocTools, draftBrainWrites } from './synthesizer-tools.js'
 import type { CrmStore } from '@use-brian/core/crm/types.js'
-import { createDocTools, type DocPageStore } from '@use-brian/core/doc/tools.js'
+import type { DocPageStore } from '@use-brian/core/doc/tools.js'
 import type { Embedder } from '@use-brian/core/embeddings/embedder.js'
-import { createMemoryTools } from '@use-brian/core/memory/tools.js'
 import type { MemoryStore } from '@use-brian/core/memory/types.js'
 import { loadBuiltinSkills } from '@use-brian/core/skills/loader.js'
-import { createTaskTools } from '@use-brian/core/tasks/tools.js'
 import type { TaskStore } from '@use-brian/core/tasks/types.js'
 import type { SavedViewStore } from '@use-brian/core/views/types.js'
 import type { WorkflowRunStore } from '@use-brian/core/workflow/types.js'
@@ -32,7 +30,6 @@ import type { WorkspaceDirectoryStore } from '@use-brian/core/workspace/types.js
 import type { UsageStore } from '@use-brian/agent-runtime/billing/cost-tracker.js'
 import type { LLMProvider, TokenUsage } from '@use-brian/agent-runtime/providers/types.js'
 import type { Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
-import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { createBrainSourceTool } from './brain-source-tool.js'
 import {
   createRecordPageProjector,
@@ -201,38 +198,8 @@ export function createGenerateSynthesizer(deps: GenerateSynthesizerDeps): Genera
 
     // 3. Doc-write tools, pinned to the brief page at build time. `renderPage`
     //    is excluded — it mints a NEW draft, orphaning the page-first brief.
-    const buildDocTools = (anchorPageId: string): Map<string, Tool> => {
-      const docToolset = createDocTools({
-        savedViewStore: deps.savedViewStore,
-        docPageStore: deps.docPageStore,
-        taskStore: deps.taskStore,
-        crmStore: deps.crmStore,
-        workflowRunStore: deps.workflowRunStore,
-        workspaceDirectory: deps.workspaceDirectory,
-        anchorPageId,
-      })
-      return new Map<string, Tool>(
-        Object.entries(docToolset).filter(([name]) => name !== 'renderPage'),
-      )
-    }
-
-    // Brain-write tools — write `source='extracted'`, so they surface in Brain Reviews.
-    const crm = createCrmTools(deps.crmStore, { writeSource: 'extracted' })
-    const tasks = createTaskTools(deps.taskStore, { writeSource: 'extracted' })
-    const brainWriteTools = new Map<string, Tool>([
-      ['saveCompany', crm.saveCompany],
-      ['saveContact', crm.saveContact],
-      ['saveDeal', crm.saveDeal],
-      ['saveTask', tasks.saveTask],
-    ])
-    // Blueprint-directed memories (capture: ['memory']). No provenance Episode
-    // exists for a brain draft / research gather, so the write carries
-    // source='extracted' with no episode anchor (it still lands in the brain
-    // inbox via its source filter).
-    if (deps.memoryStore) {
-      const memory = createMemoryTools(deps.memoryStore, { writeSource: 'extracted' })
-      brainWriteTools.set('saveMemory', memory.saveMemory)
-    }
+    const buildDocTools = anchoredDocTools(deps)
+    const brainWriteTools = draftBrainWrites(deps)
 
     // 4. Run. Page-first + idempotent on the (workspace, blueprint, subject)
     //    anchor — the same key a MAINTAIN schedule reuses to keep ONE page current.
