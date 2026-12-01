@@ -751,7 +751,10 @@ describe.sequential('[COMP:api/application-persistence] actual transcript persis
       callerScopeEvidence:{sources:[source]},onScopeEvidence:evidence=>{returned.push(evidence)},calleeAssistantId:receiverId,
       ...(distinctReceiver?{callerChannelType:'workflow',workflowRunId:randomUUID()}:{}),
       expectedWorkspaceId:f.workspaceId,callerSessionId:f.session.id,question:memory.summary}
-    expect(await execute(invocation)).toBe('Fictional private consult result')
+    // Workflow dispatch carries the caller's pinned ceiling, not the shared
+    // room flag on this fixture's original web execution.
+    const invoke=()=>runWithAgentAccess(parent.security.ceiling,()=>execute(invocation))
+    expect(await invoke()).toBe('Fictional private consult result')
     expect(returned).toContainEqual(expect.objectContaining({sources:expect.arrayContaining([source])}))
     const rows=(await f.pool.query(`SELECT m.id,s.user_id,s.visibility FROM session_messages m JOIN sessions s ON s.id=m.session_id
       JOIN scope_derivations d ON d.resource_kind='session_message' AND d.resource_id=m.id AND d.workspace_id=$1
@@ -762,7 +765,7 @@ describe.sequential('[COMP:api/application-persistence] actual transcript persis
     const before=(await f.pool.query('SELECT count(*)::int n FROM session_messages WHERE workspace_id=$1',[f.workspaceId])).rows[0].n
     const revoked=await f.pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 RETURNING user_id',[f.workspaceId,f.firstId])
     expect(revoked.rows).toEqual([{user_id:f.firstId}])
-    await expect(execute(invocation)).rejects.toThrow()
+    await expect(invoke()).rejects.toThrow()
     expect((await f.pool.query('SELECT count(*)::int n FROM session_messages WHERE workspace_id=$1',[f.workspaceId])).rows[0].n).toBe(before)
   })
 

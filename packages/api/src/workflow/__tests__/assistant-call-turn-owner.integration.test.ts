@@ -22,11 +22,11 @@ await assertLocalFixture()
 describe('[COMP:api/inter-assistant-executor] actual workflow and A2A receiving', () => {
   afterAll(async () => { await getAppPool().end(); await getPool().end() })
 
-  it('runs both entrypoints through the booted owner and persists the result and one usage row per lane', async () => {
+  it.each([false, true])('runs both entrypoints through the booted owner (workflow invokes specialist: %s)', async (delegateWorkflow) => {
     const fixture = await persistentContextFixture('confidential')
     const { pool, workspaceId, ownerId, assistantId } = fixture
     try {
-      await pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1", [workspaceId])
+      await pool.query("UPDATE workspaces SET plan='pro',department_read_v2=$2 WHERE id=$1", [workspaceId, delegateWorkflow])
       const specialist = randomUUID()
       await pool.query(`INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance)
         VALUES($1,'Fictional receiving assistant',$2,$3,'standard','confidential')`, [specialist, ownerId, workspaceId])
@@ -56,11 +56,12 @@ describe('[COMP:api/inter-assistant-executor] actual workflow and A2A receiving'
       })
       expect(direct.task.status.state).toBe('completed')
       expect(direct.task.history?.at(-1)?.parts).toEqual([{ kind: 'text', text: expectedText }])
+      const workflowReceiver = delegateWorkflow ? specialist : assistantId
       const authoringAuthority = await captureAuthoringAuthoritySystem({ workspaceId, userId: ownerId, assistantId })
       const workflow = await workflows.create({ workspaceId, userId: ownerId, name: 'Fictional workflow receiving',
         authoringAuthority,
         definition: { startStepId: 'collect', steps: [{ id: 'collect', type: 'assistant_call',
-          target: { assistantId: 'primary' }, prompt: 'Return one fictional scoped answer.' }] },
+          target: { assistantId: delegateWorkflow ? specialist : 'primary' }, prompt: 'Return one fictional scoped answer.' }] },
       })
       const run = await runs.createRun({ workspaceId, workflowId: workflow.id, triggeredBy: ownerId, triggerKind: 'event' })
       const outcome = await advanceWorkflowRun({ workflowStore: workflows, runStore: runs, consultTransport,
@@ -73,7 +74,7 @@ describe('[COMP:api/inter-assistant-executor] actual workflow and A2A receiving'
       expect(completions).toHaveLength(2)
       expect(completions).toEqual(expect.arrayContaining([
         expect.objectContaining({ assistantId: specialist, inputRef: expect.any(String), released: true, outputs: [expect.any(Object)] }),
-        expect.objectContaining({ assistantId, inputRef: run.id, released: true, outputs: [expect.any(Object)] }),
+        expect.objectContaining({ assistantId: workflowReceiver, inputRef: run.id, released: true, outputs: [expect.any(Object)] }),
       ]))
       expect(providerCalls).toBe(2)
       const billed = (await pool.query(`SELECT assistant_id AS "assistantId", input_tokens::integer AS "inputTokens", output_tokens::integer AS "outputTokens"
@@ -81,7 +82,7 @@ describe('[COMP:api/inter-assistant-executor] actual workflow and A2A receiving'
       expect(billed).toHaveLength(2)
       expect(billed).toEqual(expect.arrayContaining([
         { assistantId: specialist, inputTokens: 5, outputTokens: 3 },
-        { assistantId, inputTokens: 5, outputTokens: 3 },
+        { assistantId: workflowReceiver, inputTokens: 5, outputTokens: 3 },
       ]))
     } finally { await fixture.cleanup() }
   })

@@ -99,6 +99,7 @@ import { getConnectorUserId, getWorkspaceRoleSystem } from '../db/workspace-stor
 import { billingPartyForAssistant } from '../billing-party.js'
 import { recordExternalCostFromMeta } from '../billing-external.js'
 import { runWithAgentAccess, withRLSTransaction } from '../db/client.js'
+import { runWithVerifiedReceiverAccess } from '../db/agent-access-context.js'
 import { isConversationEvidenceRoot } from '../application-platform/conversation-evidence.js'
 import { currentAgentAccess } from '../db/agent-access-context.js'
 import { assertScopeEvidenceFitsCeiling, validateCallerScopeEvidence } from '../context-scope/caller-evidence.js'
@@ -615,7 +616,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
         }
         // This transport boundary has verified the receiver, but does not own
         // a callee execution or session yet. Use its actual narrowed app role.
-        return runWithAgentAccess(ceiling, () => withRLSTransaction(ceiling.userId,
+        return runWithVerifiedReceiverAccess(ceiling, receiver.id, () => withRLSTransaction(ceiling.userId,
           client => validateCallerScopeEvidence(evidence, ceiling, client), receiver.id))
       }
       const callerEvidence = params.callerScopeEvidence !== undefined
@@ -630,7 +631,8 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
         return currentReceiver
       })
       return runWithAuthorityLease(lease, () => runWithAuthorityLease(receiverLease,
-        () => runWithAgentAccess(receiverStarting, () => executeCalleeQueryInScope(sqlScope, executionParams,callerEvidence,workspaceConsent,workspaceParent))))
+        () => runWithVerifiedReceiverAccess(receiverStarting, receiver.id,
+          () => executeCalleeQueryInScope(sqlScope, executionParams,callerEvidence,workspaceConsent,workspaceParent))))
     }
     await assertCurrentAuthority()
     // 1. Look up callee assistant and its billing/actor user.
