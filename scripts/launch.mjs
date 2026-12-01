@@ -339,7 +339,9 @@ const env = {
   USEBRIAN_EDITION: edition,
   USEBRIAN_OWNER_NAME: ownerName,
   API_URL: `http://localhost:${PORTS.api}`,
-  APP_URL: `http://localhost:${PORTS.appWeb}`,
+  // OAuth callbacks and local-owner redirects use the browser-facing origin,
+  // which may differ from the app-web listener behind a proxy or tunnel.
+  APP_URL: process.env.APP_URL?.trim() || `http://localhost:${PORTS.appWeb}`,
   NEXT_PUBLIC_API_URL: `http://localhost:${PORTS.api}`,
   // Browsers can run on another machine. Use app-web's /api proxy by default;
   // API_URL above remains the server-side target on this machine.
@@ -707,7 +709,7 @@ if (useLocalFeishuConnector) {
 }
 const entryUrl = outpostLocal
   ? (env.AUTH_PORTAL_URL || `http://localhost:${PORTS.authWeb}`)
-  : `http://localhost:${PORTS.appWeb}/api/auth/local-session`
+  : new URL('/api/auth/local-session', env.APP_URL).href
 // A bridge is `off` when core-only skipped it and `external` only when some
 // other deployment owns it — the two are not the same thing to a reader
 // wondering why a channel is silent.
