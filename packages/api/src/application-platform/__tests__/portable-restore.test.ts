@@ -13,6 +13,8 @@ const {crmSummaryOriginStamps,crmSummaryStructuralValidators}=await import(new U
 const record=await import(new URL('executable-record.mjs',directory).href)
 const {sealJson}=await import(new URL('../../../../../scripts/operations/recovery-common.mjs',import.meta.url).href)
 const sha=(value:string)=>createHash('sha256').update(value).digest('hex')
+// Paired profiles each rebuild and validate the full verifier chain.
+const pairedProfileTimeout=30_000
 const scratch:string[]=[]
 afterAll(async()=>{for(const path of scratch)await rm(path,{recursive:true,force:true})})
 
@@ -87,7 +89,7 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
   const releases=await import(new URL('installation-release.mjs',directory).href)
   expect(releases.hasInstallationRelease('8337_project_chat_creation_admission.sql')).toBe(true)
  })
- it('binds the packed Memory release without replacing the preceding release profile', { timeout: 15_000 }, async()=>{
+ it('binds the packed Memory release without replacing the preceding release profile', { timeout: pairedProfileTimeout }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
   const previous='8351_scope_derivation_parent_lookup.sql',head='8352_packed_memory_observation.sql'
   const [oldSource,newSource]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head)])
@@ -100,7 +102,7 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
    'observe_native_prompt_memory_field_once','read_native_memory_query_projection_once',
   ])
  })
- it('binds the recording lock migration and keeps the previous authentication profile', { timeout: 15_000 }, async()=>{
+ it('binds the recording lock migration and keeps the previous authentication profile', { timeout: pairedProfileTimeout }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
   const previous='8352_packed_memory_observation.sql',head='8353_recording_channel_lock_wait.sql'
   const [oldSource,newSource]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head)])
@@ -113,7 +115,7 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
   expect(newSource.sql).toContain(orderedLock)
   expect(oldSource.sql).not.toContain('lock_deadline:=clock_timestamp()+lock_wait_ms')
  })
- it('authenticates the ordered generic collector under a separate release', { timeout: 15_000 }, async()=>{
+ it('authenticates the ordered generic collector under a separate release', { timeout: pairedProfileTimeout }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
   const previous='8353_recording_channel_lock_wait.sql',head='8354_conversation_evidence_collect.sql'
   const [oldSource,newSource]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head)])
@@ -123,7 +125,7 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
   expect(newSource.sql).toContain('immutable:=array_append(immutable,source)')
   expect(oldSource.sql).not.toContain('immutable:=array_append(immutable,source)')
  })
- it('authenticates the compiled lineage dispatch and preserves the preceding release', { timeout: 15_000 }, async()=>{
+ it('authenticates the compiled lineage dispatch and preserves the preceding release', { timeout: pairedProfileTimeout }, async()=>{
   const {currentReleaseSource}=await import(new URL('installation-release.mjs',directory).href)
   const previous='8358_office_observation_content_identity.sql',head='8359_conversation_lineage_dispatch.sql'
   const [oldSource,newSource]=await Promise.all([currentReleaseSource(previous),currentReleaseSource(head)])
@@ -168,7 +170,7 @@ describe('[COMP:api/portable-restore] reviewed Office successors',()=>{
 })
 
 describe('[COMP:api/portable-restore] constraint-only connector release',()=>{
- it('authenticates the constraint without changing the 8359 executable verifier', {timeout:15_000}, async()=>{
+ it('authenticates the constraint without changing the 8359 executable verifier', { timeout: pairedProfileTimeout }, async()=>{
   const releases=await import(new URL('installation-release.mjs',directory).href)
   const connector=await import(new URL('installation-authentication-8360.mjs',directory).href)
   const previous='8359_conversation_lineage_dispatch.sql'
@@ -199,7 +201,7 @@ describe('[COMP:api/portable-restore] constraint-only connector release',()=>{
 })
 
 describe('[COMP:api/portable-restore] recording authority epochs',()=>{
- it('binds the revised proof and writer triggers to the release and preserves epoch revisions on transfer', {timeout:15_000}, async()=>{
+ it('binds the revised proof and writer triggers to the release and preserves epoch revisions on transfer', { timeout: pairedProfileTimeout }, async()=>{
   const releases=await import(new URL('installation-release.mjs',directory).href)
   const {migration}=await import(new URL('installation-authentication-8361.mjs',directory).href)
   const previous='8360_connector_credentials_type_cloudflare_service_token.sql'
@@ -221,8 +223,7 @@ describe('[COMP:api/portable-restore] recording authority epochs',()=>{
 })
 
 describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
- // Both release profiles reconstruct and validate their full verifier SQL.
- it('authenticates the workspace-file Page guard and preserves the personal Page predecessor', { timeout: 30_000 }, async()=>{
+ it('authenticates the workspace-file Page guard and preserves the personal Page predecessor', { timeout: pairedProfileTimeout }, async()=>{
   const {migration}=await import(new URL('installation-authentication-8363.mjs',directory).href)
   const previous='8362_personal_page_publication.sql'
   const releases=await import(new URL('installation-release.mjs',directory).href)
