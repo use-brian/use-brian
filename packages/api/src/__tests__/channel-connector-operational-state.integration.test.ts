@@ -37,8 +37,8 @@ const connectorStore=createDbConnectorStore(key),settings=createDbMcpSettingsSto
 const assistantConnectors=createDbAssistantConnectorStore(),linkedAccounts=createDbLinkedAccountStore()
 const integrationStore=createDbChannelIntegrationStore(key),capabilityStore=createDbCapabilityStore()
 const retainedMarker='The fictional observatory visit remains planned for Friday.'
-const resultMarker='Fictional archive evidence: observatory meeting at ten.'
-const finalText='I reviewed the three archive searches and found the mailbox search capability.'
+const finalText='I reviewed the retained conversation and found the mailbox search capability.'
+const mailboxQueries=['search mailbox emails','search mailbox messages','find email messages','search mailbox emails by subject']
 const safeNotice="I can't show the result in this chat. If you asked me to take an action, check whether it went through before asking again."
 let sessionId:string,mailbox:ConnectorInstance,history:unknown,bindings:unknown
 const historySnapshot=async()=>(await query(`SELECT id,role,content,sequence_num,channel_message_id,sender_user_id,
@@ -53,7 +53,8 @@ const incoming=(id:string,text:string)=>admitTelegramRecording({integrationId:in
  assistantId:assistant,providerMessageId:id,text,senderUserId:owner})
 const delivered=(id:string,text:string)=>recordDeliveredTelegramMessage({channelId:conversation,providerMessageId:id,text,
  botId:bot,botUsername:'fictional_operational_bot'})
-type ModelRequest={contents?:unknown;tools?:unknown;generationConfig?:{responseMimeType?:string;
+type ModelRequest={contents?:{parts:{functionResponse?:{id:string;name:string;response:{result:string}}}[]}[];
+ tools?:unknown;generationConfig?:{responseMimeType?:string;
  responseJsonSchema?:{properties?:{answers?:{properties?:Record<string,{properties:{value:{enum?:string[]}}}>}}}}}
 const modelResponse=(parts:unknown[])=>new Response('data: '+JSON.stringify({candidates:[{content:{role:'model',parts},finishReason:'STOP'}],
  usageMetadata:{promptTokenCount:3,candidatesTokenCount:2}})+'\n\n',{headers:{'content-type':'text/event-stream'}})
@@ -105,7 +106,7 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
  })
 
  async function runTurn(id:string,authorityChange:boolean,credentialCurrent?:()=>Promise<boolean>,hold?:'before-progress'|'before-release'){
-  const mainRequests:ModelRequest[]=[],archiveOwners:string[]=[],sent:string[]=[],errors:Error[]=[],notices:string[]=[]
+  const mainRequests:ModelRequest[]=[],sent:string[]=[],errors:Error[]=[],notices:string[]=[]
   const dispatchOrder:Array<{phase:string;at:string;round?:number}>=[]
   const mark=(phase:string,round?:number)=>dispatchOrder.push({phase,at:new Date().toISOString(),...(round===undefined?{}:{round})})
   const holdRetainedMessage=async()=>{
@@ -116,13 +117,10 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
   onTestFinished(async()=>{abortController.abort();await pending?.catch(()=>undefined);vi.unstubAllGlobals()})
   const provider=createRoutingProvider({gemini:wrapProvider(createGeminiProvider({kind:'ai-studio',
    endpoint:model=>`https://operational-model.example/models/${model}`,headers:async()=>({})}))})
-  const archive=new MessageStoreClient({baseUrl:'https://archive.example',secret:'fictional-archive-signature',fetchImpl:async(raw,init)=>{
-   expect(String(raw)).toBe('https://archive.example/search')
-   const body=JSON.parse(String(init?.body));archiveOwners.push(body.owner_user_id)
-   return Response.json({hits:[{instance_id:'fictional-archive',conversation_id:'fictional-room',source:'whatsapp',
-    segment_text:resultMarker}],embedding_coverage:{partial:false,pending:0,capped:false,note:'complete'}})
-  }})
-  const messageText='Review the archived messages and find the mailbox search capability.'
+  const archiveFetch=vi.fn(async()=>{throw new Error('Shared turns cannot reach the personal archive')})
+  const archive=new MessageStoreClient({baseUrl:'https://archive.example',secret:'fictional-archive-signature',fetchImpl:archiveFetch})
+  const messageText='Review the conversation and find the mailbox search capability.'
+  const discoveryId=(index:number)=>`discovery-${id}-${index}`
   vi.stubGlobal('fetch',vi.fn(async(raw:unknown,init?:RequestInit)=>{
    const url=new URL(String(raw));expect(url.origin).toBe('https://operational-model.example')
    const request=JSON.parse(String(init?.body)) as ModelRequest
@@ -131,30 +129,36 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
     mainRequests.push(request)
     mark('provider-dispatch',mainRequests.length)
     const contents=JSON.stringify(request.contents)
+    const tools=JSON.stringify(request.tools)
+    expect(tools).not.toContain('searchChatHistory')
+    expect(tools).not.toContain('listChatChannels')
     if(mainRequests.length===1){
      expect(contents).toContain(messageText)
      expect(contents).not.toContain(retainedMarker)
-     expect(JSON.stringify(request.tools)).toContain('readChatHistory')
-     expect(JSON.stringify(request.tools)).not.toContain('searchChatHistory')
-     return modelResponse([{functionCall:{id:'operational-context',name:'readChatHistory',args:{mode:'full'}},thoughtSignature:'fictional-context'}])
+     expect(tools).toContain('readChatHistory')
+     return modelResponse([{functionCall:{id:'operational-context',name:'readChatHistory',
+      args:{need:'missing_tool',target:'Find the mailbox search capability'}},thoughtSignature:'fictional-context'}])
     }
     expect(contents).toContain(retainedMarker)
     expect(contents).toContain('operational-context')
-    const round=mainRequests.length-1
-    if(round<=3)return modelResponse([{functionCall:{id:`archive-${id}-${round}`,name:'searchChatHistory',args:{query:`fictional observatory ${round}`}},thoughtSignature:`fictional-${round}`}])
-    expect(archiveOwners).toEqual([owner,owner,owner])
-    if(round===4){
-     expect(JSON.stringify(request.contents)).toContain(resultMarker)
+    const index=mainRequests.length-2
+    if(index>0){
+     const response=request.contents?.at(-1)?.parts.find(part=>part.functionResponse?.id===discoveryId(index-1))?.functionResponse
+     expect(response?.name).toBe('mcp_search')
+     expect(response?.response.result).toContain('imapSearchMessages')
+    }
+    if(index===mailboxQueries.length-1){
      await instances.setConfigSystem(mailbox.id,authorityChange?{authorityBoundary:'changed'}:
       {mailboxIdle:{status:'reconnecting',since:'2030-01-01T00:05:00Z',lastEventAt:null,lastError:'Fictional connection closed'}})
      mark(authorityChange?'configuration-withdrawal-committed':'operational-status-committed')
      if(hold==='before-progress')await holdRetainedMessage()
-     return modelResponse([{functionCall:{id:`discovery-${id}`,name:'mcp_search',args:{query:'search mailbox emails',limit:1}},thoughtSignature:'fictional-discovery'}])
     }
-    expect(round).toBe(5)
-    expect(JSON.stringify(request.contents)).toContain('mcp_search')
-    expect(JSON.stringify(request.contents)).toContain('functionResponse')
-    expect(JSON.stringify(request.contents)).toContain('imapSearchMessages')
+    if(index<mailboxQueries.length){
+     expect(tools).toContain('mcp_search')
+     return modelResponse([{functionCall:{id:discoveryId(index),name:'mcp_search',
+      args:{query:mailboxQueries[index],limit:1}},thoughtSignature:`fictional-discovery-${index}`}])
+    }
+    expect(index).toBe(mailboxQueries.length)
     if(hold==='before-release')await holdRetainedMessage()
     return modelResponse([{text:finalText}])
    }
@@ -179,7 +183,7 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
    channelIntegrationId:integration,channelIntegrationStore:integrationStore,incomingChannelMessageId:id,messageText,credentialCurrent,
    userContentBlocks:[{type:'text',text:messageText}],abortController,modelAlias:'standard',adaptiveResearchEnabled:false,
    decisionRuntime:createDecisionRuntime({llmProvider:provider,defaultLlmModel:standardGemini.alias}),
-   configuredProviders:new Set(['gemini']),provider,systemPrompt:'Use the supplied archive tools and then discover mailbox search.',
+   configuredProviders:new Set(['gemini']),provider,systemPrompt:'Review the retained conversation and discover mailbox search.',
    tools:new Map(createChatArchiveTools({client:archive}).map(tool=>[tool.name,tool])),memoryStore:createDbMemoryStore(),capabilityStore,
    connectorStore,mcpSettingsStore:settings,assistantConnectorStore:assistantConnectors,connectorInstanceStore:instances,connectorGrantStore:grants,
    publishSessionEvent,hooks:{onCleanup,onConfirmationRequired:async()=>{throw new Error('Read-only discovery unexpectedly requested confirmation')},
@@ -190,18 +194,19 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
   await pending
   mark('pipeline-finished')
   console.info('[connector operational acceptance boundary]',JSON.stringify({id,authorityChange,dispatchOrder,
-   mainRequests:mainRequests.length,archiveCalls:archiveOwners.length,replyCount:sent.length,notices,
+   mainRequests:mainRequests.length,archiveCalls:archiveFetch.mock.calls.length,replyCount:sent.length,notices,
    errors:errors.map(error=>({name:error.name,reason:(error as Error&{reason?:string}).reason})),
    persistedReplies:(await query('SELECT count(*)::int count FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionId,`reply-${id}`])).rows[0].count,
    session:(await query('SELECT status,turn_end_reason,turn_lease_token IS NULL AS lease_released FROM sessions WHERE id=$1',[sessionId])).rows[0],
    retainedHistoryUnchanged:JSON.stringify(await historySnapshot())===JSON.stringify(history),bindingsUnchanged:JSON.stringify(await bindingSnapshot())===JSON.stringify(bindings)}))
-  return{mainRequests,archiveOwners,sent,errors,notices,publishSessionEvent,onCleanup,onToolStart}
+  expect(archiveFetch).not.toHaveBeenCalled()
+  return{mainRequests,sent,errors,notices,publishSessionEvent,onCleanup,onToolStart}
  }
 
- it('delivers after three archive searches and MCP discovery despite ordinary mailbox status progress',async()=>{
+ it('delivers after retained history and MCP discovery despite ordinary mailbox status progress',async()=>{
   const result=await runTurn('operational-positive',false)
   expect(result.errors).toEqual([]);expect(result.notices).toEqual([])
-  expect(result.archiveOwners).toEqual([owner,owner,owner]);expect(result.mainRequests).toHaveLength(6)
+  expect(result.mainRequests).toHaveLength(6)
   expect(result.sent).toEqual([finalText]);expect(result.onCleanup).toHaveBeenCalledOnce()
   const reply=(await query('SELECT role,content FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionId,'reply-operational-positive'])).rows
   expect(reply).toEqual([{role:'assistant',content:[{type:'text',text:finalText}]}])
@@ -213,7 +218,7 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
  },90_000)
  it('refuses a genuine connector configuration change and sends a fixed safe terminal notice',async()=>{
   const result=await runTurn('authority-negative',true)
-  expect(result.archiveOwners).toEqual([owner,owner,owner]);expect(result.mainRequests).toHaveLength(5)
+  expect(result.mainRequests).toHaveLength(5)
   expect(result.sent).toEqual([]);expect(result.errors).toHaveLength(1);expect(result.onCleanup).toHaveBeenCalledOnce()
   expect(result.errors[0].name).toBe('AuthorityChangedError');expect(result.notices).toEqual([safeNotice])
   expect((await query('SELECT id FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionId,'reply-authority-negative'])).rows).toEqual([])
@@ -236,7 +241,7 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
    expect(nativeCaptures).toBe(1)
    expect(checks[0]).toBe(true);expect(checks.at(-1)).toBe(false)
    expect(result.mainRequests).toHaveLength(1)
-   expect(result.archiveOwners).toEqual([]);expect(result.sent).toEqual([])
+   expect(result.sent).toEqual([])
    expect(result.errors).toHaveLength(1)
    expect(result.errors[0]).toMatchObject({name:'AuthorityChangedError',reason:'authority_changed',retrySafe:false})
    expect(result.notices).toEqual([safeNotice])
@@ -248,8 +253,8 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
  it('withholds an adapter-owned tool progress write when a retained source is held',async()=>{
   try{
    const result=await runTurn('held-before-tool-progress',false,undefined,'before-progress')
-   expect(result.onToolStart).toHaveBeenCalledWith(expect.any(String),'searchChatHistory')
-   expect(result.onToolStart).not.toHaveBeenCalledWith(expect.any(String),'mcp_search')
+   expect(result.onToolStart).toHaveBeenCalledWith('discovery-held-before-tool-progress-2','mcp_search')
+   expect(result.onToolStart).not.toHaveBeenCalledWith('discovery-held-before-tool-progress-3','mcp_search')
    expect(result.mainRequests).toHaveLength(5)
    expect(result.sent).toEqual([])
    expect(result.notices).toEqual([safeNotice])
@@ -260,7 +265,6 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
   try{
    const result=await runTurn('held-before-final-release',false,undefined,'before-release')
    expect(result.mainRequests).toHaveLength(6)
-   expect(result.archiveOwners).toEqual([owner,owner,owner])
    expect(result.sent).toEqual([]);expect(result.notices).toEqual([safeNotice])
    expect(result.errors[0]).toMatchObject({name:'DeliveryAudienceUnverifiedError',reason:'delivery_audience_unverified',retrySafe:false})
    expect((await query('SELECT id FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionId,'reply-held-before-final-release'])).rows).toEqual([])
