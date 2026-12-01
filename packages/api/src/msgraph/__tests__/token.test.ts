@@ -195,10 +195,10 @@ describe('[COMP:msgraph/token] Microsoft Graph OAuth token manager', () => {
     const store = memoryStore(staleTokens())
     const wrapped: MsGraphTokenStore = {
       getTokens: store.getTokens,
-      async persistTokens(tokens) {
+      async persistTokens(tokens, previous) {
         await new Promise((r) => setTimeout(r, 5))
         order.push('persist')
-        await store.persistTokens(tokens)
+        await store.persistTokens(tokens, previous)
       },
     }
     mockFetch.mockResolvedValue(jsonResponse(ROTATED))

@@ -86,8 +86,11 @@ function fakeRow(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance 
 
 describe('[COMP:api/connector-instance-store] createConnectorInstanceStore', () => {
   it('fences live Teams rotation by predecessor, exact instance and encrypted row version', async () => {
-    const encrypted = encryptCredentials({ client_id: 'msgraph_oauth', client_secret: 'full' }, key)
     const instanceStore = createConnectorInstanceStore(key)
+    await instanceStore.updateCredentialsSystem('ci', { client_id: 'msgraph_oauth', client_secret: 'full' })
+    const encrypted = mockQuery.mock.calls[0][1]?.[1]
+    expect(Buffer.isBuffer(encrypted)).toBe(true)
+    mockQuery.mockClear()
     mockQuery.mockResolvedValueOnce({ rows: [{ credentials: encrypted }] } as never)
     expect(await instanceStore.rotateMsGraphCredentialsSystem('ci', 'older', 'rotated')).toBe(false)
     expect(mockQuery).toHaveBeenCalledTimes(1)
