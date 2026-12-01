@@ -19,6 +19,7 @@ vi.mock("@/lib/api/workspaces",()=>({updateWorkspacePickerPreferences:vi.fn(asyn
 
 import { BlockImage } from "../block-image";
 import { BlockFile } from "../block-file";
+import { queueMediaUpload, takeMediaUpload } from "../doc-media-uploads";
 
 /** Image and file blocks render authorized bytes as object URLs.
  * [COMP:app-web/image-embed]
@@ -41,6 +42,10 @@ describe("[COMP:app-web/image-embed] Durable image/file embed render", () => {
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
+    render(node);
+  }
+
+  function render(node: React.ReactNode) {
     act(() =>
       root.render(
         <I18nProvider locale="en" dict={en}>
@@ -57,6 +62,33 @@ describe("[COMP:app-web/image-embed] Durable image/file embed render", () => {
     sizeBytes: 4,
     name: "shot.png",
   };
+
+  it.each(["image", "file"] as const)("keeps %s upload state across a filled-to-empty transition", async (kind) => {
+    const id = `lifetime-${kind}`;
+    const dropped = new File(["fixture"], "shot.png", { type: "image/png" });
+    const block = (ref: typeof wsRef | null) => kind === "image"
+      ? <BlockImage block={{ kind, id, ref }} blockId={id} workspaceId="ws_1" />
+      : <BlockFile block={{ kind, id, ref }} blockId={id} workspaceId="ws_1" />;
+    mockAuthFetch.mockImplementation(async (url: string) => {
+      if (url.endsWith("/upload")) throw new Error("upload failed on mount");
+      return { ok: false, status: 403 };
+    });
+    queueMediaUpload(id, dropped);
+    try {
+      mount(block(wsRef));
+      await act(async () => {});
+      expect(mockAuthFetch).toHaveBeenCalledWith(expect.stringContaining("/upload"), {
+        method: "POST", body: expect.any(FormData),
+      });
+      // Showing the picker later must not claim another file or lose the mount error.
+      queueMediaUpload(id, dropped);
+      render(block(null));
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe("upload failed on mount");
+      expect(takeMediaUpload(id)).toBe(dropped);
+    } finally {
+      takeMediaUpload(id);
+    }
+  });
 
   it("renders the picker affordance when the image block has no ref yet", () => {
     mount(
