@@ -28,6 +28,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import { useFeedMasonryColumns } from "./use-feed-masonry-columns";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { useFeedWorkspace } from "@/contexts/feed-profiles-context";
@@ -656,15 +657,7 @@ function PostMasonry({
   emptyKind: KindFilter;
   primaryMetrics: PrimaryMetricMap;
 }) {
-  const colCount = useColumnCount();
-  const columns = useMemo(() => {
-    const cols: FeedInsightsPost[][] = Array.from(
-      { length: colCount },
-      () => [],
-    );
-    posts.forEach((p, i) => cols[i % colCount].push(p));
-    return cols;
-  }, [posts, colCount]);
+  const columns = useFeedMasonryColumns(posts);
 
   if (posts.length === 0) return <EmptyKindState td={t.insights} kind={emptyKind} />;
 
@@ -870,34 +863,6 @@ function TopPerformerLegend({
       ))}
     </div>
   );
-}
-
-/**
- * Tracks the active masonry column count via `matchMedia`. Mirrors the
- * `lg` (1024px) and `2xl` (1536px) breakpoints used by the other feed
- * surfaces so the column cadence is consistent across pages.
- * SSR returns 1; the page is client-fetched so the SSR markup is the
- * skeleton, not real cards — no hydration mismatch.
- */
-function useColumnCount(): number {
-  const [count, setCount] = useState(1);
-  useEffect(() => {
-    const mqLg = window.matchMedia("(min-width: 1024px)");
-    const mq2xl = window.matchMedia("(min-width: 1536px)");
-    const update = () => {
-      if (mq2xl.matches) setCount(3);
-      else if (mqLg.matches) setCount(2);
-      else setCount(1);
-    };
-    update();
-    mqLg.addEventListener("change", update);
-    mq2xl.addEventListener("change", update);
-    return () => {
-      mqLg.removeEventListener("change", update);
-      mq2xl.removeEventListener("change", update);
-    };
-  }, []);
-  return count;
 }
 
 // ── Per-post card ───────────────────────────────────────────────

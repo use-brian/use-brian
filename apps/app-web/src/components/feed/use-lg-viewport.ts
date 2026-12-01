@@ -11,7 +11,7 @@
  *
  * SSR renders `false` (no window), so the floating dock is the hydration
  * default and the swap happens on first client paint — the same direction
- * the masonry column trackers in `feed-insights.tsx` resolve.
+ * the masonry columns in `use-feed-masonry-columns.ts` resolve.
  */
 
 import { useEffect, useState } from "react";

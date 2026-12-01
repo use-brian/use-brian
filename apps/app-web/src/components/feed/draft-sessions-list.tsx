@@ -28,6 +28,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useFeedMasonryColumns } from "./use-feed-masonry-columns";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { Trash2 } from "lucide-react";
@@ -373,26 +374,7 @@ export function DraftSessionsList(props: { platform?: FeedPlatform } = {}) {
     [sessions, filter],
   );
 
-  // Responsive column count for the row-major masonry below. Mirrors the
-  // breakpoints the prior CSS Grid used (`lg:grid-cols-2 2xl:grid-cols-3`)
-  // so the visual cadence is unchanged — only the within-column flush
-  // stacking is new.
-  const colCount = useColumnCount();
-
-  // Round-robin distribute into columns so reading order stays row-major
-  // (item 0 → col 0, item 1 → col 1, …, item N → col N%colCount). Each
-  // column then stacks flush via plain flex, removing the empty-row
-  // gutters the prior `items-start` Grid produced. Trade-off: cards in
-  // the "same row" are no longer bottom-aligned — accepted because the
-  // user explicitly preferred no gaps over row alignment.
-  const columns = useMemo(() => {
-    const cols: FeedDraftSessionSummary[][] = Array.from(
-      { length: colCount },
-      () => [],
-    );
-    visibleSessions.forEach((s, i) => cols[i % colCount].push(s));
-    return cols;
-  }, [visibleSessions, colCount]);
+  const columns = useFeedMasonryColumns(visibleSessions);
 
   // Discard a single session from the list. Authorization mirrors the
   // backend: admin/owner OR original starter. The button is hidden for
@@ -940,35 +922,6 @@ export function DraftSessionsList(props: { platform?: FeedPlatform } = {}) {
       )}
     </div>
   );
-}
-
-/**
- * Tracks the active masonry column count via `matchMedia`, mirroring the
- * Tailwind `lg` (1024px) and `2xl` (1536px) breakpoints the prior CSS
- * Grid used. Initialized from `window` on mount so the first paint after
- * hydration already has the right column count — initial SSR render
- * uses `1`, but this page is client-fetched so the SSR markup is the
- * loading skeleton, not the cards.
- */
-function useColumnCount(): number {
-  const [count, setCount] = useState(1);
-  useEffect(() => {
-    const mqLg = window.matchMedia("(min-width: 1024px)");
-    const mq2xl = window.matchMedia("(min-width: 1536px)");
-    const update = () => {
-      if (mq2xl.matches) setCount(3);
-      else if (mqLg.matches) setCount(2);
-      else setCount(1);
-    };
-    update();
-    mqLg.addEventListener("change", update);
-    mq2xl.addEventListener("change", update);
-    return () => {
-      mqLg.removeEventListener("change", update);
-      mq2xl.removeEventListener("change", update);
-    };
-  }, []);
-  return count;
 }
 
 function timeAgo(t: FeedPageDict["home"], ms: number): string {
