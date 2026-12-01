@@ -9,7 +9,7 @@ import {
   verifyConnectorState,
 } from "@/lib/connector-oauth-state";
 import { parseDesktopConnectorState, buildLoopbackForwardUrl } from "@/lib/connector-oauth-desktop";
-import { isOssEdition } from "@/lib/edition";
+import { publicAppUrl } from "@/lib/primary-auth";
 import { completeConnectorAuthorizationAfterOAuth } from "@/lib/connector-authorization-completion";
 
 const GOOGLE_CLIENT_ID =
@@ -41,15 +41,8 @@ const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET ?? "";
  */
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  // Behind ingress, request.url can be the loopback listener. Reuse the
-  // browser-facing origin for both Google's exact redirect_uri match and the
-  // return to Studio. APP_URL is a legacy OSS fallback, not the hosted app URL.
-  const appOrigin = new URL(
-    process.env.AUTHED_APP_URL?.trim() ||
-    process.env.NEXT_PUBLIC_AUTHED_APP_URL?.trim() ||
-    (isOssEdition() ? process.env.APP_URL?.trim() : undefined) ||
-    url,
-  ).origin;
+  // Google requires the same public redirect_uri used during consent.
+  const appOrigin = publicAppUrl(url).origin;
   const code = url.searchParams.get("code");
   const stateRaw = url.searchParams.get("state") ?? ""; // "gcal[:add]:<workspaceId>:<nonce>"
   const error = url.searchParams.get("error");

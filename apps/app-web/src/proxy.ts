@@ -11,10 +11,7 @@ import {
 import { primaryAuthUrl, publicAppUrl } from "@/lib/primary-auth";
 import { computeDocRedirect } from "@/lib/doc-redirect";
 import { isAppHost, isGuardedPath, normalizeHostHeader } from "@/lib/site-hosts";
-import {
-  ossPublicAppOrigin,
-  ossSignedOutRedirect,
-} from "@/lib/oss-entry";
+import { ossSignedOutRedirect } from "@/lib/oss-entry";
 
 import { INTERNAL_API_URL as API_URL } from "@/lib/internal-api-url";
 
@@ -108,7 +105,7 @@ export async function proxy(request: NextRequest) {
     );
     if (ossEntry) {
       return NextResponse.redirect(
-        new URL(ossEntry, ossPublicAppOrigin(request.url)),
+        new URL(ossEntry, browserUrl),
       );
     }
     const entry = new URL("/accounts", browserUrl);
@@ -142,7 +139,7 @@ export async function proxy(request: NextRequest) {
     const res = NextResponse.redirect(
       new URL(
         ossEntry ?? `/accounts?next=${encodeURIComponent(browserUrl.pathname + browserUrl.search)}`,
-        ossEntry ? ossPublicAppOrigin(request.url) : browserUrl,
+        browserUrl,
       ),
     );
     applyClearedCookies(res);
