@@ -99,13 +99,15 @@ into Use Brian itself.
    proxy or tunnel, use e.g.
    `https://brian.example.com/api/auth/callback/google-connector`. The scheme,
    hostname and port must match. Use the app origin, not the API address.
-3. In the repo root `.env` (or runtime environment for app-web and the API),
-   set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` from that same client.
-   For OSS behind a proxy or tunnel, also set `APP_URL=https://brian.example.com`
-   to the browser-facing origin. This changes the OAuth callback's token
-   exchange and return URLs, not the port that app-web listens on. Keep your
-   proxy's access controls in place and route the Google callback to app-web,
-   not the API.
+3. In the repo root `.env` for `pnpm dev`, or in the runtime environment
+   of a deployed app-web and API, set `GOOGLE_CLIENT_ID` and
+   `GOOGLE_CLIENT_SECRET` from that same client. Behind a proxy or tunnel,
+   set `AUTHED_APP_URL=https://brian.example.com` on **app-web** to the exact
+   browser-facing origin. For single-user OSS, also set `APP_URL` to the same
+   origin for local-owner sign-in. These URLs do not change the listen port.
+   Keep your proxy's access controls in place and route the Google callback
+   to app-web, not the API. A standalone image does not run the local launcher;
+   pass the settings to the deployed services and recreate them.
 4. Restart Use Brian, open it on that exact origin, and start a new connection
    under **Studio → Connectors**.
 
@@ -113,7 +115,8 @@ If consent sends you to `localhost` unexpectedly, check `redirect_uri` in the
 Google authorization URL. If it already points to `localhost`, reopen Use Brian
 on its intended origin and restart consent. If it points to the correct public
 origin but the subsequent redirect goes to `localhost`, check the app-web
-runtime `APP_URL`.
+runtime `AUTHED_APP_URL` (or the OSS `APP_URL` fallback). `APP_DOMAIN` alone
+classifies the hostname; it does not set the OAuth origin.
 
 ## Channels
 

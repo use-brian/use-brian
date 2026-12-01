@@ -41,14 +41,14 @@ const GOOGLE_CLIENT_SECRET = process.env.GOOGLE_CLIENT_SECRET ?? "";
  */
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  // Cloudflare Tunnel terminates the public request and forwards it to
-  // app-web's loopback listener, so an OSS Next.js route sees
-  // `http://localhost:3003` here. Google requires the token exchange to repeat
-  // the exact public redirect_uri used during authorization, and browser
-  // redirects must not leak the loopback address either. Hosted deployments
-  // retain request.url because APP_URL is the marketing origin there.
+  // Behind ingress, request.url can be the loopback listener. Reuse the
+  // browser-facing origin for both Google's exact redirect_uri match and the
+  // return to Studio. APP_URL is a legacy OSS fallback, not the hosted app URL.
   const appOrigin = new URL(
-    isOssEdition() ? process.env.APP_URL ?? request.url : request.url,
+    process.env.AUTHED_APP_URL?.trim() ||
+    process.env.NEXT_PUBLIC_AUTHED_APP_URL?.trim() ||
+    (isOssEdition() ? process.env.APP_URL?.trim() : undefined) ||
+    url,
   ).origin;
   const code = url.searchParams.get("code");
   const stateRaw = url.searchParams.get("state") ?? ""; // "gcal[:add]:<workspaceId>:<nonce>"
@@ -95,6 +95,7 @@ export async function GET(request: Request) {
     ? connectorAuthorizationPopupResponse(parsedState, false)
     : NextResponse.redirect(new URL(connectorsPath(workspaceId, { error: reason }), appOrigin));
   if (error || !code || !connector) return fail("consent_denied");
+  const redirectUri = `${appOrigin}/api/auth/callback/google-connector`;
 
   // A BYO Drive secret is stored in the API's workspace credential table, not
   // in this Next process. Keep app-web's only job to the cookie-bound CSRF gate,
@@ -104,7 +105,6 @@ export async function GET(request: Request) {
     if (!accessToken) return parsedState.popup ? fail("login_required") : NextResponse.redirect(new URL("/login", appOrigin));
 
     try {
-      const redirectUri = `${appOrigin}/api/auth/callback/google-connector`;
       const exchangeRes = await fetch(withConnectWorkspace(`${INTERNAL_API_URL}/api/connectors/gdrive/oauth-callback`, workspaceId), {
         method: "POST",
         headers: {
@@ -154,8 +154,6 @@ export async function GET(request: Request) {
   }
 
   try {
-    const redirectUri = `${appOrigin}/api/auth/callback/google-connector`;
-
     // Exchange code for tokens with Google
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
