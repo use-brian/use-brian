@@ -17,6 +17,11 @@ vi.mock('../../mcp/client.js', () => ({
   discoverMcpServer: (...args: unknown[]) => mockDiscoverMcpServer(...args),
 }))
 
+const mockDiscoverCliServer = vi.hoisted(() => vi.fn())
+vi.mock('../../mcp/cli-transport.js', () => ({
+  discoverCliServer: (...args: unknown[]) => mockDiscoverCliServer(...args),
+}))
+
 const WS = '11111111-1111-4111-8111-111111111111'
 const IID = '22222222-2222-4222-8222-222222222222'
 const IID_EXTRA = '44444444-4444-4444-8444-444444444444'
@@ -105,6 +110,35 @@ describe('[COMP:api/connector-instances-route] connector instance routes', () =>
   beforeEach(() => {
     vi.clearAllMocks()
     mockDiscoverMcpServer.mockReset()
+    mockDiscoverCliServer.mockReset()
+  })
+
+  it('discovers tools for a transferred CLI instance without returning its configuration', async () => {
+    const { app, get, getAuthCredentials, listForWorkspace } = makeApp()
+    get.mockResolvedValue(instance({ provider: 'cli', label: 'Local Calendar', custom: true, credentialsType: 'cli',
+      config: { cwd: '/fixture', env: { FIXTURE: 'private' } } }))
+    getAuthCredentials.mockResolvedValue({ type: 'cli', binaryPath: '/fixture/calendar', args: ['--stdio'] })
+    listForWorkspace.mockResolvedValue([
+      { serverName: `cli:${IID}`, toolName: 'list_events', policy: 'ask' },
+      { serverName: `cli:${IID_EXTRA}`, toolName: 'list_events', policy: 'block' },
+    ])
+    mockDiscoverCliServer.mockResolvedValue({ tools: [{ name: 'list_events', description: 'List calendar events' }] })
+
+    const result = await request(app).get(`/api/workspaces/${WS}/connectors/${IID}/tool-policies`).expect(200)
+    expect(result.body.tools).toEqual([expect.objectContaining({ name: 'list_events', classification: 'read' })])
+    expect(result.body.policies).toEqual([{ serverName: `cli:${IID}`, toolName: 'list_events', policy: 'ask' }])
+    expect(JSON.stringify(result.body)).not.toMatch(/fixture|private|--stdio/)
+    expect(mockDiscoverCliServer).toHaveBeenCalledWith(expect.objectContaining({
+      binaryPath: '/fixture/calendar', cwd: '/fixture', args: ['--stdio'], env: { FIXTURE: 'private' },
+    }), 'Local Calendar')
+  })
+
+  it('does not discover workspace CLI tools for a caller below the required clearance', async () => {
+    const { app, get, getAuthCredentials } = makeApp()
+    get.mockResolvedValue(instance({ provider: 'cli', sensitivity: 'confidential' }))
+    await request(app).get(`/api/workspaces/${WS}/connectors/${IID}/tool-policies`).expect(404)
+    expect(getAuthCredentials).not.toHaveBeenCalled()
+    expect(mockDiscoverCliServer).not.toHaveBeenCalled()
   })
 
   it('saves a typed bearer on the exact workspace custom instance for its owner without returning the secret', async () => {

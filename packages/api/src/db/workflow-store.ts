@@ -455,8 +455,8 @@ export function createDbWorkflowStore(hooks?: WorkflowStoreHooks): WorkflowStore
       values.push(id)
       const updated = await client.query<WorkflowRow>(`UPDATE workflows SET ${sets.join(', ')} WHERE id = $${idx} RETURNING ${WORKFLOW_SELECT}`,values)
       if (reviewed) {
-        // Replacement invalidates every old claim, but never touches saved runs.
-        await client.query('DELETE FROM scheduled_jobs WHERE workflow_id=$1 AND workflow_step_run_id IS NULL', [id])
+        // The reviewed workflow update retires every prior firing row in the
+        // same transaction, including rows outside this actor's job policy.
         if (updated.rows[0]?.enabled && updated.rows[0]?.trigger?.kind === 'schedule') {
           await insertWorkflowScheduleJob(client,current.workspace_id,id)
         }

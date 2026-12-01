@@ -1,5 +1,6 @@
 import type { PoolClient } from 'pg'
-import type { query } from '../db/client.js'
+import { withRLSTransaction, type query } from '../db/client.js'
+import { runWithVerifiedReceiverAccess } from '../db/agent-access-context.js'
 /** Current destination-audience authorization for restricted output. [COMP:api/delivery-authority] */
 import type { DeliveryAudienceDenialDetail } from '@use-brian/core/workflow/executor.js'
 import {
@@ -172,6 +173,8 @@ type Dependencies = {
   getWorkspaceRole?: typeof getWorkspaceRoleSystem
   resolveLiveAccess?: typeof resolveLiveAccessCeilingSystem
   validateEvidence?: typeof validateAudienceScopeEvidence
+  /** The workflow sender must confirm the live Telegram identity for scoped DMs. */
+  verifyTelegramWorkflowRecipient?: (input: DeliveryAudienceInput) => Promise<boolean>
   isWechatRecipientCurrent?: typeof isWechatRecipientCurrentSystem
 }
 
@@ -527,7 +530,22 @@ export function createDeliveryAudienceAuthorizer(dependencies: Dependencies = {}
 
     const envelope = await resolveEnvelope(input, deps)
     if (!envelope.allowed) return denied(envelope.detail, envelope.diagnostic, envelope)
-    const decision = await validate(evidence, envelope.ceiling, deps.validateEvidence)
+    const verifyRecipient = dependencies.verifyTelegramWorkflowRecipient
+    const verify = verifyRecipient && envelope.source === 'member'
+      && input.channelType === 'telegram' && /^[1-9]\d*$/.test(input.channelId) && !input.sessionChannelId
+      ? async (value: ScopeEvidence, ceiling: AccessCeiling) => {
+          if (!value.sources?.length) return deps.validateEvidence(value, ceiling)
+          if (!await verifyRecipient(input)) throw new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable')
+          const assistant = await deps.findAssistant(input.assistantId)
+          if (!assistant || assistant.workspaceId !== input.workspaceId) throw new DeliveryAudienceUnverifiedError()
+          // The recipient ceiling decides what can be delivered. SQL replays
+          // the source queries under the assistant's own visibility instead.
+          const access = { ...ceiling, visibilityAssistantIds: assistant.kind === 'primary' ? null : [assistant.id] }
+          return runWithVerifiedReceiverAccess(access, assistant.id, () => withRLSTransaction(ceiling.userId,
+            client => deps.validateEvidence(value, ceiling, client), assistant.id))
+        }
+      : deps.validateEvidence
+    const decision = await validate(evidence, envelope.ceiling, verify)
     if (decision.allowed) return decision
     const detail = isAudienceScopeRestriction(decision.diagnostic)
       ? envelope.source === 'public' ? 'unbound' : 'evidence_exceeds_audience'

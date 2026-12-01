@@ -1,7 +1,7 @@
 /** Actual boot consult transport, Workflow executor and durable owner receiving. [COMP:api/inter-assistant-executor] */
 import { chatTierDefaults } from '@use-brian/shared/model-registry'
 import { randomUUID } from 'node:crypto'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { LLMProvider, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { advanceWorkflowRun } from '@use-brian/core/workflow/executor.js'
 import { registerAssistants } from '../../boot/assistants.register.js'
@@ -12,6 +12,10 @@ import { createConnectionStore } from '../../db/connection-store.js'
 import { createDbMemoryStore } from '../../db/memory-store.js'
 import { createOssUsageStore } from '../../db/oss-usage-store.js'
 import { createDbWorkflowRunStore, createDbWorkflowStore } from '../../db/workflow-store.js'
+import { findOrCreateSession } from '../../db/sessions.js'
+import { conversationAnchorWriteAdmissionActive, initializeConversationVisibility } from '../../db/conversation-visibility.js'
+import { createWorkflowChannelDelivery } from '../channel-delivery.js'
+import type { ChannelIntegrationStore } from '../../db/channel-integrations.js'
 import { persistentContextFixture } from '../../application-platform/__tests__/fixtures/persistent-context.js'
 
 const proModel = chatTierDefaults().pro
@@ -22,14 +26,14 @@ await assertLocalFixture()
 describe('[COMP:api/inter-assistant-executor] actual workflow and A2A receiving', () => {
   afterAll(async () => { await getAppPool().end(); await getPool().end() })
 
-  it('runs both entrypoints through the booted owner and persists the result and one usage row per lane', async () => {
+  it.each([false, true])('runs both entrypoints through the booted owner (workflow invokes specialist: %s)', async (delegateWorkflow) => {
     const fixture = await persistentContextFixture('confidential')
     const { pool, workspaceId, ownerId, assistantId } = fixture
     try {
-      await pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1", [workspaceId])
+      await pool.query("UPDATE workspaces SET plan='pro',department_read_v2=$2 WHERE id=$1", [workspaceId, delegateWorkflow])
       const specialist = randomUUID()
       await pool.query(`INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance)
-        VALUES($1,'Fictional receiving assistant',$2,$3,'standard','confidential')`, [specialist, ownerId, workspaceId])
+        VALUES($1,'Fictional receiving assistant',$2,$3,'standard',$4)`, [specialist, ownerId, workspaceId, delegateWorkflow ? 'internal' : 'confidential'])
       const expectedText = 'Fictional scoped answer.'
       let providerCalls = 0
       async function* response(): AsyncGenerator<StreamChunk> {
@@ -56,16 +60,54 @@ describe('[COMP:api/inter-assistant-executor] actual workflow and A2A receiving'
       })
       expect(direct.task.status.state).toBe('completed')
       expect(direct.task.history?.at(-1)?.parts).toEqual([{ kind: 'text', text: expectedText }])
+      const workflowReceiver = delegateWorkflow ? specialist : assistantId
+      const channelId = '15550001334'
+      const channelIntegrationId = randomUUID()
+      let destinationId: string | undefined
+      let unlinkBeforeSend = false
+      const credentials = vi.fn(async () => {
+        if (unlinkBeforeSend) await pool.query("DELETE FROM linked_identities WHERE provider='telegram' AND provider_id=$1 AND user_id=$2", [channelId, ownerId])
+        return { id: channelIntegrationId, credentials: { bot_token: 'synthetic-receiver-token' } }
+      })
+      const integrationStore = { getCredentialsForAssistantIntegrationSystem: credentials } as unknown as ChannelIntegrationStore
+      const telegramSend = vi.fn(async (url: unknown) => {
+        expect(String(url)).toMatch(/\/sendMessage$/)
+        return Response.json({ ok: true, result: { message_id: 23 } })
+      })
+      if (delegateWorkflow) {
+        await initializeConversationVisibility()
+        expect(conversationAnchorWriteAdmissionActive()).toBe(true)
+        await pool.query("INSERT INTO linked_identities(id,user_id,provider,provider_id) VALUES($1,$2,'telegram',$3)", [randomUUID(), ownerId, channelId])
+        const destination = await findOrCreateSession({ assistantId: specialist, userId: ownerId, channelType: 'telegram', channelId })
+        destinationId = destination.id
+        vi.stubGlobal('fetch', telegramSend)
+      }
       const authoringAuthority = await captureAuthoringAuthoritySystem({ workspaceId, userId: ownerId, assistantId })
       const workflow = await workflows.create({ workspaceId, userId: ownerId, name: 'Fictional workflow receiving',
         authoringAuthority,
         definition: { startStepId: 'collect', steps: [{ id: 'collect', type: 'assistant_call',
-          target: { assistantId: 'primary' }, prompt: 'Return one fictional scoped answer.' }] },
+          target: { assistantId: delegateWorkflow ? specialist : 'primary' }, prompt: 'Return one fictional scoped answer.',
+          ...(delegateWorkflow ? { deliver: { channelType: 'telegram', channelId, channelIntegrationId } } : {}), }] },
       })
       const run = await runs.createRun({ workspaceId, workflowId: workflow.id, triggeredBy: ownerId, triggerKind: 'event' })
-      const outcome = await advanceWorkflowRun({ workflowStore: workflows, runStore: runs, consultTransport,
-        resolvePrimary: async () => assistantId, resolveRunScope: resolveWorkflowRunScope, buildToolRegistry: async () => new Map() }, run.id)
+      const deps = { workflowStore: workflows, runStore: runs, consultTransport,
+        resolvePrimary: async () => assistantId, resolveRunScope: resolveWorkflowRunScope, buildToolRegistry: async () => new Map(),
+        ...(delegateWorkflow ? { deliverToChannel: createWorkflowChannelDelivery({ integrationStore }) } : {}),
+      }
+      const outcome = await advanceWorkflowRun(deps, run.id)
       expect(outcome.kind).toBe('completed')
+      if (delegateWorkflow) {
+        const { rows: [step] } = await pool.query('SELECT output FROM workflow_step_runs WHERE run_id=$1 AND step_id=$2', [run.id, 'collect'])
+        expect(step?.output).toMatchObject({ __delivery: { status: 'delivered', messageId: '23' } })
+        expect(telegramSend).toHaveBeenCalledOnce()
+        expect(credentials).toHaveBeenCalledWith(workspaceId, specialist, channelIntegrationId, 'telegram', channelId)
+        const { rows: [message] } = await pool.query(`SELECT m.channel_message_id, m.user_id, ARRAY(
+          SELECT DISTINCT src.kind FROM application_scope_lineage($2,ARRAY['session_message'],ARRAY[m.id],ARRAY[m.scope_version::text]) src
+          ORDER BY src.kind
+        ) AS lineage FROM session_messages m WHERE m.session_id=$1`, [destinationId, workspaceId])
+        expect(message).toMatchObject({ channel_message_id: '23', user_id: ownerId })
+        expect(message.lineage).toContain('application_field')
+      }
       const completions = (await pool.query<{ assistantId: string; inputRef: string; released: boolean; outputs: unknown[] }>(`
         SELECT c.assistant_id AS "assistantId", c.input_ref AS "inputRef", s.turn_lease_token IS NULL AS released, c.outputs
         FROM native_turn_completions c JOIN sessions s ON s.id=c.session_id
@@ -73,7 +115,7 @@ describe('[COMP:api/inter-assistant-executor] actual workflow and A2A receiving'
       expect(completions).toHaveLength(2)
       expect(completions).toEqual(expect.arrayContaining([
         expect.objectContaining({ assistantId: specialist, inputRef: expect.any(String), released: true, outputs: [expect.any(Object)] }),
-        expect.objectContaining({ assistantId, inputRef: run.id, released: true, outputs: [expect.any(Object)] }),
+        expect.objectContaining({ assistantId: workflowReceiver, inputRef: run.id, released: true, outputs: [expect.any(Object)] }),
       ]))
       expect(providerCalls).toBe(2)
       const billed = (await pool.query(`SELECT assistant_id AS "assistantId", input_tokens::integer AS "inputTokens", output_tokens::integer AS "outputTokens"
@@ -81,8 +123,17 @@ describe('[COMP:api/inter-assistant-executor] actual workflow and A2A receiving'
       expect(billed).toHaveLength(2)
       expect(billed).toEqual(expect.arrayContaining([
         { assistantId: specialist, inputTokens: 5, outputTokens: 3 },
-        { assistantId, inputTokens: 5, outputTokens: 3 },
+        { assistantId: workflowReceiver, inputTokens: 5, outputTokens: 3 },
       ]))
-    } finally { await fixture.cleanup() }
+      if (delegateWorkflow) {
+        unlinkBeforeSend = true
+        const revoked = await runs.createRun({ workspaceId, workflowId: workflow.id, triggeredBy: ownerId, triggerKind: 'event' })
+        await advanceWorkflowRun(deps, revoked.id)
+        const { rows: [step] } = await pool.query('SELECT output FROM workflow_step_runs WHERE run_id=$1 AND step_id=$2', [revoked.id, 'collect'])
+        expect(step?.output).toMatchObject({ __delivery: { status: 'skipped', reason: 'delivery_audience_unverified' } })
+        expect(telegramSend).toHaveBeenCalledOnce()
+        expect(credentials).toHaveBeenCalledTimes(2)
+      }
+    } finally { vi.unstubAllGlobals(); await fixture.cleanup() }
   })
 })
