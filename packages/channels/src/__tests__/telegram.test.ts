@@ -978,10 +978,10 @@ describe('[COMP:channels/telegram] expandable action details', () => {
     const calls = mockApi()
     try {
       await createTelegramAdapter({ token: 'test-token' }).editMessage('42', '10', {
-        text: '⏳ Sending email', collapsibleDetails: 'Watch more\n✓ Search\n⏳ Send email',
+        text: '⏳ Sending email', collapsibleDetails: 'Watch more\n✓ Search',
       })
       expect(calls[0].body.parse_mode).toBe('HTML')
-      expect(calls[0].body.text).toContain('<blockquote expandable>Watch more\n✓ Search\n⏳ Send email</blockquote>')
+      expect(calls[0].body.text).toContain('<blockquote expandable>Watch more\n✓ Search</blockquote>')
     } finally { vi.unstubAllGlobals() }
   })
 })

@@ -567,8 +567,9 @@ describe('[COMP:api/telegram-byo-route] compact action details', () => {
     const prompt = adapterSendCalls.find((msg) => msg.actions?.some((action) => 'data' in action && action.data === 'mcp_confirm:email_1:allow'))
     expect(prompt?.collapsibleDetails).toContain('Body: Thank you.\nBest regards, Sender')
     expect(prompt?.collapsibleDetails).toContain('Attachment: receipt.pdf')
-    const status = adapterSendCalls.find((msg) => msg.collapsibleDetails?.includes('⏳'))
+    const status = adapterSendCalls.find((msg) => msg.ephemeral)
     expect(status?.text).toContain('Imap')
+    expect(status?.collapsibleDetails).toBeUndefined()
     await postUpdate(app, { update_id: 2, callback_query: {
       id: 'click_1', from: { id: 42, first_name: 'Alice' }, data: `mcp_confirm:email_1:${decision}`,
       message: { message_id: 10, chat: { id: 42, type: 'private' }, date: 1700000000, text: 'original email' },
@@ -664,6 +665,39 @@ describe('[COMP:api/telegram-byo-route] safe error delivery', () => {
     },
   )
 
+  it('shows only completed calls below the headline as overlapping calls finish', async () => {
+    pipelineHookRun = async hooks => {
+      let now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+      const progress = async (event: Parameters<NonNullable<ChannelHooks['onToolProgress']>>[0]) => {
+        now += 1600
+        await hooks.onToolProgress!(event, dispatchProgress)
+      }
+      try {
+        await progress({ type: 'tool_start', id: 'history', name: 'readChatHistory' })
+        await progress({ type: 'tool_start', id: 'tools', name: 'discoverAvailableTools' })
+        await progress({ type: 'tool_result', id: 'tools', results: [
+          { type: 'tool_result', toolUseId: 'tools', name: 'discoverAvailableTools', content: 'ok' },
+        ] })
+        await progress({ type: 'tool_result', id: 'history', results: [
+          { type: 'tool_result', toolUseId: 'history', name: 'readChatHistory', content: 'ok' },
+        ] })
+        await progress({ type: 'tool_start', id: 'more-tools', name: 'discoverAvailableTools' })
+      } finally {
+        clock.mockRestore()
+      }
+    }
+    await startSyntheticTurn()
+    await vi.waitFor(() => expect(adapterEditCalls).toHaveLength(4))
+    expect(adapterSendCalls).toEqual([{ channelId: '42', ephemeral: true, text: '⏳ Checking chat history' }])
+    expect(adapterEditCalls.map(call => call[2])).toEqual([
+      { ephemeral: true, text: '⏳ Checking available tools' },
+      { ephemeral: true, text: '⏳ Checking chat history', collapsibleDetails: 'Watch more\n✓ Checking available tools' },
+      { ephemeral: true, text: '✓ Checking available tools', collapsibleDetails: 'Watch more\n✓ Checking chat history' },
+      { ephemeral: true, text: '⏳ Checking available tools', collapsibleDetails: 'Watch more\n✓ Checking chat history\n✓ Checking available tools' },
+    ])
+  })
+
   it('admits only actual tool card writes and refuses a revoked edit', async () => {
     let finished = false
     const dispatch = vi.fn<ProgressDispatch>(dispatchProgress)
@@ -693,7 +727,7 @@ describe('[COMP:api/telegram-byo-route] safe error delivery', () => {
     }
     await startSyntheticTurn()
     await vi.waitFor(() => expect(finished).toBe(true))
-    expect(adapterEditCalls[0]?.[2]).toMatchObject({ ephemeral: true, collapsibleDetails: expect.stringContaining('Watch more') })
+    expect(adapterEditCalls[0]?.[2]).toEqual({ ephemeral: true, text: '⏳ Searching the web' })
     expect(adapterDeleteCalls).toEqual([['42', 'status_stub']])
     expect(adapterSendCalls.map(call => call.text)).toEqual([channelUserErrorText(refusal)])
     expect(JSON.stringify(adapterEditCalls)).not.toContain('private observation')

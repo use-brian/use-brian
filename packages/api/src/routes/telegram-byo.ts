@@ -2265,20 +2265,15 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
   let statusUpdates = Promise.resolve()
   let lastStatusUpdate = 0
   const STATUS_THROTTLE_MS = 1500
-  // Cap the timeline so a long browse (dozens of clicks) doesn't stack an
-  // ever-growing wall of lines — keep the most recent actions (the live one
-  // is always last) and summarize the rest into a single "+N earlier" header.
   const MAX_TIMELINE_LINES = 5
 
-  function formatToolTimeline(): string {
-    if (toolTimeline.length === 0) return 'Thinking...'
-    const lines = toolTimeline.map((t) => {
-      const label = t.description ?? humanizeToolName(t.name)
-      return t.done ? `✓ ${label}` : `⏳ ${label}`
-    })
-    if (lines.length <= MAX_TIMELINE_LINES) return lines.join('\n')
-    const hidden = lines.length - MAX_TIMELINE_LINES
-    return [`(+${hidden} earlier step${hidden === 1 ? '' : 's'})`, ...lines.slice(-MAX_TIMELINE_LINES)].join('\n')
+  function formatToolTimeline(headline: ToolEntry | undefined): string | undefined {
+    const history = toolTimeline.filter(tool => tool.done && tool !== headline)
+    if (history.length === 0) return undefined
+    const lines = history.slice(-MAX_TIMELINE_LINES).map(tool => `✓ ${tool.description ?? humanizeToolName(tool.name)}`)
+    const hidden = history.length - lines.length
+    if (hidden > 0) lines.unshift(`(+${hidden} earlier step${hidden === 1 ? '' : 's'})`)
+    return ['Watch more', ...lines].join('\n')
   }
 
   function queueStatus(update: () => Promise<void>): Promise<void> {
@@ -2315,11 +2310,11 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
   async function updateToolStatus(dispatch: (write: (telegramDispatch?: TelegramDispatchScope) => Promise<void>) => Promise<void>): Promise<void> {
     await queueStatus(async () => {
       if (Date.now() - lastStatusUpdate < STATUS_THROTTLE_MS) return
-      const latest = toolTimeline.at(-1)
+      const headline = toolTimeline.filter(tool => !tool.done).at(-1) ?? toolTimeline.at(-1)
       const response = {
         ephemeral: true,
-        text: latest ? `${latest.done ? '✓' : '⏳'} ${humanizeToolName(latest.name)}` : 'Thinking...',
-        collapsibleDetails: latest ? `Watch more\n${formatToolTimeline()}` : undefined,
+        text: headline ? `${headline.done ? '✓' : '⏳'} ${humanizeToolName(headline.name)}` : 'Thinking...',
+        collapsibleDetails: formatToolTimeline(headline),
       }
       await dispatch(async (telegramDispatch) => {
         if (statusClosed) return
