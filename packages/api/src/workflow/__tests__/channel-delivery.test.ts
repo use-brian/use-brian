@@ -14,6 +14,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('../../db/sessions.js', () => ({
   findOrCreateSession: vi.fn(async () => ({ id: 'sess-1' })),
   addSessionMessage: vi.fn(async () => ({})),
+  findSessionByChannel: vi.fn(async () => null),
+  readSessionById: vi.fn(async () => null),
 }))
 vi.mock('../../db/client.js', () => ({
   query: vi.fn(async () => ({ rows: [] })),
