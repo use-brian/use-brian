@@ -781,6 +781,19 @@ export async function* queryLoop(options: QueryLoopOptions): AsyncGenerator<Quer
   }
 }
 
+/** Model-visible definitions for an already scoped registry; no executors are published. */
+export function admittedToolDefinitions(tools: ReadonlyMap<string, Tool>, deferToolSchemas: boolean): ToolDefinition[] {
+  return Array.from(tools.values())
+    .filter(t => !t.hiddenFromModel && (!t.deferredSchemaOnly || deferToolSchemas))
+    .map(t => ({
+      name: t.name,
+      description: t.description,
+      parameters: t.inputSchema._def
+        ? jsonSchemaFromZod(t.inputSchema)
+        : { type: 'object' as const, properties: {} as Record<string, ToolParameter> },
+    }))
+}
+
 async function prepareQueryTools(options: QueryLoopOptions, provider: LLMProvider, model: string, tools: Map<string, Tool>) {
   const context = options.context
   // Only explicitly capable drivers opt in. In particular, an eager/legacy
@@ -803,15 +816,7 @@ async function prepareQueryTools(options: QueryLoopOptions, provider: LLMProvide
   }
 
   // Build tool definitions for the LLM
-  const catalog: ToolDefinition[] = Array.from(tools.values())
-    .filter(t => !t.hiddenFromModel && (!t.deferredSchemaOnly || deferToolSchemas))
-    .map(t => ({
-      name: t.name,
-      description: t.description,
-      parameters: t.inputSchema._def
-        ? jsonSchemaFromZod(t.inputSchema)
-        : { type: 'object' as const, properties: {} as Record<string, ToolParameter> },
-    }))
+  const catalog = admittedToolDefinitions(tools, deferToolSchemas)
 
   // Keep the original eager-compatible list intact for unknown/fallback adapters.
   const eagerNames = new Set(Array.from(tools.values())

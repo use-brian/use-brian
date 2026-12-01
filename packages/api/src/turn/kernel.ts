@@ -79,7 +79,7 @@ import { randomUUID } from 'node:crypto'
 import { currentTurnFrame, readTurnSqlLedger, turnSqlRecordingEnabled, withTurnFrame, type TurnSqlLedger } from '../db/turn-sql-accounting.js'
 import type { SessionMessage } from '../db/sessions.js'
 import { writeTurnPublication, type TurnPublicationRequest } from './publication.js'
-import { captureCapabilityComposition, captureInitialChatArchiveTools, captureInitialKnowledgeSearch, captureInitialMailboxTools, initialCurrentTurnTools, type TurnCapabilityProfile, type TurnCapabilityRequest, type TurnCapabilityResult } from './capabilities.js'
+import { captureCapabilityComposition, captureCapabilityDiscovery, captureInitialChatArchiveTools, captureInitialKnowledgeSearch, captureInitialMailboxTools, initialCurrentTurnTools, type TurnCapabilityProfile, type TurnCapabilityRequest, type TurnCapabilityResult } from './capabilities.js'
 import { captureTurnHistory, readRecentChannelText, recentChannelTextSelectionsCurrent, type CapturedTurnHistory, type RecentChannelTextWitness, type TurnHistoryRequest } from './history.js'
 import type { TelegramTextWindow } from '../db/verified-channel-record.js'
 import { assertInitialReadEvidenceCurrent, closeInitialReadEvidence } from './initial-read-authority.js'
@@ -402,6 +402,31 @@ class AssistantTurnOwner {
   admissionClosureStats(): AdmissionClosureStats | undefined { return this.admissionClosure?.stats() }
   private capabilityProfile: TurnCapabilityProfile | undefined
   private capabilityTools: Map<string, Tool> | null = null
+  private inspectingCapabilities: ToolContext | undefined
+  /** Scoped catalog metadata only. This cannot reserve or replace the execution roster. */
+  async inspectCapabilities(request: TurnCapabilityRequest): Promise<TurnCapabilityResult> {
+    const context = this.inspectingCapabilities
+    const preparation = this.modelPreparation
+    if (!context?.executionContext || !preparation || preparation.lane !== 'channel' || this.closed
+      || request.profile !== 'channel' || request.composition.kind !== 'surface-options') throw capabilityProfileChanged()
+    const options = request.composition.params
+    if (options.executionContext !== context.executionContext || options.scopeAccumulator !== context.scopeAccumulator
+      || options.assistantId !== context.assistantId || (options.assistantTeamId ?? null) !== (context.workspaceId ?? null)
+      || (options.contextScope?.access?.userId !== undefined && options.contextScope.access.userId !== context.userId)
+      || (options.actorIdentity?.userId !== undefined && options.actorIdentity.userId !== context.userId)) throw new AuthorityChangedError()
+    preparation.assertLoopContext(context)
+    return this.frame('preparation', async () => {
+      context.abortSignal.throwIfAborted()
+      await preparation.assertCurrent()
+      const { inspectChannelCapabilities } = await import('../mcp/surface.js')
+      const result = await inspectChannelCapabilities(options)
+      context.abortSignal.throwIfAborted()
+      await preparation.assertCurrent()
+      preparation.assertLoopContext(context)
+      if (this.closed || this.inspectingCapabilities !== context) throw new AuthorityChangedError()
+      return result
+    })
+  }
   /** The turn's capability roster under the original owner (M3 catalog port).
    * Today it delegates unchanged to the entrypoint's existing composition. */
   prepareCapabilities(request: TurnCapabilityRequest): Promise<TurnCapabilityResult> {
@@ -507,6 +532,8 @@ class AssistantTurnOwner {
     this.runPreparationStarted = true
     const preparation = this.modelPreparation
     const discover = input.contextDiscovery
+    const capabilityDiscovery = input.capabilityDiscovery
+    if (capabilityDiscovery && (!discover || preparation.lane !== 'channel')) throw capabilityProfileChanged()
     const telegramHistory = input.telegramHistory && {
       ...input.telegramHistory,
       window: {...input.telegramHistory.window},
@@ -736,7 +763,15 @@ class AssistantTurnOwner {
           return { data: 'The permitted conversation context and available tools are ready.', meta: { recoveryPreparationOnly: true } }
         },
       }
+      const capabilityTool = capabilityDiscovery && captureCapabilityDiscovery(async context => {
+        preparation.assertLoopContext(context)
+        if (this.inspectingCapabilities || context.scopeAccumulator !== this.retainedPreparationAccumulator) throw new AuthorityChangedError()
+        this.inspectingCapabilities = context
+        try { return await capabilityDiscovery() }
+        finally { this.inspectingCapabilities = undefined }
+      }, preparation.assertCurrent, preparation.tools)
       const ownerTools = [discoveryTool,
+        ...(capabilityTool ? [capabilityTool] : []),
         ...(chatArchive && !input.conversationReference && lane === 'channel' ? captureInitialChatArchiveTools(input.candidateTools, preparation.assertCurrent, chatArchive) : []),
         ...(mailbox ? captureInitialMailboxTools(lane, mailbox, preparation.assertCurrent) : []),
         ...(knowledge && lane !== 'public' ? [captureInitialKnowledgeSearch(lane, knowledge, preparation.assertCurrent)] : [])]
@@ -767,6 +802,7 @@ class AssistantTurnOwner {
             paged ? CONTINUE_TELEGRAM_TEXT : '',
             referenceHint,
             browserDiscoveryHint,
+            capabilityTool ? `When the user asks whether you can see, read, or search a source, explain any explicit audience limit that applies to that request. Otherwise check this chat's access with ${capabilityTool.name} using the source and requested operation, unless the operation is already available to use. Your initial tool list is partial. Describe the access you verified. Read the source itself when the user asks for its contents.` : '',
           ].filter(Boolean).join(' ') }] }
     }
     const assemble = preparation.captureRun(initial, model, this.retainedPreparationAccumulator, Boolean(discover))

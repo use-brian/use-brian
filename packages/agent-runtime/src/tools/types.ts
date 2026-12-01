@@ -265,6 +265,8 @@ export type ToolContext = {
   abortSignal: AbortSignal
   /** Sticky live authority. Once invalidated, this turn can never revive. */
   authority?: CurrentAuthorityBoundary
+  /** Original channel recipient check for tools moving personal data across multiple effects. */
+  assertPersonalAudienceCurrent?: () => Promise<void>
   /**
    * The enclosing loop's liveness clock. A long-running tool calls
    * `progress?.touch('<what>')` while it works so the loop's stall watchdog
@@ -373,6 +375,8 @@ export type ToolContext = {
     definitions: readonly ToolDefinition[]
     mode: ToolSchemaRegistrationMode
     loadSchemas(names: readonly string[]): void
+    /** Search stored descriptors only. Initial channel discovery cannot activate a connector. */
+    metadataOnly?: boolean
   }
   /** Worker manager for tracking background worker lifecycle. The loop reads
    * only the `WorkerCoordinator` port; core widens it to `WorkerManager`. */
@@ -608,6 +612,8 @@ export type Tool<Input extends z.ZodType = z.ZodType> = {
    * See `packages/core/src/tools/capability-gate.ts`.
    */
   requiresCapability?: string
+  /** Group channel delivery requires an audience explicitly admitted for this speaker's personal data. */
+  requiresPersonalAudience?: boolean
   /** Optional named mini-app set; otherwise inferred from the app capability and isReadOnly. */
   homeAppToolSet?: HomeAppToolSet
 

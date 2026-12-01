@@ -20,6 +20,7 @@
 import { z } from 'zod'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { toolFailure } from '@use-brian/agent-runtime/tools/tool-failure.js'
+import { isInputAuthorityError } from '@use-brian/agent-runtime/providers/input-authority.js'
 import type { FilesApi } from './api.js'
 import type { WorkspaceFile } from './types.js'
 import {
@@ -135,6 +136,7 @@ export type SaveChatMediaDeps = {
 export function createSaveChatMediaTool(deps: SaveChatMediaDeps): Tool {
   return buildTool({
     name: 'saveChatMedia',
+    requiresPersonalAudience: true,
     description: CHAT_ARCHIVE_SAVE_MEDIA_TOOL.description,
     requiresCapability: 'files',
     inputSchema: z.object({
@@ -179,12 +181,14 @@ export function createSaveChatMediaTool(deps: SaveChatMediaDeps): Tool {
         const existing = await deps.filesApi.stat(filesCtx, path)
         if (existing.ok) return { data: savedResult(existing.value, existing.value.mime, programmatic) }
 
+        await context.assertPersonalAudienceCurrent?.()
         const media = await deps.client.downloadMedia({
           ownerUserId: context.userId,
           sha256: digest,
           maxBytes: MAX_SAVE_CHAT_MEDIA_BYTES,
         })
         const name = safeFileName(input.filename, media.mime, digest)
+        await context.assertPersonalAudienceCurrent?.()
         const stored = await deps.filesApi.writeBytes(filesCtx, {
           path,
           bytes: media.bytes,
@@ -208,6 +212,7 @@ export function createSaveChatMediaTool(deps: SaveChatMediaDeps): Tool {
         const file = stored.value
         return { data: savedResult(file, media.mime, programmatic) }
       } catch (err) {
+        if (isInputAuthorityError(err)) throw err
         return toolFailure(err, {
           tool: CHAT_ARCHIVE_SAVE_MEDIA_TOOL.name,
           target: `archived media ${input.sha256.slice(0, 12)}…`,

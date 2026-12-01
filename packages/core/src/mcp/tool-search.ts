@@ -741,7 +741,7 @@ export function createMcpSearchTools(params: {
       const admittedNames = catalog ? new Set(catalog.definitions.map(tool => tool.name)) : undefined
       const proxy = context.requestTools?.get('mcp_call')
       const directOnly = context.requestTools != null && (!proxy || proxy.hiddenFromModel === true)
-      if (!directOnly && index.undiscovered?.length) await discoverNamedSources(query)
+      if (!catalog?.metadataOnly && !directOnly && index.undiscovered?.length) await discoverNamedSources(query)
       const notes = [...discoveryNotes.values()]
       discoveryNotes.clear()
       const noteText = notes.length ? `\n\n${notes.join(' ')}` : ''
@@ -778,6 +778,16 @@ export function createMcpSearchTools(params: {
       const entries: SearchEntry[] = [...nativeEntries, ...sourceEntries]
       const matches = rankToolEntries(entries, query)
       const results = matches.slice(offset, offset + limit)
+      if (catalog?.metadataOnly) {
+        return { data: {
+          operations: results.map(entry => ({
+            name: directOnly && entry.kind !== 'native' ? directNames.get(entry)! : entry.toolName,
+            source: entry.server, description: entry.description,
+          })),
+          moreMatches: offset + results.length < matches.length,
+          ...(index.undiscovered?.length ? { coverage: 'Some connected operations require full tool discovery.' } : {}),
+        } }
+      }
       const nextOffset = offset + results.length < matches.length ? offset + results.length : null
       const scope = catalog ? 'admitted Brian tools and indexed sources' : 'supplied source index only (no Brian turn catalog)'
       const summary = `Catalog scope: ${scope}. Searchable operations: ${entries.length} (${nativeEntries.length} native, ${sourceEntries.length} indexed). totalMatches=${matches.length}; offset=${offset}; nextOffset=${nextOffset ?? 'null'}. Discovery/proxy helpers are not operations. Only this page is shown; use the same query and nextOffset for the next page. A keyword result is not the complete inventory. Discovery is metadata, not permission to execute.`

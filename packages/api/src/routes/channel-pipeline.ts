@@ -14,8 +14,8 @@ import { resourceScopeKey } from '@use-brian/agent-runtime/security/derived-scop
 import type { TurnCapabilityRequest } from '../turn/capabilities.js'
 import type { TelegramHistorySource } from '../turn/history.js'
 import type { BoundTelegramHistorySelection, TurnRunPreparationInput } from '../turn/prepare.js'
-import type { SurfaceCapabilityOptions } from '../mcp/surface.js'
-import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
+import type { SurfaceCapabilities, SurfaceCapabilityOptions } from '../mcp/surface.js'
+import { assertInitialReadEvidenceCurrent, hasInitialReadEvidence, retainInitialReadEvidence } from '../turn/initial-read-authority.js'
 import { runTurnSessionStateDiff } from '../turn/session-state.js'
 import { withTurnInference } from '../turn/runtime.js'
 import { PER_TURN_FILES_INDEX_CAP, PER_TURN_INDEX_CAP } from '../turn/index-caps.js'
@@ -538,8 +538,10 @@ export type ChannelPipelineParams = AdmittedChannelMessage & {
    * See scoped-context.md → "Channel credential receipts".
    */
   credentialCurrent?: () => Promise<boolean>
+  /** Exact original account link for archive access at its matching private Telegram destination. */
   initialChatArchiveRecipientCurrent?: () => Promise<boolean>
   telegramHistoryRecipientCurrent?: () => Promise<boolean>
+  groupSpeakerLinkCurrent?: () => Promise<boolean>
   checkCreditBudget?: CreditBudgetGate
 
   // ── Channel context ──
@@ -1569,14 +1571,14 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   }
   const checkTelegramDispatch = async () => {
     await assertDeliveryAudience()
-    if (initialChatArchiveUsed) {
-      await authority.assertCurrent()
-      await assertArchiveRecipientCurrent()
-    }
+    if (initialChatArchiveUsed) await authority.assertCurrent()
+    await assertInitialReadEvidenceCurrent(executionContext)
     abortController.signal.throwIfAborted()
   }
   const telegramDispatch = (): TelegramDispatchScope | undefined => {
-    if (initialChatArchiveUsed || recentTextSelection) return { assertCurrent: checkTelegramDispatch }
+    if (recentTextSelection || (channelType === 'telegram' && hasInitialReadEvidence(executionContext))) {
+      return { assertCurrent: checkTelegramDispatch }
+    }
     if (!telegramKnowledgeGroup(executionContext)) return
     return telegramKnowledgeUsed(executionContext) ? { assertCurrent: checkTelegramDispatch } : {}
   }
@@ -2006,7 +2008,26 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       ? speakerIdentityFromUser(speakerAccount, { type: channelType, id: actorChannelId ?? null, displayName: actorDisplayName })
       : null,
   }
-  const channelPolicy: string[] = []
+  // The resolved group ceiling can admit the linked speaker's own data. A
+  // workspace membership or an approved workspace-only room cannot do that.
+  const speakerLinkCurrent = params.groupSpeakerLinkCurrent ?? params.credentialCurrent
+  const groupPersonalAccess = roomShape.groupSpeaker && speakerLinkCurrent
+    && audienceEnvelope?.allowed && audienceEnvelope.source === 'binding' && audienceEnvelope.ceiling.userId === userId
+    ? async () => {
+        const current = await resolveDeliveryAudienceEnvelope(audienceInput)
+        if (!current.allowed || current.source !== 'binding' || current.ceiling.userId !== userId
+          || !await speakerLinkCurrent()) throw new AuthorityChangedError()
+      }
+    : undefined
+  const personalAccess = isGroupChat ? groupPersonalAccess
+    : channelType === 'telegram' && isIdentified && senderIsWorkspaceMember && !isolatedAudience
+      && !room && session.userId === userId && turnPolicy.deliveryCeiling.recipientType === 'individual' && archiveRecipientCurrent
+      ? assertArchiveRecipientCurrent : undefined
+
+  const personalAudienceLimit = isGroupChat && !groupPersonalAccess
+    ? "Personal archive access in this shared conversation is restricted. If someone asks for their own messages, tell them: “This chat is shared. Ask me in your linked private chat and I can check your message archive there.” This permission applies only to this chat and only to personal archives. Other connections and live sync have their own status."
+    : undefined
+  const channelPolicy: string[] = personalAudienceLimit ? [personalAudienceLimit] : []
   const activeWorkspaceContext = formatActiveWorkspaceContext(dataTurnScope)
   if (activeWorkspaceContext) channelPolicy.push(activeWorkspaceContext)
   if (params.realtimeThreadTarget) {
@@ -2352,6 +2373,133 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       }
     : undefined
 
+  // Metadata inspection and full discovery use the same audience-scoped tool
+  // assembly. Full discovery checks grants again before adopting executable tools.
+  const prepareChannelTools = async (purpose: 'inspect' | 'execute') => {
+    const activeCapabilities = isolatedAudience
+      ? new Set<string>()
+      : new Set(await capabilityStore.listActive(assistant.id))
+
+    // ── Tools: capability filter + memory ──
+    const { saveMemory, getMemory, deleteMemory } = createMemoryTools(memoryStore, {
+      onEvent: (evt) => {
+        if (evt.type === 'memory_deleted') {
+          analytics?.logEvent({
+            userId, assistantId: assistant.id, sessionId: session.id,
+            eventName: 'memory_deleted', channelType,
+            metadata: { memory_id: sanitizeAnalytics(evt.memoryId) },
+          })
+        }
+      },
+    })
+    const allTools = isolatedAudience
+      ? new Map<string, Tool>()
+      : filterToolsByCapabilities(new Map(tools), activeCapabilities)
+    if (isGroupChat || channelType === 'telegram') {
+      for (const [name, tool] of allTools) {
+        if (!tool.requiresPersonalAudience) continue
+        if (!personalAccess) {
+          allTools.delete(name)
+          continue
+        }
+        if (purpose === 'inspect') {
+          retainInitialReadEvidence(executionContext, 'channel:personal-audience', personalAccess)
+        } else {
+          allTools.set(name, { ...tool, async execute(input, context) {
+            if (context.userId !== userId) throw new AuthorityChangedError()
+            await personalAccess()
+            retainInitialReadEvidence(executionContext, 'channel:personal-audience', personalAccess)
+            const result = await tool.execute(input, { ...context, assertPersonalAudienceCurrent: personalAccess })
+            try { await personalAccess() } catch { throw new AuthorityChangedError(!tool.isReadOnly) }
+            return result
+          } })
+        }
+      }
+    }
+    if (!isolatedAudience) {
+      allTools.set('getMemory', getMemory)
+      if (roomShape.memoryWrites) {
+        allTools.set('saveMemory', saveMemory)
+        allTools.set('deleteMemory', deleteMemory)
+      }
+    }
+
+    // Tasks (Q1) + CRM (Q2) are constructed at boot in apps/api/src/index.ts
+    // and arrive via `tools`. Per-assistant visibility is gated by §17
+    // capability grants ('tasks' / 'crm') applied above by
+    // filterToolsByCapabilities — no per-turn injection here.
+
+    if (sessionStateStore && !isolatedAudience) {
+      const { trackCommitment, resolveCommitment } = createSessionStateTools(
+        sessionStateStore,
+        {
+          onEvent: (evt) => {
+            analytics?.logEvent({
+              userId, assistantId: assistant.id, sessionId: session.id,
+              eventName: evt.type, channelType,
+              metadata:
+                evt.type === 'session_state_upsert'
+                  ? { source: sanitizeAnalytics(evt.source), was_insert: evt.wasInsert, key: sanitizeAnalytics(evt.key) }
+                  : { source: sanitizeAnalytics(evt.source), hit: evt.hit, key: sanitizeAnalytics(evt.key) },
+            })
+          },
+        },
+      )
+      allTools.set('trackCommitment', trackCommitment)
+      allTools.set('resolveCommitment', resolveCommitment)
+    }
+
+    // ── MCP tools ──
+    // `getConnectorUserId` returns the workspace owner when a workspace is bound
+    // and its `baseUserId` argument otherwise — the same two branches
+    // `billingPartyForAssistant` took above, so passing `billingUserId` resolves
+    // identically to the old `ownerId` on every non-null case and stays non-null
+    // on the workspace-owned case where `ownerId` is NULL.
+    const connectorUserId = await resolveConnectorUserId()
+    let unavailableCapabilities: string[] = []
+    let discoveryEvidence: SurfaceCapabilities['discoveryEvidence']
+    let knowledgeCapturePrompt: string | undefined
+    let searchableSources: string[] = []
+    let admittedConnectorIds: ReadonlySet<string> = new Set()
+    if (createConnectorCapabilityRequest) {
+      // Built every turn so local filesystem sources remain writable even when
+      // GitHub credential stores are absent. GitHub targets fail closed without
+      // the optional credential provider.
+      const knowledgeRepoWriter = createKnowledgeRepoWriter({
+        store: createDbKnowledgeStore(),
+        syncCredentials: connectorInstanceStore && connectorGrantStore
+          ? createSyncCredentialProvider(connectorInstanceStore, connectorGrantStore)
+          : undefined,
+        recordEvent: ({ userId: eventUserId, eventName, metadata }) => {
+          const safe: Record<string, number | boolean | undefined | ReturnType<typeof sanitizeAnalytics>> = {}
+          for (const [k, v] of Object.entries(metadata)) {
+            if (typeof v === 'number' || typeof v === 'boolean' || v === undefined) safe[k] = v
+            else if (v === null) safe[k] = undefined
+            else safe[k] = sanitizeAnalytics(String(v))
+          }
+          analytics?.logEvent({ userId: eventUserId, eventName, channelType, metadata: safe })
+        },
+      })
+      try {
+        const request = await createConnectorCapabilityRequest(connectorUserId, allTools, knowledgeRepoWriter)
+        const injection = purpose === 'inspect'
+          ? await turnOwner.inspectCapabilities(request)
+          : await turnOwner.prepareCapabilities(request)
+        unavailableCapabilities = injection.unavailable
+        discoveryEvidence = injection.discoveryEvidence
+        searchableSources = injection.searchableSources
+        admittedConnectorIds = injection.admittedConnectorIds ?? admittedConnectorIds
+        knowledgeCapturePrompt = injection.knowledgeCapturePrompt
+      } catch (err) {
+        if (purpose === 'inspect' || isAuthorityChangedError(err) || abortController.signal.aborted) throw err
+        console.error(`[${channelType}] MCP tool injection failed:`, err)
+      }
+    }
+
+    return { allTools, activeCapabilities, connectorUserId, unavailableCapabilities, searchableSources,
+      admittedConnectorIds, knowledgeCapturePrompt, discoveryEvidence }
+  }
+
   // Further discovery can run tools through preflight after history is ready.
   let discoveryHistoryPrepared = false
   // The owner invokes this only for an actual main-model discovery tool call.
@@ -2604,10 +2752,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       }
     }
 
-    // ── Capability set (used twice — L1 files block + tool filter) ──
-    const activeCapabilities = isolatedAudience
-      ? new Set<string>()
-      : new Set(await capabilityStore.listActive(assistant.id))
+    const { allTools, activeCapabilities, connectorUserId, unavailableCapabilities, searchableSources,
+      admittedConnectorIds, knowledgeCapturePrompt } = await prepareChannelTools('execute')
 
     // ── Workspace files L1 block (Q3 / company-brain §10) ──
     // Built only when the store is wired AND the assistant has the `files`
@@ -2716,6 +2862,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       ? [splitPrompt.privateRuntimeContext]
       : []
     privateRuntimeContextParts.push(...channelPolicy)
+    if (knowledgeCapturePrompt) privateRuntimeContextParts.push(knowledgeCapturePrompt)
     let activeEmailDraftContext = ''
     if (params.crmEmailDraftStore && assistant.workspaceId && !isolatedAudience && activeCapabilities.has('crm')) {
       try {
@@ -2747,100 +2894,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     // ── Channel formatting hints ──
     if (channelType === 'whatsapp') {
       systemAddenda += `\n\n# Formatting\nYou're on WhatsApp. Supported: *bold*, _italic_, ~strikethrough~, \`code\`, \`\`\`code blocks\`\`\`, > quotes, and lists. NOT supported: tables, headers (#), links ([text](url)). For comparisons, use bullet lists or numbered lists instead of tables.`
-    }
-
-    // ── Tools: capability filter + memory ──
-    const { saveMemory, getMemory, deleteMemory } = createMemoryTools(memoryStore, {
-      onEvent: (evt) => {
-        if (evt.type === 'memory_deleted') {
-          analytics?.logEvent({
-            userId, assistantId: assistant.id, sessionId: session.id,
-            eventName: 'memory_deleted', channelType,
-            metadata: { memory_id: sanitizeAnalytics(evt.memoryId) },
-          })
-        }
-      },
-    })
-    // activeCapabilities was lifted up above the L1 prompt build (used by both
-    // the `# Workspace Files` block gating and the tool filter here).
-    const allTools = isolatedAudience
-      ? new Map<string, Tool>()
-      : filterToolsByCapabilities(new Map(tools), activeCapabilities)
-    if (!isolatedAudience) {
-      allTools.set('getMemory', getMemory)
-      if (roomShape.memoryWrites) {
-        allTools.set('saveMemory', saveMemory)
-        allTools.set('deleteMemory', deleteMemory)
-      }
-    }
-
-    // Tasks (Q1) + CRM (Q2) are constructed at boot in apps/api/src/index.ts
-    // and arrive via `tools`. Per-assistant visibility is gated by §17
-    // capability grants ('tasks' / 'crm') applied above by
-    // filterToolsByCapabilities — no per-turn injection here.
-
-    if (sessionStateStore && !isolatedAudience) {
-      const { trackCommitment, resolveCommitment } = createSessionStateTools(
-        sessionStateStore,
-        {
-          onEvent: (evt) => {
-            analytics?.logEvent({
-              userId, assistantId: assistant.id, sessionId: session.id,
-              eventName: evt.type, channelType,
-              metadata:
-                evt.type === 'session_state_upsert'
-                  ? { source: sanitizeAnalytics(evt.source), was_insert: evt.wasInsert, key: sanitizeAnalytics(evt.key) }
-                  : { source: sanitizeAnalytics(evt.source), hit: evt.hit, key: sanitizeAnalytics(evt.key) },
-            })
-          },
-        },
-      )
-      allTools.set('trackCommitment', trackCommitment)
-      allTools.set('resolveCommitment', resolveCommitment)
-    }
-
-    // ── MCP tools ──
-    // `getConnectorUserId` returns the workspace owner when a workspace is bound
-    // and its `baseUserId` argument otherwise — the same two branches
-    // `billingPartyForAssistant` took above, so passing `billingUserId` resolves
-    // identically to the old `ownerId` on every non-null case and stays non-null
-    // on the workspace-owned case where `ownerId` is NULL.
-    const connectorUserId = await resolveConnectorUserId()
-    let unavailableCapabilities: string[] = []
-    let searchableSources: string[] = []
-    let admittedConnectorIds: ReadonlySet<string> = new Set()
-    if (createConnectorCapabilityRequest) {
-      // Built every turn so local filesystem sources remain writable even when
-      // GitHub credential stores are absent. GitHub targets fail closed without
-      // the optional credential provider.
-      const knowledgeRepoWriter = createKnowledgeRepoWriter({
-        store: createDbKnowledgeStore(),
-        syncCredentials: connectorInstanceStore && connectorGrantStore
-          ? createSyncCredentialProvider(connectorInstanceStore, connectorGrantStore)
-          : undefined,
-        recordEvent: ({ userId: eventUserId, eventName, metadata }) => {
-          const safe: Record<string, number | boolean | undefined | ReturnType<typeof sanitizeAnalytics>> = {}
-          for (const [k, v] of Object.entries(metadata)) {
-            if (typeof v === 'number' || typeof v === 'boolean' || v === undefined) safe[k] = v
-            else if (v === null) safe[k] = undefined
-            else safe[k] = sanitizeAnalytics(String(v))
-          }
-          analytics?.logEvent({ userId: eventUserId, eventName, channelType, metadata: safe })
-        },
-      })
-      try {
-        const injection = await turnOwner.prepareCapabilities(await createConnectorCapabilityRequest(
-          connectorUserId, allTools, knowledgeRepoWriter,
-        ))
-        unavailableCapabilities = injection.unavailable
-        searchableSources = injection.searchableSources
-        admittedConnectorIds = injection.admittedConnectorIds ?? admittedConnectorIds
-        if (injection.knowledgeCapturePrompt) {
-          privateRuntimeContextParts.push(injection.knowledgeCapturePrompt)
-        }
-      } catch (err) {
-        console.error(`[${channelType}] MCP tool injection failed:`, err)
-      }
     }
 
     let preparedCommand = prepareSlashCommand(messageText)
@@ -3182,6 +3235,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const initialPrompt = buildSplitSystemPrompt({ ...channelPrompt, memoryContext: '' })
     const initialContext = [initialPrompt.privateRuntimeContext, ...channelPolicy]
     const historyRecipientCurrent = params.telegramHistoryRecipientCurrent
+    const catalogSpeakerLink = channelType === 'telegram' ? params.groupSpeakerLinkCurrent ?? historyRecipientCurrent : undefined
+    const assertCatalogSpeakerCurrent = catalogSpeakerLink && (async () => {
+      if (!await catalogSpeakerLink()) throw new AuthorityChangedError()
+    })
     let telegramHistory: TurnRunPreparationInput['telegramHistory']
     if (channelType === 'telegram') {
       const topicMarker = (replyRaw as { reply_to_message?: { forum_topic_created?: unknown } } | null | undefined)
@@ -3244,6 +3301,23 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         && executionContext.identity.principal.authenticationKind === 'verified_channel'
         && (!isGroupChat || telegramKnowledgeGroup(executionContext))
         ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
+        : undefined,
+      capabilityDiscovery: senderIsWorkspaceMember && isIdentified && !isolatedAudience
+        && (!isGroupChat || (audienceEnvelope?.allowed && audienceEnvelope.source === 'binding'))
+        && (channelType !== 'telegram' || !params.senderLinkedIdentity || assertCatalogSpeakerCurrent)
+        ? async () => {
+            await assertDeliveryAudience()
+            await assertCatalogSpeakerCurrent?.()
+            const roster = await prepareChannelTools('inspect')
+            await assertDeliveryAudience()
+            if (assertCatalogSpeakerCurrent) {
+              await assertCatalogSpeakerCurrent()
+              retainInitialReadEvidence(executionContext, 'telegram:catalog-speaker-link', assertCatalogSpeakerCurrent)
+            }
+            return { tools: roster.allTools, activeCapabilities: roster.activeCapabilities, unavailable: roster.unavailableCapabilities,
+              discoveryEvidence: roster.discoveryEvidence, personalAudienceLimit,
+              currentCapabilities: () => capabilityStore.listActive(assistant.id) }
+          }
         : undefined,
       contextDiscovery: discoverContext,
       telegramHistory,

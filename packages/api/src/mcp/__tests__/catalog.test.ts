@@ -53,7 +53,9 @@ import {
   createDescriptorLifecycle, descriptorVersion, dynamicSourceBindingKey, dynamicToolDescriptors,
   nativeFamilyForConnector, remoteDescriptorSourceKey, staticNativeDescriptorRecords,
 } from '../descriptors.js'
-import { composeSurfaceCapabilities } from '../surface.js'
+import { composeSurfaceCapabilities, inspectChannelCapabilities } from '../surface.js'
+import { CapabilityCatalogUnavailableError } from '../discovery-diagnostics.js'
+import type { ConnectorStore } from '../../db/connector-store.js'
 import { IMPLEMENTATION_UNAVAILABLE_REASON } from '../catalog.js'
 import { LAZY_IMPLEMENTATION_RETRY_MS, lazyImplementation } from '@use-brian/agent-runtime/tools/lazy-implementation.js'
 import { createConnectorLifecycleService } from '../../connectors/lifecycle-service.js'
@@ -109,7 +111,7 @@ function fixture() {
     },
   }) as unknown as T
   const stores = {
-    connectorStore: tracked<PrepareCapabilityCatalogInput['stores']['connectorStore']>('connectorStore', { list: async () => [] }),
+    connectorStore: tracked<ConnectorStore>('connectorStore', { list: async () => [] }),
     connectorInstanceStore: tracked<NonNullable<PrepareCapabilityCatalogInput['stores']['connectorInstanceStore']>>('connectorInstanceStore', {
       listByWorkspaceSystem: async () => instances,
     }),
@@ -202,6 +204,16 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
+  it('refuses initial discovery when the tool policy read fails', async () => {
+    const f = fixture()
+    f.policyReader.mockRejectedValueOnce(new Error('policy store unavailable'))
+    await expect(inspectChannelCapabilities({
+      userId: OWNER, assistantId: ASSISTANT, tools: new Map(), connectorStore: f.stores.connectorStore,
+      settingsStore: {} as never, policyReader: f.policyReader,
+    })).rejects.toBeInstanceOf(CapabilityCatalogUnavailableError)
+    expect(f.policyReader).toHaveBeenCalledOnce()
+  })
+
   it('activates only the admitted primary mailbox binding and never falls forward to a sibling', async () => {
     const f = fixture()
     f.instances.push(instance({ id: 'mailbox-primary', provider: 'imap', createdAt: at(1) }),

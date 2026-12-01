@@ -2,6 +2,22 @@ import { z } from 'zod'
 import { buildTool, type Tool } from '../tools/types.js'
 import type { ToolDefinition } from '../providers/types.js'
 
+/** Search an already admitted native schema catalog. Results carry no executable handles. */
+export function indexNativeToolDefinitions(definitions: readonly ToolDefinition[]) {
+  const words = (value: string) => value.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z0-9]+/g) ?? []
+  const index = definitions.map(tool => ({ tool, words: new Set(words(`${tool.name} ${tool.description}`)) }))
+  return (query: string, limit: number) => {
+    const terms = [...new Set(words(query))]
+    return index.map(entry => ({
+      tool: entry.tool,
+      score: entry.tool.name.toLowerCase() === query.trim().toLowerCase() ? Number.MAX_SAFE_INTEGER
+        : terms.reduce((score, term) => score + (entry.words.has(term) ? 1 : 0), 0),
+    })).filter(entry => entry.score > 0)
+      .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
+      .slice(0, limit).map(entry => entry.tool)
+  }
+}
+
 /** Presentation only: callers retain the original, already filtered executor registry. */
 export function createToolDiscovery(all: ToolDefinition[], initialNames: readonly string[] = []): {
   definitions: ToolDefinition[]
@@ -30,8 +46,7 @@ export function createToolDiscovery(all: ToolDefinition[], initialNames: readonl
       definitions.push(match)
     }
   }
-  const words = (value: string) => value.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z0-9]+/g) ?? []
-  const index = deferred.map(tool => ({ tool, words: new Set(words(`${tool.name} ${tool.description}`)) }))
+  const search = indexNativeToolDefinitions(deferred)
   const tool = buildTool({
     name: 'discoverTools',
     description: 'Find additional Brian tools whose parameter schemas are not already available, by task keywords or exact tool name. Returns their full parameter schemas and makes them available for the next call. No discovery is needed for a conversational reply. Available tool names: ' + deferred.map(tool => tool.name).join(', '),
@@ -43,14 +58,7 @@ export function createToolDiscovery(all: ToolDefinition[], initialNames: readonl
     isConcurrencySafe: true,
     requiresConfirmation: false,
     async execute({ query, limit }) {
-      const terms = [...new Set(words(query))]
-      const matches = index.map(entry => ({
-        tool: entry.tool,
-        score: entry.tool.name.toLowerCase() === query.trim().toLowerCase() ? Number.MAX_SAFE_INTEGER
-          : terms.reduce((score, term) => score + (entry.words.has(term) ? 1 : 0), 0),
-      })).filter(entry => entry.score > 0)
-        .sort((a, b) => b.score - a.score || a.tool.name.localeCompare(b.tool.name))
-        .slice(0, limit).map(entry => entry.tool)
+      const matches = search(query, limit)
       loadSchemas(matches.map(match => match.name))
       return { data: matches.length ? { tools: matches } : { tools: [], message: 'No matching tools. Try an available tool name or different keywords.' } }
     },

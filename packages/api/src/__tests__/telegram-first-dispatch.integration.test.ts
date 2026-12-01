@@ -43,6 +43,7 @@ import { createDbMemoryStore } from '../db/memory-store.js'
 import { writeSessionMessageAnnotation } from '../db/session-message-annotations.js'
 import { addSessionMessage, findOrCreateSession, readSessionById, readSessionMessageScopeSource } from '../db/sessions.js'
 import * as verifiedChannelRecord from '../db/verified-channel-record.js'
+import { packGoogleRefreshCredential } from '../google/client.js'
 import { createDecisionRuntime } from '../decision-runtime.js'
 import { telegramByoRoutes } from '../routes/telegram-byo.js'
 import { channelQuestions } from '../routes/channel-questions.js'
@@ -1407,6 +1408,10 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(modelCalls).toHaveLength(0)
         expect(knowledgeFieldIds).toHaveLength(0)
         expect(knowledgeReplyTargets).toEqual([])
+        await vi.waitFor(async () => {
+          const row = await pool.query('SELECT 1 FROM chat_turn_locks WHERE chat_key=$1', [`tg-byo:${conversationId}`])
+          expect(row.rowCount).toBe(0)
+        })
         return
       }
       if (phase === 'unlinked') {
@@ -1646,6 +1651,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       let receivingSessionId = sessionId
       let receivingFailed = false
       await vi.waitFor(async () => {
+        // The topic can still hold the previous scenario's terminal status while this webhook is being admitted.
+        expect(modelCalls.length).toBeGreaterThan(0)
         if (knowledgeDm) {
           const { rows: [direct] } = await pool.query<{ id: string }>(`SELECT id FROM sessions
             WHERE workspace_id=$1 AND assistant_id=$2 AND channel_type='telegram' AND channel_id=$3`,
@@ -2215,6 +2222,224 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     }
   }, 600_000)
 
+  const discoveryCases = [
+    { title: 'a linked private WhatsApp archive lookup', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'direct', id: 'discover-private-archive', incomingId: 5470 },
+    { title: 'Drive file lookup', source: 'list Google Drive files', tool: 'googleDriveListFiles', destination: 'workspace', id: 'discover-workspace-drive', incomingId: 5471 },
+    { title: 'a conversation-only guest', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'guest', id: 'discover-guest', incomingId: 5472 },
+    { title: 'a connected Calendar without retrieving events', source: 'Google Calendar events', tool: 'googleCalendarListEvents', destination: 'workspace', id: 'discover-workspace-calendar', incomingId: 5473 },
+    { title: 'a Calendar connection revoked before inspection', source: 'Google Calendar events', tool: 'googleCalendarListEvents', destination: 'workspace', id: 'discover-revoked-calendar', incomingId: 5474, revoke: 'before' },
+    { title: 'a Calendar connection revoked after inspection', source: 'Google Calendar events', tool: 'googleCalendarListEvents', destination: 'workspace', id: 'discover-calendar-delivery', incomingId: 5476, revoke: 'after' },
+    { title: 'archive lookup while the private recipient unlinks', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'direct', id: 'discover-private-unlink', incomingId: 5477, revoke: 'unlink' },
+    { title: 'private archive inspection when the recipient unlinks', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'direct', id: 'discover-private-inspection-unlink', incomingId: 5478, revoke: 'inspect-unlink', inspectOnly: true },
+    { title: 'private archive lookup after full context promotion and unlink', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'direct', id: 'discover-full-archive-unlink', incomingId: 5479, revoke: 'unlink', expandFirst: true },
+    { title: 'personal archive access from a recorded group', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'workspace', id: 'discover-group-archive', incomingId: 5475, inspectOnly: true },
+  ]
+  it.each(discoveryCases.map(scenario => [
+    `discovers available tools for ${scenario.title} through signed Telegram ingress${dispatchAcceptance ? ` [scenario:${scenario.id}]` : ''}`,
+    scenario,
+  ] as const))('%s', async (_title, { source, tool, destination, incomingId, revoke, inspectOnly, expandFirst }) => {
+    const { pool, key, workspaceId, ownerId, channelId, integrationId, integrationStore, linkedAccountStore, config } = recording
+    const query = 'calibration delivery'
+    const isCalendar = tool === 'googleCalendarListEvents'
+    const isDrive = tool === 'googleDriveListFiles'
+    const capabilityOnly = isCalendar || inspectOnly
+    const direct = destination === 'direct'
+    const guest = destination === 'guest'
+    const privateChat = guest || direct
+    const question = isCalendar ? 'Can you list events from our connected Google Calendar?' : 'Can you search my WhatsApp messages?'
+    const request = capabilityOnly ? question : `Find the latest ${query} update in ${source}.`
+    const available = isCalendar ? 'I can list events from the connected calendar.' : 'I can search the connected message store.'
+    const instances = createConnectorInstanceStore(key)
+    const connection = isCalendar || isDrive ? await instances.createWorkspaceInstance({
+      workspaceId, provider: isCalendar ? 'gcal' : 'gdrive', label: isCalendar ? 'Observatory Calendar' : 'Observatory Drive',
+      createdBy: ownerId, connected: true, sensitivity: 'internal', credentials: { client_id: 'google_refresh',
+        client_secret: packGoogleRefreshCredential({ refreshToken: 'fictional-refresh', appClientId: 'fictional-id', appClientSecret: 'fictional-secret' }) },
+    }) : undefined
+    const credentials = vi.spyOn(instances, 'getCredentials')
+    const systemCredentials = vi.spyOn(instances, 'getCredentialsSystem')
+    const hit = expandFirst ? 'The replacement calibration prism is in the archive.'
+      : revoke === 'unlink' ? 'The spare calibration lens arrived at the annex.' : 'The calibration lens arrived this morning.'
+    const absent = 'That lookup is unavailable in this conversation.'
+    const privateReply = 'I can check a personal message archive in a linked private chat.'
+    let revoked = false
+    async function unlinkRecipient() {
+      const linked = await linkedAccountStore.findByProvider('telegram', String(sender))
+      expect(linked?.userId).toBe(ownerId)
+      expect(await linkedAccountStore.deleteForUser(ownerId, linked!.id)).toBe(true)
+      revoked = true
+    }
+    async function disconnectCalendar() {
+      const update = await pool.query('UPDATE connector_instance SET connected=false WHERE id=$1 AND connected', [connection!.id])
+      expect(update.rowCount).toBe(1)
+      revoked = true
+    }
+    const searchArchive = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      expect(new URL(String(input)).pathname).toBe('/search')
+      expect(JSON.parse(String(init?.body))).toMatchObject({ owner_user_id: ownerId, query })
+      if (revoke === 'unlink') await unlinkRecipient()
+      return Response.json({ hits: [{ source: 'whatsapp', instance_id: 'fixture', conversation_id: 'observatory',
+        sent_at: new Date().toISOString(), segment_text: hit }], embedding_coverage: { note: 'complete' } })
+    })
+    const listDrive = vi.fn(() => Response.json({ files: [{ id: 'fictional-sheet', name: hit, mimeType: 'application/vnd.google-apps.document' }] }))
+    const tools = createChatArchiveTools({ client: new MessageStoreClient({
+      baseUrl: 'https://archive.example.invalid', secret: 'fictional-signing-secret', fetchImpl: searchArchive,
+    }) })
+    const app = express()
+    app.use(express.json())
+    const calls: ModelRequest[] = []
+    const lookupsBeforeDispatch: number[] = []
+    app.post('/model/:model', async (req, res) => {
+      const body = req.body as ModelRequest
+      let parts: unknown[] = [{ text: '{}' }]
+      if (req.params.model === standardGemini.apiModelId && body.generationConfig?.responseMimeType !== 'application/json') {
+        const round = calls.push(body)
+        lookupsBeforeDispatch.push(searchArchive.mock.calls.length + listDrive.mock.calls.length)
+        const offered = body.tools?.flatMap(group => group.functionDeclarations?.map(declaration => declaration.name) ?? []) ?? []
+        const discoveryResponse = body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'discovery')?.functionResponse?.response.result
+        const metadata = discoveryResponse?.startsWith('{') ? JSON.parse(discoveryResponse) as {
+          matches?: { operations?: { name: string }[] }; audience?: string
+        } : undefined
+        if (expandFirst && round === 1) {
+          parts = [contextCall('first-expand', { need: 'missing_tool', target: request })]
+        } else if (expandFirst && round === 2 && offered.includes(tool)) {
+          parts = [{ functionCall: { id: 'lookup', name: tool, args: { query } }, thoughtSignature: 'fictional-promoted-archive' }]
+        } else if (round === 1 && offered.includes('discoverAvailableTools')) {
+          if (revoke === 'before') await disconnectCalendar()
+          parts = [{ functionCall: { id: 'discovery', name: 'discoverAvailableTools', args: { query: source } },
+            thoughtSignature: 'fictional-discovery' }]
+        } else if (round === 2 && metadata?.matches?.operations?.some(operation => operation.name === tool)) {
+          if (revoke === 'after') await disconnectCalendar()
+          if (revoke === 'inspect-unlink') await unlinkRecipient()
+          if (direct && !capabilityOnly) parts = [{ functionCall: { id: 'lookup', name: tool, args: { query } }, thoughtSignature: 'fictional-archive' }]
+          else parts = capabilityOnly ? [{ text: available }] : [contextCall('expand', { need: 'missing_tool', target: request })]
+        } else if (round === 2 && inspectOnly && metadata?.audience?.includes('shared conversation') && metadata.audience.includes('private chat')) {
+          parts = [{ text: privateReply }]
+        } else if (round === 3 && isDrive && offered.includes('mcp_call')) {
+          parts = [{ functionCall: { id: 'lookup', name: 'mcp_call', args: { server: 'gdrive', tool, args: { query } } }, thoughtSignature: 'fictional-drive' }]
+        } else {
+          const result = body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'lookup')
+          parts = [{ text: result?.functionResponse?.response.result.includes(hit) ? hit : absent }]
+        }
+      }
+      res.type('text/event-stream').send(`data: ${JSON.stringify({
+        candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5 },
+      })}\n\n`)
+    })
+    const server = app.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const provider = createRoutingProvider({ gemini: wrapProvider(createGeminiProvider({ kind: 'ai-studio',
+      endpoint: model => `${origin}/model/${model}`, headers: async () => ({ 'Content-Type': 'application/json' }),
+    })) })
+    app.use('/webhook/telegram', telegramByoRoutes({
+      ...(connection ? { connectorStore: createDbConnectorStore(key), mcpSettingsStore: createDbMcpSettingsStore(),
+        connectorInstanceStore: instances, connectorGrantStore: createConnectorGrantStore() } : {}),
+      provider, configuredProviders: new Set(['gemini']), integrationStore, linkedAccountStore,
+      decisionRuntime: createDecisionRuntime({ llmProvider: provider, defaultLlmModel: standardGemini.alias }),
+      systemPrompt: 'Answer using the available evidence.', tools: new Map(tools.map(tool => [tool.name, tool])),
+      capabilityStore: createDbCapabilityStore(), channelUserStore: createDbChannelUserStore(), memoryStore: createDbMemoryStore(), apiUrl: origin,
+    }))
+    const network = globalThis.fetch
+    const deliveries: { text: string; chat_id: number | string; message_thread_id?: number }[] = []
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      if (url.origin === origin) return network(input, init)
+      if (isDrive && url.href === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'fictional-access' })
+      if (isDrive && url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/files') {
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fictional-access')
+        expect(url.searchParams.get('q')).toContain(query)
+        return listDrive()
+      }
+      if (url.origin !== 'https://api.telegram.org' || !url.pathname.startsWith(`/bot${token}/`)) throw new Error('Unexpected discovery fixture request')
+      if (!url.pathname.endsWith('/sendMessage')) return Response.json({ ok: true, result: true })
+      const body = JSON.parse(String(init?.body))
+      deliveries.push(body)
+      return Response.json({ ok: true, result: { message_id: incomingId * 10 + deliveries.length, text: body.text } })
+    })
+    const target = guest ? unlinkedSender : direct ? sender : chat
+    const capture = vi.spyOn(conversationStore, 'readAdmittedSessionQuery')
+    try {
+      if (guest) await pool.query('UPDATE channel_integrations SET config=$2 WHERE id=$1', [integrationId, {
+        ...config, userAccessMode: 'allowlist', allowedUserIds: [String(unlinkedSender)],
+      }])
+      const ingress = await network(`${origin}/webhook/telegram/${channelId}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': 'fictional-hook' },
+        body: JSON.stringify({ update_id: incomingId, message: { message_id: incomingId, text: request, date: Math.floor(Date.now() / 1000),
+          from: { id: guest ? unlinkedSender : sender, is_bot: false, first_name: 'Observer' },
+          ...(privateChat ? { chat: { id: target, type: 'private', first_name: 'Observer' } }
+            : { chat: { id: target, type: 'supergroup', is_forum: true, title: 'Fictional observatory' }, message_thread_id: topic, is_topic_message: true }),
+        } }),
+      })
+      expect(ingress.status).toBe(200)
+      // Telegram accepts the outgoing message before the turn releases its lease.
+      // A revoked source can instead finish without sending any substantive reply.
+      let terminalStatus: string | undefined
+      await vi.waitFor(async () => {
+        expect(calls.length).toBeGreaterThan(0)
+        const { rows } = await pool.query(`SELECT s.status, s.turn_lease_token FROM sessions s
+          JOIN session_messages m ON m.session_id=s.id
+          WHERE s.assistant_id=$1 AND s.channel_id=$2 AND m.channel_message_id=$3`,
+        [recording.assistantId, privateChat ? String(target) : conversationId, String(incomingId)])
+        expect(rows).toHaveLength(1)
+        expect(rows[0].turn_lease_token).toBeNull()
+        expect(['idle', 'failed']).toContain(rows[0].status)
+        terminalStatus = rows[0].status
+      }, { timeout: 180_000 })
+
+      expect(revoked).toBe(Boolean(revoke))
+      const firstRoster = calls[0].tools?.flatMap(group => group.functionDeclarations ?? []) ?? []
+      expect(firstRoster.some(declaration => declaration.name === tool)).toBe(direct)
+      const discovery = firstRoster.find(declaration => declaration.name === 'discoverAvailableTools')
+      if (guest) expect(discovery).toBeUndefined()
+      else if (expandFirst) {
+        const firstResult = calls[1].contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'first-expand')?.functionResponse
+        expect(firstResult?.name).toBe('readChatHistory')
+      } else {
+        expect(discovery).toMatchObject({ parameters: { properties: { query: expect.any(Object) } } })
+        expect(calls[1].tools?.flatMap(group => group.functionDeclarations?.map(item => item.name) ?? []).includes(tool)).toBe(direct)
+        expect(JSON.stringify(calls[1].contents)).not.toContain('Fictional observatory log entry')
+        expect(JSON.stringify(calls[1].contents)).not.toContain(hit)
+      }
+      if (revoke === 'unlink') {
+        expect(lookupsBeforeDispatch.slice(0, 2)).toEqual([0, 0])
+        expect(calls.some(call => JSON.stringify(call.contents).includes(hit))).toBe(false)
+      } else expect(lookupsBeforeDispatch).toEqual(guest ? [0] : capabilityOnly ? [0, 0] : direct ? [0, 0, 1] : [0, 0, 0, 1])
+      if (capabilityOnly) {
+        expect(capture).not.toHaveBeenCalled()
+        expect(credentials).not.toHaveBeenCalled()
+        expect(systemCredentials).not.toHaveBeenCalled()
+      }
+      expect(searchArchive).toHaveBeenCalledTimes(!guest && !capabilityOnly && tool === 'searchChatHistory' ? 1 : 0)
+      expect(listDrive).toHaveBeenCalledTimes(isDrive ? 1 : 0)
+      if (revoke === 'unlink') {
+        expect(deliveries.map(message => message.text)).not.toContain(hit)
+      } else if (revoke === 'after' || revoke === 'inspect-unlink') {
+        const result = calls[1].contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'discovery')
+        expect(result?.functionResponse?.response.result).toContain(tool)
+        expect(deliveries.map(message => message.text)).not.toContain(available)
+      } else {
+        expect(terminalStatus).toBe('idle')
+        const expected = guest || revoke === 'before' ? absent : inspectOnly ? privateReply : capabilityOnly ? available : hit
+        const final = deliveries.find(message => message.text === expected)
+        expect(String(final?.chat_id)).toBe(String(target))
+        if (!privateChat) expect(final?.message_thread_id).toBe(topic)
+      }
+    } finally {
+      if (guest) await pool.query('UPDATE channel_integrations SET config=$2 WHERE id=$1', [integrationId, config])
+      if (connection) await pool.query('DELETE FROM connector_instance WHERE id=$1', [connection.id])
+      if (revoke === 'unlink' || revoke === 'inspect-unlink') await linkedAccountStore.upsert({
+        userId: ownerId, assistantId: recording.assistantId, provider: 'telegram', providerId: String(sender),
+      })
+      capture.mockRestore()
+      credentials.mockRestore()
+      systemCredentials.mockRestore()
+      fetchSpy.mockRestore()
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+    }
+  }, 200_000)
+
   it.each([
     { destination: 'linked direct chat', phase: 'direct', incomingId: 5301 },
     { destination: 'linked direct chat that answers without archive', phase: 'idle', incomingId: 5307 },
@@ -2224,7 +2449,11 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { destination: 'direct chat after account unlink', phase: 'unlink', incomingId: 5305 },
     { destination: 'direct Telegram delivery retry after account unlink', phase: 'retry', incomingId: 5306 },
     { destination: 'direct chat after the same account is routed to another assistant', phase: 'reroute', incomingId: 5308 },
-  ] as const)('limits initial personal archive reads in a $destination', async ({ phase, incomingId }) => {
+  ].map(scenario => [
+    `limits initial personal archive reads in a ${scenario.destination}` +
+      (dispatchAcceptance && scenario.phase === 'retry' ? ' [scenario:archive-delivery-retry-unlink]' : ''),
+    scenario,
+  ] as const))('%s', async (_title, { phase, incomingId }) => {
     const { pool, workspaceId, assistantId, ownerId, secondId, config, channelId, integrationId, integrationStore, linkedAccountStore } = recording
     const revoked = phase === 'nonmember' || phase === 'unlink' || phase === 'retry' || phase === 'reroute'
     const useArchive = phase === 'direct' || revoked
@@ -2446,8 +2675,11 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
 
   it.each([{ actor: 'linked member in a direct chat', speaker: otherMember, incomingId: 5460 },
     { actor: 'allowlisted guest in a direct chat', speaker: 9100000312, incomingId: 5461 },
-    { actor: 'personal recorder in a group', speaker: sender, incomingId: 5462 }] as const)(
-    'limits signed history to the Telegram audience for the $actor', async ({ actor, speaker, incomingId }) => {
+    { actor: 'personal recorder in a group', speaker: sender, incomingId: 5462 }].map(scenario => [
+      `limits signed history to the Telegram audience for the ${scenario.actor}` +
+        (dispatchAcceptance && scenario.actor === 'personal recorder in a group' ? ' [scenario:discover-personal-recording]' : ''),
+      scenario,
+    ] as const))('%s', async (_title, { actor, speaker, incomingId }) => {
       const { pool, workspaceId, assistantId, ownerId, secondId, config, channelId, integrationId, integrationStore, linkedAccountStore } = recording
       const channelUserStore = createDbChannelUserStore()
       const guest = actor === 'allowlisted guest in a direct chat'
@@ -2634,6 +2866,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(JSON.stringify(modelCalls[1].tools).includes(domainReader.name)).toBe(nativeDirect)
         const first = extractPage(1, 'dm-page-one')
         if (privateRecording) {
+          expect(modelCalls.flatMap(call => call.tools?.flatMap(group => group.functionDeclarations?.map(item => item.name) ?? []) ?? []))
+            .not.toContain('discoverAvailableTools')
           expect(first).toEqual({ messages: [], scope: expect.stringContaining('unavailable') })
           expect(JSON.stringify(modelCalls)).not.toContain(note(16))
         } else {

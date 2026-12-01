@@ -17,6 +17,10 @@ export function retainInitialReadEvidence(execution: ExecutionContext, key: stri
   evidenceByExecution.set(execution, evidence)
 }
 
+export function hasInitialReadEvidence(execution: ExecutionContext): boolean {
+  return evidenceByExecution.has(execution)
+}
+
 export async function assertInitialReadEvidenceCurrent(execution: ExecutionContext | undefined): Promise<void> {
   const evidence = execution && evidenceByExecution.get(execution)
   if (!evidence) return
