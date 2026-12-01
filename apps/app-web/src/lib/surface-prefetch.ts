@@ -242,11 +242,6 @@ export function connectorsCacheKey(workspaceId: string): string {
   return `connectors:${workspaceId}${viewerSuffix()}`;
 }
 
-/** Per-viewer, memory-only archive controls for one personal Teams account. */
-export function teamsArchiveCacheKey(workspaceId: string, instanceId: string): string {
-  return `msgraph-archive:${workspaceId}:${instanceId}${viewerSuffix()}`;
-}
-
 /**
  * Studio section lists (Phase 3 adoption, memory tier only - same
  * "no persistent Studio cache" rule as the connectors key above). One

@@ -17,9 +17,6 @@ vi.mock("@/lib/i18n/client", () => ({
           labels[key as keyof typeof labels] ?? String(key),
       },
     ),
-    settings: {
-      connectors: { msgraph: { archiveConnect: "Connect for chat archiving only" } },
-    },
   }),
 }));
 
@@ -164,7 +161,7 @@ describe("[COMP:app-web/browse-directory] connector setup handoff", () => {
     );
   });
 
-  it("hands off only the archive-only Teams action with the delegated chat option", async () => {
+  it("offers the standard Teams connection from the connector directory", async () => {
     directoryEntry = { ...directoryEntry, id: "msgraph", name: "Microsoft Teams", oauth_required: true };
     const onConnectorConnect = vi.fn();
     await act(async () => {
@@ -181,13 +178,9 @@ describe("[COMP:app-web/browse-directory] connector setup handoff", () => {
 
     const buttons = [...host.querySelectorAll("button")];
     const connect = buttons.find((button) => button.textContent?.trim() === "Connect");
-    const archiveConnect = buttons.find((button) => button.textContent?.trim() === "Connect for chat archiving only");
     expect(connect).toBeDefined();
-    expect(archiveConnect).toBeDefined();
+    expect(buttons.some((button) => button.textContent?.includes("archiving"))).toBe(false);
     await act(async () => connect!.click());
-    await act(async () => archiveConnect!.click());
-
-    expect(onConnectorConnect).toHaveBeenNthCalledWith(1, expect.objectContaining({ id: "msgraph" }));
-    expect(onConnectorConnect).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: "msgraph" }), { chatOnly: true });
+    expect(onConnectorConnect).toHaveBeenCalledWith(expect.objectContaining({ id: "msgraph" }));
   });
 });

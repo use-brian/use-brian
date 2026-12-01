@@ -33,8 +33,6 @@
  * docs/plans/msteams-connector.md.
  */
 
-import { msGraphScopes } from '@use-brian/shared/builtin-connectors'
-
 const MSGRAPH_LOGIN_HOST = 'https://login.microsoftonline.com'
 
 /**
@@ -345,7 +343,7 @@ export function createMsGraphTokenManager(params: {
       refreshToken: current.refreshToken,
       clientId: app.clientId,
       clientSecret: app.clientSecret,
-      scope: current.chatOnly ? msGraphScopes(true).join(' ') : params.scope,
+      scope: params.scope,
       // Reissue a verified guest identity in its original tenant. Older
       // workspace registrations retain their original single-tenant behavior.
       tenantId: current.objectId || app.clientId === current.appClientId
@@ -365,7 +363,6 @@ export function createMsGraphTokenManager(params: {
       ...next,
       ...(current.tenantId ? { tenantId: current.tenantId } : {}),
       ...(current.objectId ? { objectId: current.objectId } : {}),
-      ...(current.chatOnly ? { chatOnly: true as const } : {}),
       ...(current.appClientId && current.appClientSecret
         ? { appClientId: current.appClientId, appClientSecret: current.appClientSecret }
         : {}),
@@ -376,7 +373,7 @@ export function createMsGraphTokenManager(params: {
   return {
     async getAccessToken(): Promise<string> {
       const current = await params.store.getTokens()
-      if (!current) throw new Error('Microsoft Teams not connected')
+      if (!current || current.chatOnly) throw new Error('Microsoft Teams not connected')
 
       const expiresAtMs = Date.parse(current.expiresAt)
       if (Number.isFinite(expiresAtMs) && expiresAtMs - now() > REFRESH_LEEWAY_MS) {

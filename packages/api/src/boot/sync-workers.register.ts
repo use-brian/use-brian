@@ -37,17 +37,12 @@ import { INITIAL_GOAL_LOOP_STATE } from '../goals/driver.js'
 import { getGoalByIdSystem } from '../db/goals.js'
 import { sweepExpiredApprovals, sweepExpiredQuestions } from '../workflow/approval.js'
 import { sweepStaleWorkerRuns } from '../workers/worker-runs-cleanup.js'
-import { getPool, query } from '../db/client.js'
-import { createTeamsArchiveAccountResolver } from '../msgraph/archive-account.js'
-import { createTeamsArchiveSelections } from '../msgraph/archive-sync.js'
+import { query } from '../db/client.js'
 import { lazyRoutes, lazyWorker } from './lazy.js'
 import type { SyncWorkersScope } from './scope.js'
 
 // Router modules that load on their mount's first request (deployment.md ->
 // "Boot composition" -> "Lazy routers and workers"); the mounts below are unchanged.
-const teamsArchiveRoutes = lazyRoutes(() => import('../msgraph/archive-routes.js'), 'teamsArchiveRoutes')
-const createTeamsArchiveWebhook = lazyRoutes(() => import('../msgraph/archive-subscriptions.js'), 'createTeamsArchiveWebhook')
-const createTeamsArchiveWorker = lazyWorker(() => import('../msgraph/archive-runtime.js'), 'createTeamsArchiveWorker', '[teams-archive]')
 const ingestRoutes = lazyRoutes(() => import('../routes/ingest.js'), 'ingestRoutes')
 
 // Worker modules that load when the worker starts (deployment.md -> "Boot
@@ -239,24 +234,6 @@ export async function registerSyncWorkers(scope: SyncWorkersScope) {
       )
     }
   }
-  const teamsArchive = env.BRIAN_MESSAGE_STORE_URL && env.BRIAN_MESSAGE_STORE_HMAC_SECRET && credKey
-    ? { pool: getPool(), credentialKey: credKey, endpointUrl: env.BRIAN_MESSAGE_STORE_URL,
-        secret: env.BRIAN_MESSAGE_STORE_HMAC_SECRET, sinks: ingestSinkStore, outbox: ingestOutboxStore,
-        apiUrl: env.WEBHOOK_BASE_URL || env.API_URL }
-    : null
-  app.use('/api/msgraph-archive', requireAuth(env.JWT_SECRET), teamsArchiveRoutes(teamsArchive && {
-    resolve: createTeamsArchiveAccountResolver(teamsArchive.pool, teamsArchive.credentialKey),
-    selections: createTeamsArchiveSelections(teamsArchive.pool),
-    async mayManage({ instanceId, workspaceId, ownerUserId }) {
-      const instance = await connectorInstanceStore.get(ownerUserId, instanceId)
-      return instance?.provider === 'msgraph' && instance.scope === 'user' && instance.userId === ownerUserId
-        && Boolean(await workspaceStore.getMembership(ownerUserId, workspaceId))
-    },
-  }))
-  if (teamsArchive) app.use('/webhook/msgraph/archive', createTeamsArchiveWebhook())
-  const teamsArchiveWorker = teamsArchive && createTeamsArchiveWorker(teamsArchive)
-  if (runWorkers) teamsArchiveWorker?.start()
-
   const externalSinkRelay = createExternalSinkRelay({
     outbox: ingestOutboxStore,
     sinks: ingestSinkStore,
@@ -338,6 +315,6 @@ export async function registerSyncWorkers(scope: SyncWorkersScope) {
 
   return {
     knowledgeSyncWorker, mailboxSyncWorker, mailboxIdleWatcher, externalSinkRelay, stuckSessionSweeper, conversationRecordConversionWorker,
-    fileCacheReaper, chunkedUploadReaper, teamsArchiveWorker,
+    fileCacheReaper, chunkedUploadReaper,
   } as const
 }

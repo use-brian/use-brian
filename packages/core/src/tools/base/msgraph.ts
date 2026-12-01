@@ -43,7 +43,7 @@ function decodeEntities(s: string): string {
  * bodies as HTML; handing the markup to the model is pure noise, and the tag
  * soup is where a prompt-injection payload would hide.
  */
-export function msGraphBodyText(body: Json | undefined): string {
+function bodyText(body: Json | undefined): string {
   const content = str(body, 'content') ?? ''
   if (str(body, 'contentType') === 'text') return content.trim()
   return decodeEntities(
@@ -133,7 +133,7 @@ function messageRow(o: Json) {
     from: str(user, 'displayName'),
     fromUserId: str(user, 'id'),
     fromIdentityType: str(user, 'userIdentityType'),
-    text: msGraphBodyText(obj(o, 'body')),
+    text: bodyText(obj(o, 'body')),
     hasAttachments: asRows(o.attachments).length > 0,
     webUrl: str(o, 'webUrl'),
   }
@@ -158,7 +158,7 @@ function searchHitRow(hit: Json) {
     teamId: str(channel, 'teamId'),
     channelId: str(channel, 'channelId'),
     chatId: str(r, 'chatId'),
-    snippet: msGraphBodyText({ contentType: 'html', content: str(hit, 'summary') ?? '' }),
+    snippet: bodyText({ contentType: 'html', content: str(hit, 'summary') ?? '' }),
     webUrl: str(r, 'webUrl'),
   }
 }

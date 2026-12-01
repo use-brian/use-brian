@@ -202,7 +202,6 @@ export interface OpenApiEnv {
   JWT_SECRET: string
   NODE_ENV: string
   API_URL: string
-  WEBHOOK_BASE_URL?: string
   APP_URL: string
   /** Public origin serving native campaign unsubscribe and click routes. */
   CAMPAIGN_PUBLIC_ORIGIN?: string

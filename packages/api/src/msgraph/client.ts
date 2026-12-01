@@ -119,7 +119,7 @@ export interface MsGraphApi {
   findPeople(params: { query: string; teamId?: string; limit?: number }): Promise<unknown>
 }
 
-export function createMsGraphRequest(deps: MsGraphClientDeps) {
+function createMsGraphRequest(deps: MsGraphClientDeps) {
   const doFetch = deps.fetchImpl ?? fetch
   const retry = deps.retry ?? fetchWithRetry
 

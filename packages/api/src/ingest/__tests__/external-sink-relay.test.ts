@@ -174,6 +174,18 @@ describe('[COMP:api/ingest-external-relay] ack-gated cursor advance (X3)', () =>
     expect(h.outbox.deadLetter).not.toHaveBeenCalled()
   })
 
+  it('keeps queued delegated chat selections inert after the platform producer retires', async () => {
+    const row = makeRow({ source: 'msgraph' })
+    const h = makeHarness({ rows: [row], sink: makeSink({ managedBy: 'local_chat_archive' }) })
+    await h.relay.tick()
+    expect(h.outbox.deadLetter).toHaveBeenCalledWith(row.id, 'Platform archive selection retired')
+    expect(h.sinks.getSecretSystem).not.toHaveBeenCalled()
+    expect(h.fetchImpl).not.toHaveBeenCalled()
+    const manual = makeHarness({ rows: [row] })
+    await manual.relay.tick()
+    expect(manual.outbox.markDelivered).toHaveBeenCalledWith(row.id)
+  })
+
   it('a 5xx does NOT advance the cursor — the row is retried', async () => {
     const h = makeHarness({
       rows: [makeRow()],

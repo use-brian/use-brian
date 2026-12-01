@@ -67,8 +67,6 @@ export type ConnectorOauthState = {
   instanceId: string | undefined;
   /** The CSRF nonce; matched against the companion cookie in the callback. */
   nonce: string | undefined;
-  /** Optional tenant for a guest using the chat archive. */
-  archiveTenantId?: string;
   /** In-chat consent window; valid only with a durable continuation. */
   popup?: boolean;
   /** Durable web-chat continuation; present only when both UUIDs validate. */
@@ -92,7 +90,6 @@ export function buildConnectorState(input: {
   createNew?: boolean;
   instanceId?: string;
   nonce: string;
-  archiveTenantId?: string;
   continuation?: { sessionId: string; approvalId: string };
   popup?: boolean;
 }): string {
@@ -101,14 +98,12 @@ export function buildConnectorState(input: {
     UUID_RE.test(input.continuation.approvalId)
     ? `:c:${input.continuation.sessionId}:${input.continuation.approvalId}${input.popup ? ":popup" : ""}`
     : "";
-  const tenant = input.connector === "msgraph-archive" && input.archiveTenantId && UUID_RE.test(input.archiveTenantId)
-    ? `:tenant:${input.archiveTenantId}` : "";
   // Reconnect wins over add-another — they are mutually exclusive intents.
   if (input.instanceId) {
-    return `${input.connector}:re:${input.instanceId}:${input.workspaceId}:${input.nonce}${continuation}${tenant}`;
+    return `${input.connector}:re:${input.instanceId}:${input.workspaceId}:${input.nonce}${continuation}`;
   }
   const add = input.createNew ? ":add" : "";
-  return `${input.connector}${add}:${input.workspaceId}:${input.nonce}${continuation}${tenant}`;
+  return `${input.connector}${add}:${input.workspaceId}:${input.nonce}${continuation}`;
 }
 
 /**
@@ -145,9 +140,7 @@ export function parseConnectorState(raw: string): ConnectorOauthState {
     ? { sessionId: parts[idx + 3], approvalId: parts[idx + 4] }
     : undefined;
 
-  const tenant = connector === "msgraph-archive" && parts.at(-2) === "tenant" ? parts.at(-1) : undefined;
   return { connector, workspaceId, createNew, instanceId, nonce, continuation,
-    ...(tenant && UUID_RE.test(tenant) ? { archiveTenantId: tenant } : {}),
     ...(continuation && parts[idx + 5] === "popup" ? { popup: true } : {}),
   };
 }

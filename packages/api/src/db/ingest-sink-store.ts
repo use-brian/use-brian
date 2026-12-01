@@ -125,7 +125,7 @@ export type IngestSinkStore = {
     workspaceId: string
     endpointUrl: string
     secret: string
-  }, client?: Queryable): Promise<IngestExternalSink>
+  }): Promise<IngestExternalSink>
   /** Disable stale managed archive sinks without touching manual sinks. */
   disableManagedLocalChatArchive(): Promise<number>
 }
@@ -247,8 +247,8 @@ export function createIngestSinkStore(encryptionKey: Buffer | null): IngestSinkS
       )
     },
 
-    async ensureManagedLocalChatArchive(params, client) {
-      const result = await (client ?? getPool()).query(
+    async ensureManagedLocalChatArchive(params) {
+      const result = await getPool().query(
         `INSERT INTO ingest_external_sink
            (connector_instance_id, workspace_id, endpoint_url, auth_kind,
             secret_ciphertext, mode, enabled, managed_by)
