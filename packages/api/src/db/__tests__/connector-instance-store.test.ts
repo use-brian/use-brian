@@ -85,6 +85,31 @@ function fakeRow(overrides: Partial<ConnectorInstance> = {}): ConnectorInstance 
 // ── Tests ──────────────────────────────────────────────────────
 
 describe('[COMP:api/connector-instance-store] createConnectorInstanceStore', () => {
+  it('fences live Teams rotation by predecessor, exact instance and encrypted row version', async () => {
+    const instanceStore = createConnectorInstanceStore(key)
+    await instanceStore.updateCredentialsSystem('ci', { client_id: 'msgraph_oauth', client_secret: 'full' })
+    const encrypted = mockQuery.mock.calls[0][1]?.[1]
+    expect(Buffer.isBuffer(encrypted)).toBe(true)
+    mockQuery.mockClear()
+    mockQuery.mockResolvedValueOnce({ rows: [{ credentials: encrypted }] } as never)
+    expect(await instanceStore.rotateMsGraphCredentialsSystem('ci', 'older', 'rotated')).toBe(false)
+    expect(mockQuery).toHaveBeenCalledTimes(1)
+
+    mockQuery.mockResolvedValueOnce({ rows: [{ credentials: encrypted }] } as never)
+    mockQuery.mockResolvedValueOnce({ rowCount: 0 } as never)
+    expect(await instanceStore.rotateMsGraphCredentialsSystem('ci', 'full', 'rotated')).toBe(false)
+    expect(mockQuery.mock.calls[2]).toEqual([expect.stringContaining('AND credentials=$3'),
+      ['ci', expect.any(Buffer), encrypted]])
+    expect(mockQuery.mock.calls[2]![0]).toContain("provider='msgraph' AND connected")
+    expect(mockQuery.mock.calls[2]![0]).toContain('msGraphChatOnly')
+
+    mockQueryWithRLS.mockResolvedValueOnce({ rows: [{ credentials: encrypted }] } as never)
+    mockQueryWithRLS.mockResolvedValueOnce({ rowCount: 1 } as never)
+    expect(await createDbConnectorStore(key).rotateMsGraphCredentials('user', 'ci', 'full', 'rotated')).toBe(true)
+    expect(mockQueryWithRLS.mock.calls[1]).toEqual(['user', expect.stringContaining("scope='user' AND user_id=$2"),
+      ['ci', 'user', expect.any(Buffer), encrypted]])
+  })
+
   describe('listForUser', () => {
     it('scopes in SQL to the caller — own user instances + their workspaces', async () => {
       // RLS is defense-in-depth, not the filter: a privileged DB role
@@ -435,7 +460,7 @@ describe('[COMP:api/connector-instance-store] createConnectorInstanceStore', () 
     })
   })
 
-  it('keeps mailbox sync state server-owned through actor creation and config patches', async () => {
+  it('keeps mailbox sync state and Teams grant mode server-owned through actor config patches', async () => {
     const db = new PGlite()
     try {
       await db.exec(`CREATE TABLE connector_instance (
@@ -481,6 +506,16 @@ describe('[COMP:api/connector-instance-store] createConnectorInstanceStore', () 
       }).expect(200)
       expect(response.body.config).toEqual({ sendAsAliases: ['primary@example.test'], mailboxSync: sync })
       await instances.setConfig('u_1', personal.id, { sendAsAliases: ['final@example.test'], mailboxSync: null })
+      const teams = await instances.createUserInstance({ userId: 'u_1', provider: 'msgraph', label: 'Teams',
+        connected: true, credentials: { client_id: 'msgraph_oauth', client_secret: 'archive-grant' },
+        config: { msGraphChatOnly: true } })
+      await request(app).patch('/api/connectors/msgraph/config').send({ msGraphChatOnly: false }).expect(200)
+      await instances.update('u_1', teams.id, { configPatch: { msGraphChatOnly: false } })
+      expect((await instances.get('u_1', teams.id))?.config.msGraphChatOnly).toBe(true)
+      expect((await request(app).get('/api/connectors/msgraph/tools').expect(200)).body.tools).toEqual([])
+      await instances.update('u_1', teams.id, { credentials: { client_id: 'msgraph_oauth', client_secret: 'full-grant' },
+        configPatch: { msGraphChatOnly: false } })
+      expect((await request(app).get('/api/connectors/msgraph/tools').expect(200)).body.tools.length).toBeGreaterThan(0)
       await instances.setConfig('u_1', personal.id, [] as never)
       expect((await instances.get('u_1', personal.id))?.config).toEqual({
         sendAsAliases: ['final@example.test'], mailboxSync: sync,

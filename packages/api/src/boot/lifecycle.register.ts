@@ -27,7 +27,7 @@ export function registerLifecycle(scope: LifecycleScope) {
     gdriveEnrichmentWorker, gdriveCatalogWorker, linkedinImportWorker, recordingProcessWorker,
     recordingAutoTitleWorker, knowledgeSyncWorker, mailboxSyncWorker, mailboxIdleWatcher, externalSinkRelay,
     stuckSessionSweeper, port, fileCacheReaper, chunkedUploadReaper,
-    conversationRecordConversionWorker,
+    conversationRecordConversionWorker, teamsArchiveWorker,
   } = scope
   // ════════════════════════════════════════════════════════════════
   // start / shutdown
@@ -74,6 +74,7 @@ export function registerLifecycle(scope: LifecycleScope) {
     // Log out every IDLE socket - a SIGTERM must not leave a mailbox connection
     // dangling until the server's own timeout notices.
     await mailboxIdleWatcher.stop().catch(() => {})
+    await teamsArchiveWorker?.stop()
     externalSinkRelay.stop()
     chatArchiveEnrichmentWorker?.stop()
     stuckSessionSweeper.stop()

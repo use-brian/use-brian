@@ -33,6 +33,8 @@
  * docs/plans/msteams-connector.md.
  */
 
+import { msGraphScopes } from '@use-brian/shared/builtin-connectors'
+
 const MSGRAPH_LOGIN_HOST = 'https://login.microsoftonline.com'
 
 /**
@@ -69,13 +71,14 @@ export type MsGraphTokens = {
    * refresh, leaving it present for freshly-connected users and absent for
    * everyone else — the worst shape a missing field can have.
    *
-   * Nothing reads it yet. It exists because Entra caches against the
-   * *resolved* tenant rather than the authority segment (research note's
-   * multitenant decision table), so refreshing against `/{tenantId}` instead
-   * of `/organizations` is a plausible next step. Absent when the tenant did
-   * not grant `openid`.
+   * A verified guest identity is refreshed in this same directory. Older
+   * grants may lack a tenant when the user did not consent to `openid`.
    */
   tenantId?: string
+  /** Tenant-local user identity supplied by the authorization-code exchange. */
+  objectId?: string
+  /** This delegated grant was requested solely for the selected-chat archive. */
+  chatOnly?: true
   /**
    * The Entra app this grant was issued against, when the workspace supplied
    * its own registration (`connector_app_credentials`, migration 394) rather
@@ -295,7 +298,9 @@ export async function refreshMsGraphTokens(params: {
  */
 export type MsGraphTokenStore = {
   getTokens(): Promise<MsGraphTokens | null>
-  persistTokens(tokens: MsGraphTokens): Promise<void>
+  persistTokens(tokens: MsGraphTokens, previous: MsGraphTokens): Promise<void>
+  /** Keep a superseded grant's OAuth error from marking its replacement unhealthy. */
+  verifyRefreshFailure?(previous: MsGraphTokens): Promise<void>
 }
 
 export type MsGraphTokenManager = {
@@ -340,17 +345,17 @@ export function createMsGraphTokenManager(params: {
       refreshToken: current.refreshToken,
       clientId: app.clientId,
       clientSecret: app.clientSecret,
-      scope: params.scope,
-      // A workspace-owned app may be registered single-tenant, in which case
-      // `organizations` will not issue for it and its own directory id is the
-      // only authority that will. Deliberately scoped to the workspace-owned
-      // case: for a deployment app this line would change the authority of
-      // every EXISTING grant, which is a separate decision from this one (see
-      // `MsGraphTokens.tenantId` — refreshing at `/{tid}` is a plausible next
-      // step, not a step this change is taking).
-      tenantId: app.clientId === current.appClientId ? (current.tenantId ?? params.tenantId) : params.tenantId,
+      scope: current.chatOnly ? msGraphScopes(true).join(' ') : params.scope,
+      // Reissue a verified guest identity in its original tenant. Older
+      // workspace registrations retain their original single-tenant behavior.
+      tenantId: current.objectId || app.clientId === current.appClientId
+        ? current.tenantId ?? params.tenantId
+        : params.tenantId,
       fetchImpl: params.fetchImpl,
       now,
+    }).catch(async error => {
+      if (error instanceof MsGraphTokenError) await params.store.verifyRefreshFailure?.(current)
+      throw error
     })
     // Persist BEFORE returning: the next call must find the rotated token.
     // `tenantId` and the app pair are carried across explicitly — the refresh
@@ -359,10 +364,12 @@ export function createMsGraphTokenManager(params: {
     await params.store.persistTokens({
       ...next,
       ...(current.tenantId ? { tenantId: current.tenantId } : {}),
+      ...(current.objectId ? { objectId: current.objectId } : {}),
+      ...(current.chatOnly ? { chatOnly: true as const } : {}),
       ...(current.appClientId && current.appClientSecret
         ? { appClientId: current.appClientId, appClientSecret: current.appClientSecret }
         : {}),
-    })
+    }, current)
     return next.accessToken
   }
 
@@ -405,6 +412,8 @@ export function packMsGraphTokens(tokens: MsGraphTokens): string {
     refreshToken: tokens.refreshToken,
     expiresAt: tokens.expiresAt,
     ...(tokens.tenantId ? { tenantId: tokens.tenantId } : {}),
+    ...(tokens.objectId ? { objectId: tokens.objectId } : {}),
+    ...(tokens.chatOnly ? { chatOnly: true as const } : {}),
     // The app pair must survive every rotation for the same reason it is
     // stored at all: the refresh path cannot re-derive it. Dropping it here
     // would brick a workspace-owned connection at its first refresh.
@@ -428,6 +437,8 @@ export function unpackMsGraphTokens(blob: string): MsGraphTokens | null {
         refreshToken: parsed.refreshToken,
         expiresAt: parsed.expiresAt,
         ...(typeof parsed.tenantId === 'string' ? { tenantId: parsed.tenantId } : {}),
+        ...(typeof parsed.objectId === 'string' ? { objectId: parsed.objectId } : {}),
+        ...(parsed.chatOnly === true ? { chatOnly: true } : {}),
         ...(app ? { appClientId: app.clientId, appClientSecret: app.clientSecret } : {}),
       }
     }

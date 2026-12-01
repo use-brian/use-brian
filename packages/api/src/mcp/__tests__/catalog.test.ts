@@ -45,7 +45,7 @@ import {
 import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { APP_LEVEL_ASSISTANT_ID, OFFICIAL_CONNECTOR_TOOLS, BOOT_INJECTED_BUILTIN_TOOLS } from '@use-brian/shared'
 import {
-  createCatalogActivator, prepareCapabilityCatalog, surfaceProfile,
+  createCatalogActivator, prepareCapabilityCatalog, prepareWorkspaceArchiveProjection, surfaceProfile,
   type CatalogActivator, type PrepareCapabilityCatalogInput,
 } from '../catalog.js'
 import { connectorBindingFingerprint } from '../activation.js'
@@ -56,6 +56,7 @@ import {
 import { composeSurfaceCapabilities, inspectChannelCapabilities } from '../surface.js'
 import { CapabilityCatalogUnavailableError } from '../discovery-diagnostics.js'
 import type { ConnectorStore } from '../../db/connector-store.js'
+import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
 import { IMPLEMENTATION_UNAVAILABLE_REASON } from '../catalog.js'
 import { LAZY_IMPLEMENTATION_RETRY_MS, lazyImplementation } from '@use-brian/agent-runtime/tools/lazy-implementation.js'
 import { createConnectorLifecycleService } from '../../connectors/lifecycle-service.js'
@@ -204,6 +205,76 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
+  it('omits archive-only Teams accounts from agent tools after a transfer or a personal grant', async () => {
+    const f = fixture()
+    const archive = { provider: 'msgraph', config: { msGraphChatOnly: true } }
+    f.instances.push(instance({ ...archive, id: 'teams-team' }))
+    f.grants.push({ ...f.grants[0]!, id: 'teams-grant', connectorInstanceId: 'teams-user',
+      instance: instance({ ...archive, id: 'teams-user', scope: 'user', userId: MEMBER, workspaceId: null }) })
+    const catalog = await prepareCapabilityCatalog(catalogInput(f))
+    expect(catalog.admittedConnectorIds.has('msgraph')).toBe(false)
+    expect(catalog.descriptors.some(tool => tool.family === 'msgraph')).toBe(false)
+  })
+
+  it('pins configured workspace archive sources per operation, audience and assistant enablement', async () => {
+    const f = fixture()
+    const whatsapp = (id: string, extra: Record<string, unknown> = {}) => instance({
+      id, provider: 'whatsapp', config: { channel_integration_id: `integration-${id}` }, ...extra,
+    })
+    const open = whatsapp('open', { healthStatus: 'auth_failed' })
+    f.instances.push(open, whatsapp('secondary'), whatsapp('restricted', { projectIds: ['restricted'] }),
+      whatsapp('disabled'), whatsapp('auto', { config: { managedBy: 'local_chat_archive' } }), whatsapp('unpaired'),
+      instance({ id: 'team', provider: 'msteams', config: { channel_integration_id: 'integration-team' } }))
+    f.grants.push({ ...f.grants[0]!, id: 'personal-grant', connectorInstanceId: 'personal',
+      instance: whatsapp('personal', { scope: 'user', userId: MEMBER, workspaceId: null }) })
+    const paired = ['open', 'secondary', 'restricted', 'auto', 'personal', 'disabled', 'team'].map(id => ({
+      instance_id: id, integration_id: `integration-${id}`, channel_id: `channel-${id}`,
+    }))
+    boundary.query.mockResolvedValue({ rows: paired })
+    f.policyReader.mockResolvedValue([{ scope: 'workspace', workspaceId: WORKSPACE, serverName: 'whatsapp:secondary',
+      toolName: 'searchChatHistory', policy: 'ask' }])
+    const cap = catalogInput(f, {
+      profile: surfaceProfile('channel'),
+      executionContext: { security: { access: { workspaceId: WORKSPACE, userId: MEMBER, assistantId: ASSISTANT,
+        clearance: 'internal' } } } as PrepareCapabilityCatalogInput['executionContext'],
+      actorUserId: MEMBER,
+      workspaceArchiveAudience: evidence => !evidence.projectIds?.includes('restricted'),
+      stores: { ...f.stores, assistantConnectorStore: {
+        listForAssistant: vi.fn(async () => [{ connectorId: 'whatsapp:disabled', enabled: false }]),
+      } as unknown as NonNullable<typeof f.stores.assistantConnectorStore> },
+    })
+    const first = await prepareWorkspaceArchiveProjection(cap)
+    expect(f.calls).toEqual(['connectorInstanceStore.listByWorkspaceSystem'])
+    expect(f.actionGrantReader).not.toHaveBeenCalled()
+    expect(f.knowledgeStore.hasEntriesForAssistant).not.toHaveBeenCalled()
+    const catalog = await prepareCapabilityCatalog(cap)
+    const search = catalog.workspaceChatArchive!.get('searchChatHistory')!
+    const list = catalog.workspaceChatArchive!.get('listChatChannels')!
+    const openSource = { instanceId: 'open', source: 'whatsapp' }
+    const teamSource = { instanceId: 'team', source: 'msteams' }
+    expect(search).toMatchObject({ workspaceId: WORKSPACE, ownerUserId: OWNER, instances: [openSource, teamSource],
+      evidence: { sensitivity: 'internal', compartments: [], projectIds: [] } })
+    expect(list.instances).toEqual([openSource, { instanceId: 'secondary', source: 'whatsapp' }, teamSource])
+    expect(list.assertCurrent).toBe(search.assertCurrent)
+    expect(first.get('listChatChannels')?.key).toBe(list.key)
+    expect(boundary.query.mock.calls[0]?.[1]).toEqual([['open', 'secondary', 'unpaired', 'team'], WORKSPACE, OWNER, MEMBER])
+    await expect(search.assertCurrent()).resolves.toBeUndefined()
+    f.policyReader.mockResolvedValue([{ scope: 'workspace', workspaceId: WORKSPACE, serverName: 'whatsapp',
+      toolName: 'searchChatHistory', policy: 'block' }])
+    await expect(search.assertCurrent()).rejects.toBeInstanceOf(AuthorityChangedError)
+    f.policyReader.mockResolvedValue([{ scope: 'workspace', workspaceId: WORKSPACE, serverName: 'whatsapp:secondary',
+      toolName: 'searchChatHistory', policy: 'ask' }])
+    await expect(list.assertCurrent()).rejects.toBeInstanceOf(AuthorityChangedError)
+    const restored = (await prepareCapabilityCatalog(cap)).workspaceChatArchive!.get('listChatChannels')!
+    await expect(restored.assertCurrent()).resolves.toBeUndefined()
+    boundary.query.mockResolvedValue({ rows: paired.map(row => ({ ...row, account: 'replacement' })) })
+    await expect(restored.assertCurrent()).rejects.toBeInstanceOf(AuthorityChangedError)
+    expect((await prepareCapabilityCatalog({ ...cap, workspaceArchiveAudience: undefined })).workspaceChatArchive).toBeUndefined()
+    boundary.query.mockClear()
+    expect((await prepareCapabilityCatalog({ ...cap, onlyNativeConnector: 'imap' })).workspaceChatArchive).toBeUndefined()
+    expect(boundary.query).not.toHaveBeenCalled()
+  })
+
   it('refuses initial discovery when the tool policy read fails', async () => {
     const f = fixture()
     f.policyReader.mockRejectedValueOnce(new Error('policy store unavailable'))

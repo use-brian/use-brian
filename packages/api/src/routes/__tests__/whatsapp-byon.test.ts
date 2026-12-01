@@ -7,7 +7,7 @@ import { dispatchIncomingMessageEvent } from '../../message-events.js'
 
 vi.mock('../../chat-archive/live-writer.js', () => ({
   appendOutboundChatArchive: vi.fn(async () => {}),
-  resolveChatArchiveInstanceId: vi.fn(async () => 'inst-1'),
+  resolveChatArchiveInstanceId: vi.fn(async () => 'unbound-instance'),
 }))
 
 import { appendOutboundChatArchive } from '../../chat-archive/live-writer.js'
@@ -38,6 +38,44 @@ function appFor(listenerActive: boolean, botHandler: { handle(): Promise<void> }
 }
 
 describe('[COMP:api/whatsapp-byon-route] internal routing', () => {
+  it('pins capture to the authenticated receiving socket across a re-pair and isolates older relay versions', async () => {
+    const source = { connectorInstanceId: 'original-source', credentials: { phone_number: '+1 (202) 555-0101' } }
+    const getIntegration = vi.fn(async () => ({ ...source }))
+    const archiveIncoming = vi.fn(async () => {})
+    const archiveContacts = vi.fn(async () => ({ upserted: 1 }))
+    const uploadTarget = vi.fn()
+    const bot = vi.fn(async () => {
+      // The account can rotate while other consumers of this inbound event run.
+      source.connectorInstanceId = 'replacement-source'
+      source.credentials = { phone_number: '12025550102' }
+      return null
+    })
+    const app = express()
+    app.use(express.json(), whatsappByonRoutes({ connectorSecret: 'secret',
+      integrationStore: { getByChannelForWebhook: getIntegration } as never,
+      ingestor: { isIngestChannel: async () => true, ingest: vi.fn() } as never,
+      bot: { resolveHandler: bot }, archiveIncoming, archiveContacts,
+      archiveMedia: { uploadTarget } as never, filesResolver: {} as never,
+      getChannel: vi.fn(async () => ({ workspaceId: 'ws-1' })) as never, getWorkspaceOwnerUserId: async () => 'owner-1' }))
+    await request(app).post('/inbound').set('X-Connector-Secret', 'secret').set('X-WhatsApp-Account', '12025550101').send(payload).expect(200)
+    expect(getIntegration).toHaveBeenCalledOnce()
+    expect(archiveIncoming).toHaveBeenCalledWith(expect.objectContaining({ connectorInstanceId: 'original-source' }))
+    expect(bot).toHaveBeenCalledWith(expect.objectContaining({ archiveConnectorInstanceId: 'original-source' }))
+    for (const [path, body] of [
+      ['/inbound', payload],
+      ['/contacts', { channelId: payload.channelId, contacts: [{ contactId: 'fixture', savedName: 'Observer' }] }],
+      ['/media-upload-url', { channelId: payload.channelId, providerMessageId: payload.messageId, sha256: 'c'.repeat(64), mime: 'video/mp4' }],
+    ] as const) {
+      await request(app).post(path).set('X-Connector-Secret', 'secret').set('X-WhatsApp-Account', '12025550101').send(body).expect(409)
+    }
+    expect(archiveIncoming).toHaveBeenCalledOnce()
+    expect(archiveContacts).not.toHaveBeenCalled()
+    expect(uploadTarget).not.toHaveBeenCalled()
+    await request(app).post('/inbound').set('X-Connector-Secret', 'secret').send(payload).expect(200)
+    expect(archiveIncoming).toHaveBeenLastCalledWith(expect.objectContaining({ connectorInstanceId: null }))
+    expect(bot).toHaveBeenLastCalledWith(expect.objectContaining({ archiveConnectorInstanceId: null }))
+  })
+
   it('mints a signed local-storage PUT URL for large media', async () => {
     const storage = { signedWriteUrl: vi.fn(async () => 'http://localhost:4000/api/local-files?signed=1') }
     const app = express()
@@ -293,7 +331,7 @@ describe('[COMP:api/whatsapp-byon-route] internal routing', () => {
     app.use('/internal/whatsapp', whatsappByonRoutes({
       connectorSecret: 'secret',
       integrationStore: {
-        getByChannelForWebhook: vi.fn(async () => ({ connectorInstanceId: 'instance-1' })),
+        getByChannelForWebhook: vi.fn(async () => ({ connectorInstanceId: 'instance-1', credentials: { phone_number: '12025550101' } })),
       } as never,
       ingestor: {} as never,
       bot: {} as never,
@@ -305,7 +343,7 @@ describe('[COMP:api/whatsapp-byon-route] internal routing', () => {
 
     const response = await request(app)
       .post('/internal/whatsapp/media-upload-url')
-      .set('X-Connector-Secret', 'secret')
+      .set('X-Connector-Secret', 'secret').set('X-WhatsApp-Account', '12025550101')
       .send({
         channelId: 'byon-channel',
         providerMessageId: 'm1',
@@ -322,7 +360,7 @@ describe('[COMP:api/whatsapp-byon-route] internal routing', () => {
     // The signature commits to the owner and the digest, which is what makes it
     // safe to hand to a process that must not hold the archive's secret.
     expect(uploadTarget).toHaveBeenCalledWith(
-      expect.objectContaining({ ownerUserId: 'owner-1', sha256: 'c'.repeat(64), kind: 'video' }),
+      expect.objectContaining({ ownerUserId: 'owner-1', instanceId: 'instance-1', sha256: 'c'.repeat(64), kind: 'video' }),
     )
     // The connector's upload is what creates the asset row, so the name has to
     // be decided here. Baileys sends none for video; leaving it blank would
@@ -468,7 +506,7 @@ describe('[COMP:api/whatsapp-contact-directory] contact directory relay', () => 
     app.use('/internal/whatsapp', whatsappByonRoutes({
       connectorSecret: 'secret',
       integrationStore: {
-        getByChannelForWebhook: vi.fn(async () => ({ connectorInstanceId: over.connectorInstanceId ?? 'inst-1' })),
+        getByChannelForWebhook: vi.fn(async () => ({ connectorInstanceId: over.connectorInstanceId ?? 'inst-1', credentials: { phone_number: '12025550101' } })),
       } as never,
       ingestor: {} as never,
       bot: {} as never,
@@ -498,7 +536,7 @@ describe('[COMP:api/whatsapp-contact-directory] contact directory relay', () => 
   it('upserts named contacts under the channel workspace/owner/instance and drops nameless ones', async () => {
     const archiveContacts = vi.fn(async () => ({ upserted: 2 }))
     const app = contactsApp({ archiveContacts })
-    const res = await request(app).post('/internal/whatsapp/contacts').set('X-Connector-Secret', 'secret')
+    const res = await request(app).post('/internal/whatsapp/contacts').set('X-Connector-Secret', 'secret').set('X-WhatsApp-Account', '12025550101')
       .send({
         channelId: 'byon-channel',
         contacts: [

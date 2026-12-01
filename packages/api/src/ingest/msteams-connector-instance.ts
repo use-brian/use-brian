@@ -5,14 +5,13 @@ import { ensureChannelConnectorInstance } from './channel-connector-instance.js'
 export type EnsureMsTeamsCiInput = {
   channelIntegrationId: string
   actingUserId: string
+  expectedIdentityGeneration?: number
 }
 
 export async function ensureMsTeamsConnectorInstance(input: EnsureMsTeamsCiInput): Promise<string> {
   return ensureChannelConnectorInstance({
-    channelIntegrationId: input.channelIntegrationId,
-    actingUserId: input.actingUserId,
+    ...input,
     provider: 'msteams',
-    fallbackLabel: 'Microsoft Teams',
     buildConfig: ({ teamId }) => ({ msteams_tenant_id: teamId }),
   })
 }

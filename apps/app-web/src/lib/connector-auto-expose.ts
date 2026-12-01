@@ -51,6 +51,7 @@ export type AutoExposeConnector = {
   connectorInstanceId?: string;
   /** A teammate's workspace-shared row — never the member's to expose. */
   readonly?: boolean;
+  msGraphChatOnly?: boolean;
 };
 
 /** What the connect flow knows about the connector it just connected. */
@@ -137,6 +138,7 @@ export function resolveAutoExpose(input: AutoExposeInput): AutoExposeDecision {
   }
 
   // UUID-armed row still flipping to connected / receiving its UUID — wait.
+  if (target.id === "msgraph" && target.msGraphChatOnly) return { expose: false, pending: false };
   if (!target.connected) return { expose: false, pending: true };
   const connectorInstanceId = target.connectorInstanceId;
   if (!connectorInstanceId) return { expose: false, pending: true };

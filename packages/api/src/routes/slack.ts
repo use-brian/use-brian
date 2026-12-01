@@ -495,6 +495,7 @@ export function slackRoutes(options: SlackRouteOptions): Router {
           integration.id,
           integration.connectorInstanceId,
           slackCreds.bot_token,
+          integration.identityGeneration,
         ).catch((err) =>
           console.error('[slack] ingest dispatch failed:', err),
         )
@@ -1054,6 +1055,7 @@ async function dispatchSlackIngest(
   channelIntegrationId: string,
   connectorInstanceId: string | null,
   botToken: string,
+  expectedIdentityGeneration?: number,
 ): Promise<void> {
   const parsed = parseSlackEventForDispatch(body)
   if (!parsed) return
@@ -1102,6 +1104,7 @@ async function dispatchSlackIngest(
       ciId = await ensureSlackConnectorInstance({
         channelIntegrationId,
         actingUserId: ownerId,
+        expectedIdentityGeneration,
       })
     } catch (err) {
       console.error('[slack] CI lazy-provision failed:', err)

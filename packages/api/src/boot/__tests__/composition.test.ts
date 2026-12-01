@@ -73,7 +73,7 @@ const LAZY: Readonly<Record<string, { routes?: readonly string[]; workers?: read
   'learning-workers': { workers: ['createFeedEditorialWorker', 'createSkillReviewWorker'] },
   'memory-workers': { workers: ['createFileIngestWorker', 'createGDriveCatalogWorker', 'createGDriveEnrichmentWorker', 'createLinkedInImportWorker'] },
   'recording-workers': { routes: ['chatArchiveExtractRoutes'], workers: ['createOpenRecordingProcessWorker', 'createRecordingAutoTitleWorker'] },
-  'sync-workers': { routes: ['ingestRoutes'], workers: ['createExternalSinkRelay', 'createGoalStallReaper', 'createStuckSessionSweeper', 'createViewsPruneWorker'] },
+  'sync-workers': { routes: ['createTeamsArchiveWebhook', 'ingestRoutes', 'teamsArchiveRoutes'], workers: ['createExternalSinkRelay', 'createGoalStallReaper', 'createStuckSessionSweeper', 'createTeamsArchiveWorker', 'createViewsPruneWorker'] },
   'channels': { routes: ['channelsRoutes', 'customChannelBridgeRoutes', 'discordRoutes', 'feishuNotificationRoutes', 'feishuRoutes', 'msteamsRoutes', 'slackLinkingRoutes', 'slackRoutes', 'telegramByoRoutes', 'telegramLinkingRoutes', 'wechatRoutes', 'whatsappByonRoutes', 'whatsappCloudRoutes', 'whatsappIngestAdminRoutes'] },
 }
 

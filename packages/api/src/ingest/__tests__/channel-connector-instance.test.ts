@@ -12,33 +12,34 @@ import { ensureMsTeamsConnectorInstance } from '../msteams-connector-instance.js
 import { ensureSlackConnectorInstance } from '../slack-connector-instance.js'
 import { ensureWhatsappConnectorInstance } from '../whatsapp-connector-instance.js'
 
-const { query, queryWithRLS } = vi.hoisted(() => ({ query: vi.fn(), queryWithRLS: vi.fn() }))
-vi.mock('../../db/client.js', () => ({ query, queryWithRLS }))
+const { query, withRLSTransaction } = vi.hoisted(() => ({ query: vi.fn(), withRLSTransaction: vi.fn() }))
+vi.mock('../../db/client.js', () => ({ withRLSTransaction }))
 
-const input = { channelIntegrationId: 'integration-1', actingUserId: 'owner-1' }
+const input = { channelIntegrationId: 'integration-1', actingUserId: 'owner-1', expectedIdentityGeneration: 1 }
 const workspaceId = 'workspace-1'
 const instanceId = 'connector-1'
 
-beforeEach(() => vi.resetAllMocks())
+beforeEach(() => {
+  vi.resetAllMocks()
+  withRLSTransaction.mockImplementation((_actor, operation) => operation({ query }))
+})
 
 function mockProvision(teamName: string | null, teamId: string | null, capability: boolean, seedRules = false) {
-  query.mockResolvedValueOnce({ rows: [{ id: null, workspace_id: workspaceId }] })
-  query.mockResolvedValueOnce({ rows: [{ team_name: teamName, team_id: teamId, has_ingest: capability }] })
-  queryWithRLS.mockResolvedValueOnce({ rows: [{ id: instanceId }] })
+  query.mockResolvedValueOnce({ rows: [{ id: null, workspace_id: workspaceId, team_name: teamName, team_id: teamId, has_ingest: capability }] })
+  query.mockResolvedValueOnce({ rows: [{ id: instanceId }] })
   if (seedRules) {
     query.mockResolvedValueOnce({ rows: [{ t: 'ingest_rules' }] })
-    queryWithRLS.mockResolvedValueOnce({ rows: [] })
+    query.mockResolvedValueOnce({ rows: [] })
   }
   query.mockResolvedValueOnce({ rows: [] })
 }
 
 function assertProvision(provider: string, label: string, enabled: boolean, config: Record<string, unknown>) {
-  const [actor, sql, params] = queryWithRLS.mock.calls[0]
-  expect(actor).toBe(input.actingUserId)
+  const [sql, params] = query.mock.calls[1]
+  expect(withRLSTransaction).toHaveBeenCalledWith(input.actingUserId, expect.any(Function))
   expect(sql).toContain('INSERT INTO connector_instance')
-  expect(sql).toContain(`VALUES ('workspace', $1, '${provider}'`)
-  expect(params.slice(0, 4)).toEqual([workspaceId, label, enabled, input.actingUserId])
-  expect(JSON.parse(params[4])).toEqual({ channel_integration_id: input.channelIntegrationId, ...config })
+  expect(params.slice(0, 5)).toEqual([workspaceId, provider, label, enabled, input.actingUserId])
+  expect(JSON.parse(params[5])).toEqual({ channel_integration_id: input.channelIntegrationId, ...config })
   expect(query).toHaveBeenLastCalledWith(
     expect.stringContaining('UPDATE channel_integrations SET connector_instance_id'),
     [instanceId, input.channelIntegrationId],
@@ -55,14 +56,12 @@ describe('[COMP:api/channel-connector-instance] channel provisioning', () => {
   it.each(providers)('%s reuses an already-linked instance without writing', async (_provider, ensure) => {
     query.mockResolvedValueOnce({ rows: [{ id: instanceId, workspace_id: workspaceId }] })
     await expect(ensure(input)).resolves.toBe(instanceId)
-    expect(queryWithRLS).not.toHaveBeenCalled()
     expect(query).toHaveBeenCalledOnce()
   })
 
   it.each(providers)('%s refuses a missing integration', async (_provider, ensure) => {
     query.mockResolvedValueOnce({ rows: [] })
-    await expect(ensure(input)).rejects.toThrow(/no channel_integrations row/)
-    expect(queryWithRLS).not.toHaveBeenCalled()
+    await expect(ensure(input)).rejects.toThrow(/integration is unavailable/)
   })
 
   it.each([
@@ -72,7 +71,7 @@ describe('[COMP:api/channel-connector-instance] channel provisioning', () => {
     mockProvision(teamName, teamId, capability, true)
     await expect(ensureSlackConnectorInstance(input)).resolves.toBe(instanceId)
     assertProvision('slack', label, capability, { slack_team_id: teamId })
-    const [, sql, values] = queryWithRLS.mock.calls[1]
+    const [sql, values] = query.mock.calls[3]
     expect(sql).toContain('INSERT INTO ingest_rules')
     expect(values.slice(0, 2)).toEqual([instanceId, 'slack'])
     expect(values).toHaveLength(2 + DEFAULT_INGEST_RULES.slack.length * 6)
@@ -103,8 +102,7 @@ describe('[COMP:api/channel-connector-instance] channel provisioning', () => {
     mockProvision(row.teamName, row.teamId, row.capability)
     await expect(row.ensure(input)).resolves.toBe(instanceId)
     assertProvision(row.provider, row.label, row.enabled, row.config)
-    expect(queryWithRLS).toHaveBeenCalledOnce()
     expect(query).toHaveBeenCalledTimes(3)
-    expect(queryWithRLS.mock.calls[0][1]).not.toContain('app_secret')
+    expect(JSON.stringify(query.mock.calls)).not.toContain('app_secret')
   })
 })

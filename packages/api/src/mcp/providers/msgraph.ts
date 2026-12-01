@@ -16,7 +16,8 @@ import type { ConnectorStore } from '../../db/connector-store.js'
 import type { AssistantConnectorStore } from '../../db/assistant-connector-store.js'
 import { wrapToolsWithHealthProbe, type HealthReporter } from '../connector-health.js'
 import { createMsGraphClient } from '../../msgraph/client.js'
-import { createMsGraphTokenManager, packMsGraphTokens, unpackMsGraphTokens, unpackMsGraphAppCredentials, type MsGraphTokens } from '../../msgraph/token.js'
+import { createMsGraphTokenManager, unpackMsGraphTokens, unpackMsGraphAppCredentials } from '../../msgraph/token.js'
+import { createLiveMsGraphTokenStore } from '../../msgraph/live-grant.js'
 import { getConnectorConfig } from '../../connector-config.js'
 import { applyToolPolicies } from '../activation.js'
 import { notConnectedNotice } from './notices.js'
@@ -46,7 +47,7 @@ import { runLanes, laneUnavailable, type BuiltinLane } from './lanes.js'
 // chats with, while Studio still lists its tools as connected and governable.
 
 async function collectMsGraphTools(
-  connectors: Array<{ connectorId: string; connected: boolean; url?: string | null }>,
+  connectors: Array<{ id?: string; connectorId: string; connected: boolean; url?: string | null }>,
   connectorStore: ConnectorStore,
   settingsStore: McpSettingsStore,
   userId: string,
@@ -59,7 +60,7 @@ async function collectMsGraphTools(
   /**
    * Workspace-overlay credential binding. Reads the packed tuple off the EXACT
    * exposed / team-owned `connector_instance` row instead of the provider-wide
-   * `getCredentials(userId, 'msgraph')` lookup (which is
+   * `getCredentials(userId, 'msgraph', primaryInstanceId)` lookup (which is
    * `ORDER BY created_at ASC LIMIT 1` — the grantor's oldest account, possibly
    * one that was never exposed to this workspace; incident 2026-07-08).
    */
@@ -71,7 +72,7 @@ async function collectMsGraphTools(
    * that deferred team-native Fathom. Always pass this alongside
    * `credsOverride`.
    */
-  persistOverride?: (encoded: string) => Promise<void>,
+  persistOverride?: (previous: string, next: string) => Promise<boolean>,
 ): Promise<void> {
   const msgraphCfg = getConnectorConfig('msgraph')
   const msgraph = connectors.find((c) => c.connectorId === 'msgraph' && c.connected)
@@ -89,10 +90,11 @@ async function collectMsGraphTools(
     return
   }
 
+  const primaryInstanceId = healthProbe?.instanceId ?? msgraph.id
   async function readCredentialBlob(): Promise<string | null> {
     return credsOverride
       ? await credsOverride()
-      : (await connectorStore.getCredentials(userId, 'msgraph'))?.client_secret ?? null
+      : (await connectorStore.getCredentials(userId, 'msgraph', primaryInstanceId))?.client_secret ?? null
   }
 
   // Which Entra app rotates this grant. Deployment config is the FALLBACK
@@ -102,7 +104,9 @@ async function collectMsGraphTools(
   // make every such connection inject zero tools while Studio kept showing it
   // connected. The pair rides in the grant envelope precisely so this path can
   // find it without a workspace id, which it does not have.
-  const envelopeApp = unpackMsGraphAppCredentials((await readCredentialBlob()) ?? '')
+  const blob = (await readCredentialBlob()) ?? ''
+  if (unpackMsGraphTokens(blob)?.chatOnly) return
+  const envelopeApp = unpackMsGraphAppCredentials(blob)
   const app = envelopeApp ?? msgraphCfg
   if (!app) {
     // Connected, but no app can rotate the token — a self-host that removed
@@ -120,28 +124,10 @@ async function collectMsGraphTools(
   const tokenManager = createMsGraphTokenManager({
     clientId,
     clientSecret,
-    store: {
-      async getTokens(): Promise<MsGraphTokens | null> {
-        const blob = await readCredentialBlob()
-        return blob ? unpackMsGraphTokens(blob) : null
-      },
-      async persistTokens(next) {
-        const encoded = packMsGraphTokens(next)
-        if (persistOverride) {
-          await persistOverride(encoded)
-          return
-        }
-        await connectorStore.upsert(userId, {
-          connectorId: 'msgraph',
-          name: 'Microsoft Teams',
-          connected: true,
-          credentials: { client_id: 'msgraph_oauth', client_secret: encoded },
-        })
-      },
-    },
+    store: createLiveMsGraphTokenStore(blob, readCredentialBlob, persistOverride ?? ((previous, next) =>
+      primaryInstanceId ? connectorStore.rotateMsGraphCredentials(userId, primaryInstanceId, previous, next) : Promise.resolve(false))),
   })
 
-  const primaryInstanceId = healthProbe?.instanceId ?? (msgraph as { id?: string }).id ?? null
   try {
     // `retry` is left at its default so the client uses the real
     // `fetchWithRetry` — Graph enforces ~1 rps per channel and this is the
@@ -173,7 +159,7 @@ async function collectMsGraphTools(
 export type MsGraphLane = BuiltinLane<{ connectorId: string; connected: boolean; url?: string | null }> & {
   healthProbe?: { report: HealthReporter; instanceId?: string | null }
   credsOverride?: () => Promise<string | null>
-  persistOverride?: (encoded: string) => Promise<void>
+  persistOverride?: (previous: string, next: string) => Promise<boolean>
 }
 
 export async function activateMsGraphLane(ctx: ProviderActivationContext, lane: MsGraphLane): Promise<Tool[]> {

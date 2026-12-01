@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { buildConnectorState, parseConnectorState } from "@/lib/connector-oauth-state";
 import {
   MSGRAPH_DEFAULT_TENANT,
   buildMsGraphAuthorizeUrl,
@@ -85,6 +86,20 @@ describe("[COMP:msgraph/oauth] Microsoft Graph connector OAuth", () => {
     expect(msGraphAuthorizeUrl("")).toBe(msGraphAuthorizeUrl());
     expect(msGraphAuthorizeUrl("   ")).toBe(msGraphAuthorizeUrl());
     expect(msGraphAuthorizeUrl(null)).toBe(msGraphAuthorizeUrl());
+  });
+
+  it("carries the selected guest directory through archive consent and the callback", () => {
+    const tenant = "c26f4d58-8163-4d95-a5fc-a2b1172f4aee";
+    const state = buildConnectorState({
+      connector: "msgraph-archive", workspaceId: "workspace", nonce: "abcdefghijklmnop", archiveTenantId: tenant,
+    });
+    const url = new URL(buildMsGraphAuthorizeUrl({
+      clientId: "app", tenant, state, scopes: msGraphScopes(true), redirectUri: "https://archive.example/callback",
+    }));
+    expect(url.pathname).toBe(`/${tenant}/oauth2/v2.0/authorize`);
+    expect(url.searchParams.get("scope")?.split(" ")).toEqual(["openid","profile","email","offline_access","Chat.Read"]);
+    expect(parseConnectorState(url.searchParams.get("state")!)).toMatchObject({ connector: "msgraph-archive", archiveTenantId: tenant });
+    expect(parseConnectorState(state.replace(tenant, "invalid")).archiveTenantId).toBeUndefined();
   });
 
   it("always requests offline_access and openid, and never duplicates a scope", () => {

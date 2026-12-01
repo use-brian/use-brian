@@ -28,6 +28,7 @@ import { parseTopicChannelId } from '@use-brian/channels'
 import type { Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { getPool, query, queryWithRLS } from './client.js'
 import { providerChannelIdFromSession } from './session-channel-id.js'
+import { isChannelConnectorProvider } from './channel-connector-provider.js'
 
 // ── Types ──────────────────────────────────────────────────────
 
@@ -345,11 +346,7 @@ export type ChannelIntegration = {
   createdAt: Date
   updatedAt: Date
   lastEventAt: Date | null
-  /**
-   * Paired connector_instance row for sources whose ingest engine hangs
-   * off `connector_instance` (Slack today — migration 182). NULL for
-   * channels that don't use the ingest substrate (Telegram, WhatsApp).
-   */
+  /** Workspace connector instance for the currently paired source, if provisioned. */
   connectorInstanceId: string | null
 }
 
@@ -573,6 +570,7 @@ export type ChannelIntegrationStore = {
     channelId: string,
     channelType: string,
     status: 'active' | 'revoked' | 'invalid',
+    expected?: { id: string; identityGeneration: number },
   ): Promise<boolean>
 
   /**
@@ -721,16 +719,32 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
     getGroupAudienceBindingsSystem,
     async upsert(params) {
       const encrypted = encryptCredentials(params.credentials, key)
+      const pairedPhone = params.channelType === 'whatsapp' && 'phone_number' in params.credentials
+        ? params.credentials.phone_number : null
+      const phoneDigits = pairedPhone?.replace(/[+().\s-]/g, '') ?? ''
       // Scoped by the acting user so RLS enforces channel (workspace) access.
       const result = await queryWithRLS<CiRow>(
         params.actingUserId,
-        `INSERT INTO channel_integrations
+        `INSERT INTO channel_integrations AS current
            (channel_id, channel_type, team_id, team_name, bot_user_id, bot_username, credentials, recording_owner_user_id,
             connected_by_user_id, connected_workspace_id, connected_bot_user_id, status)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
            $8, (SELECT workspace_id FROM channels WHERE id=$1), $5, 'active')
          ON CONFLICT (channel_id)
          DO UPDATE SET
+           (connector_instance_id, identity_generation) = (
+             SELECT CASE WHEN same_account THEN current.connector_instance_id END,
+                    current.identity_generation + CASE
+                      WHEN $9 AND (same_account IS NOT TRUE OR current.status <> 'active') THEN 1 ELSE 0 END
+             FROM (SELECT CASE
+               WHEN current.channel_type <> EXCLUDED.channel_type THEN false
+               WHEN NOT $9 THEN true
+               WHEN (current.team_id, current.bot_user_id) IS DISTINCT FROM (EXCLUDED.team_id, EXCLUDED.bot_user_id) THEN false
+               WHEN EXCLUDED.channel_type <> 'whatsapp' THEN EXCLUDED.team_id IS NOT NULL
+               WHEN EXCLUDED.bot_user_id IS NOT NULL THEN true
+               ELSE regexp_replace(current.team_name, '[+().[:space:]-]', '', 'g') = $10
+             END AS same_account) AS binding
+           ),
            channel_type = EXCLUDED.channel_type,
            team_id      = EXCLUDED.team_id,
            team_name    = EXCLUDED.team_name,
@@ -744,11 +758,13 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
           params.channelId,
           params.channelType,
           params.teamId,
-          params.teamName,
+          pairedPhone ?? params.teamName,
           params.botUserId,
           params.botUsername,
           encrypted,
           params.actingUserId,
+          isChannelConnectorProvider(params.channelType),
+          /^\d{5,15}$/.test(phoneDigits) ? phoneDigits : null,
         ],
       )
       // Invalidate channel_user_cache for every assistant routed via this
@@ -1230,11 +1246,14 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
       )
     },
 
-    async setStatusByChannelSystem(channelId, channelType, status) {
+    async setStatusByChannelSystem(channelId, channelType, status, expected) {
       const result = await query(
-        `UPDATE channel_integrations SET status = $3, updated_at = now()
-         WHERE channel_id = $1 AND channel_type = $2`,
-        [channelId, channelType, status],
+        `UPDATE channel_integrations SET status = $3, updated_at = now(),
+           identity_generation = identity_generation + CASE
+             WHEN $4 AND status <> 'active' AND $3 = 'active' THEN 1 ELSE 0 END
+         WHERE channel_id = $1 AND channel_type = $2
+           AND ($5::uuid IS NULL OR (id = $5 AND identity_generation = $6::bigint))`,
+        [channelId, channelType, status, isChannelConnectorProvider(channelType), expected?.id ?? null, expected?.identityGeneration ?? null],
       )
       return (result.rowCount ?? 0) > 0
     },

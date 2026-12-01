@@ -18,9 +18,11 @@
  */
 
 import { createHash, createHmac } from 'node:crypto'
+import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 
 /** Contract identifiers. Bump deliberately; the store may be an old build. */
 export const SEARCH_CONTRACT_V1 = 'ub.chat.search.v1'
+export const WORKSPACE_SEARCH_CONTRACT_V1 = 'ub.chat.workspace-search.v1'
 export const CONTACTS_CONTRACT_V1 = 'ub.chat.contacts.v1'
 
 export type ChatArchiveHit = {
@@ -58,8 +60,11 @@ export type ChatArchiveSearchResult = {
   embedding_coverage: ChatArchiveCoverage
 }
 
-export type ChatArchiveSearchInput = {
-  ownerUserId: string
+type ArchiveReadAudience =
+  | { ownerUserId: string; workspaceChatArchive?: never }
+  | { ownerUserId?: never; workspaceChatArchive: NonNullable<ToolContext['workspaceChatArchive']> }
+
+export type ChatArchiveSearchInput = ArchiveReadAudience & {
   query: string
   /** Opaque "<instanceId>:<conversationId>" handle from a prior result. */
   channel?: string
@@ -85,8 +90,7 @@ export type ChatChannel = {
   last_direction: string
 }
 
-export type ListChannelsInput = {
-  ownerUserId: string
+export type ListChannelsInput = ArchiveReadAudience & {
   query?: string
   since?: string
   until?: string
@@ -187,7 +191,7 @@ export class MessageStoreClient {
   }
 
   /**
-   * Runs a person-scoped archive query.
+   * Runs an owner-bound query, narrowed to the issued workspace grant when present.
    *
    * Raw query text is sent rather than a vector: the store embeds the query with
    * the same client that embedded the stored segments. Cosine distance is only
@@ -196,15 +200,22 @@ export class MessageStoreClient {
    * have to keep agreeing on.
    */
   async search(input: ChatArchiveSearchInput): Promise<ChatArchiveSearchResult> {
-    return this.postJson<ChatArchiveSearchResult>('/search', {
-      contract: SEARCH_CONTRACT_V1,
-      owner_user_id: input.ownerUserId,
+    const scope = input.workspaceChatArchive
+    const result = await this.postJson<ChatArchiveSearchResult>(scope ? '/workspace/search' : '/search', {
+      contract: scope ? WORKSPACE_SEARCH_CONTRACT_V1 : SEARCH_CONTRACT_V1,
+      owner_user_id: scope ? scope.ownerUserId : input.ownerUserId,
+      ...(scope && {
+        workspace_id: scope.workspaceId,
+        instances: scope.instances.map(({ instanceId, source }) => ({ instance_id: instanceId, source })),
+      }),
       query: input.query,
       ...(input.channel ? { channel: input.channel } : {}),
       ...(input.since ? { since: input.since } : {}),
       ...(input.until ? { until: input.until } : {}),
       ...(input.topK ? { top_k: input.topK } : {}),
     })
+    if (scope) assertWorkspaceResults(scope, result.hits)
+    return result
   }
 
   /**
@@ -355,17 +366,23 @@ export class MessageStoreClient {
    * handle it can narrow a search with.
    */
   async listChannels(input: ListChannelsInput): Promise<ChatChannel[]> {
-    const params = new URLSearchParams({ owner_user_id: input.ownerUserId })
+    const scope = input.workspaceChatArchive
+    const params = new URLSearchParams({ owner_user_id: scope ? scope.ownerUserId : input.ownerUserId })
+    if (scope) {
+      params.set('workspace_id', scope.workspaceId)
+      for (const { instanceId, source } of scope.instances) params.append('instance', `${instanceId}:${source}`)
+    }
     if (input.query) params.set('query', input.query)
     if (input.since) params.set('since', input.since)
     if (input.until) params.set('until', input.until)
     if (input.limit) params.set('limit', String(input.limit))
-    const requestUri = `/channels?${params.toString()}`
+    const requestUri = `${scope ? '/workspace/channels' : '/channels'}?${params.toString()}`
 
     const response = await this.send('GET', requestUri, {
       'X-UB-Signature': signRequest('GET', requestUri, this.secret),
     })
     const body = (await response.json()) as { channels?: ChatChannel[] }
+    if (scope) assertWorkspaceResults(scope, body.channels)
     return body.channels ?? []
   }
 
@@ -473,6 +490,16 @@ export class MessageStoreClient {
     } finally {
       clearTimeout(timer)
     }
+  }
+}
+
+function assertWorkspaceResults(
+  scope: NonNullable<ToolContext['workspaceChatArchive']>,
+  rows: { instance_id: string; source: string }[] | undefined,
+): void {
+  const allowed = new Map(scope.instances.map(({ instanceId, source }) => [instanceId, source]))
+  if (!Array.isArray(rows) || rows.some(row => typeof row.source !== 'string' || allowed.get(row.instance_id) !== row.source)) {
+    throw new Error('Invalid scoped response from the workspace chat archive.')
   }
 }
 

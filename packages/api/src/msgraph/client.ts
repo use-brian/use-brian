@@ -119,18 +119,24 @@ export interface MsGraphApi {
   findPeople(params: { query: string; teamId?: string; limit?: number }): Promise<unknown>
 }
 
-export function createMsGraphClient(deps: MsGraphClientDeps): MsGraphApi {
+export function createMsGraphRequest(deps: MsGraphClientDeps) {
   const doFetch = deps.fetchImpl ?? fetch
   const retry = deps.retry ?? fetchWithRetry
 
-  async function graphRequest(
+  return async function graphRequest(
     url: string,
     init?: RequestInit,
   ): Promise<Record<string, unknown>> {
+    const target = new URL(url)
+    if (target.origin !== 'https://graph.microsoft.com' || target.username || target.password) {
+      throw new MsGraphError(400, 'Invalid Microsoft Graph request URL')
+    }
     const token = await deps.getAccessToken()
     const res = await retry(() =>
       doFetch(url, {
         ...init,
+        redirect: 'error',
+        signal: init?.signal ?? AbortSignal.timeout(20_000),
         headers: {
           Authorization: `Bearer ${token}`,
           ...(init?.headers as Record<string, string> | undefined),
@@ -152,6 +158,10 @@ export function createMsGraphClient(deps: MsGraphClientDeps): MsGraphApi {
 
     return (await res.json()) as Record<string, unknown>
   }
+}
+
+export function createMsGraphClient(deps: MsGraphClientDeps): MsGraphApi {
+  const graphRequest = createMsGraphRequest(deps)
 
   /**
    * Walk an OData collection and return the combined rows under `value`.

@@ -1,6 +1,10 @@
-// [COMP:api/portable-restore] These fields prove a publication to its originating
-// transaction only. The durable target ID, disposition, and receipt stay intact.
+// [COMP:api/portable-restore] Transaction proofs and worker progress belong
+// to their originating installation. Restore reconstructs them locally.
 export const restoreStrippedFields=Object.freeze({
+ msgraph_archive_chats:Object.freeze({
+  lease_id:'uuid',lease_until:'timestamp with time zone',next_link:'text',scan_started_at:'timestamp with time zone',
+  last_sync_at:'timestamp with time zone',last_error:'text',
+ }),
  episode_extraction_items:Object.freeze({
   configured_txid:'xid8',configured_backend_pid:'integer',configured_source:'jsonb',configured_task:'jsonb',
  }),

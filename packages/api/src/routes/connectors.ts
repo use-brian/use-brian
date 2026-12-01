@@ -69,6 +69,7 @@ import {
   OFFICIAL_CONNECTORS,
   OFFICIAL_CONNECTOR_TOOLS,
   msGraphScopes,
+  msGraphFixedTenant,
   type ConnectorEntry,
 } from '@use-brian/shared'
 import type { ConnectorStore, ConnectorCredentials } from '../db/connector-store.js'
@@ -170,6 +171,7 @@ type ConnectorRowOut = {
   ingestionEnabled?: boolean
   scopeVersion?: number
   /** Google Drive connection capability: managed Picker or BYO full-Drive read. */
+  msGraphChatOnly?: boolean
   driveAccessMode?: 'picked_files' | 'full_drive_readonly'
   custom?: boolean
   url?: string
@@ -391,6 +393,7 @@ function instanceRow(
     category: entry ? entry.category : 'community',
     connectedEmail: inst.connectedEmail ?? undefined,
     scopeVersion: typeof config.scopeVersion === 'number' ? config.scopeVersion : undefined,
+    ...(inst.provider === 'msgraph' && config.msGraphChatOnly === true ? { msGraphChatOnly: true } : {}),
     driveAccessMode: config.driveAccessMode === 'full_drive_readonly'
       ? 'full_drive_readonly'
       : inst.provider === 'gdrive' ? 'picked_files' : undefined,
@@ -2368,6 +2371,12 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       createNew?: boolean
       instanceId?: string
       label?: string
+      archiveTenantId?: string
+      chatOnly?: boolean
+    }
+    const chatOnly = body.chatOnly === true
+    if (body.archiveTenantId !== undefined && (!chatOnly || typeof body.archiveTenantId !== 'string' || !UUID_RE.test(body.archiveTenantId))) {
+      res.status(400).json({ error: 'invalid_archive_tenant' }); return
     }
     const code = typeof body.code === 'string' ? body.code : ''
     const redirectUri = typeof body.redirectUri === 'string' ? body.redirectUri : ''
@@ -2392,6 +2401,8 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     }
     if (!app) { res.status(400).json({ error: 'app_credentials_missing' }); return }
 
+    const configuredTenant = app.source === 'workspace' ? app.tenantId : undefined
+    const tenantId = msGraphFixedTenant(configuredTenant) ?? body.archiveTenantId ?? configuredTenant ?? undefined
     try {
       const tokens = await exchangeMsGraphAuthorizationCode({
         code,
@@ -2400,16 +2411,22 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
         redirectUri,
         // The SAME set the authorize URL asked for — both derive from
         // `msGraphScopes()` in @use-brian/shared so they cannot drift.
-        scope: msGraphScopes().join(' '),
+        scope: msGraphScopes(chatOnly).join(' '),
         // A workspace-owned app may be single-tenant, where `organizations`
         // will not issue for it at all.
-        ...(app.source === 'workspace' && app.tenantId ? { tenantId: app.tenantId } : {}),
+        tenantId,
       })
 
       // A grant with no refresh token works for an hour and then dies
       // permanently, so `exchangeMsGraphAuthorizationCode` already throws on
       // one rather than returning a connection that is quietly terminal.
       const claims = decodeMsGraphIdToken(tokens.idToken)
+      if (chatOnly && (!claims.objectId || !claims.tenantId)) {
+        res.status(502).json({ error: 'missing_account_identity' }); return
+      }
+      if (chatOnly && tenantId && UUID_RE.test(tenantId) && claims.tenantId?.toLowerCase() !== tenantId.toLowerCase()) {
+        res.status(409).json({ error: 'archive_tenant_mismatch' }); return
+      }
       const email = claims.email ?? null
 
       const stored = await persistConnectorInstance({
@@ -2423,6 +2440,8 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
           client_secret: packMsGraphTokens({
             ...tokens,
             ...(claims.tenantId ? { tenantId: claims.tenantId } : {}),
+            ...(claims.objectId ? { objectId: claims.objectId } : {}),
+            ...(chatOnly ? { chatOnly: true } : {}),
             // Only a workspace-owned pair is pinned into the envelope. A
             // deployment app is re-resolvable from config at refresh time, and
             // copying it would freeze a rotated deployment secret into every
@@ -2434,7 +2453,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
         },
         email,
         label: body.label,
-        configPatch: null,
+        configPatch: { msGraphChatOnly: chatOnly },
         ...(body.instanceId ? { instanceId: body.instanceId } : {}),
         ...(body.createNew ? { createNew: true } : {}),
       })

@@ -275,11 +275,16 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (840 entries, `8364_workflow_schedule_review_firing_rows.sql`).
+head (842 entries, `8366_workflow_schedule_review_firing_rows.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8364 classification successor; it never adopts
+roster through the registered 8366 classification successor; it never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
+
+Migration 8366 authenticates the workflow firing-row retirement function and
+its trigger. Restore suspends the trigger while replaying workflow rows. The
+migration runner recognizes the earlier `8364_workflow_schedule_review_firing_rows.sql`
+receipt without reapplying the DDL.
 
 Migration 8362 authenticates the Page receipt checks for an owner writing to a personal Chat.
 Its portable roster advances the ledger and retains the existing table and trigger classifications.
@@ -287,10 +292,6 @@ Its portable roster advances the ledger and retains the existing table and trigg
 Migration 8363 authenticates the installed workspace-file Page ancestry guard.
 The verifier reconstructs the guard's body using the receiving installation's
 Page walk and lineage fingerprints.
-
-Migration 8364 authenticates the workflow firing-row retirement function and its
-AFTER UPDATE trigger. Restore suspends the trigger because `scheduled_jobs`
-rows are restored from the archive, not retired by a new review.
 
 Migration 8361 authenticates the recording proof and the three channel configuration
 triggers that advance its workspace revision. Restore suspends those triggers while
@@ -591,3 +592,5 @@ The portable verifier applies the same reviewed body replacements and checks
 the compiled fused routines against their historical inputs. Verify the
 numbered SQL with
 `node packages/api/scripts/conversation-store/build-conversation-context-cost.mjs --check`.
+
+Releases 8364 and 8365 authenticate the Teams archive tables, grants, row policies, indexes and migration receipts. Transfer preserves the selected Microsoft account, chats and pending deletions. Remote Graph subscriptions and worker leases belong to the source installation. The restored worker starts a fresh scan at the selected history boundary and registers its own callback.

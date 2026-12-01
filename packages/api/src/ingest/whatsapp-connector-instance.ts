@@ -10,12 +10,12 @@ import { ensureChannelConnectorInstance } from './channel-connector-instance.js'
 export type EnsureWhatsappCiInput = {
   channelIntegrationId: string
   actingUserId: string
+  expectedIdentityGeneration: number
 }
 
 export function ensureWhatsappConnectorInstance(input: EnsureWhatsappCiInput): Promise<string> {
   return ensureChannelConnectorInstance({
     ...input,
     provider: 'whatsapp',
-    fallbackLabel: 'WhatsApp',
   })
 }

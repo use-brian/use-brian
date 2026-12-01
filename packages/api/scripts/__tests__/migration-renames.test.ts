@@ -3,6 +3,16 @@ import { readdirSync } from 'node:fs'
 import { orderMigrationFiles } from '../migration-order.js'
 import { findAppliedMigrationRenames, previousMigrationNames } from '../../src/migrations/renames.js'
 
+it('preserves an already-deployed workflow handoff without treating the Teams migrations as aliases', () => {
+  const previousName = '8364_workflow_schedule_review_firing_rows.sql'
+  const currentName = '8366_workflow_schedule_review_firing_rows.sql'
+  const teams = ['8364_msgraph_archive_chats.sql', '8365_msgraph_archive_subscriptions.sql']
+  expect(findAppliedMigrationRenames(new Set(teams))).toEqual([])
+  expect(findAppliedMigrationRenames(new Set([...teams, previousName]))).toEqual([{ previousName, currentName }])
+  expect(findAppliedMigrationRenames(new Set([...teams, previousName, currentName]))).toEqual([])
+  expect(previousMigrationNames(currentName)).toEqual([previousName])
+})
+
 describe('[COMP:api/migration-order] Migration filename compatibility', () => {
   it('preserves the Office QA migration identity without skipping the developed conversation migration', () => {
     const previousName = '8354_office_observation_content_identity.sql', currentName = '8358_office_observation_content_identity.sql'

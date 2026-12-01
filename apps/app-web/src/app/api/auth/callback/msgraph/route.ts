@@ -41,8 +41,9 @@ export async function GET(request: Request) {
   const stateRaw = url.searchParams.get("state") ?? ""; // "msgraph[:add]:<workspaceId>:<nonce>"
   const error = url.searchParams.get("error");
 
-  const { connector: intent, createNew, instanceId, workspaceId, nonce, continuation } = parseConnectorState(stateRaw);
-  const validIntent = intent === "msgraph";
+  const { connector: intent, createNew, instanceId, workspaceId, nonce, continuation, archiveTenantId } = parseConnectorState(stateRaw);
+  const chatOnly = intent === "msgraph-archive";
+  const validIntent = chatOnly || intent === "msgraph";
 
   if (error || !code || !validIntent) {
     return NextResponse.redirect(
@@ -81,6 +82,7 @@ export async function GET(request: Request) {
       body: JSON.stringify({
         code,
         redirectUri,
+        ...(chatOnly ? { chatOnly: true, archiveTenantId } : {}),
         // The workspace decides WHICH Entra app the exchange resolves against,
         // so a workspace-owned registration is only findable when this is sent.
         ...(workspaceId ? { workspaceId } : {}),
@@ -110,6 +112,10 @@ export async function GET(request: Request) {
       connectorInstanceId?: string;
     };
 
+    if (chatOnly && stored.connectorInstanceId) {
+      return NextResponse.redirect(new URL(connectorsPath(workspaceId, { archive: stored.connectorInstanceId }), appOrigin));
+    }
+
     const resumedPath = await completeConnectorAuthorizationAfterOAuth({
       accessToken,
       workspaceId,
@@ -138,10 +144,11 @@ export async function GET(request: Request) {
 
 function connectorsPath(
   workspaceId: string | undefined,
-  query: { connected?: string; instance?: string; error?: string },
+  query: { connected?: string; instance?: string; archive?: string; error?: string },
 ): string {
   if (!workspaceId) return "/teams";
   const sp = new URLSearchParams();
+  if (query.archive) sp.set("teamsArchive", query.archive);
   if (query.connected) sp.set("connected", query.connected);
   if (query.instance) sp.set("instance", query.instance);
   if (query.error) sp.set("error", query.error);

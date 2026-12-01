@@ -345,9 +345,11 @@ export function whatsappIngestAdminRoutes(opts: WhatsappIngestAdminOptions): Rou
           credentials: { phone_number: phoneNumber },
           actingUserId: userId,
         })
+        if (integration.identityGeneration === undefined) throw new Error('WhatsApp pairing did not return an account generation')
         await ensureWhatsappConnectorInstance({
           channelIntegrationId: integration.id,
           actingUserId: userId,
+          expectedIdentityGeneration: integration.identityGeneration,
         })
         await updateChannel(userId, channelId, { displayName: `WhatsApp ${phoneNumber}` }).catch(
           () => {},

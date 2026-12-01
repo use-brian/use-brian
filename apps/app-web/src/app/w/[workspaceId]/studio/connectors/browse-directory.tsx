@@ -87,7 +87,7 @@ type BrowseDirectoryProps = {
    * Absent → the modal falls back to its degraded self-built Google URL
    * (legacy standalone use).
    */
-  onConnectorConnect?: (entry: { id: string }, opts?: { addAnother?: boolean }) => void;
+  onConnectorConnect?: (entry: { id: string }, opts?: { addAnother?: boolean; chatOnly?: boolean }) => void;
   /** Opens provider app settings without starting OAuth. */
   onConfigureApp?: (entry: { id: string }) => void;
 };
@@ -221,13 +221,14 @@ export function BrowseDirectory({ open, onClose, onConnectorAdded, onConnectorCo
     handleAdd(entry);
   }
 
-  async function handleConnect(entry: DirectoryEntry) {
+  async function handleConnect(entry: DirectoryEntry, chatOnly?: boolean) {
     // The connectors page is the single owner of provider-specific setup.
     // In particular, Local Directory needs an inline path form before its
     // body-requiring route can be called; the modal's generic empty POST would
     // otherwise fail UUID validation before the form ever appeared.
     if (onConnectorConnect) {
-      onConnectorConnect(entry);
+      if (chatOnly) onConnectorConnect(entry, { chatOnly: true });
+      else onConnectorConnect(entry);
       return;
     }
     if (entry.id === "cli") {
@@ -489,7 +490,7 @@ function DirectorySection({
   addingId: string | null;
   onAdd: (entry: DirectoryEntry) => void;
   onAddAnother: (entry: DirectoryEntry) => void;
-  onConnect: (entry: DirectoryEntry) => void;
+  onConnect: (entry: DirectoryEntry, chatOnly?: boolean) => void;
   onConfigure?: (entry: DirectoryEntry) => void;
   footer?: React.ReactNode;
 }) {
@@ -506,7 +507,7 @@ function DirectorySection({
             adding={addingId === entry.id}
             onAdd={() => onAdd(entry)}
             onAddAnother={() => onAddAnother(entry)}
-            onConnect={() => onConnect(entry)}
+            onConnect={(chatOnly) => onConnect(entry, chatOnly)}
             onConfigure={onConfigure ? () => onConfigure(entry) : undefined}
           />
         ))}
@@ -530,7 +531,7 @@ function DirectoryCard({
   adding: boolean;
   onAdd: () => void;
   onAddAnother: () => void;
-  onConnect: () => void;
+  onConnect: (chatOnly?: boolean) => void;
   onConfigure?: () => void;
 }) {
   const t = useT();
@@ -620,6 +621,12 @@ function DirectoryCard({
           </div>
           <div className="shrink-0">{renderAction()}</div>
         </div>
+        {entry.id === "msgraph" && !entry.connected && onConfigure && (
+          <button type="button" disabled={adding} onClick={() => onConnect(true)}
+            className="mt-2 block min-h-11 md:min-h-8 rounded-md border border-border px-3 text-xs font-medium hover:bg-muted disabled:opacity-50">
+            {t.settings.connectors.msgraph.archiveConnect}
+          </button>
+        )}
         {/* "Add another" lives here (full-width footer) rather than next to the
             "Connected" pill, so it never crowds/truncates the card title. */}
         {entry.connected && entry.addable !== false && (

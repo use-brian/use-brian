@@ -4,9 +4,9 @@ import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { authenticateCrmSuccessor } from './crm-release-catalog.mjs'
-import { currentInstallationAuthenticationSource as predecessor, workspaceFilePageAncestryClassification } from './installation-authentication-8363.mjs'
+import { archiveSubscriptionsRelease, teamsArchiveClassification } from './installation-authentication-8365.mjs'
 
-export const migration = '8364_workflow_schedule_review_firing_rows.sql'
+export const migration = '8366_workflow_schedule_review_firing_rows.sql'
 const migrationSha = 'a3aef049d67b09c1cf113590fcb215bcd5c7db2fd1faabf52fb11523c671aa3e'
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const retirement = 'retire_reviewed_workflow_firing_rows'
@@ -18,14 +18,14 @@ const catalog = {
 }
 
 export function workflowScheduleReviewFiringRowsClassification(classification) {
-  const previous = workspaceFilePageAncestryClassification(classification)
-  if (previous.ledgerCount !== 839) throw Error('portable_workflow_schedule_review_predecessor_changed')
+  const previous = teamsArchiveClassification(classification)
+  if (previous.ledgerCount !== 841) throw Error('portable_workflow_schedule_review_predecessor_changed')
   return { ...previous, ledgerCount: previous.ledgerCount + 1 }
 }
 
 export async function currentInstallationAuthenticationSource({ sourceRoot = fileURLToPath(new URL('../../', import.meta.url)) } = {}) {
   const [previous, bytes] = await Promise.all([
-    predecessor({ sourceRoot }),
+    archiveSubscriptionsRelease.currentInstallationAuthenticationSource({ sourceRoot }),
     readFile(resolve(sourceRoot, 'migrations', migration)),
   ])
   if (sha(bytes) !== migrationSha) throw Error('workflow_schedule_review_firing_rows_migration_changed')

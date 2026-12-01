@@ -11,13 +11,13 @@ import { ensureChannelConnectorInstance } from './channel-connector-instance.js'
 export type EnsureFeishuCiInput = {
   channelIntegrationId: string
   actingUserId: string
+  expectedIdentityGeneration?: number
 }
 
 export function ensureFeishuConnectorInstance(input: EnsureFeishuCiInput): Promise<string> {
   return ensureChannelConnectorInstance({
     ...input,
     provider: 'feishu',
-    fallbackLabel: 'Feishu / Lark',
     initialIngestionEnabled: false,
     buildConfig: ({ teamId }) => ({ feishu_app_id: teamId }),
   })
