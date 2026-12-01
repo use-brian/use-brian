@@ -61,6 +61,7 @@ import {
   type DeliveryAudienceInput,
 } from '../context-scope/delivery-authority.js'
 import type { PoolClient } from 'pg'
+import { deliveryFailureMetadata } from '../context-scope/delivery-failure.js'
 
 export type WorkflowChannelDeliveryOptions = {
   questionStore?: ChannelQuestionStore
@@ -183,19 +184,22 @@ async function readDeliveryEnvelope(input: DeliveryAudienceInput, sessionId: str
   return result.rows[0]
 }
 
-async function persistDeliveryMessage(input: DeliveryAudienceInput, session: Pick<Session,'id'|'anchorKind'>, text: string, evidence: ScopeEvidence | undefined) {
+type DeliveryRecordDenial = 'missing_evidence' | 'destination_envelope' | 'destination_floor' | 'shared_audience' | 'quarantined' | 'source_or_write_denied'
+
+async function persistDeliveryMessage(input: DeliveryAudienceInput, session: Pick<Session,'id'|'anchorKind'>, text: string, evidence: ScopeEvidence | undefined,
+  onRefusal: (reason: DeliveryRecordDenial, error?: unknown) => void) {
   const sessionId=session.id
   const message = { sessionId,role:'assistant',content:[{type:'text',text}],senderAssistantId:input.assistantId }
   const derivation = evidence?.sources?.length ? { producer:'delivery:workflow',sources:evidence.sources } : undefined
   if (!conversationAnchorWriteAdmissionActive()) return { message:await addSessionMessage({...message,derivation}),version:null }
-  if (!evidence) return null
+  if (!evidence) { onRefusal('missing_evidence'); return null }
   const client = await getPool().connect()
   try {
     await client.query('BEGIN')
     await client.query('SELECT id FROM public.workspaces WHERE id=$1 FOR UPDATE',[input.workspaceId])
     const shared=session.anchorKind==='channel'
     const envelope = await readDeliveryEnvelope(input,sessionId,{client,shared})
-    if (!envelope) { await client.query('ROLLBACK'); return null }
+    if (!envelope) { await client.query('ROLLBACK'); onRefusal('destination_envelope'); return null }
     // The destination pin holds a SHARE lock for its authority proof. Serialize
     // actual sequence allocation with other append owners before writing.
     await client.query('SELECT id FROM public.sessions WHERE id=$1 FOR UPDATE',[sessionId])
@@ -203,7 +207,7 @@ async function persistDeliveryMessage(input: DeliveryAudienceInput, session: Pic
     if (maxSensitivity(floor.sensitivity,envelope.cap)!==envelope.cap
       || floor.compartments.some(label=>!envelope.compartments.includes(label))
       || floor.projectIds.some(project=>!envelope.projects.includes(project))) {
-      await client.query('ROLLBACK'); return null
+      await client.query('ROLLBACK'); onRefusal('destination_floor'); return null
     }
     if (shared) {
       if (envelope.projects.length) {
@@ -218,20 +222,23 @@ async function persistDeliveryMessage(input: DeliveryAudienceInput, session: Pic
       if (!current || !audience.allowed || maxSensitivity(floor.sensitivity,audience.ceiling.clearance)!==audience.ceiling.clearance
         || audience.ceiling.compartments!==null && floor.compartments.some(label=>!audience.ceiling.compartments?.includes(label))
         || audience.ceiling.projectIds!==null && floor.projectIds.some(project=>!audience.ceiling.projectIds?.includes(project))) {
-        await client.query('ROLLBACK'); return null
+        await client.query('ROLLBACK'); onRefusal('shared_audience'); return null
       }
     }
     const scope = { workspaceId:input.workspaceId,userId:hasWorkspaceConversationAudience(envelope.visibility) ? null : input.userId,
       assistantId:null,...floor }
     const saved = await addSessionMessage(derivation ? {...message,derivation,derivationTarget:scope} : {...message,scope},client)
     if ((await client.query('SELECT 1 FROM public.conversation_message_quarantine WHERE message_id=$1',[saved.id])).rows.length) {
-      await client.query('ROLLBACK'); return null
+      await client.query('ROLLBACK'); onRefusal('quarantined'); return null
     }
     await client.query('COMMIT')
     return { message:saved,version:envelope.version }
   } catch(error) {
     await client.query('ROLLBACK')
-    if (error instanceof DerivedScopeError || (error as {code?:string}).code==='42501') return null
+    if (error instanceof DerivedScopeError || (error as {code?:string}).code==='42501') {
+      onRefusal('source_or_write_denied', error)
+      return null
+    }
     throw error
   } finally { client.release() }
 }
@@ -294,11 +301,19 @@ function createDelivery(
     const audienceInput: DeliveryAudienceInput = { workspaceId, assistantId, userId, channelType,
       channelId:targetChannelId,channelIntegrationId,recipientType:replyToTrigger?.recipientType,scopeEvidence }
     const refused = { status:'skipped',channelType,reason:'delivery_audience_unverified' } as const
+    // Server-only diagnostics: never log source IDs, output, addresses, or SQL text.
+    const reportRefusal = (stage: 'audience' | 'record' | 'pre_dispatch' | 'publication', diagnostic: string | undefined, error?: unknown) => {
+      if (publication) console.warn('[workflow-delivery] scoped delivery refused', {
+        runId: publication.runId, stepId: publication.stepId, channelType, stage,
+        ...(diagnostic ? { diagnostic } : {}), ...deliveryFailureMetadata(error),
+      })
+    }
     let admittedEvidence = scopeEvidence
     let addressed: { sessionId:string; version:string } | undefined
     const append = async () => {
       const session = await deliverySession(audienceInput)
-      const stored = await persistDeliveryMessage(audienceInput,session,deliverable,admittedEvidence)
+      const stored = await persistDeliveryMessage(audienceInput,session,deliverable,admittedEvidence,
+        (diagnostic, error) => reportRefusal('record', diagnostic, error))
       if (!stored) return false
       onPersisted(stored.message.id)
       if (stored.version!==null) addressed = { sessionId:session.id,version:stored.version }
@@ -307,8 +322,10 @@ function createDelivery(
     const dispatchAllowed = async () => {
       if (!addressed) return true // predecessor or separately consented external publication
       const current = await authorizeAudience(audienceInput)
-      if (!current.allowed) return false
-      return (await readDeliveryEnvelope(audienceInput,addressed.sessionId))?.version===addressed.version
+      if (!current.allowed) { reportRefusal('pre_dispatch', current.diagnostic, current); return false }
+      const unchanged = (await readDeliveryEnvelope(audienceInput,addressed.sessionId))?.version===addressed.version
+      if (!unchanged) reportRefusal('pre_dispatch', 'destination_changed')
+      return unchanged
     }
     const authorizePublication: AuthorizeWorkflowPublication = options.authorizeWorkflowPublication
       ?? (input => createWorkflowPublicationAuthorizer({ integrationStore: options.integrationStore })(input))
@@ -317,7 +334,8 @@ function createDelivery(
       ? { workspaceId, assistantId, userId, channelType, channelId: targetChannelId,
           channelIntegrationId, scopeEvidence, publication } : null
     if (publication && scopeEvidence === undefined) {
-      return { status: 'skipped', channelType, reason: 'delivery_audience_unverified' }
+      reportRefusal('audience', 'missing_evidence')
+      return refused
     }
 
     // Every unattended producer supplies a trusted snapshot, including the
@@ -328,9 +346,9 @@ function createDelivery(
       if (!audience.allowed) {
         const consent = publicationInput ? await authorizePublication(publicationInput) : null
         if (consent?.allowed) publicationApprovalId = consent.approvalId
-        else return {
-          status: 'skipped', channelType, reason: 'delivery_audience_unverified',
-          ...(audience.detail ? { detail: audience.detail } : {}),
+        else {
+          reportRefusal('audience', audience.diagnostic, audience)
+          return { ...refused, ...(audience.detail ? { detail: audience.detail } : {}) }
         }
       } else admittedEvidence = audience.evidence ?? scopeEvidence
     }
@@ -466,7 +484,7 @@ function createDelivery(
             // authority immediately before the provider call inside that boundary.
             const dispatch = options.dispatchWorkflowPublication ?? createWorkflowPublicationDispatcher({ integrationStore: options.integrationStore })
             const result = await dispatch(publicationInput, publicationApprovalId, send)
-            if (!result.allowed) return { status: 'skipped', channelType, reason: 'delivery_audience_unverified' }
+            if (!result.allowed) { reportRefusal('publication', 'approval_not_current'); return refused }
             tgMessageId = result.messageId
           } else {
             if (!await dispatchAllowed()) return refused
