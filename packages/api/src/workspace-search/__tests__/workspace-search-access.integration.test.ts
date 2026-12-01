@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { getAppPool, getPool, queryWithRLS } from '../../db/client.js'
 import { chatDatabaseTimingSnapshot, withChatDatabaseTiming } from '../../db/chat-database-timing.js'
+import { createWorkspaceFile, supersedeWorkspaceFile } from '../../db/workspace-files.js'
 import { createSearchAdapters, readSearchItem } from '../adapters.js'
 import * as searchDb from '../database.js'
 import { createWorkspaceSearchService } from '../service.js'
@@ -238,6 +239,97 @@ describe('[COMP:search/workspace-service] Real PostgreSQL search authority and s
       .toMatchObject({id:episode,text:'needle transcript needle transcript needle transcript',target:{type:'recording',id:episode}})
     await q('UPDATE workspace_files SET user_id=$2 WHERE id=$1',[file,f.other])
     expect((await run(f,'files')).map(row=>row.id)).toEqual([episode])
+  })
+
+  it('returns complete selective and broad Files results across 751 files and 3,004 segments', async () => {
+    const f = await fixture()
+    const { rows: [{ id }] } = await q(`WITH files AS (
+        INSERT INTO workspace_files(workspace_id, name, path, storage_uri, user_id, created_by_user_id)
+        SELECT $1, 'Fixture file ' || n, '/fixture-' || n, 'fixture://text', $2, $2
+        FROM generate_series(1, 751) n RETURNING id, path
+      ), segments AS (
+        INSERT INTO file_segments(workspace_id, file_id, segment_index, char_start, char_end, content, user_id, created_by_user_id)
+        SELECT $1, files.id, n, n * 110, n * 110 + 110,
+          rpad(CASE WHEN files.path='/fixture-751' AND n=3 THEN 'ordinary needle' ELSE 'ordinary text' END, 110, ' abc'), $2, $2
+        FROM files CROSS JOIN generate_series(0, 3) n
+      ) SELECT id FROM files WHERE path='/fixture-751'`, [f.workspaceId, f.userId])
+
+    const selective = await search(f, { q: 'needle', kind: 'files', limit: 5 })
+    expect(selective).toMatchObject({ completeness: 'complete', unavailableFamilies: [], items: [
+      { id, key: `file:${id}`, match: 'body', snippet: expect.stringContaining('ordinary needle') },
+    ] })
+    expect(await readSearchItem(f, 'files', `file:${id}`, new AbortController().signal)).toMatchObject({
+      id, text: expect.stringContaining('ordinary needle'),
+    })
+
+    const broad = await search(f, { q: 'ordinary', kind: 'files', limit: 5 })
+    expect(broad).toMatchObject({ completeness: 'complete', unavailableFamilies: [], nextCursor: expect.any(String) })
+    expect(broad.items).toHaveLength(5)
+    expect(new Set(broad.items.map(item => item.key)).size).toBe(5)
+    expect(broad.items.every(item => item.match === 'body')).toBe(true)
+  })
+
+  it('rechecks derived and predecessor Page access and returns only live, admitted segment text', async () => {
+    const f = await fixture(), space = randomUUID()
+    const reader = { workspaceId: f.workspaceId, userId: f.other }
+    await q("INSERT INTO teamspaces(id,workspace_id,name,created_by) VALUES($1,$2,'Source space',$3)", [space, f.workspaceId, f.userId])
+    await q('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES($1,$2),($1,$3)', [space, f.userId, f.other])
+    const { rows: [{ page_event_revision: revision }] } = await q(`INSERT INTO saved_views(workspace_id,created_by,name,entity,view_type,page,state,clearance,teamspace_id)
+      VALUES($1,$2,'Source Page','tasks','table','{"blocks":[]}','saved','internal',$3) RETURNING page_event_revision`, [f.workspaceId, f.userId, space])
+    const { rows: [{ source }] } = await q("SELECT read_scope_source($1,'page_event_changed',$2) AS source", [f.workspaceId, revision])
+    const derivedFile = (name: string, path: string) => createWorkspaceFile(f.userId, {
+      workspaceId: f.workspaceId, name, path, parentPath: '/', mime: 'text/plain', sizeBytes: 20,
+      storageUri: 'fixture://page-text', createdByUserId: f.userId, source: 'extracted',
+    }, { derivation: { producer: 'fixture:search-page-text', sources: [source] } })
+    const derived = await derivedFile('Direct extraction', '/direct-extraction.txt')
+    const predecessor = await derivedFile('Old extraction', '/versioned-extraction.txt')
+    const successor = await supersedeWorkspaceFile(f.userId, f.workspaceId, predecessor.id, {
+      editorUserId: f.userId, storageUri: 'fixture://new-page-text', sizeBytes: 21,
+    })
+    expect(successor).not.toBeNull()
+    const successorId = successor!.id
+    expect((await q(`SELECT superseded_by=$2 AS "linksSuccessor", valid_to IS NOT NULL AS closed,
+      NOT EXISTS(SELECT 1 FROM scope_derivations WHERE workspace_id=$3 AND resource_kind='workspace_file' AND resource_id=$2) AS "noDirectDerivation"
+      FROM workspace_files WHERE id=$1`, [predecessor.id, successorId, f.workspaceId])).rows)
+      .toEqual([{ linksSuccessor: true, closed: true, noDirectDerivation: true }])
+
+    const ordinary = randomUUID(), privateFile = randomUUID(), expired = randomUUID()
+    await q(`INSERT INTO workspace_files
+      (id, workspace_id, name, path, storage_uri, user_id, created_by_user_id, valid_from, valid_to) VALUES
+      ($3,$1,'Ordinary file','/ordinary.txt','fixture://text',NULL,$2,now(),NULL),
+      ($4,$1,'Private file','/private.txt','fixture://text',$2,$2,now(),NULL),
+      ($5,$1,'Expired file','/expired.txt','fixture://text',NULL,$2,now()-interval '2 days',now()-interval '1 day')`,
+    [f.workspaceId, f.userId, ordinary, privateFile, expired])
+    await q(`INSERT INTO file_segments(workspace_id,file_id,segment_index,char_start,char_end,content,user_id,created_by_user_id,valid_from,valid_to,retracted_at)
+      SELECT $1, segment.file_id, segment.n, 0, length(segment.body), segment.body, segment.owner, $2,
+        coalesce(segment.starts, now()), segment.ends, segment.retracted
+      FROM (VALUES
+        ($3::uuid,0,'needle ordinary',NULL::uuid,NULL::timestamptz,NULL::timestamptz,NULL::timestamptz),
+        ($3,1,'needle expired segment',NULL,now()-interval '2 days',now()-interval '1 day',NULL),
+        ($3,2,'needle future segment',NULL,now()+interval '1 day',NULL,NULL),
+        ($3,3,'needle retracted segment',NULL,NULL,NULL,now()),
+        ($3,4,'needle private segment',$2,NULL,NULL,NULL),
+        ($4,0,'needle private parent',NULL,NULL,NULL,NULL),
+        ($5,0,'needle expired parent',NULL,NULL,NULL,NULL),
+        ($6,0,'needle derived text',NULL,NULL,NULL,NULL),
+        ($7,0,'needle successor text',NULL,NULL,NULL,NULL)
+      ) segment(file_id,n,body,owner,starts,ends,retracted)`, [f.workspaceId, f.userId, ordinary, privateFile, expired, derived.id, successorId])
+
+    const list = () => search(reader, { q: 'needle', kind: 'files' })
+    const preview = (id: string) => readSearchItem(reader, 'files', `file:${id}`, new AbortController().signal)
+    const visible = await list()
+    expect(visible.completeness).toBe('complete')
+    expect(visible.items.map(item => item.id).sort()).toEqual([ordinary, derived.id, successorId].sort())
+    expect(visible.items.find(item => item.id === ordinary)?.snippet).toBe('needle ordinary')
+    expect(await preview(ordinary)).toMatchObject({ text: 'needle ordinary' })
+    expect(await preview(derived.id)).toMatchObject({ text: 'needle derived text' })
+    expect(await preview(successorId)).toMatchObject({ text: 'needle successor text' })
+    for (const hidden of [privateFile, expired, predecessor.id]) expect(await preview(hidden)).toBeNull()
+
+    await q('DELETE FROM teamspace_members WHERE teamspace_id=$1 AND user_id=$2', [space, f.other])
+    expect(await list()).toMatchObject({ completeness: 'complete', items: [{ id: ordinary }] })
+    expect(await preview(derived.id)).toBeNull()
+    expect(await preview(successorId)).toBeNull()
   })
 
   it('assembles one file and four segments despite unrelated files, with current authority', async () => {

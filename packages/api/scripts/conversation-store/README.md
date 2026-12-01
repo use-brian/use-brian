@@ -275,14 +275,18 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (838 entries, `8362_personal_page_publication.sql`).
+head (839 entries, `8363_workspace_file_page_ancestry.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8362 classification successor; it never adopts
+roster through the registered 8363 classification successor; it never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
 
 Migration 8362 authenticates the Page receipt checks for an owner writing to a personal Chat.
 Its portable roster advances the ledger and retains the existing table and trigger classifications.
+
+Migration 8363 authenticates the installed workspace-file Page ancestry guard.
+The verifier reconstructs the guard's body using the receiving installation's
+Page walk and lineage fingerprints.
 
 Migration 8361 authenticates the recording proof and the three channel configuration
 triggers that advance its workspace revision. Restore suspends those triggers while

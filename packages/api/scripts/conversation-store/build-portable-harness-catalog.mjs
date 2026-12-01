@@ -13,7 +13,8 @@ import {authenticateConversationInstallation} from './installation-release.mjs'
 import {lineageDispatchSuccessors} from './installation-authentication-8359.mjs'
 import {migration as connectorCredentialsMigration} from './installation-authentication-8360.mjs'
 import {migration as recordingAuthorityMigration} from './installation-authentication-8361.mjs'
-import {personalPageClassification,migration as personalPageMigration} from './installation-authentication-8362.mjs'
+import {migration as personalPageMigration} from './installation-authentication-8362.mjs'
+import {workspaceFilePageAncestryClassification,migration as workspaceFilePageAncestryMigration} from './installation-authentication-8363.mjs'
 import {readReviewedCrmCatalog} from './crm-release-catalog.mjs'
 import {currentInstallationAuthenticationSource as predecessor} from './installation-authentication-8334.mjs'
 import {authenticateCrmSuccessor} from './crm-release-catalog.mjs'
@@ -58,8 +59,8 @@ try{
  const owner=new pg.Client({connectionString:fixture.adminUrl});await owner.connect()
  try{
   const successors=(await owner.query('SELECT name FROM public._migrations WHERE name>$1 ORDER BY name COLLATE "C"',['8354_conversation_evidence_collect.sql'])).rows.map(row=>row.name)
-  if(JSON.stringify(successors)!==JSON.stringify([...lineageDispatchSuccessors,connectorCredentialsMigration,recordingAuthorityMigration,personalPageMigration]))throw Error('portable_recording_authority_successor_chain_changed')
-  const roster=await buildRoster(owner,personalPageClassification(classification))
+  if(JSON.stringify(successors)!==JSON.stringify([...lineageDispatchSuccessors,connectorCredentialsMigration,recordingAuthorityMigration,personalPageMigration,workspaceFilePageAncestryMigration]))throw Error('portable_recording_authority_successor_chain_changed')
+  const roster=await buildRoster(owner,workspaceFilePageAncestryClassification(classification))
   // Compute everything before changing either committed output.
   for(const [name,value] of [['portable-harness-catalog-8337.json',artifact],['portable-restore-roster.json',roster]]){
    const text=JSON.stringify(value,null,name.includes('catalog')?1:2)+'\n',path=new URL(name,here)

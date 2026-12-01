@@ -20,7 +20,7 @@ import {parseArgs} from 'node:util'
 import {createHash} from 'node:crypto'
 import {portableLegacyConversionTables,portableOwnerPolicies,restoreStrippedFields} from './portable-restore-seals.mjs'
 import {harnessTables,harnessTriggerReview,harnessClassificationFrom8334} from './portable-harness-review.mjs'
-import {personalPageClassification,migration as currentHead} from './installation-authentication-8362.mjs'
+import {workspaceFilePageAncestryClassification,migration as currentHead} from './installation-authentication-8363.mjs'
 
 import {
  crmSummaryAuthorityEpochs,crmSummaryCredentialRule,crmSummaryDerivedRules,crmSummaryOriginStamps,
@@ -522,7 +522,7 @@ export function renderRosterMarkdown(roster){
 // Reviewed finite classification, composed from immutable release inputs. Never
 // infer membership from the target catalog or simply adopt its ledger length.
 export async function currentHeadClassification(){
- return personalPageClassification(harnessClassificationFrom8334(
+ return workspaceFilePageAncestryClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8')))
 }
 

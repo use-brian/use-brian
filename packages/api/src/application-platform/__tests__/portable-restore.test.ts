@@ -221,13 +221,22 @@ describe('[COMP:api/portable-restore] recording authority epochs',()=>{
 })
 
 describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
- it('includes the personal Page publication contract at the current migration head',async()=>{
-  const {migration}=await import(new URL('installation-authentication-8362.mjs',directory).href)
+ it('authenticates the workspace-file Page guard and preserves the personal Page predecessor', { timeout: 15_000 }, async()=>{
+  const {migration}=await import(new URL('installation-authentication-8363.mjs',directory).href)
+  const previous='8362_personal_page_publication.sql'
   const releases=await import(new URL('installation-release.mjs',directory).href)
-  const [roster,classification]=await Promise.all([restore.loadPortableRoster(),builder.currentHeadClassification()])
+  const [roster,classification,oldSource,newSource]=await Promise.all([
+   restore.loadPortableRoster(),builder.currentHeadClassification(),
+   releases.currentReleaseSource(previous),releases.currentReleaseSource(migration),
+  ])
+  expect(releases.hasInstallationRelease(previous)).toBe(true)
   expect(releases.hasInstallationRelease(migration)).toBe(true)
-  expect(roster.inventory).toMatchObject({ledgerCount:838,ledgerHead:migration})
-  expect(classification.ledgerCount).toBe(838)
+  expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,migration])
+  expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
+  expect(newSource.sql).toContain('workspace_file_page_ancestry_guard_changed')
+  expect(oldSource.sql).not.toContain('workspace_file_page_ancestry_guard_changed')
+  expect(roster.inventory).toMatchObject({ledgerCount:839,ledgerHead:migration})
+  expect(classification.ledgerCount).toBe(839)
  })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
