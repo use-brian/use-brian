@@ -67,7 +67,7 @@ export type InitialReadCapabilities = () => Promise<TurnCapabilityRequest | null
 export type InitialMailboxCapabilities = InitialReadCapabilities
 export type InitialChatArchiveReads = { assertRecipientCurrent: () => Promise<void>; onRead: () => void }
 export type CapabilityDiscoveryRoster = {
-  personalAudienceLimit?: string
+  archiveAudience?: string
   tools: ReadonlyMap<string, Tool>
   activeCapabilities: ReadonlySet<string>
   unavailable: readonly string[]
@@ -130,7 +130,7 @@ export function captureCapabilityDiscovery(
       })
       return { ...result, data: {
         matches: result.data,
-        ...(roster.personalAudienceLimit ? { audience: roster.personalAudienceLimit } : {}),
+        ...(roster.archiveAudience ? { audience: roster.archiveAudience } : {}),
         ...(roster.unavailable.length || search && !canSearchIndex ? { coverage: 'Results include the operations listed here. Other operations may be outside the current permissions.' } : {}),
         scope: `Each listed operation is available to request here. If the user asks what they can do in this chat, answer with the matching operation in everyday language. No records have been read. If there is no match, try other keywords. To use a matching operation, load the permitted tools with ${CONVERSATION_CONTEXT_TOOL}`
           + (context.executionContext?.lifecycle.channelType === 'telegram' ? ' using need missing_tool and a specific target' : '')
@@ -155,6 +155,24 @@ function initialDirectReads(candidates: ReadonlyMap<string, Tool>, names: readon
     if (tool && tool.name === name && allowsInitialDirectRead(tool)) tools.push(tool)
   }
   return tools
+}
+
+export async function initialWorkspaceChatArchiveTools(read: () => Promise<Tool[]>) {
+  const candidates = new Map((await read()).map(tool => [tool.name, tool]))
+  const tools = new Map(initialDirectReads(candidates, INITIAL_CHAT_ARCHIVE_TOOLS)
+    .filter(tool => tool.requiresPersonalAudience === false && !!tool.workspaceChatArchiveDescription
+      && !!tool.workspaceChatArchiveSources?.length && !tool.confirmationMode && !tool.acceptsToolCatalog)
+    .map(tool => [tool.name, tool]))
+  const search = tools.get(CHAT_ARCHIVE_SEARCH_TOOL.name)?.workspaceChatArchiveSources ?? []
+  const list = tools.get(CHAT_ARCHIVE_CHANNELS_TOOL.name)?.workspaceChatArchiveSources ?? []
+  const sources = [...new Set([...search, ...list])].sort()
+  const facts = sources.map(source => {
+    const operations = [search.includes(source) && 'search archived messages',
+      list.includes(source) && 'list recent conversations and see their latest message previews'].filter(Boolean).join(' and ')
+    return `You have access to archived ${source} messages in this chat through the workspace connector. You can ${operations}. If asked whether you can see ${source} messages, answer yes for the workspace’s archived messages.`
+  })
+  if (facts.length) facts.push('Live message delivery has its own connection status.')
+  return { tools, contribution: facts.join('\n') }
 }
 
 /** Select the already registered reads that need no private context or capability lookup. */

@@ -55,6 +55,8 @@ export type TurnRunPreparationInput = TurnRunFrame & {
   initialMailboxCapabilities?: InitialMailboxCapabilities
   initialKnowledgeCapabilities?: InitialReadCapabilities
   initialChatArchiveReads?: InitialChatArchiveReads
+  /** The verified channel supplies only the native reads bound to a workspace grant for this destination. */
+  initialWorkspaceChatArchiveReads?: () => Promise<Tool[]>
 }
 
 /** Only orchestration and capability data may change after the initial round.
@@ -116,7 +118,7 @@ function initialModelMessages(messages: Message[], model: PreparedTurnModel): Me
   return inheritScopeSources(initial, messages)
 }
 
-const TOOL_METADATA = ['isConcurrencySafe', 'isReadOnly', 'requiresConfirmation', 'requiresCapability', 'requiresPersonalAudience', 'homeAppToolSet',
+const TOOL_METADATA = ['isConcurrencySafe', 'isReadOnly', 'requiresConfirmation', 'requiresCapability', 'requiresPersonalAudience', 'workspaceChatArchiveDescription', 'homeAppToolSet',
   'hiddenFromModel', 'deferredSchemaOnly', 'acceptsToolCatalog', 'allowPersistentApproval', 'confirmationMode', 'allowsRepeatCalls',
   'abortSiblingsOnError', 'interruptBehavior', 'timeoutMs', 'maxResultSizeChars'] as const
 
@@ -128,6 +130,7 @@ function snapshotTool(tool: Tool): Tool {
     name: tool.name, description: tool.description, inputSchema: tool.inputSchema, execute: tool.execute.bind(tool),
   }
   for (const key of TOOL_METADATA) if (tool[key] !== undefined) snapshot[key] = tool[key]
+  if (tool.workspaceChatArchiveSources) snapshot.workspaceChatArchiveSources = Object.freeze([...tool.workspaceChatArchiveSources])
   if (tool.resolveToolCall) snapshot.resolveToolCall = tool.resolveToolCall
   if (tool.resolveConfirmation) snapshot.resolveConfirmation = tool.resolveConfirmation.bind(tool)
   if (tool.describeConfirmation) snapshot.describeConfirmation = tool.describeConfirmation.bind(tool)
@@ -342,9 +345,10 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
       return new Map([...candidates].filter(([, tool]) => tool.isReadOnly)
         .map(([name, tool]) => [name, snapshotTool(tool)]))
     },
-    /** Synchronous capture, then the returned operation performs admission,
-     * Brief and final assembly. Nothing the adapter supplied is read after this call. */
-    captureRun(input: TurnRunFrame, model: PreparedTurnModel, accumulator?: ContextScopeAccumulator, initialDispatch = false): () => Promise<PreparedTurnRun> {
+    /** Capture the supplied frame synchronously. The optional workspace reader
+     * resolves its metadata under the same owner during initial assembly. */
+    captureRun(input: TurnRunFrame, model: PreparedTurnModel, accumulator?: ContextScopeAccumulator, initialDispatch = false,
+      loadWorkspaceReads?: () => Promise<{ tools: ReadonlyMap<string, Tool>; contribution: string }>): () => Promise<PreparedTurnRun> {
       assertBinding(); owner.signal.throwIfAborted()
       const systemPrompt = String(input.systemPrompt)
       const messages = snapshotMessageData(initialDispatch ? initialModelMessages(input.messages, model) : input.messages)
@@ -366,6 +370,14 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
         if (toolLane !== 'channel') await current()
         await assertAuthority.call(authority)
         assertBinding(); owner.signal.throwIfAborted()
+        if (loadWorkspaceReads) {
+          const workspaceReads = await loadWorkspaceReads()
+          for (const [name, candidate] of bindTools(workspaceReads.tools)) {
+            if (adopted.has(name)) throw modelInvocationChanged()
+            adopted.set(name, { candidate, snapshot: snapshotTool(candidate) })
+          }
+          if (workspaceReads.contribution) trusted.push(Object.freeze({ name: 'workspace_chat_archive', content: workspaceReads.contribution }))
+        }
         const snapshots = new Map([...adopted].map(([name, entry]) => [name, entry.snapshot]))
         // Accepted Brief grounding for a Project-bound execution, below runtime
         // policy, on every lane: resume's system execution freezes its basis

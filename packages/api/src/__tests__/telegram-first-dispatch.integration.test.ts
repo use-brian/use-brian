@@ -21,6 +21,7 @@ import { calculateTool, createUrlReaderTool, createWebSearchTool } from '@use-br
 import { persistentContextFixture } from '../application-platform/__tests__/fixtures/persistent-context.js'
 import { admitTelegramRecording, changeChannelRecording, confirmChannelRecordingOwner, recordDeliveredTelegramMessage } from '../channel-recording.js'
 import { createChatArchiveTools } from '../chat-archive/chat-tools.js'
+import { createLiveChatArchiveWriter } from '../chat-archive/live-writer.js'
 import { MessageStoreClient } from '../chat-archive/message-store-client.js'
 import { createDbAnalyticsStore } from '../db/analytics-store.js'
 import { createConnectorInstanceStore } from '../db/connector-instance-store.js'
@@ -43,6 +44,7 @@ import { createDbMemoryStore } from '../db/memory-store.js'
 import { writeSessionMessageAnnotation } from '../db/session-message-annotations.js'
 import { addSessionMessage, findOrCreateSession, readSessionById, readSessionMessageScopeSource } from '../db/sessions.js'
 import * as verifiedChannelRecord from '../db/verified-channel-record.js'
+import { ensureWhatsappConnectorInstance } from '../ingest/whatsapp-connector-instance.js'
 import { packGoogleRefreshCredential } from '../google/client.js'
 import { createDecisionRuntime } from '../decision-runtime.js'
 import { telegramByoRoutes } from '../routes/telegram-byo.js'
@@ -2232,7 +2234,11 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { title: 'archive lookup while the private recipient unlinks', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'direct', id: 'discover-private-unlink', incomingId: 5477, revoke: 'unlink' },
     { title: 'private archive inspection when the recipient unlinks', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'direct', id: 'discover-private-inspection-unlink', incomingId: 5478, revoke: 'inspect-unlink', inspectOnly: true },
     { title: 'private archive lookup after full context promotion and unlink', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'direct', id: 'discover-full-archive-unlink', incomingId: 5479, revoke: 'unlink', expandFirst: true },
-    { title: 'personal archive access from a recorded group', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'workspace', id: 'discover-group-archive', incomingId: 5475, inspectOnly: true },
+    { title: 'personal-only WhatsApp history from a recorded group', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'workspace', id: 'discover-group-archive', incomingId: 5475, inspectOnly: true },
+    { title: 'a member searching the recorded topic’s workspace WhatsApp connector', source: 'WhatsApp', tool: 'searchChatHistory', destination: 'workspace', id: 'workspace-archive-search', incomingId: 5480 },
+    { title: 'recent conversations from the recorded topic’s workspace WhatsApp connector', source: 'list recent WhatsApp conversations', tool: 'listChatChannels', destination: 'workspace', id: 'workspace-archive-channels', incomingId: 5481 },
+    { title: 'workspace WhatsApp access revoked during Telegram delivery retry', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'workspace', id: 'workspace-archive-retry', incomingId: 5483, revoke: 'archive-retry' },
+    { title: 'workspace WhatsApp access revoked during archive search', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'workspace', id: 'workspace-archive-revoke', incomingId: 5482, revoke: 'archive-read' },
   ]
   it.each(discoveryCases.map(scenario => [
     `discovers available tools for ${scenario.title} through signed Telegram ingress${dispatchAcceptance ? ` [scenario:${scenario.id}]` : ''}`,
@@ -2250,14 +2256,48 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const request = capabilityOnly ? question : `Find the latest ${query} update in ${source}.`
     const available = isCalendar ? 'I can list events from the connected calendar.' : 'I can search the connected message store.'
     const instances = createConnectorInstanceStore(key)
+    const workspaceArchive = destination === 'workspace' && ['searchChatHistory', 'listChatChannels'].includes(tool)
+    const archiveOnFirstFrame = workspaceArchive && !inspectOnly
+    const useInitialListing = archiveOnFirstFrame && tool === 'listChatChannels'
+    async function provisionWhatsApp(sourceWorkspaceId: string) {
+      const waChannelId = randomUUID(), phone = sourceWorkspaceId === workspaceId ? '12025550111' : '12025550112'
+      await pool.query("INSERT INTO channels(id,workspace_id,channel_type,enabled_capabilities,display_name) VALUES($1,$2,'whatsapp','{ingest}','Observatory WhatsApp')",
+        [waChannelId, sourceWorkspaceId])
+      const paired = await integrationStore.upsert({ channelId: waChannelId, channelType: 'whatsapp', teamId: null, teamName: phone,
+        botUserId: null, botUsername: null, credentials: { phone_number: phone }, actingUserId: ownerId })
+      const id = await ensureWhatsappConnectorInstance({ channelIntegrationId: paired.id, actingUserId: ownerId,
+        expectedIdentityGeneration: paired.identityGeneration! })
+      return { id, waChannelId }
+    }
+    const otherWorkspace = workspaceArchive ? randomUUID() : undefined
+    let personalInstanceId: string | undefined
+    if (otherWorkspace) {
+      await pool.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES ($1,'Other observatory',$2)", [otherWorkspace, ownerId])
+      await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES ($1,$2,'owner')", [otherWorkspace, ownerId])
+      await provisionWhatsApp(otherWorkspace)
+      personalInstanceId = (await instances.createUserInstance({ userId: ownerId, provider: 'whatsapp', label: 'Personal WhatsApp', connected: true })).id
+    }
+    const archiveConnection = workspaceArchive && !inspectOnly ? await provisionWhatsApp(workspaceId) : undefined
+    let unboundCaptureId: string | null = null
+    if (archiveConnection && !revoke && tool === 'searchChatHistory') {
+      const captureWriter = createLiveChatArchiveWriter({ pool, endpointUrl: 'http://127.0.0.1:8092', secret: 'fixture',
+        sinks: { ensureManagedLocalChatArchive: vi.fn() }, fanout: { fanout: vi.fn() } })
+      unboundCaptureId = await captureWriter.resolveInstanceId({ source: 'whatsapp', workspaceId, ownerUserId: ownerId,
+        assistantId: recording.assistantId, assistantName: 'Brian', conversationId: 'unbound-observatory' })
+      expect(unboundCaptureId).not.toBe(archiveConnection.id)
+      const captured = await pool.query(`SELECT scope, workspace_id, config->>'managedBy' AS managed_by
+        FROM connector_instance WHERE id=$1`, [unboundCaptureId])
+      expect(captured.rows).toEqual([{ scope: 'workspace', workspace_id: workspaceId, managed_by: 'local_chat_archive' }])
+    }
     const connection = isCalendar || isDrive ? await instances.createWorkspaceInstance({
       workspaceId, provider: isCalendar ? 'gcal' : 'gdrive', label: isCalendar ? 'Observatory Calendar' : 'Observatory Drive',
       createdBy: ownerId, connected: true, sensitivity: 'internal', credentials: { client_id: 'google_refresh',
         client_secret: packGoogleRefreshCredential({ refreshToken: 'fictional-refresh', appClientId: 'fictional-id', appClientSecret: 'fictional-secret' }) },
-    }) : undefined
+    }) : archiveConnection
     const credentials = vi.spyOn(instances, 'getCredentials')
     const systemCredentials = vi.spyOn(instances, 'getCredentialsSystem')
-    const hit = expandFirst ? 'The replacement calibration prism is in the archive.'
+    const hit = archiveConnection ? `The workspace calibration record ${incomingId} is available.`
+      : expandFirst ? 'The replacement calibration prism is in the archive.'
       : revoke === 'unlink' ? 'The spare calibration lens arrived at the annex.' : 'The calibration lens arrived this morning.'
     const absent = 'That lookup is unavailable in this conversation.'
     const privateReply = 'I can check a personal message archive in a linked private chat.'
@@ -2268,16 +2308,35 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       expect(await linkedAccountStore.deleteForUser(ownerId, linked!.id)).toBe(true)
       revoked = true
     }
-    async function disconnectCalendar() {
+    async function disconnectConnection() {
       const update = await pool.query('UPDATE connector_instance SET connected=false WHERE id=$1 AND connected', [connection!.id])
       expect(update.rowCount).toBe(1)
       revoked = true
     }
     const searchArchive = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-      expect(new URL(String(input)).pathname).toBe('/search')
-      expect(JSON.parse(String(init?.body))).toMatchObject({ owner_user_id: ownerId, query })
+      const url = new URL(String(input))
+      if (workspaceArchive) {
+        expect(archiveConnection).toBeDefined()
+        expect(new Headers(init?.headers).has('X-UB-Signature')).toBe(true)
+        if (tool === 'listChatChannels') {
+          expect(url.pathname).toBe('/workspace/channels')
+          expect(url.searchParams.get('workspace_id')).toBe(workspaceId)
+          expect(url.searchParams.get('owner_user_id')).toBe(ownerId)
+          expect(url.searchParams.getAll('instance')).toEqual([`${archiveConnection!.id}:whatsapp`])
+          return Response.json({ channels: [{ source: 'whatsapp', channel: `${archiveConnection!.id}:observatory`, conversation_id: 'observatory',
+            instance_id: archiveConnection!.id, last_message_preview: hit }] })
+        }
+        expect(url.pathname).toBe('/workspace/search')
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+          contract: 'ub.chat.workspace-search.v1', owner_user_id: ownerId, query, workspace_id: workspaceId, instances: [{ instance_id: archiveConnection!.id, source: 'whatsapp' }],
+        })
+        if (revoke === 'archive-read') await disconnectConnection()
+      } else {
+        expect(url.pathname).toBe('/search')
+        expect(JSON.parse(String(init?.body))).toMatchObject({ owner_user_id: ownerId, query })
+      }
       if (revoke === 'unlink') await unlinkRecipient()
-      return Response.json({ hits: [{ source: 'whatsapp', instance_id: 'fixture', conversation_id: 'observatory',
+      return Response.json({ hits: [{ source: 'whatsapp', instance_id: archiveConnection?.id ?? 'fixture', conversation_id: 'observatory',
         sent_at: new Date().toISOString(), segment_text: hit }], embedding_coverage: { note: 'complete' } })
     })
     const listDrive = vi.fn(() => Response.json({ files: [{ id: 'fictional-sheet', name: hit, mimeType: 'application/vnd.google-apps.document' }] }))
@@ -2299,21 +2358,25 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         const metadata = discoveryResponse?.startsWith('{') ? JSON.parse(discoveryResponse) as {
           matches?: { operations?: { name: string }[] }; audience?: string
         } : undefined
-        if (expandFirst && round === 1) {
+        if (useInitialListing && round === 1 && offered.includes(tool)) {
+          parts = [{ functionCall: { id: 'lookup', name: tool, args: {} }, thoughtSignature: 'fictional-initial-workspace-archive' }]
+        } else if (expandFirst && round === 1) {
           parts = [contextCall('first-expand', { need: 'missing_tool', target: request })]
         } else if (expandFirst && round === 2 && offered.includes(tool)) {
           parts = [{ functionCall: { id: 'lookup', name: tool, args: { query } }, thoughtSignature: 'fictional-promoted-archive' }]
         } else if (round === 1 && offered.includes('discoverAvailableTools')) {
-          if (revoke === 'before') await disconnectCalendar()
+          if (revoke === 'before') await disconnectConnection()
           parts = [{ functionCall: { id: 'discovery', name: 'discoverAvailableTools', args: { query: source } },
             thoughtSignature: 'fictional-discovery' }]
         } else if (round === 2 && metadata?.matches?.operations?.some(operation => operation.name === tool)) {
-          if (revoke === 'after') await disconnectCalendar()
+          if (revoke === 'after') await disconnectConnection()
           if (revoke === 'inspect-unlink') await unlinkRecipient()
           if (direct && !capabilityOnly) parts = [{ functionCall: { id: 'lookup', name: tool, args: { query } }, thoughtSignature: 'fictional-archive' }]
           else parts = capabilityOnly ? [{ text: available }] : [contextCall('expand', { need: 'missing_tool', target: request })]
         } else if (round === 2 && inspectOnly && metadata?.audience?.includes('shared conversation') && metadata.audience.includes('private chat')) {
           parts = [{ text: privateReply }]
+        } else if (round === 3 && workspaceArchive && offered.includes(tool)) {
+          parts = [{ functionCall: { id: 'lookup', name: tool, args: tool === 'listChatChannels' ? {} : { query } }, thoughtSignature: 'fictional-workspace-archive' }]
         } else if (round === 3 && isDrive && offered.includes('mcp_call')) {
           parts = [{ functionCall: { id: 'lookup', name: 'mcp_call', args: { server: 'gdrive', tool, args: { query } } }, thoughtSignature: 'fictional-drive' }]
         } else {
@@ -2333,7 +2396,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       endpoint: model => `${origin}/model/${model}`, headers: async () => ({ 'Content-Type': 'application/json' }),
     })) })
     app.use('/webhook/telegram', telegramByoRoutes({
-      ...(connection ? { connectorStore: createDbConnectorStore(key), mcpSettingsStore: createDbMcpSettingsStore(),
+      ...(connection || workspaceArchive ? { connectorStore: createDbConnectorStore(key), assistantConnectorStore: createDbAssistantConnectorStore(), mcpSettingsStore: createDbMcpSettingsStore(),
         connectorInstanceStore: instances, connectorGrantStore: createConnectorGrantStore() } : {}),
       provider, configuredProviders: new Set(['gemini']), integrationStore, linkedAccountStore,
       decisionRuntime: createDecisionRuntime({ llmProvider: provider, defaultLlmModel: standardGemini.alias }),
@@ -2342,6 +2405,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     }))
     const network = globalThis.fetch
     const deliveries: { text: string; chat_id: number | string; message_thread_id?: number }[] = []
+    let rejectedAttempts = 0
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input))
       if (url.origin === origin) return network(input, init)
@@ -2354,6 +2418,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       if (url.origin !== 'https://api.telegram.org' || !url.pathname.startsWith(`/bot${token}/`)) throw new Error('Unexpected discovery fixture request')
       if (!url.pathname.endsWith('/sendMessage')) return Response.json({ ok: true, result: true })
       const body = JSON.parse(String(init?.body))
+      if (revoke === 'archive-retry' && body.text.includes(hit)) {
+        rejectedAttempts++
+        if (rejectedAttempts === 1) {
+          await disconnectConnection()
+          return Response.json({ ok: false, error_code: 429, description: 'Too Many Requests', parameters: { retry_after: 0 } }, { status: 429 })
+        }
+      }
       deliveries.push(body)
       return Response.json({ ok: true, result: { message_id: incomingId * 10 + deliveries.length, text: body.text } })
     })
@@ -2366,7 +2437,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       const ingress = await network(`${origin}/webhook/telegram/${channelId}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': 'fictional-hook' },
         body: JSON.stringify({ update_id: incomingId, message: { message_id: incomingId, text: request, date: Math.floor(Date.now() / 1000),
-          from: { id: guest ? unlinkedSender : sender, is_bot: false, first_name: 'Observer' },
+          from: { id: guest ? unlinkedSender : workspaceArchive ? otherMember : sender, is_bot: false, first_name: 'Observer' },
           ...(privateChat ? { chat: { id: target, type: 'private', first_name: 'Observer' } }
             : { chat: { id: target, type: 'supergroup', is_forum: true, title: 'Fictional observatory' }, message_thread_id: topic, is_topic_message: true }),
         } }),
@@ -2389,7 +2460,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
 
       expect(revoked).toBe(Boolean(revoke))
       const firstRoster = calls[0].tools?.flatMap(group => group.functionDeclarations ?? []) ?? []
-      expect(firstRoster.some(declaration => declaration.name === tool)).toBe(direct)
+      expect(firstRoster.some(declaration => declaration.name === tool)).toBe(direct || archiveOnFirstFrame)
       const discovery = firstRoster.find(declaration => declaration.name === 'discoverAvailableTools')
       if (guest) expect(discovery).toBeUndefined()
       else if (expandFirst) {
@@ -2397,22 +2468,23 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(firstResult?.name).toBe('readChatHistory')
       } else {
         expect(discovery).toMatchObject({ parameters: { properties: { query: expect.any(Object) } } })
-        expect(calls[1].tools?.flatMap(group => group.functionDeclarations?.map(item => item.name) ?? []).includes(tool)).toBe(direct)
+        expect(calls[1].tools?.flatMap(group => group.functionDeclarations?.map(item => item.name) ?? []).includes(tool)).toBe(direct || archiveOnFirstFrame)
         expect(JSON.stringify(calls[1].contents)).not.toContain('Fictional observatory log entry')
-        expect(JSON.stringify(calls[1].contents)).not.toContain(hit)
+        if (!useInitialListing) expect(JSON.stringify(calls[1].contents)).not.toContain(hit)
       }
-      if (revoke === 'unlink') {
+      if (revoke === 'unlink' || revoke === 'archive-read') {
         expect(lookupsBeforeDispatch.slice(0, 2)).toEqual([0, 0])
         expect(calls.some(call => JSON.stringify(call.contents).includes(hit))).toBe(false)
-      } else expect(lookupsBeforeDispatch).toEqual(guest ? [0] : capabilityOnly ? [0, 0] : direct ? [0, 0, 1] : [0, 0, 0, 1])
+      } else expect(lookupsBeforeDispatch).toEqual(guest ? [0] : useInitialListing ? [0, 1] : capabilityOnly ? [0, 0] : direct ? [0, 0, 1] : [0, 0, 0, 1])
       if (capabilityOnly) {
         expect(capture).not.toHaveBeenCalled()
         expect(credentials).not.toHaveBeenCalled()
         expect(systemCredentials).not.toHaveBeenCalled()
       }
-      expect(searchArchive).toHaveBeenCalledTimes(!guest && !capabilityOnly && tool === 'searchChatHistory' ? 1 : 0)
+      expect(searchArchive).toHaveBeenCalledTimes(!guest && !capabilityOnly && (tool === 'searchChatHistory' || tool === 'listChatChannels') ? 1 : 0)
       expect(listDrive).toHaveBeenCalledTimes(isDrive ? 1 : 0)
-      if (revoke === 'unlink') {
+      if (revoke === 'unlink' || revoke === 'archive-read' || revoke === 'archive-retry') {
+        if (revoke === 'archive-retry') expect(rejectedAttempts).toBe(1)
         expect(deliveries.some(message => message.text.includes(hit))).toBe(false)
       } else if (revoke === 'after' || revoke === 'inspect-unlink') {
         const result = calls[1].contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'discovery')
@@ -2428,6 +2500,10 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     } finally {
       if (guest) await pool.query('UPDATE channel_integrations SET config=$2 WHERE id=$1', [integrationId, config])
       if (connection) await pool.query('DELETE FROM connector_instance WHERE id=$1', [connection.id])
+      if (archiveConnection) await pool.query('DELETE FROM channels WHERE id=$1', [archiveConnection.waChannelId])
+      if (unboundCaptureId) await pool.query('DELETE FROM connector_instance WHERE id=$1', [unboundCaptureId])
+      if (personalInstanceId) await pool.query('DELETE FROM connector_instance WHERE id=$1', [personalInstanceId])
+      if (otherWorkspace) await pool.query('DELETE FROM workspaces WHERE id=$1', [otherWorkspace])
       if (revoke === 'unlink' || revoke === 'inspect-unlink') await linkedAccountStore.upsert({
         userId: ownerId, assistantId: recording.assistantId, provider: 'telegram', providerId: String(sender),
       })

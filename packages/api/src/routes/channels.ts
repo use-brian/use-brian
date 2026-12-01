@@ -1347,6 +1347,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
         await ensureSlackConnectorInstance({
           channelIntegrationId: integration.id,
           actingUserId: userId,
+          expectedIdentityGeneration: integration.identityGeneration,
         })
       } catch (err) {
         console.error('[channels] slack CI provisioning failed:', err)
@@ -1744,6 +1745,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
         await ensureFeishuConnectorInstance({
           channelIntegrationId: integration.id,
           actingUserId: userId,
+          expectedIdentityGeneration: integration.identityGeneration,
         })
       } catch (error) {
         console.error('[channels] feishu CI provisioning failed:', error)
@@ -1859,7 +1861,8 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
       // Pair a connector_instance so passive ingest has a CI to route against.
       // Idempotent on re-install; non-fatal (ingest degrades, chat is unaffected).
       try {
-        await ensureMsTeamsConnectorInstance({ channelIntegrationId: integration.id, actingUserId: userId })
+        await ensureMsTeamsConnectorInstance({ channelIntegrationId: integration.id, actingUserId: userId,
+          expectedIdentityGeneration: integration.identityGeneration })
       } catch (err) {
         console.error('[channels] msteams CI provisioning failed:', err)
       }

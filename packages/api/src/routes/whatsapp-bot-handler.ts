@@ -84,6 +84,8 @@ export type WhatsappBotInput = {
   archiveMediaName?: string
   archiveMediaSizeBytes?: number
   archiveMediaAvailability?: 'missing' | 'failed'
+  /** Host-selected source of this callback, null for an unbound legacy relay. */
+  archiveConnectorInstanceId?: string | null
   /** Set only after the BYON route durably enqueues the archive append. */
   archiveInboundPersisted?: boolean
 }

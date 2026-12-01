@@ -4,7 +4,10 @@ import type { ToolDefinition } from '../providers/types.js'
 
 /** Search an already admitted native schema catalog. Results carry no executable handles. */
 export function indexNativeToolDefinitions(definitions: readonly ToolDefinition[]) {
-  const words = (value: string) => value.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z0-9]+/g) ?? []
+  const words = (value: string) => {
+    const separated = value.replace(/([a-z])([A-Z])/g, '$1 $2')
+    return (separated === value ? value : value + ' ' + separated).toLowerCase().match(/[a-z0-9]+/g) ?? []
+  }
   const index = definitions.map(tool => ({ tool, words: new Set(words(`${tool.name} ${tool.description}`)) }))
   return (query: string, limit: number) => {
     const terms = [...new Set(words(query))]

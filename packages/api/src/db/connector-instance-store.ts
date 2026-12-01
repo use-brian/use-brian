@@ -234,7 +234,7 @@ export type ConnectorInstanceStore = {
   findByUserProviderSystem(userId: string, provider: string): Promise<ConnectorInstance[]>
 
   /** List every team-native instance for a team. Used by the connector resolver at tool-injection time. */
-  listByWorkspaceSystem(workspaceId: string): Promise<ConnectorInstance[]>
+  listByWorkspaceSystem(workspaceId: string, providers?: readonly string[]): Promise<ConnectorInstance[]>
 
   /** List every user-scoped instance for a user. Used by the connector resolver at tool-injection time. */
   listByUserSystem(userId: string): Promise<ConnectorInstance[]>
@@ -646,14 +646,14 @@ export function createConnectorInstanceStore(encryptionKey: Buffer | null): Conn
       return result.rows
     },
 
-    async listByWorkspaceSystem(workspaceId) {
+    async listByWorkspaceSystem(workspaceId, providers) {
       // `connector_instance` now exists in OSS too (migration 280_oss_connectors),
       // so this no longer needs the edition stub. See connector-store.list.
       const result = await query<PublicRow>(
         `SELECT ${PUBLIC_COLS} FROM connector_instance
-         WHERE scope = 'workspace' AND workspace_id = $1
+         WHERE scope = 'workspace' AND workspace_id = $1${providers ? ' AND provider = ANY($2::text[])' : ''}
          ORDER BY custom ASC, label ASC`,
-        [workspaceId],
+        providers ? [workspaceId, providers] : [workspaceId],
       )
       return result.rows
     },

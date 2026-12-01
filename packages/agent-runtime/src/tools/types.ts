@@ -267,6 +267,12 @@ export type ToolContext = {
   authority?: CurrentAuthorityBoundary
   /** Original channel recipient check for tools moving personal data across multiple effects. */
   assertPersonalAudienceCurrent?: () => Promise<void>
+  /** Runtime-issued workspace connector scope for archive reads in a shared audience. */
+  workspaceChatArchive?: {
+    workspaceId: string
+    ownerUserId: string
+    instances: readonly { instanceId: string; source: string }[]
+  }
   /**
    * The enclosing loop's liveness clock. A long-running tool calls
    * `progress?.touch('<what>')` while it works so the loop's stall watchdog
@@ -614,6 +620,10 @@ export type Tool<Input extends z.ZodType = z.ZodType> = {
   requiresCapability?: string
   /** Group channel delivery requires an audience explicitly admitted for this speaker's personal data. */
   requiresPersonalAudience?: boolean
+  /** Scoped description for a read tool that enforces an issued workspaceChatArchive. */
+  workspaceChatArchiveDescription?: string
+  /** Canonical provider display names from the workspace grant bound to this operation. */
+  workspaceChatArchiveSources?: readonly string[]
   /** Optional named mini-app set; otherwise inferred from the app capability and isReadOnly. */
   homeAppToolSet?: HomeAppToolSet
 

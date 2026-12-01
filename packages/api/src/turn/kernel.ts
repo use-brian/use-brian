@@ -79,7 +79,7 @@ import { randomUUID } from 'node:crypto'
 import { currentTurnFrame, readTurnSqlLedger, turnSqlRecordingEnabled, withTurnFrame, type TurnSqlLedger } from '../db/turn-sql-accounting.js'
 import type { SessionMessage } from '../db/sessions.js'
 import { writeTurnPublication, type TurnPublicationRequest } from './publication.js'
-import { captureCapabilityComposition, captureCapabilityDiscovery, captureInitialChatArchiveTools, captureInitialKnowledgeSearch, captureInitialMailboxTools, initialCurrentTurnTools, type TurnCapabilityProfile, type TurnCapabilityRequest, type TurnCapabilityResult } from './capabilities.js'
+import { captureCapabilityComposition, captureCapabilityDiscovery, captureInitialChatArchiveTools, captureInitialKnowledgeSearch, captureInitialMailboxTools, initialCurrentTurnTools, initialWorkspaceChatArchiveTools, type TurnCapabilityProfile, type TurnCapabilityRequest, type TurnCapabilityResult } from './capabilities.js'
 import { captureTurnHistory, readRecentChannelText, recentChannelTextSelectionsCurrent, type CapturedTurnHistory, type RecentChannelTextWitness, type TurnHistoryRequest } from './history.js'
 import type { TelegramTextWindow } from '../db/verified-channel-record.js'
 import { assertInitialReadEvidenceCurrent, closeInitialReadEvidence } from './initial-read-authority.js'
@@ -544,6 +544,8 @@ class AssistantTurnOwner {
     const mailbox = input.initialMailboxCapabilities
     const knowledge = input.initialKnowledgeCapabilities
     const chatArchive = input.initialChatArchiveReads
+    const workspaceArchive = input.initialWorkspaceChatArchiveReads
+    if (workspaceArchive && (!discover || preparation.lane !== 'channel' || chatArchive)) throw capabilityProfileChanged()
     if (mailbox && !discover) throw new Error('Initial mailbox reads require an attended context-discovery frame.')
     if (knowledge && !discover) throw new Error('Initial Knowledge reads require an attended context-discovery frame.')
     if (telegramHistory && (!discover || preparation.lane !== 'channel')) throw new Error('Recent channel text requires attended channel context discovery.')
@@ -805,7 +807,8 @@ class AssistantTurnOwner {
             capabilityTool ? `When the user asks whether you can see, read, or search a source, explain any explicit audience limit that applies to that request. Otherwise check this chat's access with ${capabilityTool.name} using the source and requested operation, unless the operation is already available to use. Your initial tool list is partial. Describe the access you verified. Read the source itself when the user asks for its contents.` : '',
           ].filter(Boolean).join(' ') }] }
     }
-    const assemble = preparation.captureRun(initial, model, this.retainedPreparationAccumulator, Boolean(discover))
+    const assemble = preparation.captureRun(initial, model, this.retainedPreparationAccumulator, Boolean(discover),
+      workspaceArchive && !input.conversationReference ? () => initialWorkspaceChatArchiveTools(workspaceArchive) : undefined)
     const prepared = this.frame('preparation', () => Promise.resolve().then(assemble).then((run): PreparedTurnRunView => {
       if (deferredReadNames.length) {
         referencedRun = run

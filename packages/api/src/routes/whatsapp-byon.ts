@@ -6,7 +6,7 @@ import { archiveMediaRef, mediaByteLimit } from '../chat-archive/live-media.js'
 import type { StagedArchiveMedia } from '../chat-archive/live-media.js'
 import { resolveChatArchiveInstanceId, appendOutboundChatArchive } from '../chat-archive/live-writer.js'
 import { z } from 'zod'
-import type { ChannelIntegrationStore } from '../db/channel-integrations.js'
+import type { ChannelIntegrationStore, ChannelIntegrationWithCredentials } from '../db/channel-integrations.js'
 import type { WhatsappIngestor } from '../ingest/whatsapp-ingest.js'
 import { botAnswerDecision, normalizeWhatsappNumber } from './whatsapp-bot-handler.js'
 import type { WhatsappBot, WhatsappBotInput } from './whatsapp-bot-handler.js'
@@ -53,6 +53,16 @@ function secretMatches(provided: unknown, expected: string): boolean {
   const actual = Buffer.from(provided)
   const wanted = Buffer.from(expected)
   return actual.length === wanted.length && timingSafeEqual(actual, wanted)
+}
+
+/** Resolve the receiving socket, independently of the remote chat/sender JID.
+ * Old connector versions have no account header and use the unbound archive. */
+function socketArchiveSource(integration: ChannelIntegrationWithCredentials | null, receivedAccount: string | undefined) {
+  if (!integration || !receivedAccount) return { mismatch: false, instanceId: null }
+  const creds = integration.credentials
+  const paired = creds && 'phone_number' in creds ? creds.phone_number.replace(/[+().\s-]/g, '') : null
+  const matches = /^\d{5,15}$/.test(receivedAccount) && receivedAccount === paired
+  return { mismatch: !matches, instanceId: matches ? integration.connectorInstanceId : null }
 }
 
 async function resolveWorkspaceOwnerUserId(workspaceId: string): Promise<string | null> {
@@ -215,6 +225,8 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
     }
     try {
       const integration = await opts.integrationStore.getByChannelForWebhook(parsed.data.channelId, 'whatsapp')
+      const source = socketArchiveSource(integration, req.get('X-WhatsApp-Account'))
+      if (source.mismatch) { res.status(409).json({ error: 'WhatsApp account changed' }); return }
       const ownerUserId = await (opts.getWorkspaceOwnerUserId ?? resolveWorkspaceOwnerUserId)(channel.workspaceId)
       if (!ownerUserId) {
         res.status(404).json({ error: 'workspace owner not resolvable' })
@@ -222,7 +234,7 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
       }
       // Same lazily-minted instance the append path uses, so the directory
       // joins the same rows those appends created.
-      const instanceId = integration?.connectorInstanceId
+      const instanceId = source.instanceId
         ?? await resolveChatArchiveInstanceId({
           source: 'whatsapp',
           ownerUserId,
@@ -304,6 +316,8 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
     if (opts.archiveMedia && parsed.data.providerMessageId) {
       try {
         const integration = await opts.integrationStore.getByChannelForWebhook(parsed.data.channelId, 'whatsapp')
+        const source = socketArchiveSource(integration, req.get('X-WhatsApp-Account'))
+        if (source.mismatch) { res.status(409).json({ error: 'WhatsApp account changed' }); return }
         const ownerUserId = await (opts.getWorkspaceOwnerUserId ?? resolveWorkspaceOwnerUserId)(channel.workspaceId)
         if (ownerUserId) {
           const mime = parsed.data.mime
@@ -313,7 +327,7 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
           // Same lazily-minted instance the append path uses; assets key on
           // `(instance_id, provider_message_id)`, so a different id here would
           // orphan the bytes from their message.
-          const instanceId = integration?.connectorInstanceId
+          const instanceId = source.instanceId
             ?? await resolveChatArchiveInstanceId({
               source: 'whatsapp',
               ownerUserId,
@@ -393,7 +407,12 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
       else res.json({ ok: true })
       return
     }
-    await opts.integrationStore.setStatusByChannelSystem(channelId.data, 'whatsapp', 'revoked')
+    if (socketArchiveSource(integration, req.get('X-WhatsApp-Account')).mismatch) {
+      res.status(409).json({ error: 'WhatsApp account changed' })
+      return
+    }
+    await opts.integrationStore.setStatusByChannelSystem(channelId.data, 'whatsapp', 'revoked',
+      integration.identityGeneration === undefined ? undefined : { id: integration.id, identityGeneration: integration.identityGeneration })
     res.json({ ok: true })
   })
 
@@ -408,6 +427,11 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
       return
     }
     const input = parsed.data as typeof parsed.data & WhatsappBotInput
+    const integration = input.channelId === 'system' ? null
+      : await opts.integrationStore.getByChannelForWebhook(input.channelId, 'whatsapp')
+    const archiveSource = socketArchiveSource(integration, req.get('X-WhatsApp-Account'))
+    if (archiveSource.mismatch) { res.status(409).json({ error: 'WhatsApp account changed' }); return }
+    input.archiveConnectorInstanceId = archiveSource.instanceId
     const inboundMime = input.mediaMimeType ?? input.mediaRef?.mimeType
     if (inboundMime) {
       const inboundKind = inboundMime.startsWith('image/') ? 'image'
@@ -439,7 +463,6 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
     // the handler, and anything staged after it never runs.
     if (opts.archiveMedia && (input.mediaBase64 || input.mediaRef)) {
       try {
-        const integration = await opts.integrationStore.getByChannelForWebhook(input.channelId, 'whatsapp')
         const channel = await (opts.getChannel ?? getChannelForWebhook)(input.channelId)
         const ownerUserId = channel
           ? await (opts.getWorkspaceOwnerUserId ?? resolveWorkspaceOwnerUserId)(channel.workspaceId)
@@ -453,7 +476,7 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
           // the append path mints the archive instance lazily instead. Reuse
           // that same memoized resolver so bytes and message row share one id
           // (assets key on `(instance_id, provider_message_id)`).
-          const instanceId = integration?.connectorInstanceId
+          const instanceId = archiveSource.instanceId
             ?? await resolveChatArchiveInstanceId({
               source: 'whatsapp',
               ownerUserId,
@@ -519,7 +542,6 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
     // Emit for known, active BYON channels even without a chat handler.
     // Never let an official-number fallback or a self echo masquerade as BYON.
     if (!input.fromMe && (input.text.trim() || input.mediaBase64 || input.mediaRef)) {
-      const integration = await opts.integrationStore.getByChannelForWebhook(input.channelId, 'whatsapp')
       if (integration) {
         const channel = await (opts.getChannel ?? getChannelForWebhook)(input.channelId)
         const config = integration.config ?? {}
@@ -587,7 +609,6 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
           ? await (opts.getWorkspaceOwnerUserId ?? resolveWorkspaceOwnerUserId)(channel.workspaceId)
           : null
         if (channel && ownerUserId) {
-          const integration = await opts.integrationStore.getByChannelForWebhook(input.channelId, 'whatsapp')
           // The staging block above already stored the bytes; without the ref
           // here the outbound row archives text-only and the unlinked asset is
           // swept after the grace period — every owner-sent image used to
@@ -613,7 +634,7 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
             source: 'whatsapp',
             ownerUserId,
             workspaceId: channel.workspaceId,
-            connectorInstanceId: integration?.connectorInstanceId,
+            connectorInstanceId: archiveSource.instanceId,
             assistantId: input.senderPnJid ?? input.senderJid,
             assistantName: input.senderName ?? input.senderPnJid ?? input.senderJid,
             conversationId: input.chatJid,
@@ -643,10 +664,7 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
 
     if (opts.archiveIncoming) {
       try {
-        const [channel, integration] = await Promise.all([
-          (opts.getChannel ?? getChannelForWebhook)(input.channelId),
-          opts.integrationStore.getByChannelForWebhook(input.channelId, 'whatsapp'),
-        ])
+        const channel = await (opts.getChannel ?? getChannelForWebhook)(input.channelId)
         const ownerUserId = channel
           ? await (opts.getWorkspaceOwnerUserId ?? resolveWorkspaceOwnerUserId)(channel.workspaceId)
           : null
@@ -654,7 +672,7 @@ export function whatsappByonRoutes(opts: WhatsappByonRoutesOptions): Router {
           await opts.archiveIncoming({
             workspaceId: channel.workspaceId,
             ownerUserId,
-            connectorInstanceId: integration?.connectorInstanceId,
+            connectorInstanceId: archiveSource.instanceId,
             message: {
               userId: input.senderPnJid ?? input.senderJid,
               senderDisplay: input.senderName,
