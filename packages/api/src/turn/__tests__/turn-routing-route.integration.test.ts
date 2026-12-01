@@ -134,11 +134,13 @@ function provider(fixed: Fixed, calls: Record<Lane | 'other' | 'main', number>, 
         calls.main++
         observePrompt?.(options.systemPrompt + '\n' + (options.runtimeSystemContext ?? ''))
         if (options.tools?.some(tool => tool.name === 'readChatHistory')) {
-          expect(options.tools.map(tool => tool.name)).toEqual(['readChatHistory'])
+          expect(options.tools.map(tool => tool.name)).toEqual(fixed.surface === 'channel'
+            ? ['readChatHistory', 'discoverAvailableTools'] : ['readChatHistory'])
           expect(messages).toHaveLength(1)
           expect(JSON.stringify(messages)).not.toContain('Earlier fictional question about tools.')
           if (fixed.reply || fixed.message !== 'thanks') {
-            yield* toolCall('readChatHistory', 'fixture-context', fixed.surface === 'channel' ? {mode:'full'} : {})
+            yield* toolCall('readChatHistory', 'fixture-context', fixed.surface === 'channel'
+              ? { need: 'missing_tool', target: 'Search for current pricing of the fictional tools.' } : {})
             return
           }
         }
@@ -301,7 +303,9 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
         const prompt = [options.systemPrompt, options.runtimeSystemContext].join('\n')
         if (answering) frames.push({ messages: JSON.stringify(messages), prompt })
         if (options.tools?.some(tool => tool.name === 'readChatHistory')) {
-          yield* toolCall('readChatHistory', answering ? 'answer-context' : 'question-context', {mode:'full'})
+          yield* toolCall('readChatHistory', answering ? 'answer-context' : 'question-context', answering
+            ? { need: 'referenced_material', target: 'The pending question that the color answer refers to.' }
+            : { need: 'missing_tool', target: 'Ask the user to choose a sample color.' })
         } else if (!answering) {
           yield* toolCall('askQuestion', 'fixture-badge-question', { question, options: ['Blue', 'Green'] })
         } else {
@@ -325,7 +329,7 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
       await send('blue')
       expect(errors).toEqual([])
       expect(frames).toHaveLength(2)
-      expect(frames[0]?.prompt).toContain('This message has a conversation reference.')
+      expect(frames[0]?.prompt).toContain('Call readChatHistory with need referenced_material')
       expect(frames[0]?.messages).toContain('Blue')
       expect(frames[0]?.messages).not.toContain(question)
       expect(frames[1]?.messages).toContain(question)
