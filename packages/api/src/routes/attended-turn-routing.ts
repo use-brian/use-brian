@@ -43,7 +43,7 @@ import type { LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
-import { bindScopeSources, boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
+import { bindScopeSources, boundScopeSources, inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { admitModelInput } from '../context-scope/admission.js'
 import { isAuthorityChangedError } from '../context-scope/authority-lease.js'
@@ -58,7 +58,6 @@ import { resolveReplyText, type ResolveReplyParams } from './_reply-context.js'
 import { prepareAdmittedSessionHistory, type PreparedAttendedSessionHistory } from './attended-session-context.js'
 
 type Measure = <T>(counter: string, run: () => Promise<T>) => Promise<T>
-type Classified = Awaited<ReturnType<Awaited<ReturnType<typeof assessAttendedSessionMessage>>['defer']>>
 
 /** A native (admitted) transcript turn: the authored row exists and is admitted. */
 export type AttendedRoutingNative = {
@@ -108,15 +107,7 @@ export type AttendedTurnRoutingInput = {
 export type AttendedTurnRoute = {
   route: TurnRoute
   /** Native topic result (model or trivial shortcut); absent when the topic lane skipped or the turn is legacy. */
-  topic?: {
-    classification: TopicClassification
-    /** Fresh topic-lane proof for later topic-driven effects (plan lifecycle, episodic retrieval). */
-    assertCurrent: () => Promise<void>
-    /** Web: prepare the annotation for publication with the reply. */
-    defer: () => Promise<Classified>
-    /** Channel: write the annotation now. */
-    publish: () => Promise<Classified>
-  }
+  topic?: TopicAssessment
   /** Legacy topic classification (null when the classifier failed or did not run). */
   legacyClassification: TopicClassification | null
   /** Single use: re-prove the split lane and hand the routed tasks to preflight or the coordinator. */
@@ -131,22 +122,30 @@ function authorityFailure(error: unknown): boolean {
   return isInputAuthorityError(error) || isAuthorityChangedError(error) || error instanceof DerivedScopeError
 }
 
+type RoutingHistoryRow = Pick<SessionMessage, 'role' | 'content'> & { sequenceNum?: number }
+type TopicHistoryRow = Pick<SessionMessage, 'role' | 'content' | 'topicLabel'>
+
+function recentRoutingDialogue(history: readonly RoutingHistoryRow[], beforeSequence?: number): TurnRoutingCapture['recentConversation'] {
+  const turns: TurnRoutingCapture['recentConversation'] = []
+  for (let index = history.length - 1; index >= 0 && turns.length < 6; index--) {
+    const row = history[index]!
+    if (beforeSequence !== undefined && (row.sequenceNum ?? Infinity) >= beforeSequence) continue
+    if (row.role !== 'user' && row.role !== 'assistant') continue
+    if (row.role === 'assistant' && Array.isArray(row.content)
+      && row.content.some(block => block && typeof block === 'object' && block.type === 'tool_use')) continue
+    const text = rowText(row)
+    if (text.trim()) turns.push({ role: row.role, text })
+  }
+  return turns.reverse()
+}
+
 /** Projects a legacy pre-turn history into the routing capture (the old classifier inputs). */
 function legacyCapture(message: string, legacy: AttendedRoutingLegacy): TurnRoutingCapture {
-  const text = (content: unknown) => typeof content === 'string' ? content : Array.isArray(content)
-    ? (content as Array<{ type?: string; text?: string }>).filter(block => block?.type === 'text' && typeof block.text === 'string')
-      .map(block => block.text as string).join(' ') : ''
   return {
     message,
-    recentConversation: legacy.history.filter(row => row.role === 'user' || row.role === 'assistant')
-      .filter(row => !(row.role === 'assistant' && Array.isArray(row.content)
-        && (row.content as Array<{ type?: string }>).some(block => block.type === 'tool_use')))
-      .map(row => ({ role: row.role as 'user' | 'assistant', text: text(row.content).trim() }))
-      .filter(turn => turn.text.length > 0).slice(-6),
+    recentConversation: recentRoutingDialogue(legacy.history).map(({ role, text }) => ({ role, text: text.trim() })),
     topic: {
-      recentUserTurns: legacy.history.filter(row => row.role === 'user' && Array.isArray(row.content)).slice(-8)
-        .map(row => ({ text: text(row.content).trim(), topicLabel: row.topicLabel ?? null })).filter(turn => turn.text.length > 0),
-      ...topicEvidenceFromHistory(legacy.history),
+      ...priorTopicContext(legacy.history, row => Array.isArray(row.content)),
       replyToText: legacy.replyToText,
       // The legacy classifier ran its own trivial shortcut on every input.
       allowTrivialShortcut: true,
@@ -163,7 +162,7 @@ function recordClassificationFrame(authority:SessionContextAuthority,record:Conv
  const execution=authority.execution
  if(!conversationRecordSelectedRow(record,message.id,message.sequenceNum,'user'))throw new DerivedScopeError('scope_source_changed')
  const sources=[record.source]
- const history=copyBoundHistory(record.rows)
+ const history=record.rows.slice()
  if(!history.some(row=>row.id===message.id)){
   // The capture attests the input's exact identity even when its complete
   // stored body was an image or another carrier outside the dialogue recipe.
@@ -236,13 +235,18 @@ async function classificationQuery(input:ClassificationInput,topicThroughSequenc
 }
 
 function copyBoundHistory(history:readonly SessionMessage[]):SessionMessage[]{
- return history.map(row=>bindScopeSources(structuredClone(row),structuredClone(boundScopeSources(row))))
+ return history.map(row=>inheritScopeSources(structuredClone(row),row))
 }
 type ClassifiedInput={classification:TopicClassification;reply:Awaited<ReturnType<typeof resolveReplyText>>;history:SessionMessage[];pendingAnnotation?:object;
  readHistory:(authority:SessionContextAuthority,fromSequence?:number|null)=>Promise<PreparedAttendedSessionHistory>}
-type TopicAssessment={assertCurrent:()=>Promise<void>;publish:()=>Promise<ClassifiedInput>;defer:()=>Promise<ClassifiedInput>;
- /** The classifier's verdict as data for turn routing; `defer`/`publish` still prove authority before it is used. */
- classification:TopicClassification}
+type TopicAssessment = {
+  /** A routing verdict; later topic-driven effects prove current source authority. */
+  classification: TopicClassification
+  assertCurrent: () => Promise<void>
+  /** Stage the annotation for web reply publication or write it now on a channel. */
+  defer: () => Promise<ClassifiedInput>
+  publish: () => Promise<ClassifiedInput>
+}
 /** Group only already-admitted history; keys are exact storage identities, not names.
  * Assistant context follows the preceding annotated user, never a global bucket.
  */
@@ -271,10 +275,18 @@ export function topicEvidenceFromHistory(history: ReadonlyArray<{role:string;con
  return {topicAnchors:[...groups.values()],knownTopicsThisSession:[...new Set(recent.reverse())].slice(0,20).reverse()}
 }
 
-const rowText=(row:SessionMessage)=>typeof row.content==='string'?row.content:Array.isArray(row.content)?row.content.flatMap(block=>
- typeof block==='object'&&block!==null&&'type' in block&&block.type==='text'&&'text' in block&&typeof block.text==='string'?[block.text]:[]).join(' ').trim():''
-const plainInput=(content:unknown)=>typeof content==='string'||Array.isArray(content)&&content.every(block=>
- typeof block==='object'&&block!==null&&'type' in block&&block.type==='text'&&'text' in block&&typeof block.text==='string')
+const isTextBlock=(block:unknown):block is {type:'text';text:string}=>
+ typeof block==='object'&&block!==null&&'type' in block&&block.type==='text'&&'text' in block&&typeof block.text==='string'
+const rowText=({content}:Pick<RoutingHistoryRow,'content'>)=>typeof content==='string'?content:Array.isArray(content)?content.flatMap(block=>isTextBlock(block)?[block.text]:[]).join(' ').trim():''
+const plainInput=(content:unknown)=>typeof content==='string'||Array.isArray(content)&&content.every(isTextBlock)
+
+function priorTopicContext(earlier:readonly TopicHistoryRow[],includeUser:(row:TopicHistoryRow)=>boolean){
+ return {
+  recentUserTurns:earlier.filter(row=>row.role==='user'&&includeUser(row)).slice(-8)
+   .map(row=>({text:rowText(row),topicLabel:row.topicLabel??null})).filter(turn=>turn.text.length>0),
+  ...topicEvidenceFromHistory(earlier),
+ }
+}
 
 function annotatedHistory(query:ConversationFrame):SessionMessage[]{
  const annotations=new Map(query.annotations.map(row=>[row.id,row]))
@@ -302,20 +314,14 @@ function attendedRoutingCapture(input:ClassificationInput&{capture:object;text:s
  const current=query.history.find(row=>row.id===messageId)
  if(!current||current.role!=='user')throw new DerivedScopeError('scope_source_changed')
  const history=annotatedHistory(query)
- const earlier=history.filter(row=>row.sequenceNum<sequence)
  const plain=plainInput(current.content)&&plainInput(message.content)
  const allowTrivialShortcut=!input.reply?.replyToMessageId&&!input.reply?.clientSnippet&&plain&&!current.attachments?.length
  const ephemeral=allowTrivialShortcut&&isTrivialChatMessage(rowText(current))
  const capture:TurnRoutingCapture={
   message:input.text,
-  recentConversation:earlier.filter(row=>row.role==='user'||row.role==='assistant')
-   .filter(row=>!(row.role==='assistant'&&Array.isArray(row.content)&&row.content.some(block=>
-    typeof block==='object'&&block!==null&&'type' in block&&block.type==='tool_use')))
-   .map(row=>({role:row.role as 'user'|'assistant',text:rowText(row)})).filter(row=>row.text.trim().length>0).slice(-6),
+  recentConversation:recentRoutingDialogue(query.history,sequence),
   topic:{
-   recentUserTurns:earlier.filter(row=>row.role==='user'&&(!ephemeral||row.topicLabel)).slice(-8)
-    .map(row=>({text:rowText(row),topicLabel:row.topicLabel})).filter(turn=>turn.text.length>0),
-   ...topicEvidenceFromHistory(earlier),
+   ...priorTopicContext(history.filter(row=>row.sequenceNum<sequence),row=>!ephemeral||Boolean(row.topicLabel)),
    // Reply-target resolution stays with the topic lane; any reply target already
    // disables the trivial shortcut above, so planning never needs its text.
    replyToText:null,
@@ -382,9 +388,8 @@ export async function assessAttendedSessionMessage(input:{
  }
  const querySources=boundScopeSources(query)
  const options=bindScopeSources<TopicClassifierOptions>({provider:input.provider,model:input.model,decisionRuntime:input.decisionRuntime,
-  allowTrivialShortcut,currentMessage:rowText(current),recentUserTurns:history.filter(row=>row.sequenceNum<message.sequenceNum&&row.role==='user'&&(!ephemeral||row.topicLabel)).slice(-8)
-   .map(row=>({text:rowText(row),topicLabel:row.topicLabel})).filter(turn=>turn.text.length>0),
-  ...topicEvidenceFromHistory(history.filter(row=>row.sequenceNum<message.sequenceNum)),replyToText:reply?.text??null,
+  allowTrivialShortcut,currentMessage:rowText(current),replyToText:reply?.text??null,
+  ...priorTopicContext(history.filter(row=>row.sequenceNum<sequence),row=>!ephemeral||Boolean(row.topicLabel)),
   authority,assertInputAuthority:check,workspaceId:authority.execution.security.access.workspaceId,
   runId:'memory-topic-'+message.id},querySources)
  if(querySources.length && querySources.every(source=>source.resourceKind==='conversation_record')) bindRecordTopicAdmission(options)
@@ -429,15 +434,10 @@ export async function classifyAttendedResearchMessage(input:{
  const query=await classificationQuery(input,0)
  const current=query.history.find(row=>row.id===message.id)
  if(!current)throw new DerivedScopeError('scope_source_changed')
- const text=(row:SessionMessage)=>typeof row.content==='string'?row.content:Array.isArray(row.content)?row.content.flatMap(block=>
-  typeof block==='object'&&block!==null&&'type' in block&&block.type==='text'&&'text' in block&&typeof block.text==='string'?[block.text]:[]).join(' ').trim():''
- const recent=query.history.filter(row=>row.sequenceNum<message.sequenceNum&&(row.role==='user'||row.role==='assistant'))
-  .filter(row=>!(row.role==='assistant'&&Array.isArray(row.content)&&row.content.some(block=>
-   typeof block==='object'&&block!==null&&'type' in block&&block.type==='tool_use')))
-  .map(row=>({role:row.role as 'user'|'assistant',text:text(row)})).filter(row=>row.text.trim().length>0).slice(-6)
  const context={...executionToolContext(authority.execution,{appId:'native-session-research'}),scopeAccumulator:authority.accumulator}
  const options=bindScopeSources<ResearchClassifyOptions>({provider:input.provider,model:input.model,decisionRuntime:input.decisionRuntime,
-  message:text(current),recentConversation:recent,toolCandidates:input.toolCandidates,authority,signal:authority.execution.lifecycle.abortSignal,
+  message:rowText(current),recentConversation:recentRoutingDialogue(query.history,message.sequenceNum),
+  toolCandidates:input.toolCandidates,authority,signal:authority.execution.lifecycle.abortSignal,
   assertInputAuthority:()=>input.measure?input.measure('research_authority',()=>admitModelInput(context)):admitModelInput(context),workspaceId:authority.execution.security.access.workspaceId,
   runId:'research-intent-'+message.id},boundScopeSources(query))
  return classifyResearchIntent(options)
@@ -470,9 +470,8 @@ export async function prepareAttendedSplitMessage(input:ClassificationInput&{
  const content=current.content
  // Never substitute a truncated/formatted/history-derived body for the exact
  // late splitter input. Mixed blocks and transformed attachments stay late.
- const body=typeof content==='string'?content:Array.isArray(content)&&content.every(block=>
-  typeof block==='object'&&block!==null&&block.type==='text'&&typeof block.text==='string')
-   ?content.map(block=>(block as {text:string}).text).join(' '):undefined
+ const body=typeof content==='string'?content:Array.isArray(content)&&content.every(isTextBlock)
+  ?content.map(block=>block.text).join(' '):undefined
  if(body!==rawMessage)return undefined
  const context={...executionToolContext(execution,{appId:'native-session-split'}),scopeAccumulator:accumulator}
  const check=async()=>{
@@ -636,13 +635,11 @@ export async function routeAttendedTurn(input: AttendedTurnRoutingInput): Promis
         }, request.signal)),
       },
     })
-    const topic = assessment
-      ? { classification: assessment.classification, assertCurrent: assessment.assertCurrent, defer: assessment.defer, publish: assessment.publish }
-      : projection && route.topic.ephemeral && route.topic.classification ? (() => {
+    const topic = assessment ?? (projection && route.topic.ephemeral && route.topic.classification ? (() => {
         const classification = route.topic.classification!
         const continued = () => Promise.resolve().then(async () => { await proveLane('topic')(); return projection.shortcut(classification) })
         return { classification, assertCurrent: () => proveLane('topic')(), defer: continued, publish: continued }
-      })() : undefined
+      })() : undefined)
     let consumed = false
     return {
       route,

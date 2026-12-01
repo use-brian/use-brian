@@ -2,7 +2,7 @@
 import {randomUUID} from 'node:crypto'
 import {describe,expect,it} from 'vitest'
 import {boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
-import {parseConversationRecord} from '../conversation-record.js'
+import {conversationRecordSelectedRow,parseConversationRecord} from '../conversation-record.js'
 
 function fixture(){
  const selection={workspaceId:randomUUID(),sessionId:randomUUID(),afterSequence:0,throughSequence:2,topicThroughSequence:2}
@@ -51,5 +51,8 @@ describe('[COMP:api/conversation-visibility] immutable dialogue parser',()=>{
   const value=parseConversationRecord(raw,selection),wire=JSON.stringify(value.rows)
   expect(value.rows).toHaveLength(1);expect(wire).toContain('[Attached file:')
   expect(wire).not.toContain('FILE_SECRET');expect(wire).not.toContain('TOOL_SECRET')
+  expect(conversationRecordSelectedRow(value,raw.rows[1].id,2,'assistant')).toBe(true)
+  expect(conversationRecordSelectedRow(value,raw.rows[1].id,1,'assistant')).toBe(false)
+  expect(conversationRecordSelectedRow(value,raw.rows[1].id,2,'user')).toBe(false)
  })
 })

@@ -30,19 +30,19 @@ export function ChatLegacyHistory({ workspaceId, sessionId, fallback, children }
         const count = more ? 1 : pageCount;
         let after = more ? loaded?.nextSequence ?? 0 : 0;
         let result: PrivateChatHistory | null = null;
-        let rows: PrivateChatHistory["rows"] = more ? loaded?.rows ?? [] : [];
+        const rows: PrivateChatHistory["rows"] = more ? [...(loaded?.rows ?? [])] : [];
         for (let index = 0; index < count; index++) {
           const next = await readPrivateChatHistory(sessionId, workspaceId, after, request.signal);
           if (!current()) return;
-          rows = [...rows, ...next.rows];
-          result = { ...next, rows };
+          rows.push(...next.rows);
+          result = next;
           if (next.nextSequence === null) break;
           after = next.nextSequence;
         }
         if (!current() || !result) return;
         if (more) pageCount++;
-        loaded = result;
-        setState({ key, page: result, loading: false, failed: false });
+        loaded = { ...result, rows };
+        setState({ key, page: loaded, loading: false, failed: false });
       } catch {
         if (current()) {
           loaded = null; pageCount = 1;

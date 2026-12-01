@@ -232,8 +232,7 @@ async function readPrivateChatSnapshot(command: { claims: Readonly<AuthTokenClai
     const client = await getAppPool().connect()
     try {
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
-      await applyRLSGucs(client, claims.userId)
-      await client.query("SELECT set_config('app.v2_assistant_id',$1,true)", [execution.assistant.id])
+      await applyRLSGucs(client, claims.userId, execution.assistant.id)
       const rows: StoredRow[] = []
       let after = 0
       for (;;) {

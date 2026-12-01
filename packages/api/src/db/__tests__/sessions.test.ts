@@ -671,6 +671,16 @@ describe('[COMP:api/sessions-route] toStampedMessages speaker attribution', () =
     expect(firstText(msg)).not.toContain(':  ')
   })
 
+  it('validates the timezone only when stamping a valid date', () => {
+    const invalidZone = 'Invalid/Timezone'
+    const [assistant, user] = toStampedMessages([
+      row({ role: 'assistant' }), row({ createdAt: new Date(NaN) }),
+    ], invalidZone)
+    expect(firstText(assistant)).toBe('ship it')
+    expect(firstText(user)).toBe('[Invalid Date] ship it')
+    expect(() => toStampedMessages([row()], invalidZone)).toThrow(RangeError)
+  })
+
   it('labels the human turn with the sender name in a shared session', () => {
     const [msg] = toStampedMessages(
       [row({ senderUserId: 'u1' })],

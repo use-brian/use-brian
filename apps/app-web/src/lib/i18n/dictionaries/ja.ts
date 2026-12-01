@@ -8185,12 +8185,7 @@ export const ja: Dictionary = {
       "conflict": "公開範囲が別の場所で変更されました。会話を更新して再試行してください。"
 },
     displayHistory: {
-      "label": "保存済みメッセージ",
-      "notice": "これらの保存済みメッセージは参照専用です。アシスタントには送信されません。",
-      "unavailableMessage": "現在のアクセス権ではこのメッセージを表示できません。",
-      "failed": "会話全体を読み込めませんでした。もう一度お試しください。",
-      "more": "さらにメッセージを表示",
-      "retry": "履歴を再読み込み"
+      "unavailableMessage": "現在のアクセス権ではこのメッセージを表示できません。"
     },
     legacyHistory: {
       "title": "プライベートチャットの履歴",

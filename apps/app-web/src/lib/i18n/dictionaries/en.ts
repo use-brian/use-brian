@@ -8414,12 +8414,7 @@ export const en = {
       "conflict": "Visibility changed elsewhere. Refresh the conversation and try again."
 },
     displayHistory: {
-      "label": "Saved message",
-      "notice": "These saved messages are shown for reference only. They are not sent to the assistant.",
-      "unavailableMessage": "This message is unavailable with your current access.",
-      "failed": "Could not load the complete conversation. Try again.",
-      "more": "Show more messages",
-      "retry": "Retry history"
+      "unavailableMessage": "This message is unavailable with your current access."
     },
     legacyHistory: {
       "title": "Private chat history",

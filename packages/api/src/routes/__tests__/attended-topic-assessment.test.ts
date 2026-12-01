@@ -4,7 +4,7 @@ import type {LLMProvider} from '@use-brian/agent-runtime/providers/types.js'
 import {ContextScopeAccumulator} from '@use-brian/agent-runtime/security/context-scope.js'
 import {bindScopeSources, boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
 import type {Session,SessionMessage} from '../../db/sessions.js'
-import {assessAttendedSessionMessage,topicEvidenceFromHistory} from '../attended-turn-routing.js'
+import {assessAttendedSessionMessage,classifyAttendedResearchMessage,topicEvidenceFromHistory} from '../attended-turn-routing.js'
 
 const spies=vi.hoisted(()=>({query:vi.fn(),proof:vi.fn(),classify:vi.fn(),sql:vi.fn(),prepare:vi.fn()}))
 vi.mock('@use-brian/core/memory/topic-classifier.js',async original=>({...await original<typeof import('@use-brian/core/memory/topic-classifier.js')>(),classifyTopic:spies.classify}))
@@ -32,6 +32,7 @@ function fixture(){
  const authority={execution:{
   identity:{kind:'attended',principal:{kind:'workspace_member',authenticationKind:'verified_channel',userId:'user-fixture'}},
   security:{authority:{assertCurrent:vi.fn().mockResolvedValue(undefined)},access:{workspaceId:'workspace-fixture'}},
+  lifecycle:{abortSignal:new AbortController().signal},
  },accumulator:new ContextScopeAccumulator()} as unknown as SessionContextAuthority
  const session={id:'session-fixture'} as Session
  const oldText='Full old anchor '+ 'evidence '.repeat(1000)
@@ -47,6 +48,22 @@ function fixture(){
  return {input,oldText,source,annotationSource}
 }
 describe('admitted topic identity assessment',()=>{
+ it('sends the newest six visible prior dialogue rows to research in chronological order',async()=>{
+  const {input,source,annotationSource}=fixture()
+  const recent=Array.from({length:6},(_,i)=>({role:i%2?'assistant':'user',text:`Recent fictional dialogue ${i}`}))
+  const history=[...Array.from({length:300},()=>({role:'user',content:'Old fictional dialogue'})),
+   ...recent.map(({role,text})=>({role,content:[{type:'text',text:` ${text} `}]})),
+   {role:'user',content:'  '},{role:'system',content:'Hidden instruction'},
+   {role:'assistant',content:[{type:'text',text:'Hidden tool narration'},{type:'tool_use'}]},
+   input.message,{role:'assistant',content:'Later fictional reply'},
+  ].map((row,i)=>({...row,sequenceNum:i+1,id:`row-${i}`,sessionId:input.session.id})) as SessionMessage[]
+  spies.query.mockResolvedValue(bindScopeSources({history},[source,annotationSource]))
+  const stream=vi.fn<LLMProvider['stream']>(async function*(){yield{type:'text_delta',text:'{"research":false}'}})
+  const provider:LLMProvider={name:'fictional-research',models:['fixture'],stream,createSession(){throw new Error('Expected a stateless call')}}
+  const result=await classifyAttendedResearchMessage({...input,message:history.at(-2)!,provider})
+  expect(JSON.parse(stream.mock.calls[0]![0].messages[0]!.content as string).recentConversation).toEqual(recent)
+  expect(boundScopeSources(result)).toEqual([source,annotationSource])
+ })
  it('keeps full old anchors beyond eight recent turns and beyond the twenty-key selection, with complete query bindings',async()=>{
   const f=fixture()
   await assessAttendedSessionMessage(f.input)

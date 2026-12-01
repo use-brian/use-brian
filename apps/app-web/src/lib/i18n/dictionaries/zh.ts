@@ -8138,12 +8138,7 @@ export const zh: Dictionary = {
       "conflict": "可見範圍已在其他地方變更。請重新整理對話後重試。"
 },
     displayHistory: {
-      "label": "已儲存訊息",
-      "notice": "這些已儲存訊息僅供參考，不會傳送給助理。",
-      "unavailableMessage": "你目前的存取權限無法查看這則訊息。",
-      "failed": "未能載入完整對話。請重試。",
-      "more": "顯示更多訊息",
-      "retry": "重試載入記錄"
+      "unavailableMessage": "你目前的存取權限無法查看這則訊息。"
     },
     legacyHistory: {
       "title": "私人聊天記錄",

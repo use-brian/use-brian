@@ -399,6 +399,16 @@ describe('[COMP:api/proactive-compaction] canonical native assembly boundaries',
     expect(c.modelContext.accumulator.evidence.sources).toEqual([source])
     expect(mockSetCompactSummaryAndBoundary).not.toHaveBeenCalled()
   })
+  it('uses complete record rows without falling back to the saved summary', async () => {
+    const c = native()
+    const readCompleteRecord = vi.fn(async () => c.params.sessionMessages)
+    const result = await runProactiveCompaction({ ...c.params, persistSessionSummary: true, readCompleteRecord })
+    expect(readCompleteRecord).toHaveBeenCalledWith(c.modelContext)
+    expect(mockReadCompactSummary).not.toHaveBeenCalled()
+    expect(result.messages).toHaveLength(1)
+    expect(boundScopeSources(result.messages[0])).toEqual([source])
+    expect(c.modelContext.accumulator.evidence.sources).toEqual([source])
+  })
   it('retains the independently admitted summary read and its evidence on the pure path', async () => {
     const c = native(), summarySource = { ...source, resourceKind: 'session_context_revision', resourceId: 'fictional-summary' }
     const summary = bindScopeSources({ id: 'fictional-summary', summary: 'Fictional prior context', boundarySequence: 1 }, [summarySource])
