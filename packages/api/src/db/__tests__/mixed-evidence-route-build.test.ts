@@ -9,6 +9,7 @@ const { mixedEvidenceRouteMigration, routeBodyDigest } =
 const { currentReleaseSource } = await import(new URL('installation-release.mjs', scripts).href)
 
 describe('[COMP:api/caller-scope-evidence] mixed conversation source installation', () => {
+  // The migration check and the release profile each rebuild the predecessor authentication chain.
   it('renders the numbered migration and pins the same route body in the actual caller', async () => {
     execFileSync(process.execPath, [fileURLToPath(new URL('build-mixed-evidence-route.mjs', scripts)), '--check'])
     const [digest, caller] = await Promise.all([
@@ -19,5 +20,5 @@ describe('[COMP:api/caller-scope-evidence] mixed conversation source installatio
     const profile = await currentReleaseSource(mixedEvidenceRouteMigration)
     expect(profile.functions).toBe(492)
     expect(profile.sql).toContain('installation_mixed_evidence_route_changed')
-  })
+  }, 15_000)
 })
