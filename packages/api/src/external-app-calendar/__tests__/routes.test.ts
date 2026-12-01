@@ -23,7 +23,11 @@ function fixture() {
   const instances = {
     setConfig: vi.fn(async (_userId, _id, config) => { instance.config = { ...instance.config, ...config } }),
     getAuthCredentialsSystem: vi.fn(async () => ({ client_id: 'msgraph_oauth', client_secret: blob })),
-    updateCredentialsSystem: vi.fn(async (_id, value) => { blob = value.client_secret }),
+    rotateMsGraphCredentialsSystem: vi.fn(async (_id, previous, next) => {
+      if (blob !== previous) return false
+      blob = next
+      return true
+    }),
   }
   const listUsable = vi.fn(async () => state.exposed ? [{ instance, source: 'personal' }] as never : [])
   const getRole = vi.fn(async () => state.member ? 'member' as const : null)
@@ -184,7 +188,7 @@ describe('[COMP:api/external-app-outlook-calendar] authenticated route and contr
   it('reuses real OAuth refresh manager and persists rotated envelope before Graph', async () => {
     const f = fixture(); f.expire()
     expect((await f.send('upsert', input)).status).toBe(201)
-    expect(f.instances.updateCredentialsSystem).toHaveBeenCalledWith(connectorInstanceId, expect.objectContaining({ client_secret: expect.stringContaining('rotated-refresh') }))
+    expect(f.instances.rotateMsGraphCredentialsSystem).toHaveBeenCalledWith(connectorInstanceId, expect.stringContaining('server-refresh-token'), expect.stringContaining('rotated-refresh'))
     expect(f.graph.mock.calls.filter(([url]) => String(url).includes('login.microsoftonline.com'))).toHaveLength(1)
   })
   it.each([401, 403, 429, 503])('does not leak Graph failure text or retry %s', async status => {

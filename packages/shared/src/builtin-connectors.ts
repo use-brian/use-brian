@@ -488,8 +488,14 @@ export const CONFIGURABLE_APP_CREDENTIAL_CONNECTORS: ReadonlySet<string> = new S
  */
 export const MSGRAPH_BASE_SCOPES: readonly string[] = ['openid', 'profile', 'email']
 
+/** A directory ID or domain pins consent. Common and organizations allow a guest directory. */
+export function msGraphFixedTenant(authority?: string | null): string | undefined {
+  return authority && !['common', 'organizations'].includes(authority.toLowerCase()) ? authority : undefined
+}
+
 /** The full msgraph scope set: OIDC baseline + the declared Graph permissions. */
-export function msGraphScopes(): string[] {
+export function msGraphScopes(chatOnly = false): string[] {
+  if (chatOnly) return [...MSGRAPH_BASE_SCOPES, 'offline_access', 'Chat.Read']
   const seen = new Set<string>()
   const out: string[] = []
   for (const scope of [...MSGRAPH_BASE_SCOPES, ...(OFFICIAL_OAUTH_SCOPES.msgraph ?? [])]) {

@@ -489,7 +489,7 @@ export function createLaneBuilder(deps: {
         }
         if (target === 'msgraph') {
           lanes.push({ connectors: [{ connectorId: 'msgraph', connected: true }], settingsStore, userId: grantor, healthProbe,
-            credsOverride: boundGrantCreds, persistOverride: (encoded: string) => persistSystemCreds(exposedId, 'msgraph_oauth', encoded) })
+            credsOverride: boundGrantCreds, persistOverride: (previous: string, next: string) => connectorInstanceStore!.rotateMsGraphCredentialsSystem(exposedId, previous, next) })
           continue
         }
         const grantorConnectors = await connectorStore.list(grantor).catch(() => [])
@@ -555,7 +555,7 @@ export function createLaneBuilder(deps: {
           lanes.push({ ...base, credsOverride, persistOverride: (encoded: string) => persistSystemCreds(instanceId, 'shopify_oauth', encoded),
             extraInstances, resolveInstanceCreds: resolveSystemCreds, persistInstanceCreds: persistSystemCreds, healthProbe })
         } else if (target === 'msgraph') {
-          lanes.push({ ...base, healthProbe, credsOverride, persistOverride: (encoded: string) => persistSystemCreds(instanceId, 'msgraph_oauth', encoded) })
+          lanes.push({ ...base, healthProbe, credsOverride, persistOverride: (previous: string, next: string) => connectorInstanceStore!.rotateMsGraphCredentialsSystem(instanceId, previous, next) })
         } else {
           lanes.push({ ...base, credsOverride, extraInstances, resolveInstanceCreds: resolveSystemCreds, healthProbe })
         }

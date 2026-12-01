@@ -76,6 +76,7 @@ export type Connector = {
    */
   scopeVersion?: number;
   /** Managed Picker access or customer-owned full-Drive read access. */
+  msGraphChatOnly?: boolean;
   driveAccessMode?: "picked_files" | "full_drive_readonly";
   /** Custom connectors only - how outbound MCP calls authenticate. Cloudflare ID and secret are never returned. */
   authType?: ConnectorAuthType;

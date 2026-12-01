@@ -34,7 +34,7 @@ const sha=(value:string)=>createHash('sha256').update(value).digest('hex')
 type Claims={userId:string;sessionId:string;authVersion:number}
 type Saved={workspaceId:string;sessionId:string;assistantId:string;private:boolean;ownerClaims:Claims;through:number;turnToken:string}
 type Observation=Record<string,unknown>
-type State={recordingEpoch?:{workspaceId:string;channelId:string;revision:string};knowledgeChunk?:{id:string;entryId:string};harness?:HarnessHistory;sessions:Saved[];actors:Record<string,Claims>;workspaces:string[];observations:Record<string,Observation>;
+type State={teamsSelection?:string;recordingEpoch?:{workspaceId:string;channelId:string;revision:string};knowledgeChunk?:{id:string;entryId:string};harness?:HarnessHistory;sessions:Saved[];actors:Record<string,Claims>;workspaces:string[];observations:Record<string,Observation>;
  export:{manifestSha256:string;transactionHorizon:string;rows:number;populatedTables:number};moduleExport:{manifestSha256:string};
  checkpoint:{checkpointSha256:string;records:number};erasedAfterExport:string;erasedBeforeExport:string;
  compiledRecordCount?:number;contractModule:string;contractSlots:string[];oids:{metadata:string;catalog:string;root:string};families:SeededFamilies}
@@ -119,6 +119,20 @@ describe.skipIf(phase!=='source').sequential('[COMP:api/portable-restore] portab
   // One admitted row per validator family that refused historical rows before the validator audit.
   const families=await seedRefusedFamilies()
   const harness=await seedHarnessHistory()
+  let teamsSelection: string | undefined
+  if ((await getPool().query("SELECT to_regclass('public.msgraph_archive_subscriptions') IS NOT NULL installed")).rows[0].installed) {
+   const instanceId=randomUUID(), userId=actors['shared-owner'].userId
+   const identity=[instanceId,workspaces[0],userId,randomUUID(),'fictional-account']
+   teamsSelection=randomUUID()
+   await getPool().query("INSERT INTO connector_instance(id,scope,user_id,provider,label,connected) VALUES($1,'user',$2,'msgraph','Fictional Teams',true)",[instanceId,userId])
+   await getPool().query('INSERT INTO msgraph_archive_accounts(instance_id,workspace_id,owner_user_id,tenant_id,account_id) VALUES($1,$2,$3,$4,$5)',identity)
+   await getPool().query(`INSERT INTO msgraph_archive_chats(instance_id,workspace_id,owner_user_id,tenant_id,account_id,chat_id,display_name,include_history,id,
+    lease_id,lease_until,next_link,last_sync_at,scan_started_at,last_error) VALUES($1,$2,$3,$4,$5,'fictional-chat','Fictional chat',true,$6,
+    gen_random_uuid(),now(),'fictional-cursor',now(),now(),'fictional-error')`,[...identity,teamsSelection])
+   await getPool().query("INSERT INTO msgraph_archive_deletions(selection_id,message_id) VALUES($1,'fictional-deletion')",[teamsSelection])
+   await getPool().query(`INSERT INTO msgraph_archive_subscriptions(instance_id,workspace_id,owner_user_id,tenant_id,account_id,chat_id,selection_id,
+    subscription_id,state_digest) VALUES($1,$2,$3,$4,$5,'fictional-chat',$6,'fictional-subscription','fictional-state')`,[...identity,teamsSelection])
+  }
   let recordingEpoch: State['recordingEpoch']
   if ((await getPool().query("SELECT to_regclass('public.telegram_recording_authority_epochs') IS NOT NULL installed")).rows[0].installed) {
    const workspaceId=workspaces[0], channelId=randomUUID()
@@ -182,7 +196,7 @@ describe.skipIf(phase!=='source').sequential('[COMP:api/portable-restore] portab
    const checkpoint=await restore.exportErasureCheckpoint({ownerClient:client,destination:join(stateDirectory!,'checkpoint.enc'),key,roster:reviewedRoster})
    expect(checkpoint.records).toBeGreaterThan(0)
    const oids=(await client.query(`SELECT $1::regprocedure::oid::text metadata,$2::regprocedure::oid::text catalog,'public.native_turn_helpers_current()'::regprocedure::oid::text root`,contractSlots)).rows[0]
-   const state:State={recordingEpoch,knowledgeChunk,sessions,actors,workspaces,observations,export:exported,moduleExport,checkpoint,erasedAfterExport,erasedBeforeExport,compiledRecordCount,contractModule,contractSlots,oids,families,harness}
+   const state:State={teamsSelection,recordingEpoch,knowledgeChunk,sessions,actors,workspaces,observations,export:exported,moduleExport,checkpoint,erasedAfterExport,erasedBeforeExport,compiledRecordCount,contractModule,contractSlots,oids,families,harness}
    await writeFile(join(stateDirectory!,'state.json'),JSON.stringify(state),{mode:0o600})
   }finally{await client.end()}
  },300_000)
@@ -279,6 +293,11 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
      ['acl',`GRANT EXECUTE ON FUNCTION public.harness_execution_human(uuid,uuid) TO app_user`,'portable_successor_catalog_changed'],
      ['trigger',`ALTER TABLE public.project_harness_runs DISABLE TRIGGER harness_run_audit`,'portable_successor_catalog_changed'],
      ['unknown-prefix',`CREATE FUNCTION public.harness_execution_unreviewed() RETURNS int LANGUAGE sql AS 'SELECT 1'`,'portable_successor_unknown_catalog_object'],
+     ...(head>='8365_msgraph_archive_subscriptions.sql'?[
+      ['teams-subscription-grant','GRANT SELECT ON public.msgraph_archive_subscriptions TO app_user','installation_additional_catalog_changed'],
+      ['teams-chats-disable-rls','ALTER TABLE public.msgraph_archive_chats DISABLE ROW LEVEL SECURITY','installation_additional_catalog_changed'],
+      ['teams-chats-receipt',`DELETE FROM public._migrations WHERE name='8364_msgraph_archive_chats.sql'`,'portable_successor_migration_tail_missing'],
+     ]:[]),
      ...(head>='8363_workspace_file_page_ancestry.sql'?[
       ['workspace-file-page-ancestry-guard',`ALTER FUNCTION public.derived_page_scope_visible(uuid,text,uuid,text) COST 101`,'workspace_file_page_ancestry_guard_changed'],
       ['workspace-file-page-ancestry-receipt',`DELETE FROM public._migrations WHERE name='8363_workspace_file_page_ancestry.sql'`,'portable_successor_migration_tail_missing'],
@@ -414,6 +433,14 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
    if(s.knowledgeChunk){
     const chunk=await client.query('SELECT knowledge_entry_id FROM kb_chunks WHERE id=$1',[s.knowledgeChunk.id])
     expect(chunk.rows).toEqual([{knowledge_entry_id:s.knowledgeChunk.entryId}])
+   }
+   if(s.teamsSelection){
+    const chat=await client.query(`SELECT c.chat_id,c.include_history,c.lease_id,c.lease_until,c.next_link,c.last_sync_at,c.scan_started_at,c.last_error,
+     a.account_id,d.message_id FROM msgraph_archive_chats c JOIN msgraph_archive_accounts a USING(instance_id)
+     JOIN msgraph_archive_deletions d ON d.selection_id=c.id WHERE c.id=$1`,[s.teamsSelection])
+    expect(chat.rows).toEqual([{chat_id:'fictional-chat',include_history:true,lease_id:null,lease_until:null,next_link:null,last_sync_at:null,
+     scan_started_at:null,last_error:null,account_id:'fictional-account',message_id:'fictional-deletion'}])
+    expect((await client.query('SELECT 1 FROM msgraph_archive_subscriptions WHERE selection_id=$1',[s.teamsSelection])).rowCount).toBe(0)
    }
    if(s.recordingEpoch){
     const {workspaceId,channelId,revision}=s.recordingEpoch

@@ -89,7 +89,7 @@ import {
   connectorHasWorkspaceContext,
   type ConfigTarget,
 } from "@/lib/connector-config-target";
-import { GDRIVE_BYO_OAUTH_SCOPES, OFFICIAL_OAUTH_SCOPES, OFFICIAL_CONNECTOR_TOOLS, type ConnectorAuthType } from "@use-brian/shared/builtin-connectors";
+import { msGraphFixedTenant, GDRIVE_BYO_OAUTH_SCOPES, OFFICIAL_OAUTH_SCOPES, OFFICIAL_CONNECTOR_TOOLS, type ConnectorAuthType } from "@use-brian/shared/builtin-connectors";
 import { BUILTIN_PRIMITIVE_CONNECTOR_IDS, OFFICIAL_CONNECTORS } from "@use-brian/shared/connector-registry";
 import { useT } from "@/lib/i18n/client";
 import { resolveAutoExpose, type AutoExposeArm } from "@/lib/connector-auto-expose";
@@ -98,6 +98,7 @@ import { armConnectorOauthState } from "@/lib/oauth-state-cookie";
 import { desktopBridge } from "@/lib/desktop-auth-source";
 import {
   buildMsGraphAuthorizeUrl,
+  msGraphScopes,
   shouldCollectWorkspaceMsGraphApp,
 } from "@/lib/msgraph-oauth";
 import { normalizeShopifyShopDomain, isShpssPrefixed } from "@/lib/shopify-domain";
@@ -109,6 +110,7 @@ import {
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {ShopifySetupGate,ShopifySetupResume} from "@/components/connectors/shopify-reviewed-setup";
 import { ConnectorContextBinding } from "@/components/context/connector-context-binding";
+import { TeamsArchivePicker } from "@/components/connectors/teams-archive-picker";
 import { ConnectorDepartmentBadge } from "@/components/connectors/connector-department-badge";
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
@@ -189,7 +191,10 @@ type MsGraphAppStatus = {
   updatedAt: string | null;
 };
 
+type MsGraphConsent = { clientId: string; tenant?: string | null; opts?: ConnectorConnectOptions | null };
+
 type ConnectorConnectOptions = {
+  chatOnly?: boolean;
   addAnother?: boolean;
   instanceId?: string;
   /** Catalog Connect should collect a workspace app instead of using deployment fallback. */
@@ -1281,7 +1286,9 @@ function ConnectorsList() {
   const [msgraphTenantId, setMsGraphTenantId] = useState("");
   const [msgraphError, setMsGraphError] = useState<string | null>(null);
   const [msgraphShowHelp, setMsGraphShowHelp] = useState(false);
-  const [msgraphConnectOpts, setMsGraphConnectOpts] = useState<{ addAnother?: boolean; instanceId?: string } | null>(null);
+  const [msgraphConnectOpts, setMsGraphConnectOpts] = useState<ConnectorConnectOptions | null>(null);
+  const [guestConsent, setGuestConsent] = useState<{ rid: string; consent: MsGraphConsent } | null>(null);
+  const [guestTenant, setGuestTenant] = useState("");
   const [msgraphStatus, setMsGraphStatus] = useState<MsGraphAppStatus | null>(null);
 
   // Google Drive has two explicit connect paths. Managed uses Brian's
@@ -1555,6 +1562,15 @@ function ConnectorsList() {
   // restore can't re-fire it.
   useEffect(() => {
     const sp = new URLSearchParams(window.location.search);
+    const archiveId = sp.get("teamsArchive");
+    if (archiveId) {
+      setSelected(archiveId);
+      setDetailOpen(true);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("teamsArchive");
+      window.history.replaceState({}, "", url.toString());
+      return;
+    }
     const connectedSlug = sp.get("connected");
     if (!connectedSlug) return;
     const instanceId = sp.get("instance") ?? undefined;
@@ -1850,6 +1866,11 @@ function ConnectorsList() {
       // Entra's own AADSTS900144 page, which names Microsoft rather than the
       // thing the user can actually fix.
       setConnecting(rid);
+      opts = {
+        ...opts,
+        chatOnly: opts?.chatOnly ?? c.msGraphChatOnly,
+        instanceId: opts?.instanceId ?? (opts?.addAnother || c.readonly ? undefined : c.connectorInstanceId),
+      };
       const status = await fetchMsGraphAppStatus();
       setConnecting(null);
       if (shouldCollectWorkspaceMsGraphApp(status, opts?.preferWorkspaceApp === true)) {
@@ -1857,6 +1878,7 @@ function ConnectorsList() {
         // of silently consenting against deployment config the customer cannot
         // inspect or change. Ordinary detail-panel Connect can still use that
         // fallback on a self-host.
+        setGuestConsent(null);
         setMsGraphConnectOpts(opts ?? null);
         setMsGraphError(null);
         setShowMsGraphForm(rid);
@@ -1867,7 +1889,7 @@ function ConnectorsList() {
       // explicit guard so TypeScript does not have to infer narrowing through a
       // helper call.
       if (!status?.clientId) return;
-      startMsGraphAuthorize({ clientId: status.clientId, tenant: status.tenantId, opts });
+      beginMsGraphConsent(rid, { clientId: status.clientId, tenant: status.tenantId, opts });
       return;
     }
 
@@ -2228,24 +2250,35 @@ function ConnectorsList() {
     setMsGraphAppId(status?.workspaceOwned ? (status.clientId ?? "") : "");
     setMsGraphAppSecret("");
     setMsGraphTenantId(status?.workspaceOwned ? (status.tenantId ?? "") : "");
-    setMsGraphConnectOpts({ instanceId: c.connectorInstanceId });
+    setGuestConsent(null);
+    setMsGraphConnectOpts({ instanceId: c.connectorInstanceId, chatOnly: c.msGraphChatOnly });
     setShowMsGraphForm(rid);
     revealConnectForm(rid);
     if (!status) setMsGraphError(tc.msgraph.errSave);
   }
 
-  function startMsGraphAuthorize(input: {
-    clientId: string;
-    tenant?: string | null;
-    opts?: { addAnother?: boolean; instanceId?: string } | null;
-  }) {
+  function beginMsGraphConsent(rid: string, input: MsGraphConsent) {
+    if (input.opts?.chatOnly && !msGraphFixedTenant(input.tenant)) {
+      setGuestTenant("");
+      setGuestConsent({ rid, consent: input });
+      setShowMsGraphForm(null);
+      setConnecting(null);
+      revealConnectForm(rid);
+      return;
+    }
+    startMsGraphAuthorize(input);
+  }
+
+  function startMsGraphAuthorize(input: MsGraphConsent, archiveTenantId?: string) {
     const nonce = armConnectorOauthState();
     window.location.href = buildMsGraphAuthorizeUrl({
       clientId: input.clientId,
-      tenant: input.tenant,
+      tenant: msGraphFixedTenant(input.tenant) ?? archiveTenantId ?? input.tenant,
+      scopes: msGraphScopes(input.opts?.chatOnly),
       redirectUri: `${window.location.origin}/api/auth/callback/msgraph`,
       state: buildConnectorState({
-        connector: "msgraph",
+        connector: input.opts?.chatOnly ? "msgraph-archive" : "msgraph",
+        archiveTenantId,
         workspaceId,
         createNew: !!input.opts?.addAnother,
         instanceId: input.opts?.instanceId,
@@ -2287,7 +2320,7 @@ function ConnectorsList() {
         return;
       }
       const saved = (await res.json()) as { clientId?: string; tenantId?: string | null };
-      startMsGraphAuthorize({
+      beginMsGraphConsent(rid, {
         clientId: saved.clientId ?? clientId,
         tenant: saved.tenantId ?? (msgraphTenantId.trim() || null),
         opts: msgraphConnectOpts,
@@ -2626,8 +2659,8 @@ function ConnectorsList() {
                 {typeof window === "undefined" ? "" : `${window.location.origin}/api/auth/callback/msgraph`}
               </span>
             </p>
-            <p className="text-[11px] text-muted-foreground">{tc.msgraph.helpScopes}</p>
-            <p className="text-[11px] text-muted-foreground">{tc.msgraph.helpConsent}</p>
+            <p className="text-[11px] text-muted-foreground">{msgraphConnectOpts?.chatOnly ? tc.msgraph.archiveScopes : tc.msgraph.helpScopes}</p>
+            {!msgraphConnectOpts?.chatOnly && <p className="text-[11px] text-muted-foreground">{tc.msgraph.helpConsent}</p>}
           </div>
         )}
         {msgraphError && <p className="text-xs text-destructive">{msgraphError}</p>}
@@ -3760,7 +3793,7 @@ function ConnectorsList() {
       loadWsToolPolicies(sel.connectorInstanceId);
     }
     const toolKey = sel.id === "cli" ? sel.connectorInstanceId : sel.id;
-    if (!workspaceOwned && (sel.connected || isBuiltinPrimitive(sel)) && toolKey && !toolsMap[toolKey]) {
+    if (!workspaceOwned && !sel.msGraphChatOnly && (sel.connected || isBuiltinPrimitive(sel)) && toolKey && !toolsMap[toolKey]) {
       loadTools(sel.id, sel.id === "cli" ? sel.connectorInstanceId : undefined);
     }
     if (sel.custom) {
@@ -3879,7 +3912,7 @@ function ConnectorsList() {
             ...opts,
             // Hosted customers configure the workspace app, not this
             // deployment's fallback identity.
-            preferWorkspaceApp: entry.id === "msgraph",
+            preferWorkspaceApp: entry.id === "msgraph" && !opts?.chatOnly,
           });
         }}
         onConfigureApp={(entry) => {
@@ -4271,7 +4304,7 @@ function ConnectorsList() {
 
                   {/* Shared per-tool allow/ask/block — the WORKSPACE policy the
                       team assistant enforces (not the per-user one). */}
-                  {!STORAGE_CONNECTOR_IDS.has(sel.id) && (
+                  {!sel.msGraphChatOnly && !STORAGE_CONNECTOR_IDS.has(sel.id) && (
                     <div className="space-y-2">
                       <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                         {tc.wsToolPolicyTitle}
@@ -4580,6 +4613,12 @@ function ConnectorsList() {
                       Connect/Remove/Transfer lifecycle — which is why this is a
                       shared renderer the workspace-owned panel calls too. */}
                   {msGraphConfigButton(sel, rid)}
+                  {sel.id === "msgraph" && !sel.readonly && !sel.connected && (
+                    <button type="button" onClick={() => void handleConnect(sel, { chatOnly: true })}
+                      disabled={connecting === rid} className="min-h-11 md:min-h-8 rounded-lg border border-border px-3 py-1 text-xs font-medium hover:bg-muted disabled:opacity-50">
+                      {tc.msgraph.archiveConnect}
+                    </button>
+                  )}
                   {sel.connected && sel.addable && sel.isPrimary && (
                     <button
                       onClick={() => handleAddAnother(sel)}
@@ -4833,6 +4872,29 @@ function ConnectorsList() {
                 {/* Entra app registration - shared with the workspace-owned
                     panel so a transferred connector stays configurable. */}
                 {msGraphConfigForm(sel, rid)}
+                {sel.id === "msgraph" && !sel.readonly && guestConsent?.rid === rid && (
+                  <form className="space-y-2 rounded-lg border border-border p-3" onSubmit={(event) => {
+                    event.preventDefault();
+                    startMsGraphAuthorize(guestConsent.consent, guestTenant.trim() || undefined);
+                  }}>
+                    <label className="block text-sm font-medium">
+                      {tc.msgraph.tenantPlaceholder}
+                      <input type="text" value={guestTenant} onChange={(event) => setGuestTenant(event.target.value.trim())}
+                        pattern="[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}"
+                        aria-describedby="teams-guest-tenant-help" autoCapitalize="none" spellCheck={false}
+                        className="mt-1 block w-full rounded-md border border-border bg-background px-3 py-2 text-[16px] md:text-sm" />
+                    </label>
+                    <p id="teams-guest-tenant-help" className="text-xs text-muted-foreground">{tc.msgraph.guestTenantHelp}</p>
+                    <div className="flex flex-wrap gap-2">
+                      <button type="button" className="min-h-11 md:min-h-8 px-3 text-xs" onClick={() => setGuestConsent(null)}>{tc.cancel}</button>
+                      <button type="submit" className="min-h-11 md:min-h-8 rounded-md bg-action px-3 text-xs text-action-foreground">{tc.msgraph.continueMicrosoft}</button>
+                    </div>
+                  </form>
+                )}
+                {sel.id === "msgraph" && sel.connected && !sel.readonly && sel.connectorInstanceId && (
+                  <TeamsArchivePicker key={`${workspaceId}:${sel.connectorInstanceId}`} workspaceId={workspaceId} instanceId={sel.connectorInstanceId}
+                    onReconnect={() => void handleConnect(sel, { instanceId: sel.connectorInstanceId })} />
+                )}
                 {showWordPressForm === rid && (
                   <div className="space-y-2">
                     <p className="text-xs text-muted-foreground">{tc.wordpress.formHelp}</p>
@@ -5445,7 +5507,7 @@ function ConnectorsList() {
                     what surfaces a connector on this workspace's config
                     pickers (the Knowledge GitHub picker), not just what
                     teammates see. */}
-                {sel.connected && !builtin && (
+                {sel.connected && !builtin && !sel.msGraphChatOnly && (
                   <div className="rounded-lg border border-border px-4 py-3">
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
@@ -5528,13 +5590,13 @@ function ConnectorsList() {
                 {/* A personal connection (neither exposed nor transferred) is
                     not related to this workspace: no Tools / Settings tabs,
                     only a placeholder pointing at the Expose / Transfer card. */}
-                {personalOnly && !STORAGE_CONNECTOR_IDS.has(sel.id) && (
+                {personalOnly && !sel.msGraphChatOnly && !STORAGE_CONNECTOR_IDS.has(sel.id) && (
                   <div className="rounded-lg border border-dashed border-border px-4 py-8 text-center text-[13px] text-muted-foreground">
                     {tc.personalConnectorPlaceholder}
                   </div>
                 )}
 
-                {(sel.connected || builtin) && !personalOnly && !STORAGE_CONNECTOR_IDS.has(sel.id) && (
+                {(sel.connected || builtin) && !personalOnly && !sel.msGraphChatOnly && !STORAGE_CONNECTOR_IDS.has(sel.id) && (
                   <>
                     <div className="flex gap-0 border-b border-border">
                       <button

@@ -375,6 +375,12 @@ export function createConnectorLifecycleService(options: ConnectorLifecycleServi
       tools: ConnectorToolProjection[]
     }> {
       const provider = target.kind === 'primary' ? target.provider : target.provider
+      if (provider === 'msgraph') {
+        const config = target.kind === 'instance'
+          ? (await resolveTarget(userId, target)).config
+          : await options.legacyStore.getConfig(userId, provider)
+        if (config?.msGraphChatOnly === true) return { serverName: provider, tools: [] }
+      }
       if (provider && OFFICIAL_CONNECTOR_TOOLS[provider]) {
         return {
           serverName: provider,

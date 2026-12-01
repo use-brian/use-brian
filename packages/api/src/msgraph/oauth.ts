@@ -18,6 +18,7 @@
 export type MsGraphIdTokenClaims = {
   /** Entra tenant id (`tid`) the user signed in from. */
   tenantId?: string
+  objectId?: string
   /** Connected account address, for the "Connected: <email>" UI and instance label. */
   email?: string
 }
@@ -48,6 +49,7 @@ export function decodeMsGraphIdToken(idToken: string | undefined): MsGraphIdToke
   try {
     const claims = JSON.parse(base64UrlDecode(payload)) as {
       tid?: unknown
+      oid?: unknown
       email?: unknown
       preferred_username?: unknown
       upn?: unknown
@@ -56,7 +58,9 @@ export function decodeMsGraphIdToken(idToken: string | undefined): MsGraphIdToke
     const email = [claims.email, claims.preferred_username, claims.upn].find(
       (value): value is string => typeof value === 'string' && value.includes('@'),
     )
-    return { ...(tenantId ? { tenantId } : {}), ...(email ? { email } : {}) }
+    return { ...(tenantId ? { tenantId } : {}), ...(email ? { email } : {}),
+      ...(typeof claims.oid === 'string' && claims.oid ? { objectId: claims.oid } : {}),
+    }
   } catch {
     return {}
   }

@@ -205,6 +205,17 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
+  it('omits archive-only Teams accounts from agent tools after a transfer or a personal grant', async () => {
+    const f = fixture()
+    const archive = { provider: 'msgraph', config: { msGraphChatOnly: true } }
+    f.instances.push(instance({ ...archive, id: 'teams-team' }))
+    f.grants.push({ ...f.grants[0]!, id: 'teams-grant', connectorInstanceId: 'teams-user',
+      instance: instance({ ...archive, id: 'teams-user', scope: 'user', userId: MEMBER, workspaceId: null }) })
+    const catalog = await prepareCapabilityCatalog(catalogInput(f))
+    expect(catalog.admittedConnectorIds.has('msgraph')).toBe(false)
+    expect(catalog.descriptors.some(tool => tool.family === 'msgraph')).toBe(false)
+  })
+
   it('pins configured workspace archive sources per operation, audience and assistant enablement', async () => {
     const f = fixture()
     const whatsapp = (id: string, extra: Record<string, unknown> = {}) => instance({

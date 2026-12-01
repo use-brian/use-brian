@@ -394,7 +394,7 @@ describe('[COMP:msgraph/token] Microsoft Graph OAuth token manager', () => {
 
   it('survives a rotation through the real pack/unpack envelope', async () => {
     // Round-trips the way production does: unpack → refresh → pack.
-    let blob = packMsGraphTokens(staleTokens({ tenantId: 'contoso-tid' }))
+    let blob = packMsGraphTokens(staleTokens({ tenantId: 'contoso-tid', objectId: 'tenant-guest', chatOnly: true }))
     const store: MsGraphTokenStore = {
       getTokens: async () => unpackMsGraphTokens(blob),
       persistTokens: async (t) => {
@@ -409,6 +409,8 @@ describe('[COMP:msgraph/token] Microsoft Graph OAuth token manager', () => {
       accessToken: 'access_v2',
       refreshToken: 'refresh_v2',
       tenantId: 'contoso-tid',
+      objectId: 'tenant-guest',
+      chatOnly: true,
     })
   })
 

@@ -77,6 +77,7 @@ const env: OpenApiEnv = {
   JWT_SECRET,
   NODE_ENV: process.env.NODE_ENV || 'development',
   API_URL: process.env.API_URL || 'http://localhost:4000',
+  WEBHOOK_BASE_URL: process.env.WEBHOOK_BASE_URL,
   APP_URL: process.env.APP_URL || 'http://localhost:3003',
   CAMPAIGN_PUBLIC_ORIGIN: process.env.CAMPAIGN_PUBLIC_ORIGIN,
   CAMPAIGN_DKIM_DOMAIN: process.env.CAMPAIGN_DKIM_DOMAIN,

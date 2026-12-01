@@ -571,6 +571,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
   if (!onlyKnowledge && !workspaceId) {
     try {
       for (const row of await stores.connectorStore.list(connectorUserId)) {
+        if (row.connectorId === 'msgraph' && row.config?.msGraphChatOnly === true) continue
         if (!includesConnector(row.connectorId)) continue
         admitted.push({ lane: 'personal', instanceId: row.id, provider: row.connectorId, label: row.name, url: row.url,
           custom: row.custom, connected: row.connected, config: row.config ?? {}, updatedAt: row.updatedAt ?? null,
@@ -594,6 +595,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
     ])
     if (instances === null || grants === null) listingFailed = true
     for (const instance of instances ?? []) {
+      if (instance.provider === 'msgraph' && instance.config?.msGraphChatOnly === true) continue
       if (!includesConnector(instance.provider) || !exposureAllowed(instance)) continue
       // A snapshot: activation pins exactly what was admitted, whatever later happens to the listed object.
       admitted.push({ ...toInstanceRow(instance, 'workspace'), bindingKey: connectorBindingKey(instance), fingerprint: connectorBindingFingerprint(instance), binding: structuredClone(instance) })
@@ -601,6 +603,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
     const orderedGrants = [...(grants ?? [])].sort((a, b) => (a.instance.createdAt?.getTime() ?? 0) - (b.instance.createdAt?.getTime() ?? 0)
       || String(a.instance.id).localeCompare(String(b.instance.id)))
     for (const grant of orderedGrants) {
+      if (grant.instance.provider === 'msgraph' && grant.instance.config?.msGraphChatOnly === true) continue
       if (!includesConnector(grant.instance.provider) || !exposureAllowed(grant)) continue
       admitted.push({ ...toInstanceRow(grant.instance, 'grant', grant), bindingKey: connectorBindingKey(grant), fingerprint: connectorBindingFingerprint(grant), binding: structuredClone(grant) })
     }

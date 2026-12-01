@@ -242,6 +242,26 @@ export type McpConnector = {
   updatedAt: Date
 }
 
+/** Compare both the original packed grant and the encrypted row version. OAuth
+ * runs outside the transaction, so a reconnect can win either side of the read. */
+export async function rotateLiveMsGraphCredential(
+  key: Buffer | null, instanceId: string, previous: string, next: string, ownerUserId?: string,
+): Promise<boolean> {
+  if (!key) throw new Error('Cannot rotate Teams credentials without an encryption key')
+  const run = ownerUserId === undefined ? query : queryWithRLS.bind(null, ownerUserId)
+  const args = ownerUserId === undefined ? [instanceId] : [instanceId, ownerUserId]
+  const binding = `id=$1 AND provider='msgraph' AND connected AND (config->>'msGraphChatOnly') IS DISTINCT FROM 'true'
+    ${ownerUserId === undefined ? '' : "AND scope='user' AND user_id=$2"}`
+  const selected = await run(`SELECT credentials FROM connector_instance WHERE ${binding}`, args)
+  const original = selected.rows[0]?.credentials as Buffer | undefined
+  const envelope = original && normalizeStoredCredentials(decryptCredentials(original, key))
+  if (!original || envelope?.type !== 'oauth' || envelope.client_secret !== previous) return false
+  const encrypted = encryptCredentials({ ...envelope, client_secret: next }, key)
+  const result = await run(`UPDATE connector_instance SET credentials=$${args.length + 1}
+    WHERE ${binding} AND credentials=$${args.length + 2}`, [...args, encrypted, original])
+  return result.rowCount === 1
+}
+
 export type ConnectorStore = {
   list(userId: string): Promise<McpConnector[]>
 
@@ -266,7 +286,8 @@ export type ConnectorStore = {
 
   setConnected(userId: string, connectorId: string, connected: boolean): Promise<McpConnector | null>
 
-  getCredentials(userId: string, connectorId: string): Promise<OAuthCredentials | null>
+  getCredentials(userId: string, connectorId: string, instanceId?: string): Promise<OAuthCredentials | null>
+  rotateMsGraphCredentials(userId: string, instanceId: string, previous: string, next: string): Promise<boolean>
 
   /** System-level credential access (no RLS) for worker context. */
   getCredentialsSystem(userId: string, connectorId: string): Promise<OAuthCredentials | null>
@@ -283,7 +304,7 @@ export type ConnectorStore = {
   getConfig(userId: string, connectorId: string): Promise<Record<string, unknown>>
 
   /** Merge config keys into the connector's JSONB config. */
-  setConfig(userId: string, connectorId: string, config: Record<string, unknown>): Promise<void>
+  setConfig(userId: string, connectorId: string, config: Record<string, unknown>, fromGraphOAuth?: boolean): Promise<void>
 
   delete(userId: string, connectorId: string): Promise<boolean>
 }
@@ -307,11 +328,13 @@ const PUBLIC_COLS = `
 
 type ConnectorRow = McpConnector
 
-/** Actor-facing config accepts mailbox settings, while sync state is worker-owned. */
-export function editableConnectorConfigSql(parameter: string, provider = 'provider'): string {
+/** Preserve server-owned mailbox state and the Teams OAuth grant mode on settings edits. */
+export function editableConnectorConfigSql(parameter: string, provider = 'provider', fromGraphOAuth = false): string {
   const value = `${parameter}::jsonb`
   return `CASE WHEN ${provider} = 'imap' THEN
     CASE WHEN jsonb_typeof(${value}) = 'object' THEN ${value} - 'mailboxSync' ELSE '{}'::jsonb END
+    ${fromGraphOAuth ? '' : `WHEN ${provider} = 'msgraph' THEN
+    CASE WHEN jsonb_typeof(${value}) = 'object' THEN ${value} - 'msGraphChatOnly' ELSE '{}'::jsonb END`}
     ELSE ${value} END`
 }
 
@@ -425,14 +448,18 @@ export function createDbConnectorStore(encryptionKey: Buffer | null): ConnectorS
       return result.rows[0] ?? null
     },
 
-    async getCredentials(userId, connectorId) {
+    async rotateMsGraphCredentials(userId, instanceId, previous, next) {
+      return rotateLiveMsGraphCredential(encryptionKey, instanceId, previous, next, userId)
+    },
+
+    async getCredentials(userId, connectorId, instanceId) {
       const result = await queryWithRLS<{ credentials: Buffer | null }>(
         userId,
         `SELECT credentials FROM connector_instance
-         WHERE scope = 'user' AND user_id = $1 AND provider = $2 AND connected = true
+         WHERE scope = 'user' AND user_id = $1 AND provider = $2 AND connected = true${instanceId ? ' AND id=$3' : ''}
          ORDER BY created_at ASC
          LIMIT 1`,
-        [userId, connectorId],
+        instanceId ? [userId, connectorId, instanceId] : [userId, connectorId],
       )
       const row = result.rows[0]
       if (!row?.credentials || !encryptionKey) return null
@@ -480,11 +507,11 @@ export function createDbConnectorStore(encryptionKey: Buffer | null): ConnectorS
       return result.rows[0]?.config ?? {}
     },
 
-    async setConfig(userId, connectorId, config) {
+    async setConfig(userId, connectorId, config, fromGraphOAuth) {
       await queryWithRLS(
         userId,
         `UPDATE connector_instance
-           SET config = COALESCE(config, '{}') || (${editableConnectorConfigSql('$3')})
+           SET config = COALESCE(config, '{}') || (${editableConnectorConfigSql('$3', 'provider', fromGraphOAuth)})
          WHERE id = (
            SELECT id FROM connector_instance
            WHERE scope = 'user' AND user_id = $1 AND provider = $2

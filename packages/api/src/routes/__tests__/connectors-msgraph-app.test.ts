@@ -246,6 +246,39 @@ describe('[COMP:api/msgraph-app-credentials] code exchange', () => {
     expect(unpackMsGraphTokens(blob)).toMatchObject({ accessToken: 'at', refreshToken: 'rt', tenantId: 'tid-1' })
   })
 
+  it('exchanges chat-only consent and keeps the delegated tenant and user on the instance', async () => {
+    const tenant = 'c26f4d58-8163-4d95-a5fc-a2b1172f4aee'
+    const endpoint = stubTokenEndpoint({ ...tokenBody,
+      id_token: idToken({ tid: tenant, oid: 'guest-fixture' }),
+    })
+    const { app, createUserInstance } = makeApp({ workspaceApp: { clientId: 'c', clientSecret: 's', tenantId: 'organizations' } })
+    const res = await request(app).post(CALLBACK_PATH).send({
+      code: 'c', redirectUri: REDIRECT, workspaceId: WS, chatOnly: true, createNew: true, archiveTenantId: tenant,
+    })
+    expect(res.status).toBe(200)
+    expect(endpoint.mock.calls[0]![0]).toBe(`https://login.microsoftonline.com/${tenant}/oauth2/v2.0/token`)
+    const form = (endpoint.mock.calls[0]![1] as { body: URLSearchParams }).body
+    expect(form.get('scope')?.split(' ')).toEqual(['openid', 'profile', 'email', 'offline_access', 'Chat.Read'])
+    const saved = createUserInstance.mock.calls[0]![0] as { credentials: { client_secret: string } }
+    expect(saved).toMatchObject({ config: { msGraphChatOnly: true } })
+    expect(unpackMsGraphTokens(saved.credentials.client_secret)).toMatchObject({
+      tenantId: tenant, objectId: 'guest-fixture', chatOnly: true,
+    })
+  })
+
+  it('keeps an app-pinned tenant authoritative and rejects a malformed guest tenant', async () => {
+    const pinned = 'bc8d1059-2a28-47bb-b159-4eff1fc3b775'
+    const endpoint = stubTokenEndpoint({ ...tokenBody, id_token: idToken({ tid: pinned, oid: 'guest' }) })
+    const { app } = makeApp({ workspaceApp: { clientId: 'c', clientSecret: 's', tenantId: pinned } })
+    const input = { code: 'c', redirectUri: REDIRECT, workspaceId: WS, chatOnly: true, createNew: true }
+    expect((await request(app).post(CALLBACK_PATH).send({ ...input, archiveTenantId: '../other' })).status).toBe(400)
+    expect(endpoint).not.toHaveBeenCalled()
+    expect((await request(app).post(CALLBACK_PATH).send({ ...input, archiveTenantId: WS })).status).toBe(200)
+    expect(endpoint.mock.calls[0]![0]).toBe(`https://login.microsoftonline.com/${pinned}/oauth2/v2.0/token`)
+    stubTokenEndpoint({ ...tokenBody, id_token: idToken({ tid: WS, oid: 'guest' }) })
+    expect((await request(app).post(CALLBACK_PATH).send(input)).status).toBe(409)
+  })
+
   it('does NOT pin a deployment app into the envelope', async () => {
     process.env.MSGRAPH_CLIENT_ID = 'env-client'
     process.env.MSGRAPH_CLIENT_SECRET = 'env-secret'
