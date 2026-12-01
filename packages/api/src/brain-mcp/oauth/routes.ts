@@ -65,7 +65,7 @@ export type OAuthRoutesOptions = {
     applicationId: string
     audience?: 'application' | 'service'
     authorize(clientId: string, redirectUri: string): Promise<{ revision: string } | null>
-    choices(userId: string, request: OAuthConsentRequest): Promise<{ workspaces: Array<{ id: string; name: string }>; application: unknown } | null>
+    choices(userId: string, request: OAuthConsentRequest): Promise<{ workspaces: Array<{ id: string; name: string; iconUrl: string | null; iconSeed: number }>; application: unknown } | null>
     issue(params: { userId: string; workspaceId: string; request: OAuthConsentRequest; review: string; scope: OAuthScope }): Promise<{ codePlaintext: string } | { error: 'application_not_qualified' } | null>
   }
 }
@@ -283,9 +283,14 @@ export function oauthRoutes(opts: OAuthRoutesOptions): Router {
       return
     }
     if (opts.applicationConsent) {
-      const choices = await opts.applicationConsent.choices(userId, consentReq)
-      if (!choices) { res.status(403).json({ error: 'application_access_unavailable' }); return }
-      res.json({ clientName: client.clientName, clientUri: client.clientUri, scope: consentReq.scope, ...choices })
+      const [choices, accountResult] = await Promise.all([
+        opts.applicationConsent.choices(userId, consentReq),
+        queryWithRLS<{ id: string; name: string | null; email: string | null; avatarUrl: string | null }>(
+          userId, 'SELECT id, name, email, avatar_url AS "avatarUrl" FROM users WHERE id=$1', [userId]),
+      ])
+      const account = accountResult.rows[0]
+      if (!choices || !account) { res.status(403).json({ error: 'application_access_unavailable' }); return }
+      res.json({ clientName: client.clientName, clientUri: client.clientUri, scope: consentReq.scope, ...choices, account })
       return
     }
     // Workspaces the user can grant against — must be owner/admin to issue

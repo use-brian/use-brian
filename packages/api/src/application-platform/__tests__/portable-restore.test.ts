@@ -221,7 +221,8 @@ describe('[COMP:api/portable-restore] recording authority epochs',()=>{
 })
 
 describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
- it('authenticates the workspace-file Page guard and preserves the personal Page predecessor', { timeout: 15_000 }, async()=>{
+ // Both release profiles reconstruct and validate their full verifier SQL.
+ it('authenticates the workspace-file Page guard and preserves the personal Page predecessor', { timeout: 30_000 }, async()=>{
   const {migration}=await import(new URL('installation-authentication-8363.mjs',directory).href)
   const previous='8362_personal_page_publication.sql'
   const releases=await import(new URL('installation-release.mjs',directory).href)

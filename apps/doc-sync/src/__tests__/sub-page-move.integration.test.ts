@@ -6,7 +6,7 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { HocuspocusProvider, HocuspocusProviderWebsocket } from '@hocuspocus/provider'
-import { afterAll, expect, it } from 'vitest'
+import { afterAll, expect, it, onTestFinished } from 'vitest'
 import { WebSocket } from 'ws'
 import { createPersonalWebSession } from '@use-brian/api/db/sessions.js'
 import { resolveSessionTitleAuthority } from '@use-brian/api/routes/session-title-authority.js'
@@ -27,35 +27,26 @@ await assertLocalFixture()
 const pool = getPool()
 afterAll(async () => { await getAppPool().end(); await pool.end() })
 
-async function seedMoveFixture() {
-  const { rows: [role] } = await getAppPool().query<{ superuser: boolean; bypass: boolean; owns: boolean }>(`
+it('moves twelve legacy bullets through the live HTTP service and an open editor, then reconciles a retry', async () => {
+  const [role] = (await getAppPool().query<{ superuser: boolean; bypass: boolean; owns: boolean }>(`
     SELECT r.rolsuper AS superuser, r.rolbypassrls AS bypass, c.relowner=r.oid AS owns
-    FROM pg_roles r JOIN pg_class c ON c.oid='memories'::regclass WHERE r.rolname=current_user
-  `)
+    FROM pg_roles r JOIN pg_class c ON c.oid='saved_views'::regclass
+    WHERE r.rolname=current_user
+  `)).rows
   if (!role || role.superuser || role.bypass || role.owns) {
-    throw new Error('Sub-page move fixture requires a non-owner non-bypass application role')
+    throw new Error('Subpage move fixture requires a non-owner non-bypass application role')
   }
   const workspaceId = randomUUID(), ownerId = randomUUID(), userId = randomUUID(), assistantId = randomUUID()
-  for (const id of [ownerId, userId]) {
-    await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)', [id])
-  }
-  await pool.query("INSERT INTO workspaces(id,name,owner_user_id,department_read_v2) VALUES($1,'Sub-page move fixture',$2,false)", [workspaceId, ownerId])
+  onTestFinished(async () => {
+    await pool.query('DELETE FROM workspaces WHERE id=$1', [workspaceId])
+    await pool.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [[ownerId, userId]])
+  })
+  await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text),($2::uuid,$2::text)', [ownerId, userId])
+  await pool.query("INSERT INTO workspaces(id,name,owner_user_id,department_read_v2) VALUES($1,'Subpage move fixture',$2,false)", [workspaceId, ownerId])
   await pool.query(`INSERT INTO workspace_members(workspace_id,user_id,role,clearance)
     VALUES($1,$2,'owner','confidential'),($1,$3,'member','internal')`, [workspaceId, ownerId, userId])
   await pool.query(`INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance)
-    VALUES($1,'Move fixture assistant',$2,$3,'primary','internal')`, [assistantId, ownerId, workspaceId])
-  return {
-    workspaceId, userId, assistantId,
-    async cleanup() {
-      await pool.query('DELETE FROM workspaces WHERE id=$1', [workspaceId])
-      await pool.query('DELETE FROM users WHERE id=ANY($1::uuid[])', [[ownerId, userId]])
-    },
-  }
-}
-
-it('moves twelve legacy bullets through the live HTTP service and an open editor, then reconciles a retry', async () => {
-  const fixture = await seedMoveFixture()
-  const { workspaceId, userId, assistantId } = fixture
+    VALUES($1,'Fixture assistant',$2,$3,'primary','internal')`, [assistantId, ownerId, workspaceId])
   const session = await authSessionStore.create(userId, { deviceLabel:'Test editor', userAgent:null, ipAddress:null })
   if (!session) throw new Error('Test editor authentication unavailable')
   const claims = { userId,sessionId:session.id,authVersion:session.authVersion }
@@ -117,6 +108,5 @@ it('moves twelve legacy bullets through the live HTTP service and an open editor
     socket.destroy()
     service.kill('SIGTERM')
     await exited
-    await fixture.cleanup()
   }
 })
