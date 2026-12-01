@@ -103,8 +103,8 @@ into Use Brian itself.
    of a deployed app-web and API, set `GOOGLE_CLIENT_ID` and
    `GOOGLE_CLIENT_SECRET` from that same client. Behind a proxy or tunnel,
    set `AUTHED_APP_URL=https://brian.example.com` on **app-web** to the exact
-   browser-facing origin. For single-user OSS, also set `APP_URL` to the same
-   origin for local-owner sign-in. These URLs do not change the listen port.
+   browser-facing origin. For single-user OSS, set `APP_URL` to the same
+   origin for the local launcher and API. These URLs do not change the listen port.
    Keep your proxy's access controls in place and route the Google callback
    to app-web, not the API. A standalone image does not run the local launcher;
    pass the settings to the deployed services and recreate them.
@@ -117,6 +117,14 @@ on its intended origin and restart consent. If it points to the correct public
 origin but the subsequent redirect goes to `localhost`, check the app-web
 runtime `AUTHED_APP_URL` (or the OSS `APP_URL` fallback). `APP_DOMAIN` alone
 classifies the hostname; it does not set the OAuth origin.
+
+Notion, Fathom, and Microsoft Graph use the same public app origin for both
+consent and token exchange. Register their matching paths with each provider:
+`/api/auth/callback/notion`, `/api/auth/callback/fathom`, and
+`/api/auth/callback/msgraph`. Shopify uses the public app origin for the
+return to Studio; its callback path is `/api/auth/callback/shopify`. For
+reviewed Shopify setup, configure the API's `AUTHED_APP_URL` as well, since the
+API supplies that flow's consent URL.
 
 ## Channels
 

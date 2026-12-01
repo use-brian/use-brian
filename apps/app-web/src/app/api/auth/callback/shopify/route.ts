@@ -14,6 +14,7 @@ import {
   type ShopifyTokenResponse,
 } from "@/lib/shopify-oauth";
 import { normalizeShopifyShopDomain } from "@/lib/shopify-domain";
+import { publicAppUrl } from "@/lib/primary-auth";
 // SERVER-side hop to the API — must be INTERNAL_API_URL, never the browser's
 // runtime public API URL. It is empty in development so the
 // browser goes through the /api rewrite; a Route Handler runs in Node, where a
@@ -60,13 +61,14 @@ const SHOPIFY_API_VERSION = "2026-04";
  */
 export async function GET(request: Request) {
   const url = new URL(request.url);
+  const returnOrigin = publicAppUrl(url).origin;
   const code = url.searchParams.get("code");
   const stateRaw = url.searchParams.get("state") ?? ""; // "shopify[:add]:<workspaceId>:<nonce>"
   const pending=parseShopifySetupState(stateRaw);
   if(pending){
     const store=await cookies(),binding=readSetupCookie(store.get(SHOPIFY_SETUP_COOKIE)?.value??'');
-    if(!binding||binding.id!==pending.id||!verifyConnectorState({stateNonce:pending.nonce,cookieNonce:binding.nonce}))return NextResponse.redirect(new URL('/teams',request.url));
-    const destination=new URL(`/w/${binding.workspaceId}/studio/connectors`,request.url);
+    if(!binding||binding.id!==pending.id||!verifyConnectorState({stateNonce:pending.nonce,cookieNonce:binding.nonce}))return NextResponse.redirect(new URL('/teams',returnOrigin));
+    const destination=new URL(`/w/${binding.workspaceId}/studio/connectors`,returnOrigin);
     destination.searchParams.set('shopifySetup',pending.id);
     const token=store.get('access_token')?.value;
     // Never replay the exchange automatically after an uncertain response.
@@ -87,7 +89,7 @@ export async function GET(request: Request) {
 
   if (error || !code || !validIntent || !shopDomain) {
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "consent_denied" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "consent_denied" }), returnOrigin),
     );
   }
 
@@ -99,13 +101,13 @@ export async function GET(request: Request) {
   const cookieNonce = cookieStore.get(CONNECTOR_OAUTH_STATE_COOKIE)?.value;
   if (!verifyConnectorState({ stateNonce: nonce, cookieNonce })) {
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "invalid_state" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "invalid_state" }), returnOrigin),
     );
   }
 
   const accessTokenCookie = cookieStore.get("access_token")?.value;
   if (!accessTokenCookie) {
-    return NextResponse.redirect(new URL("/login", request.url));
+    return NextResponse.redirect(new URL("/login", returnOrigin));
   }
 
   // BYO path (the live one): the instance already holds the MERCHANT's app
@@ -132,7 +134,7 @@ export async function GET(request: Request) {
             connectorsPath(workspaceId, {
               error: detail.error === "invalid_hmac" ? "invalid_state" : "store_failed",
             }),
-            request.url,
+            returnOrigin,
           ),
         );
       }
@@ -140,13 +142,13 @@ export async function GET(request: Request) {
       return NextResponse.redirect(
         new URL(
           connectorsPath(workspaceId, { connected: "shopify", instance: stored.connectorInstanceId ?? instanceId }),
-          request.url,
+          returnOrigin,
         ),
       );
     } catch (err) {
       console.error("[shopify] oauth-callback hop failed:", err);
       return NextResponse.redirect(
-        new URL(connectorsPath(workspaceId, { error: "unexpected" }), request.url),
+        new URL(connectorsPath(workspaceId, { error: "unexpected" }), returnOrigin),
       );
     }
   }
@@ -156,14 +158,14 @@ export async function GET(request: Request) {
   if (!SHOPIFY_CLIENT_ID || !SHOPIFY_CLIENT_SECRET) {
     console.error("[shopify] callback hit with no instanceId and no app credentials configured");
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "unexpected" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "unexpected" }), returnOrigin),
     );
   }
 
   // Shopify's own signature over the callback query — the second gate.
   if (!verifyShopifyCallbackHmac(url.searchParams, SHOPIFY_CLIENT_SECRET)) {
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "invalid_state" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "invalid_state" }), returnOrigin),
     );
   }
 
@@ -183,7 +185,7 @@ export async function GET(request: Request) {
     if (!tokenRes.ok) {
       console.error("[shopify] token exchange failed:", await tokenRes.text());
       return NextResponse.redirect(
-        new URL(connectorsPath(workspaceId, { error: "token_exchange_failed" }), request.url),
+        new URL(connectorsPath(workspaceId, { error: "token_exchange_failed" }), returnOrigin),
       );
     }
 
@@ -197,7 +199,7 @@ export async function GET(request: Request) {
     if (!classified) {
       console.error("[shopify] incomplete token response");
       return NextResponse.redirect(
-        new URL(connectorsPath(workspaceId, { error: "no_access_token" }), request.url),
+        new URL(connectorsPath(workspaceId, { error: "no_access_token" }), returnOrigin),
       );
     }
 
@@ -259,7 +261,7 @@ export async function GET(request: Request) {
     if (!storeRes.ok) {
       console.error("[shopify] store credentials failed:", await storeRes.text());
       return NextResponse.redirect(
-        new URL(connectorsPath(workspaceId, { error: "store_failed" }), request.url),
+        new URL(connectorsPath(workspaceId, { error: "store_failed" }), returnOrigin),
       );
     }
 
@@ -273,13 +275,13 @@ export async function GET(request: Request) {
           connected: "shopify",
           instance: stored.connectorInstanceId,
         }),
-        request.url,
+        returnOrigin,
       ),
     );
   } catch (err) {
     console.error("[shopify] callback error:", err);
     return NextResponse.redirect(
-      new URL(connectorsPath(workspaceId, { error: "unexpected" }), request.url),
+      new URL(connectorsPath(workspaceId, { error: "unexpected" }), returnOrigin),
     );
   }
 }
