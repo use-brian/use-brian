@@ -2916,10 +2916,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(response.status).toBe(200)
         const terminal = await vi.waitFor(async () => {
           const { rows: [active] } = await pool.query(`SELECT status,turn_lease_token,
-            EXISTS(SELECT 1 FROM session_messages WHERE session_id=$1 AND channel_message_id=$2) AS seen
-            FROM sessions WHERE id=$1`, [session.id, String(incomingId)])
+            EXISTS(SELECT 1 FROM session_messages WHERE session_id=$1 AND channel_message_id=$2) AS seen,
+            EXISTS(SELECT 1 FROM session_messages WHERE session_id=$1 AND channel_message_id=$3 AND role='assistant') AS received_reply
+            FROM sessions WHERE id=$1`, [session.id, String(incomingId), telegramReceipt ?? null])
           expect(active).toMatchObject({ turn_lease_token: null, seen: true })
           expect(active.status).not.toBe('running')
+          // Telegram can record the input before the model turn acquires its lease.
+          if (active.status === 'idle') expect(active.received_reply).toBe(true)
           return active
         }, { timeout: 15_000, interval: 100 })
         if (terminal.status !== 'idle') {
