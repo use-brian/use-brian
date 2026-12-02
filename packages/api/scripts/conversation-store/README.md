@@ -275,11 +275,16 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (842 entries, `8366_workflow_schedule_review_firing_rows.sql`).
+head (844 entries, `8368_recent_native_dialogue.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8366 classification successor; it never adopts
+roster through the registered 8368 classification successor; it never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
+
+Migrations 8367 and 8368 authenticate the original and bounded private transcript
+overloads and the bounded native dialogue functions, respectively. Their
+catalogs pin installed definitions, owners, and execute grants. Both extend the
+ledger with the existing table and trigger classifications.
 
 Migration 8366 authenticates the workflow firing-row retirement function and
 its trigger. Restore suspends the trigger while replaying workflow rows. The
