@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Account SDK (app-web) — profile name + avatar.
@@ -48,11 +49,7 @@ export function planProfileRefresh(
 
 /** Update the user's display name. Resolves `true` on success. */
 export async function updateDisplayName(name: string): Promise<boolean> {
-  const res = await authFetch(`${API_URL}/api/account/profile`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
+  const res = await authFetch(`${API_URL}/api/account/profile`, jsonRequest("PATCH", { name }));
   return res.ok;
 }
 
@@ -302,11 +299,7 @@ export async function createWechatLinkCode(
   channelId: string,
 ): Promise<WechatLinkCodeResult> {
   try {
-    const res = await authFetch(`${API_URL}/api/account/wechat/link-code`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId, channelId }),
-    });
+    const res = await authFetch(`${API_URL}/api/account/wechat/link-code`, jsonRequest("POST", { workspaceId, channelId }));
     if (res.ok) return { ok: true, ...((await res.json()) as { code: string; expiresAt: string; channelName: string | null }) };
     if (res.status === 503) return { ok: false, reason: "unavailable" };
     const data = (await res.json().catch(() => ({}))) as { code?: string };

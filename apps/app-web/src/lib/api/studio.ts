@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Studio SDK (app-web).
@@ -113,11 +114,7 @@ export async function createAssistant(
   const hasCharter = charter && Object.values(charter).some((v) => v && v.trim());
   const res = await authFetch(
     `${API_URL}/api/workspaces/${workspaceId}/assistants`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, ...(hasCharter ? { charter } : {}), ...(placementDepartmentId ? { placementDepartmentId } : {}) }),
-    },
+    jsonRequest("POST", { name, ...(hasCharter ? { charter } : {}), ...(placementDepartmentId ? { placementDepartmentId } : {}) }),
   );
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as {

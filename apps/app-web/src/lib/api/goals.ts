@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * SDK for the read-only Goals board (app-web).
@@ -161,11 +162,7 @@ export async function updateGoalContext(
   goalId: string,
   context: { contextGroupId: string | null; contextProjectId: string | null },
 ): Promise<GoalActionResult> {
-  const res = await authFetch(`${API_URL}/api/goals/${encodeURIComponent(goalId)}/context`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(context),
-  });
+  const res = await authFetch(`${API_URL}/api/goals/${encodeURIComponent(goalId)}/context`, jsonRequest("PUT", context));
   const data = (await res.json().catch(() => ({}))) as {
     ok?: boolean;
     goal?: GoalRow;
@@ -190,11 +187,7 @@ async function goalAction(
   action: "confirm" | "work" | "abandon" | "outcome",
   body: unknown,
 ): Promise<GoalActionResult> {
-  const res = await authFetch(`${API_URL}/api/goals/${encodeURIComponent(goalId)}/${action}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const res = await authFetch(`${API_URL}/api/goals/${encodeURIComponent(goalId)}/${action}`, jsonRequest("POST", body));
   const data = (await res.json().catch(() => ({}))) as {
     ok?: boolean;
     goal?: GoalRow;

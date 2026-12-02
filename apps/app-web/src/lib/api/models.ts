@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * SDK for the model selection surfaces (model-registry.md L10/L15):
@@ -128,11 +129,7 @@ export async function setWorkspaceModelRoute(
   tier: WorkspaceModelRoute["tier"],
   target: { modelAlias: string } | { profileId: string },
 ): Promise<WorkspaceModelRoute> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/model-routes/${tier}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(target),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/model-routes/${tier}`, jsonRequest("PUT", target));
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `model route update failed (${res.status})`);
@@ -157,11 +154,7 @@ export async function setWorkspaceDecisionRouting(
     | { mode: "shadow"; modelAlias: string; shadowSampleRate?: 0.1 | 1 }
     | { mode: "hybrid" | "classifier_first"; modelAlias: string },
 ): Promise<WorkspaceDecisionRoutingSetting> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/decision-routing`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(target),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/decision-routing`, jsonRequest("PUT", target));
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `decision route update failed (${res.status})`);
@@ -176,11 +169,7 @@ export async function fetchMeteredEstimate(
   modelAlias: string,
   toolRounds: number,
 ): Promise<MeteredEstimate | null> {
-  const res = await authFetch(`${API_URL}/api/models/metered-estimate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId, modelAlias, toolRounds }),
-  });
+  const res = await authFetch(`${API_URL}/api/models/metered-estimate`, jsonRequest("POST", { workspaceId, modelAlias, toolRounds }));
   if (!res.ok) throw new Error(`estimate failed (${res.status})`);
   return ((await res.json()) as { estimate: MeteredEstimate | null }).estimate;
 }
@@ -189,11 +178,7 @@ export async function createMeteredProfile(
   workspaceId: string,
   params: { name: string; modelAlias: string; toolRounds: number; thinking?: boolean | null },
 ): Promise<MeteredProfile> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/metered-profiles`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/metered-profiles`, jsonRequest("POST", params));
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `profile create failed (${res.status})`);
@@ -206,11 +191,7 @@ export async function updateMeteredProfile(
   id: string,
   params: { name?: string; toolRounds?: number; thinking?: boolean | null },
 ): Promise<MeteredProfile> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/metered-profiles/${id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/metered-profiles/${id}`, jsonRequest("PATCH", params));
   if (!res.ok) throw new Error(`profile update failed (${res.status})`);
   return ((await res.json()) as { profile: MeteredProfile }).profile;
 }
@@ -227,11 +208,7 @@ export async function setWorkspaceModelDefault(
   modelClass: WorkspaceModelDefault["modelClass"],
   target: { modelAlias: string } | { meteredProfileId: string },
 ): Promise<WorkspaceModelDefault> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/model-defaults/${modelClass}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(target),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/model-defaults/${modelClass}`, jsonRequest("PUT", target));
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `default update failed (${res.status})`);

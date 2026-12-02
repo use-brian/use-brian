@@ -10,6 +10,7 @@
  * [COMP:app-web/studio-channels]
  */
 
+import { jsonRequest } from "./_json-request";
 import { authFetch } from "@/lib/auth-fetch";
 import { API_URL } from "@/lib/api/channels";
 
@@ -60,11 +61,7 @@ export async function createEmailInbox(params: {
   assistantId: string;
   displayName?: string;
 }): Promise<{ channelId: string; address: string }> {
-  const res = await authFetch(`${API_URL}/api/email-inboxes`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  const res = await authFetch(`${API_URL}/api/email-inboxes`, jsonRequest("POST", params));
   const data = (await res.json().catch(() => ({}))) as {
     channelId?: string;
     address?: string;
@@ -81,11 +78,7 @@ export async function connectEmailDomain(params: {
   workspaceId: string;
   domain: string;
 }): Promise<EmailDomainSummary> {
-  const res = await authFetch(`${API_URL}/api/email-inboxes/domains`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  const res = await authFetch(`${API_URL}/api/email-inboxes/domains`, jsonRequest("POST", params));
   const data = (await res.json().catch(() => ({}))) as Partial<EmailDomainSummary> & {
     error?: string;
   };
@@ -102,11 +95,7 @@ export async function verifyEmailDomain(params: {
 }): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/email-inboxes/domains/${encodeURIComponent(params.domainId)}/verify`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId: params.workspaceId }),
-    },
+    jsonRequest("POST", { workspaceId: params.workspaceId }),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -141,11 +130,7 @@ export async function updateEmailInbox(params: {
   const { channelId, ...body } = params;
   const res = await authFetch(
     `${API_URL}/api/email-inboxes/${encodeURIComponent(channelId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonRequest("PATCH", body),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };

@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Tasks operator-surface SDK — the flat task list behind `/w/[id]/tasks`
@@ -160,11 +161,7 @@ export async function bulkTasks(
 ): Promise<BulkTasksResult | { ok: false; error: string }> {
   const res = await authFetch(
     `${API_URL}/api/brain-inbox/${encodeURIComponent(workspaceId)}/tasks/bulk`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonRequest("POST", body),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };

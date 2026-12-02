@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Usage SDK (app-web) — workspace credit allowance.
@@ -73,14 +74,10 @@ export async function reconcileBillingCheckout(
   workspaceId: string,
   sessionId?: string | null,
 ): Promise<BillingCheckoutReconcileResponse | null> {
-  const res = await authFetch(`${API_URL}/api/billing/checkout/reconcile`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      workspace_id: workspaceId,
-      ...(sessionId ? { session_id: sessionId } : {}),
-    }),
-  });
+  const res = await authFetch(`${API_URL}/api/billing/checkout/reconcile`, jsonRequest("POST", {
+    workspace_id: workspaceId,
+    ...(sessionId ? { session_id: sessionId } : {}),
+  }));
   if (!res.ok) return null;
   return (await res.json()) as BillingCheckoutReconcileResponse;
 }
@@ -94,11 +91,7 @@ export async function reconcileBillingCheckout(
 export async function startExtraUsageCheckout(
   workspaceId: string,
 ): Promise<{ url: string } | { error: string }> {
-  const res = await authFetch(`${API_URL}/api/billing/extra-usage/checkout`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspace_id: workspaceId }),
-  });
+  const res = await authFetch(`${API_URL}/api/billing/extra-usage/checkout`, jsonRequest("POST", { workspace_id: workspaceId }));
   const data = (await res.json().catch(() => ({}))) as {
     url?: string;
     error?: string;

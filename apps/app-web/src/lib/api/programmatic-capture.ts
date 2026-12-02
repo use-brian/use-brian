@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { authFetch } from "@/lib/auth-fetch";
 
@@ -65,11 +66,7 @@ export async function createCaptureProfile(
   workspaceId: string,
   input: { name: string; partitionBy: CapturePartition; enabled: boolean; processingMode?: "extract" | "archive_only"; destination?: {kind:"department";departmentId:string;projectId?:string} },
 ): Promise<CaptureProfile> {
-  const data = await expectJson<{ profile: CaptureProfile }>(await authFetch(base(workspaceId), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  }));
+  const data = await expectJson<{ profile: CaptureProfile }>(await authFetch(base(workspaceId), jsonRequest("POST", input)));
   return data.profile;
 }
 
@@ -79,16 +76,12 @@ export async function updateCaptureProfile(
 ): Promise<CaptureProfile> {
   const data = await expectJson<{ profile: CaptureProfile }>(await authFetch(
     `${base(workspaceId)}/${encodeURIComponent(profile.id)}`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: profile.name,
-        partitionBy: profile.partitionBy,
-        enabled: profile.enabled,
-        processingMode: profile.processingMode,
-      }),
-    },
+    jsonRequest("PUT", {
+      name: profile.name,
+      partitionBy: profile.partitionBy,
+      enabled: profile.enabled,
+      processingMode: profile.processingMode,
+    }),
   ));
   return data.profile;
 }
@@ -105,11 +98,7 @@ export async function addCaptureRule(
 ): Promise<CaptureRule> {
   const data = await expectJson<{ rule: CaptureRule }>(await authFetch(
     `${base(workspaceId)}/${encodeURIComponent(profileId)}/rules`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(rule),
-    },
+    jsonRequest("POST", rule),
   ));
   return data.rule;
 }
@@ -133,11 +122,7 @@ export async function setAssistantCaptureProfile(
 ): Promise<void> {
   const res = await authFetch(
     `${base(workspaceId)}/assistants/${encodeURIComponent(assistantId)}/default`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profileId }),
-    },
+    jsonRequest("PUT", { profileId }),
   );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };

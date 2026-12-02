@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * OAuth authorizations client (app-web) — Studio Programmatic Access
@@ -63,11 +64,7 @@ export async function updateOAuthCaptureBinding(
   assistantId: string | null,
   profileId: string | null,
 ): Promise<void> {
-  const res = await authFetch(`${base(workspaceId)}/${encodeURIComponent(id)}/capture`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ assistantId, profileId }),
-  });
+  const res = await authFetch(`${base(workspaceId)}/${encodeURIComponent(id)}/capture`, jsonRequest("PUT", { assistantId, profileId }));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `HTTP ${res.status}`);

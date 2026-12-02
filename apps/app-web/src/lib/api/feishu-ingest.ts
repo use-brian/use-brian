@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /** Feishu/Lark observed-group passive-ingest controls. */
 
@@ -35,11 +36,7 @@ async function setFeishuGroupIngest(
 ): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/ingest/sources/${encodeURIComponent(instanceId)}/feishu/groups/${action}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chatId }),
-    },
+    jsonRequest("POST", { chatId }),
   );
   if (!res.ok) throw new Error(`Failed to ${action} Feishu group (${res.status})`);
 }

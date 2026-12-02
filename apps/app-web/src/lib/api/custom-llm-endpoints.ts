@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { authFetch } from "@/lib/auth-fetch";
 
@@ -95,11 +96,7 @@ export async function createCustomLlmEndpoint(
   workspaceId: string,
   input: CustomLlmEndpointInput,
 ): Promise<CustomLlmEndpoint> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints`, jsonRequest("POST", input));
   if (res.status === 404) throw new CustomLlmEndpointsUnavailableError();
   if (!res.ok) throw await responseError(res, `endpoint create failed (${res.status})`);
   return ((await res.json()) as { endpoint: CustomLlmEndpoint }).endpoint;
@@ -110,11 +107,7 @@ export async function createCustomLlmProfile(
   endpointId: string,
   input: CustomLlmProfileInput,
 ): Promise<CustomLlmProfile> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/profiles`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/profiles`, jsonRequest("POST", input));
   if (!res.ok) throw await responseError(res, `profile create failed (${res.status})`);
   return ((await res.json()) as { profile: CustomLlmProfile }).profile;
 }
@@ -125,11 +118,7 @@ export async function updateCustomLlmProfile(
   profileId: string,
   input: CustomLlmProfileInput,
 ): Promise<CustomLlmProfile> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/profiles/${profileId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/profiles/${profileId}`, jsonRequest("PATCH", input));
   if (!res.ok) throw await responseError(res, `profile update failed (${res.status})`);
   return ((await res.json()) as { profile: CustomLlmProfile }).profile;
 }
@@ -157,11 +146,7 @@ export async function setCustomLlmFallbackPolicy(
   endpointId: string,
   fallbackToDefaultOnFailure: boolean,
 ): Promise<CustomLlmEndpoint> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/fallback`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fallbackToDefaultOnFailure }),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/fallback`, jsonRequest("PATCH", { fallbackToDefaultOnFailure }));
   if (!res.ok) throw await responseError(res, `fallback update failed (${res.status})`);
   return ((await res.json()) as { endpoint: CustomLlmEndpoint }).endpoint;
 }
@@ -171,11 +156,7 @@ export async function setCustomLlmTierDefault(
   tier: CustomLlmTier,
   profileId: string,
 ): Promise<CustomLlmTierDefault> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/tiers/${tier}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ profileId }),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/tiers/${tier}`, jsonRequest("PUT", { profileId }));
   if (!res.ok) throw await responseError(res, `tier update failed (${res.status})`);
   return ((await res.json()) as { tierDefault: CustomLlmTierDefault }).tierDefault;
 }

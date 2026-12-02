@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Workspace detail API client (app-web).
@@ -169,11 +170,7 @@ export async function transferWorkspaceOwnership(
 ): Promise<void> {
   const res = await authFetch(
     `${apiUrl}/api/workspaces/${encodeURIComponent(workspaceId)}/transfer-ownership`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ newOwnerUserId }),
-    },
+    jsonRequest("POST", { newOwnerUserId }),
   );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
@@ -194,11 +191,7 @@ export async function setWorkspaceDefaultBlueprint(
   workspaceId: string,
   templateId: string | null,
 ): Promise<WorkspaceDefaultBlueprint> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ defaultRecordingBlueprintId: templateId }),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}`, jsonRequest("PATCH", { defaultRecordingBlueprintId: templateId }));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new WorkspaceApiError(body.error ?? "Could not update the workspace", res.status);
@@ -223,11 +216,7 @@ export async function setWorkspaceTranscriptionScript(
   workspaceId: string,
   script: ChineseScriptPref | null,
 ): Promise<ChineseScriptPref | null> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ transcriptionPrefs: { chineseScript: script } }),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}`, jsonRequest("PATCH", { transcriptionPrefs: { chineseScript: script } }));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new WorkspaceApiError(body.error ?? "Could not update the workspace", res.status);
@@ -252,11 +241,7 @@ export async function setWorkspaceInboxRetention(
   workspaceId: string,
   days: number | null,
 ): Promise<number | null> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ inboxRetentionDays: days }),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}`, jsonRequest("PATCH", { inboxRetentionDays: days }));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new WorkspaceApiError(body.error ?? "Could not update the workspace", res.status);
@@ -299,11 +284,7 @@ export async function setWorkspaceHomeApps(
   workspaceId: string,
   homeApps: readonly HomeAppEntry[],
 ): Promise<HomeAppEntry[]> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ homeApps }),
-  });
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}`, jsonRequest("PATCH", { homeApps }));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new WorkspaceApiError(body.error ?? "Could not update the workspace", res.status);

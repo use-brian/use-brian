@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Local OSS ChatGPT-subscription API client.
@@ -74,11 +75,7 @@ export function startCodexDeviceLogin(): Promise<DeviceCodeLogin> {
 }
 
 export function cancelCodexLogin(loginId: string): Promise<{ ok: true }> {
-  return json<{ ok: true }>("/login/cancel", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ loginId }),
-  });
+  return json<{ ok: true }>("/login/cancel", jsonRequest("POST", { loginId }));
 }
 
 export function disconnectCodex(): Promise<{ ok: true }> {
@@ -88,9 +85,5 @@ export function disconnectCodex(): Promise<{ ok: true }> {
 export function setPreferredProvider(
   preferredProvider: CodexPreferredProvider,
 ): Promise<{ preferredProvider: CodexPreferredProvider }> {
-  return json<{ preferredProvider: CodexPreferredProvider }>("/preference", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ preferredProvider }),
-  });
+  return json<{ preferredProvider: CodexPreferredProvider }>("/preference", jsonRequest("PUT", { preferredProvider }));
 }

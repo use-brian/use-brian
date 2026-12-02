@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * SDK for the Workflow builder UI (app-web).
@@ -503,11 +504,7 @@ export async function listWorkflows(
 export async function restoreWorkflow(workflowId: string): Promise<boolean> {
   const res = await authFetch(
     `${API_URL}/api/workflows/${encodeURIComponent(workflowId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lifecycleState: "active" }),
-    },
+    jsonRequest("PATCH", { lifecycleState: "active" }),
   );
   return res.ok;
 }
@@ -644,11 +641,7 @@ export type CreateWorkflowResult =
 export async function createWorkflow(
   input: CreateWorkflowInput,
 ): Promise<CreateWorkflowResult> {
-  const res = await authFetch(`${API_URL}/api/workflows`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  const res = await authFetch(`${API_URL}/api/workflows`, jsonRequest("POST", input));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
       error?: string;
@@ -700,11 +693,7 @@ export type WorkflowScheduleReview = {
 export async function prepareWorkflowScheduleReview(workflowId: string, input: UpdateWorkflowInput): Promise<
   { ok: true; review: WorkflowScheduleReview } | { ok: false; error: string }
 > {
-  const res = await authFetch(`${API_URL}/api/workflows/${encodeURIComponent(workflowId)}/schedule-review`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  const res = await authFetch(`${API_URL}/api/workflows/${encodeURIComponent(workflowId)}/schedule-review`, jsonRequest("POST", input));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     return { ok: false, error: body.error ?? `HTTP ${res.status}` };
@@ -722,11 +711,7 @@ export async function updateWorkflow(
 ): Promise<UpdateWorkflowResult> {
   const res = await authFetch(
     `${API_URL}/api/workflows/${encodeURIComponent(workflowId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
+    jsonRequest("PATCH", input),
   );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as {
@@ -792,11 +777,7 @@ export async function runWorkflowNow(
 ): Promise<RunWorkflowResult | { unavailable: true; operationMayHaveExecuted: true } | null> {
   const res = await authFetch(
     `${API_URL}/api/workflows/${encodeURIComponent(workflowId)}/run`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ input: input ?? {} }),
-    },
+    jsonRequest("POST", { input: input ?? {} }),
   );
   if (!res.ok) {
     if (res.status === 409) {
@@ -817,11 +798,7 @@ export async function resolveApproval(
 ): Promise<boolean> {
   const res = await authFetch(
     `${API_URL}/api/approvals/${encodeURIComponent(approvalId)}/resolve`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ outcome, comment }),
-    },
+    jsonRequest("POST", { outcome, comment }),
   );
   return res.ok;
 }

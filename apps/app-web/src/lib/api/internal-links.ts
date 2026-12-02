@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import {
   buildAliasInternalLink,
   buildCanonicalInternalLink,
@@ -108,21 +109,13 @@ function rememberConfirmedAlias(appOrigin: string, value: InternalLinkValue): In
 }
 
 export async function ensureInternalLink(workspaceId: string, pageId?: string): Promise<InternalLinkValue> {
-  const value = await json<InternalLinkValue>("/api/internal-links/ensure", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId, ...(pageId ? { pageId } : {}) }),
-  });
+  const value = await json<InternalLinkValue>("/api/internal-links/ensure", jsonRequest("POST", { workspaceId, ...(pageId ? { pageId } : {}) }));
   const origin = docPublicUrl("/")?.replace(/\/$/, "") ?? new URL(value.url).origin;
   return rememberConfirmedAlias(origin, value);
 }
 
 export async function resolveInternalLink(workspaceAlias: string, pageAlias?: string): Promise<InternalLinkValue> {
-  return json<InternalLinkValue>("/api/internal-links/resolve", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceAlias, ...(pageAlias ? { pageAlias } : {}) }),
-  });
+  return json<InternalLinkValue>("/api/internal-links/resolve", jsonRequest("POST", { workspaceAlias, ...(pageAlias ? { pageAlias } : {}) }));
 }
 
 export async function renameInternalLinkAlias(input: {
@@ -133,11 +126,7 @@ export async function renameInternalLinkAlias(input: {
   const path = input.kind === "workspace"
     ? `/api/internal-links/workspaces/${encodeURIComponent(input.id)}/alias`
     : `/api/internal-links/pages/${encodeURIComponent(input.id)}/alias`;
-  const value = await json<InternalLinkValue>(path, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ alias: input.alias }),
-  });
+  const value = await json<InternalLinkValue>(path, jsonRequest("PUT", { alias: input.alias }));
   const origin = docPublicUrl("/")?.replace(/\/$/, "") ?? new URL(value.url).origin;
   rememberConfirmedAlias(origin, value);
   if (typeof window !== "undefined") {

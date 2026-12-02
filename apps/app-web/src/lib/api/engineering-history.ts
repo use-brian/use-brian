@@ -1,4 +1,5 @@
 /** Shared authenticated HTTP history adapter. [COMP:app-web/engineering-history] */
+import { jsonRequest } from "./_json-request";
 import {authFetch} from "@/lib/auth-fetch";
 import {publicRuntimeConfig} from "@/lib/runtime-public-config";
 import {SurfaceCacheEvictionError,invalidateSurfaceCache} from "@/lib/surface-cache";
@@ -12,11 +13,11 @@ export async function listEngineeringHistory(workspaceId:string,query:HistoryQue
 export async function readEngineeringHistory(workspaceId:string,id:string):Promise<HistoryEvent>{return (await checked(await authFetch(`${base(workspaceId)}/${encodeURIComponent(id)}`,{cache:"no-store"}))).json()}
 export async function exportEngineeringHistory(workspaceId:string,query:HistoryQuery){const r=await checked(await authFetch(`${base(workspaceId)}/export?${params(query)}`,{cache:"no-store"}));return {jsonl:await r.text(),status:r.headers.get("X-Brian-Export-Status"),nextCursor:r.headers.get("X-Brian-Next-Cursor"),failureCode:r.headers.get("X-Brian-Export-Error")}}
 export async function correctEngineeringHistory(workspaceId:string,event:HistoryEvent,action:"annotate"|"exclude"|"delete",text?:string){
- const r=await checked(await authFetch(`${base(workspaceId)}/${encodeURIComponent(event.id)}${action==="annotate"?"/annotations":action==="exclude"?"/exclude":""}`,{method:action==="delete"?"DELETE":"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({expectedRevision:event.revision,expectedFileVersion:event.fileVersion,idempotencyKey:crypto.randomUUID(),...(action==="annotate"?{text}:{})})}));
+ const r=await checked(await authFetch(`${base(workspaceId)}/${encodeURIComponent(event.id)}${action==="annotate"?"/annotations":action==="exclude"?"/exclude":""}`,jsonRequest(action==="delete"?"DELETE":"POST", {expectedRevision:event.revision,expectedFileVersion:event.fileVersion,idempotencyKey:crypto.randomUUID(),...(action==="annotate"?{text}:{})})));
  invalidateSurfaceCache(`engineering-history:${workspaceId}`);return r.json();
 }
 
 export async function discardPendingEngineeringHistory(workspaceId:string,idempotencyKey:string){
  const url=`${publicRuntimeConfig().apiUrl??"http://localhost:4000"}/api/workspaces/${encodeURIComponent(workspaceId)}/programmatic-capture-profiles/pending-archives`;
- const result=await (await checked(await authFetch(url,{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({idempotencyKey})}))).json();if(result?.status!=="discarded")throw new Error("capture_contract_unavailable");return result as {status:"discarded"};
+ const result=await (await checked(await authFetch(url,jsonRequest("DELETE", {idempotencyKey})))).json();if(result?.status!=="discarded")throw new Error("capture_contract_unavailable");return result as {status:"discarded"};
 }

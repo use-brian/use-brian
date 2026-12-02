@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { authFetch } from "@/lib/auth-fetch";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 
@@ -70,11 +71,7 @@ export async function getWorkflowPublicationConsents(workflowId: string) {
 }
 
 export function approveWorkflowPublicationConsent(workflowId: string, stepId: string, workflowUpdatedAt: string, consentVersion: string) {
-  return request(`${encodeURIComponent(workflowId)}/steps/${encodeURIComponent(stepId)}/publication-consent`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ acknowledged: true, workflowUpdatedAt, consentVersion }),
-  });
+  return request(`${encodeURIComponent(workflowId)}/steps/${encodeURIComponent(stepId)}/publication-consent`, jsonRequest("POST", { acknowledged: true, workflowUpdatedAt, consentVersion }));
 }
 
 export function revokeWorkflowPublicationConsent(workflowId: string, stepId: string) {

@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * SDK for the doc Inbox + mention recording.
@@ -94,11 +95,7 @@ export async function fetchInbox(
  * so pass the single id of the row that was opened, not the whole set.
  */
 export async function markInboxRead(workspaceId: string, ids?: string[]): Promise<void> {
-  await authFetch(`${API_URL}/api/workspaces/${workspaceId}/inbox/read`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(ids ? { ids } : {}),
-  });
+  await authFetch(`${API_URL}/api/workspaces/${workspaceId}/inbox/read`, jsonRequest("POST", ids ? { ids } : {}));
 }
 
 /**
@@ -115,11 +112,7 @@ export async function dismissInboxReply(
   threadId: string,
 ): Promise<void> {
   try {
-    await authFetch(`${API_URL}/api/workspaces/${workspaceId}/inbox/dismiss`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ threadId }),
-    });
+    await authFetch(`${API_URL}/api/workspaces/${workspaceId}/inbox/dismiss`, jsonRequest("POST", { threadId }));
   } catch {
     // Navigation already happened; the row returns on the next fetch.
   }
@@ -140,16 +133,12 @@ export async function recordDocMention(params: {
 }): Promise<void> {
   if (params.mentionedUserIds.length === 0) return;
   try {
-    await authFetch(`${API_URL}/api/workspaces/${params.workspaceId}/doc-mentions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        pageId: params.pageId,
-        threadId: params.threadId,
-        mentionedUserIds: params.mentionedUserIds,
-        preview: params.preview,
-      }),
-    });
+    await authFetch(`${API_URL}/api/workspaces/${params.workspaceId}/doc-mentions`, jsonRequest("POST", {
+      pageId: params.pageId,
+      threadId: params.threadId,
+      mentionedUserIds: params.mentionedUserIds,
+      preview: params.preview,
+    }));
   } catch {
     // Best-effort; the comment / page edit already succeeded.
   }

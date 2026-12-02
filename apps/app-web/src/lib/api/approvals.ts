@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { SurfaceCacheEvictionError } from "@/lib/surface-cache";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
@@ -195,11 +196,7 @@ export async function reviseEmailApproval(
 ): Promise<ReviseEmailApprovalResult> {
   const res = await authFetch(
     `${API_URL}/api/approvals/${encodeURIComponent(id)}/revise-email`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ body }),
-    },
+    jsonRequest("POST", { body }),
   );
   const data = (await res.json().catch(() => ({}))) as {
     approval?: PendingApprovalRow;
@@ -229,11 +226,7 @@ async function respondToApproval(
 ): Promise<RespondResult> {
   const res = await authFetch(
     `${API_URL}/api/approvals/${encodeURIComponent(id)}/respond`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ decision, reason, ...(extra?.grantAlways ? { grantAlways: true } : {}) }),
-    },
+    jsonRequest("POST", { decision, reason, ...(extra?.grantAlways ? { grantAlways: true } : {}) }),
   );
   const data = (await res.json().catch(() => ({}))) as {
     status?: string;
@@ -346,11 +339,7 @@ export async function respondToSkillApproval(
         };
   const res = await authFetch(
     `${API_URL}/api/skills/approvals/${encodeURIComponent(id)}/${action}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonRequest("POST", body),
   );
   const data = (await res.json().catch(() => ({}))) as {
     status?: string;
@@ -389,11 +378,7 @@ export function isRoutineProposal(row:{kind:string;arguments?:Record<string,unkn
 
 /** One-time human answer, with no native turn/tool execution authority. */
 export async function answerExternalQuestion(id: string, answer: string): Promise<RespondResult> {
-  const res = await authFetch(`${API_URL}/api/approvals/${encodeURIComponent(id)}/respond`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ answer }),
-  });
+  const res = await authFetch(`${API_URL}/api/approvals/${encodeURIComponent(id)}/respond`, jsonRequest("POST", { answer }));
   const data = await res.json().catch(() => ({})) as { kind?: string; status?: string; answer?: string; error?: string };
   if (res.ok) {
     return data.kind === "external_action" && data.status === "answered" && data.answer === answer

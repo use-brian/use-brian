@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Durable-file SDK (app-web) — ordinary files either stage with
@@ -294,16 +295,12 @@ async function storeFileChunked(
   file: File,
   options: StoreFilesOptions,
 ): Promise<IngestFileResult> {
-  const startResponse = await authFetch(`${API_URL}/api/files/uploads/start`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      workspaceId,
-      fileName: file.name,
-      mime: file.type || "application/octet-stream",
-      sizeBytes: file.size,
-    }),
-  });
+  const startResponse = await authFetch(`${API_URL}/api/files/uploads/start`, jsonRequest("POST", {
+    workspaceId,
+    fileName: file.name,
+    mime: file.type || "application/octet-stream",
+    sizeBytes: file.size,
+  }));
   const start = (await startResponse.json().catch(() => null)) as
     | (ChunkedUploadStart & { error?: string; detail?: string })
     | null;
@@ -333,11 +330,7 @@ async function storeFileChunked(
 
     const completeResponse = await authFetch(
       `${API_URL}/api/files/uploads/${encodeURIComponent(start.uploadId)}/complete`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId }),
-      },
+      jsonRequest("POST", { workspaceId }),
     );
     const result = (await completeResponse.json().catch(() => null)) as
       | (IngestFileResult & { detail?: string })
@@ -349,11 +342,7 @@ async function storeFileChunked(
     return result;
   } finally {
     if (!completed) {
-      await authFetch(`${API_URL}/api/files/uploads/${encodeURIComponent(start.uploadId)}`, {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId }),
-      }).catch(() => undefined);
+      await authFetch(`${API_URL}/api/files/uploads/${encodeURIComponent(start.uploadId)}`, jsonRequest("DELETE", { workspaceId })).catch(() => undefined);
     }
   }
 }
@@ -513,11 +502,7 @@ export async function recordingForStoredFile(
 ): Promise<RecordingForFile> {
   const res = await authFetch(
     `${API_URL}/api/files/${encodeURIComponent(fileId)}/recording`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId }),
-    },
+    jsonRequest("POST", { workspaceId }),
   );
   const data = (await res.json().catch(() => null)) as
     | (Partial<RecordingForFile> & { detail?: string; error?: string })
@@ -546,11 +531,7 @@ export async function reingestStoredFile(
   fileId: string,
   opts: { confirm?: boolean } = {},
 ): Promise<ReingestOutcome> {
-  const res = await authFetch(`${API_URL}/api/files/${encodeURIComponent(fileId)}/ingest`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId, ...(opts.confirm ? { confirm: true } : {}) }),
-  });
+  const res = await authFetch(`${API_URL}/api/files/${encodeURIComponent(fileId)}/ingest`, jsonRequest("POST", { workspaceId, ...(opts.confirm ? { confirm: true } : {}) }));
   const data = (await res.json().catch(() => null)) as
     | {
         status?: string;
@@ -642,11 +623,7 @@ export async function retryIngestApplication(input: {
 }): Promise<IngestApplicationStatus> {
   const res = await authFetch(
     `${API_URL}/api/ingest/episodes/${encodeURIComponent(input.episodeId)}/retry-application`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ runId: input.runId, expectedPlanHash: input.expectedPlanHash }),
-    },
+    jsonRequest("POST", { runId: input.runId, expectedPlanHash: input.expectedPlanHash }),
   );
   const data = (await res.json().catch(() => null)) as
     | (IngestApplicationStatus & { error?: string; message?: string })

@@ -1,6 +1,7 @@
 /** Current-authority delivery projections. No persistent offline copy.
  * [COMP:app-web/client-delivery-oversight]
  */
+import { jsonRequest } from "./_json-request";
 import type { WorkScope } from './work';
 import type { WorkspaceSearchTarget } from '@use-brian/shared';
 import { crmOperationsRequest } from './crm-references';
@@ -36,5 +37,5 @@ export function fetchDeliveryDetail(workspaceId:string,id:string,chatId?:string)
   return protectedRead(`${base(workspaceId)}/delivery-commitments/${encodeURIComponent(id)}${chatId?`?${new URLSearchParams({chatId})}`:''}`);
 }
 export function executeDeliveryCommand(workspaceId:string,command:DeliveryUiCommand):Promise<{record:{id:string;version:number};duplicate:boolean}> {
-  return crmOperationsRequest(`${base(workspaceId)}/commands`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(command)});
+  return crmOperationsRequest(`${base(workspaceId)}/commands`,jsonRequest('POST', command));
 }

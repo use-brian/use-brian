@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * CRM business-reference SDK: definition catalog, masked preview, lookup,
@@ -293,11 +294,7 @@ export function executeCrmReferenceCommand(
   workspaceId: string,
   command: CrmReferenceCommand,
 ): Promise<CrmReferenceCommandResult> {
-  return crmOperationsRequest(`${base(workspaceId)}/commands`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(command),
-  });
+  return crmOperationsRequest(`${base(workspaceId)}/commands`, jsonRequest("POST", command));
 }
 
 /** A fresh idempotency key for one user intent. */

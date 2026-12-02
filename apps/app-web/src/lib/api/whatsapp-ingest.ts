@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * WhatsApp read-only ingest SDK (app-web).
@@ -63,11 +64,7 @@ export async function enableWhatsappGroup(
 ): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/whatsapp/groups/enable`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chatJid, routing }),
-    },
+    jsonRequest("POST", { chatJid, routing }),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -82,11 +79,7 @@ export async function disableWhatsappGroup(
 ): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/whatsapp/groups/disable`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chatJid }),
-    },
+    jsonRequest("POST", { chatJid }),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -152,11 +145,7 @@ export async function enableWhatsappBot(
 ): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/whatsapp/bot/enable`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ sendScope }),
-    },
+    jsonRequest("POST", { sendScope }),
   );
   if (!res.ok) throw new Error(`Enable replies failed (${res.status})`);
 }
@@ -178,11 +167,7 @@ export async function addWhatsappBotTrigger(
 ): Promise<WhatsappBotTrigger> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/whatsapp/bot/triggers`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ filterType, filterParams }),
-    },
+    jsonRequest("POST", { filterType, filterParams }),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -220,11 +205,7 @@ export async function setWhatsappBotAccess(
 }> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/whatsapp/bot/access`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ accessMode, numbers }),
-    },
+    jsonRequest("POST", { accessMode, numbers }),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -248,11 +229,7 @@ export async function setWhatsappBotBehavior(
 ): Promise<{ ackReaction: string; groupOptIn: string[] }> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/whatsapp/bot/behavior`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    },
+    jsonRequest("POST", patch),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };

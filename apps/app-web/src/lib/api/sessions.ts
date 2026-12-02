@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { parseHostObservation, type ConversationSettingsResult as SettingsResult, type ConversationVisibilityMetadata, type ConversationVisibilityMutation } from "@use-brian/shared";
 /**
@@ -80,9 +81,7 @@ async function updateConversationEnvelope(sessionId: string, operation: "visibil
   const owner = chatHistoryScope(sessionId);
   await prepareChatHistoryRead(owner);
   if (owner && !isChatHistoryReadCurrent(owner, "", false)) throw new DOMException("Conversation changed", "AbortError");
-  const response = await authFetch(`${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/${operation}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(change),
-  });
+  const response = await authFetch(`${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/${operation}`, jsonRequest("PATCH", change));
   if (!response.ok) {
     throw Object.assign(new Error(`conversation_visibility_failed: ${response.status}`), { status: response.status });
   }
@@ -535,11 +534,7 @@ export async function getChatSessionSummary(
  */
 export async function setRoomCapture(sessionId: string, enabled: boolean): Promise<boolean> {
   try {
-    const res = await authFetch(`${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/room-capture`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled }),
-    });
+    const res = await authFetch(`${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/room-capture`, jsonRequest("PATCH", { enabled }));
     return res.ok;
   } catch {
     return false;
@@ -548,11 +543,7 @@ export async function setRoomCapture(sessionId: string, enabled: boolean): Promi
 
 /** Archive changes only the current viewer's session-list preference. */
 export async function setSessionArchived(sessionId: string, archived: boolean): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/archive`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ archived }),
-  });
+  const res = await authFetch(`${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/archive`, jsonRequest("PATCH", { archived }));
   if (!res.ok) throw new Error("chat_archive_failed");
 }
 
@@ -694,11 +685,7 @@ export async function createWorkspaceSession(
   assistantId?: string,
   context?: { contextGroupId: string | null; contextProjectId: string | null; expectedPolicyRevision?:string },
 ): Promise<WorkspaceSession> {
-  const res = await authFetch(`${API_URL}/api/sessions/workspace`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId, ...(assistantId ? { assistantId } : {}), ...context }),
-  });
+  const res = await authFetch(`${API_URL}/api/sessions/workspace`, jsonRequest("POST", { workspaceId, ...(assistantId ? { assistantId } : {}), ...context }));
   if (!res.ok) throw await sessionRequestError(res, `Create failed: ${res.status}`);
   return toWorkspaceSession((await res.json()) as RawWorkspaceRow);
 }
@@ -719,11 +706,7 @@ export async function rebindWorkspaceSessionAssistant(
 ): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/assistant`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ assistantId }),
-    },
+    jsonRequest("PATCH", { assistantId }),
   );
   if (!res.ok) throw await sessionRequestError(res, `Assistant change failed: ${res.status}`);
 }
@@ -752,14 +735,10 @@ export async function postRoomMessage(
 }> {
   const res = await authFetch(
     `${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/messages`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        message,
-        ...(replyTo ? { replyTo: { text: replyTo.text } } : {}),
-      }),
-    },
+    jsonRequest("POST", {
+      message,
+      ...(replyTo ? { replyTo: { text: replyTo.text } } : {}),
+    }),
   );
   if (!res.ok) throw await sessionRequestError(res, `Post failed: ${res.status}`);
   const body = (await res.json()) as {
@@ -811,11 +790,7 @@ export async function stopTurn(
   turnId?: string | null,
 ): Promise<{ stopped: boolean; via?: string; reason?: string | null; turnId?: string | null; outcome?: string }> {
   const expectedTurnId = turnId == null ? turnId : z.string().regex(/^[a-f0-9]{64}$/).parse(turnId);
-  const res = await authFetch(`${API_URL}/api/chat/stop`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sessionId, ...(expectedTurnId !== undefined ? { turnId: expectedTurnId } : {}) }),
-  });
+  const res = await authFetch(`${API_URL}/api/chat/stop`, jsonRequest("POST", { sessionId, ...(expectedTurnId !== undefined ? { turnId: expectedTurnId } : {}) }));
   if (!res.ok) throw await sessionRequestError(res, `Stop failed: ${res.status}`);
   return z.object({
     stopped: z.boolean(), via: z.string().optional(), reason: z.string().nullable().optional(),
@@ -839,11 +814,7 @@ export async function editRoomMessage(
 ): Promise<{ unreachableMentions: UnreachableMention[] }> {
   const res = await authFetch(
     `${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/messages/${encodeURIComponent(messageId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message }),
-    },
+    jsonRequest("PATCH", { message }),
   );
   if (!res.ok) throw await sessionRequestError(res, `Edit failed: ${res.status}`);
   const body = (await res.json().catch(() => ({}))) as {
@@ -864,11 +835,7 @@ export async function postSessionTyping(
   try {
     await authFetch(
       `${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/typing`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isTyping }),
-      },
+      jsonRequest("POST", { isTyping }),
     );
   } catch {
     // Best-effort by design.
@@ -883,11 +850,7 @@ export async function renameSessionTitle(
 ): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/sessions/${encodeURIComponent(sessionId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title }),
-    },
+    jsonRequest("PATCH", { title }),
   );
   if (!res.ok) throw await sessionRequestError(res, `Rename failed: ${res.status}`);
 }

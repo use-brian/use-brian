@@ -17,6 +17,7 @@
  * [COMP:app-web/crm-commercial-operations]
  */
 
+import { jsonRequest } from "./_json-request";
 import { CrmReferenceRequestError, crmOperationsRequest } from "@/lib/api/crm-references";
 import type { CrmErpCommand } from "@/lib/api/crm-erp";
 import type { CrmGovernedCommand } from "@/lib/api/crm-governed";
@@ -390,11 +391,7 @@ export function executeCrmCommercialCommand(
   workspaceId: string,
   command: CrmCommercialCommand,
 ): Promise<CrmCommercialCommandResult> {
-  return crmOperationsRequest(`${base(workspaceId)}/commands`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(command),
-  });
+  return crmOperationsRequest(`${base(workspaceId)}/commands`, jsonRequest("POST", command));
 }
 
 /** One preparation: current version, resolution, totals, questions, Office draft, and its invoice with attempts. */

@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import type { PinnedOfflineSession } from "../offline/application-write-authority";
 import { captureUploadJournal, type UploadPlan } from "../recordings/upload-journal";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
@@ -177,11 +178,7 @@ export async function listLiveTranscriptWindows(
  */
 export async function linkLiveRecordingPage(pageId: string, recordingId: string, session?: PinnedOfflineSession): Promise<void> {
   const request = session ? session.request : (path: string, init?: RequestInit) => authFetch(`${API_URL}${path}`, init);
-  const res = await request("/api/recordings/live/link", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ pageId, recordingId }),
-  });
+  const res = await request("/api/recordings/live/link", jsonRequest("POST", { pageId, recordingId }));
   if (!res.ok) throw await asError(res, "Could not link the recording to the page");
 }
 
@@ -197,11 +194,7 @@ export async function finalizeLiveRecording(params: {
   sessionId: string;
   pageId?: string;
 }): Promise<{ recordingId: string; windowCount: number; coverageMs: number }> {
-  const res = await authFetch(`${API_URL}/api/recordings/live/finalize`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  const res = await authFetch(`${API_URL}/api/recordings/live/finalize`, jsonRequest("POST", params));
   if (!res.ok) throw await asError(res, "Could not assemble the live recording");
   return res.json();
 }
@@ -211,11 +204,7 @@ export async function updateRecordingParticipants(
   recordingId: string,
   participants: Array<{ speaker: string; name?: string }>,
 ): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/recordings/${recordingId}/participants`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ participants }),
-  });
+  const res = await authFetch(`${API_URL}/api/recordings/${recordingId}/participants`, jsonRequest("PATCH", { participants }));
   if (!res.ok) throw await asError(res, "Could not save the speaker names");
 }
 
@@ -424,15 +413,11 @@ export async function processRecording(
 ): Promise<RecordingQueued> {
   const path = `/api/recordings/${recordingId}/process`;
   const request = session ? session.request : (path: string, init?: RequestInit) => authFetch(`${API_URL}${path}`, init);
-  const res = await request(path, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      ...(blueprintSlug ? { blueprintSlug } : {}),
-      ...(parentPageId ? { parentPageId } : {}),
-      ...(opts?.confirm ? { confirm: true } : {}),
-    }),
-  });
+  const res = await request(path, jsonRequest("POST", {
+    ...(blueprintSlug ? { blueprintSlug } : {}),
+    ...(parentPageId ? { parentPageId } : {}),
+    ...(opts?.confirm ? { confirm: true } : {}),
+  }));
   if (!res.ok) throw await asError(res, "Transcription failed");
   return res.json();
 }
@@ -589,9 +574,7 @@ export async function getRecordingRecovery(workspaceId: string, recordingId: str
   return res.json();
 }
 export async function recoverRecording(workspaceId: string, recordingId: string): Promise<RecordingRecovery> {
-  const res = await authFetch(`${API_URL}/api/recordings/${recordingId}/recover`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ workspaceId }),
-  });
+  const res = await authFetch(`${API_URL}/api/recordings/${recordingId}/recover`, jsonRequest("POST", { workspaceId }));
   if (!res.ok) throw await asError(res, "Recording recovery is unavailable");
   return res.json();
 }

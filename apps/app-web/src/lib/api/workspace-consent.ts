@@ -1,4 +1,5 @@
 /** Native workspace OAuth consent. [COMP:app-web/workspace-consent] */
+import { jsonRequest } from "./_json-request";
 import { z } from 'zod';
 import { getAccessToken } from '@/lib/auth-fetch';
 import { publicRuntimeConfig } from '@/lib/runtime-public-config';
@@ -43,8 +44,7 @@ export async function decideWorkspaceConsent(req: string, assistantId: string | 
     || current.scope === 'read' && input.grantedScope !== 'read'
     || input.decision === 'allow' && (current.workspaceAccessRequired && !input.workspaceAccess
       || input.workspaceAccess && (!current.workspaceAccessAvailable || workspace.memoryOnly))) throw Error('access_unavailable');
-  const response = await send(endpoint(assistantId), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ req: requestValue(req), ...input }) });
+  const response = await send(endpoint(assistantId), jsonRequest('POST', { req: requestValue(req), ...input }));
   const { redirectUrl } = z.object({ redirectUrl: z.string().url() }).parse(await response.json());
   const url = new URL(redirectUrl);
   if (url.username || url.password || url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))) throw Error('access_unavailable');

@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Workspace LLM provider key (BYO) API client (app-web).
@@ -51,11 +52,7 @@ export async function setLlmKey(
   workspaceId: string,
   apiKey: string,
 ): Promise<LlmKeyStatus> {
-  const res = await authFetch(base(workspaceId), {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ apiKey }),
-  });
+  const res = await authFetch(base(workspaceId), jsonRequest("PUT", { apiKey }));
   if (!res.ok) {
     if (res.status === 404 || res.status === 403) throw new LlmKeyUnavailableError(res.status);
     const body = (await res.json().catch(() => ({}))) as { error?: string };

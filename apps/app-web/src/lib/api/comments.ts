@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * SDK for doc comments (chat-as-threads).
@@ -94,18 +95,14 @@ export async function createCommentThread(params: {
 }): Promise<CommentThread> {
   const res = await authFetch(
     `${API_URL}/api/pages/${params.pageId}/comment-threads`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        assistantId: params.assistantId,
-        workspaceId: params.workspaceId,
-        anchorKind: params.anchorKind,
-        anchorBlockId: params.anchorBlockId,
-        quote: params.quote,
-        body: params.body,
-      }),
-    },
+    jsonRequest("POST", {
+      assistantId: params.assistantId,
+      workspaceId: params.workspaceId,
+      anchorKind: params.anchorKind,
+      anchorBlockId: params.anchorBlockId,
+      quote: params.quote,
+      body: params.body,
+    }),
   );
   return asJson<CommentThread>(res);
 }
@@ -144,11 +141,7 @@ export async function addCommentMessage(
   threadId: string,
   body: string,
 ): Promise<CommentMessage> {
-  const res = await authFetch(`${API_URL}/api/comment-threads/${threadId}/messages`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ body }),
-  });
+  const res = await authFetch(`${API_URL}/api/comment-threads/${threadId}/messages`, jsonRequest("POST", { body }));
   return asJson<CommentMessage>(res);
 }
 
@@ -157,10 +150,6 @@ export async function setThreadResolved(
   threadId: string,
   resolved: boolean,
 ): Promise<CommentThread> {
-  const res = await authFetch(`${API_URL}/api/comment-threads/${threadId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ resolved }),
-  });
+  const res = await authFetch(`${API_URL}/api/comment-threads/${threadId}`, jsonRequest("PATCH", { resolved }));
   return asJson<CommentThread>(res);
 }

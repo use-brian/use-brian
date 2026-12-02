@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Room pins SDK (multiplayer chat P1b, T14/T16) — the chip row's fetchers
@@ -53,11 +54,7 @@ export async function addSessionPin(
 ): Promise<{ id: string }> {
   const res = await authFetch(
     `${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/pins`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(pin),
-    },
+    jsonRequest("POST", pin),
   );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };

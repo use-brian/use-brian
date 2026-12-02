@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Custom Home app API client (app-web).
@@ -98,11 +99,7 @@ export async function grantCustomHomeApp(
 ): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/home-apps/${encodeURIComponent(appId)}/grant`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ maxClearance: opts.maxClearance ?? null }),
-    },
+    jsonRequest("POST", { maxClearance: opts.maxClearance ?? null }),
   );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
@@ -119,11 +116,7 @@ export async function setCustomHomeAppStatus(
   appId: string,
   status: "active" | "disabled" | "needs_consent",
 ): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/home-apps/${encodeURIComponent(appId)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ status }),
-  });
+  const res = await authFetch(`${API_URL}/api/home-apps/${encodeURIComponent(appId)}`, jsonRequest("PATCH", { status }));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `Update failed: ${res.status}`);
@@ -154,11 +147,7 @@ export async function importCustomHomeAppFromGithub(params: {
   rootPath: string;
   connectorInstanceId: string | null;
 }): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/home-apps/github`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  const res = await authFetch(`${API_URL}/api/home-apps/github`, jsonRequest("POST", params));
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
     throw new Error(body.error ?? `Import failed: ${res.status}`);

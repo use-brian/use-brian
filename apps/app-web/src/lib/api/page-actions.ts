@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * SDK for page-action buttons (mig 321) — the page-header button strip and
@@ -94,11 +95,7 @@ export async function createPageAction(input: {
   action: PageActionSpec;
   position?: number;
 }): Promise<{ ok: true; action: PageActionRow } | { ok: false; error: string }> {
-  const res = await authFetch(`${API_URL}/api/page-actions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  const res = await authFetch(`${API_URL}/api/page-actions`, jsonRequest("POST", input));
   const data = (await res.json().catch(() => null)) as (PageActionRow & { error?: string }) | null;
   if (!res.ok || !data || !data.id) {
     return { ok: false, error: data?.error || `HTTP ${res.status}` };
@@ -117,11 +114,7 @@ export async function updatePageAction(
     position: number;
   }>,
 ): Promise<{ ok: true; action: PageActionRow } | { ok: false; error: string }> {
-  const res = await authFetch(`${API_URL}/api/page-actions/${encodeURIComponent(id)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch),
-  });
+  const res = await authFetch(`${API_URL}/api/page-actions/${encodeURIComponent(id)}`, jsonRequest("PATCH", patch));
   const data = (await res.json().catch(() => null)) as (PageActionRow & { error?: string }) | null;
   if (!res.ok || !data || !data.id) {
     return { ok: false, error: data?.error || `HTTP ${res.status}` };

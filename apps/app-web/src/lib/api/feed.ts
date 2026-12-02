@@ -21,6 +21,7 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { feedCachedJson, feedOwner, isAuthoritativeFeedDenial } from "@/lib/offline/feed-cache";
 import { mergeLocalFeedSessions, readLocalFeedPost } from "@/lib/offline/feed-offline";
 import { authFetch } from "@/lib/auth-fetch";
+import { jsonRequest } from "./_json-request";
 import type { PostMedia } from "@/lib/feed-media";
 import type { FeedPlatform } from "@/lib/feed-nav";
 import type {
@@ -40,14 +41,6 @@ const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 type FeedMutationResult =
   | { ok: true }
   | { ok: false; error: string | null };
-
-function jsonRequest(method: "POST" | "PATCH" | "PUT", body: unknown): RequestInit {
-  return {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  };
-}
 
 async function feedMutation(url: string, init: RequestInit): Promise<FeedMutationResult> {
   const res = await authFetch(url, init);

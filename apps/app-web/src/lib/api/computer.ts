@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { invalidateSurfaceCache, markSurfaceCacheStale, SurfaceCacheEvictionError } from "@/lib/surface-cache";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { browserProfilesCacheKey, browserProfileDestinationsCacheKey } from "@/lib/surface-prefetch";
@@ -205,11 +206,7 @@ export async function getComputerFrame(sessionId: string, signal?: AbortSignal):
 }
 
 export async function sendComputerInput(sessionId: string, event: TakeoverInput): Promise<boolean> {
-  const res = await authFetch(`${API_URL}/api/computer/tasks/${encodeURIComponent(sessionId)}/input`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(event),
-  });
+  const res = await authFetch(`${API_URL}/api/computer/tasks/${encodeURIComponent(sessionId)}/input`, jsonRequest("POST", event));
   return res.ok;
 }
 
@@ -239,11 +236,7 @@ export async function mintComputerStreamSession(
 
 /** Direct-to-sandbox input over the stream session (no API hop). */
 export async function sendStreamInput(inputUrl: string, event: TakeoverInput): Promise<boolean> {
-  const res = await fetch(inputUrl, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(event),
-  }).catch(() => null);
+  const res = await fetch(inputUrl, jsonRequest("POST", event)).catch(() => null);
   return res !== null && res.ok;
 }
 
@@ -272,11 +265,7 @@ export async function markComputerSessionCaptured(
 }> {
   const res = await authFetch(
     `${API_URL}/api/computer/tasks/${encodeURIComponent(sessionId)}/captured`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(profileId ? { site, profileId } : { site }),
-    },
+    jsonRequest("POST", profileId ? { site, profileId } : { site }),
   );
   const body = (await res.json().catch(() => null)) as
     | { site?: string; capturedAt?: string | null; error?: string; code?: string }
@@ -294,20 +283,12 @@ export async function completeComputerTask(
   sessionId: string,
   outcome: "completed" | "failed" = "completed",
 ): Promise<boolean> {
-  const res = await authFetch(`${API_URL}/api/computer/tasks/${encodeURIComponent(sessionId)}/complete`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ outcome }),
-  });
+  const res = await authFetch(`${API_URL}/api/computer/tasks/${encodeURIComponent(sessionId)}/complete`, jsonRequest("POST", { outcome }));
   return res.ok;
 }
 
 export async function discardComputerTask(sessionId: string, workspaceId: string): Promise<boolean> {
-  const res = await authFetch(`${API_URL}/api/computer/tasks/${encodeURIComponent(sessionId)}/discard`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId }),
-  });
+  const res = await authFetch(`${API_URL}/api/computer/tasks/${encodeURIComponent(sessionId)}/discard`, jsonRequest("POST", { workspaceId }));
   if (!res.ok) return false;
   const body = await res.json();
   return body?.ok === true && (body.status === "discarded" || body.status === "not_active");
@@ -320,11 +301,7 @@ export async function setComputerSessionBackend(
 ): Promise<boolean> {
   const res = await authFetch(
     `${API_URL}/api/computer/sessions/${encodeURIComponent(sessionId)}/backend`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ backend }),
-    },
+    jsonRequest("POST", { backend }),
   );
   return res.ok;
 }
@@ -367,9 +344,7 @@ export async function classifyBrowserProfileDepartment(profileId: string, worksp
   confirmed: true;
 }): Promise<"saved" | "changed" | "admin_required" | "unavailable"> {
   try {
-    const res = await authFetch(`${API_URL}/api/computer/profiles/${encodeURIComponent(profileId)}/department`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(params),
-    });
+    const res = await authFetch(`${API_URL}/api/computer/profiles/${encodeURIComponent(profileId)}/department`, jsonRequest("POST", params));
     if (res.ok) return "saved";
     const body = await res.json().catch(() => ({})) as { code?: string };
     if (res.status === 409) return "changed";
@@ -391,11 +366,7 @@ export async function createBrowserProfile(params: {
   defaultBackend?: BrowserBackend;
   localControlMode?: LocalBrowserControlMode;
 }): Promise<BrowserProfile | null> {
-  const res = await authFetch(`${API_URL}/api/computer/profiles`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  const res = await authFetch(`${API_URL}/api/computer/profiles`, jsonRequest("POST", params));
   if (!res.ok) return null;
   const body = (await res.json()) as {
     profile: Omit<BrowserProfile, "sessions" | "credentials" | "grants"> | null;
@@ -418,11 +389,7 @@ export async function saveBrowserCredential(
 ): Promise<BrowserCredentialMetadata | null> {
   const res = await authFetch(
     `${API_URL}/api/computer/profiles/${encodeURIComponent(profileId)}/credentials`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    },
+    jsonRequest("POST", params),
   );
   if (!res.ok) return null;
   const body = (await res.json()) as { credential?: BrowserCredentialMetadata };
@@ -483,11 +450,7 @@ export async function startProfileLogin(
 ): Promise<{ sessionId: string; site: string | null } | null> {
   const res = await authFetch(
     `${API_URL}/api/computer/profiles/${encodeURIComponent(profileId)}/login`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url }),
-    },
+    jsonRequest("POST", { url }),
   );
   if (!res.ok) return null;
   return (await res.json()) as { sessionId: string; site: string | null };
@@ -507,11 +470,7 @@ export async function captureProfileSession(
 ): Promise<{ ok: boolean; site?: string; capturedAt?: string | null; error?: string }> {
   const res = await authFetch(
     `${API_URL}/api/computer/profiles/${encodeURIComponent(profileId)}/capture`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ site }),
-    },
+    jsonRequest("POST", { site }),
   );
   const body = (await res.json().catch(() => null)) as
     | { site?: string; capturedAt?: string | null; error?: string; code?: string }
@@ -535,11 +494,7 @@ export async function updateBrowserProfile(
     >
   >,
 ): Promise<boolean> {
-  const res = await authFetch(`${API_URL}/api/computer/profiles/${encodeURIComponent(profileId)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(patch),
-  });
+  const res = await authFetch(`${API_URL}/api/computer/profiles/${encodeURIComponent(profileId)}`, jsonRequest("PATCH", patch));
   // Profile-id mutations do not carry workspaceId. Mark the canonical family
   // stale so every mounted reader (including workspace chrome) revalidates.
   if (res.ok) markSurfaceCacheStale("browser-profiles:");

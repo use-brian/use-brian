@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * SDK for durable current-turn input recovery — app-web port.
@@ -202,11 +203,7 @@ export async function submitAnswer(
 ): Promise<SubmitAnswerResult> {
   const res = await authFetch(
     `${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/answer/${encodeURIComponent(approvalId)}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ answer }),
-    },
+    jsonRequest("POST", { answer }),
   );
   if (res.ok) {
     const body = (await res.json()) as { status: string; resume: unknown };

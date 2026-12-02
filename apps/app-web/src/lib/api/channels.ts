@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * SDK for the Studio → Channels surface (app-web).
@@ -165,11 +166,7 @@ export async function updateChannel(
 ): Promise<Channel> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(channelId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    },
+    jsonRequest("PATCH", patch),
   );
   if (!res.ok) {
     // Forward the route's `error` slug (e.g. `clearance_exceeds_member_tier`)
@@ -205,11 +202,7 @@ export async function updateChannelConfig(
 ): Promise<Channel> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(channelId)}/config`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    },
+    jsonRequest("PATCH", patch),
   );
   if (!res.ok) {
     const body = await res.json().catch(() => null) as { error?: unknown; detail?: unknown } | null;
@@ -321,11 +314,7 @@ async function connectChannel<T>(
 ): Promise<T> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${channelPath}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
+    jsonRequest("POST", input),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
@@ -498,11 +487,7 @@ export async function createWhatsAppCloudGroup(
   channelId: string,
   subject: string,
 ): Promise<WhatsAppCloudGroup> {
-  const res = await authFetch(whatsappCloudGroupsUrl(workspaceId, channelId), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ subject }),
-  });
+  const res = await authFetch(whatsappCloudGroupsUrl(workspaceId, channelId), jsonRequest("POST", { subject }));
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as {
       error?: string;
@@ -580,11 +565,7 @@ export async function startWechatPairing(
 ): Promise<{ pairingId: string; qrcodeUrl: string; mode: WechatPairingMode }> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/wechat/pairing`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
+    jsonRequest("POST", input),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as {
@@ -668,11 +649,7 @@ export async function submitWechatVerifyCode(
 ): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/wechat/pairing/${encodeURIComponent(pairingId)}/verify-code`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code }),
-    },
+    jsonRequest("POST", { code }),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -798,11 +775,7 @@ export async function submitCustomChannelInput(
 ): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(channelId)}/custom/input`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
+    jsonRequest("POST", input),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -847,11 +820,7 @@ export async function attachChannelAssistant(
   if (modelAlias) body.modelAlias = modelAlias;
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(channelId)}/assistants`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonRequest("POST", body),
   );
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as {
@@ -877,11 +846,7 @@ export async function updateChannelAssistant(
 ): Promise<ChannelAssistant> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${encodeURIComponent(channelId)}/assistants/${encodeURIComponent(channelAssistantId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    },
+    jsonRequest("PATCH", patch),
   );
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as {
@@ -915,16 +880,12 @@ export async function getChannelRecordings(workspaceId: string, channelId: strin
   return response.json();
 }
 export async function confirmRecordingOwner(workspaceId: string, channelId: string): Promise<void> {
-  const response = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/channels/${channelId}/recording-owner`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ confirmConnectedByMe: true }),
-  });
+  const response = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/channels/${channelId}/recording-owner`, jsonRequest("POST", { confirmConnectedByMe: true }));
   if (!response.ok) throw new Error("recording_unavailable");
 }
 export async function updateChannelRecording(workspaceId: string, channelId: string, row: ChannelRecording,
   changes: Pick<ChannelRecording, "enabled" | "destination" | "projectId">): Promise<ChannelRecording> {
-  const response = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/channels/${channelId}/recordings/${row.id}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ revision: row.revision, ...changes }),
-  });
+  const response = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/channels/${channelId}/recordings/${row.id}`, jsonRequest("PATCH", { revision: row.revision, ...changes }));
   if (!response.ok) throw new Error("recording_unavailable");
   return response.json();
 }
@@ -949,11 +910,8 @@ export async function previewLegacyGroupRecovery(workspaceId: string, channelId:
 }
 export async function restoreLegacyGroupContext(workspaceId: string, channelId: string,
   reviewed: Pick<LegacyGroupRecoveryCandidate, "sessionId" | "snapshotToken">): Promise<{ sessionId: string; policyId: string; revision: number }> {
-  const response = await authFetch(legacyGroupRecoveryUrl(workspaceId, channelId), {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sessionId: reviewed.sessionId, snapshotToken: reviewed.snapshotToken,
-      confirmConnectedByMe: true, confirmHistoryReview: true }),
-  });
+  const response = await authFetch(legacyGroupRecoveryUrl(workspaceId, channelId), jsonRequest("POST", { sessionId: reviewed.sessionId, snapshotToken: reviewed.snapshotToken,
+    confirmConnectedByMe: true, confirmHistoryReview: true }));
   if (!response.ok) throw new LegacyGroupRecoveryError(response.status);
   return response.json();
 }

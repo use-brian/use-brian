@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Stable Team/Project registry and context-binding SDK.
@@ -119,7 +120,7 @@ export async function createContextProject(
 ): Promise<ContextProject> {
   const body = await json<{ project: ContextProject }>(
     `/api/workspaces/${encodeURIComponent(workspaceId)}/projects`,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) },
+    jsonRequest("POST", input),
   );
   return body.project;
 }
@@ -131,7 +132,7 @@ export async function updateContextProject(
 ): Promise<ContextProject> {
   const body = await json<{ project: ContextProject }>(
     `/api/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}`,
-    { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) },
+    jsonRequest("PATCH", input),
   );
   return body.project;
 }
@@ -153,7 +154,7 @@ export async function setContextProjectMember(
   await json(
     `/api/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/members/${encodeURIComponent(userId)}`,
     enabled
-      ? { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ role }) }
+      ? jsonRequest("PUT", { role })
       : { method: "DELETE" },
   );
 }
@@ -192,7 +193,7 @@ export async function reclassifyContext(input: {
   const { workspaceId, ...body } = input;
   await json(
     `/api/workspaces/${encodeURIComponent(workspaceId)}/context/reclassify`,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) },
+    jsonRequest("POST", body),
   );
 }
 
@@ -230,7 +231,7 @@ export async function updateConnectorContext(
 ): Promise<void> {
   await json(
     `/api/workspaces/${encodeURIComponent(workspaceId)}/connectors/${encodeURIComponent(instanceId)}/context`,
-    { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(context) },
+    jsonRequest("PUT", context),
   );
 }
 

@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Task guardrails SDK — the suggestions tray, workspace rules, and the
@@ -152,14 +153,10 @@ export async function acceptTaskCandidate(
 ): Promise<{ task: TaskRow; allowRuleId: string | null }> {
   const res = await authFetch(
     `${API_URL}/api/task-guardrails/${workspaceId}/candidates/${candidateId}/accept`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ...(opts.title ? { title: opts.title } : {}),
-        ...(opts.always ? { always: true } : {}),
-      }),
-    },
+    jsonRequest("POST", {
+      ...(opts.title ? { title: opts.title } : {}),
+      ...(opts.always ? { always: true } : {}),
+    }),
   );
   const body = await json<{ task: TaskRow; allowRuleId?: string | null }>(
     res,
@@ -180,11 +177,7 @@ export async function dismissTaskCandidate(
 ): Promise<void> {
   const res = await authFetch(
     `${API_URL}/api/task-guardrails/${workspaceId}/candidates/${candidateId}/dismiss`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(reason ? { reason } : {}),
-    },
+    jsonRequest("POST", reason ? { reason } : {}),
   );
   await json(res, "dismiss suggestion");
 }
@@ -206,11 +199,7 @@ export async function setTaskRuleStatus(
 ): Promise<TaskRule> {
   const res = await authFetch(
     `${API_URL}/api/task-guardrails/${workspaceId}/rules/${ruleId}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status }),
-    },
+    jsonRequest("PATCH", { status }),
   );
   const body = await json<{ rule: TaskRule }>(res, "update task rule");
   return body.rule;

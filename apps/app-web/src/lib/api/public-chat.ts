@@ -1,3 +1,4 @@
+import { jsonRequest } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { INTERNAL_API_URL } from "@/lib/internal-api-url";
 /**
@@ -80,11 +81,7 @@ export async function sendPublicChatMessage(
   try {
     const res = await fetch(
       `${fetchApiBase()}/api/public/chat/${encodeURIComponent(token)}/messages`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ visitorId, message }),
-      },
+      jsonRequest("POST", { visitorId, message }),
     );
     if (res.ok) {
       const data = (await res.json()) as { reply: string };

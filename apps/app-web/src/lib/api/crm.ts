@@ -1,3 +1,4 @@
+import { jsonRequest as jsonRequestInit } from "./_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * CRM operator-surface SDK. Keyset collection pages, authoritative summary,
@@ -275,11 +276,7 @@ export function updateCrmRecord(
 ): Promise<CrmRecordBundle> {
   return jsonRequest(
     `/api/crm/${encodeURIComponent(workspaceId)}/records/${encodeURIComponent(entityId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(changes),
-    },
+    jsonRequestInit("PATCH", changes),
   );
 }
 
@@ -640,11 +637,7 @@ export function saveCrmIntakeDefinition(
   workspaceId: string,
   input: CrmIntakeDefinitionInput,
 ): Promise<{ record: CrmIntakeDefinition; created: boolean }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/intake-definitions`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/intake-definitions`, jsonRequestInit("POST", input));
 }
 
 export async function listCrmIntakeCredentials(workspaceId: string): Promise<CrmIntakeCredential[]> {
@@ -658,11 +651,7 @@ export function createCrmIntakeCredential(
   workspaceId: string,
   input: { label: string; definitionIds: string[]; rotateFromCredentialId?: string },
 ): Promise<{ record: CrmIntakeCredential; key: string }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/intake-credentials`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/intake-credentials`, jsonRequestInit("POST", input));
 }
 
 export function revokeCrmIntakeCredential(
@@ -707,7 +696,7 @@ export function updateCrmSubmission(
 ): Promise<{ record: CrmSubmission }> {
   return jsonRequest(
     `/api/crm/${encodeURIComponent(workspaceId)}/operations/submissions/${encodeURIComponent(submissionId)}`,
-    { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes) },
+    jsonRequestInit("PATCH", changes),
   );
 }
 
@@ -727,9 +716,7 @@ export function saveCrmConsentPurpose(
     defaultLocale?: AppLocale | null; localeWordings?: Partial<Record<AppLocale, string>>;
   },
 ): Promise<{ record: CrmConsentPurpose; created: boolean }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/consent-purposes`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/consent-purposes`, jsonRequestInit("POST", input));
 }
 
 export function getCrmCompliance(workspaceId: string, contactId: string): Promise<CrmCompliance> {
@@ -741,9 +728,7 @@ export function recordCrmConsent(
   contactId: string,
   input: { purposeKey: string; action: "granted" | "withdrawn"; source: string; locale?: AppLocale },
 ): Promise<{ record: Record<string, unknown> }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/contacts/${encodeURIComponent(contactId)}/consent`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/contacts/${encodeURIComponent(contactId)}/consent`, jsonRequestInit("POST", input));
 }
 
 export function recordCrmSuppression(
@@ -751,9 +736,7 @@ export function recordCrmSuppression(
   contactId: string,
   input: { channel: "all" | CrmDeliveryChannel; action: "suppressed" | "released"; reasonCode: string; source: string },
 ): Promise<{ record: Record<string, unknown> }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/contacts/${encodeURIComponent(contactId)}/suppressions`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/contacts/${encodeURIComponent(contactId)}/suppressions`, jsonRequestInit("POST", input));
 }
 
 export function checkCrmSendability(
@@ -812,11 +795,7 @@ export function saveCrmSegment(
     ? `/api/crm/${encodeURIComponent(workspaceId)}/operations/segments/${encodeURIComponent(input.segmentId)}`
     : `/api/crm/${encodeURIComponent(workspaceId)}/operations/segments`;
   const { segmentId: _segmentId, ...body } = input;
-  return jsonRequest(path, {
-    method: input.segmentId ? "PATCH" : "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  return jsonRequest(path, jsonRequestInit(input.segmentId ? "PATCH" : "POST", body));
 }
 
 export function archiveCrmSegment(
@@ -824,11 +803,7 @@ export function archiveCrmSegment(
   segmentId: string,
   expectedVersion?: number,
 ): Promise<{ record: CrmSegment }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/segments/${encodeURIComponent(segmentId)}/archive`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ expectedVersion }),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/segments/${encodeURIComponent(segmentId)}/archive`, jsonRequestInit("POST", { expectedVersion }));
 }
 
 export async function listCrmEntitlementPlans(
@@ -871,9 +846,7 @@ export function grantCrmEntitlement(
     renewalMode?: "none" | "manual" | "auto";
   },
 ): Promise<{ record: CrmEntitlement; created: boolean }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/entitlements`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/entitlements`, jsonRequestInit("POST", input));
 }
 
 export function updateCrmEntitlement(
@@ -881,9 +854,7 @@ export function updateCrmEntitlement(
   entitlementId: string,
   changes: { status?: CrmEntitlementStatus; endsAt?: string | null; renewalMode?: "none" | "manual" | "auto" },
 ): Promise<{ record: CrmEntitlement }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/entitlements/${encodeURIComponent(entitlementId)}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/entitlements/${encodeURIComponent(entitlementId)}`, jsonRequestInit("PATCH", changes));
 }
 
 export async function listCrmEvents(
@@ -925,9 +896,7 @@ export function recordCrmParticipation(
     attendeeEmail?: string; metadata?: Record<string, unknown>;
   },
 ): Promise<{ record: CrmParticipation; created: boolean }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/participation`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/participation`, jsonRequestInit("POST", input));
 }
 
 export function updateCrmParticipation(
@@ -935,9 +904,7 @@ export function updateCrmParticipation(
   participationId: string,
   status: CrmParticipationStatus,
 ): Promise<{ record: CrmParticipation }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/participation/${encodeURIComponent(participationId)}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status }),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/participation/${encodeURIComponent(participationId)}`, jsonRequestInit("PATCH", { status }));
 }
 
 export function fetchCrmConfig(workspaceId: string, includeArchived = false): Promise<CrmConfig> {
@@ -958,11 +925,7 @@ export async function createCrmRecord(
   workspaceId: string,
   record: Record<string, unknown>,
 ): Promise<{ id: string; kind: string }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/records`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(record),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/records`, jsonRequestInit("POST", record));
 }
 
 export type CrmProductionImportKind = "contact" | "company" | "deal" | "operations";
@@ -993,11 +956,7 @@ export function dryRunCrmImport(
   workspaceId: string,
   input: { stagedFileId: string; entityKind: CrmProductionImportKind; mapping: CrmProductionImportMapping },
 ): Promise<CrmProductionImportDryRun> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/imports/dry-run`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/imports/dry-run`, jsonRequestInit("POST", input));
 }
 
 export function confirmCrmImport(
@@ -1011,11 +970,7 @@ export function confirmCrmImport(
     confirmationKey?: string;
   },
 ): Promise<CrmProductionImportJob> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/imports`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/imports`, jsonRequestInit("POST", input));
 }
 
 export function resumeCrmImport(
@@ -1106,9 +1061,7 @@ export function getCrmPrivacyPolicy(workspaceId: string): Promise<CrmPrivacyPoli
 export function saveCrmPrivacyPolicy(workspaceId: string, input: {
   expectedVersion: number; confirmed: true; intakeReplay: { retentionSeconds: number } | null;
 }): Promise<{ record: CrmPrivacyPolicy; created: boolean }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/privacy-policy`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/operations/privacy-policy`, jsonRequestInit("POST", input));
 }
 
 export async function downloadCrmCsv(
@@ -1167,11 +1120,7 @@ export async function createCrmActivity(
 ): Promise<CrmActivity> {
   const body = await jsonRequest<{ activity: CrmActivity }>(
     `/api/crm/${encodeURIComponent(workspaceId)}/records/${encodeURIComponent(entityId)}/activities`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
+    jsonRequestInit("POST", input),
   );
   return body.activity;
 }
@@ -1212,11 +1161,7 @@ export function saveCrmView(
   workspaceId: string,
   input: { name: string; section: string; queryState: Record<string, unknown> },
 ): Promise<CrmSavedView> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/views`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/views`, jsonRequestInit("POST", input));
 }
 
 export async function deleteCrmView(workspaceId: string, viewId: string): Promise<void> {
@@ -1263,11 +1208,7 @@ export function keepCrmRecordsSeparate(
   leftEntityId: string,
   rightEntityId: string,
 ): Promise<{ separation: CrmSeparation; idempotent: boolean }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/separations`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ leftEntityId, rightEntityId }),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/separations`, jsonRequestInit("POST", { leftEntityId, rightEntityId }));
 }
 
 export async function reviewCrmSeparationAgain(
@@ -1285,11 +1226,7 @@ export function mergeCrmRecords(
   survivingId: string,
   mergedId: string,
 ): Promise<{ mergeId: string; undoUntil: string }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/merge`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ survivingId, mergedId }),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/merge`, jsonRequestInit("POST", { survivingId, mergedId }));
 }
 
 export async function undoCrmMerge(
@@ -1306,11 +1243,7 @@ export function createCrmPipeline(
   workspaceId: string,
   name: string,
 ): Promise<CrmPipeline> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/pipelines`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name }),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/pipelines`, jsonRequestInit("POST", { name }));
 }
 
 export function createCrmPipelineStage(
@@ -1320,11 +1253,7 @@ export function createCrmPipelineStage(
 ): Promise<CrmPipelineStage> {
   return jsonRequest(
     `/api/crm/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(pipelineId)}/stages`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
+    jsonRequestInit("POST", input),
   );
 }
 
@@ -1335,14 +1264,12 @@ export function updateCrmPipeline(
 ): Promise<{ ok: true }> {
   return jsonRequest(
     `/api/crm/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(pipelineId)}`,
-    { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes) },
+    jsonRequestInit("PATCH", changes),
   );
 }
 
 export function reorderCrmPipelines(workspaceId: string, orderedIds: string[]): Promise<{ ok: true }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/pipelines/reorder`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ orderedIds }),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/pipelines/reorder`, jsonRequestInit("POST", { orderedIds }));
 }
 
 export function updateCrmPipelineStage(
@@ -1350,9 +1277,7 @@ export function updateCrmPipelineStage(
   stageId: string,
   changes: Partial<Pick<CrmPipelineStage, "name" | "category" | "probability" | "requiredFields">> & { archived?: boolean },
 ): Promise<CrmPipelineStage | { ok: true }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/stages/${encodeURIComponent(stageId)}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/stages/${encodeURIComponent(stageId)}`, jsonRequestInit("PATCH", changes));
 }
 
 export function reorderCrmPipelineStages(
@@ -1362,7 +1287,7 @@ export function reorderCrmPipelineStages(
 ): Promise<{ ok: true }> {
   return jsonRequest(
     `/api/crm/${encodeURIComponent(workspaceId)}/pipelines/${encodeURIComponent(pipelineId)}/stages/reorder`,
-    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ orderedIds }) },
+    jsonRequestInit("POST", { orderedIds }),
   );
 }
 
@@ -1376,11 +1301,7 @@ export function createCrmField(
     options?: string[];
   },
 ): Promise<CrmFieldDefinition> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/fields`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/fields`, jsonRequestInit("POST", input));
 }
 
 export const CRM_PRESET_IDS = [
@@ -1421,9 +1342,7 @@ export function updateCrmField(
   fieldId: string,
   changes: { label?: string; options?: string[]; isRequired?: boolean },
 ): Promise<CrmFieldDefinition> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/fields/${encodeURIComponent(fieldId)}`, {
-    method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(changes),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/fields/${encodeURIComponent(fieldId)}`, jsonRequestInit("PATCH", changes));
 }
 
 export async function restoreCrmField(workspaceId: string, fieldId: string): Promise<void> {
@@ -1438,10 +1357,7 @@ export function reorderCrmFields(
   entityKind: "person" | "company" | "deal",
   orderedIds: string[],
 ): Promise<{ ok: true }> {
-  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/fields/reorder`, {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ entityKind, orderedIds }),
-  });
+  return jsonRequest(`/api/crm/${encodeURIComponent(workspaceId)}/fields/reorder`, jsonRequestInit("POST", { entityKind, orderedIds }));
 }
 
 export async function updateCrmCustomFields(
@@ -1451,11 +1367,7 @@ export async function updateCrmCustomFields(
 ): Promise<Record<string, unknown>> {
   const body = await jsonRequest<{ customFields: Record<string, unknown> }>(
     `/api/crm/${encodeURIComponent(workspaceId)}/records/${encodeURIComponent(entityId)}/custom-fields`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ values }),
-    },
+    jsonRequestInit("PATCH", { values }),
   );
   return body.customFields;
 }
@@ -1468,11 +1380,7 @@ export async function setCrmPipelineStage(
 ): Promise<void> {
   await jsonRequest(
     `/api/crm/${encodeURIComponent(workspaceId)}/operations/deals/${encodeURIComponent(entityId)}/pipeline-stage`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ pipelineId, stageId }),
-    },
+    jsonRequestInit("PATCH", { pipelineId, stageId }),
   );
 }
 
@@ -1502,11 +1410,7 @@ export async function addCrmDealParticipant(
 ): Promise<void> {
   await jsonRequest(
     `/api/crm/${encodeURIComponent(workspaceId)}/records/${encodeURIComponent(dealId)}/participants`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contactId, ...options }),
-    },
+    jsonRequestInit("POST", { contactId, ...options }),
   );
 }
 
