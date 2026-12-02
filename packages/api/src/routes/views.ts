@@ -490,7 +490,6 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
     res.json({ template })
   })
 
-  // DELETE /workspaces/:workspaceId/page-templates/:id
   router.delete('/workspaces/:workspaceId/page-templates/:id', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) return unauthorized(res)
@@ -657,7 +656,6 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
     })
   })
 
-  // POST /workspaces/:workspaceId/saved-views
   router.post('/workspaces/:workspaceId/saved-views', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) return unauthorized(res)
@@ -766,7 +764,6 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
     })
   })
 
-  // DELETE /saved-views/:id
   router.delete('/saved-views/:id', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) return unauthorized(res)
@@ -1676,7 +1673,6 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
     res.status(201).json({ group })
   })
 
-  // GET /views/:id/groups/:groupId/members
   router.get('/views/:id/groups/:groupId/members', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) return unauthorized(res)

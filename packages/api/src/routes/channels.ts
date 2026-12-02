@@ -903,7 +903,6 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
     })
   })
 
-  // GET /workspaces/:workspaceId/channels/:channelId
   router.get('/workspaces/:workspaceId/channels/:channelId', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
@@ -2099,7 +2098,6 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
     })
   })
 
-  // POST /workspaces/:workspaceId/channels/:channelId/custom/rotate-token
   router.post('/workspaces/:workspaceId/channels/:channelId/custom/rotate-token', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
@@ -2145,7 +2143,6 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
     res.json({ bridgeToken })
   })
 
-  // GET /workspaces/:workspaceId/channels/:channelId/custom/state
   router.get('/workspaces/:workspaceId/channels/:channelId/custom/state', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
@@ -2175,7 +2172,6 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
     })
   })
 
-  // POST /workspaces/:workspaceId/channels/:channelId/custom/input
   router.post('/workspaces/:workspaceId/channels/:channelId/custom/input', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
@@ -2206,7 +2202,6 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
     res.json({ ok: true, itemId: id })
   })
 
-  // POST /workspaces/:workspaceId/channels/:channelId/custom/disconnect
   router.post('/workspaces/:workspaceId/channels/:channelId/custom/disconnect', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
@@ -2799,7 +2794,6 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
     },
   )
 
-  // DELETE /workspaces/:workspaceId/channels/:channelId/assistants/:channelAssistantId
   router.delete(
     '/workspaces/:workspaceId/channels/:channelId/assistants/:channelAssistantId',
     async (req, res) => {

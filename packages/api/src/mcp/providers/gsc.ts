@@ -14,11 +14,9 @@ import { runLanes } from './lanes.js'
 import { collectInstanceTools, type InstanceToolLane } from './instance-tools.js'
 
 // ── Built-in Google Search Console connector ────────────────
-// Four read-only tools over a BYO service-account key. Cloned from the
-// WordPress injector minus the files plumbing (nothing here reads or writes
-// workspace files). The default property rides in the credential envelope,
-// so `defaultSite()` never touches instance config. One instance per
-// service account (multi-instance via `extraInstances`).
+// Each service-account instance exposes four read-only tools over a BYO key;
+// none access workspace files. `defaultSite()` reads the default property
+// from the credential envelope, not instance config.
 // See docs/architecture/integrations/search-console.md.
 
 export type SearchConsoleLane = InstanceToolLane

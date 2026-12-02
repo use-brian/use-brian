@@ -1,7 +1,7 @@
 /**
- * Capability-notice copy for `unavailable[]` and call-time connector failures
- * (moved from `mcp/inject.ts` by M3 WP2). Every string here reaches the model
- * on every channel; the decline-copy repo check governs its wording.
+ * Capability-notice copy for `unavailable[]` and call-time connector failures.
+ * Every string here reaches the model on every channel; the decline-copy repo
+ * check governs its wording.
  *
  * See docs/architecture/integrations/mcp.md → "Unavailable capabilities".
  */

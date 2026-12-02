@@ -102,7 +102,6 @@ function toWire(t: StoredDocTheme) {
 export function docThemesRoutes(opts: DocThemesRouteOptions): Router {
   const router = Router()
 
-  // GET /workspaces/:workspaceId/doc-themes
   router.get('/workspaces/:workspaceId/doc-themes', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) return unauthorized(res)
@@ -285,7 +284,6 @@ export function docThemesRoutes(opts: DocThemesRouteOptions): Router {
     res.json({ theme: toWire(updated) })
   })
 
-  // DELETE /doc-themes/:id
   router.delete('/doc-themes/:id', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) return unauthorized(res)

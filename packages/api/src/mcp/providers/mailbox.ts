@@ -1,8 +1,7 @@
 /**
  * Company Email (IMAP) provider (M3 WP2).
  *
- * The injector body below moved verbatim from `mcp/inject.ts`. It builds the
- * family's tools into a provider-local map (never the turn's shared map):
+ * Builds tools into a provider-local map (never the turn's shared map):
  * credentials bound per lane, build-time action-grant gate, health probe,
  * policy (`applyToolPolicies`) and instance variants. The lane function and
  * `ProviderModule` at the end are the family's activation surface.
