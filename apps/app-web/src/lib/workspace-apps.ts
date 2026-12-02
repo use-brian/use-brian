@@ -1,6 +1,6 @@
 "use client";
 
-/** Selected-app launcher and personal, browser-local menu order/rail pins.
+/** Selected-app launcher and personal, browser-local sidebar preferences.
  * Spec: docs/architecture/features/workspace-navigation.md.
  * [COMP:app-web/workspace-apps] */
 import { useEffect, useState } from "react";
@@ -12,7 +12,7 @@ import { getUserInfo, subscribeUserInfo } from "@/lib/user";
 
 export type WorkspaceAppId = HomeAppEntry;
 export type WorkspaceApp = { id: WorkspaceAppId; custom?: CustomHomeApp };
-const PREFERENCES_CHANGED = "doc:mini-app-preferences-changed";
+const PREFERENCES_CHANGED = "doc:sidebar-preferences-changed";
 type PreferenceChanged = { key: string; ids: string[] };
 
 /** Config selects menu entries; it is not an authority grant or route gate. */
@@ -45,6 +45,16 @@ export function miniAppMenuOrderKey(apiOrigin: string, viewerId: string, workspa
   return `doc:mini-app-menu-order:${[apiOrigin, viewerId, workspaceId].map(encodeURIComponent).join(":")}`;
 }
 
+function teamspaceOrderKey(apiOrigin: string, viewerId: string, workspaceId: string): string {
+  return `doc:sidebar:teamspace-order:${[apiOrigin, viewerId, workspaceId].map(encodeURIComponent).join(":")}`;
+}
+
+const preferenceKeys = {
+  pins: miniAppPinsKey,
+  order: miniAppMenuOrderKey,
+  "teamspace-order": teamspaceOrderKey,
+};
+
 function decodeIds(raw: string | null, limit?: number): string[] {
   try {
     const value: unknown = JSON.parse(raw ?? "[]");
@@ -56,12 +66,12 @@ function decodeIds(raw: string | null, limit?: number): string[] {
   }
 }
 
-/** One identity and synchronization contract for both personal preferences. */
-function useAppPreference(workspaceId: string, kind: "pins" | "order") {
+/** One identity and synchronization contract for personal sidebar preferences. */
+export function useSidebarPreference(workspaceId: string, kind: keyof typeof preferenceKeys) {
   const [viewerId, setViewerId] = useState<string | null>(null);
   const [stored, setStored] = useState<PreferenceChanged | null>(null);
   const apiOrigin = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
-  const key = viewerId ? (kind === "pins" ? miniAppPinsKey : miniAppMenuOrderKey)(apiOrigin, viewerId, workspaceId) : null;
+  const key = viewerId ? preferenceKeys[kind](apiOrigin, viewerId, workspaceId) : null;
   const limit = kind === "order" ? 64 : undefined;
 
   useEffect(() => {
@@ -107,7 +117,7 @@ function useAppPreference(workspaceId: string, kind: "pins" | "order") {
 }
 
 export function useMiniAppPins(workspaceId: string, catalogue: readonly WorkspaceApp[]) {
-  const { ids, save, ready } = useAppPreference(workspaceId, "pins");
+  const { ids, save, ready } = useSidebarPreference(workspaceId, "pins");
 
   const available = new Set(catalogue.filter(app => app.id !== "chat").map((app) => app.id));
   const pins = ids.filter((id): id is WorkspaceAppId => available.has(id as WorkspaceAppId));
@@ -122,7 +132,7 @@ export function useMiniAppPins(workspaceId: string, catalogue: readonly Workspac
 }
 
 export function useMiniAppMenuOrder(workspaceId: string, catalogue: readonly WorkspaceApp[]) {
-  const { ids, save, ready } = useAppPreference(workspaceId, "order");
+  const { ids, save, ready } = useSidebarPreference(workspaceId, "order");
   const available = new Map(catalogue.map(app => [app.id as string, app]));
   const order = [...new Set([...ids, ...catalogue.map(app => app.id)])]
     .flatMap(id => available.has(id) ? [available.get(id)!] : []);
