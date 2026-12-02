@@ -30,7 +30,16 @@ export function verifyChatWelcomeLayout() {
     const icon = document.querySelector('[data-chat-welcome-icon]');
     const heading = document.querySelector('[data-chat-greeting] h2');
     const rect = el => { const r = el.getBoundingClientRect(); return { top:r.top, bottom:r.bottom, height:r.height, left:r.left, right:r.right }; };
+    const typography = (el, pseudo) => {
+      const { fontSize, lineHeight } = getComputedStyle(el, pseudo);
+      return [fontSize, lineHeight];
+    };
     return { field:rect(field), composer:rect(composer), welcome:rect(welcome), icon:rect(icon), heading:rect(heading),
+      typography: {
+        input: typography(field),
+        placeholder: typography(field, '::placeholder'),
+        highlight: typography(composer.querySelector('[data-testid="chat-composer-highlight"]')),
+      },
       value:field.value, sameInput:window.__welcomeLayoutInput === field, scrollHeight:field.scrollHeight, clientHeight:field.clientHeight,
       viewport:innerHeight, overflow:document.documentElement.scrollWidth > innerWidth,
       iconLoaded:icon instanceof SVGElement && icon.querySelectorAll('rect').length > 0,
@@ -38,6 +47,11 @@ export function verifyChatWelcomeLayout() {
       animation:getComputedStyle(icon).animationName,
       decorative:icon.getAttribute('aria-hidden') === 'true' && icon.getAttribute('focusable') === 'false' };
   })()`);
+  function assertTypography(sample, fontSize, lineHeight) {
+    for (const [part, size] of Object.entries(sample.typography)) {
+      assert.deepEqual(size, [fontSize, lineHeight], `Composer ${part} should use ${fontSize}/${lineHeight}`);
+    }
+  }
 
   browser('open', `${baseUrl}/api/auth/dev-login`);
   browser('wait', '--url', '**/w/**');
@@ -64,6 +78,7 @@ export function verifyChatWelcomeLayout() {
   browser('wait', '[data-chat-welcome-composer] textarea');
   evaluate('window.__welcomeLayoutInput = document.querySelector("[data-chat-welcome-composer] textarea"); true');
   const empty = measure();
+  assertTypography(empty, '14px', '20px');
   assert.equal(evaluate('document.querySelector("[data-chat-work-entry]") !== null'), false, 'Fresh Chat must not render the retired work disclosure');
   assert.ok(empty.welcome.bottom <= empty.viewport && empty.welcome.bottom >= empty.viewport - 80, 'Welcome composer must dock near the bottom');
   assert.ok(empty.icon.bottom < empty.heading.top && empty.heading.bottom < empty.composer.top, 'Brian icon must be above the question and composer');
@@ -86,6 +101,7 @@ export function verifyChatWelcomeLayout() {
 
   browser('set', 'viewport', '390', '844');
   const phone = measure();
+  assertTypography(phone, '16px', '24px');
   assert.ok(phone.sameInput && phone.value === draft, 'Resize must preserve the input and its draft');
   assert.equal(phone.iconHeight, 58, 'Narrow panes keep Brian compact');
   assert.ok(!phone.overflow && phone.composer.bottom <= phone.viewport, 'Phone composer must fit the viewport');

@@ -3637,7 +3637,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         // padding the two layers must agree on stay here.
         textareaClassName={cn(
           "w-full max-h-[min(240px,30dvh,var(--chat-input-max-height,240px))] min-w-0 resize-none overflow-y-auto",
-          "bg-transparent px-1.5 pt-3 pb-2 text-[16px] leading-6 outline-none @[560px]/chat-reading:pt-4",
+          "bg-transparent px-1.5 pt-3 pb-2 text-[16px] leading-6 outline-none @[560px]/chat-reading:pt-4 md:pointer-fine:@[560px]/chat-reading:text-sm/5",
           "placeholder:text-muted-foreground focus-visible:shadow-none",
         )}
         slotAttachments={
