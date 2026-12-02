@@ -1,4 +1,4 @@
-import express from 'express'
+import express, { type ErrorRequestHandler } from 'express'
 import request from 'supertest'
 import { describe, expect, it, vi } from 'vitest'
 import { CrmOperationsError } from '@use-brian/core/crm/operations-types.js'
@@ -19,7 +19,7 @@ const PIPELINE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const STAGE_ID = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 const IMPORT_JOB_ID = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd'
 
-function build(role: 'owner' | 'admin' | 'member' = 'owner') {
+function build(role: 'owner' | 'admin' | 'member' = 'owner', signedIn = true) {
   const workspaceStore = { getRole: vi.fn().mockResolvedValue(role) }
   const service = { execute: vi.fn().mockResolvedValue({
     command: 'create_intake_credential', created: true, duplicate: false,
@@ -61,12 +61,36 @@ function build(role: 'owner' | 'admin' | 'member' = 'owner') {
   }
   const app = express()
   app.use(express.json())
-  app.use((req, _res, next) => { req.userId = USER_ID; next() })
+  app.use((req, _res, next) => { if (signedIn) req.userId = USER_ID; next() })
   app.use('/api/crm', crmOperationsRoutes({ workspaceStore, service, readStore, importService } as never))
-  return { app, service, readStore, importService }
+  return { app, service, readStore, importService, workspaceStore }
 }
 
 describe('[COMP:api/crm-operations-route] intake configuration REST adapter', () => {
+  it('checks session and membership before validating the query', async () => {
+    const path = `/api/crm/${WORKSPACE_ID}/operations/intake-definitions?limit=0`
+    const anonymous = build('member', false)
+    await request(anonymous.app).get(path).expect(401, { error: 'Unauthorized' })
+    expect(anonymous.workspaceStore.getRole).not.toHaveBeenCalled()
+    const outsider = build()
+    outsider.workspaceStore.getRole.mockResolvedValueOnce(null)
+    await request(outsider.app).get(path).expect(404, { error: 'Workspace not found' })
+    expect(outsider.readStore.listDefinitions).not.toHaveBeenCalled()
+  })
+
+  it('propagates a failed membership lookup to Express error middleware', async () => {
+    const f = build()
+    const failure = new Error('role lookup failed')
+    f.workspaceStore.getRole.mockRejectedValueOnce(failure)
+    const onError: ErrorRequestHandler = (error, _req, res, _next) => {
+      expect(error).toBe(failure)
+      res.sendStatus(503)
+    }
+    f.app.use(onError)
+    await request(f.app).get(`/api/crm/${WORKSPACE_ID}/operations/intake-definitions`).expect(503)
+    expect(f.readStore.listDefinitions).not.toHaveBeenCalled()
+  })
+
   it('returns a content-free scope refusal with recovery guidance for stage changes', async () => {
     const f = build('member')
     f.service.execute.mockRejectedValueOnce(Object.assign(new Error('Hidden department source details'), { code: 'scope_operation_denied' }))

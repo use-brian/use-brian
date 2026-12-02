@@ -314,9 +314,18 @@ export function crmOperationsRoutes(options: Options): Router {
     }
   }
 
-  router.post('/:workspaceId/operations/commands', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  function memberRoute(
+    method: 'get' | 'post' | 'patch' | 'delete',
+    path: string,
+    handle: (ctx: CrmOperationsContext, req: Request, res: Response) => Promise<void>,
+  ): void {
+    router[method](`/:workspaceId/operations${path}`, async (req, res) => {
+      const ctx = await context(req, res)
+      if (ctx) await handle(ctx, req, res)
+    })
+  }
+
+  memberRoute('post', '/commands', async (ctx, req, res) => {
     try {
       if (req.body && ['workspaceId', 'actor', 'authority'].some((key) => Object.hasOwn(req.body, key))) {
         throw new CrmOperationsError('invalid_input', 'Workspace and authority come from your session.')
@@ -334,16 +343,14 @@ export function crmOperationsRoutes(options: Options): Router {
   })
 
   const deliveryReads=options.deliveryReads??createCrmDeliveryReadStore()
-  router.get('/:workspaceId/operations/delivery-commitments',async(req,res)=>{
-    const ctx=await context(req,res);if(!ctx)return
+  memberRoute('get', '/delivery-commitments', async (ctx, req, res) => {
     try {
       const input=DeliveryListQuerySchema.parse(req.query)
       const page=await deliveryReads.list({userId:(ctx.actor as {userId:string}).userId,chatId:input.chatId},ctx.workspaceId,input)
       res.set('Cache-Control','no-store').json({...page,validForMs:30_000})
     }catch(error){writeError(res,error)}
   })
-  router.get('/:workspaceId/operations/delivery-commitments/:id',async(req,res)=>{
-    const ctx=await context(req,res);if(!ctx)return
+  memberRoute('get', '/delivery-commitments/:id', async (ctx, req, res) => {
     try {
       const input=z.object({chatId:z.string().uuid().optional()}).strict().parse(req.query)
       const row=await deliveryReads.get({userId:(ctx.actor as {userId:string}).userId,chatId:input.chatId},ctx.workspaceId,z.string().uuid().parse(req.params.id))
@@ -353,72 +360,50 @@ export function crmOperationsRoutes(options: Options): Router {
   })
   const referenceReads = options.referenceReads ?? createCrmReferenceReadStore()
   const viewer = (ctx: CrmOperationsContext) => ({ userId: (ctx.actor as { userId: string }).userId, canConfigure: ctx.authority.canConfigure })
-  router.get('/:workspaceId/operations/reference-definitions', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/reference-definitions', async (ctx, req, res) => {
     try {
       const filters = z.object({ includeArchived: z.enum(['true', 'false']).optional() }).strict().parse(req.query)
       res.json(await referenceReads.listDefinitions(ctx.workspaceId, viewer(ctx), { includeArchived: filters.includeArchived === 'true' }))
     } catch (error) { writeError(res, error) }
   })
-  router.get('/:workspaceId/operations/references/preview', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/references/preview', async (ctx, req, res) => {
     try {
       res.set('Cache-Control', 'no-store').json(await referenceReads.preview(ctx.workspaceId, viewer(ctx), CrmReferencePreviewQuerySchema.parse(req.query)))
     } catch (error) { writeError(res, error) }
   })
-  router.get('/:workspaceId/operations/references', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/references', async (ctx, req, res) => {
     try {
       res.json(await referenceReads.lookup(ctx.workspaceId, viewer(ctx), CrmReferenceLookupQuerySchema.parse(req.query)))
     } catch (error) { writeError(res, error) }
   })
   const commercialReads = options.commercialReads ?? createCrmCommercialContextReadStore()
-  router.get('/:workspaceId/operations/sellers', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/sellers', async (ctx, req, res) => {
     try { res.json(await commercialReads.listSellers(ctx.workspaceId, viewer(ctx))) } catch (error) { writeError(res, error) }
   })
-  router.get('/:workspaceId/operations/accounts', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/accounts', async (ctx, req, res) => {
     try { res.json(await commercialReads.listAccounts(ctx.workspaceId, viewer(ctx), CrmAccountListQuerySchema.parse(req.query))) } catch (error) { writeError(res, error) }
   })
-  router.get('/:workspaceId/operations/commercial-profiles', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/commercial-profiles', async (ctx, req, res) => {
     try { res.json(await commercialReads.listProfiles(ctx.workspaceId, viewer(ctx), CrmCommercialProfileQuerySchema.parse(req.query))) } catch (error) { writeError(res, error) }
   })
-  router.get('/:workspaceId/operations/commercial-profiles/resolve', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/commercial-profiles/resolve', async (ctx, req, res) => {
     try { res.set('Cache-Control', 'no-store').json(await commercialReads.resolve(ctx.workspaceId, viewer(ctx), CrmResolutionQuerySchema.parse(req.query))) } catch (error) { writeError(res, error) }
   })
-  router.get('/:workspaceId/operations/operation-definitions', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/operation-definitions', async (ctx, req, res) => {
     try { res.json(await commercialReads.listOperationDefinitions(ctx.workspaceId, viewer(ctx))) } catch (error) { writeError(res, error) }
   })
   const documentReads = options.documentReads ?? createCrmCommercialDocumentReadStore()
-  router.get('/:workspaceId/operations/preparations/:preparationId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/preparations/:preparationId', async (ctx, req, res) => {
     try {
       const found = await documentReads.getPreparation(ctx.workspaceId, viewer(ctx), CrmOperationsUuidSchema.parse(req.params.preparationId))
       if (!found) { res.status(404).json({ error: 'not_found' }); return }
       res.set('Cache-Control', 'no-store').json(found)
     } catch (error) { writeError(res, error) }
   })
-  router.get('/:workspaceId/operations/invoices', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/invoices', async (ctx, req, res) => {
     try { res.json(await documentReads.listInvoices(ctx.workspaceId, viewer(ctx), CrmInvoiceListQuerySchema.parse(req.query))) } catch (error) { writeError(res, error) }
   })
-  router.get('/:workspaceId/operations/invoices/:invoiceId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/invoices/:invoiceId', async (ctx, req, res) => {
     try {
       const found = await documentReads.getInvoice(ctx.workspaceId, viewer(ctx), CrmOperationsUuidSchema.parse(req.params.invoiceId))
       if (!found) { res.status(404).json({ error: 'not_found' }); return }
@@ -427,9 +412,7 @@ export function crmOperationsRoutes(options: Options): Router {
   })
   const governedReads = options.governedReads ?? createCrmGovernedReadStore()
   const governedRead = (path: string, run: (ctx: CrmOperationsContext, req: Request) => Promise<unknown>, notFound = false) => {
-    router.get(`/:workspaceId/operations${path}`, async (req, res) => {
-      const ctx = await context(req, res)
-      if (!ctx) return
+    memberRoute('get', path, async (ctx, req, res) => {
       try {
         const found = await run(ctx, req)
         if (notFound && !found) { res.status(404).json({ error: 'not_found' }); return }
@@ -451,9 +434,7 @@ export function crmOperationsRoutes(options: Options): Router {
   governedRead('/cutovers/:cutoverId', (ctx, req) => erpReads.getCutover(ctx.workspaceId, viewer(ctx), CrmOperationsUuidSchema.parse(req.params.cutoverId)), true)
   governedRead('/legacy-mappings', (ctx, req) => erpReads.lookupMapping(ctx.workspaceId, viewer(ctx), CrmLegacyMappingQuerySchema.parse(req.query)), true)
   governedRead('/projection-events', (ctx, req) => erpReads.listProjectionEvents(ctx.workspaceId, viewer(ctx), CrmProjectionEventQuerySchema.parse(req.query)))
-  router.get('/:workspaceId/operations/references/:referenceId/history', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/references/:referenceId/history', async (ctx, req, res) => {
     try {
       const found = await referenceReads.history(ctx.workspaceId, viewer(ctx), CrmOperationsUuidSchema.parse(req.params.referenceId))
       if (!found) { res.status(404).json({ error: 'not_found' }); return }
@@ -461,9 +442,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/intake-definitions', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/intake-definitions', async (ctx, req, res) => {
     try {
       res.json(await options.readStore.listDefinitions(ctx.workspaceId, CrmPageQuerySchema.parse(req.query)))
     } catch (error) {
@@ -471,9 +450,7 @@ export function crmOperationsRoutes(options: Options): Router {
     }
   })
 
-  router.post('/:workspaceId/operations/intake-definitions', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/intake-definitions', async (ctx, req, res) => {
     const body = SaveDefinitionBody.safeParse(req.body)
     if (!body.success) {
       res.status(400).json({ error: 'invalid_input', issues: body.error.issues })
@@ -487,9 +464,7 @@ export function crmOperationsRoutes(options: Options): Router {
     }
   })
 
-  router.get('/:workspaceId/operations/intake-credentials', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/intake-credentials', async (ctx, req, res) => {
     if (!ctx.authority.canConfigure) {
       res.status(403).json({ error: 'not_authorized' })
       return
@@ -501,9 +476,7 @@ export function crmOperationsRoutes(options: Options): Router {
     }
   })
 
-  router.post('/:workspaceId/operations/intake-credentials', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/intake-credentials', async (ctx, req, res) => {
     const body = CreateCredentialBody.safeParse(req.body)
     if (!body.success) {
       res.status(400).json({ error: 'invalid_input', issues: body.error.issues })
@@ -517,9 +490,7 @@ export function crmOperationsRoutes(options: Options): Router {
     }
   })
 
-  router.delete('/:workspaceId/operations/intake-credentials/:credentialId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('delete', '/intake-credentials/:credentialId', async (ctx, req, res) => {
     const credentialId = typeof req.params.credentialId === 'string' ? req.params.credentialId : ''
     try {
       const output = await options.service.execute(ctx, { kind: 'revoke_intake_credential', credentialId })
@@ -529,9 +500,7 @@ export function crmOperationsRoutes(options: Options): Router {
     }
   })
 
-  router.get('/:workspaceId/operations/submissions', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/submissions', async (ctx, req, res) => {
     const filters = SubmissionQuery.safeParse(req.query)
     if (!filters.success) {
       res.status(400).json({ error: 'invalid_input', issues: filters.error.issues })
@@ -542,9 +511,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/submissions/:submissionId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/submissions/:submissionId', async (ctx, req, res) => {
     const submissionId = CrmOperationsUuidSchema.safeParse(req.params.submissionId)
     if (!submissionId.success) {
       res.status(400).json({ error: 'invalid_input', issues: submissionId.error.issues })
@@ -557,9 +524,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/submissions/:submissionId/attachments/:attachmentId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/submissions/:submissionId/attachments/:attachmentId', async (ctx, req, res) => {
     const ids = z.object({
       submissionId: CrmOperationsUuidSchema,
       attachmentId: CrmOperationsUuidSchema,
@@ -588,9 +553,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.patch('/:workspaceId/operations/submissions/:submissionId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('patch', '/submissions/:submissionId', async (ctx, req, res) => {
     const submissionId = CrmOperationsUuidSchema.safeParse(req.params.submissionId)
     const body = UpdateSubmissionBody.safeParse(req.body)
     if (!submissionId.success || !body.success) {
@@ -604,18 +567,14 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/consent-purposes', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/consent-purposes', async (ctx, req, res) => {
     try {
       const filters = CrmPageQuerySchema.extend({ includeArchived: z.enum(['true', 'false']).optional() }).parse(req.query)
       res.json(await options.readStore.listConsentPurposes(ctx.workspaceId, filters.includeArchived === 'true', filters))
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/consent-purposes', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/consent-purposes', async (ctx, req, res) => {
     const body = SavePurposeBody.safeParse(req.body)
     if (!body.success) {
       res.status(400).json({ error: 'invalid_input', issues: body.error.issues })
@@ -627,9 +586,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/contacts/:contactId/compliance', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/contacts/:contactId/compliance', async (ctx, req, res) => {
     const contactId = CrmOperationsUuidSchema.safeParse(req.params.contactId)
     if (!contactId.success) {
       res.status(400).json({ error: 'invalid_input', issues: contactId.error.issues })
@@ -639,9 +596,7 @@ export function crmOperationsRoutes(options: Options): Router {
     catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/contacts/:contactId/consent', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/contacts/:contactId/consent', async (ctx, req, res) => {
     const contactId = CrmOperationsUuidSchema.safeParse(req.params.contactId)
     const body = ConsentBody.safeParse(req.body)
     if (!contactId.success || !body.success) {
@@ -655,9 +610,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/contacts/:contactId/suppressions', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/contacts/:contactId/suppressions', async (ctx, req, res) => {
     const contactId = CrmOperationsUuidSchema.safeParse(req.params.contactId)
     const body = SuppressionBody.safeParse(req.body)
     if (!contactId.success || !body.success) {
@@ -671,9 +624,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/contacts/:contactId/sendability', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/contacts/:contactId/sendability', async (ctx, req, res) => {
     const contactId = CrmOperationsUuidSchema.safeParse(req.params.contactId)
     const query = SendabilityQuery.safeParse(req.query)
     if (!contactId.success || !query.success) {
@@ -687,9 +638,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/segments', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/segments', async (ctx, req, res) => {
     const parsed = SegmentListQuery.safeParse(req.query)
     if (!parsed.success) {
       res.status(400).json({ error: 'invalid_input', issues: parsed.error.issues })
@@ -704,16 +653,12 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/workflow-event-catalog', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/workflow-event-catalog', async (ctx, req, res) => {
     try { res.json(await options.readStore.listCrmEventFilterCatalog(ctx.workspaceId)) }
     catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/segments', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/segments', async (ctx, req, res) => {
     const body = SaveSegmentCreateBody.safeParse(req.body)
     if (!body.success) {
       res.status(400).json({ error: 'invalid_input', issues: body.error.issues })
@@ -725,9 +670,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/segments/:segmentId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/segments/:segmentId', async (ctx, req, res) => {
     const segmentId = CrmOperationsUuidSchema.safeParse(req.params.segmentId)
     if (!segmentId.success) {
       res.status(400).json({ error: 'invalid_input', issues: segmentId.error.issues })
@@ -740,9 +683,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/segments/:segmentId/preview', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/segments/:segmentId/preview', async (ctx, req, res) => {
     const segmentId = CrmOperationsUuidSchema.safeParse(req.params.segmentId)
     const query = SegmentPreviewQuery.safeParse(req.query)
     if (!segmentId.success || !query.success) {
@@ -754,9 +695,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.patch('/:workspaceId/operations/segments/:segmentId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('patch', '/segments/:segmentId', async (ctx, req, res) => {
     const segmentId = CrmOperationsUuidSchema.safeParse(req.params.segmentId)
     const body = SaveSegmentUpdateBody.safeParse(req.body)
     if (!segmentId.success || !body.success) {
@@ -770,9 +709,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/segments/:segmentId/archive', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/segments/:segmentId/archive', async (ctx, req, res) => {
     const segmentId = CrmOperationsUuidSchema.safeParse(req.params.segmentId)
     const body = z.object({ expectedVersion: z.number().int().positive().optional() }).strict().safeParse(req.body)
     if (!segmentId.success || !body.success) {
@@ -787,9 +724,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/entitlement-plans', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/entitlement-plans', async (ctx, req, res) => {
     const body = AssociationPlanInputSchema.safeParse(req.body)
     if (!body.success) { res.status(400).json({ error: 'invalid_input', issues: body.error.issues }); return }
     try {
@@ -798,9 +733,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/entitlement-plans', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/entitlement-plans', async (ctx, req, res) => {
     const filters = EntitlementPlansQuery.safeParse(req.query)
     if (!filters.success) {
       res.status(400).json({ error: 'invalid_input', issues: filters.error.issues })
@@ -811,9 +744,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/entitlements', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/entitlements', async (ctx, req, res) => {
     const filters = EntitlementsQuery.safeParse(req.query)
     if (!filters.success) {
       res.status(400).json({ error: 'invalid_input', issues: filters.error.issues })
@@ -824,9 +755,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/entitlements', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/entitlements', async (ctx, req, res) => {
     const body = GrantEntitlementBody.safeParse(req.body)
     if (!body.success) {
       res.status(400).json({ error: 'invalid_input', issues: body.error.issues })
@@ -840,9 +769,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.patch('/:workspaceId/operations/entitlements/:entitlementId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('patch', '/entitlements/:entitlementId', async (ctx, req, res) => {
     const entitlementId = CrmOperationsUuidSchema.safeParse(req.params.entitlementId)
     const body = UpdateEntitlementBody.safeParse(req.body)
     if (!entitlementId.success || !body.success) {
@@ -856,9 +783,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/events', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/events', async (ctx, req, res) => {
     const body = AssociationEventInputSchema.safeParse(req.body)
     if (!body.success) { res.status(400).json({ error: 'invalid_input', issues: body.error.issues }); return }
     try {
@@ -867,9 +792,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/events', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/events', async (ctx, req, res) => {
     const filters = EventsQuery.safeParse(req.query)
     if (!filters.success) {
       res.status(400).json({ error: 'invalid_input', issues: filters.error.issues })
@@ -879,9 +802,7 @@ export function crmOperationsRoutes(options: Options): Router {
     catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/participation', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/participation', async (ctx, req, res) => {
     const filters = ParticipationQuery.safeParse(req.query)
     if (!filters.success) {
       res.status(400).json({ error: 'invalid_input', issues: filters.error.issues })
@@ -892,9 +813,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/participation', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/participation', async (ctx, req, res) => {
     const body = RecordParticipationBody.safeParse(req.body)
     if (!body.success) {
       res.status(400).json({ error: 'invalid_input', issues: body.error.issues })
@@ -908,9 +827,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.patch('/:workspaceId/operations/participation/:participationId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('patch', '/participation/:participationId', async (ctx, req, res) => {
     const participationId = CrmOperationsUuidSchema.safeParse(req.params.participationId)
     const body = UpdateParticipationBody.safeParse(req.body)
     if (!participationId.success || !body.success) {
@@ -924,9 +841,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/record-fields', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/record-fields', async (ctx, req, res) => {
     const filters = CrmRecordFieldsQuerySchema.safeParse(req.query)
     if (!filters.success) {
       res.status(400).json({ error: 'invalid_input', issues: filters.error.issues })
@@ -937,9 +852,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/pipelines', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/pipelines', async (ctx, req, res) => {
     const filters = CrmPipelinesQuerySchema.safeParse(req.query)
     if (!filters.success) {
       res.status(400).json({ error: 'invalid_input', issues: filters.error.issues })
@@ -952,9 +865,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.patch('/:workspaceId/operations/deals/:dealId/pipeline-stage', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('patch', '/deals/:dealId/pipeline-stage', async (ctx, req, res) => {
     const dealId = CrmOperationsUuidSchema.safeParse(req.params.dealId)
     const body = SetPipelineStageBody.safeParse(req.body)
     if (!dealId.success || !body.success) {
@@ -971,9 +882,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/imports/dry-run', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/imports/dry-run', async (ctx, req, res) => {
     if (!options.importService) {
       res.status(503).json({ error: 'import_unavailable' })
       return
@@ -989,9 +898,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/imports', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/imports', async (ctx, req, res) => {
     if (!options.importService) {
       res.status(503).json({ error: 'import_unavailable' })
       return
@@ -1007,9 +914,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/imports', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/imports', async (ctx, req, res) => {
     if (!options.importService) {
       res.status(503).json({ error: 'import_unavailable' })
       return
@@ -1019,9 +924,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/imports/:jobId', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/imports/:jobId', async (ctx, req, res) => {
     if (!options.importService) {
       res.status(503).json({ error: 'import_unavailable' })
       return
@@ -1041,9 +944,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/imports/:jobId/resume', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/imports/:jobId/resume', async (ctx, req, res) => {
     if (!options.importService) {
       res.status(503).json({ error: 'import_unavailable' })
       return
@@ -1059,9 +960,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.post('/:workspaceId/operations/imports/:jobId/cancel', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/imports/:jobId/cancel', async (ctx, req, res) => {
     if (!options.importService) {
       res.status(503).json({ error: 'import_unavailable' })
       return
@@ -1077,9 +976,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/imports/:jobId/errors.csv', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/imports/:jobId/errors.csv', async (ctx, req, res) => {
     if (!options.importService) {
       res.status(503).json({ error: 'import_unavailable' })
       return
@@ -1099,9 +996,7 @@ export function crmOperationsRoutes(options: Options): Router {
       res.send(csv)
     } catch (error) { writeError(res, error) }
   })
-  router.get('/:workspaceId/operations/imports/:jobId/results.csv', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/imports/:jobId/results.csv', async (ctx, req, res) => {
     if (!options.importService) {
       res.status(503).json({ error: 'import_unavailable' })
       return
@@ -1122,9 +1017,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/audit', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/audit', async (ctx, req, res) => {
     const filters = OperationsLogQuery.safeParse(req.query)
     if (!filters.success) {
       res.status(400).json({ error: 'invalid_input', issues: filters.error.issues })
@@ -1135,9 +1028,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/event-delivery', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/event-delivery', async (ctx, req, res) => {
     const filters = OperationsLogQuery.safeParse(req.query)
     if (!filters.success) {
       res.status(400).json({ error: 'invalid_input', issues: filters.error.issues })
@@ -1148,23 +1039,17 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/privacy-policy', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/privacy-policy', async (ctx, req, res) => {
     if (!ctx.authority.canConfigure) { res.status(403).json({ error: 'not_authorized' }); return }
     try { res.json(await readCrmPrivacyPolicy(ctx.workspaceId)) } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/address-suppression', async (req,res) => {
-    const ctx = await context(req,res)
-    if (!ctx) return
+  memberRoute('get', '/address-suppression', async (ctx, req, res) => {
     if (!ctx.authority.canConfigure) { res.status(403).json({ error: 'not_authorized' }); return }
     try { res.json(await listCrmAddressSuppression({ query },ctx.workspaceId,CrmPageQuerySchema.parse(req.query))) }
     catch (error) { writeError(res,error) }
   })
-  router.post('/:workspaceId/operations/deliveries', async (req,res) => {
-    const ctx=await context(req,res)
-    if(!ctx) return
+  memberRoute('post', '/deliveries', async (ctx, req, res) => {
     try {
       const raw=z.record(z.unknown()).parse(req.body)
       if(Object.hasOwn(raw,'kind')) throw new CrmOperationsError('invalid_input','Use only delivery business fields.')
@@ -1173,9 +1058,7 @@ export function crmOperationsRoutes(options: Options): Router {
       res.status(result.created?201:200).json(result)
     } catch(error) {writeError(res,error)}
   })
-  router.get('/:workspaceId/operations/deliveries/:deliveryId', async (req,res) => {
-    const ctx=await context(req,res)
-    if(!ctx) return
+  memberRoute('get', '/deliveries/:deliveryId', async (ctx, req, res) => {
     try {
       if(!options.deliveries) {res.status(503).json({error:'delivery_unavailable'});return}
       const receipt=await options.deliveries.get(ctx,CrmOperationsUuidSchema.parse(req.params.deliveryId))
@@ -1183,50 +1066,38 @@ export function crmOperationsRoutes(options: Options): Router {
       res.set('Cache-Control','no-store').json({receipt})
     } catch(error) {writeError(res,error)}
   })
-  router.get('/:workspaceId/operations/mailbox-policies/:connectorInstanceId/integration-grants/:credentialId', async (req,res) => {
-    const ctx=await context(req,res)
-    if(!ctx) return
+  memberRoute('get', '/mailbox-policies/:connectorInstanceId/integration-grants/:credentialId', async (ctx, req, res) => {
     if(!ctx.authority.canConfigure) {res.status(403).json({error:'not_authorized'});return}
     try {res.set('Cache-Control','no-store').json({grant:await readCrmMailboxIntegrationGrant(ctx.workspaceId,
       CrmOperationsUuidSchema.parse(req.params.connectorInstanceId),CrmOperationsUuidSchema.parse(req.params.credentialId))})}
     catch(error) {writeError(res,error)}
   })
-  router.post('/:workspaceId/operations/mailbox-policies/:connectorInstanceId/integration-grants/:credentialId', async (req,res) => {
-    const ctx=await context(req,res)
-    if(!ctx) return
+  memberRoute('post', '/mailbox-policies/:connectorInstanceId/integration-grants/:credentialId', async (ctx, req, res) => {
     try {
       const command=SaveCrmMailboxIntegrationGrantCommandSchema.parse({...req.body,kind:'save_mailbox_integration_grant',
         connectorInstanceId:req.params.connectorInstanceId,credentialId:req.params.credentialId})
       res.json(await options.service.execute(ctx,command))
     } catch(error) {writeError(res,error)}
   })
-  router.get('/:workspaceId/operations/mailbox-policies/:connectorInstanceId', async (req,res) => {
-    const ctx = await context(req,res)
-    if (!ctx) return
+  memberRoute('get', '/mailbox-policies/:connectorInstanceId', async (ctx, req, res) => {
     if (!ctx.authority.canConfigure) { res.status(403).json({ error:'not_authorized' }); return }
     try { res.json({ policy:await readCrmManagedMailboxPolicy(ctx.workspaceId,z.string().uuid().parse(req.params.connectorInstanceId)) }) }
     catch (error) { writeError(res,error) }
   })
-  router.post('/:workspaceId/operations/mailbox-policies/:connectorInstanceId', async (req,res) => {
-    const ctx = await context(req,res)
-    if (!ctx) return
+  memberRoute('post', '/mailbox-policies/:connectorInstanceId', async (ctx, req, res) => {
     try {
       const command = SaveCrmManagedMailboxPolicyCommandSchema.parse({ ...req.body,kind:'save_managed_mailbox_policy',connectorInstanceId:req.params.connectorInstanceId })
       res.json(await options.service.execute(ctx,command))
     } catch (error) { writeError(res,error) }
   })
-  router.post('/:workspaceId/operations/address-suppression/:tombstoneId/release', async (req,res) => {
-    const ctx = await context(req,res)
-    if (!ctx) return
+  memberRoute('post', '/address-suppression/:tombstoneId/release', async (ctx, req, res) => {
     try {
       const command = ReleaseCrmAddressSuppressionCommandSchema.parse({ ...req.body,kind: 'release_address_suppression',tombstoneId: req.params.tombstoneId })
       res.json(await options.service.execute(ctx,command))
     } catch (error) { writeError(res,error) }
   })
 
-  router.post('/:workspaceId/operations/privacy-policy', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/privacy-policy', async (ctx, req, res) => {
     try {
       const body = SaveCrmPrivacyPolicyCommandSchema.omit({ kind: true }).parse(req.body)
       const output = await options.service.execute(ctx, { kind: 'save_privacy_policy', ...body })
@@ -1234,9 +1105,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch (error) { writeError(res, error) }
   })
 
-  router.get('/:workspaceId/operations/privacy-export', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('get', '/privacy-export', async (ctx, req, res) => {
     if (!ctx.authority.canConfigure) {
       res.status(403).json({ error: 'not_authorized' })
       return
@@ -1249,9 +1118,7 @@ export function crmOperationsRoutes(options: Options): Router {
       res.json(await exportCrmOperationsPrivacy(ctx))
     } catch (error) { writeError(res, error) }
   })
-  router.get('/:workspaceId/operations/contacts/:contactId/privacy-export',async(req,res)=>{
-    const ctx=await context(req,res)
-    if(!ctx)return
+  memberRoute('get', '/contacts/:contactId/privacy-export', async (ctx, req, res) => {
     try {
       z.object({format:z.literal('crm-privacy-v2').optional()}).strict().parse(req.query)
       const contactId=CrmOperationsUuidSchema.parse(req.params.contactId)
@@ -1259,9 +1126,7 @@ export function crmOperationsRoutes(options: Options): Router {
     } catch(error) {writeError(res,error)}
   })
 
-  router.get('/:workspaceId/operations/privacy/erasure-previews/:previewId',async(req,res)=>{
-    const ctx=await context(req,res)
-    if(!ctx)return
+  memberRoute('get', '/privacy/erasure-previews/:previewId', async (ctx, req, res) => {
     try {
       z.object({}).strict().parse(req.query)
       const review=await readCrmErasureReview(ctx,CrmOperationsUuidSchema.parse(req.params.previewId))
@@ -1269,9 +1134,7 @@ export function crmOperationsRoutes(options: Options): Router {
       res.json(review)
     }catch(error){writeError(res,error)}
   })
-  router.post('/:workspaceId/operations/privacy/erasure-preview',async(req,res)=>{
-    const ctx=await context(req,res)
-    if(!ctx)return
+  memberRoute('post', '/privacy/erasure-preview', async (ctx, req, res) => {
     try {
       const body=PreviewCrmContactErasureCommandSchema.omit({kind:true}).strict().parse(req.body)
       const preview=await options.service.execute(ctx,{kind:'preview_contact_erasure',...body})
@@ -1279,9 +1142,7 @@ export function crmOperationsRoutes(options: Options): Router {
       res.json(preview.record)
     }catch(error){writeError(res,error)}
   })
-  router.post('/:workspaceId/operations/privacy/erase',async(req,res)=>{
-    const ctx=await context(req,res)
-    if(!ctx)return
+  memberRoute('post', '/privacy/erase', async (ctx, req, res) => {
     try {
       const body=EraseCrmContactWithPreviewCommandSchema.omit({kind:true}).strict().parse(req.body)
       const erased=await options.service.execute(ctx,{kind:'erase_contact_with_preview',...body})
@@ -1290,58 +1151,49 @@ export function crmOperationsRoutes(options: Options): Router {
     }catch(error){writeError(res,error)}
   })
 
-  router.post('/:workspaceId/operations/privacy/file-cleanup-preview',async(req,res)=>{
-    const ctx=await context(req,res);if(!ctx)return
+  memberRoute('post', '/privacy/file-cleanup-preview', async (ctx, req, res) => {
     try {
       const body=PreviewCrmImportFileCleanupCommandSchema.omit({kind:true}).parse(req.body)
       const result=await options.service.execute(ctx,{kind:'preview_import_file_cleanup',...body})
       res.setHeader('Cache-Control','no-store');res.json(result.record)
     }catch(error){writeError(res,error)}
   })
-  router.post('/:workspaceId/operations/privacy/file-cleanup-execute',async(req,res)=>{
-    const ctx=await context(req,res);if(!ctx)return
+  memberRoute('post', '/privacy/file-cleanup-execute', async (ctx, req, res) => {
     try {
       const body=ExecuteCrmImportFileCleanupCommandSchema.omit({kind:true}).parse(req.body)
       const result=await options.service.execute(ctx,{kind:'execute_import_file_cleanup',...body})
       res.setHeader('Cache-Control','no-store');res.json({...result.record,duplicate:result.duplicate})
     }catch(error){writeError(res,error)}
   })
-  router.get('/:workspaceId/operations/privacy/file-cleanups/:id',async(req,res)=>{
-    const ctx=await context(req,res);if(!ctx)return
+  memberRoute('get', '/privacy/file-cleanups/:id', async (ctx, req, res) => {
     try {res.setHeader('Cache-Control','no-store');res.json(await createCrmImportFileCleanupService().read(ctx,z.string().uuid().parse(req.params.id)))}
     catch(error){writeError(res,error)}
   })
 
-  router.post('/:workspaceId/operations/retention/dry-run',async(req,res)=>{
-    const ctx=await context(req,res);if(!ctx)return
+  memberRoute('post', '/retention/dry-run', async (ctx, req, res) => {
     try {
       const body=PreviewCrmRetentionCommandSchema.omit({kind:true}).parse(req.body)
       const result=await options.service.execute(ctx,{kind:'preview_retention',...body})
       res.setHeader('Cache-Control','no-store');res.json(result.record)
     }catch(error){writeError(res,error)}
   })
-  router.post('/:workspaceId/operations/retention/execute',async(req,res)=>{
-    const ctx=await context(req,res);if(!ctx)return
+  memberRoute('post', '/retention/execute', async (ctx, req, res) => {
     try {
       const body=ExecuteCrmRetentionCommandSchema.omit({kind:true}).parse(req.body)
       const result=await options.service.execute(ctx,{kind:'execute_retention',...body})
       res.setHeader('Cache-Control','no-store');res.json({...result.record,duplicate:result.duplicate})
     }catch(error){writeError(res,error)}
   })
-  router.get('/:workspaceId/operations/retention/reviews/:id',async(req,res)=>{
-    const ctx=await context(req,res);if(!ctx)return
+  memberRoute('get', '/retention/reviews/:id', async (ctx, req, res) => {
     try {res.setHeader('Cache-Control','no-store');res.json(await createCrmRetentionService().read!(ctx,CrmOperationsUuidSchema.parse(req.params.id)))}
     catch(error){writeError(res,error)}
   })
-  router.get('/:workspaceId/operations/retention/runs',async(req,res)=>{
-    const ctx=await context(req,res);if(!ctx)return
+  memberRoute('get', '/retention/runs', async (ctx, req, res) => {
     try {res.setHeader('Cache-Control','no-store');res.json(await listCrmRetentionRuns(ctx,CrmPageQuerySchema.parse(req.query)))}
     catch(error){writeError(res,error)}
   })
 
-  router.post('/:workspaceId/operations/retention', async (req, res) => {
-    const ctx = await context(req, res)
-    if (!ctx) return
+  memberRoute('post', '/retention', async (ctx, req, res) => {
     if (!ctx.authority.canConfigure) {
       res.status(403).json({ error: 'not_authorized' })
       return
