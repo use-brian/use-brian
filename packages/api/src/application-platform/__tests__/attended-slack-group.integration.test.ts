@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest'
-import type { LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
+import type { LLMProvider, Message } from '@use-brian/agent-runtime/providers/types.js'
 import { getAppPool, getPool } from '../../db/client.js'
 import { conversationAnchorWriteAdmissionActive, initializeConversationVisibility } from '../../db/conversation-visibility.js'
 import { findAssistantById } from '../../db/users.js'
@@ -19,12 +19,12 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
   afterEach(async () => { await fixture?.cleanup(); fixture = undefined })
   afterAll(async () => { await getAppPool().end(); await getPool().end() })
 
-  async function setup(withdrawDuringAssessment = false) {
+  async function setup({ withdrawDuringAssessment = false, direct = false, holdPreviousReply = false } = {}) {
     fixture = await persistentContextFixture()
     const f = fixture
     await f.pool.query("UPDATE workspaces SET department_read_v2=true,plan='pro' WHERE id=$1", [f.workspaceId])
     const channelId = randomUUID(), integrationId = randomUUID()
-    const providerChannel = 'C_FICTIONAL', root = '1790000000.000001'
+    const providerChannel = direct ? 'D_FICTIONAL' : 'C_FICTIONAL', root = '1790000000.000001'
     const binding = {
       version: 1, channelId: providerChannel, audienceType: 'group', clearance: 'internal',
       compartments: [], projectIds: [], recipientUserId: null, expiresAt: null,
@@ -38,7 +38,7 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
       [integrationId, channelId, credentials, JSON.stringify({ deliveryAudienceBindings: [binding] })])
     const assistant = await findAssistantById(f.assistantId)
     if (!assistant) throw new Error('Missing actual fixture assistant')
-    const responses: string[] = [], errors: Error[] = []
+    const responses: string[] = [], errors: Error[] = [], requests: Message[][] = []
     let assessments = 0, mainSends = 0, authoredAtAssessment = false
     const sessionRef: { id?: string } = {}
     const usage = { inputTokens: 3, outputTokens: 2 }
@@ -58,9 +58,23 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
         yield { type: 'message_end', stopReason: 'end_turn', usage }
       },
       createSession() {
-        return { send() { return (async function* () {
-          mainSends++
+        return { send(messages) { return (async function* () {
+          requests.push(structuredClone(messages))
           yield { type: 'message_start' as const, model: 'fixture' }
+          if (requests.length === 1 && JSON.stringify(messages).includes('several independent sources')) {
+            const id = 'research-context'
+            yield { type: 'tool_use_start' as const, id, name: 'readChatHistory' }
+            yield { type: 'tool_use_delta' as const, id, input: '{}' }
+            yield { type: 'tool_use_end' as const, id }
+            yield { type: 'message_end' as const, stopReason: 'tool_use' as const, usage }
+            return
+          }
+          if (holdPreviousReply && requests.length === 2) {
+            const held = await f.pool.query("UPDATE session_messages SET scope_held=true WHERE session_id=$1 AND role='assistant' AND channel_message_id=$2",
+              [sessionRef.id, '1790000001.1'])
+            expect(held.rowCount).toBe(1)
+          }
+          mainSends++
           yield { type: 'text_delta' as const, text: 'Fictional admitted group response' }
           yield { type: 'message_end' as const, stopReason: 'end_turn' as const, usage }
         })() } }
@@ -68,22 +82,25 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
     }
     const hooks: ChannelHooks = {
       async onConfirmationRequired() { throw new Error('Unexpected fixture confirmation') },
-      async sendResponse(text) { responses.push(text) },
+      async sendResponse(text) {
+        responses.push(text)
+        return { channelMessageId: `1790000001.${responses.length}` }
+      },
       async sendError(error) { errors.push(error) },
     }
-    const message = 'Compare the fictional options using several independent sources and explain their current differences.'
-    const run = () => processChannelMessage({
+    const run = (message = 'Compare the fictional options using several independent sources and explain their current differences.',
+      messageId = root) => processChannelMessage({
       userId: f.ownerId, ownerId: f.ownerId, assistant, isIdentified: true,
       channelType: 'slack', channelId: providerChannel, channelIntegrationId: integrationId,
       channelIntegrationStore: createDbChannelIntegrationStore(key),
-      sessionChannelId: `${providerChannel}:thread:${root}`, isGroupChat: true,
-      actorChannelId: 'U_FICTIONAL', incomingChannelMessageId: root,
+      sessionChannelId: direct ? providerChannel : `${providerChannel}:thread:${root}`, isGroupChat: !direct,
+      actorChannelId: 'U_FICTIONAL', incomingChannelMessageId: messageId,
       messageText: message, userContentBlocks: [{ type: 'text', text: message }],
       modelAlias: 'standard', adaptiveResearchEnabled: true,
       abortController: new AbortController(), provider, systemPrompt: 'Fictional group fixture',
       tools: new Map(), memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(), hooks, sessionRef,
     })
-    return { f, run, responses, errors, sessionRef, assessments: () => assessments, mainSends: () => mainSends,
+    return { f, run, requests, responses, errors, sessionRef, assessments: () => assessments, mainSends: () => mainSends,
       authoredAtAssessment: () => authoredAtAssessment }
   }
 
@@ -101,9 +118,40 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
     const room = (await current.f.pool.query('SELECT visibility,anchor_kind,effective_clearance FROM sessions WHERE id=$1', [current.sessionRef.id])).rows[0]
     expect(room).toMatchObject({ visibility: 'workspace', anchor_kind: 'channel', effective_clearance: 'internal' })
   })
-  it('refuses a revoked original member before entering the main provider', async () => {
-    const current = await setup(true)
-    await expect(current.run()).rejects.toMatchObject({ reason: 'authority_changed', retrySafe: false })
+  it.each(['group thread', 'direct chat'])('sends the previous delivered Slack dialogue with the next question in the same %s', async destination => {
+    const direct = destination === 'direct chat'
+    const current = await setup({ direct })
+    await current.f.pool.query("UPDATE users SET name='Fictional Observer' WHERE id=$1", [current.f.ownerId])
+    const question = 'Please summarize the fictional calibration.'
+    const followup = 'What did you just say?'
+    await current.run(question)
+    await current.run(followup, '1790000002.000001')
+    expect(current.errors).toEqual([])
+    expect(current.requests).toHaveLength(2)
+    const messages = current.requests[1]!
+    expect(messages.map(message => message.role)).toEqual(['user', 'assistant', 'user'])
+    expect(messages[0]!.content).toBe(direct ? question : `[Fictional Observer] ${question}`)
+    expect(JSON.stringify(messages[1]!.content)).toContain(current.responses[0])
+    expect(JSON.stringify(messages[2]!.content)).toContain(followup)
+  })
+  it('withholds the Slack follow-up when the previous reply is held after model dispatch', async () => {
+    const current = await setup({ holdPreviousReply: true })
+    await current.run('Which lens did we choose?')
+    await current.run('What did you just say?', '1790000002.000001')
+    expect(current.requests).toHaveLength(2)
+    expect(JSON.stringify(current.requests[1])).toContain('Fictional admitted group response')
+    expect(current.responses).toHaveLength(1)
+    expect(current.errors).toHaveLength(1)
+    expect(current.errors[0]).toMatchObject({ reason: 'delivery_audience_unverified', retrySafe: false })
+    const delivered = await current.f.pool.query("SELECT channel_message_id FROM session_messages WHERE session_id=$1 AND role='assistant'",
+      [current.sessionRef.id])
+    expect(delivered.rows).toEqual([{ channel_message_id: '1790000001.1' }])
+  })
+  it('refuses a revoked original member before the next provider dispatch', async () => {
+    const current = await setup({ withdrawDuringAssessment: true })
+    await current.run()
+    expect(current.errors).toHaveLength(1)
+    expect(current.errors[0]).toMatchObject({ reason: 'authority_changed', retrySafe: false })
     expect(current.assessments()).toBe(1)
     expect(current.authoredAtAssessment()).toBe(true)
     expect(current.mainSends()).toBe(0)

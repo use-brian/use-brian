@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import express from 'express'
+import pg from 'pg'
 import request from 'supertest'
-import { afterAll, afterEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest'
 import type { LLMProvider, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { createGetCommentThreadTool } from '@use-brian/core/doc/comment-tools.js'
 import { ContextScopeAccumulator, scopeEvidenceFromRows } from '@use-brian/agent-runtime/security/context-scope.js'
@@ -15,6 +16,7 @@ import { requireAuth } from '../../auth/middleware.js'
 import { createTokens } from '../../auth/jwt.js'
 import { createDbCapabilityStore } from '../../db/capability-store.js'
 import { createPendingApprovalsStore } from '../../db/pending-approvals-store.js'
+import { readRecentAdmittedSessionDialogue } from '../../db/conversation-store.js'
 import { initializeConversationVisibility } from '../../db/conversation-visibility.js'
 import { readPrivateChatPresentation } from '../../db/chat-presentation.js'
 import { findAssistantById } from '../../db/users.js'
@@ -63,6 +65,44 @@ describe.sequential('[COMP:api/page-thread-audience] current Page input and reta
     const envelope = { workspaceId:f.workspaceId,userId:null,assistantId:null,sensitivity:'internal' as const,compartments:[],projectIds:[] }
     return { f,space,pageId,thread,session,execution,accumulator,authority,authorize,audience,envelope }
   }
+
+  it('acquires a bounded native dialogue window with only its admitted rows and fields', async () => {
+    const t = await setup()
+    const expectedIds: string[] = []
+    const visible = [4, 7, 8, 11]
+    for (let index = 1; index <= 12; index++) {
+      const row = await addSessionMessage({ sessionId: t.session.id, role: 'assistant', channelMessageId: index !== 5 ? String(index) : undefined,
+        content: index === 6 ? [{ type: 'tool_use', id: 'fixture', name: 'fixture', input: {} }] : 'Fictional reply ' + index,
+        scope: index === 10 ? { ...t.envelope, sensitivity: 'confidential' } : t.envelope })
+      if (index === 9) await t.f.pool.query('UPDATE session_messages SET scope_held=true WHERE id=$1', [row.id])
+      if (visible.includes(index)) expectedIds.push(row.id)
+    }
+    const query = vi.spyOn(pg.Client.prototype, 'query')
+    try {
+      const rows = await readRecentAdmittedSessionDialogue(t.authority, t.session.id, 4, 11, true)
+      expect(rows.map(row => row.content)).toEqual(visible.map(index => 'Fictional reply ' + index))
+      expect(scopeEvidenceFromRows(rows).sources).toHaveLength(rows.length)
+      expect(scopeEvidenceFromRows(rows).sources?.every(source => source.resourceKind === 'application_field')).toBe(true)
+      const statements = query.mock.calls.map(([statement]) => String(statement))
+      expect(statements.some(sql => sql.includes('m.sequence_num BETWEEN $3 AND $4'))).toBe(true)
+      expect(query.mock.calls.find(([sql]) => String(sql).includes('FROM public.capture_recent_native_dialogue'))?.[1])
+        .toEqual([t.f.workspaceId, t.session.id, 4, 11, expectedIds, expect.any(Array), true])
+      expect(statements.join(' ')).not.toMatch(/capture_conversation_query|FROM session_message_annotation_heads/)
+    } finally {
+      query.mockRestore()
+    }
+    const capture = 'SELECT * FROM public.capture_recent_native_dialogue($1,$2,$3,$4,$5,$6,$7)'
+    await expect(queryWithRLS(t.f.secondId, capture, [t.f.workspaceId, t.session.id, 4, 11, expectedIds, expectedIds.map(() => '1'), true]))
+      .rejects.toMatchObject({ code: '42501' })
+    await expect(queryWithRLS(t.f.ownerId, capture, [t.f.workspaceId, t.session.id, 1, 11, [], [], false]))
+      .rejects.toMatchObject({ code: '42501' })
+    const withdrawn = vi.spyOn(t.execution.security.authority, 'assertCurrent').mockRejectedValue(new Error('fixture lease revoked'))
+    try {
+      await expect(readRecentAdmittedSessionDialogue(t.authority, t.session.id, 4, 11, true)).rejects.toThrow('fixture lease revoked')
+    } finally {
+      withdrawn.mockRestore()
+    }
+  })
 
   it('admits the actual Page, omits private optional context, publishes and reopens the source-backed reply', async () => {
     const t = await setup()
@@ -215,6 +255,54 @@ describe.sequential('[COMP:api/page-thread-audience] current Page input and reta
     expect(JSON.stringify(history)).toContain('The two orchard plans are ready.')
     expect(JSON.stringify(history)).not.toContain('A fresh answer about the withdrawn Page.')
     expect(await gateSessionRead(t.f.firstId, session)).toMatchObject({ status:403 })
+  }, 45_000)
+
+  it('passes only the addressed Page discussion to the first provider call', async () => {
+    const t = await setup()
+    const store = createDbCommentThreadStore()
+    const other = await store.createThread({ userId: t.f.ownerId, workspaceId: t.f.workspaceId,
+      assistantId: t.f.assistantId, pageId: t.pageId, anchorKind: 'human_range' })
+    const title = 'The proposed heading is Juniper.'
+    await addSessionMessage({ sessionId: t.session.id, role: 'assistant', content: title, scope: t.envelope })
+    await addSessionMessage({ sessionId: other.sessionId, role: 'user', content: 'Separate discussion material.', scope: t.envelope })
+    await expect(store.listThreadComments(t.f.ownerId, other.id, t.authority, { beforeSequence: 2 })).rejects.toThrow('scope_source_changed')
+    const caps = createDbCapabilityStore()
+    for (const capability of ['page', 'home_app:page:read']) {
+      if (!(await caps.listActive(t.f.assistantId)).includes(capability)) {
+        await caps.grant({ assistantId: t.f.assistantId, capability, grantedByUserId: t.f.ownerId })
+      }
+    }
+    const sent: string[] = []
+    const usage = { inputTokens: 10, outputTokens: 8 }
+    const answer = 'I will use Juniper.'
+    const provider: LLMProvider = { name: 'fixture', models: ['fixture'],
+      async *stream() {
+        yield { type: 'message_start', model: 'fixture' }; yield { type: 'text_delta', text: 'A fictional title' }
+        yield { type: 'message_end', stopReason: 'end_turn', usage }
+      },
+      createSession(config) { return { async *send(messages, options) {
+        await (options?.assertInputAuthority ?? config.assertInputAuthority)?.()
+        sent.push(JSON.stringify(messages))
+        yield { type: 'message_start', model: 'fixture' }; yield { type: 'text_delta', text: answer }
+        yield { type: 'message_end', stopReason: 'end_turn', usage }
+      } } },
+    }
+    const device = (await authSessionStore.create(t.f.ownerId, { deviceLabel: 'Fictional comment reader', userAgent: null, ipAddress: null }))!
+    const secret = 'fictional-page-chat-integration-secret'
+    const token = createTokens(t.f.ownerId, secret, device).accessToken
+    await initializeConversationVisibility()
+    const app = express().use(express.json(), requireAuth(secret)).use('/api/chat', chatRoutes({ provider, systemPrompt: 'Reply to the comment.',
+      tools: new Map(), memoryStore: createDbMemoryStore(), capabilityStore: caps, pendingApprovalsStore: createPendingApprovalsStore() }))
+    const reply = await request(app).post('/api/chat').set('Authorization', 'Bearer ' + token).send({
+      workspaceId: t.f.workspaceId, assistantId: t.f.assistantId, sessionId: t.session.id, message: 'Use that heading.',
+      appOrigin: 'doc', docViewId: t.pageId, model: 'standard',
+    }).expect(200)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain(title)
+    expect(sent[0]).toContain('Use that heading.')
+    expect(sent[0]).not.toContain('Separate discussion material.')
+    expect(reply.text).toContain(answer)
+    expect(reply.text).toContain('event: assistant_message_saved')
   }, 45_000)
 
   it('returns and reopens an authorized Page answer through personal web chat', async () => {

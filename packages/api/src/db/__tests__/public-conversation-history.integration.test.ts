@@ -152,6 +152,7 @@ describe('[COMP:api/conversation-visibility] public history receiving', () => {
       await f.pool.query('UPDATE workspaces SET external_sharing_enabled=true WHERE id=$1', [f.workspaceId])
       const key = await keys.create({ actingUserId: f.ownerId, assistantId: f.assistantId, name: 'Fictional turn key', audience })
       credentialId = key.id
+      const providerInputs: string[] = []
       const answer: StreamFn = async function* () {
         yield { type: 'message_start', model: proModel }
         yield { type: 'text_delta', text: 'Fictional public answer' }
@@ -159,24 +160,36 @@ describe('[COMP:api/conversation-visibility] public history receiving', () => {
         yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }
       }
       const provider: LLMProvider = { name: 'fixture', models: [proModel], stream: answer,
-        createSession(options) { return { send: () => answer({ model: options.model, systemPrompt: options.systemPrompt, messages: [] }) } } }
+        createSession(options) { return { send(messages) {
+          providerInputs.push(JSON.stringify(messages))
+          return answer({ model: options.model, systemPrompt: options.systemPrompt, messages })
+        } } } }
       const app = express().use(express.json()).use('/api/v1', publicApiRoutes({
         apiKeyStore: keys, provider, tools: new Map(), systemPrompt: 'Fictional public turn',
         memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(),
       }))
       const path = `/api/v1/assistants/${f.assistantId}/messages`
       const credential = `Bearer ${key.plaintext}`
-      const send = (message: string, truncateFromMessageId?: string) => request(app).post(path).set('Authorization', credential)
-        .send({ externalUserId: visitor, message, ...(truncateFromMessageId ? { truncateFromMessageId } : {}) })
+      const send = (message: string, truncateFromMessageId?: string, sessionId?: string) => request(app).post(path).set('Authorization', credential)
+        .send({ externalUserId: visitor, message, sessionId, ...(truncateFromMessageId ? { truncateFromMessageId } : {}) })
       const read = () => request(app).get(`${path}?externalUserId=${visitor}`).set('Authorization', credential)
+      await send('Fictional separate conversation detail', undefined, 'another-address').expect(200)
       const first = await send('Fictional first visitor request')
       expect(first.status, JSON.stringify(first.body)).toBe(200)
       expect(first.body.reply).toBe('Fictional public answer')
       const firstHistory = await read().expect(200)
       expect(firstHistory.body.messages.map((message: { content: string }) => message.content))
         .toEqual(['Fictional first visitor request', 'Fictional public answer'])
+      providerInputs.length = 0
+      await send('Fictional follow-up request').expect(200)
+      expect(providerInputs[0]).toContain('Fictional first visitor request')
+      expect(providerInputs[0]).toContain('Fictional public answer')
+      expect(providerInputs[0]).toContain('Fictional follow-up request')
+      expect(providerInputs[0]).not.toContain('Fictional separate conversation detail')
+      providerInputs.length = 0
       const retry = await send('Fictional replacement visitor request', firstHistory.body.messages[0].id)
       expect(retry.status, JSON.stringify(retry.body)).toBe(200)
+      expect(providerInputs[0]).not.toContain('Fictional follow-up request')
       expect((await read().expect(200)).body.messages.map((message: { content: string }) => message.content))
         .toEqual(['Fictional replacement visitor request', 'Fictional public answer'])
       const persisted = await f.pool.query(`SELECT m.user_id,m.sensitivity,e.visibility

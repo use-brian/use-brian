@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { NOOP_TURN_LEDGER } from '@use-brian/agent-runtime/engine/turn-ledger.js'
 import { createConfirmationResolver } from '@use-brian/agent-runtime/mcp/types.js'
+import { createAnthropicProvider } from '@use-brian/agent-runtime/providers/anthropic.js'
 import { createGeminiProvider } from '@use-brian/agent-runtime/providers/gemini.js'
 import type { ContentBlock, LLMProvider, Message, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
@@ -217,6 +218,67 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     ]))
   })
 
+  it('sends bounded prior dialogue before a follow-up without a history tool call', async () => {
+    const scripted = capturingProvider()
+    const f = await fixture({ provider: scripted.provider })
+    const initial: Message = { role: 'user', content: 'What time does it start?' }
+    const recent: Message[] = Array.from({ length: 9 }, (_, i) => ({ role: 'user', content: `Question ${i}` }))
+    recent.push({ role: 'assistant', content: 'The workshop starts at nine.' }, {
+      role: 'user', content: [{ type: 'tool_result', toolUseId: 'hidden', name: 'getDiagnostic', content: 'Hidden diagnostic' }],
+    })
+    const discover = vi.fn()
+    await f.owner.prepareRun({ systemPrompt: 'Fictional assistant', messages: [initial],
+      candidateTools: new Map(), recentConversation: async () => recent, contextDiscovery: discover })
+    await f.owner.run({ loop: owned(f.context), sink: { kind: 'sse' } })
+    expect(scripted.captured[0].sends).toEqual([[...recent.slice(2, 10), initial]])
+    expect(discover).not.toHaveBeenCalled()
+  })
+
+  it.each(['gemini', 'anthropic'])('preserves a lone previous assistant reply on the %s wire', async providerName => {
+    const answer = 'The observatory opens at nine.'
+    const followup = 'What time did you say?'
+    const response = providerName === 'gemini'
+      ? `data: ${JSON.stringify({ candidates: [{ content: { role: 'model', parts: [{ text: 'Nine.' }] }, finishReason: 'STOP' }] })}\n\n`
+      : 'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"Nine."}}\n\n'
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(response, { headers: { 'content-type': 'text/event-stream' } }))
+    try {
+      const provider = providerName === 'gemini' ? createGeminiProvider('fixture-key') : createAnthropicProvider({ apiKey: 'fixture-key' })
+      const f = await fixture({ provider })
+      const discover = vi.fn()
+      await f.owner.prepareRun({ systemPrompt: 'Fictional assistant', messages: [{ role: 'user', content: followup }],
+        candidateTools: new Map(), recentConversation: async () => [{ role: 'assistant', content: answer }], contextDiscovery: discover })
+      const result = await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
+      expect(fetch).toHaveBeenCalledOnce()
+      const body = JSON.parse(String(fetch.mock.calls[0][1]?.body))
+      if (providerName === 'gemini') {
+        expect(body.contents).toEqual([
+          { role: 'user', parts: [{ text: '[Start of recent conversation excerpt]' }] },
+          { role: 'model', parts: [{ text: answer }] },
+          { role: 'user', parts: [{ text: followup }] },
+        ])
+      } else {
+        expect(body.messages).toEqual([
+          { role: 'user', content: '[Start of recent conversation excerpt]' },
+          { role: 'assistant', content: answer },
+          { role: 'user', content: followup },
+        ])
+      }
+      expect(result.finalText).toBe('Nine.')
+      expect(discover).not.toHaveBeenCalled()
+    } finally { fetch.mockRestore() }
+  })
+
+  it('withholds a tool-free follow-up when its initial conversation reader loses authority', async () => {
+    const scripted = capturingProvider()
+    const f = await fixture({ provider: scripted.provider })
+    const unavailable = new Error('Fixture conversation authority changed')
+    await expect(f.owner.prepareRun({ systemPrompt: 'Fictional assistant',
+      messages: [{ role: 'user', content: 'What time does it start?' }], candidateTools: new Map(),
+      recentConversation: async () => { throw unavailable }, contextDiscovery: vi.fn(),
+    })).rejects.toBe(unavailable)
+    expect(scripted.captured).toHaveLength(0)
+  })
+
   it('steers interactive pages to discovery without exposing browser actions on the initial frame', async () => {
     const f = await fixture()
     const discover = vi.fn(async () => { throw new Error('Unexpected history load') })
@@ -351,7 +413,7 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     })
     await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [initial], candidateTools: new Map(), contextDiscovery: discover,
       telegramHistory: { source: { kind: 'native', authority: { execution: f.execution, accumulator: scopeAccumulator } },
-        window: { beforeSequence: 3 }, bindSelection: vi.fn() } })
+        window: { beforeSequence: 1 }, bindSelection: vi.fn() } })
 
     await expect(f.owner.run({ loop: owned({ ...f.context, scopeAccumulator }), sink: { kind: 'adapter' } }))
       .resolves.toMatchObject({ finalText: 'Fictional prepared answer.' })
@@ -472,7 +534,7 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'Continue our discussion.' }],
       candidateTools: new Map(), contextDiscovery: discover,
       telegramHistory: { source:{kind:'native',authority:{execution:f.execution,accumulator:scopeAccumulator}},
-        window:{beforeSequence:3},bindSelection } })
+        window:{beforeSequence:1},bindSelection } })
 
     const receipts: Extract<ContentBlock, { type: 'tool_result' }>[] = []
     const run = f.owner.run({ loop: owned({ ...f.context, scopeAccumulator }), sink: { kind: 'adapter', onEvent(event) {
@@ -484,7 +546,7 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
       { type: 'tool_result', name: tool, toolUseId: 'rejected-call', isError: true, content: expect.stringContaining('Validation failed') },
       { type: 'tool_result', name: tool, toolUseId: 'recent-text-call', isError: true, content: expect.stringContaining(readFailure) },
     ])
-    expect(selectRecentText).toHaveBeenCalledExactlyOnceWith(f.execution, {beforeSequence:3}, undefined)
+    expect(selectRecentText).toHaveBeenCalledExactlyOnceWith(f.execution, {beforeSequence:1}, undefined)
     expect(bindSelection).not.toHaveBeenCalled()
     expect(discover).not.toHaveBeenCalled()
     expect(result).toEqual({ error: new Error('Conversation context discovery failed.') })

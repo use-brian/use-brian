@@ -18,7 +18,7 @@ vi.mock('../lease.js', async importOriginal => ({ ...await importOriginal<typeof
 }))
 import { openAssistantTurn, type AssistantTurn } from '../kernel.js'
 import { abortLocalTurn } from '../lease.js'
-import { configureTurnHistoryReaders, type TurnHistoryReaders } from '../history.js'
+import { configureTurnHistoryReaders, readRecentTurnHistory, type TurnHistoryReaders } from '../history.js'
 import { configureHarnessTurnContext } from '../../project-harness/turn-context.js'
 import { currentTurnFrame, setTurnSqlRecording } from '../../db/turn-sql-accounting.js'
 import type { SessionMessage } from '../../db/sessions.js'
@@ -80,6 +80,29 @@ describe('[COMP:api/turn-kernel] owner prepareHistory', () => {
     expect(classified.readHistory).toHaveBeenCalledExactlyOnceWith(f.native, null)
     expect(r.native).not.toHaveBeenCalled()
     expect(history.messages.map(entry => entry.id)).toEqual(['classified-1'])
+  })
+
+  it('acquires recent prior dialogue separately, retaining only eligible stored evidence', async () => {
+    const f = await fixture()
+    const storedRow = (id: string, sequenceNum: number, content: unknown) => bindScopeSources({
+      ...row(id), sequenceNum, content,
+    }, [source(id)])
+    const earlier = storedRow('visible', 15, [{ type: 'text', text: 'Earlier request' }])
+    const r = readers({ stored: vi.fn(async () => [
+      storedRow('old', 10, 'Outside the window'), earlier,
+      storedRow('private', 16, 'Excluded by the audience'),
+      storedRow('internal', 17, [{ type: 'text', text: 'Working' }, { type: 'tool_use' }]),
+      storedRow('current', 20, 'Current turn'),
+    ]) })
+    const recent = await readRecentTurnHistory(identity.session, 20, {
+      native: null, evidence: f.accumulator, projectStored: async rows => rows.filter(item => item.id !== 'private'),
+    })
+    expect(r.stored).toHaveBeenCalledExactlyOnceWith(identity.session, { fromSequence: 12, throughSequence: 19 })
+    expect(recent.map(item => item.content)).toEqual([[{ type: 'text', text: 'Earlier request' }]])
+    expect(boundScopeSources(recent[0])).toEqual([source('visible')])
+    expect(f.accumulator.evidence.sources).toEqual([source('visible')])
+    await f.owner.prepareHistory({ native: null })
+    expect(r.stored).toHaveBeenLastCalledWith(identity.session, {})
   })
 
   it('reads the stored transcript with the adapter projection, held rows excluded by the reader', async () => {

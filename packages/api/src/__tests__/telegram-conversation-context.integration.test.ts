@@ -165,14 +165,6 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
         checkedSibling=true
       }
       yield {type:'message_start' as const,model:'fixture'}
-      if(requests.length===2){
-        expect(options.tools?.find(tool=>tool.name==='readChatHistory')).toBeDefined()
-        yield {type:'tool_use_start' as const,id:'fictional-topic-history',name:'readChatHistory'}
-        yield {type:'tool_use_delta' as const,id:'fictional-topic-history',input:'{}'}
-        yield {type:'tool_use_end' as const,id:'fictional-topic-history'}
-        yield {type:'message_end' as const,stopReason:'tool_use' as const,usage}
-        return
-      }
       yield {type:'text_delta' as const,text:reply}
       yield {type:'message_end' as const,stopReason:'end_turn' as const,usage}
     })()}}}}
@@ -216,17 +208,16 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     reply='Yes, that schedule makes sense.'
     await turn('Does this make sense?',s.f.secondId,true)
     expect(errors).toEqual([])
-    expect(requests).toHaveLength(3)
-    expect(requests[1]).not.toContain('I run four times a week')
+    expect(requests).toHaveLength(2)
     expect(requests[1]).toContain('Does this make sense?')
     expect(requests[1]).toContain('RklDVElPTkFMX0lNQUdF')
-    expect(requests[2]).toContain('I run four times a week')
-    expect(requests[2]).toContain('Four sessions leave about one rest day')
-    expect(requests[2]).not.toContain('Private fixture fact')
-    expect(requests[2]).not.toContain('Private fixture instructions')
+    expect(requests[1]).toContain('I run four times a week')
+    expect(requests[1]).toContain('Four sessions leave about one rest day')
+    expect(requests[1]).not.toContain('Private fixture fact')
+    expect(requests[1]).not.toContain('Private fixture instructions')
     expect(deliveries).toHaveLength(2)
     expect(checkedSibling).toBe(true)
-    expect(requests[2]).not.toContain('Do not include this sibling topic')
+    expect(requests[1]).not.toContain('Do not include this sibling topic')
     expect(capture).not.toHaveBeenCalled()
     expect((await s.f.pool.query(`SELECT id FROM sessions s WHERE s.id=$1 AND ${sessionKindSql.surfacesBeyondAnchor('s')}`,[room!.id])).rows).toHaveLength(0)
     const messages=await getSessionMessages(room!.id,{excludeHeld:true})
@@ -303,7 +294,7 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     expect(classifierRequests).toContainEqual(expect.stringContaining(retainedText))
     expect(requests).toHaveLength(1)
     expect(requests[0]).toContain(messageText)
-    expect(requests[0]).not.toContain(retainedText)
+    expect(requests[0]).toContain(retainedText) // Consent was current for this first request.
     expect(deliver).not.toHaveBeenCalled()
     expect(errors.length).toBeGreaterThan(0)
   },60_000)

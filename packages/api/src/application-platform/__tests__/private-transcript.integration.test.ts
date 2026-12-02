@@ -11,6 +11,7 @@ import {createPendingApprovalsStore} from '../../db/pending-approvals-store.js'
 import {afterAll,afterEach,describe,expect,it,vi} from 'vitest'
 import * as queryFrames from '../../db/session-context-revisions.js'
 import * as storedSessions from '../../db/sessions.js'
+import * as turnHistory from '../../turn/history.js'
 import * as audience from '../../context-scope/attended-audience.js'
 import * as nativeEvidence from '../conversation-evidence.js'
 import {createTurnDeliveryAdmission} from '../../context-scope/admission.js'
@@ -114,6 +115,38 @@ describe.sequential('[COMP:api/private-transcript] ordinary private conversation
   await c.f.pool.query('UPDATE session_messages SET scope_held=true WHERE id=$1',[c.input.id])
   await expect(validateAudienceScopeEvidence(evidence,authority.execution.security.ceiling))
    .rejects.toMatchObject({diagnostic:'source_held'})
+ })
+ it('captures only the requested private sequence range and keeps its source live',async()=>{
+  const c=await setup(),authority=await c.fresh()
+  const later=await addSessionMessage({sessionId:c.session.id,role:'user',senderUserId:c.userId,scope:c.scope,
+   content:[{type:'text',text:'This later message is outside the first dispatch window.'}]})
+  const history=await readPrivateTranscript(authority,c.session.id,c.reply.sequenceNum,{fromSequence:c.reply.sequenceNum})
+  expect(history?.map(row=>row.id)).toEqual([c.reply.id])
+  const [source]=boundScopeSources(history!)
+  const {rows:[observation]}=await c.f.pool.query<{ids:string[]}>(
+   'SELECT ARRAY(SELECT jsonb_object_keys(manifest)) AS ids FROM private_transcript_observations WHERE id=$1',[source.resourceId])
+  expect(observation.ids).toEqual([c.reply.id])
+  expect((await readPrivateTranscript(await c.fresh(),c.session.id,later.sequenceNum))?.map(row=>row.id))
+   .toEqual([c.input.id,c.reply.id,later.id])
+  await c.f.pool.query('UPDATE session_messages SET scope_held=true WHERE id=$1',[c.input.id])
+  await expect(validateAudienceScopeEvidence({sources:[source]},authority.execution.security.ceiling)).resolves.toBeDefined()
+  await c.f.pool.query('UPDATE session_messages SET scope_held=true WHERE id=$1',[c.reply.id])
+  await expect(validateAudienceScopeEvidence({sources:[source]},authority.execution.security.ceiling))
+   .rejects.toMatchObject({diagnostic:'source_held'})
+ })
+ it('allows only the original owner credential to request a bounded private transcript',async()=>{
+  const c=await setup(),client=await getAppPool().connect()
+  try{
+   await client.query('BEGIN')
+   const [permissions]=(await client.query<{capture:boolean;internal:boolean}>(`SELECT
+    has_function_privilege(current_user,'public.capture_private_transcript(uuid,uuid,uuid,integer,integer,integer)','EXECUTE') AS capture,
+    has_function_privilege(current_user,'public.read_private_session_display(uuid,uuid,uuid,integer,integer,integer,integer)','EXECUTE') AS internal`)).rows
+   expect(permissions).toEqual({capture:true,internal:false})
+   await applyRLSGucs(client,c.f.secondId)
+   await expect(client.query('SELECT capture_private_transcript($1,$2,$3,$4,$5,$6)',
+    [c.f.workspaceId,c.session.id,c.device.id,c.device.authVersion,c.reply.sequenceNum,c.reply.sequenceNum-1]))
+    .rejects.toMatchObject({code:'42501'})
+  }finally{await client.query('ROLLBACK');client.release()}
  })
  it.each(['different-actor','application','public-share'] as const)('refuses a private transcript withheld by the non-owner %s reader',async mode=>{
   const c=await setup(),authority=await c.fresh()
@@ -681,13 +714,12 @@ describe.sequential('[COMP:api/private-transcript] ordinary private conversation
  it('claims before preparation, rejects a competing send and accepts Stop before provider dispatch',async()=>{
   const c=await setup()
   await c.f.pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1",[c.f.workspaceId])
-  const memoryStore=createDbMemoryStore(),read=memoryStore.getPairedPromptIndexes!.bind(memoryStore)
+  const read=turnHistory.readRecentTurnHistory
   let entered=false,release!:()=>void
   const waiting=new Promise<void>(resolve=>{release=resolve})
-  const preparation=vi.fn(async(...args:Parameters<typeof read>)=>{
+  const preparation=vi.spyOn(turnHistory,'readRecentTurnHistory').mockImplementation(async(...args)=>{
    entered=true;await waiting;return read(...args)
   })
-  memoryStore.getPairedPromptIndexes=preparation
   const modelCalls:Message[][]=[]
   const provider:LLMProvider={name:'fictional-preparation',models:['fixture'],
    stream:async function*(){yield{type:'message_start',model:'fixture'};yield{type:'text_delta',text:'Fictional topic'};yield{type:'message_end',stopReason:'end_turn',usage:{inputTokens:1,outputTokens:1}}},
@@ -695,7 +727,7 @@ describe.sequential('[COMP:api/private-transcript] ordinary private conversation
   const app=express();app.use(express.json());app.use((req,_res,next)=>{
    req.userId=c.userId;req.authSessionId=c.device.id;req.authVersion=c.device.authVersion;next()
   })
-  app.use('/chat',chatRoutes({provider,systemPrompt:'Fictional preparation.',tools:new Map(),memoryStore,
+  app.use('/chat',chatRoutes({provider,systemPrompt:'Fictional preparation.',tools:new Map(),memoryStore:createDbMemoryStore(),
    capabilityStore:createDbCapabilityStore(),pendingApprovalsStore:createPendingApprovalsStore()}))
   const payload={sessionId:c.session.id,assistantId:c.f.assistantId,workspaceId:c.f.workspaceId,message:'Continue with the notebook.',mode:'default',model:'pro'}
   const first=request(app).post('/chat').send(payload).then(response=>response)

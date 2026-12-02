@@ -66,6 +66,7 @@ type Fixed = {
   verdict?: 'research'
   body?: Record<string, unknown>
   reply?: boolean
+  priorAssistant?: string
   /** The split classifier returns two tasks, so preflight or the coordinator takes the routed split. */
   splitTasks?: boolean
   /** A fragment the response must carry (the consumer of the routed split). */
@@ -75,6 +76,8 @@ type Fixed = {
 /** The fixed turns of the receipt table: expected classifier calls per lane. */
 const FIXED: Fixed[] = [
   { turn: 'web Standard trivial', surface: 'web', message: 'thanks', body: { model: 'standard' }, expected: { research: 0, topic: 0, split: 0 } },
+  { turn: 'web immediate follow-up', surface: 'web', message: 'Use that title.', priorAssistant: 'The suggested title is Juniper.', expectBody: 'Fictional routed reply.',
+    body: { model: 'standard' }, expected: { research: 0, topic: 0, split: 0 } },
   { turn: 'web Standard trivial reply', surface: 'web', message: 'thanks', reply: true, body: { model: 'standard' }, expected: { research: 0, topic: 1, split: 0 } },
   { turn: 'web Standard short question', surface: 'web', message: SHORT, body: { model: 'standard' }, expected: { research: 1, topic: 1, split: 0 } },
   { turn: 'web Standard long ordinary', surface: 'web', message: LONG, body: { model: 'standard' }, expected: { research: 1, topic: 1, split: 1 } },
@@ -105,7 +108,7 @@ function toolCall(name: string, id: string, input: Record<string, unknown>): Str
   ]
 }
 
-function provider(fixed: Fixed, calls: Record<Lane | 'other' | 'main', number>, observePrompt?: (prompt: string) => void): LLMProvider {
+function provider(fixed: Fixed, calls: Record<Lane | 'other' | 'main', number>, observePrompt?: (prompt: string) => void, seeded = false): LLMProvider {
   const reply = 'Fictional routed reply.'
   const text = (value: string): StreamChunk[] => [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: value },
     { type: 'message_end', stopReason: 'end_turn', usage }]
@@ -136,9 +139,14 @@ function provider(fixed: Fixed, calls: Record<Lane | 'other' | 'main', number>, 
         if (options.tools?.some(tool => tool.name === 'readChatHistory')) {
           expect(options.tools.map(tool => tool.name)).toEqual(fixed.surface === 'channel'
             ? ['readChatHistory', 'discoverAvailableTools'] : ['readChatHistory'])
-          expect(messages).toHaveLength(1)
-          expect(JSON.stringify(messages)).not.toContain('Earlier fictional question about tools.')
-          if (fixed.reply || fixed.message !== 'thanks') {
+          if (seeded && fixed.surface === 'web') {
+            expect(JSON.stringify(messages.slice(0, -1))).toContain('Earlier fictional question about tools.')
+            expect(JSON.stringify(messages.at(-1))).toContain(fixed.message)
+            if (fixed.priorAssistant) {
+              expect(messages.at(-2)).toMatchObject({ role: 'assistant', content: fixed.priorAssistant })
+            }
+          } else if (fixed.surface === 'channel') expect(messages).toHaveLength(1) // First message in a fresh channel session.
+          if (!fixed.priorAssistant && (fixed.reply || fixed.message !== 'thanks')) {
             yield* toolCall('readChatHistory', 'fixture-context', fixed.surface === 'channel'
               ? { need: 'missing_tool', target: 'Search for current pricing of the fictional tools.' } : {})
             return
@@ -165,7 +173,7 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
     try {
       await f.pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1", [f.workspaceId])
       const calls = { research: 0, topic: 0, split: 0, other: 0, main: 0 }
-      const llm = provider(fixed, calls)
+      const llm = provider(fixed, calls, undefined, true)
       const turnTimings: Record<string, number> = {}
       let status = 0, body = ''
       if (fixed.surface === 'web') {
@@ -175,6 +183,10 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
         }, { actorUserId: f.ownerId, authSessionId: device.id, authVersion: device.authVersion })
         const earlier = await addSessionMessage({ sessionId: session.id, role: 'user', content: [{ type: 'text', text: 'Earlier fictional question about tools.' }],
           senderUserId: f.ownerId, scope: { ...f.envelope, userId: f.ownerId } })
+        if (fixed.priorAssistant) {
+          await addSessionMessage({ sessionId: session.id, role: 'assistant', content: [{ type: 'text', text: fixed.priorAssistant }],
+            senderAssistantId: f.assistantId, scope: { ...f.envelope, userId: f.ownerId } })
+        }
         const app = express(); app.use(express.json()); app.use((req, _res, next) => {
           req.userId = f.ownerId; req.authSessionId = device.id; req.authVersion = device.authVersion; next()
         })
@@ -400,7 +412,7 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
       expect(greeting).toContain('Fictional greeting reply.')
       expect(main[0]?.system).toContain(charter)
       expect(main[0]?.tools).toEqual(['readChatHistory'])
-      expect(main[0]?.messages).not.toContain('Fictional retained conversation input.')
+      expect(main[0]?.messages).toContain('Fictional retained conversation input.')
       expect(main[1]?.system).toContain('Use getMemory to read a known memory ID')
       expect(main[1]?.tools).toContain('getMemory')
       expect(main[1]?.messages).toContain('Fictional retained conversation input.')

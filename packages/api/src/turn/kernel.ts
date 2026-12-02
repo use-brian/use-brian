@@ -54,9 +54,9 @@ import {
   type FinalizedOutputSelection,
 } from '@use-brian/agent-runtime/engine/turn-output.js'
 import type { ContentBlock, Message } from '@use-brian/agent-runtime/providers/types.js'
-import { inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
+import { bindScopeSources, inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
-import type { ToolContext, Tool, ToolResult } from '@use-brian/agent-runtime/tools/types.js'
+import type { ToolContext, Tool } from '@use-brian/agent-runtime/tools/types.js'
 import {createTerminalPublicationOwner} from './terminal-publication.js'
 import { committedTurnCompletion, type BufferedWebPublication } from '../db/conversation-publication-recovery.js'
 import { ConversationHistoryUnavailableError } from '../db/conversation-store.js'
@@ -549,6 +549,10 @@ class AssistantTurnOwner {
     if (mailbox && !discover) throw new Error('Initial mailbox reads require an attended context-discovery frame.')
     if (knowledge && !discover) throw new Error('Initial Knowledge reads require an attended context-discovery frame.')
     if (telegramHistory && (!discover || preparation.lane !== 'channel')) throw new Error('Recent channel text requires attended channel context discovery.')
+    if (input.recentConversation && (!discover || telegramHistory)) {
+      throw new Error('Recent conversation requires one history reader for the attended session.')
+    }
+    let recentConversation = input.recentConversation
     let initial = input
     const deferredReadNames: string[] = []
     let referencedRun: PreparedTurnRun | undefined
@@ -565,7 +569,7 @@ class AssistantTurnOwner {
       let loading: Promise<void> | undefined
       // A cursor only addresses a page issued by this turn. In-flight reads
       // share one promise and the existing turn/tool budget bounds the chain.
-      const recentPages = telegramHistory && new Map<string | undefined, { window: TelegramTextWindow; result?: Promise<ToolResult> }>([
+      const recentPages = telegramHistory && new Map<string | undefined, { window: TelegramTextWindow; result?: ReturnType<typeof readRecentChannelText>; nextCursor?: string }>([
         [undefined, { window: telegramHistory.window }],
       ])
       const recentSelections: RecentChannelTextWitness[] = []
@@ -616,6 +620,58 @@ class AssistantTurnOwner {
         ready = undefined
         return next
       }
+      const readPage = async (cursor: string | undefined, signal: AbortSignal) => {
+        const page = recentPages?.get(cursor)
+        if (!telegramHistory || !recentPages || !page) throw new Error('The conversation context cursor is unavailable.')
+        const continued = cursor !== undefined
+        continuedRecentText ||= continued
+        page.result ??= this.frame('preparation', async () => {
+          const startedAt = performance.now()
+          const selection = await readRecentChannelText(telegramHistory.source, page.window, signal, continued)
+            .finally(() => telegramHistory.onReadTiming?.(performance.now() - startedAt))
+          signal.throwIfAborted()
+          if (selection.available) {
+            for (const source of selection.sources) selectedSourceKeys.add(sourceKey(source))
+            recentSelections.push(selection.witness)
+            if (recentSelections.length === 1) telegramHistory.bindSelection({
+              async isCurrent() {
+                // A progress write can check while a later page is acquired.
+                // Recheck the expanded set together if a page arrives mid-read.
+                for (;;) {
+                  const witnesses = [...recentSelections]
+                  const checkContinuation = continuedRecentText
+                  if (!await recentChannelTextSelectionsCurrent(telegramHistory.source, witnesses, checkContinuation)) return false
+                  if (witnesses.length === recentSelections.length && checkContinuation === continuedRecentText) return true
+                }
+              },
+              hasNewSources(previous, current) {
+                const earlierKeys = new Set(previous.sources?.map(sourceKey))
+                return current.sources?.some(source => {
+                  const key = sourceKey(source)
+                  return selectedSourceKeys.has(key) && !earlierKeys.has(key)
+                }) === true
+              },
+            })
+            if (selection.nextBeforeSequence !== undefined) {
+              page.nextCursor = randomUUID()
+              recentPages.set(page.nextCursor, { window: {
+                beforeSequence: selection.nextBeforeSequence, includeUnaddressedDialogue: page.window.includeUnaddressedDialogue,
+              } })
+            }
+          }
+          return selection
+        })
+        const selection = await page.result
+        signal.throwIfAborted()
+        return { selection, nextCursor: page.nextCursor }
+      }
+      if (paged && telegramHistory.window.beforeSequence > 1) {
+        recentConversation = async () => {
+          const { selection } = await readPage(undefined, this.params.abortController.signal)
+          if (!selection.available) return []
+          return bindScopeSources(selection.messages.map(({ role, text, speakerLabel }) => ({ role, content: speakerLabel ? `[${speakerLabel}] ${text}` : text })), selection.sources)
+        }
+      }
       const discoveryTool: Tool = {
         name: CONVERSATION_CONTEXT_TOOL,
         description: telegramHistory
@@ -631,78 +687,34 @@ class AssistantTurnOwner {
             return { data: { status: 'unavailable', reason: 'attachment_not_retained', detail: attachmentLimit } }
           }
           if (telegramHistory && recentPages && input.kind === 'text') {
-            const page = recentPages.get(input.cursor)
-            if (!page) throw new Error('The conversation context cursor is unavailable.')
             const assertBound = () => {
               preparation.assertLoopContext(toolContext)
               if (toolContext.scopeAccumulator !== this.retainedPreparationAccumulator) throw new AuthorityChangedError(false)
             }
             assertBound()
-            const continued = input.cursor !== undefined
-            continuedRecentText ||= continued
-            page.result ??= this.frame('preparation', async () => {
-              const startedAt = performance.now()
-              const selection = await readRecentChannelText(telegramHistory.source, page.window, signal, continued)
-                .finally(() => telegramHistory.onReadTiming?.(performance.now() - startedAt))
-              assertBound()
-              signal.throwIfAborted()
-              const quote = selection.quote ? { quote: selection.quote } : undefined
-              if (!selection.available) {
-                return { data: { messages: [], ...quote, scope: 'Retained conversation history is unavailable in this chat.' } }
-              }
-              for (const source of selection.sources) selectedSourceKeys.add(sourceKey(source))
-              recentSelections.push(selection.witness)
-              if (recentSelections.length === 1) telegramHistory.bindSelection({
-                async isCurrent() {
-                  // A progress write can check while a later page is acquired.
-                  // Recheck the expanded set together if a page arrives mid-read.
-                  for (;;) {
-                    const witnesses = [...recentSelections]
-                    const checkContinuation = continuedRecentText
-                    if (!await recentChannelTextSelectionsCurrent(telegramHistory.source, witnesses, checkContinuation)) return false
-                    if (witnesses.length === recentSelections.length && checkContinuation === continuedRecentText) return true
-                  }
-                },
-                hasNewSources(previous, current) {
-                  const earlierKeys = new Set(previous.sources?.map(sourceKey))
-                  return current.sources?.some(source => {
-                    const key = sourceKey(source)
-                    return selectedSourceKeys.has(key) && !earlierKeys.has(key)
-                  }) === true
-                },
-              })
-              if (selection.verifiedReference && referencedRun && !loading) {
-                const run = referencedRun
-                referencedRun = undefined
-                this.preparedRun = run
-                ready = { provider: model.provider, model: servedTurnModel(model), systemPrompt: run.systemPrompt,
-                  runtimeSystemContext: run.runtimeSystemContext, messages: run.messages, tools: new Map(run.tools),
-                  keepDiscovery: true }
-              }
-              let nextCursor: string | undefined
-              if (selection.nextBeforeSequence !== undefined) {
-                nextCursor = randomUUID()
-                recentPages.set(nextCursor, { window: {
-                  beforeSequence: selection.nextBeforeSequence,
-                  includeUnaddressedDialogue: page.window.includeUnaddressedDialogue,
-                } })
-              }
-              return {
-                data: {
-                  // Keep the continuation visible if the executor clips a long quote.
-                  scope: nextCursor
-                    ? `Retained conversation text excerpts. ${CONTINUE_TELEGRAM_TEXT}`
-                    : 'Retained conversation text excerpts. No earlier retained window remains. If an earlier reference is still unresolved, explain the limitation or ask a focused clarification.',
-                  ...(nextCursor ? { nextCursor } : {}),
-                  messages: selection.messages,
-                  ...quote,
-                },
-                scopeEvidence: { sources: selection.sources },
-              }
-            })
-            const result = await page.result
-            signal.throwIfAborted()
-            return structuredClone(result)
+            const { selection, nextCursor } = await readPage(input.cursor, signal)
+            assertBound()
+            const quote = selection.quote ? { quote: selection.quote } : undefined
+            if (!selection.available) return { data: { messages: [], ...quote, scope: 'Retained conversation history is unavailable in this chat.' } }
+            if (selection.verifiedReference && referencedRun && !loading) {
+              const run = referencedRun
+              referencedRun = undefined
+              this.preparedRun = run
+              ready = { provider: model.provider, model: servedTurnModel(model), systemPrompt: run.systemPrompt,
+                runtimeSystemContext: run.runtimeSystemContext, messages: run.messages, tools: new Map(run.tools),
+                keepDiscovery: true }
+            }
+            return {
+              data: {
+                scope: nextCursor
+                  ? `Retained conversation text excerpts. ${CONTINUE_TELEGRAM_TEXT}`
+                  : 'Retained conversation text excerpts. No earlier retained window remains. If an earlier reference is still unresolved, explain the limitation or ask a focused clarification.',
+                ...(nextCursor ? { nextCursor } : {}),
+                messages: selection.messages.map(({ role, text }) => ({ role, text })),
+                ...structuredClone(quote),
+              },
+              scopeEvidence: { sources: structuredClone(selection.sources) },
+            }
           }
           loading ??= this.frame('preparation', async () => {
             this.discovering = true
@@ -798,7 +810,7 @@ class AssistantTurnOwner {
       initial = { ...input, candidateTools: tools,
         trustedContributions: [...input.trustedContributions ?? [], { name: 'context_discovery',
           content: [
-            `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL} when the request depends on earlier conversation, referenced material, or a tool that is not already available.`,
+            `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL} when the messages already supplied do not resolve a reference, when more conversation history or referenced material is needed, or when a required tool is not already available.`,
             telegramHistory ? TELEGRAM_CONTEXT_NEEDS : '',
             telegramHistory ? attachmentGuidance : '',
             paged ? CONTINUE_TELEGRAM_TEXT : '',
@@ -808,7 +820,7 @@ class AssistantTurnOwner {
           ].filter(Boolean).join(' ') }] }
     }
     const assemble = preparation.captureRun(initial, model, this.retainedPreparationAccumulator, Boolean(discover),
-      workspaceArchive && !input.conversationReference ? () => initialWorkspaceChatArchiveTools(workspaceArchive) : undefined)
+      workspaceArchive && !input.conversationReference ? () => initialWorkspaceChatArchiveTools(workspaceArchive) : undefined, recentConversation)
     const prepared = this.frame('preparation', () => Promise.resolve().then(assemble).then((run): PreparedTurnRunView => {
       if (deferredReadNames.length) {
         referencedRun = run

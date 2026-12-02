@@ -15,7 +15,7 @@
 import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import type { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { getSessionMessages, isExactTelegramHistoryQuote, type SessionMessage } from '../db/sessions.js'
-import type { ConversationFrame } from '../db/conversation-store.js'
+import { readRecentAdmittedSessionDialogue, type ConversationFrame } from '../db/conversation-store.js'
 import { readAttendedSessionHistory, type PreparedAttendedSessionHistory } from '../routes/attended-session-context.js'
 import { noteAutomaticScopeEvidence } from '../context-scope/resolve-turn-scope.js'
 import {tryReadTurnConversationRecord} from '../context-scope/conversation-record-admission.js'
@@ -28,9 +28,11 @@ import {DerivedScopeError} from '@use-brian/agent-runtime/security/derived-scope
 import {conversationRecordSelectedRow} from '../db/conversation-record.js'
 import type { PublicTurnConversationBinding } from '../db/public-conversation.js'
 import type {ScopeSource} from '@use-brian/agent-runtime/security/derived-scope.js'
-import {boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
+import {bindScopeSources,boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
 import {readRetainedContextFrame} from '../db/session-context-revisions.js'
+import { clipRecent } from './recent-dialogue.js'
 import {privateHistoryText} from '../db/session-legacy-history.js'
+import {privateTranscriptText, readPrivateTranscript} from '../db/private-transcript.js'
 import {previousRecentTextBoundary,recentTextDigest,selectVerifiedChannelRecentText,selectVerifiedChannelRecentTextWindows,type TelegramTextWindow} from '../db/verified-channel-record.js'
 import {assertScopeEvidenceFitsCeiling,scopeEvidenceFailureOf} from '../context-scope/caller-evidence.js'
 import {isAudienceScopeRestriction} from '../context-scope/delivery-failure.js'
@@ -42,6 +44,7 @@ export type TurnHistoryReaders = {
   /** Stored transcript read for non-native lanes; held rows are always excluded. */
   stored(sessionId: string, options: {
     fromSequence?: number | null
+    throughSequence?: number
     publicConversation?: PublicTurnConversationBinding
     telegramTextWindow?: TelegramTextWindow & { firstSequence: number }
   }): Promise<SessionMessage[]>
@@ -66,7 +69,7 @@ export type TurnHistoryRequest = {
   native: SessionContextAuthority | null
   /** First retained sequence (compaction boundary); `null` reads the whole transcript. */
   fromSequence?: number | null
-  /** Native only: the highest sequence to read. */
+  /** Inclusive highest sequence to read. */
   throughSequence?: number
   /** Native only: the topic classifier's captured read continuation. */
   classified?: { readHistory(authority: SessionContextAuthority, fromSequence?: number | null): Promise<PreparedAttendedSessionHistory> }
@@ -127,12 +130,55 @@ export function captureTurnHistory(sessionId: string, input: TurnHistoryRequest)
     }
     const stored = await port.stored(sessionId, {
       ...('fromSequence' in request ? { fromSequence: request.fromSequence } : {}),
+      ...(request.throughSequence !== undefined ? { throughSequence: request.throughSequence } : {}),
       ...(request.publicConversation ? { publicConversation: request.publicConversation } : {}),
     })
     const messages = request.projectStored ? await request.projectStored(stored) : stored
     if (request.evidence) noteAutomaticScopeEvidence(request.evidence, messages)
     return Object.freeze({ messages, source: 'stored' as const })
   }
+}
+
+type RecentTurnMessage = SessionMessage & { role: 'user' | 'assistant'; content: { type: 'text'; text: string }[] }
+
+/** Read an independent, fixed window under the same transcript authority as
+ * discovery. The full history port remains available to the eventual tool. */
+export async function readRecentTurnHistory(
+  sessionId: string, beforeSequence: number,
+  input: Pick<TurnHistoryRequest, 'native' | 'publicConversation' | 'evidence' | 'projectStored'> & { addressedOnly?: boolean },
+): Promise<RecentTurnMessage[]> {
+  if (!Number.isSafeInteger(beforeSequence) || beforeSequence < 1 || input.native && input.native.execution.lifecycle.sessionId !== sessionId
+    || input.publicConversation && input.publicConversation.sessionId !== sessionId) throw new DerivedScopeError('scope_evidence_missing')
+  if (beforeSequence === 1) return []
+  const fromSequence = previousRecentTextBoundary(beforeSequence) ?? 1
+  const throughSequence = beforeSequence - 1
+  let history: SessionMessage[]
+  let recordSource: ScopeSource | undefined
+  if (input.native) {
+    const record = await tryReadTurnConversationRecord(input.native.execution, fromSequence, throughSequence, 0)
+    if (record) {
+      recordSource = record.source
+      history = record.rows
+    } else {
+      history = await readPrivateTranscript(input.native, sessionId, throughSequence, { fromSequence })
+        ?? await readRecentAdmittedSessionDialogue(input.native, sessionId, fromSequence, throughSequence, input.addressedOnly)
+    }
+  } else {
+    const stored = await readers.stored(sessionId, { fromSequence, throughSequence, ...(input.publicConversation ? { publicConversation: input.publicConversation } : {}) })
+    history = input.projectStored ? await input.projectStored(stored) : stored
+  }
+  const rows = history.flatMap<RecentTurnMessage>(row => {
+    if (row.sessionId !== sessionId || input.addressedOnly && !row.channelMessageId || row.sequenceNum < fromSequence || row.sequenceNum >= beforeSequence
+      || (row.role !== 'user' && row.role !== 'assistant')) return []
+    if (Array.isArray(row.content) && row.content.some(block =>
+      block?.type === 'tool_use' || block?.type === 'tool_result' || block?.type === 'host_observation')) return []
+    const text = privateTranscriptText(row.content, row.role)
+    return text ? [bindScopeSources<RecentTurnMessage>({ ...row, role: row.role, content: [{ type: 'text', text }] }, boundScopeSources(row))] : []
+  })
+  const evidence = input.native?.accumulator ?? input.evidence
+  if (rows.length && recordSource) evidence?.noteSource(recordSource)
+  if (evidence) noteAutomaticScopeEvidence(evidence, rows)
+  return rows
 }
 
 type StoredTelegramHistorySource = {
@@ -147,7 +193,10 @@ export type TelegramHistorySource = (
   | { kind: 'native'; authority: SessionContextAuthority; groupCredential?: TelegramKnowledgeGroup }
   | StoredTelegramHistorySource
   | { kind: 'unavailable' }
-) & { linkedSpeaker?: { isCurrent(): Promise<boolean>; isRecipient: boolean } }
+) & {
+  linkedSpeaker?: { isCurrent(): Promise<boolean>; isRecipient: boolean }
+  speakerLabels?(senderIds: readonly string[]): Promise<ReadonlyMap<string, string>>
+}
 
 async function verifyHistorySpeaker(source: TelegramHistorySource) {
   if (source.linkedSpeaker && !await source.linkedSpeaker.isCurrent()) throw new AuthorityChangedError(false)
@@ -155,15 +204,18 @@ async function verifyHistorySpeaker(source: TelegramHistorySource) {
 
 export type RecentChannelTextWitness = Readonly<{ window: TelegramTextWindow; fingerprint: string }>
 type TranscriptText = { role: 'user' | 'assistant'; text: string }
+type AuthoredText = TranscriptText & { senderUserId: string | null }
+async function labelChannelDialogue(rows: AuthoredText[], source: TelegramHistorySource) {
+  const authors = [...new Set(rows.flatMap(row => row.role === 'user' && row.senderUserId ? [row.senderUserId] : []))]
+  const labels = authors.length ? await source.speakerLabels?.(authors) : undefined
+  return rows.map(({ role, text, senderUserId }) => ({
+    role, text,
+    ...(source.speakerLabels && role === 'user' ? { speakerLabel: (senderUserId && labels?.get(senderUserId)) || 'Participant' } : {}),
+  }))
+}
 type TranscriptQuote = ({ status: 'available' } & TranscriptText) | { status: 'unavailable' }
 
 const unavailableQuote = { status: 'unavailable' } as const
-
-function clipRecent(text: string): string {
-  if (text.length <= 1000) return text
-  const characters = Array.from(text)
-  return characters.length > 1000 ? characters.slice(0, 1000).join('') + '…' : text
-}
 
 async function readStoredTelegramText(source: StoredTelegramHistorySource, window: TelegramTextWindow) {
   const firstSequence = previousRecentTextBoundary(window.beforeSequence) ?? 1
@@ -182,10 +234,10 @@ async function readStoredTelegramText(source: StoredTelegramHistorySource, windo
   const matchedQuote = dialogue.find(({ row }) => isExactTelegramHistoryQuote(row))
   const quote = buildTranscriptQuote(window, matchedQuote)
   const messages = dialogue.filter(({ row }) => row.sequenceNum >= firstSequence)
-    .map(({ role, text }) => ({ role, text: clipRecent(text) }))
+    .map(({ role, text, row }) => ({ role, text: clipRecent(text), senderUserId: row.senderUserId }))
   const roots = dialogue.map(({ row }) => row)
   const fingerprint = JSON.stringify(dialogue.map(({ row, role, text }) =>
-    [row.id, row.channelMessageId, row.sequenceNum, role, text, row === matchedQuote?.row, boundScopeSources(row)]))
+    [row.id, row.channelMessageId, row.sequenceNum, row.senderUserId, role, text, row === matchedQuote?.row, boundScopeSources(row)]))
   return { messages, quote, sources: source.sources(roots), fingerprint }
 }
 
@@ -243,7 +295,7 @@ export async function readRecentChannelText(source: TelegramHistorySource, windo
     const { messages, quote, sources, fingerprint } = await readStoredTelegramText(source, window)
     await source.assertCurrent()
     signal.throwIfAborted()
-    return { available: true as const, messages, quote, sources, witness: { window, fingerprint }, nextBeforeSequence,
+    return { available: true as const, messages: await labelChannelDialogue(messages, source), quote, sources, witness: { window, fingerprint }, nextBeforeSequence,
       verifiedReference: quote?.status === 'available' && source.linkedSpeaker?.isRecipient === true }
   }
   const { authority } = source
@@ -279,10 +331,10 @@ export async function readRecentChannelText(source: TelegramHistorySource, windo
   signal.throwIfAborted()
   const messages = selection.messages.flatMap(candidate => {
     const entry = entries.get(candidate.source.resourceId)
-    return entry ? [{ role: entry.role, text: clipRecent(entry.text) }] : []
+    return entry ? [{ role: entry.role, text: clipRecent(entry.text), senderUserId: candidate.senderUserId }] : []
   })
   const quoted = selection.quote ? entries.get(selection.quote.source.resourceId) : undefined
   const quote = buildTranscriptQuote(window, quoted)
-  return { available: true as const, messages, quote, sources, witness, nextBeforeSequence,
+  return { available: true as const, messages: await labelChannelDialogue(messages, source), quote, sources, witness, nextBeforeSequence,
     verifiedReference: quote?.status === 'available' && (source.linkedSpeaker?.isRecipient === true || !!continuation) }
 }
