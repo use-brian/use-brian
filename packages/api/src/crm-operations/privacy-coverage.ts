@@ -129,15 +129,95 @@ const DELIVERY_OVERSIGHT_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = 
   deliveryOversightPrivacyEntry('crm_delivery_history', ['id','workspace_id','commitment_id','version','operation_id','action','actor_kind','actor_id','reason','source_revision','created_at'], ['reason']),
 ]
 
+function excludedWebsiteContent(domain: string, columns: string[], orderBy: string): CrmPrivacyCoverageEntry {
+  return {
+    domain, columns, excludedColumns: [...columns], workspaceWhere: 'false', subjectWhere: null,
+    subjectRedactions: {}, transforms: {}, orderBy,
+    reason: 'Website draft and publication documents have no canonical CRM subject attribution; use the separate website content facility.',
+  }
+}
+
+function workspaceOnlyConfiguration(orderBy: string) {
+  return {
+    orderBy, subjectWhere: null, workspaceWhere: 'true', subjectRedactions: {}, transforms: {},
+    reason: 'Workspace configuration is outside a single-person slice.',
+  }
+}
+
+function subjectAttributedRows(subjectWhere: string) {
+  return {
+    orderBy: 't.id', subjectWhere, workspaceWhere: 'true', subjectRedactions: {}, transforms: {},
+    reason: 'Rows follow explicit CRM attribution.',
+  }
+}
+
+const subjectEmails = "SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e"
+  + " WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL"
+  + " UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i"
+  + " WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email'"
+const otherPersonEmails = "SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e"
+  + " WHERE e.workspace_id=$1 AND e.id<>$2 AND e.kind='person' AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL"
+  + " UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i JOIN entities e ON e.workspace_id=i.workspace_id AND e.id=i.entity_id"
+  + " WHERE i.workspace_id=$1 AND i.entity_id<>$2 AND e.kind='person' AND i.identity_kind='email'"
+const draftRecipients = 'unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a'
+const hasSubjectRecipient = `EXISTS(SELECT 1 FROM ${draftRecipients} WHERE lower(btrim(a)) IN(${subjectEmails}))`
+const hasOtherPersonRecipient = `EXISTS(SELECT 1 FROM ${draftRecipients} WHERE lower(btrim(a)) IN(${otherPersonEmails}))`
+const hasUnmatchedRecipient = `EXISTS(SELECT 1 FROM ${draftRecipients} WHERE a IS NULL OR lower(btrim(a)) NOT IN(${subjectEmails}))`
+
+function draftSubjectRedactions() {
+  const addresses = (column: string) => `ARRAY(SELECT a FROM unnest(t.${column}) a WHERE lower(btrim(a)) IN(${subjectEmails}))`
+  const privateContent = (value: string, shared: string) => `CASE WHEN ${hasOtherPersonRecipient} THEN ${shared}`
+    + ` ELSE (CASE WHEN NOT ${hasSubjectRecipient} THEN NULL`
+    + ` ELSE (CASE WHEN ${hasUnmatchedRecipient} THEN ${shared} ELSE ${value} END) END) END`
+  return {
+    from_address: `CASE WHEN NOT ${hasSubjectRecipient} THEN NULL ELSE (NULL) END`,
+    to_addresses: addresses('to_addresses'),
+    cc_addresses: addresses('cc_addresses'),
+    bcc_addresses: addresses('bcc_addresses'),
+    subject: privateContent('t.subject', 'NULL'),
+    body: privateContent('t.body', 'NULL'),
+    attachment_refs: privateContent('to_jsonb(t.attachment_refs)', "'[]'::jsonb"),
+  }
+}
+
+function deliveryReceiptSubjectRedactions() {
+  const recipients = "COALESCE(t.envelope->'to','[]'::jsonb)||COALESCE(t.envelope->'cc','[]'::jsonb)||COALESCE(t.envelope->'bcc','[]'::jsonb)"
+  const shared = 'EXISTS(SELECT 1 FROM crm_delivery_receipt_contacts c WHERE c.workspace_id=$1 AND c.delivery_id=t.delivery_id AND c.contact_id<>$2)'
+    + ` OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(${recipients}) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(${subjectEmails}))`
+  const privateValue = (value: string) => `CASE WHEN ${shared} THEN NULL ELSE ${value} END`
+  const addresses = (field: string) => `COALESCE((SELECT jsonb_agg(a) FROM jsonb_array_elements_text(COALESCE(t.envelope->'${field}','[]'::jsonb)) a WHERE lower(btrim(a)) IN(${subjectEmails})),'[]'::jsonb)`
+  const fields = [
+    ...['kind', 'deliveryId', 'connectorInstanceId', 'purposeKey', 'templateKey'].map(key => `'${key}',t.envelope->'${key}'`),
+    ...['subject', 'body', 'attachments'].map(key => `'${key}',${privateValue(`t.envelope->'${key}'`)}`),
+    ...['to', 'cc', 'bcc'].map(key => `'${key}',${addresses(key)}`),
+  ]
+  return {
+    envelope: `CASE WHEN t.envelope IS NULL THEN NULL ELSE jsonb_build_object(${fields.join(',')}) END`,
+    provider_receipt: privateValue('t.provider_receipt'),
+  }
+}
+
+const taskReferencesOtherPerson = [
+  "EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.follow_up_task_id=t.id AND q.contact_id<>$2))",
+  "(t.attributes->>'crm_contact_id' IS NOT NULL AND t.attributes->>'crm_contact_id'<>$2::text)",
+  "EXISTS(SELECT 1 FROM entities e WHERE e.workspace_id=$1 AND (e.kind='person' AND e.id<>$2 AND EXISTS(SELECT 1 FROM entity_links l WHERE l.workspace_id=$1 AND ((l.source_kind='task' AND l.source_id::text=t.id::text AND l.target_kind IN('entity','contact','company','deal') AND l.target_id::text=e.id::text) OR (l.target_kind='task' AND l.target_id::text=t.id::text AND l.source_kind IN('entity','contact','company','deal') AND l.source_id::text=e.id::text)))))",
+  "EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND q.id::text=t.attributes->>'crm_submission_id' AND q.contact_id<>$2)",
+].join(' OR ')
+
+function privateTaskColumn(column: string) {
+  return 'CASE WHEN EXISTS(SELECT 1 FROM pg_temp.crm_privacy_copy_tasks s WHERE s.id=t.id AND s.shared) THEN NULL'
+    + ` ELSE (CASE WHEN ${taskReferencesOtherPerson} THEN NULL ELSE t.${column} END) END`
+}
+
 export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
   ...COMMERCIAL_PRIVACY_COVERAGE,
   ...DELIVERY_OVERSIGHT_PRIVACY_COVERAGE,
-  {"domain": "association_membership_catalogues", "columns": ["workspace_id", "draft_version", "draft", "published_revision", "observations", "updated_at"], "excludedColumns": ["workspace_id", "draft_version", "draft", "published_revision", "observations", "updated_at"], "workspaceWhere": "false", "subjectWhere": null, "subjectRedactions": {}, "transforms": {}, "orderBy": "t.workspace_id", "reason": "Website draft and publication documents have no canonical CRM subject attribution; use the separate website content facility."},
-  {"domain": "association_membership_catalogue_revisions", "columns": ["workspace_id", "revision", "document", "actor", "published_at"], "excludedColumns": ["workspace_id", "revision", "document", "actor", "published_at"], "workspaceWhere": "false", "subjectWhere": null, "subjectRedactions": {}, "transforms": {}, "orderBy": "t.workspace_id,t.revision", "reason": "Website draft and publication documents have no canonical CRM subject attribution; use the separate website content facility."},
-  {"domain": "association_programme_catalogues", "columns": ["workspace_id", "draft_version", "draft", "published_revision", "observations", "updated_at"], "excludedColumns": ["workspace_id", "draft_version", "draft", "published_revision", "observations", "updated_at"], "workspaceWhere": "false", "subjectWhere": null, "subjectRedactions": {}, "transforms": {}, "orderBy": "t.workspace_id", "reason": "Website draft and publication documents have no canonical CRM subject attribution; use the separate website content facility."},
-  {"domain": "association_programme_catalogue_revisions", "columns": ["workspace_id", "revision", "document", "actor", "published_at"], "excludedColumns": ["workspace_id", "revision", "document", "actor", "published_at"], "workspaceWhere": "false", "subjectWhere": null, "subjectRedactions": {}, "transforms": {}, "orderBy": "t.workspace_id,t.revision", "reason": "Website draft and publication documents have no canonical CRM subject attribution; use the separate website content facility."},
-  {"domain": "association_site_content", "columns": ["workspace_id", "collection", "draft_version", "draft", "published_revision", "observations", "updated_at"], "excludedColumns": ["workspace_id", "collection", "draft_version", "draft", "published_revision", "observations", "updated_at"], "workspaceWhere": "false", "subjectWhere": null, "subjectRedactions": {}, "transforms": {}, "orderBy": "t.workspace_id,t.collection", "reason": "Website draft and publication documents have no canonical CRM subject attribution; use the separate website content facility."},
-  {"domain": "association_site_content_revisions", "columns": ["workspace_id", "collection", "revision", "document", "actor", "published_at"], "excludedColumns": ["workspace_id", "collection", "revision", "document", "actor", "published_at"], "workspaceWhere": "false", "subjectWhere": null, "subjectRedactions": {}, "transforms": {}, "orderBy": "t.workspace_id,t.collection,t.revision", "reason": "Website draft and publication documents have no canonical CRM subject attribution; use the separate website content facility."},
+  excludedWebsiteContent('association_membership_catalogues', ['workspace_id', 'draft_version', 'draft', 'published_revision', 'observations', 'updated_at'], 't.workspace_id'),
+  excludedWebsiteContent('association_membership_catalogue_revisions', ['workspace_id', 'revision', 'document', 'actor', 'published_at'], 't.workspace_id,t.revision'),
+  excludedWebsiteContent('association_programme_catalogues', ['workspace_id', 'draft_version', 'draft', 'published_revision', 'observations', 'updated_at'], 't.workspace_id'),
+  excludedWebsiteContent('association_programme_catalogue_revisions', ['workspace_id', 'revision', 'document', 'actor', 'published_at'], 't.workspace_id,t.revision'),
+  excludedWebsiteContent('association_site_content', ['workspace_id', 'collection', 'draft_version', 'draft', 'published_revision', 'observations', 'updated_at'], 't.workspace_id,t.collection'),
+  excludedWebsiteContent('association_site_content_revisions', ['workspace_id', 'collection', 'revision', 'document', 'actor', 'published_at'], 't.workspace_id,t.collection,t.revision'),
   ...CAMPAIGN_PRIVACY_COVERAGE,
   {
     domain:'goal_crm_event_sources',columns:['workspace_id','goal_id','event_id','event_binding','created_at'],
@@ -272,12 +352,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       ,"scope_snapshot", "scope_sources"
     ],
     "excludedColumns": ["scope_snapshot", "scope_sources"],
-    "orderBy": "t.id",
-    "subjectWhere": "t.contact_id=$2",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("t.contact_id=$2"),
   },
   {
     "domain": "association_enquiries",
@@ -308,12 +383,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "historical_import", "scope_snapshot", "scope_sources"
     ],
     "excludedColumns": ["scope_snapshot", "scope_sources"],
-    "orderBy": "t.id",
-    "subjectWhere": "t.contact_id=$2",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("t.contact_id=$2"),
   },
   {
     "domain": "association_enquiry_notes",
@@ -328,12 +398,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "created_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.id::text=t.enquiry_id::text AND q.contact_id=$2))",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.id::text=t.enquiry_id::text AND q.contact_id=$2))"),
   },
   {
     domain: 'association_submission_attachments',
@@ -371,12 +436,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "updated_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "EXISTS(SELECT 1 FROM association_registrations r WHERE r.workspace_id=$1 AND (r.event_id=t.id AND (r.attendee_contact_id=$2 OR EXISTS(SELECT 1 FROM association_orders o WHERE o.workspace_id=$1 AND (o.id::text=r.order_id::text AND (o.contact_id=$2 OR EXISTS(SELECT 1 FROM association_registrations r WHERE r.workspace_id=$1 AND (r.order_id=o.id AND r.attendee_contact_id=$2))))))))",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("EXISTS(SELECT 1 FROM association_registrations r WHERE r.workspace_id=$1 AND (r.event_id=t.id AND (r.attendee_contact_id=$2 OR EXISTS(SELECT 1 FROM association_orders o WHERE o.workspace_id=$1 AND (o.id::text=r.order_id::text AND (o.contact_id=$2 OR EXISTS(SELECT 1 FROM association_registrations r WHERE r.workspace_id=$1 AND (r.order_id=o.id AND r.attendee_contact_id=$2))))))))"),
   },
   {
     "domain": "association_external_identities",
@@ -390,12 +450,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "updated_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "t.contact_id=$2",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("t.contact_id=$2"),
   },
   {
     "domain": "association_membership_plans",
@@ -418,12 +473,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "updated_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "EXISTS(SELECT 1 FROM association_memberships m WHERE m.workspace_id=$1 AND (m.contact_id=$2 AND m.plan_id=t.id)) OR EXISTS(SELECT 1 FROM association_membership_offline_rescues r WHERE r.workspace_id=$1 AND r.contact_id=$2 AND r.plan_id=t.id) OR EXISTS(SELECT 1 FROM association_sponsorship_allocations a WHERE a.workspace_id=$1 AND a.beneficiary_plan_id=t.id AND (a.sponsor_contact_id=$2 OR EXISTS(SELECT 1 FROM association_sponsorship_invitations i WHERE i.workspace_id=$1 AND i.allocation_id=a.id AND (i.nominee_contact_id=$2 OR i.redeemed_contact_id=$2))))",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("EXISTS(SELECT 1 FROM association_memberships m WHERE m.workspace_id=$1 AND (m.contact_id=$2 AND m.plan_id=t.id)) OR EXISTS(SELECT 1 FROM association_membership_offline_rescues r WHERE r.workspace_id=$1 AND r.contact_id=$2 AND r.plan_id=t.id) OR EXISTS(SELECT 1 FROM association_sponsorship_allocations a WHERE a.workspace_id=$1 AND a.beneficiary_plan_id=t.id AND (a.sponsor_contact_id=$2 OR EXISTS(SELECT 1 FROM association_sponsorship_invitations i WHERE i.workspace_id=$1 AND i.allocation_id=a.id AND (i.nominee_contact_id=$2 OR i.redeemed_contact_id=$2))))"),
   },
   {
     "domain": "association_memberships",
@@ -774,12 +824,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "updated_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "EXISTS(SELECT 1 FROM association_registrations r WHERE r.workspace_id=$1 AND (r.ticket_id=t.id AND (r.attendee_contact_id=$2 OR EXISTS(SELECT 1 FROM association_orders o WHERE o.workspace_id=$1 AND (o.id::text=r.order_id::text AND (o.contact_id=$2 OR EXISTS(SELECT 1 FROM association_registrations r WHERE r.workspace_id=$1 AND (r.order_id=o.id AND r.attendee_contact_id=$2))))))))",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("EXISTS(SELECT 1 FROM association_registrations r WHERE r.workspace_id=$1 AND (r.ticket_id=t.id AND (r.attendee_contact_id=$2 OR EXISTS(SELECT 1 FROM association_orders o WHERE o.workspace_id=$1 AND (o.id::text=r.order_id::text AND (o.contact_id=$2 OR EXISTS(SELECT 1 FROM association_registrations r WHERE r.workspace_id=$1 AND (r.order_id=o.id AND r.attendee_contact_id=$2))))))))"),
   },
   {
     "domain": "brain_row_versions",
@@ -916,12 +961,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "created_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "EXISTS(SELECT 1 FROM association_consent_events c WHERE c.workspace_id=$1 AND (c.contact_id=$2 AND (c.wording_version_id=t.id OR (c.purpose_id=t.purpose_id AND c.wording_version=t.version))))",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("EXISTS(SELECT 1 FROM association_consent_events c WHERE c.workspace_id=$1 AND (c.contact_id=$2 AND (c.wording_version_id=t.id OR (c.purpose_id=t.purpose_id AND c.wording_version=t.version))))"),
   },
   {
     "domain": "crm_consent_purposes",
@@ -945,12 +985,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "locale_wording_hashes"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "EXISTS(SELECT 1 FROM association_consent_events c WHERE c.workspace_id=$1 AND (c.contact_id=$2 AND (c.purpose_id=t.id OR c.purpose=t.purpose_key)))",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("EXISTS(SELECT 1 FROM association_consent_events c WHERE c.workspace_id=$1 AND (c.contact_id=$2 AND (c.purpose_id=t.id OR c.purpose=t.purpose_key)))"),
   },
   {
     "domain": "crm_deal_contacts",
@@ -1019,10 +1054,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
     "orderBy": "t.delivery_id",
     "subjectWhere": "EXISTS(SELECT 1 FROM crm_delivery_receipt_contacts c WHERE c.workspace_id=$1 AND (c.delivery_id=t.delivery_id AND c.contact_id=$2))",
     "workspaceWhere": "true",
-    "subjectRedactions": {
-      "envelope": "CASE WHEN t.envelope IS NULL THEN NULL ELSE jsonb_build_object('kind',t.envelope->'kind','deliveryId',t.envelope->'deliveryId','connectorInstanceId',t.envelope->'connectorInstanceId','purposeKey',t.envelope->'purposeKey','templateKey',t.envelope->'templateKey','subject',CASE WHEN EXISTS(SELECT 1 FROM crm_delivery_receipt_contacts c WHERE c.workspace_id=$1 AND c.delivery_id=t.delivery_id AND c.contact_id<>$2) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(COALESCE(t.envelope->'to','[]'::jsonb)||COALESCE(t.envelope->'cc','[]'::jsonb)||COALESCE(t.envelope->'bcc','[]'::jsonb)) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE t.envelope->'subject' END,'body',CASE WHEN EXISTS(SELECT 1 FROM crm_delivery_receipt_contacts c WHERE c.workspace_id=$1 AND c.delivery_id=t.delivery_id AND c.contact_id<>$2) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(COALESCE(t.envelope->'to','[]'::jsonb)||COALESCE(t.envelope->'cc','[]'::jsonb)||COALESCE(t.envelope->'bcc','[]'::jsonb)) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE t.envelope->'body' END,'attachments',CASE WHEN EXISTS(SELECT 1 FROM crm_delivery_receipt_contacts c WHERE c.workspace_id=$1 AND c.delivery_id=t.delivery_id AND c.contact_id<>$2) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(COALESCE(t.envelope->'to','[]'::jsonb)||COALESCE(t.envelope->'cc','[]'::jsonb)||COALESCE(t.envelope->'bcc','[]'::jsonb)) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE t.envelope->'attachments' END,'to',COALESCE((SELECT jsonb_agg(a) FROM jsonb_array_elements_text(COALESCE(t.envelope->'to','[]'::jsonb)) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')),'[]'::jsonb),'cc',COALESCE((SELECT jsonb_agg(a) FROM jsonb_array_elements_text(COALESCE(t.envelope->'cc','[]'::jsonb)) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')),'[]'::jsonb),'bcc',COALESCE((SELECT jsonb_agg(a) FROM jsonb_array_elements_text(COALESCE(t.envelope->'bcc','[]'::jsonb)) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')),'[]'::jsonb)) END",
-      "provider_receipt": "CASE WHEN EXISTS(SELECT 1 FROM crm_delivery_receipt_contacts c WHERE c.workspace_id=$1 AND c.delivery_id=t.delivery_id AND c.contact_id<>$2) OR EXISTS(SELECT 1 FROM jsonb_array_elements_text(COALESCE(t.envelope->'to','[]'::jsonb)||COALESCE(t.envelope->'cc','[]'::jsonb)||COALESCE(t.envelope->'bcc','[]'::jsonb)) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE t.provider_receipt END"
-    },
+    "subjectRedactions": deliveryReceiptSubjectRedactions(),
     "transforms": {},
     "reason": "Only subject recipients remain. Shared message content, attachments and provider metadata are redacted; acceptance state remains attributable."
   },
@@ -1103,15 +1135,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
     "orderBy": "t.id",
     "subjectWhere": "t.draft_id IN(SELECT id FROM pg_temp.crm_privacy_copy_drafts)",
     "workspaceWhere": "true",
-    "subjectRedactions": {
-      "from_address": "CASE WHEN NOT EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE (NULL) END",
-      "to_addresses": "ARRAY(SELECT a FROM unnest(t.to_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email'))",
-      "cc_addresses": "ARRAY(SELECT a FROM unnest(t.cc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email'))",
-      "bcc_addresses": "ARRAY(SELECT a FROM unnest(t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email'))",
-      "subject": "CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id<>$2 AND e.kind='person' AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i JOIN entities e ON e.workspace_id=i.workspace_id AND e.id=i.entity_id WHERE i.workspace_id=$1 AND i.entity_id<>$2 AND e.kind='person' AND i.identity_kind='email')) THEN NULL ELSE (CASE WHEN NOT EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE t.subject END) END) END",
-      "body": "CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id<>$2 AND e.kind='person' AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i JOIN entities e ON e.workspace_id=i.workspace_id AND e.id=i.entity_id WHERE i.workspace_id=$1 AND i.entity_id<>$2 AND e.kind='person' AND i.identity_kind='email')) THEN NULL ELSE (CASE WHEN NOT EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE t.body END) END) END",
-      "attachment_refs": "CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id<>$2 AND e.kind='person' AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i JOIN entities e ON e.workspace_id=i.workspace_id AND e.id=i.entity_id WHERE i.workspace_id=$1 AND i.entity_id<>$2 AND e.kind='person' AND i.identity_kind='email')) THEN '[]'::jsonb ELSE (CASE WHEN NOT EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN '[]'::jsonb ELSE to_jsonb(t.attachment_refs) END) END) END"
-    },
+    "subjectRedactions": draftSubjectRedactions(),
     "transforms": {},
     "reason": "The complete draft family follows a matching current or historical recipient; shared content is redacted."
   },
@@ -1139,15 +1163,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
     "orderBy": "t.id",
     "subjectWhere": "t.id IN(SELECT id FROM pg_temp.crm_privacy_copy_drafts)",
     "workspaceWhere": "true",
-    "subjectRedactions": {
-      "from_address": "CASE WHEN NOT EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE (NULL) END",
-      "to_addresses": "ARRAY(SELECT a FROM unnest(t.to_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email'))",
-      "cc_addresses": "ARRAY(SELECT a FROM unnest(t.cc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email'))",
-      "bcc_addresses": "ARRAY(SELECT a FROM unnest(t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email'))",
-      "subject": "CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id<>$2 AND e.kind='person' AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i JOIN entities e ON e.workspace_id=i.workspace_id AND e.id=i.entity_id WHERE i.workspace_id=$1 AND i.entity_id<>$2 AND e.kind='person' AND i.identity_kind='email')) THEN NULL ELSE (CASE WHEN NOT EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE t.subject END) END) END",
-      "body": "CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id<>$2 AND e.kind='person' AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i JOIN entities e ON e.workspace_id=i.workspace_id AND e.id=i.entity_id WHERE i.workspace_id=$1 AND i.entity_id<>$2 AND e.kind='person' AND i.identity_kind='email')) THEN NULL ELSE (CASE WHEN NOT EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE t.body END) END) END",
-      "attachment_refs": "CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id<>$2 AND e.kind='person' AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i JOIN entities e ON e.workspace_id=i.workspace_id AND e.id=i.entity_id WHERE i.workspace_id=$1 AND i.entity_id<>$2 AND e.kind='person' AND i.identity_kind='email')) THEN '[]'::jsonb ELSE (CASE WHEN NOT EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE lower(btrim(a)) IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM unnest(t.to_addresses||t.cc_addresses||t.bcc_addresses) a WHERE a IS NULL OR lower(btrim(a)) NOT IN(SELECT lower(btrim(COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id))) FROM entities e WHERE e.workspace_id=$1 AND e.id=$2 AND COALESCE(NULLIF(e.attributes->>'email',''),e.canonical_id) IS NOT NULL UNION SELECT lower(btrim(i.normalized_value)) FROM entity_external_identities i WHERE i.workspace_id=$1 AND i.entity_id=$2 AND i.identity_kind='email')) THEN '[]'::jsonb ELSE to_jsonb(t.attachment_refs) END) END) END"
-    },
+    "subjectRedactions": draftSubjectRedactions(),
     "transforms": {},
     "reason": "The complete draft family follows a matching current or historical recipient; shared content is redacted."
   },
@@ -1196,12 +1212,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "updated_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "t.entity_kind='person'",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("t.entity_kind='person'"),
   },
   {
     "domain": "crm_identity_bindings",
@@ -1220,12 +1231,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "created_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "t.entity_id=$2",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("t.entity_id=$2"),
   },
   {
     "domain": "crm_import_chunks",
@@ -1244,12 +1250,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "created_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "EXISTS(SELECT 1 FROM crm_import_rows r WHERE r.workspace_id=$1 AND (r.job_id=t.job_id AND r.entity_id=$2))",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("EXISTS(SELECT 1 FROM crm_import_rows r WHERE r.workspace_id=$1 AND (r.job_id=t.job_id AND r.entity_id=$2))"),
   },
   {
     "domain": "crm_import_errors",
@@ -1265,12 +1266,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "created_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "EXISTS(SELECT 1 FROM crm_import_rows r WHERE r.workspace_id=$1 AND (r.job_id=t.job_id AND r.row_number=t.row_number AND r.entity_id=$2))",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("EXISTS(SELECT 1 FROM crm_import_rows r WHERE r.workspace_id=$1 AND (r.job_id=t.job_id AND r.row_number=t.row_number AND r.entity_id=$2))"),
   },
   {
     "domain": "crm_import_jobs",
@@ -1327,12 +1323,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "updated_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "t.entity_id=$2",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("t.entity_id=$2"),
   },
   {
     "domain": "crm_import_sources",
@@ -1388,12 +1379,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "created_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.credential_id,t.definition_id",
-    "subjectWhere": null,
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Workspace configuration is outside a single-person slice."
+    ...workspaceOnlyConfiguration("t.credential_id,t.definition_id"),
   },
   {
     "domain": "crm_intake_credentials",
@@ -1414,12 +1400,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
     "excludedColumns": [
       "secret_hash", "department_binding"
     ],
-    "orderBy": "t.id",
-    "subjectWhere": null,
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Workspace configuration is outside a single-person slice."
+    ...workspaceOnlyConfiguration("t.id"),
   },
   {
     "domain": "crm_intake_definition_versions",
@@ -1444,12 +1425,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "created_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.contact_id=$2 AND q.definition_version_id=t.id))",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.contact_id=$2 AND q.definition_version_id=t.id))"),
   },
   {
     "domain": "crm_intake_definitions",
@@ -1465,12 +1441,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "updated_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": "EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.contact_id=$2 AND q.definition_id=t.id))",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.contact_id=$2 AND q.definition_id=t.id))"),
   },
   {
     "domain": "crm_intake_idempotency",
@@ -1497,12 +1468,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "idempotency_key",
       "actor_scope"
     ],
-    "orderBy": "t.id",
-    "subjectWhere": "t.contact_id=$2",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("t.contact_id=$2"),
   },
   {
     "domain": "crm_integration_credential_grants",
@@ -1514,12 +1480,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "created_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.credential_id,t.operation",
-    "subjectWhere": null,
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Workspace configuration is outside a single-person slice."
+    ...workspaceOnlyConfiguration("t.credential_id,t.operation"),
   },
   {
     "domain": "crm_integration_credentials",
@@ -1544,12 +1505,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "request_id",
       "request_fingerprint"
     ],
-    "orderBy": "t.id",
-    "subjectWhere": null,
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Workspace configuration is outside a single-person slice."
+    ...workspaceOnlyConfiguration("t.id"),
   },
   {
     "domain": "crm_mailbox_integration_grants",
@@ -1565,12 +1521,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "updated_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": null,
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Workspace configuration is outside a single-person slice."
+    ...workspaceOnlyConfiguration("t.id"),
   },
   {
     "domain": "crm_managed_mailbox_policies",
@@ -1588,12 +1539,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "updated_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": null,
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Workspace configuration is outside a single-person slice."
+    ...workspaceOnlyConfiguration("t.id"),
   },
   {
     "domain": "crm_pipeline_stages",
@@ -1612,12 +1558,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "archived_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": null,
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Workspace configuration is outside a single-person slice."
+    ...workspaceOnlyConfiguration("t.id"),
   },
   {
     "domain": "crm_pipelines",
@@ -1633,12 +1574,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "archived_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": null,
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Workspace configuration is outside a single-person slice."
+    ...workspaceOnlyConfiguration("t.id"),
   },
   {
     "domain": "crm_privacy_policies",
@@ -1651,12 +1587,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "created_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": null,
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Workspace configuration is outside a single-person slice."
+    ...workspaceOnlyConfiguration("t.id"),
   },
   {
     domain:'crm_import_file_cleanups',
@@ -1716,12 +1647,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       "updated_at"
     ],
     "excludedColumns": [],
-    "orderBy": "t.id",
-    "subjectWhere": null,
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Workspace configuration is outside a single-person slice."
+    ...workspaceOnlyConfiguration("t.id"),
   },
   {
     "domain": "crm_segments",
@@ -1775,12 +1701,7 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
       ,"scope_snapshot", "scope_sources"
     ],
     "excludedColumns": ["scope_snapshot", "scope_sources"],
-    "orderBy": "t.id",
-    "subjectWhere": "t.contact_id=$2",
-    "workspaceWhere": "true",
-    "subjectRedactions": {},
-    "transforms": {},
-    "reason": "Rows follow explicit CRM attribution."
+    ...subjectAttributedRows("t.contact_id=$2"),
   },
   {
     "domain": "decision_applications",
@@ -2056,11 +1977,11 @@ export const CRM_PRIVACY_COVERAGE: readonly CrmPrivacyCoverageEntry[] = [
     "subjectWhere": "t.id IN(SELECT id FROM pg_temp.crm_privacy_copy_tasks)",
     "workspaceWhere": "t.id IN(SELECT id FROM pg_temp.crm_privacy_copy_tasks)",
     "subjectRedactions": {
-      "title": "CASE WHEN EXISTS(SELECT 1 FROM pg_temp.crm_privacy_copy_tasks s WHERE s.id=t.id AND s.shared) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.follow_up_task_id=t.id AND q.contact_id<>$2)) OR (t.attributes->>'crm_contact_id' IS NOT NULL AND t.attributes->>'crm_contact_id'<>$2::text) OR EXISTS(SELECT 1 FROM entities e WHERE e.workspace_id=$1 AND (e.kind='person' AND e.id<>$2 AND EXISTS(SELECT 1 FROM entity_links l WHERE l.workspace_id=$1 AND ((l.source_kind='task' AND l.source_id::text=t.id::text AND l.target_kind IN('entity','contact','company','deal') AND l.target_id::text=e.id::text) OR (l.target_kind='task' AND l.target_id::text=t.id::text AND l.source_kind IN('entity','contact','company','deal') AND l.source_id::text=e.id::text))))) OR EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND q.id::text=t.attributes->>'crm_submission_id' AND q.contact_id<>$2) THEN NULL ELSE t.title END) END",
-      "attributes": "CASE WHEN EXISTS(SELECT 1 FROM pg_temp.crm_privacy_copy_tasks s WHERE s.id=t.id AND s.shared) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.follow_up_task_id=t.id AND q.contact_id<>$2)) OR (t.attributes->>'crm_contact_id' IS NOT NULL AND t.attributes->>'crm_contact_id'<>$2::text) OR EXISTS(SELECT 1 FROM entities e WHERE e.workspace_id=$1 AND (e.kind='person' AND e.id<>$2 AND EXISTS(SELECT 1 FROM entity_links l WHERE l.workspace_id=$1 AND ((l.source_kind='task' AND l.source_id::text=t.id::text AND l.target_kind IN('entity','contact','company','deal') AND l.target_id::text=e.id::text) OR (l.target_kind='task' AND l.target_id::text=t.id::text AND l.source_kind IN('entity','contact','company','deal') AND l.source_id::text=e.id::text))))) OR EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND q.id::text=t.attributes->>'crm_submission_id' AND q.contact_id<>$2) THEN NULL ELSE t.attributes END) END",
-      "tags": "CASE WHEN EXISTS(SELECT 1 FROM pg_temp.crm_privacy_copy_tasks s WHERE s.id=t.id AND s.shared) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.follow_up_task_id=t.id AND q.contact_id<>$2)) OR (t.attributes->>'crm_contact_id' IS NOT NULL AND t.attributes->>'crm_contact_id'<>$2::text) OR EXISTS(SELECT 1 FROM entities e WHERE e.workspace_id=$1 AND (e.kind='person' AND e.id<>$2 AND EXISTS(SELECT 1 FROM entity_links l WHERE l.workspace_id=$1 AND ((l.source_kind='task' AND l.source_id::text=t.id::text AND l.target_kind IN('entity','contact','company','deal') AND l.target_id::text=e.id::text) OR (l.target_kind='task' AND l.target_id::text=t.id::text AND l.source_kind IN('entity','contact','company','deal') AND l.source_id::text=e.id::text))))) OR EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND q.id::text=t.attributes->>'crm_submission_id' AND q.contact_id<>$2) THEN NULL ELSE t.tags END) END",
-      "external_ref": "CASE WHEN EXISTS(SELECT 1 FROM pg_temp.crm_privacy_copy_tasks s WHERE s.id=t.id AND s.shared) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.follow_up_task_id=t.id AND q.contact_id<>$2)) OR (t.attributes->>'crm_contact_id' IS NOT NULL AND t.attributes->>'crm_contact_id'<>$2::text) OR EXISTS(SELECT 1 FROM entities e WHERE e.workspace_id=$1 AND (e.kind='person' AND e.id<>$2 AND EXISTS(SELECT 1 FROM entity_links l WHERE l.workspace_id=$1 AND ((l.source_kind='task' AND l.source_id::text=t.id::text AND l.target_kind IN('entity','contact','company','deal') AND l.target_id::text=e.id::text) OR (l.target_kind='task' AND l.target_id::text=t.id::text AND l.source_kind IN('entity','contact','company','deal') AND l.source_id::text=e.id::text))))) OR EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND q.id::text=t.attributes->>'crm_submission_id' AND q.contact_id<>$2) THEN NULL ELSE t.external_ref END) END",
-      "retracted_reason": "CASE WHEN EXISTS(SELECT 1 FROM pg_temp.crm_privacy_copy_tasks s WHERE s.id=t.id AND s.shared) THEN NULL ELSE (CASE WHEN EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND (q.follow_up_task_id=t.id AND q.contact_id<>$2)) OR (t.attributes->>'crm_contact_id' IS NOT NULL AND t.attributes->>'crm_contact_id'<>$2::text) OR EXISTS(SELECT 1 FROM entities e WHERE e.workspace_id=$1 AND (e.kind='person' AND e.id<>$2 AND EXISTS(SELECT 1 FROM entity_links l WHERE l.workspace_id=$1 AND ((l.source_kind='task' AND l.source_id::text=t.id::text AND l.target_kind IN('entity','contact','company','deal') AND l.target_id::text=e.id::text) OR (l.target_kind='task' AND l.target_id::text=t.id::text AND l.source_kind IN('entity','contact','company','deal') AND l.source_id::text=e.id::text))))) OR EXISTS(SELECT 1 FROM association_enquiries q WHERE q.workspace_id=$1 AND q.id::text=t.attributes->>'crm_submission_id' AND q.contact_id<>$2) THEN NULL ELSE t.retracted_reason END) END"
+      title: privateTaskColumn('title'),
+      attributes: privateTaskColumn('attributes'),
+      tags: privateTaskColumn('tags'),
+      external_ref: privateTaskColumn('external_ref'),
+      retracted_reason: privateTaskColumn('retracted_reason')
     },
     "transforms": {},
     "reason": "Explicit CRM task roots, descendant cascades and connected supersession copies."
