@@ -39,7 +39,7 @@ import {
 } from "react";
 import { ArrowUp, MessageSquare } from "lucide-react";
 import { useT } from "@/lib/i18n/client";
-import { postGuestComment, type PublicSource } from "@/lib/api/public-share";
+import type { PublicSource } from "@/lib/api/public-share";
 import {
   draftFromSelection,
   draftRects,
@@ -47,7 +47,7 @@ import {
   type GuestCommentDraft,
 } from "@/lib/guest-comment-selection";
 import { isPhoneViewport } from "@/lib/viewport";
-import { useGuestIdentity } from "@/components/doc/guest-comments";
+import { GUEST_NAME_MAX_LENGTH, useGuestCommentComposer } from "./guest-comment-composer";
 
 /** Composer card width — the editor's comment panel is 420; the public reading
  *  column is narrower, so this stays inside it on a laptop and shrinks on
@@ -116,11 +116,10 @@ export function GuestSelectionComment({
   onPosted?: () => void;
 }) {
   const t = useT().sharedPage.comments;
-  const { guestToken, adopt, name, setName } = useGuestIdentity(identityKey);
+  const { guestToken, name, setName, body, setBody, posting, canPost, submit } =
+    useGuestCommentComposer(source, identityKey);
   const [bubble, setBubble] = useState<Bubble | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [body, setBody] = useState("");
-  const [posting, setPosting] = useState(false);
   const composerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   // The draft's live Range — re-measured on resize so the swatches follow a
@@ -190,7 +189,7 @@ export function GuestSelectionComment({
     draftRangeRef.current = null;
     setDraft(null);
     setBody("");
-  }, []);
+  }, [setBody]);
 
   // Outside-click + Escape dismiss the draft (no backend write, no trace).
   useEffect(() => {
@@ -223,31 +222,14 @@ export function GuestSelectionComment({
   }, [draft, dismiss, containerRef]);
 
   // ── 3. Send ─────────────────────────────────────────────────────────────
-  async function send() {
+  function send() {
     if (!draft) return;
-    const text = body.trim();
-    if (!text || posting) return;
-    if (!guestToken && !name.trim()) return;
-    setPosting(true);
-    try {
-      const result = await postGuestComment(source, {
-        guestName: name.trim() || "Guest",
-        guestSessionToken: guestToken ?? undefined,
-        body: text,
-        anchorBlockId: draft.anchorBlockId,
-        quote: draft.quote,
-      });
-      if (result) {
-        if (!guestToken) adopt(result.guestSessionToken);
-        dismiss();
-        onPosted?.();
-      }
-    } finally {
-      setPosting(false);
-    }
+    return submit(() => {
+      dismiss();
+      onPosted?.();
+    }, { anchorBlockId: draft.anchorBlockId, quote: draft.quote });
   }
 
-  const canSend = !!body.trim() && (!!guestToken || !!name.trim());
   const composerPos = draft ? composerPositionFor(draft.rects, containerWidth()) : null;
 
   // Keep the selection alive through the pill click (a mousedown on a button
@@ -302,7 +284,7 @@ export function GuestSelectionComment({
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder={t.namePlaceholder}
-              maxLength={80}
+              maxLength={GUEST_NAME_MAX_LENGTH}
               className="w-full rounded-md border border-border bg-background px-3 py-1.5 text-[16px] md:text-sm"
             />
           ) : null}
@@ -334,7 +316,7 @@ export function GuestSelectionComment({
               <button
                 type="button"
                 onClick={() => void send()}
-                disabled={posting || !canSend}
+                disabled={posting || !canPost}
                 aria-label={t.post}
                 className="inline-flex size-11 shrink-0 items-center justify-center rounded-full bg-action text-action-foreground transition-colors hover:bg-action/90 disabled:bg-foreground/10 disabled:text-muted-foreground md:size-7"
               >
