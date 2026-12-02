@@ -42,7 +42,7 @@ export function commercialVisibility(userId: string, workspaceId: string, alias:
   return { sql: `${ap.sql} AND ${member.sql}`, params: [...ap.params, ...member.params], nextIdx: member.nextIdx }
 }
 
-function entityVisibility(userId: string, workspaceId: string, alias: string, startIdx: number) {
+export function commercialEntityVisibility(userId: string, workspaceId: string, alias: string, startIdx: number) {
   const scope = commercialVisibility(userId, workspaceId, alias, startIdx)
   return { ...scope, sql: `${alias}.valid_to IS NULL AND ${alias}.retracted_at IS NULL AND NOT ${alias}.scope_held AND ${scope.sql}` }
 }
@@ -302,13 +302,19 @@ export function resolveForAccount(params: {
 // ── Read store ──────────────────────────────────────────────────────
 
 export function createCrmCommercialContextReadStore(run: Run = query as unknown as Run): CrmCommercialContextReadPort {
+  // Both reads require the account envelope AND a currently visible company.
+  function accountQuery(workspaceId: string, viewer: CrmCommercialViewer, ...id: [] | [string]) {
+    const account = commercialVisibility(viewer.userId, workspaceId, 'a', 2 + id.length)
+    const company = commercialEntityVisibility(viewer.userId, workspaceId, 'e', account.nextIdx)
+    const sql = `SELECT ${ACCOUNT_COLUMNS},e.display_name AS "companyName" FROM crm_customer_accounts a
+          JOIN crm_seller_profiles s ON s.workspace_id=a.workspace_id AND s.id=a.seller_id
+          JOIN entities e ON e.workspace_id=a.workspace_id AND e.id=a.company_id AND e.kind='company'
+        WHERE a.workspace_id=$1${id.length ? ' AND a.id=$2' : ''} AND ${account.sql} AND ${company.sql}`
+    return { sql, params: [workspaceId, ...id, ...account.params, ...company.params] }
+  }
   async function visibleAccount(workspaceId: string, viewer: CrmCommercialViewer, accountId: string) {
-    const scope = commercialVisibility(viewer.userId, workspaceId, 'a', 3)
-    const company = entityVisibility(viewer.userId, workspaceId, 'e', scope.nextIdx)
-    const row = (await run<Row>(`SELECT ${ACCOUNT_COLUMNS},e.display_name AS "companyName" FROM crm_customer_accounts a
-        JOIN crm_seller_profiles s ON s.workspace_id=a.workspace_id AND s.id=a.seller_id
-        JOIN entities e ON e.workspace_id=a.workspace_id AND e.id=a.company_id AND e.kind='company'
-      WHERE a.workspace_id=$1 AND a.id=$2 AND ${scope.sql} AND ${company.sql}`, [workspaceId, accountId, ...scope.params, ...company.params])).rows[0]
+    const { sql, params } = accountQuery(workspaceId, viewer, accountId)
+    const row = (await run<Row>(sql, params)).rows[0]
     return row ? { ...accountRow(row), companyName: row.companyName as string } : null
   }
   async function visibleSellers(workspaceId: string, viewer: CrmCommercialViewer) {
@@ -325,18 +331,13 @@ export function createCrmCommercialContextReadStore(run: Run = query as unknown 
       return { schemaVersion: 1, sellers: await visibleSellers(workspaceId, viewer) }
     },
     async listAccounts(workspaceId, viewer, input) {
-      const scope = commercialVisibility(viewer.userId, workspaceId, 'a', 2)
-      const company = entityVisibility(viewer.userId, workspaceId, 'e', scope.nextIdx)
-      const params: unknown[] = [workspaceId, ...scope.params, ...company.params]
-      const add = (value: unknown) => { params.push(value); return `$${params.length}` }
+      const { sql: accounts, params } = accountQuery(workspaceId, viewer)
+      const add = (value: string) => { params.push(value); return `$${params.length}` }
       const filters: string[] = []
       if (input.companyId) filters.push(`a.company_id=${add(input.companyId)}`)
       if (input.sellerKey) filters.push(`s.seller_key=${add(input.sellerKey)}`)
       if (!input.includeArchived) filters.push(`a.status='active'`)
-      const sql = `SELECT ${ACCOUNT_COLUMNS},e.display_name AS "companyName" FROM crm_customer_accounts a
-          JOIN crm_seller_profiles s ON s.workspace_id=a.workspace_id AND s.id=a.seller_id
-          JOIN entities e ON e.workspace_id=a.workspace_id AND e.id=a.company_id AND e.kind='company'
-        WHERE a.workspace_id=$1 AND ${scope.sql} AND ${company.sql}${filters.length ? ` AND ${filters.join(' AND ')}` : ''}`
+      const sql = `${accounts}${filters.length ? ` AND ${filters.join(' AND ')}` : ''}`
       const page = await queryCrmPage<'accounts', Row>(run, { workspaceId, resource: 'crm_customer_accounts', key: 'accounts', sql, params,
         query: { limit: input.limit, ...(input.cursor ? { cursor: input.cursor } : {}) } })
       return { schemaVersion: 1, accounts: page.accounts.map((row) => ({ ...accountRow(row), companyName: row.companyName })), nextCursor: page.nextCursor }
@@ -371,7 +372,7 @@ export function createCrmCommercialContextReadStore(run: Run = query as unknown 
       const account = await visibleAccount(workspaceId, viewer, input.accountId)
       if (!account) throw new CrmOperationsError('not_found', 'The record is unavailable in your current scope.')
       if (input.dealId) {
-        const deal = entityVisibility(viewer.userId, workspaceId, 'e', 3)
+        const deal = commercialEntityVisibility(viewer.userId, workspaceId, 'e', 3)
         const found = await run<{ companyId: string | null }>(`SELECT e.attributes->>'company_id' AS "companyId" FROM entities e
           WHERE e.workspace_id=$1 AND e.id=$2 AND e.kind='deal' AND ${deal.sql}`, [workspaceId, input.dealId, ...deal.params])
         if (!found.rows[0] || found.rows[0].companyId !== account.companyId) throw new CrmOperationsError('not_found', 'The record is unavailable in your current scope.')

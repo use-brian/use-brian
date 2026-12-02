@@ -18,16 +18,11 @@ import {
   type CrmGovernedReadPort,
 } from '@use-brian/core/crm/governed-records.js'
 import { query } from './client.js'
-import { commercialVisibility } from './crm-commercial-context-store.js'
+import { commercialEntityVisibility, commercialVisibility } from './crm-commercial-context-store.js'
 import { queryCrmPage } from '../crm-operations/pagination.js'
 
 type Row = QueryResultRow & Record<string, unknown>
 type Run = <T extends QueryResultRow>(sql: string, values: unknown[]) => Promise<{ rows: T[] }>
-
-function entityVisibility(userId: string, workspaceId: string, alias: string, startIdx: number) {
-  const scope = commercialVisibility(userId, workspaceId, alias, startIdx)
-  return { ...scope, sql: `${alias}.valid_to IS NULL AND ${alias}.retracted_at IS NULL AND NOT ${alias}.scope_held AND ${scope.sql}` }
-}
 
 const REQUEST_COLUMNS = `r.id,r.target_kind AS "targetKind",r.target_id AS "targetId",r.applied_target_id AS "appliedTargetId",r.policy_subject AS "policySubject",
   r.state,r.revision,r.draft_changes AS "draftChanges",r.note,r.author_kind AS "authorKind",r.author_user_id AS "authorUserId",r.version,
@@ -50,8 +45,16 @@ const VALUE_COLUMNS = `v.id,v.deal_id AS "dealId",v.value_kind AS "valueKind",v.
  * protection hides its requests and values too.
  */
 function currentTarget(userId: string, workspaceId: string, column: string, startIdx: number) {
-  const scope = entityVisibility(userId, workspaceId, 't', startIdx)
+  const scope = commercialEntityVisibility(userId, workspaceId, 't', startIdx)
   return { ...scope, sql: `EXISTS(SELECT 1 FROM entities t WHERE t.workspace_id=$1 AND t.id=${column} AND ${scope.sql})` }
+}
+
+function changeRequestQuery(workspaceId: string, userId: string, ...id: [] | [string]) {
+  const scope = commercialVisibility(userId, workspaceId, 'r', 2 + id.length)
+  const target = currentTarget(userId, workspaceId, 'coalesce(r.applied_target_id,r.target_id)', scope.nextIdx)
+  const sql = `SELECT ${REQUEST_COLUMNS} FROM crm_change_requests r WHERE r.workspace_id=$1${id.length ? ' AND r.id=$2' : ''} AND ${scope.sql}
+        AND (coalesce(r.applied_target_id,r.target_id) IS NULL OR ${target.sql})`
+  return { sql, params: [workspaceId, ...id, ...scope.params, ...target.params] }
 }
 
 const BILLED_STATES = `('issue_pending','issue_failed','issued')`
@@ -74,26 +77,21 @@ export function createCrmGovernedReadStore(run: Run = query as unknown as Run): 
 
   return {
     async listChangeRequests(workspaceId, viewer, input) {
-      const scope = commercialVisibility(viewer.userId, workspaceId, 'r', 2)
-      const target = currentTarget(viewer.userId, workspaceId, 'coalesce(r.applied_target_id,r.target_id)', scope.nextIdx)
-      const params: unknown[] = [workspaceId, ...scope.params, ...target.params]
-      const add = (value: unknown) => { params.push(value); return `$${params.length}` }
+      const { sql: requests, params } = changeRequestQuery(workspaceId, viewer.userId)
+      const add = (value: string) => { params.push(value); return `$${params.length}` }
       const filters: string[] = []
       if (input.state) filters.push(`r.state=${add(input.state)}`)
       if (input.reviewable) filters.push(`r.state='submitted'`)
       if (input.targetId) filters.push(`(r.target_id=${add(input.targetId)} OR r.applied_target_id=$${params.length})`)
-      const sql = `SELECT ${REQUEST_COLUMNS} FROM crm_change_requests r WHERE r.workspace_id=$1 AND ${scope.sql}
-        AND (coalesce(r.applied_target_id,r.target_id) IS NULL OR ${target.sql})${filters.length ? ` AND ${filters.join(' AND ')}` : ''}`
+      const sql = `${requests}${filters.length ? ` AND ${filters.join(' AND ')}` : ''}`
       const page = await queryCrmPage<'requests', Row>(run, { workspaceId, resource: 'crm_change_requests', key: 'requests', sql, params,
         query: { limit: input.limit, ...(input.cursor ? { cursor: input.cursor } : {}) } })
       return { schemaVersion: 1, requests: page.requests, nextCursor: page.nextCursor }
     },
 
     async getChangeRequest(workspaceId, viewer, requestId) {
-      const scope = commercialVisibility(viewer.userId, workspaceId, 'r', 3)
-      const target = currentTarget(viewer.userId, workspaceId, 'coalesce(r.applied_target_id,r.target_id)', scope.nextIdx)
-      const found = (await run<Row>(`SELECT ${REQUEST_COLUMNS} FROM crm_change_requests r WHERE r.workspace_id=$1 AND r.id=$2 AND ${scope.sql}
-        AND (coalesce(r.applied_target_id,r.target_id) IS NULL OR ${target.sql})`, [workspaceId, requestId, ...scope.params, ...target.params])).rows[0]
+      const { sql, params } = changeRequestQuery(workspaceId, viewer.userId, requestId)
+      const found = (await run<Row>(sql, params)).rows[0]
       if (!found) return null
       const [revisions, decisions] = await Promise.all([
         run<Row>(`SELECT revision,changes,current_snapshot AS "currentSnapshot",base_versions AS "baseVersions",policy,policy_version AS "policyVersion",
@@ -106,7 +104,7 @@ export function createCrmGovernedReadStore(run: Run = query as unknown as Run): 
     },
 
     async listEngagements(workspaceId, viewer, input) {
-      const scope = entityVisibility(viewer.userId, workspaceId, 'e', 2)
+      const scope = commercialEntityVisibility(viewer.userId, workspaceId, 'e', 2)
       const params: unknown[] = [workspaceId, ...scope.params]
       const add = (value: unknown) => { params.push(value); return `$${params.length}` }
       const filters: string[] = [input.dealId ? `e.id=${add(input.dealId)}` : 'x.deal_id IS NOT NULL']
@@ -142,7 +140,7 @@ export function createCrmGovernedReadStore(run: Run = query as unknown as Run): 
     },
 
     async billingBalance(workspaceId, viewer, input) {
-      const deals = entityVisibility(viewer.userId, workspaceId, 'e', 3)
+      const deals = commercialEntityVisibility(viewer.userId, workspaceId, 'e', 3)
       const dealRows = (await run<Row>(`SELECT e.id,e.display_name AS "displayName" FROM entities e WHERE e.workspace_id=$1 AND e.kind='deal' AND ${deals.sql}
           AND ${input.dealId ? 'e.id=$2' : `e.attributes->>'company_id'=$2::text`} ORDER BY e.created_at,e.id LIMIT 500`,
       [workspaceId, input.dealId ?? input.companyId, ...deals.params])).rows
@@ -172,7 +170,7 @@ export function createCrmGovernedReadStore(run: Run = query as unknown as Run): 
     },
 
     async previewRecurringSuccessors(workspaceId, viewer, input) {
-      const scope = entityVisibility(viewer.userId, workspaceId, 'e', 4)
+      const scope = commercialEntityVisibility(viewer.userId, workspaceId, 'e', 4)
       const sources = (await run<Row>(`SELECT e.id,e.display_name AS "displayName",e.attributes->>'company_id' AS "companyId",x.deal_id IS NOT NULL AS engagement,
           x.service_category AS "serviceCategory",x.owner_user_id AS "ownerUserId",x.participant_ids AS "participantIds",
           (SELECT s.deal_id FROM crm_engagement_extensions s WHERE s.workspace_id=e.workspace_id AND s.recurrence_parent_deal_id=e.id AND s.recurrence_period_key=$3) AS "existingSuccessorId"

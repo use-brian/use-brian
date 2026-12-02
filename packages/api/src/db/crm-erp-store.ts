@@ -14,15 +14,10 @@ import type { QueryResultRow } from 'pg'
 import { CRM_ERP_CAPABILITIES, type CrmErpReadPort } from '@use-brian/core/crm/erp-bridge.js'
 import { CrmOperationsError } from '@use-brian/core/crm/operations-types.js'
 import { query } from './client.js'
-import { commercialVisibility } from './crm-commercial-context-store.js'
+import { commercialEntityVisibility } from './crm-commercial-context-store.js'
 
 type Row = QueryResultRow & Record<string, unknown>
 type Run = <T extends QueryResultRow>(sql: string, values: unknown[]) => Promise<{ rows: T[] }>
-
-function entityVisibility(userId: string, workspaceId: string, alias: string, startIdx: number) {
-  const scope = commercialVisibility(userId, workspaceId, alias, startIdx)
-  return { ...scope, sql: `${alias}.valid_to IS NULL AND ${alias}.retracted_at IS NULL AND NOT ${alias}.scope_held AND ${scope.sql}` }
-}
 
 const BRIDGE_COMMANDS = ['stage_erp_import', 'confirm_erp_import', 'record_projection_receipt', 'prepare_erp_cutover', 'commit_erp_cutover', 'enroll_erp_viewer',
   'save_change_request', 'submit_change_request', 'decide_change_request', 'update_engagement_tracking', 'commit_recurring_successors',
@@ -34,7 +29,7 @@ const BRIDGE_READS = ['/erp-bindings/:bindingKey', '/erp-imports/:importId', '/c
 export async function buildCrmProjections(run: Run, workspaceId: string, userId: string, bindingId: string | null, subjectIds: string[]): Promise<Map<string, Record<string, unknown>>> {
   const out = new Map<string, Record<string, unknown>>()
   if (!subjectIds.length) return out
-  const scope = entityVisibility(userId, workspaceId, 'e', 3)
+  const scope = commercialEntityVisibility(userId, workspaceId, 'e', 3)
   const subjects = (await run<Row>(`SELECT e.id,e.kind,e.display_name AS name,e.attributes->>'company_id' AS "companyId",
       x.work_status AS "workStatus",x.service_category AS "serviceCategory",to_char(x.period_start,'YYYY-MM-DD') AS "periodStart",
       to_char(x.period_end,'YYYY-MM-DD') AS "periodEnd",x.financial_period AS "financialPeriod",x.owner_user_id AS "ownerUserId",
@@ -42,7 +37,7 @@ export async function buildCrmProjections(run: Run, workspaceId: string, userId:
     FROM entities e LEFT JOIN crm_engagement_extensions x ON x.workspace_id=e.workspace_id AND x.deal_id=e.id
     WHERE e.workspace_id=$1 AND e.id=ANY($2::uuid[]) AND e.kind IN('company','deal') AND ${scope.sql}`, [workspaceId, subjectIds, ...scope.params])).rows
   const ids = [...new Set([...subjects.map((row) => String(row.id)), ...subjects.map((row) => row.companyId).filter(Boolean).map(String)])]
-  const clientScope = entityVisibility(userId, workspaceId, 'e', 3)
+  const clientScope = commercialEntityVisibility(userId, workspaceId, 'e', 3)
   const companies = (await run<Row>(`SELECT e.id,e.display_name AS name FROM entities e WHERE e.workspace_id=$1 AND e.id=ANY($2::uuid[]) AND e.kind='company' AND ${clientScope.sql}`,
     [workspaceId, ids, ...clientScope.params])).rows
   const references = (await run<Row>(`SELECT r.target_id AS "targetId",d.definition_key AS "definitionKey",r.printable_value AS value,r.status

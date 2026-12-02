@@ -29,9 +29,8 @@ import {
 } from '@use-brian/core/crm/business-references.js'
 import { CrmOperationsError } from '@use-brian/core/crm/operations-types.js'
 import { query } from './client.js'
-import { buildAccessPredicate, buildCurrentMemberSourcePredicate, mutationActorAccess } from './access-predicate.js'
 import { queryCrmPage } from '../crm-operations/pagination.js'
-import { commercialVisibility } from './crm-commercial-context-store.js'
+import { commercialEntityVisibility, commercialVisibility } from './crm-commercial-context-store.js'
 
 type Row = QueryResultRow & Record<string, unknown>
 type Run = <T extends QueryResultRow>(sql: string, values: unknown[]) => Promise<{ rows: T[] }>
@@ -278,21 +277,9 @@ export async function insertHistory(client: PoolClient, workspaceId: string, row
 
 // ── Reads ───────────────────────────────────────────────────────────
 
-/** Target visibility through the canonical access predicate plus the current-member floor. */
-function visibleTarget(viewer: CrmReferenceViewer, workspaceId: string, startIdx: number, alias = 'e') {
-  const access = mutationActorAccess(viewer.userId, workspaceId)
-  const ap = buildAccessPredicate(access, { alias, startIdx, operation: 'read' })
-  const member = buildCurrentMemberSourcePredicate(viewer.userId, { alias, startIdx: ap.nextIdx, operation: 'read' })
-  return {
-    sql: `${alias}.valid_to IS NULL AND ${alias}.retracted_at IS NULL AND NOT ${alias}.scope_held AND ${ap.sql} AND ${member.sql}`,
-    params: [...ap.params, ...member.params],
-    nextIdx: member.nextIdx,
-  }
-}
-
 /** Join and predicate for any reference target kind: entity targets and account targets each apply their own scope. */
 function targetJoin(viewer: CrmReferenceViewer, workspaceId: string, startIdx: number) {
-  const entity = visibleTarget(viewer, workspaceId, startIdx, 'e')
+  const entity = commercialEntityVisibility(viewer.userId, workspaceId, 'e', startIdx)
   const account = commercialVisibility(viewer.userId, workspaceId, 'ca', entity.nextIdx)
   const invoice = commercialVisibility(viewer.userId, workspaceId, 'ci', account.nextIdx)
   return {
@@ -321,7 +308,7 @@ export function createCrmReferenceReadStore(run: Run = query as unknown as Run):
     return result.rows.map(definitionRow)
   }
   async function visibleTargetRow(workspaceId: string, viewer: CrmReferenceViewer, targetId: string) {
-    const scope = visibleTarget(viewer, workspaceId, 3)
+    const scope = commercialEntityVisibility(viewer.userId, workspaceId, 'e', 3)
     const result = await run<{ id: string; kind: string; name: string; companyId: string | null }>(
       `SELECT e.id,e.kind,e.display_name AS name,e.attributes->>'company_id' AS "companyId" FROM entities e
         WHERE e.workspace_id=$1 AND e.id=$2 AND e.kind IN('company','deal') AND ${scope.sql}`,
