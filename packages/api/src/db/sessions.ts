@@ -539,6 +539,18 @@ async function insertSession(params: CreateSessionParams, execute: typeof query,
   return session
 }
 
+const SESSION_READ_CONTEXT_COLUMNS = `NULL::text as "compactSummary",
+            compaction_count as "compactionCount",
+            compact_boundary_sequence as "compactBoundarySequence", NULL::text AS title,
+            downgrade_notice_sent as "downgradeNoticeSent",
+            downgrade_notice_pin_message_id as "downgradeNoticePinMessageId",
+            mode, visibility, effective_clearance as "effectiveClearance",
+            anchor_kind as "anchorKind", anchor_ref as "anchorRef", clearance_source as "clearanceSource",
+            context_group_id as "contextGroupId",
+            context_project_id as "contextProjectId",
+            context_compartments as "contextCompartments",
+            context_locked_at as "contextLockedAt"`
+
 /**
  * Read-only lookup by the session's identity tuple. Returns null when
  * no row exists — callers MUST NOT auto-create. Used by GET-only paths
@@ -557,17 +569,7 @@ export async function findSessionByChannel(params: {
     `SELECT id, assistant_id as "assistantId", user_id as "userId",
             workspace_id as "workspaceId",
             channel_type as "channelType", channel_id as "channelId",
-            app_id as "appId", app_origin as "appOrigin", status, NULL::text as "compactSummary",
-            compaction_count as "compactionCount",
-            compact_boundary_sequence as "compactBoundarySequence", NULL::text AS title,
-            downgrade_notice_sent as "downgradeNoticeSent",
-            downgrade_notice_pin_message_id as "downgradeNoticePinMessageId",
-            mode, visibility, effective_clearance as "effectiveClearance",
-            anchor_kind as "anchorKind", anchor_ref as "anchorRef", clearance_source as "clearanceSource",
-            context_group_id as "contextGroupId",
-            context_project_id as "contextProjectId",
-            context_compartments as "contextCompartments",
-            context_locked_at as "contextLockedAt",
+            app_id as "appId", app_origin as "appOrigin", status, ${SESSION_READ_CONTEXT_COLUMNS},
             context_binding_origin as "contextBindingOrigin",
             coalesce((SELECT classification_mode FROM workspace_access_policies
               WHERE workspace_id=(SELECT workspace_id FROM assistants WHERE id=sessions.assistant_id)),'legacy') as "classificationMode",
@@ -691,17 +693,7 @@ export async function readSessionById(id: string): Promise<Session | null> {
             workspace_id as "workspaceId",
             provider_conversation_context AS "providerConversationContext", provider_context_identity AS "providerContextIdentity", provider_context_generation AS "providerContextGeneration", room_capture AS "roomCapture",
             channel_type as "channelType", channel_id as "channelId",
-            app_id as "appId", app_origin as "appOrigin", status, turn_started_at as "turnStartedAt", native_session_public_turn_id(workspace_id,id,last_turn_lease_token) AS "turnId", turn_end_reason AS "turnEndReason", NULL::text as "compactSummary",
-            compaction_count as "compactionCount",
-            compact_boundary_sequence as "compactBoundarySequence", NULL::text AS title,
-            downgrade_notice_sent as "downgradeNoticeSent",
-            downgrade_notice_pin_message_id as "downgradeNoticePinMessageId",
-            mode, visibility, effective_clearance as "effectiveClearance",
-            anchor_kind as "anchorKind", anchor_ref as "anchorRef", clearance_source as "clearanceSource",
-            context_group_id as "contextGroupId",
-            context_project_id as "contextProjectId",
-            context_compartments as "contextCompartments",
-            context_locked_at as "contextLockedAt",
+            app_id as "appId", app_origin as "appOrigin", status, turn_started_at as "turnStartedAt", native_session_public_turn_id(workspace_id,id,last_turn_lease_token) AS "turnId", turn_end_reason AS "turnEndReason", ${SESSION_READ_CONTEXT_COLUMNS},
             created_at as "createdAt", last_active_at as "lastActiveAt"
      FROM sessions WHERE id = $1 AND session_recording_read_allowed(id)`,
     [id],
@@ -1155,6 +1147,19 @@ export async function countSessionHumans(
   return out
 }
 
+const MESSAGE_LOOKUP_COLUMNS = `id, session_id as "sessionId", role, content,
+            sequence_num as "sequenceNum", created_at as "createdAt",
+            reply_to_text as "replyToText",
+            topic_label as "topicLabel",
+            topic_confidence as "topicConfidence",
+            channel_message_id as "channelMessageId",
+            sender_user_id as "senderUserId"`
+
+const STORED_MESSAGE_COLUMNS = `${MESSAGE_LOOKUP_COLUMNS},
+            sender_assistant_id as "senderAssistantId",
+            published_sender_name AS "publishedSenderName",
+            attachments`
+
 /**
  * Get messages for a session, ordered by sequence number.
  *
@@ -1270,16 +1275,7 @@ export async function getSessionMessages(
 
   const execute = admittedClient ? <T extends pg.QueryResultRow>(sql: string, params: unknown[]) => admittedClient.query<T>(sql, params) : query
   const result = await execute<ScopedSessionMessageRow & {exactTelegramQuote?: boolean}>(
-    `${cte} SELECT id, session_id as "sessionId", role, content,
-            sequence_num as "sequenceNum", created_at as "createdAt",
-            reply_to_text as "replyToText",
-            topic_label as "topicLabel",
-            topic_confidence as "topicConfidence",
-            channel_message_id as "channelMessageId",
-            sender_user_id as "senderUserId",
-            sender_assistant_id as "senderAssistantId",
-            published_sender_name AS "publishedSenderName",
-            attachments,
+    `${cte} SELECT ${STORED_MESSAGE_COLUMNS},
             workspace_id as "scopeWorkspaceId",
             user_id as "scopeUserId",
             assistant_id as "scopeAssistantId",
@@ -1329,16 +1325,7 @@ export async function getSessionMessageById(
   messageId: string,
 ): Promise<SessionMessage | null> {
   const result = await query<SessionMessage>(
-    `SELECT id, session_id as "sessionId", role, content,
-            sequence_num as "sequenceNum", created_at as "createdAt",
-            reply_to_text as "replyToText",
-            topic_label as "topicLabel",
-            topic_confidence as "topicConfidence",
-            channel_message_id as "channelMessageId",
-            sender_user_id as "senderUserId",
-            sender_assistant_id as "senderAssistantId",
-            published_sender_name AS "publishedSenderName",
-            attachments
+    `SELECT ${STORED_MESSAGE_COLUMNS}
      FROM session_messages WHERE id = $1 AND session_recording_read_allowed(session_id)`,
     [messageId],
   )
@@ -1891,13 +1878,7 @@ export async function findSessionMessageByChannelId(
   channelMessageId: string,
 ): Promise<SessionMessage | null> {
   const result = await query<SessionMessage>(
-    `SELECT id, session_id as "sessionId", role, content,
-            sequence_num as "sequenceNum", created_at as "createdAt",
-            reply_to_text as "replyToText",
-            topic_label as "topicLabel",
-            topic_confidence as "topicConfidence",
-            channel_message_id as "channelMessageId",
-            sender_user_id as "senderUserId"
+    `SELECT ${MESSAGE_LOOKUP_COLUMNS}
      FROM session_messages
      WHERE session_id = $1 AND session_recording_read_allowed(session_id) AND channel_message_id = $2
      LIMIT 1`,
@@ -1980,13 +1961,7 @@ export async function truncateMessagesFrom(
 
   // Capture what we're about to delete
   const deletedMessages = await execute<SessionMessage>(
-    `SELECT id, session_id as "sessionId", role, content,
-            sequence_num as "sequenceNum", created_at as "createdAt",
-            reply_to_text as "replyToText",
-            topic_label as "topicLabel",
-            topic_confidence as "topicConfidence",
-            channel_message_id as "channelMessageId",
-            sender_user_id as "senderUserId"
+    `SELECT ${MESSAGE_LOOKUP_COLUMNS}
      FROM session_messages
      WHERE session_id = $1 AND session_recording_read_allowed(session_id) AND sequence_num >= $2
      ORDER BY sequence_num ASC`,

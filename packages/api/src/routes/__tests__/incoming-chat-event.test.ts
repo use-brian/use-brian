@@ -162,7 +162,11 @@ describe('route persistence boundaries', () => {
     expect(body('export async function findSessionById')).toContain('readSessionById(')
     expect(body('async function insertSession')).toContain('RETURNING ${SESSION_CREATE_PROJECTION}')
     const createProjection = db.match(/const SESSION_CREATE_PROJECTION = `([^`]+)`/)?.[1] ?? ''
-    for (const implementation of [createProjection, body('export async function findSessionByChannel'), body('export async function readSessionById')]) {
+    const readContext = db.match(/const SESSION_READ_CONTEXT_COLUMNS = `([^`]+)`/)?.[1] ?? ''
+    for (const reader of ['findSessionByChannel', 'readSessionById']) {
+      expect(body(`export async function ${reader}`)).toContain('${SESSION_READ_CONTEXT_COLUMNS}')
+    }
+    for (const implementation of [createProjection, readContext]) {
       for (const field of ['effectiveClearance', 'contextGroupId', 'contextProjectId', 'contextCompartments']) {
         expect(implementation).toContain(`as "${field}"`)
       }
