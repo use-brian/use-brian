@@ -124,6 +124,17 @@ describe('[COMP:crm/business-reference-tools] reference contract and tools', () 
     expect(execute.mock.calls[0]![0].authority.canConfigure).toBe(true)
   })
 
+  it('checks capability, then scope, before parsing a command', async () => {
+    const unscoped = context({ workspaceId: undefined })
+    expect(await tools.replaceCrmReference.execute({}, unscoped)).toMatchObject({ data: { requiredCapability: 'configure' } })
+    const allowed = { ...unscoped, activeCapabilities: new Set(['configure', 'crm', 'home_app:crm:write']) }
+    const scopeError = { isError: true, data: 'Business references require a workspace-scoped assistant or programmatic credential.' }
+    expect(await tools.replaceCrmReference.execute({}, allowed)).toEqual(scopeError)
+    expect(await tools.previewCrmReference.execute({}, unscoped)).toEqual(scopeError)
+    expect(execute).not.toHaveBeenCalled()
+    expect(reads.preview).not.toHaveBeenCalled()
+  })
+
   it('reads through the scoped read port with the acting user and never reserves on preview', async () => {
     await tools.previewCrmReference.execute({ definition_key: 'customer' }, context())
     expect(reads.preview).toHaveBeenCalledWith(WORKSPACE_ID, { userId: USER_ID }, expect.objectContaining({ definitionKey: 'customer' }))
