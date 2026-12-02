@@ -15,6 +15,8 @@
  * [COMP:channels/telegram].
  */
 
+import { convertTables } from '../narrow-screen-tables.js'
+
 /** HTML-escape plain text for safe injection into Telegram HTML parse_mode. */
 export function escapeHtml(text: string): string {
   return text
@@ -59,8 +61,8 @@ export function markdownToTelegramHTML(text: string): string {
   })
 
   // ── 3. Tables → key-value blocks ─────────────────────────────
-  // Telegram has no table rendering; leaving raw pipes looks broken.
-  out = convertTables(out)
+  // Keep labels in Markdown here; escaping and bold-to-HTML conversion follow.
+  out = convertTables(out, 'telegram')
 
   // ── 4. Images & links ────────────────────────────────────────
   // Images first so their `!` prefix isn't stripped by the link rule.
@@ -134,53 +136,6 @@ export function markdownToTelegramHTML(text: string): string {
   return out
 }
 
-// ── Tables → vertical key-value list ─────────────────────────
-//
-// Input:
-//   | Model | Speed |
-//   |---|---|
-//   | A | fast |
-//   | B | slow |
-// Output:
-//   <b>Model:</b> A
-//   <b>Speed:</b> fast
-//
-//   <b>Model:</b> B
-//   <b>Speed:</b> slow
-//
-// The <b> tags are emitted as plain markdown (`**Model:**`) here so the
-// downstream bold rule (step 11) wraps them consistently with the rest of
-// the document. Table contents are still subject to HTML escaping in step 5.
-function convertTables(text: string): string {
-  const tableRegex = /(?:^[ \t]*\|.+\|[ \t]*$\n?)+/gm
-  return text.replace(tableRegex, (block) => {
-    const lines = block.trim().split('\n').map((l) => l.trim())
-    if (lines.length < 2) return block
-
-    const headers = parsePipeRow(lines[0])
-    if (headers.length === 0) return block
-
-    const dataStart = lines[1].match(/^\|[\s:*-]+\|/) ? 2 : 1
-    const rows: string[] = []
-    for (let i = dataStart; i < lines.length; i++) {
-      const cells = parsePipeRow(lines[i])
-      if (cells.length === 0) continue
-      if (cells.every((c) => /^[\s:*-]*$/.test(c))) continue
-      const parts: string[] = []
-      for (let j = 0; j < headers.length && j < cells.length; j++) {
-        parts.push(`**${headers[j]}:** ${cells[j]}`)
-      }
-      rows.push(parts.join('\n'))
-    }
-    return rows.join('\n\n') + '\n'
-  })
-}
-
-function parsePipeRow(line: string): string[] {
-  const stripped = line.replace(/^\||\|$/g, '')
-  return stripped.split('|').map((c) => c.trim())
-}
-
 /**
  * Strip markdown to readable plain text. Used as the last-ditch fallback when
  * Telegram rejects our HTML (malformed URL, unclosed tag, …). Handles the
@@ -200,7 +155,7 @@ export function stripMarkdown(text: string): string {
   out = out.replace(/`([^`\n]+)`/g, (_, body) => protectCode(body))
 
   // The plain fallback needs the same narrow-screen layout as the HTML send.
-  out = convertTables(out)
+  out = convertTables(out, 'telegram')
 
   // Images → alt (url)
   out = out.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g, (_, alt, url) =>

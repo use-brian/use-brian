@@ -20,6 +20,8 @@
  * Component tag: [COMP:channels/whatsapp].
  */
 
+import { convertTables } from '../narrow-screen-tables.js'
+
 /** Convert standard Markdown to WhatsApp-compatible formatting. */
 export function markdownToWhatsApp(text: string): string {
   let out = text
@@ -66,7 +68,7 @@ export function markdownToWhatsApp(text: string): string {
 
   // Tables: convert markdown tables to a readable list format.
   // WhatsApp has no table rendering — raw pipes look broken.
-  out = convertTables(out)
+  out = convertTables(out, 'whatsapp')
 
   // Lists and blockquotes are natively supported by WhatsApp (since 2024):
   //   - bulleted list (- item or * item)
@@ -75,63 +77,4 @@ export function markdownToWhatsApp(text: string): string {
   // No conversion needed — leave as-is.
 
   return out
-}
-
-/**
- * Convert markdown tables to a vertical key-value list.
- *
- * Input:
- *   | Model | Context | Speed |
- *   |---|---|---|
- *   | Gemini 2.5 | 1M | Fast |
- *   | GPT-4o | 128k | Medium |
- *
- * Output:
- *   *Model:* Gemini 2.5
- *   *Context:* 1M
- *   *Speed:* Fast
- *
- *   *Model:* GPT-4o
- *   *Context:* 128k
- *   *Speed:* Medium
- */
-function convertTables(text: string): string {
-  // Match consecutive lines that start/end with pipes
-  const tableRegex = /(?:^[ \t]*\|.+\|[ \t]*$\n?)+/gm
-
-  return text.replace(tableRegex, (tableBlock) => {
-    const lines = tableBlock.trim().split('\n').map((l) => l.trim())
-    if (lines.length < 2) return tableBlock // not a real table
-
-    // Parse header row
-    const headers = parsePipeRow(lines[0])
-    if (headers.length === 0) return tableBlock
-
-    // Skip separator row (|---|---|---|)
-    const dataStartIndex = lines[1].match(/^\|[\s:*-]+\|/) ? 2 : 1
-
-    // Parse data rows and format as key-value pairs
-    const rows: string[] = []
-    for (let i = dataStartIndex; i < lines.length; i++) {
-      const cells = parsePipeRow(lines[i])
-      if (cells.length === 0) continue
-      // Skip separator rows that appear mid-table
-      if (cells.every((c) => /^[\s:*-]*$/.test(c))) continue
-
-      const parts: string[] = []
-      for (let j = 0; j < headers.length && j < cells.length; j++) {
-        parts.push(`*${headers[j]}:* ${cells[j]}`)
-      }
-      rows.push(parts.join('\n'))
-    }
-
-    return rows.join('\n\n') + '\n'
-  })
-}
-
-/** Extract trimmed cell values from a pipe-delimited row. */
-function parsePipeRow(line: string): string[] {
-  // Strip leading/trailing pipes and split
-  const stripped = line.replace(/^\||\|$/g, '')
-  return stripped.split('|').map((c) => c.trim()).filter((c) => c.length > 0)
 }

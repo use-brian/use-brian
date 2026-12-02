@@ -19,6 +19,8 @@
  * never rewritten. Component tag: [COMP:channels/msteams-markdown].
  */
 
+import { convertTables } from '../narrow-screen-tables.js'
+
 export function markdownToTeams(text: string): string {
   const codeBlocks: string[] = []
   const inlineCodes: string[] = []
@@ -40,7 +42,7 @@ export function markdownToTeams(text: string): string {
   })
 
   // ── 3. Tables → key-value blocks ─────────────────────────────
-  out = convertTables(out)
+  out = convertTables(out, 'msteams')
 
   // ── 4. Headers → bold line ───────────────────────────────────
   out = out.replace(/^#{1,6}[ \t]+(.+?)[ \t]*$/gm, '**$1**')
@@ -55,35 +57,4 @@ export function markdownToTeams(text: string): string {
   })
 
   return out
-}
-
-// ── Tables → vertical key-value list ─────────────────────────
-function convertTables(text: string): string {
-  const tableRegex = /(?:^[ \t]*\|.+\|[ \t]*$\n?)+/gm
-  return text.replace(tableRegex, (block) => {
-    const lines = block.trim().split('\n').map((l) => l.trim())
-    if (lines.length < 2) return block
-
-    const headers = parsePipeRow(lines[0])
-    if (headers.length === 0) return block
-
-    const dataStart = lines[1].match(/^\|[\s:*-]+\|/) ? 2 : 1
-    const rows: string[] = []
-    for (let i = dataStart; i < lines.length; i++) {
-      const cells = parsePipeRow(lines[i])
-      if (cells.length === 0) continue
-      if (cells.every((c) => /^[\s:*-]*$/.test(c))) continue
-      const parts: string[] = []
-      for (let j = 0; j < headers.length && j < cells.length; j++) {
-        parts.push(`**${headers[j]}:** ${cells[j]}`)
-      }
-      rows.push(parts.join('\n'))
-    }
-    return rows.length ? rows.join('\n\n') + '\n' : block
-  })
-}
-
-function parsePipeRow(line: string): string[] {
-  const stripped = line.replace(/^\||\|$/g, '')
-  return stripped.split('|').map((c) => c.trim()).filter((c) => c.length > 0)
 }
