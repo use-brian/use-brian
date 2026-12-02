@@ -28,6 +28,7 @@
  */
 
 import { useEffect, useMemo, useState } from "react";
+import { CommentIcon, EngagementCounter, EyeIcon, HeartIcon, QuoteIcon, RepostIcon, UsersIcon } from "./post-engagement";
 import { useFeedMasonryColumns } from "./use-feed-masonry-columns";
 import { useParams } from "next/navigation";
 import Link from "next/link";
@@ -46,6 +47,8 @@ import {
 import { feedPath, type FeedPlatform } from "@/lib/feed-nav";
 import { useT } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
+
+export { formatCount } from "./post-engagement";
 
 type FeedPageDict = ReturnType<typeof useT>["feedPage"];
 type InsightsDict = FeedPageDict["insights"];
@@ -343,18 +346,18 @@ function MentionsSkeleton() {
 
 // ── Profile summary ─────────────────────────────────────────────
 
-const PROFILE_METRICS: Array<{
-  key: keyof FeedInsightsMetrics;
-  labelKey: keyof InsightsDict;
-  icon: () => React.ReactElement;
-}> = [
-  { key: "followers_count", labelKey: "metricFollowers", icon: UsersIcon },
+const POST_METRICS = [
   { key: "views", labelKey: "metricViews", icon: EyeIcon },
   { key: "likes", labelKey: "metricLikes", icon: HeartIcon },
   { key: "replies", labelKey: "metricReplies", icon: CommentIcon },
   { key: "reposts", labelKey: "metricReposts", icon: RepostIcon },
   { key: "quotes", labelKey: "metricQuotes", icon: QuoteIcon },
-];
+] as const;
+
+const PROFILE_METRICS = [
+  { key: "followers_count", labelKey: "metricFollowers", icon: UsersIcon },
+  ...POST_METRICS,
+] as const;
 
 function ProfileSummary({
   td,
@@ -681,19 +684,13 @@ function PostMasonry({
 
 // ── Top-performer highlighting ──────────────────────────────────
 
-type AccentMetric = "views" | "likes" | "replies" | "reposts" | "quotes";
+type AccentMetric = (typeof POST_METRICS)[number]["key"];
 
 /** Per-post → its dominant accent metric (the one where its lead over
  *  the median is largest). Posts not in the map are not standouts. */
 export type PrimaryMetricMap = Map<string, AccentMetric>;
 
-const ACCENT_METRICS: AccentMetric[] = [
-  "views",
-  "likes",
-  "replies",
-  "reposts",
-  "quotes",
-];
+const ACCENT_METRICS = POST_METRICS.map(({ key }) => key);
 
 /**
  * Compute, for each post that's a standout in any metric, the single
@@ -928,7 +925,7 @@ function PostInsightsCard({
       </p>
 
       {/* Engagement — same shape as the draft post-preview's
-          `Counter` row (`external-post-card.tsx`): tight `gap-3.5`
+          counter row (`external-post-card.tsx`): tight `gap-3.5`
           cluster, left-aligned, `12.5px` muted text. Hairline above
           separates it from the body. */}
       {post.error ? (
@@ -937,77 +934,19 @@ function PostInsightsCard({
         </p>
       ) : (
         <div className="flex items-center gap-3.5 pt-3 border-t border-border/50 text-[12.5px] text-muted-foreground">
-          <EngagementCounter
-            td={td}
-            icon={<EyeIcon />}
-            value={post.insights.views}
-            label={accentMetricLabel(td, "views")}
-          />
-          <EngagementCounter
-            td={td}
-            icon={<HeartIcon />}
-            value={post.insights.likes}
-            label={accentMetricLabel(td, "likes")}
-          />
-          <EngagementCounter
-            td={td}
-            icon={<CommentIcon />}
-            value={post.insights.replies}
-            label={accentMetricLabel(td, "replies")}
-          />
-          <EngagementCounter
-            td={td}
-            icon={<RepostIcon />}
-            value={post.insights.reposts}
-            label={accentMetricLabel(td, "reposts")}
-          />
-          <EngagementCounter
-            td={td}
-            icon={<QuoteIcon />}
-            value={post.insights.quotes}
-            label={accentMetricLabel(td, "quotes")}
-          />
+          {POST_METRICS.map(({ key, labelKey, icon: Icon }) => (
+            <EngagementCounter
+              key={key}
+              icon={<Icon />}
+              value={post.insights[key] ?? 0}
+              ariaTemplate={td.engagementAria}
+              metric={td[labelKey].toLowerCase()}
+            />
+          ))}
         </div>
       )}
     </li>
   );
-}
-
-function EngagementCounter({
-  td,
-  icon,
-  value,
-  label,
-}: {
-  td: InsightsDict;
-  icon: React.ReactNode;
-  value: number | undefined;
-  label: string;
-}) {
-  const safe = value ?? 0;
-  return (
-    <span
-      className="inline-flex items-center gap-1 tabular-nums"
-      aria-label={format(td.engagementAria, { count: safe, metric: label })}
-    >
-      <span aria-hidden className="text-muted-foreground/80">
-        {icon}
-      </span>
-      {formatCount(safe)}
-    </span>
-  );
-}
-
-/** Compact count formatter — matches the Threads embed style used by
- *  `external-post-card.tsx` so the insights cards and draft post-preview
- *  read the same. "1234" → "1.2K", "31527" → "32K", "1234567" → "1.2M". */
-// exported for tests
-export function formatCount(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 10_000) return `${(n / 1000).toFixed(1)}K`;
-  if (n < 1_000_000) return `${Math.round(n / 1000)}K`;
-  if (n < 10_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  return `${Math.round(n / 1_000_000)}M`;
 }
 
 // ── Skeletons & empty states ────────────────────────────────────
@@ -1281,79 +1220,6 @@ function ExternalIcon() {
       <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
       <polyline points="15 3 21 3 21 9" />
       <line x1="10" y1="14" x2="21" y2="3" />
-    </svg>
-  );
-}
-
-// Engagement icons — same stroke weight + viewBox as
-// `external-post-card.tsx` so the dashboard and the draft preview read
-// identically. Heart/Comment/Repost match exactly; Eye is for "views"
-// (insights surfaces it where embeds don't); Quote replaces Share so the
-// icon vocabulary tracks Threads' actual feature names.
-
-const COUNTER_ICON_PROPS = {
-  width: 14,
-  height: 14,
-  viewBox: "0 0 24 24",
-  fill: "none",
-  stroke: "currentColor" as const,
-  strokeWidth: 1.7,
-  strokeLinecap: "round" as const,
-  strokeLinejoin: "round" as const,
-};
-
-function EyeIcon() {
-  return (
-    <svg {...COUNTER_ICON_PROPS} aria-hidden>
-      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-      <circle cx="12" cy="12" r="3" />
-    </svg>
-  );
-}
-
-function UsersIcon() {
-  return (
-    <svg {...COUNTER_ICON_PROPS} aria-hidden>
-      <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-      <circle cx="9" cy="7" r="4" />
-      <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-      <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-    </svg>
-  );
-}
-
-function HeartIcon() {
-  return (
-    <svg {...COUNTER_ICON_PROPS} aria-hidden>
-      <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
-    </svg>
-  );
-}
-
-function CommentIcon() {
-  return (
-    <svg {...COUNTER_ICON_PROPS} aria-hidden>
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-    </svg>
-  );
-}
-
-function RepostIcon() {
-  return (
-    <svg {...COUNTER_ICON_PROPS} aria-hidden>
-      <polyline points="17 1 21 5 17 9" />
-      <path d="M3 11V9a4 4 0 0 1 4-4h14" />
-      <polyline points="7 23 3 19 7 15" />
-      <path d="M21 13v2a4 4 0 0 1-4 4H3" />
-    </svg>
-  );
-}
-
-function QuoteIcon() {
-  return (
-    <svg {...COUNTER_ICON_PROPS} aria-hidden>
-      <path d="M3 7a2 2 0 0 1 2-2h6l4 4v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-      <path d="M14 5h5a2 2 0 0 1 2 2v8" />
     </svg>
   );
 }

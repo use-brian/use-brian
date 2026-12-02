@@ -45,6 +45,7 @@ import {
   type FeedExternalPostSpoiler,
 } from "@/lib/api/feed";
 import type { FeedPlatform } from "@/lib/feed-nav";
+import { CommentIcon, EngagementCounter, HeartIcon, RepostIcon, ShareIcon } from "./post-engagement";
 import { EmbedSkeleton } from "@/components/feed/native-post-embed";
 import { useT } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
@@ -269,22 +270,22 @@ function PostCardShell({
         <div className="flex items-end justify-between gap-3 px-4 pb-3">
           {hasEngagement ? (
             <div className="flex items-center gap-3.5 text-[12.5px] text-muted-foreground">
-              <Counter
+              <EngagementCounter
                 icon={<HeartIcon />}
                 value={likes}
                 ariaTemplate={t.likesAria}
               />
-              <Counter
+              <EngagementCounter
                 icon={<CommentIcon />}
                 value={replies}
                 ariaTemplate={t.repliesAria}
               />
-              <Counter
+              <EngagementCounter
                 icon={<RepostIcon />}
                 value={reposts}
                 ariaTemplate={t.repostsAria}
               />
-              <Counter
+              <EngagementCounter
                 icon={<ShareIcon />}
                 value={quotes}
                 ariaTemplate={t.sharesAria}
@@ -496,40 +497,6 @@ function Avatar({
   );
 }
 
-function Counter({
-  icon,
-  value,
-  ariaTemplate,
-}: {
-  icon: React.ReactNode;
-  value: number | null;
-  /** i18n template with a `{count}` slot (e.g. `"{count} likes"`). */
-  ariaTemplate: string;
-}) {
-  if (value === null) return null;
-  return (
-    <span
-      className="inline-flex items-center gap-1 tabular-nums"
-      aria-label={format(ariaTemplate, { count: value })}
-    >
-      <span aria-hidden className="text-muted-foreground/80">
-        {icon}
-      </span>
-      {formatCount(value)}
-    </span>
-  );
-}
-
-/** "31527" → "31.5K", "1234567" → "1.2M". Matches the Threads /
- *  X embed look. */
-function formatCount(n: number): string {
-  if (n < 1000) return String(n);
-  if (n < 10_000) return `${(n / 1000).toFixed(1)}K`;
-  if (n < 1_000_000) return `${Math.round(n / 1000)}K`;
-  if (n < 10_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  return `${Math.round(n / 1_000_000)}M`;
-}
-
 /** Compact relative time matching Threads' embed format ("19h", "3m",
  *  "2d"). Falls back to absolute date for posts older than a year. */
 function formatRelativeTime(t: PostEmbedDict, iso: string): string {
@@ -552,51 +519,4 @@ function formatRelativeTime(t: PostEmbedDict, iso: string): string {
     month: "short",
     day: "numeric",
   });
-}
-
-const ICON_PROPS = {
-  width: 14,
-  height: 14,
-  viewBox: "0 0 24 24",
-  fill: "none",
-  stroke: "currentColor" as const,
-  strokeWidth: 1.7,
-  strokeLinecap: "round" as const,
-  strokeLinejoin: "round" as const,
-};
-
-function HeartIcon() {
-  return (
-    <svg {...ICON_PROPS} aria-hidden>
-      <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z" />
-    </svg>
-  );
-}
-
-function CommentIcon() {
-  return (
-    <svg {...ICON_PROPS} aria-hidden>
-      <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-    </svg>
-  );
-}
-
-function RepostIcon() {
-  return (
-    <svg {...ICON_PROPS} aria-hidden>
-      <polyline points="17 1 21 5 17 9" />
-      <path d="M3 11V9a4 4 0 0 1 4-4h14" />
-      <polyline points="7 23 3 19 7 15" />
-      <path d="M21 13v2a4 4 0 0 1-4 4H3" />
-    </svg>
-  );
-}
-
-function ShareIcon() {
-  return (
-    <svg {...ICON_PROPS} aria-hidden>
-      <line x1="22" y1="2" x2="11" y2="13" />
-      <polygon points="22 2 15 22 11 13 2 9 22 2" />
-    </svg>
-  );
 }
