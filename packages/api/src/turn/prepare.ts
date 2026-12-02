@@ -16,6 +16,7 @@ import { captureHarnessRunPreparation } from '../project-harness/turn-context.js
 import type { ContextScopeAccumulator, ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import { captureBriefRunPreparation } from '../briefs/context.js'
 import type { CapabilityDiscoveryRoster, InitialChatArchiveReads, InitialMailboxCapabilities, InitialReadCapabilities } from './capabilities.js'
+import { recentDialogueMessages } from './recent-dialogue.js'
 import type { TelegramHistorySource } from './history.js'
 import type { TelegramTextWindow } from '../db/verified-channel-record.js'
 import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
@@ -40,6 +41,8 @@ export type BoundTelegramHistorySelection = {
 export type TurnRunPreparationInput = TurnRunFrame & {
   /** With discovery, only the current-turn reads eligible on this surface enter the initial roster. */
   contextDiscovery?: (signal: AbortSignal) => Promise<DiscoveredTurnFrame>
+  /** Earlier dialogue admitted for this exact conversation and original actor. */
+  recentConversation?: () => Promise<readonly Message[]>
   /** Metadata projection for an authorized channel. The full execution roster is admitted afresh. */
   capabilityDiscovery?: () => Promise<CapabilityDiscoveryRoster>
   /** A retained message can satisfy its own reference. Other context requires full discovery. */
@@ -348,10 +351,11 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
     /** Capture the supplied frame synchronously. The optional workspace reader
      * resolves its metadata under the same owner during initial assembly. */
     captureRun(input: TurnRunFrame, model: PreparedTurnModel, accumulator?: ContextScopeAccumulator, initialDispatch = false,
-      loadWorkspaceReads?: () => Promise<{ tools: ReadonlyMap<string, Tool>; contribution: string }>): () => Promise<PreparedTurnRun> {
+      loadWorkspaceReads?: () => Promise<{ tools: ReadonlyMap<string, Tool>; contribution: string }>,
+      recentConversation?: TurnRunPreparationInput['recentConversation']): () => Promise<PreparedTurnRun> {
       assertBinding(); owner.signal.throwIfAborted()
       const systemPrompt = String(input.systemPrompt)
-      const messages = snapshotMessageData(initialDispatch ? initialModelMessages(input.messages, model) : input.messages)
+      const capturedMessages = snapshotMessageData(initialDispatch ? initialModelMessages(input.messages, model) : input.messages)
       const copy = (contributions: readonly NamedRunContribution[] | undefined) =>
         (contributions ?? []).map(({ name, content }) => Object.freeze({ name: String(name), content: String(content) }))
       const trusted = copy(input.trustedContributions), visible = copy(input.userVisibleContributions)
@@ -390,6 +394,9 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
           await assertAuthority.call(authority)
           assertBinding(); owner.signal.throwIfAborted()
         }
+        const recent = recentConversation ? recentDialogueMessages(await recentConversation(), accumulator) : []
+        assertBinding(); owner.signal.throwIfAborted()
+        const messages = recent.length ? inheritScopeSources([...recent, ...capturedMessages], capturedMessages) : capturedMessages
         const userVisibleContext = assemble(visible)
         const attached = attachUserVisibleContext(messages, userVisibleContext)
         // The single fallback branch: no plain trailing user turn can carry it.

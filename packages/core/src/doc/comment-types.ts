@@ -150,11 +150,13 @@ export type CommentThreadStore = {
   ): Promise<CommentThreadSummary[]>
 
   /**
-   * The full conversation of one thread (its session's messages), oldest
-   * first. Returns null when the thread is absent or the user can't access it.
-   * The on-demand "read a thread" path behind the `getCommentThread` tool.
+   * Visible conversation in one thread, oldest first. Explicit discovery reads
+   * the full thread. Initial model context supplies a sequence boundary and
+   * the original execution authority to read only the preceding dialogue window.
+   * Returns null when the thread is absent or the viewer lacks access.
    */
-  listThreadComments(userId: string, threadId: string, authority?: SessionContextAuthority): Promise<CommentMessage[] | null>
+  listThreadComments(userId: string, threadId: string, authority?: SessionContextAuthority,
+    recent?: { beforeSequence: number }): Promise<CommentMessage[] | null>
 
   /**
    * The ids of a page's EMPTY threads — rows whose session never got a

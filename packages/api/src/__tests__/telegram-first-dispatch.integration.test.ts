@@ -75,9 +75,7 @@ const question = 'Which instrument did we agree to use during the final calibrat
 const historicalAnswer = 'the violet spectrometer'
 const reply = 'We agreed to use ' + historicalAnswer + '.'
 const privateMarker = 'PERSONAL_DISPATCH_FIXTURE'
-const mailSubject = 'Fictional spectrometer shipment'
 const mailQuestion = 'What emails arrived in the past day?'
-const mailReply = 'Your recent mail includes ' + mailSubject + '.'
 const lookupQuestion = 'Look up the posted North Star Observatory ticket price and calculate the total for three people.'
 const lookupPage = 'General admission is 12.50 credits per person.'
 const guestReply = 'I can answer without using the lookup tools.'
@@ -102,6 +100,7 @@ const originalCalibrationRequest = 'Can you confirm the wavelength and sample co
 const originalCalibrationAnswer = 'Use 532 nm and run three water samples.'
 const paginationReply = 'For calibration, use 532 nm and run three water samples.'
 const lateRecording = 'A later message proposes a different wavelength and sample count.'
+const historicalSequence = Math.max(1, rows - 33)
 const quoteSequence = Math.max(1, rows - 24)
 const quotedLookupUrl = 'https://observatory.example.invalid/calibration'
 const retainedQuote = 'Use the orange filter to calibrate the sensor. ' + quotedLookupUrl
@@ -130,9 +129,9 @@ const paginationOlder = [
 const paginationHeld = Array.from({ length: 8 }, (_, index) => `Fictional unavailable observatory note ${index + 1}.`)
 
 function retainedText(sequence: number) {
-  if (sequence === quoteSequence && sequence !== rows - 1) return retainedQuote
-  if (sequence === fullQuoteSequence && sequence !== rows - 1) return fullLookupQuote
-  return sequence === rows - 1 ? 'For final calibration we agreed to use ' + historicalAnswer + '.'
+  if (sequence === quoteSequence && sequence !== historicalSequence) return retainedQuote
+  if (sequence === fullQuoteSequence && sequence !== historicalSequence) return fullLookupQuote
+  return sequence === historicalSequence ? 'For final calibration we agreed to use ' + historicalAnswer + '.'
     : `Fictional observatory log entry ${sequence}. The crew followed the scheduled calibration procedure, inspected the sampling tray, recorded the temperature and exposure interval, and compared this reading with the observations from the previous shift.`
 }
 
@@ -275,7 +274,7 @@ async function seedPagingTopic(recording: Awaited<ReturnType<typeof seedConversa
   return { topicId, sessionId }
 }
 
-async function seedCoveredMailbox(recording: Awaited<ReturnType<typeof seedConversation>>) {
+async function seedCoveredMailbox(recording: Awaited<ReturnType<typeof seedConversation>>, mailSubject: string) {
   const { workspaceId, ownerId, key, pool } = recording
   const instances = createConnectorInstanceStore(key)
   const settings = { email: 'observatory@example.invalid', appPassword: 'fictional-test-password',
@@ -297,7 +296,9 @@ async function seedCoveredMailbox(recording: Awaited<ReturnType<typeof seedConve
     SELECT $1,$2,$3,'INBOX','INBOX:' || n,'shipping@example.invalid','Previous shipment','','2020-01-01'
     FROM generate_series(2,20001) n`, [workspaceId, instance.id, ownerId])
   await pool.query('ANALYZE email_archive_messages')
-  async function refresh() {
+  async function refresh(subject: string) {
+    await pool.query("UPDATE email_archive_messages SET subject=$3 WHERE workspace_id=$1 AND instance_id=$2 AND provider_message_id='INBOX:1'",
+      [workspaceId, instance.id, subject])
     const today = new Date()
     const yesterday = new Date(today.getTime() - 86_400_000)
     const coverage = {
@@ -518,6 +519,9 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const recentMarker = `Fictional nearby observing decision ${incomingId}`
     const withheldRecentMarker = `Fictional withheld observing decision ${incomingId}`
     const recentReply = `The latest observing decision is ${recentMarker}.`
+    const firstPageOnly = phase === 'recent-text' && incomingId === 5402
+    const continuationMarker = `Earlier observatory shift ${incomingId}.`
+    let initialPageReads = 0
     const recentIds: string[] = []
     const pageOneIds: string[] = []
     const contextResults = new Map<string, string>()
@@ -538,10 +542,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     if (isRecent && !previousPhoto) {
       const recentRows = isPagination ? [...paginationOlder, ...(needsThirdPage ? paginationHeld : []), ...paginationNewer] : recentThenFull || mixedHistoryLookup
         ? [...Array.from({length:historyRetry ? 16 : 8},(_,index)=>`Fictional intervening observatory note ${index+1}.`),recentMarker]
+        : firstPageOnly ? [continuationMarker, ...Array.from({length: 8}, (_, index) => `Room update ${index + 1}.`), recentMarker, withheldRecentMarker]
         : [recentMarker,withheldRecentMarker]
       for (const [index,text] of recentRows.entries()) {
         const providerMessageId = String(incomingId*100+index)
-        if (isPagination && index % 2 === 1) await recordDeliveredTelegramMessage({ channelId: conversationId, botId, providerMessageId, text })
+        if ((isPagination && index % 2 === 1) || (phase === 'recent-text' && text === recentMarker)) {
+          await recordDeliveredTelegramMessage({ channelId: conversationId, botId, providerMessageId, text })
+        }
         else await admitTelegramRecording({ integrationId, conversationId, assistantId, senderUserId: ownerId, providerMessageId, text })
         const {rows:[row]} = await pool.query<{id:string}>(`SELECT id FROM session_messages
           WHERE session_id=$1 AND channel_message_id=$2`,[sessionId,providerMessageId])
@@ -552,7 +559,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         if (phase === 'recent-page-empty') for (const id of pageOneIds) await holdRecent(id)
         if (needsThirdPage) for (const id of recentIds.slice(paginationOlder.length, -paginationNewer.length)) await holdRecent(id)
         if (phase === 'recent-page-provider-witness') await holdRecent(pageOneIds.at(-1)!)
-      } else if (!recentThenFull && !mixedHistoryLookup) await holdRecent(recentIds[1])
+      } else if (!recentThenFull && !mixedHistoryLookup) await holdRecent(recentIds.at(-1)!)
     }
     const isMail = phase === 'mailbox' || phase === 'mail-revoked' || phase === 'mail-release' || phase === 'mail-dispatch'
     const isLookup = mixedHistoryLookup || phase === 'lookup' || phase === 'lookup-guest'
@@ -604,9 +611,11 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       })
       lookupTools.set(collision.name, collision)
     }
+    const mailSubject = `Fictional spectrometer shipment ${incomingId}`
+    const mailReply = `Your recent mail includes ${mailSubject}.`
     if (isMail) {
-      mailbox ??= await seedCoveredMailbox(recording)
-      await mailbox.refresh()
+      mailbox ??= await seedCoveredMailbox(recording, mailSubject)
+      await mailbox.refresh(mailSubject)
     }
     if (isKnowledge && (!knowledge || !knowledgeScaleSeeded && !knowledgeControl)) {
       knowledge = await seedChannelKnowledge(recording, !knowledgeControl)
@@ -732,7 +741,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         holder.release()
         channelHolder = undefined
       })()
-      // The model response must publish its tool call while this observes the database.
+      // The bounded history read runs while this observes its real database lock.
       void observedChannelWait.catch(() => {})
     }
     const app = express()
@@ -770,16 +779,15 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         const response = (id: string) => body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === id)?.functionResponse?.response.result
         const current = await sqlCounts()
         const sqlCalls = current && before ? { top: current.top - before.top, nested: current.nested - before.nested } : undefined
+        if (!modelCalls.length) initialPageReads = pageRead?.mock.calls.length ?? 0
         modelCalls.push({ body, elapsedMs, sqlCalls })
         markMixed('model_' + modelCalls.length)
         if (historyToolRequestedAt !== undefined && historyContinuationMs === undefined) historyContinuationMs = receivedAt - historyToolRequestedAt
         console.info('[Telegram main model HTTP ingress]', { round: modelCalls.length, elapsedMs: Math.round(elapsedMs) })
-        if (isRecordingLock && !sendingPhoto && modelCalls.length === 1) {
-          if (phase === 'recording-lock-unchanged') {
-            channelHolder = await pool.connect()
-            await channelHolder.query('BEGIN')
-            expect((await channelHolder.query('SELECT id FROM channels WHERE id=$1 FOR UPDATE', [channelId])).rowCount).toBe(1)
-          } else await holdAudienceWithdrawal()
+        if (phase === 'recording-lock-unchanged' && !sendingPhoto && modelCalls.length === 1) {
+          channelHolder = await pool.connect()
+          await channelHolder.query('BEGIN')
+          expect((await channelHolder.query('SELECT id FROM channels WHERE id=$1 FOR UPDATE', [channelId])).rowCount).toBe(1)
         }
         if (phase === 'recording-lock-unchanged' && !sendingPhoto && modelCalls.length === 2) {
           expect(response('fixture-recent-text')).toContain(recentMarker)
@@ -830,9 +838,9 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
             }
             mailCallAt = performance.now()
           } else {
-            parts = [{ text: JSON.stringify(body.contents).includes(mailSubject) ? mailReply : unavailableReply }]
+            parts = [{ text: response('fixture-search')?.includes(mailSubject) ? mailReply : unavailableReply }]
             if (phase === 'mail-release') {
-              expect(JSON.stringify(body.contents)).toContain(mailSubject)
+              expect(response('fixture-search')).toContain(mailSubject)
               await pool.query('UPDATE connector_instance SET connected=false WHERE id=$1', [mailbox!.id])
             }
             if (phase === 'mailbox') mailboxMs.push(ingress + elapsedMs - mailCallAt!)
@@ -1212,14 +1220,21 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       return Response.json({ ok: true, result: true })
     })
     const historyRead = isMail || phase === 'lookup' || standaloneLookup || standaloneGuest || isRecent ? vi.spyOn(conversationStore, 'readAdmittedSessionQuery') : undefined
+    const ordinaryRecheck = turnHistory.recentChannelTextSelectionsCurrent
+    const continuedAuthority = firstPageOnly ? vi.spyOn(turnHistory, 'recentChannelTextSelectionsCurrent')
+      .mockImplementation((source, witnesses, continued) => continued ? Promise.resolve(false) : ordinaryRecheck(source, witnesses, false)) : undefined
     const normalPageRead = turnHistory.readRecentChannelText
     const pageRead = isPagination || isRecordingLock || mixedHistoryLookup ? vi.spyOn(turnHistory, 'readRecentChannelText') : undefined
+    if (isRecordingLock && phase !== 'recording-lock-unchanged') pageRead!.mockImplementation(async (...args) => {
+      if (!observedChannelWait) await holdAudienceWithdrawal()
+      return normalPageRead(...args)
+    })
     if (mixedHistoryLookup) pageRead!.mockImplementation(async (...args) => {
       markMixed('history_started')
       try { return await normalPageRead(...args) }
       finally { markMixed('history_finished') }
     })
-    const pageSelect = unlinkBeforeNextPage ? vi.spyOn(verifiedChannelRecord, 'selectVerifiedChannelRecentText') : undefined
+    const pageSelect = unlinkBeforeNextPage ? vi.spyOn(verifiedChannelRecord, 'selectVerifiedChannelRecentTextWindows') : undefined
     const recordRead = isMail || phase === 'lookup' || standaloneLookup || standaloneGuest || historyFailure || isRecent
       ? vi.spyOn(conversationAdmission, 'tryReadTurnConversationRecord') : undefined
     const originalQuery = pg.Client.prototype.query
@@ -1277,14 +1292,14 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
               message_thread_id: topic, is_topic_message: true, chat: { id: chat, type: 'supergroup', is_forum: true, title: 'Fictional observatory' },
             }),
             ...(!sendingPhoto && (isFullReply || boundedReference || quotedPhoto) ? { reply_to_message: {
-              message_id: quotedPhoto ? incomingId - 1 : isForumAnchor ? topic : (isFullReply ? rows - 1 : targetQuoteSequence) + 1000,
+              message_id: quotedPhoto ? incomingId - 1 : isForumAnchor ? topic : (isFullReply ? historicalSequence : targetQuoteSequence) + 1000,
               message_thread_id: topic, is_topic_message: true,
               chat: { id: chat, type: 'supergroup', is_forum: true, title: 'Fictional observatory' },
-              from: !quotedPhoto && (isFullReply ? rows - 1 : targetQuoteSequence) % 2 === 0 ? { id: Number(botId), first_name: 'Observatory bot', is_bot: true }
+              from: !quotedPhoto && (isFullReply ? historicalSequence : targetQuoteSequence) % 2 === 0 ? { id: Number(botId), first_name: 'Observatory bot', is_bot: true }
                 : { id: sender, first_name: 'Observer', is_bot: false },
               date: Math.floor(Date.now() / 1000) - 60,
               ...(quotedPhoto ? { photo } : isForumAnchor ? { forum_topic_created: { name: 'Fictional calibration' } }
-                : { text: isFullReply ? retainedText(rows - 1) : providerQuotePreview }),
+                : { text: isFullReply ? retainedText(historicalSequence) : providerQuotePreview }),
             } } : {}),
             from: { id: telegramSender, first_name: 'Observer', is_bot: false }, date: Math.floor(Date.now() / 1000),
             ...(sendingPhoto ? { photo }
@@ -1352,7 +1367,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           continuationMs: historyContinuationMs, errorType: metrics.error_type, receipt: replyReceiptId !== undefined }))
         expect(metrics.context_discovery_count).toBe(1)
         expect(metrics.classification_capture_count).toBe(1)
-        expect(metrics.context_recent_text_count ?? 0).toBe(needsCompleteChartDecision ? 1 : 0)
+        expect(metrics.context_recent_text_count).toBeGreaterThanOrEqual(2)
+        expect(metrics.context_recent_text_count).toBeLessThanOrEqual(4)
         if (isFullReply) expect(JSON.stringify(modelCalls[0].body.systemInstruction)).toContain('This message replies to a retained message')
         expect(JSON.stringify(modelCalls[0].body.tools)).toContain('conversation_text')
         expect(terminal.status).toBe('idle')
@@ -1485,7 +1501,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           const { rows: [active] } = await pool.query('SELECT status,turn_lease_token FROM sessions WHERE id=$1', [sessionId])
           expect(active).toEqual({ status: 'failed', turn_lease_token: null })
         }, { interval: 50, timeout: 15_000 })
-        expect(modelCalls).toHaveLength(1)
+        expect(modelCalls).toHaveLength(0)
         expect(delivered.join('\n')).not.toContain(recentMarker)
         expect(replyReceiptId).toBeUndefined()
         return
@@ -1508,14 +1524,9 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
             expect(await linkedAccountStore.findByProvider('telegram', String(telegramSender))).toBeNull()
             expect((await pool.query('SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [workspaceId, secondId])).rowCount).toBe(1)
             expect((await pool.query('SELECT config FROM channel_integrations WHERE id=$1', [integrationId])).rows[0].config).toMatchObject(config)
-            const firstBoundary = pageSelect!.mock.calls[0]?.[1].beforeSequence
-            expect(firstBoundary).toEqual(expect.any(Number))
-            for (const [index, [, window]] of pageSelect!.mock.calls.entries()) {
-              if (window.beforeSequence === firstBoundary) continue
-              const selection = pageSelect!.mock.results[index]
-              if (selection.type !== 'return') throw new Error('The continuation selector did not resolve normally.')
-              await expect(selection.value).rejects.toMatchObject({ code: 'scope_source_changed' })
-            }
+            // Page two may already be in the initial excerpt. Its cached
+            // explicit result must never reach the next provider request.
+            expect(pageSelect!.mock.calls.some(([, windows, credential]) => windows.length > 1 && credential)).toBe(true)
           } else {
             expect(contextResults.has('page-two')).toBe(false)
             const read = pageRead!.mock.results[1]
@@ -1523,7 +1534,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
             const secondPage = await read.value
             expect(secondPage.messages?.map(({ text }) => text)).toEqual(paginationOlder)
           }
-          if (!unlinkBeforeNextPage) expect(pageRead).toHaveBeenCalledTimes(2)
+          expect(pageRead).toHaveBeenCalledTimes(initialPageReads)
           expect(delivered.join('\n')).not.toContain(originalCalibrationAnswer)
           expect(paginationReplyTargets).toEqual([])
           expect(historyRead).not.toHaveBeenCalled()
@@ -1718,22 +1729,22 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           modelCalls[index + 1].body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === id)?.functionResponse?.response.result)
         expect(parseRecentPage(historyResponses[0]).messages.map(message => message.text)).toContain(recentMarker)
         expect(parseRecentPage(historyResponses[1]).messages.map(message => message.text)).toContain('Fictional intervening observatory note 8.')
-        expect(JSON.stringify(modelCalls.slice(0, 4))).not.toContain(historicalAnswer)
+        expect(JSON.stringify(modelCalls.slice(0, 4))).not.toContain(retainedText(historicalSequence))
         expect(JSON.stringify(modelCalls[4].body.contents)).toContain(historicalAnswer)
-        expect(pageRead).toHaveBeenCalledTimes(2)
+        expect(pageRead).toHaveBeenCalledTimes(initialPageReads)
         expect(lookupNetwork).toEqual(['webSearch'])
         expect(fullCapture?.concurrentCommits).toBeGreaterThan(0)
         expect(fullCapture?.sqlstate).toBeUndefined()
         expect(historyReplyTarget).toEqual({ chatId: String(chat), topicId: topic })
         expect(delivered.filter(text => text === expectedReply)).toHaveLength(1)
         expect(mixedOutcome).toMatchObject({ event_name: 'turn_completed',
-          metadata: { context_recent_text_count: 2, context_discovery_count: 1, classification_capture_count: 1 } })
+          metadata: { context_recent_text_count: initialPageReads, context_discovery_count: 1, classification_capture_count: 1 } })
         return
       }
       if (mixedHistoryLookup) {
         const roster = JSON.stringify(modelCalls[0].body.tools)
         for (const name of ['readChatHistory', 'webSearch', 'urlReader']) expect(roster).toContain(name)
-        expect(JSON.stringify(modelCalls[0].body)).not.toContain(recentMarker)
+        expect(JSON.stringify(modelCalls[0].body.contents)).toContain(recentMarker)
         const second = modelCalls[1].body.contents ?? []
         const parallel = second.at(-2)?.parts.map(part => part.functionCall?.name)
         expect(parallel).toEqual(['readChatHistory', 'webSearch'])
@@ -1742,7 +1753,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(page.messages.map(item => item.text)).toContain(recentMarker)
         expect(page.quote).toBeUndefined()
         expect(lookupNetwork).toEqual(['webSearch', 'urlReader'])
-        expect(pageRead).toHaveBeenCalledTimes(1)
+        expect(pageRead).toHaveBeenCalledTimes(initialPageReads)
         if (mixedUrlTimeout) {
           const urlResult = modelCalls[2].body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === lookupSteps[1].id)?.functionResponse
           expect(urlResult?.name).toBe('urlReader')
@@ -1752,7 +1763,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           expect(urlEvents[1].atMs - urlEvents[0].atMs).toBeGreaterThan(14_000)
           expect(JSON.stringify(modelCalls)).not.toContain(lookupPage)
         }
-        expect(JSON.stringify(modelCalls.slice(0, 3))).not.toContain(historicalAnswer)
+        expect(JSON.stringify(modelCalls.slice(0, 3))).not.toContain(retainedText(historicalSequence))
         if (mixedThenFull) {
           expect(JSON.stringify(modelCalls[3].body.contents)).toContain(historicalAnswer)
         } else {
@@ -1762,7 +1773,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         }
         expect(historyReplyTarget).toEqual({ chatId: String(chat), topicId: topic })
         expect(mixedTimeline.map(item => item.event)).toContain('telegram_progress_sent')
-        expect(mixedOutcome).toMatchObject({ event_name: 'turn_completed', metadata: { context_recent_text_count: 1 } })
+        expect(mixedOutcome).toMatchObject({ event_name: 'turn_completed', metadata: { context_recent_text_count: initialPageReads } })
         expect(mixedOutcome?.metadata.context_discovery_count ?? 0).toBe(mixedThenFull ? 1 : 0)
         return
       }
@@ -1815,7 +1826,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         const { rows: [completion] } = await pool.query<{ metadata: Record<string, number> }>(`SELECT metadata FROM analytics_events
           WHERE session_id=$1 AND event_name='turn_completed'
           AND created_at >= (SELECT created_at FROM session_messages WHERE session_id=$1 AND channel_message_id=$2)`, [sessionId, String(incomingId)])
-        expect(completion.metadata.context_recent_text_count).toBe(1)
+        expect(completion.metadata.context_recent_text_count).toBeGreaterThanOrEqual(2)
+        expect(completion.metadata.context_recent_text_count).toBeLessThanOrEqual(4)
         expect(completion.metadata.context_discovery_count ?? 0).toBe(0)
         console.info('[Telegram signed bounded history]', {
           phase, contextRecentTextMs: completion.metadata.context_recent_text_ms, continuationMs: historyContinuationMs,
@@ -1828,17 +1840,23 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(historyRead).not.toHaveBeenCalled()
         expect(recordRead).not.toHaveBeenCalled()
         expect(backgroundCalls).toEqual([])
-        expect(pageRead).toHaveBeenCalledTimes(phase === 'recent-page-foreign' ? 1 : needsThirdPage ? 3 : 2)
+        expect(pageRead).toHaveBeenCalledTimes(initialPageReads)
         expect(paginationReplyTargets).toEqual([{ chatId: String(chat), topicId: topic }])
         const firstRequest = JSON.stringify(modelCalls[0].body)
-        expect(firstRequest).not.toContain(originalCalibrationRequest)
-        expect(firstRequest).not.toContain(paginationNewer[0])
+        expect(firstRequest).toContain(originalCalibrationRequest)
+        expect(firstRequest).toContain(originalCalibrationAnswer)
+        if (phase === 'recent-page-foreign') {
+          expect(firstRequest).toContain('Calibration notes are available.')
+          expect(firstRequest).toContain(paginationNewer[0])
+        } else {
+          expect(firstRequest.includes(paginationNewer[0])).toBe(phase !== 'recent-page-empty')
+        }
         expect(JSON.stringify(modelCalls[0].body.tools)).toContain('cursor')
         if (phase === 'recent-page-foreign') {
           expect(firstPageCursor).toEqual(expect.any(String))
           expect(contextResults.get('foreign')).toMatch(/cursor/i)
           expect(contextResults.get('foreign')).not.toContain('"messages"')
-          expect(JSON.stringify(modelCalls)).not.toContain(originalCalibrationAnswer)
+          expect(contextResults.get('foreign')).not.toContain(originalCalibrationAnswer)
           return
         }
         const first = parseRecentPage(contextResults.get('page-one'))
@@ -1864,13 +1882,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           expect(second.nextCursor).toEqual(expect.any(String))
           expect(second.nextCursor).not.toEqual(first.nextCursor)
           expectRecentPage(third, paginationOlder)
-          expect(JSON.stringify(modelCalls.slice(0, 3))).not.toContain(originalCalibrationRequest)
+          expect(JSON.stringify([first, second])).not.toContain(originalCalibrationRequest)
           expect(JSON.stringify(modelCalls)).not.toContain(paginationHeld[0])
           return
         }
         expectRecentPage(second, paginationOlder)
         expect(second.nextCursor).not.toEqual(first.nextCursor)
-        expect(JSON.stringify(modelCalls.slice(0, phase === 'recent-page' ? 3 : 2))).not.toContain(originalCalibrationRequest)
+        expect(JSON.stringify(first)).not.toContain(originalCalibrationRequest)
         if (phase === 'recent-page') {
           const { rows: [bounds] } = await pool.query<{ authored: number; later: number }>(`SELECT
             max(sequence_num) FILTER (WHERE channel_message_id=$2) AS authored,
@@ -1892,13 +1910,21 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         if (phase === 'recording-lock-release') {
           expect(observedChannelWait).toBeDefined()
           await observedChannelWait
-          expect(pageRead).toHaveBeenCalledTimes(1)
+          expect(pageRead).toHaveBeenCalledTimes(initialPageReads)
         }
         const result = modelCalls[1].body.contents?.at(-1)?.parts.find(part=>part.functionResponse?.id==='fixture-recent-text')?.functionResponse
         expect(result).toMatchObject({name:'readChatHistory',response:{result:expect.stringContaining(recentMarker)}})
         expect(JSON.stringify(modelCalls[0].body.tools)).toContain('conversation_text')
         expect(JSON.stringify(modelCalls[1].body.tools)).toContain('missing_tool')
-        expect(JSON.stringify(modelCalls[0].body)).not.toContain(recentMarker)
+        expect(JSON.stringify(modelCalls[0].body.contents)).toContain(recentMarker)
+        if (phase === 'recent-text') {
+          expect(modelCalls[0].body.contents).toContainEqual({ role: 'model', parts: [{ text: recentMarker }] })
+          expect(JSON.stringify(modelCalls[0].body.contents?.at(-1))).toContain(authored)
+          if (firstPageOnly) {
+            expect(continuedAuthority!.mock.calls.some(([, , continued]) => continued)).toBe(true)
+            expect(JSON.stringify(modelCalls)).not.toContain(continuationMarker)
+          }
+        }
         expect(JSON.stringify(modelCalls)).not.toContain(withheldRecentMarker)
         expect(JSON.stringify(modelCalls.slice(0,2))).not.toContain('Fictional observatory log entry 1.')
         expect(modelCalls[1].elapsedMs-modelCalls[0].elapsedMs).toBeLessThan(10_000)
@@ -1906,7 +1932,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         const {rows:[completion]} = await pool.query<{metadata:Record<string,number>}>(`SELECT metadata FROM analytics_events
           WHERE session_id=$1 AND event_name='turn_completed'
             AND created_at >= (SELECT created_at FROM session_messages WHERE session_id=$1 AND channel_message_id=$2)`,[sessionId,String(incomingId)])
-        expect(completion.metadata.context_recent_text_count).toBe(1)
+        expect(completion.metadata.context_recent_text_count).toBeGreaterThanOrEqual(firstPageOnly ? 1 : 2)
+        expect(completion.metadata.context_recent_text_count).toBeLessThanOrEqual(4)
         expect(completion.metadata.context_recent_text_ms).toBeGreaterThan(0)
         expect(completion.metadata.context_discovery_count ?? 0).toBe(recentThenFull ? 1 : 0)
         console.info('[Telegram context capture timing]', {
@@ -1916,7 +1943,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           expect(JSON.stringify(modelCalls[0].body.tools)).not.toContain(calibrationRecordReader.name)
           expect(JSON.stringify(modelCalls[1].body.tools)).not.toContain(calibrationRecordReader.name)
           expect(JSON.stringify(modelCalls[2].body.tools)).toContain(calibrationRecordReader.name)
-          expect(JSON.stringify(modelCalls.slice(0,2))).not.toContain(historicalAnswer)
+          expect(JSON.stringify(modelCalls.slice(0,2))).not.toContain(retainedText(historicalSequence))
           const continuation = modelCalls[3].body.contents ?? []
           expect(JSON.stringify(continuation)).toContain(historicalAnswer)
           for (const id of ['fixture-recent-text', 'fixture-full-after-recent', 'fixture-calibration-record']) {
@@ -1941,7 +1968,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           expect(recordRead).not.toHaveBeenCalled()
           expect(JSON.stringify(modelCalls[0].body.tools)).toContain('searchKnowledge')
           expect(JSON.stringify(modelCalls[0].body.tools)).not.toContain('mcp_search')
-          expect(JSON.stringify(modelCalls.map(call => call.body.contents))).not.toContain(historicalAnswer)
+          expect(JSON.stringify(modelCalls.map(call => call.body.contents))).not.toContain(retainedText(historicalSequence))
         }
         return
       }
@@ -1950,7 +1977,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(historyRead).not.toHaveBeenCalled()
         expect(recordRead).not.toHaveBeenCalled()
         expect(lookupNetwork).toEqual(['webSearch', 'urlReader'])
-        expect(JSON.stringify(modelCalls)).not.toContain(historicalAnswer)
+        expect(JSON.stringify(modelCalls)).not.toContain(retainedText(historicalSequence))
         await analytics!.flush()
         const { rows: [completion] } = await pool.query<{ metadata: {
           context_discovery_count?: number, channel_reply_receipt_at_ms?: number
@@ -1974,7 +2001,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         const input = await pool.query('SELECT content FROM session_messages WHERE session_id=$1 AND channel_message_id=$2', [sessionId, String(incomingId)])
         expect(input.rows[0].content).toEqual([{ type: 'text', text: '1' }])
       }
-      expect(JSON.stringify(modelCalls[0].body)).not.toContain(historicalAnswer)
+      expect(JSON.stringify(modelCalls[0].body)).not.toContain(retainedText(historicalSequence))
       expect(JSON.stringify(modelCalls[0].body.tools)).toContain('readChatHistory')
       const continuation = (needsCompleteChartDecision ? modelCalls.at(-1) : modelCalls[1])?.body.contents ?? []
       if (isMail) {
@@ -1984,7 +2011,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(recordRead).not.toHaveBeenCalled()
         expect(JSON.stringify(modelCalls[0].body.tools)).toContain('imapSearchMessages')
         expect(JSON.stringify(modelCalls[0].body)).not.toContain(mailSubject)
-        expect(JSON.stringify(continuation)).not.toContain(historicalAnswer)
+        expect(JSON.stringify(continuation)).not.toContain(retainedText(historicalSequence))
       }
       if (phase === 'mail-revoked') expect(JSON.stringify(continuation)).not.toContain(mailSubject)
       else expect(JSON.stringify(continuation)).toContain(isMail ? mailSubject : needsCompleteChartDecision ? chartDecisionDetail : historicalAnswer)
@@ -2016,6 +2043,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       historyRead?.mockRestore()
       pageRead?.mockRestore()
       pageSelect?.mockRestore()
+      continuedAuthority?.mockRestore()
       linkRead.mockRestore()
       stub.mockRestore()
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
@@ -2062,7 +2090,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     app.post('/model/:model', async (req, res) => {
       const receivedAt = performance.now()
       const body = req.body as ModelRequest
-      const sample = body.contents?.[0]?.parts.map(part => part.text && byQuestion.get(part.text)).find(Boolean)
+      const sample = body.contents?.slice().reverse().flatMap(message => message.role === 'user'
+        ? message.parts.flatMap(part => part.text && byQuestion.has(part.text) ? [byQuestion.get(part.text)!] : []) : [])[0]
       if (!sample || req.params.model !== standardGemini.apiModelId || body.generationConfig?.responseMimeType === 'application/json') {
         throw new Error('Unexpected provider request during Telegram paging measurement')
       }
@@ -2259,6 +2288,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const workspaceArchive = destination === 'workspace' && ['searchChatHistory', 'listChatChannels'].includes(tool)
     const archiveOnFirstFrame = workspaceArchive && !inspectOnly
     const useInitialListing = archiveOnFirstFrame && tool === 'listChatChannels'
+    const checkArchiveFollowup = archiveOnFirstFrame && tool === 'searchChatHistory' && !revoke
+    const followup = 'What did your previous answer say about the calibration delivery?'
     async function provisionWhatsApp(sourceWorkspaceId: string) {
       const waChannelId = randomUUID(), phone = sourceWorkspaceId === workspaceId ? '12025550111' : '12025550112'
       await pool.query("INSERT INTO channels(id,workspace_id,channel_type,enabled_capabilities,display_name) VALUES($1,$2,'whatsapp','{ingest}','Observatory WhatsApp')",
@@ -2297,8 +2328,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const credentials = vi.spyOn(instances, 'getCredentials')
     const systemCredentials = vi.spyOn(instances, 'getCredentialsSystem')
     const hit = archiveConnection ? `The workspace calibration record ${incomingId} is available.`
-      : expandFirst ? 'The replacement calibration prism is in the archive.'
-      : revoke === 'unlink' ? 'The spare calibration lens arrived at the annex.' : 'The calibration lens arrived this morning.'
+      : expandFirst ? `The replacement calibration prism ${incomingId} is in the archive.`
+      : revoke === 'unlink' ? `The spare calibration lens ${incomingId} arrived at the annex.` : `The calibration lens ${incomingId} arrived this morning.`
     const absent = 'That lookup is unavailable in this conversation.'
     const privateReply = 'I can check a personal message archive in a linked private chat.'
     let revoked = false
@@ -2358,7 +2389,10 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         const metadata = discoveryResponse?.startsWith('{') ? JSON.parse(discoveryResponse) as {
           matches?: { operations?: { name: string }[] }; audience?: string
         } : undefined
-        if (useInitialListing && round === 1 && offered.includes(tool)) {
+        if (checkArchiveFollowup && body.contents?.at(-1)?.parts.some(part => part.text === followup)) {
+          const priorAnswer = body.contents.slice(0, -1).find(message => message.role === 'model' && message.parts.some(part => part.text === hit))
+          parts = [{ text: priorAnswer ? `I previously said: ${hit}` : 'The earlier answer is unavailable.' }]
+        } else if (useInitialListing && round === 1 && offered.includes(tool)) {
           parts = [{ functionCall: { id: 'lookup', name: tool, args: {} }, thoughtSignature: 'fictional-initial-workspace-archive' }]
         } else if (expandFirst && round === 1) {
           parts = [contextCall('first-expand', { need: 'missing_tool', target: request })]
@@ -2434,14 +2468,16 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       if (guest) await pool.query('UPDATE channel_integrations SET config=$2 WHERE id=$1', [integrationId, {
         ...config, userAccessMode: 'allowlist', allowedUserIds: [String(unlinkedSender)],
       }])
-      const ingress = await network(`${origin}/webhook/telegram/${channelId}`, {
+      if (checkArchiveFollowup) configureTelegramTextDeliveryObserver(recordDeliveredTelegramMessage)
+      const post = (id: number, text: string) => network(`${origin}/webhook/telegram/${channelId}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': 'fictional-hook' },
-        body: JSON.stringify({ update_id: incomingId, message: { message_id: incomingId, text: request, date: Math.floor(Date.now() / 1000),
+        body: JSON.stringify({ update_id: id, message: { message_id: id, text, date: Math.floor(Date.now() / 1000),
           from: { id: guest ? unlinkedSender : workspaceArchive ? otherMember : sender, is_bot: false, first_name: 'Observer' },
           ...(privateChat ? { chat: { id: target, type: 'private', first_name: 'Observer' } }
             : { chat: { id: target, type: 'supergroup', is_forum: true, title: 'Fictional observatory' }, message_thread_id: topic, is_topic_message: true }),
         } }),
       })
+      const ingress = await post(incomingId, request)
       expect(ingress.status).toBe(200)
       // Telegram accepts the outgoing message before the turn releases its lease.
       // A revoked source can instead finish without sending any substantive reply.
@@ -2469,7 +2505,11 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       } else {
         expect(discovery).toMatchObject({ parameters: { properties: { query: expect.any(Object) } } })
         expect(calls[1].tools?.flatMap(group => group.functionDeclarations?.map(item => item.name) ?? []).includes(tool)).toBe(direct || archiveOnFirstFrame)
-        expect(JSON.stringify(calls[1].contents)).not.toContain('Fictional observatory log entry')
+        const original = calls[0].contents ?? []
+        expect(calls[1].contents?.slice(0, original.length)).toEqual(original)
+        const result = calls[1].contents?.at(-1)?.parts.find(part => part.functionResponse)?.functionResponse
+        expect(result?.name).toBe(useInitialListing ? tool : 'discoverAvailableTools')
+        expect(JSON.stringify(result)).not.toContain('Fictional observatory log entry')
         if (!useInitialListing) expect(JSON.stringify(calls[1].contents)).not.toContain(hit)
       }
       if (revoke === 'unlink' || revoke === 'archive-read') {
@@ -2497,7 +2537,33 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(String(final?.chat_id)).toBe(String(target))
         if (!privateChat) expect(final?.message_thread_id).toBe(topic)
       }
+      if (checkArchiveFollowup) {
+        const priorCalls = calls.length
+        // The delivered archive answer is now older than the first eight stored positions.
+        for (let index = 1; index <= 8; index++) {
+          await admitTelegramRecording({ integrationId, conversationId, assistantId: recording.assistantId,
+            senderUserId: ownerId, providerMessageId: String(incomingId * 100 + index),
+            text: `Observatory shift handoff ${index}.` })
+        }
+        capture.mockClear()
+        expect((await post(incomingId + 20_000, followup)).status).toBe(200)
+        const repeated = `I previously said: ${hit}`
+        await vi.waitFor(async () => {
+          const response = deliveries.find(message => message.text === repeated)
+          expect(String(response?.chat_id)).toBe(String(target))
+          expect(response?.message_thread_id).toBe(topic)
+          const saved = await pool.query(`SELECT m.role FROM session_messages m JOIN sessions s ON s.id=m.session_id
+            WHERE s.id=$1 AND s.turn_lease_token IS NULL AND s.status='idle' AND m.channel_message_id IS NOT NULL AND m.content=$2::jsonb`,
+          [recording.sessionId, JSON.stringify([{ type: 'text', text: repeated }])])
+          expect(saved.rows).toEqual([{ role: 'assistant' }])
+        }, { interval: 50, timeout: 15_000 })
+        expect(calls).toHaveLength(priorCalls + 1)
+        expect(calls.at(-1)?.contents).toContainEqual({ role: 'model', parts: [{ text: hit }] })
+        expect(searchArchive).toHaveBeenCalledOnce()
+        expect(capture).not.toHaveBeenCalled()
+      }
     } finally {
+      if (checkArchiveFollowup) configureTelegramTextDeliveryObserver()
       if (guest) await pool.query('UPDATE channel_integrations SET config=$2 WHERE id=$1', [integrationId, config])
       if (connection) await pool.query('DELETE FROM connector_instance WHERE id=$1', [connection.id])
       if (archiveConnection) await pool.query('DELETE FROM channels WHERE id=$1', [archiveConnection.waChannelId])
@@ -2700,18 +2766,22 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         else expect(firstTools).not.toContain(step.name)
       }
       expect(backgroundCalls).toHaveLength(0)
-      // Current authored-input admission may probe the exact new row. Prior
-      // rows and annotations must never enter any of these turns.
+      // The broad record reader can probe the new input. Only the bounded
+      // dialogue reader may contribute preceding messages to the first request.
       for (const [, from, through, topicThrough] of recordRead.mock.calls) {
         expect(from).toBe(through)
         expect(through).toBeGreaterThan(rows)
         expect(topicThrough).toBe(0)
       }
       expect(historyRead).not.toHaveBeenCalled()
-      expect(JSON.stringify(modelCalls)).not.toContain(historicalMarker)
+      expect(JSON.stringify(modelCalls)).not.toContain(`${historicalMarker} 0"`)
+      if (!privateRead) expect(JSON.stringify(modelCalls)).not.toContain(historicalMarker)
       expect(requests.map(({ method, path, owner }) => ({ method, path, owner }))).toEqual(useArchive && phase !== 'nonmember'
         ? [{ method: 'GET', path: '/channels', owner: secondId }, { method: 'POST', path: '/search', owner: secondId }] : [])
-      if (phase === 'idle') expect(linkRead.mock.calls).toEqual([['telegram', String(speaker)]])
+      if (phase === 'idle') {
+        expect(linkRead).toHaveBeenCalledWith('telegram', String(speaker))
+        expect(linkRead.mock.calls.every(([provider, id]) => provider === 'telegram' && id === String(speaker))).toBe(true)
+      }
       if (revoked) {
         expect(deliveries.map(delivery => delivery.text)).not.toContain(replyText)
         expect(finalAttempts).toEqual(phase === 'retry' ? [String(speaker)] : [])
@@ -2785,16 +2855,17 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       }
       const session = privateRecording ? await seedPersonalRecording()
         : await findOrCreateSession({ assistantId, userId: readerId, channelType: 'telegram', channelId: String(speaker) })
-      const firstPageIds = new Set<string>()
+      const directHistoryRows = guest ? 24 : 16
+      const olderPageIds = new Set<string>()
       if (!privateRecording) {
         // Verified Telegram guest input is stored under its public provider envelope.
-        for (let index = 1; index <= 16; index++) {
+        for (let index = 1; index <= directHistoryRows; index++) {
           const message = await addSessionMessage({ sessionId: session.id, role: 'user', senderUserId: readerId,
             ...(index % 3 === 0 ? {} : { channelMessageId: String(incomingId * 100 + index) }),
             content: [{ type: 'text', text: note(index) }],
             scope: { workspaceId, userId: guest ? null : readerId, assistantId: null, sensitivity: guest ? 'public' : 'confidential',
               compartments: [], projectIds: [] } })
-          if (index >= 9) firstPageIds.add(message.id)
+          if (index >= 2 && index <= 8) olderPageIds.add(message.id)
         }
       }
       const modelCalls: ModelRequest[] = []
@@ -2809,7 +2880,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           : privateRecording ? [{ text: parseRecentPage(result('dm-page-one')).messages.length === 0
             ? reply : 'The personal recording contains messages.' }]
           : round === 2 ? [contextCall('dm-page-two', { cursor: parseRecentPage(result('dm-page-one')).nextCursor })]
-          : [{ text: parseRecentPage(result('dm-page-two')).messages.some(item => item.text === note(5))
+          : guest && round === 3 ? [contextCall('dm-page-three', { cursor: parseRecentPage(result('dm-page-two')).nextCursor })]
+          : [{ text: parseRecentPage(result(guest ? 'dm-page-three' : 'dm-page-two')).messages.some(item => item.text === note(5))
             ? reply : 'The earlier direct-chat calibration record is unavailable.' }]
         res.type('text/event-stream').send(`data: ${JSON.stringify({
           candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
@@ -2831,7 +2903,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       const network = globalThis.fetch
       let nextReceipt = incomingId * 10
       let telegramReceipt: string | undefined
-      let firstPageEnrolled = false
+      let olderPageEnrolled = false
       let freshProof = false
       let unprovedProgressWrites = 0
       const telegramTargets: Array<{ chatId: string; topicId: number | undefined }> = []
@@ -2840,7 +2912,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         if (url.origin === origin) return network(input, init)
         if (url.origin !== 'https://api.telegram.org' || !url.pathname.startsWith(`/bot${token}/`)) throw new Error('Unexpected direct history network destination')
         const writesStatus = url.pathname.endsWith('/sendMessage') || url.pathname.endsWith('/editMessageText')
-        if (firstPageEnrolled && modelCalls.length === 1 && writesStatus && !freshProof) unprovedProgressWrites++
+        if (olderPageEnrolled && modelCalls.length === 3 && writesStatus && !freshProof) unprovedProgressWrites++
         if (!url.pathname.endsWith('/sendMessage')) return Response.json({ ok: true, result: true })
         const body = JSON.parse(String(init?.body))
         const messageId = ++nextReceipt
@@ -2851,38 +2923,38 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         return Response.json({ ok: true, result: { message_id: messageId, text: body.text } })
       })
       const fullHistory = vi.spyOn(conversationStore, 'readAdmittedSessionQuery')
-      const includesFirstPage = (sources: readonly { resourceId: string }[] | undefined) =>
-        sources?.some(source => firstPageIds.has(source.resourceId)) === true
-      let readingFirstPage = false
+      const includesOlderPage = (sources: readonly { resourceId: string }[] | undefined) =>
+        sources?.some(source => olderPageIds.has(source.resourceId)) === true
+      let readingOlderPage = false
       let heldOlderProof = false
       let olderProofAllowed: boolean | undefined
-      let firstPageRootCount: number | undefined
+      let olderPageRootCount: number | undefined
       const ordinaryHistory = turnHistory.readRecentChannelText
       const historyRead = guest ? vi.spyOn(turnHistory, 'readRecentChannelText').mockImplementation(async (...args) => {
-        if (modelCalls.length === 1) {
-          readingFirstPage = true
+        if (modelCalls.length === 3) {
+          readingOlderPage = true
           await vi.waitFor(() => expect(heldOlderProof).toBe(true), { timeout: 2000, interval: 5 })
         }
         const result = await ordinaryHistory(...args)
-        if (modelCalls.length === 1 && result.available) firstPageRootCount = result.sources.length
+        if (modelCalls.length === 3 && result.available) olderPageRootCount = result.sources.length
         return result
       }) : undefined
       const originalNote = ContextScopeAccumulator.prototype.note
       const observeEnrollment = guest ? vi.spyOn(ContextScopeAccumulator.prototype, 'note').mockImplementation(function (this: ContextScopeAccumulator, evidence) {
         originalNote.call(this, evidence)
-        if (readingFirstPage && includesFirstPage(evidence?.sources)) firstPageEnrolled = true
+        if (readingOlderPage && includesOlderPage(evidence?.sources)) olderPageEnrolled = true
       }) : undefined
       const holdProgressProof = (authorize: deliveryAuthority.AuthorizeDeliveryAudience): deliveryAuthority.AuthorizeDeliveryAudience => {
         return async input => {
-          const olderPageProof = input.userId === readerId && modelCalls.length === 1 && readingFirstPage
-            && !firstPageEnrolled && !heldOlderProof && !includesFirstPage(input.scopeEvidence?.sources)
+          const olderPageProof = input.userId === readerId && modelCalls.length === 3 && readingOlderPage
+            && !olderPageEnrolled && !heldOlderProof && !includesOlderPage(input.scopeEvidence?.sources)
           if (olderPageProof) heldOlderProof = true
           const decision = await authorize(input)
           if (olderPageProof) olderProofAllowed = decision.allowed
-          // Hold an authentic progress proof while the eager tool adds the bounded page.
-          if (olderPageProof) await vi.waitFor(() => expect(firstPageEnrolled).toBe(true), { timeout: 2000, interval: 5 })
-          if (firstPageEnrolled && modelCalls.length === 1 && decision.allowed
-            && [...firstPageIds].every(id => input.scopeEvidence?.sources?.some(source => source.resourceId === id))) {
+          // Hold an authentic progress proof while the eager tool adds its older page.
+          if (olderPageProof) await vi.waitFor(() => expect(olderPageEnrolled).toBe(true), { timeout: 2000, interval: 5 })
+          if (olderPageEnrolled && modelCalls.length === 3 && decision.allowed
+            && [...olderPageIds].every(id => input.scopeEvidence?.sources?.some(source => source.resourceId === id))) {
             freshProof = true
           }
           return decision
@@ -2932,10 +3004,10 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
             metadata->>'verification_sqlstate_class' AS "sqlstateClass" FROM analytics_events
             WHERE session_id=$1 AND event_name='chat_route_error' ORDER BY created_at`, [session.id])
           throw new Error(`Signed Telegram history failed after ${modelCalls.length} model requests. ${JSON.stringify({ failures,
-            readingFirstPage, olderProofAllowed, firstPageRootCount,
-            heldOlderProof, firstPageEnrolled, freshProof, authorizerFactories: audienceProof?.mock.calls.length })}`)
+            readingOlderPage, olderProofAllowed, olderPageRootCount,
+            heldOlderProof, olderPageEnrolled, freshProof, authorizerFactories: audienceProof?.mock.calls.length })}`)
         }
-        expect(modelCalls).toHaveLength(privateRecording ? 2 : 3)
+        expect(modelCalls).toHaveLength(privateRecording ? 2 : guest ? 4 : 3)
         const extractPage = (index: number, id: string) => {
           const result = modelCalls[index].contents?.at(-1)?.parts.find(part => part.functionResponse?.id === id)?.functionResponse
           expect(result?.name).toBe('readChatHistory')
@@ -2951,17 +3023,19 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           expect(JSON.stringify(modelCalls)).not.toContain(note(16))
         } else {
           const expectedPage = (from: number) => Array.from({ length: 8 }, (_, offset) => ({ role: 'user', text: note(from + offset) }))
-          expect(first.messages).toEqual(expectedPage(9))
+          expect(first.messages).toEqual(expectedPage(directHistoryRows - 7))
           expect(first.quote).toEqual({ status: 'available', role: 'user', text: note(1) })
           expect(first.nextCursor).toEqual(expect.any(String))
-          expect(extractPage(2, 'dm-page-two').messages).toEqual(expectedPage(1))
+          expect(extractPage(2, 'dm-page-two').messages).toEqual(expectedPage(directHistoryRows - 15))
           if (guest) {
+            expect(extractPage(3, 'dm-page-three').messages).toEqual(expectedPage(1))
+            expect(JSON.stringify(modelCalls[0].contents)).not.toContain(note(5))
             expect(heldOlderProof).toBe(true)
             expect(freshProof).toBe(true)
             expect(unprovedProgressWrites).toBe(0)
           }
         }
-        expect(JSON.stringify(modelCalls[0])).not.toContain(note(16))
+        expect(JSON.stringify(modelCalls[0].contents).includes(note(16))).toBe(!privateRecording)
         expect(JSON.stringify(modelCalls)).not.toContain(privateMarker)
         expect(JSON.stringify(modelCalls)).not.toContain(historicalAnswer)
         expect(JSON.stringify(modelCalls)).not.toContain(providerQuotePreview)

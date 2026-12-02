@@ -144,18 +144,19 @@ export async function readVerifiedChannelRecordIds(address: ChannelRecordAddress
 const recentTextCandidateSchema = z.object({
   sequence: z.number().int().positive(),
   role: z.enum(['user','assistant']),
+  senderUserId: z.string().uuid().nullable(),
   digest: z.string().regex(/^[0-9a-f]{64}$/),
   source: z.object({workspaceId:z.string().uuid(),userId:z.string().uuid().nullable(),assistantId:z.string().uuid().nullable(),
     resourceKind:z.literal('session_message'),resourceId:z.string().uuid(),version:z.string().min(1),
     sensitivity:z.enum(['public','internal','confidential']),compartments:z.array(z.string()),projectIds:z.array(z.string().uuid())}).strict(),
 }).strict()
+export const recentTextSlots = 8
 const recentTextSelectionSchema = z.object({
-  messages: z.array(recentTextCandidateSchema).max(8),
+  messages: z.array(recentTextCandidateSchema).max(recentTextSlots),
   quote: recentTextCandidateSchema.nullable(),
 }).strict()
 
 export const recentTextDigest = "encode(sha256(convert_to(m.content::text,'UTF8')),'hex')"
-const recentTextSlots = 8
 export type TelegramTextWindow = Readonly<{ beforeSequence: number; quoteId?: string; includeUnaddressedDialogue?: boolean }>
 
 /** Resolve one original provider address in the exact session or return no
@@ -189,7 +190,11 @@ export async function selectVerifiedChannelRecentText(execution: ExecutionContex
 export async function selectVerifiedChannelRecentTextWindows(execution: ExecutionContext, windows: readonly TelegramTextWindow[],
   continuation?: TelegramKnowledgeGroup) {
   const binding = verifiedSelections.get(execution)
-  if (execution.lifecycle.channelType !== 'telegram' || !windows.length || windows.some(({beforeSequence}) =>
+  // Other verified messaging channels can read their own unquoted window
+  // only after ingress has bound the original record address and version.
+  const unboundChannel = execution.lifecycle.channelType !== 'telegram'
+    && (!binding || continuation !== undefined || windows.some(window => window.quoteId !== undefined))
+  if (unboundChannel || !windows.length || windows.some(({beforeSequence}) =>
     !Number.isSafeInteger(beforeSequence) || beforeSequence < 1 || beforeSequence > 2147483647)) {
     throw new DerivedScopeError('scope_source_changed')
   }
@@ -199,7 +204,7 @@ export async function selectVerifiedChannelRecentTextWindows(execution: Executio
   const throughSequences = windows.map(({beforeSequence}) => beforeSequence - 1)
   const quoteIds = windows.map(window => window.quoteId ?? null)
   const includeUnaddressed = windows.map(window => window.includeUnaddressedDialogue === true)
-  const selectionPayload = `jsonb_build_object('sequence',m.sequence_num,'role',m.role,'digest',${recentTextDigest},
+  const selectionPayload = `jsonb_build_object('sequence',m.sequence_num,'role',m.role,'senderUserId',m.sender_user_id,'digest',${recentTextDigest},
     'source',jsonb_build_object('workspaceId',m.workspace_id,'userId',m.user_id,'assistantId',m.assistant_id,
       'resourceKind','session_message','resourceId',m.id,'version',m.scope_version::text,'sensitivity',m.sensitivity,
       'compartments',m.compartments,'projectIds',m.project_ids))`

@@ -166,11 +166,24 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
   const dropBefore = useDroppable({ id: dropId(row.id, "before"), disabled: dropDisabled });
   const dropOnto = useDroppable({ id: dropId(row.id, "onto"), disabled: dropDisabled });
   const dropAfter = useDroppable({ id: dropId(row.id, "after"), disabled: dropDisabled });
+  // Both hit regions for a sibling gap draw at the following sibling's top.
+  // At the end of the list, draw below the entire last subtree.
+  const afterPrevious = previous && dropBefore.over?.id === dropId(previous.id, "after");
+  const insertionBefore = dropBefore.isOver || afterPrevious;
+  const insertionAfter = dropAfter.isOver && !next;
   const indent = depth * 12 + 4 + indentOffset;
   const indentStyle = { paddingLeft: indent };
 
   return (
-    <li>
+    <li className="relative">
+      {(insertionBefore || insertionAfter) && (
+        <span
+          aria-hidden
+          data-sidebar-page-insertion={insertionBefore ? "before" : "after"}
+          style={{ left: indent }}
+          className={`pointer-events-none absolute right-1 z-10 border-t-2 border-sidebar-foreground ${insertionBefore ? "top-0 -translate-y-1/2" : "bottom-0 translate-y-1/2"}`}
+        />
+      )}
       {/* Hover region spanning the row AND its prune caption, so moving the
           pointer down onto the clickable "Save page" affordance keeps the
           caption open instead of collapsing it (the `group/row` hover lives on
@@ -199,13 +212,6 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
         <div aria-hidden ref={dropBefore.setNodeRef} className="pointer-events-none absolute inset-x-0 -top-px bottom-[68%]" />
         <div aria-hidden ref={dropOnto.setNodeRef} className="pointer-events-none absolute inset-x-0 inset-y-[32%]" />
         <div aria-hidden ref={dropAfter.setNodeRef} className="pointer-events-none absolute inset-x-0 top-[68%] -bottom-px" />
-        {(dropBefore.isOver || dropAfter.isOver) && (
-          <span
-            aria-hidden
-            style={{ left: indent }}
-            className={`pointer-events-none absolute right-1 z-10 border-t-2 border-sidebar-foreground ${dropBefore.isOver ? "top-0" : "bottom-0"}`}
-          />
-        )}
         {/* Leading slot — an always-available disclosure toggle. It shows
             the page icon at rest and swaps to a chevron on hover / while
             expanded (Notion's icon↔chevron); the two overlap in a fixed box

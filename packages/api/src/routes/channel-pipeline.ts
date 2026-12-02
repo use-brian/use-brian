@@ -12,7 +12,7 @@ import { bindTelegramKnowledgeGroup, telegramKnowledgeGroup, telegramKnowledgeUs
 import { bindScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { resourceScopeKey } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { TurnCapabilityRequest } from '../turn/capabilities.js'
-import type { TelegramHistorySource } from '../turn/history.js'
+import { readAutomaticChannelDialogue, readRecentChannelText, readRecentTurnHistory, recentChannelTextSelectionsCurrent, type RecentChannelTextWitness, type TelegramHistorySource } from '../turn/history.js'
 import type { BoundTelegramHistorySelection, TurnRunPreparationInput } from '../turn/prepare.js'
 import { channelConnectorDisplayName } from '../db/channel-connector-provider.js'
 import { CapabilityCatalogUnavailableError } from '../mcp/discovery-diagnostics.js'
@@ -157,7 +157,7 @@ import type { ScopeEvidence } from '@use-brian/agent-runtime/security/context-sc
 import type { Tool, ToolResultMeta } from '@use-brian/agent-runtime/tools/types.js'
 
 import { mintActorMediaToken } from '../media-token.js'
-import { findUserById, getUserProfilesByIds } from '../db/users.js'
+import { findUserById, getConversationSpeakerNames } from '../db/users.js'
 import { type PublishSessionEvent, noopPublishSessionEvent } from '../session-event-port.js'
 import {
   createTurnStreamPublisher,
@@ -2566,6 +2566,17 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   // Further discovery can run tools through preflight after history is ready.
   let discoveryHistoryPrepared = false
   // The owner invokes this only for an actual main-model discovery tool call.
+  const unnamedSpeakers = new Map<string, string>()
+  const speakerLabels = isGroupChat && !privateRecording ? async (ids: readonly string[]) => {
+    const senderIds = [...new Set(ids)]
+    const names = roomShape.attributeSenders ? await getConversationSpeakerNames(senderIds) : undefined
+    return new Map(senderIds.map(id => {
+      const label = roomSpeakerLabel(names?.get(id), id === userId ? actorDisplayName : null)
+      if (label) return [id, label]
+      if (!unnamedSpeakers.has(id)) unnamedSpeakers.set(id, `Participant ${unnamedSpeakers.size + 1}`)
+      return [id, unnamedSpeakers.get(id)!]
+    }))
+  } : undefined
   const discoverContext = () => timing.time('context_discovery', async () => {
     const { backgroundLlmRuntime, backgroundProvider, backgroundLaneModel, backgroundUsageAttribution } = await getBackground()
     // D16: a room is hydrated once from what the provider still shows.
@@ -2678,15 +2689,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     // A room labels each speaker at assembly (members by name, guests by
     // handle, D1), the same seam web rooms use; stored content stays clean.
     let roomSenderNames: Map<string, string> | undefined
-    if (roomShape.attributeSenders && !privateRecording) {
+    if (roomShape.attributeSenders && speakerLabels) {
       try {
-        const senderIds = [...new Set(dbMessages.map((m) => m.senderUserId).filter((id): id is string => Boolean(id)))]
-        const profiles = senderIds.length ? await getUserProfilesByIds(senderIds) : new Map<string, { name: string | null }>()
-        roomSenderNames = new Map()
-        for (const id of senderIds) {
-          const label = roomSpeakerLabel(profiles.get(id)?.name, id === userId ? actorDisplayName : null)
-          if (label) roomSenderNames.set(id, label)
-        }
+        const senderIds = dbMessages.flatMap(row => row.senderUserId ? [row.senderUserId] : [])
+        roomSenderNames = await speakerLabels(senderIds)
       } catch (err) {
         console.warn(`[${channelType}] room speaker lookup failed; turns stay unlabelled:`, err)
       }
@@ -3302,27 +3308,28 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const assertCatalogSpeakerCurrent = catalogSpeakerLink && (async () => {
       if (!await catalogSpeakerLink()) throw new AuthorityChangedError()
     })
+    let historySource: TelegramHistorySource
+    if (privateRecording) {
+      historySource = { kind: 'unavailable' }
+    } else if (nativeTranscriptAuthority) {
+      historySource = { kind: 'native', authority: nativeTranscriptAuthority, speakerLabels,
+        groupCredential: telegramKnowledgeGroup(executionContext) }
+    } else {
+      historySource = {
+        kind: 'stored', sessionId: session.id, speakerLabels,
+        assertCurrent: () => authority.assertCurrent(),
+        project: rows => filterHistoryForAudience(rows, true),
+        sources: rows => rows.filter(row => countsAsGroupAudienceEvidence(row, isGroupChat)).flatMap(boundScopeSources),
+      }
+    }
     let telegramHistory: TurnRunPreparationInput['telegramHistory']
     if (channelType === 'telegram') {
       const topicMarker = (replyRaw as { reply_to_message?: { forum_topic_created?: unknown } } | null | undefined)
         ?.reply_to_message?.forum_topic_created
-      let source: TelegramHistorySource
-      if (privateRecording) {
-        source = { kind: 'unavailable' }
-      } else if (nativeTranscriptAuthority) {
-        source = { kind: 'native', authority: nativeTranscriptAuthority, groupCredential: telegramKnowledgeGroup(executionContext) }
-      } else {
-        source = {
-          kind: 'stored', sessionId: session.id,
-          assertCurrent: () => authority.assertCurrent(),
-          project: rows => filterHistoryForAudience(rows, true),
-          sources: rows => rows.filter(row => countsAsGroupAudienceEvidence(row, isGroupChat)).flatMap(boundScopeSources),
-        }
-      }
       const isSameRecipientDirect = !isGroupChat && !room && session.userId === userId
         && turnPolicy.deliveryCeiling.recipientType === 'individual'
       telegramHistory = {
-        source: { ...source, linkedSpeaker: historyRecipientCurrent ? {
+        source: { ...historySource, linkedSpeaker: historyRecipientCurrent ? {
           isCurrent: historyRecipientCurrent, isRecipient: isSameRecipientDirect && isIdentified,
         } : undefined },
         window: {
@@ -3346,6 +3353,29 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     await turnOwner.prepareRun({
       systemPrompt: initialPrompt.stablePrompt,
       messages: [currentMessage],
+      recentConversation: channelType === 'telegram' || privateRecording || userMessageRow.sequenceNum === 1 ? undefined : async () => {
+        if (nativeTranscriptAuthority && !recordEnvelope) {
+          const rows = await readRecentTurnHistory(session.id, userMessageRow.sequenceNum, { native: nativeTranscriptAuthority, addressedOnly: isGroupChat })
+          const visible = rows.filter(row => !isGroupChat || row.channelMessageId !== null)
+          if (!speakerLabels) return visible
+          const labels = await speakerLabels(visible.flatMap(row => row.role === 'user' && row.senderUserId ? [row.senderUserId] : []))
+          return visible.map(row => row.role === 'assistant' ? row : bindScopeSources<Message>({
+            role: row.role, content: `[${row.senderUserId && labels.get(row.senderUserId) || 'Participant'}] ${row.content[0]!.text}`,
+          }, boundScopeSources(row)))
+        }
+        const witnesses: RecentChannelTextWitness[] = []
+        const dialogue = await readAutomaticChannelDialogue(userMessageRow.sequenceNum, async beforeSequence => {
+          const window = { beforeSequence, includeUnaddressedDialogue: !isGroupChat }
+          const selection = await readRecentChannelText(historySource, window, abortController.signal, false)
+          if (!selection.available) return { selection }
+          witnesses.push(selection.witness)
+          return { selection, nextCursor: selection.nextBeforeSequence }
+        })
+        if (dialogue.length) retainInitialReadEvidence(executionContext, 'channel:recent-dialogue', async () => {
+          if (!await recentChannelTextSelectionsCurrent(historySource, witnesses, false)) throw new AuthorityChangedError(false)
+        })
+        return dialogue
+      },
       candidateTools: senderIsWorkspaceMember && !isolatedAudience ? tools : new Map(),
       conversationReference,
       trustedContributions: [{ name: 'runtime', content: runtimeSystemContext }],

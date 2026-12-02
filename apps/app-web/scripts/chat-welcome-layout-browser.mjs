@@ -1,4 +1,4 @@
-/** Real-browser regression for [COMP:app-web/chat-responsive-controls].
+/** Real-browser regression for [COMP:app-web/chat-location] and [COMP:app-web/chat-responsive-controls].
  * Run against the local rig: node scripts/chat-welcome-layout-browser.mjs
  * Requires agent-browser on PATH. Drafts only; never submits a model turn.
  */
@@ -30,33 +30,60 @@ export function verifyChatWelcomeLayout() {
     const icon = document.querySelector('[data-chat-welcome-icon]');
     const heading = document.querySelector('[data-chat-greeting] h2');
     const rect = el => { const r = el.getBoundingClientRect(); return { top:r.top, bottom:r.bottom, height:r.height, left:r.left, right:r.right }; };
+    const typography = (el, pseudo) => {
+      const { fontSize, lineHeight } = getComputedStyle(el, pseudo);
+      return [fontSize, lineHeight];
+    };
     return { field:rect(field), composer:rect(composer), welcome:rect(welcome), icon:rect(icon), heading:rect(heading),
+      typography: {
+        input: typography(field),
+        placeholder: typography(field, '::placeholder'),
+        highlight: typography(composer.querySelector('[data-testid="chat-composer-highlight"]')),
+      },
       value:field.value, sameInput:window.__welcomeLayoutInput === field, scrollHeight:field.scrollHeight, clientHeight:field.clientHeight,
       viewport:innerHeight, overflow:document.documentElement.scrollWidth > innerWidth,
       iconLoaded:icon instanceof SVGElement && icon.querySelectorAll('rect').length > 0,
+      iconHeight:Number.parseFloat(getComputedStyle(icon).height),
       animation:getComputedStyle(icon).animationName,
       decorative:icon.getAttribute('aria-hidden') === 'true' && icon.getAttribute('focusable') === 'false' };
   })()`);
+  function assertTypography(sample, fontSize, lineHeight) {
+    for (const [part, size] of Object.entries(sample.typography)) {
+      assert.deepEqual(size, [fontSize, lineHeight], `Composer ${part} should use ${fontSize}/${lineHeight}`);
+    }
+  }
 
   browser('open', `${baseUrl}/api/auth/dev-login`);
+  browser('wait', '--url', '**/w/**');
   const location = browser('get', 'url').trim();
   const workspace = new URL(location).pathname.match(/^\/w\/([^/]+)/)?.[1];
   assert.ok(workspace, 'Local dev login must resolve a workspace');
-  browser('open', `${baseUrl}/w/${workspace}/chat`);
-  // Wait for the hydrated top bar before clicking through a cold route load.
-  browser('wait', 'button[aria-label="New chat"]');
-  // A rig may remember an earlier thread; explicitly start a fresh draft.
-  browser('find', 'role', 'button', 'click', '--name', 'New chat', '--exact');
+  const workspaceUrl = `${baseUrl}/w/${workspace}`;
+  const unavailableChat = '00000000-0000-4000-8000-000000000001';
+  const accessError = "This chat's history is unavailable with your current access.";
+  browser('open', `${workspaceUrl}/chat?s=${unavailableChat}`);
+  browser('wait', '--text', accessError);
+
+  function openWorkspaceWithOldSelection() {
+    const key = JSON.stringify(`sidan:chat-location:${workspace}`);
+    const value = JSON.stringify(JSON.stringify({ v: 'personal', s: unavailableChat }));
+    evaluate(`localStorage.setItem(${key}, ${value}); true`);
+    browser('open', workspaceUrl);
+    browser('wait', '[data-chat-welcome-icon] rect');
+    assert.equal(browser('get', 'url').trim(), `${workspaceUrl}/chat`);
+    assert.equal(evaluate(`document.body.innerText.includes(${JSON.stringify(accessError)})`), false);
+  }
   browser('set', 'viewport', '1440', '1000');
+  openWorkspaceWithOldSelection();
   browser('wait', '[data-chat-welcome-composer] textarea');
-  browser('wait', '[data-chat-welcome-icon] rect');
   evaluate('window.__welcomeLayoutInput = document.querySelector("[data-chat-welcome-composer] textarea"); true');
   const empty = measure();
+  assertTypography(empty, '14px', '20px');
   assert.equal(evaluate('document.querySelector("[data-chat-work-entry]") !== null'), false, 'Fresh Chat must not render the retired work disclosure');
   assert.ok(empty.welcome.bottom <= empty.viewport && empty.welcome.bottom >= empty.viewport - 80, 'Welcome composer must dock near the bottom');
   assert.ok(empty.icon.bottom < empty.heading.top && empty.heading.bottom < empty.composer.top, 'Brian icon must be above the question and composer');
   assert.ok(empty.iconLoaded && empty.decorative, 'Use the decorative Brian pixel mascot');
-  assert.equal(empty.icon.height, 76, 'Wide panes give Brian more presence');
+  assert.equal(empty.iconHeight, 76, 'Wide panes give Brian more presence');
   browser('screenshot', `${output}/desktop.png`);
 
   const draft = Array.from({ length: 8 }, (_, index) => `Step ${index + 1}: describe a fictional release task.`).join('\n');
@@ -74,8 +101,9 @@ export function verifyChatWelcomeLayout() {
 
   browser('set', 'viewport', '390', '844');
   const phone = measure();
+  assertTypography(phone, '16px', '24px');
   assert.ok(phone.sameInput && phone.value === draft, 'Resize must preserve the input and its draft');
-  assert.equal(phone.icon.height, 58, 'Narrow panes keep Brian compact');
+  assert.equal(phone.iconHeight, 58, 'Narrow panes keep Brian compact');
   assert.ok(!phone.overflow && phone.composer.bottom <= phone.viewport, 'Phone composer must fit the viewport');
   assert.ok(phone.welcome.bottom >= phone.viewport - 40, 'Phone composer must remain at the bottom');
   browser('screenshot', `${output}/phone-draft.png`);
@@ -85,6 +113,8 @@ export function verifyChatWelcomeLayout() {
   const cleared = measure();
   assert.ok(cleared.sameInput && cleared.field.height < phone.field.height, 'Clearing must shrink the same field');
   browser('screenshot', `${output}/phone.png`);
+  openWorkspaceWithOldSelection();
+  assert.ok(measure().composer.bottom <= 844, 'Workspace entry must show the composer on a phone');
   browser('set', 'viewport', '844', '390');
   assert.ok(evaluate('getComputedStyle(document.querySelector("[data-chat-greeting]")).display === "none"'), 'Short windows must prioritize the composer');
   assert.ok(measure().composer.bottom <= 390, 'Landscape composer must remain reachable');

@@ -189,10 +189,6 @@
     border-radius: 16px;
     box-shadow: 0 1px 3px rgb(0 0 0 / 4%);
   }
-  .composerFrame textarea::placeholder {
-    font-size: 16px;
-    line-height: 24px;
-  }
   .welcomeComposer [data-chat-scope-band] { padding-bottom: 4px; }
   .welcomeComposer [data-chat-context-summary] > svg { width: 14px; height: 14px; }
 }

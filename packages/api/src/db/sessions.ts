@@ -1169,6 +1169,8 @@ export async function getSessionMessages(
     limit?: number
     afterSequence?: number
     fromSequence?: number | null
+    /** Inclusive last row for a fixed history window before the current input. */
+    throughSequence?: number
     /** Fixed prior dialogue window and optional exact Telegram reply address. */
     telegramTextWindow?: TelegramTextWindow & { firstSequence: number }
     /**
@@ -1243,6 +1245,12 @@ export async function getSessionMessages(
     paramIdx += 4
   }
 
+  let through = 'NULL'
+  if (opts?.throughSequence !== undefined) {
+    through = `$${paramIdx++}`
+    values.push(opts.throughSequence)
+    conditions.push(`sequence_num <= ${through}`)
+  }
   const limitClause = opts?.limit ? `LIMIT $${paramIdx}` : ''
   if (opts?.limit) values.push(opts.limit)
   let relation = 'session_messages'
@@ -1255,7 +1263,7 @@ export async function getSessionMessages(
     relation = 'public_record_history'
     cte = `WITH public_record_history AS MATERIALIZED (
       SELECT message.* FROM public.public_conversation_session_current(${markers.join(',')}) envelope
-      CROSS JOIN LATERAL public.conversation_record_rows(envelope,$${values.length + 1},NULL,false,envelope.starter_user_id,false) message
+      CROSS JOIN LATERAL public.conversation_record_rows(envelope,$${values.length + 1},${through},false,envelope.starter_user_id,false) message
     )`
     values.push(Math.max(0, opts.fromSequence == null ? 0 : opts.fromSequence - 1, opts.afterSequence ?? 0))
   }

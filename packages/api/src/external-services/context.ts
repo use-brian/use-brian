@@ -27,12 +27,14 @@ export interface ExternalServiceContext extends ExternalServiceAccess {
   authorizationId: string
   scope: 'read' | 'read_write'
   revision: string
+  identity?: { displayName: string }
 }
 /** Authentication/permission metadata only; no business payload on the system pool. */
-export async function loadExternalServiceAccessSystem(workspaceId: string, userId: string): Promise<ExternalServiceAccess | null> {
-  const member = (await query<{role:string;departmentV2:boolean;shared:boolean}>(`SELECT m.role,w.department_read_v2 AS "departmentV2",w.project_shared_spaces AS shared
+async function loadExternalServicePrincipal(workspaceId: string, userId: string, includeIdentity = false) {
+  const member = (await query<{role:string;departmentV2:boolean;shared:boolean;name:string|null}>(`SELECT m.role,w.department_read_v2 AS "departmentV2",w.project_shared_spaces AS shared,
+    CASE WHEN $3::boolean THEN u.name END AS name
     FROM workspace_members m JOIN workspaces w ON w.id=m.workspace_id JOIN users u ON u.id=m.user_id AND u.auth_provider<>'channel'
-    WHERE m.workspace_id=$1 AND m.user_id=$2`,[workspaceId,userId])).rows[0]
+    WHERE m.workspace_id=$1 AND m.user_id=$2`,[workspaceId,userId,includeIdentity])).rows[0]
   // Service context is defined against the canonical department model, never a role-expanded approximation.
   if (!member?.departmentV2) return null
   const input = { workspaceId,userId,assistantId:null }
@@ -49,10 +51,14 @@ export async function loadExternalServiceAccessSystem(workspaceId: string, userI
     [workspaceId,userId,member.shared,JSON.stringify(departmentRead.projects??{}),['owner','admin'].includes(member.role)])).rows[0]
   const projects=(await query<{id:string;name:string}>(`SELECT id,name FROM workspace_projects
     WHERE workspace_id=$1 AND status='active' AND ($2::text[] IS NULL OR id::text=ANY($2::text[])) ORDER BY id`,[workspaceId,reach.projectIds])).rows
-  return {workspaceId,userId,departmentNames:Object.fromEntries(departments.map(d=>[d.id,d.name])),projectNames:Object.fromEntries(projects.map(p=>[p.id,p.name])),role:member.role,clearance:departmentRead.base,departmentRead,departmentCompartments:Object.fromEntries(departments.map(d=>[d.id,d.compartment])),
+  const access: ExternalServiceAccess = {workspaceId,userId,departmentNames:Object.fromEntries(departments.map(d=>[d.id,d.name])),projectNames:Object.fromEntries(projects.map(p=>[p.id,p.name])),role:member.role,clearance:departmentRead.base,departmentRead,departmentCompartments:Object.fromEntries(departments.map(d=>[d.id,d.compartment])),
     compartments:reach.compartments?.sort()??null,mutationCompartments:reach.mutationCompartments?.sort()??null,projectIds:reach.projectIds?.sort()??null,projectMode:member.shared?'shared':'legacy'}
+  return { access, displayName: member.name?.trim() }
 }
-export async function authenticateExternalService(token: string, serviceId: string): Promise<ExternalServiceContext | null> {
+export async function loadExternalServiceAccessSystem(workspaceId: string, userId: string): Promise<ExternalServiceAccess | null> {
+  return (await loadExternalServicePrincipal(workspaceId,userId))?.access ?? null
+}
+export async function authenticateExternalService(token: string, serviceId: string, { includeIdentity = false }: { includeIdentity?: boolean } = {}): Promise<ExternalServiceContext | null> {
   if (token.length>128 || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(serviceId)) return null
   const parsed=parseOAuthBearerToken(token,'oat')
   if (!parsed || !/^[A-Za-z0-9_-]{43}$/.test(parsed.secret)) return null
@@ -60,10 +66,12 @@ export async function authenticateExternalService(token: string, serviceId: stri
   const row=await store.getByIdSystem(parsed.id)
   if (!row?.accessTokenHash || row.revokedAt || !row.accessTokenExpiresAt || row.accessTokenExpiresAt.getTime()<=Date.now()) return null
   try { if (!await verifySecret(parsed.secret,row.accessTokenHash)) return null } catch { return null }
-  const access=await loadExternalServiceAccessSystem(row.workspaceId,row.userId)
-  if (!access) return null
+  const principal=await loadExternalServicePrincipal(row.workspaceId,row.userId,includeIdentity)
+  if (!principal) return null
   const fresh=await store.getByIdSystem(parsed.id)
   if (!fresh || fresh.revokedAt || fresh.accessTokenHash!==row.accessTokenHash || !fresh.accessTokenExpiresAt || fresh.accessTokenExpiresAt.getTime()<=Date.now()) return null
+  const { access, displayName } = principal
   const context={version:1 as const,serviceId,authorizationId:row.id,scope:row.scope,...access}
-  return {...context,revision:createHash('sha256').update(JSON.stringify(context)).digest('hex')}
+  return {...context,revision:createHash('sha256').update(JSON.stringify(context)).digest('hex'),
+    ...(displayName && displayName.length <= 256 ? { identity: { displayName } } : {})}
 }

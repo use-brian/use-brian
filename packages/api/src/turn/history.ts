@@ -12,10 +12,11 @@
  * docs/architecture/context-engine/session-messages.md "Turn history
  * acquisition belongs to the turn owner". [COMP:api/turn-kernel]
  */
+import type { Message } from '@use-brian/agent-runtime/providers/types.js'
 import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import type { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { getSessionMessages, isExactTelegramHistoryQuote, type SessionMessage } from '../db/sessions.js'
-import type { ConversationFrame } from '../db/conversation-store.js'
+import { readRecentAdmittedSessionDialogue, type ConversationFrame } from '../db/conversation-store.js'
 import { readAttendedSessionHistory, type PreparedAttendedSessionHistory } from '../routes/attended-session-context.js'
 import { noteAutomaticScopeEvidence } from '../context-scope/resolve-turn-scope.js'
 import {tryReadTurnConversationRecord} from '../context-scope/conversation-record-admission.js'
@@ -28,10 +29,12 @@ import {DerivedScopeError} from '@use-brian/agent-runtime/security/derived-scope
 import {conversationRecordSelectedRow} from '../db/conversation-record.js'
 import type { PublicTurnConversationBinding } from '../db/public-conversation.js'
 import type {ScopeSource} from '@use-brian/agent-runtime/security/derived-scope.js'
-import {boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
+import {bindScopeSources,boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
 import {readRetainedContextFrame} from '../db/session-context-revisions.js'
+import { clipRecent, recentDialogueLimit, recentDialogueScanLimit } from './recent-dialogue.js'
 import {privateHistoryText} from '../db/session-legacy-history.js'
-import {previousRecentTextBoundary,recentTextDigest,selectVerifiedChannelRecentText,selectVerifiedChannelRecentTextWindows,type TelegramTextWindow} from '../db/verified-channel-record.js'
+import {privateTranscriptText, readPrivateTranscript} from '../db/private-transcript.js'
+import {previousRecentTextBoundary,recentTextSlots,recentTextDigest,selectVerifiedChannelRecentText,selectVerifiedChannelRecentTextWindows,type TelegramTextWindow} from '../db/verified-channel-record.js'
 import {assertScopeEvidenceFitsCeiling,scopeEvidenceFailureOf} from '../context-scope/caller-evidence.js'
 import {isAudienceScopeRestriction} from '../context-scope/delivery-failure.js'
 
@@ -42,6 +45,7 @@ export type TurnHistoryReaders = {
   /** Stored transcript read for non-native lanes; held rows are always excluded. */
   stored(sessionId: string, options: {
     fromSequence?: number | null
+    throughSequence?: number
     publicConversation?: PublicTurnConversationBinding
     telegramTextWindow?: TelegramTextWindow & { firstSequence: number }
   }): Promise<SessionMessage[]>
@@ -66,7 +70,7 @@ export type TurnHistoryRequest = {
   native: SessionContextAuthority | null
   /** First retained sequence (compaction boundary); `null` reads the whole transcript. */
   fromSequence?: number | null
-  /** Native only: the highest sequence to read. */
+  /** Inclusive highest sequence to read. */
   throughSequence?: number
   /** Native only: the topic classifier's captured read continuation. */
   classified?: { readHistory(authority: SessionContextAuthority, fromSequence?: number | null): Promise<PreparedAttendedSessionHistory> }
@@ -127,12 +131,62 @@ export function captureTurnHistory(sessionId: string, input: TurnHistoryRequest)
     }
     const stored = await port.stored(sessionId, {
       ...('fromSequence' in request ? { fromSequence: request.fromSequence } : {}),
+      ...(request.throughSequence !== undefined ? { throughSequence: request.throughSequence } : {}),
       ...(request.publicConversation ? { publicConversation: request.publicConversation } : {}),
     })
     const messages = request.projectStored ? await request.projectStored(stored) : stored
     if (request.evidence) noteAutomaticScopeEvidence(request.evidence, messages)
     return Object.freeze({ messages, source: 'stored' as const })
   }
+}
+
+type RecentTurnMessage = SessionMessage & { role: 'user' | 'assistant'; content: { type: 'text'; text: string }[] }
+
+type RecentHistoryInput = Pick<TurnHistoryRequest, 'native' | 'publicConversation' | 'evidence' | 'projectStored'> & { addressedOnly?: boolean }
+
+async function readRecentHistoryPage(sessionId: string, fromSequence: number, throughSequence: number, input: RecentHistoryInput) {
+  if (!input.native) {
+    const rows = await readers.stored(sessionId, {
+      fromSequence, throughSequence, ...(input.publicConversation ? { publicConversation: input.publicConversation } : {}),
+    })
+    return input.projectStored ? input.projectStored(rows) : rows
+  }
+  const record = await tryReadTurnConversationRecord(input.native.execution, fromSequence, throughSequence, 0)
+  if (record) return record.rows
+  // The transcript reader records a page receipt, even on an empty page.
+  // Each visible row carries that same receipt. Enroll only selected rows in
+  // the turn after the bounded search has finished.
+  const privateAuthority = { execution: input.native.execution, accumulator: new EvidenceAccumulator() }
+  return await readPrivateTranscript(privateAuthority, sessionId, throughSequence, { fromSequence })
+    ?? readRecentAdmittedSessionDialogue(input.native, sessionId, fromSequence, throughSequence, input.addressedOnly)
+}
+
+/** Search backwards under the original transcript authority; present the
+ * newest eligible dialogue in chronological order. Discovery keeps its
+ * independent full-history port. */
+export async function readRecentTurnHistory(sessionId: string, beforeSequence: number, input: RecentHistoryInput): Promise<RecentTurnMessage[]> {
+  if (!Number.isSafeInteger(beforeSequence) || beforeSequence < 1 || input.native && input.native.execution.lifecycle.sessionId !== sessionId
+    || input.publicConversation && input.publicConversation.sessionId !== sessionId) throw new DerivedScopeError('scope_evidence_missing')
+  const oldest = Math.max(1, beforeSequence - recentDialogueScanLimit)
+  const recent: RecentTurnMessage[] = []
+  let end = beforeSequence
+  while (end > oldest && recent.length < recentDialogueLimit) {
+    const start = Math.max(oldest, previousRecentTextBoundary(end) ?? 1)
+    const page = await readRecentHistoryPage(sessionId, start, end - 1, input)
+    const visible = page.flatMap<RecentTurnMessage>(row => {
+      if (row.sessionId !== sessionId || input.addressedOnly && !row.channelMessageId || row.sequenceNum < start || row.sequenceNum >= end
+        || (row.role !== 'user' && row.role !== 'assistant')) return []
+      if (Array.isArray(row.content) && row.content.some(block =>
+        block?.type === 'tool_use' || block?.type === 'tool_result' || block?.type === 'host_observation')) return []
+      const text = privateTranscriptText(row.content, row.role)
+      return text ? [bindScopeSources<RecentTurnMessage>({ ...row, role: row.role, content: [{ type: 'text', text }] }, boundScopeSources(row))] : []
+    })
+    recent.unshift(...visible.slice(-(recentDialogueLimit - recent.length)))
+    end = start
+  }
+  const evidence = input.native?.accumulator ?? input.evidence
+  if (evidence) noteAutomaticScopeEvidence(evidence, recent)
+  return recent
 }
 
 type StoredTelegramHistorySource = {
@@ -147,7 +201,10 @@ export type TelegramHistorySource = (
   | { kind: 'native'; authority: SessionContextAuthority; groupCredential?: TelegramKnowledgeGroup }
   | StoredTelegramHistorySource
   | { kind: 'unavailable' }
-) & { linkedSpeaker?: { isCurrent(): Promise<boolean>; isRecipient: boolean } }
+) & {
+  linkedSpeaker?: { isCurrent(): Promise<boolean>; isRecipient: boolean }
+  speakerLabels?(senderIds: readonly string[]): Promise<ReadonlyMap<string, string>>
+}
 
 async function verifyHistorySpeaker(source: TelegramHistorySource) {
   if (source.linkedSpeaker && !await source.linkedSpeaker.isCurrent()) throw new AuthorityChangedError(false)
@@ -155,15 +212,18 @@ async function verifyHistorySpeaker(source: TelegramHistorySource) {
 
 export type RecentChannelTextWitness = Readonly<{ window: TelegramTextWindow; fingerprint: string }>
 type TranscriptText = { role: 'user' | 'assistant'; text: string }
+type AuthoredText = TranscriptText & { senderUserId: string | null; sources: ScopeSource[] }
+async function labelChannelDialogue(rows: AuthoredText[], source: TelegramHistorySource) {
+  const authors = [...new Set(rows.flatMap(row => row.role === 'user' && row.senderUserId ? [row.senderUserId] : []))]
+  const labels = authors.length ? await source.speakerLabels?.(authors) : undefined
+  return rows.map(({ role, text, senderUserId, sources }) => bindScopeSources({
+    role, text,
+    ...(source.speakerLabels && role === 'user' ? { speakerLabel: (senderUserId && labels?.get(senderUserId)) || 'Participant' } : {}),
+  }, sources))
+}
 type TranscriptQuote = ({ status: 'available' } & TranscriptText) | { status: 'unavailable' }
 
 const unavailableQuote = { status: 'unavailable' } as const
-
-function clipRecent(text: string): string {
-  if (text.length <= 1000) return text
-  const characters = Array.from(text)
-  return characters.length > 1000 ? characters.slice(0, 1000).join('') + '…' : text
-}
 
 async function readStoredTelegramText(source: StoredTelegramHistorySource, window: TelegramTextWindow) {
   const firstSequence = previousRecentTextBoundary(window.beforeSequence) ?? 1
@@ -182,10 +242,10 @@ async function readStoredTelegramText(source: StoredTelegramHistorySource, windo
   const matchedQuote = dialogue.find(({ row }) => isExactTelegramHistoryQuote(row))
   const quote = buildTranscriptQuote(window, matchedQuote)
   const messages = dialogue.filter(({ row }) => row.sequenceNum >= firstSequence)
-    .map(({ role, text }) => ({ role, text: clipRecent(text) }))
+    .map(({ role, text, row }) => ({ role, text: clipRecent(text), senderUserId: row.senderUserId, sources: source.sources([row]) }))
   const roots = dialogue.map(({ row }) => row)
   const fingerprint = JSON.stringify(dialogue.map(({ row, role, text }) =>
-    [row.id, row.channelMessageId, row.sequenceNum, role, text, row === matchedQuote?.row, boundScopeSources(row)]))
+    [row.id, row.channelMessageId, row.sequenceNum, row.senderUserId, role, text, row === matchedQuote?.row, boundScopeSources(row)]))
   return { messages, quote, sources: source.sources(roots), fingerprint }
 }
 
@@ -243,7 +303,7 @@ export async function readRecentChannelText(source: TelegramHistorySource, windo
     const { messages, quote, sources, fingerprint } = await readStoredTelegramText(source, window)
     await source.assertCurrent()
     signal.throwIfAborted()
-    return { available: true as const, messages, quote, sources, witness: { window, fingerprint }, nextBeforeSequence,
+    return { available: true as const, messages: await labelChannelDialogue(messages, source), quote, sources, witness: { window, fingerprint }, nextBeforeSequence,
       verifiedReference: quote?.status === 'available' && source.linkedSpeaker?.isRecipient === true }
   }
   const { authority } = source
@@ -279,10 +339,31 @@ export async function readRecentChannelText(source: TelegramHistorySource, windo
   signal.throwIfAborted()
   const messages = selection.messages.flatMap(candidate => {
     const entry = entries.get(candidate.source.resourceId)
-    return entry ? [{ role: entry.role, text: clipRecent(entry.text) }] : []
+    return entry ? [{ role: entry.role, text: clipRecent(entry.text), senderUserId: candidate.senderUserId, sources: [candidate.source] }] : []
   })
   const quoted = selection.quote ? entries.get(selection.quote.source.resourceId) : undefined
   const quote = buildTranscriptQuote(window, quoted)
-  return { available: true as const, messages, quote, sources, witness, nextBeforeSequence,
+  return { available: true as const, messages: await labelChannelDialogue(messages, source), quote, sources, witness, nextBeforeSequence,
     verifiedReference: quote?.status === 'available' && (source.linkedSpeaker?.isRecipient === true || !!continuation) }
+}
+
+/** Walk fixed-size authorized pages, keeping original dialogue roles and enrolling
+ * only the rows that fit the automatic excerpt. Explicit page contents stay intact. */
+export async function readAutomaticChannelDialogue<Cursor>(
+  firstCursor: Cursor,
+  readPage: (cursor: Cursor) => Promise<{ selection: Awaited<ReturnType<typeof readRecentChannelText>>; nextCursor?: Cursor }>,
+): Promise<Message[]> {
+  const messages: Message[] = []
+  let cursor = firstCursor
+  for (let scanned = 0; scanned < recentDialogueScanLimit; scanned += recentTextSlots) {
+    const { selection, nextCursor } = await readPage(cursor)
+    if (!selection.available) break
+    const selected = selection.messages.slice(-(recentDialogueLimit - messages.length))
+    messages.unshift(...selected.map(message => bindScopeSources<Message>({
+      role: message.role, content: message.speakerLabel ? `[${message.speakerLabel}] ${message.text}` : message.text,
+    }, boundScopeSources(message))))
+    if (messages.length === recentDialogueLimit || nextCursor === undefined) break
+    cursor = nextCursor
+  }
+  return messages
 }

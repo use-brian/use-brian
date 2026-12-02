@@ -35,6 +35,7 @@ import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-sco
 import { query, queryWithRLS } from './client.js'
 import { findOrCreateSession, addSessionMessage, getSessionMessages } from './sessions.js'
 import { readAdmittedSessionQuery } from './conversation-store.js'
+import { inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { pageVisitorConversationsActive, readPageConversationRows } from './conversation-visibility.js'
 
 /** The channel_type that marks a session as a comment thread's transcript.
@@ -478,6 +479,7 @@ export function createDbCommentThreadStore(): CommentThreadStore {
       userId: string,
       threadId: string,
       authority?: SessionContextAuthority,
+      recent?: { beforeSequence: number },
     ): Promise<CommentMessage[] | null> {
       // RLS gate: only resolves for a thread on a page the user can access.
       const t = await queryWithRLS<{ sessionId: string }>(
@@ -493,16 +495,19 @@ export function createDbCommentThreadStore(): CommentThreadStore {
       // human/assistant comments — system/tool rows aren't part of the thread.
       if (authority && (authority.execution.security.access.userId !== userId
         || authority.execution.lifecycle.sessionId !== sessionId)) throw new DerivedScopeError('scope_source_changed')
-      const through = authority ? (await query<{ sequence: number }>(
+      if (recent && !authority) throw new DerivedScopeError('scope_evidence_missing')
+      const through = authority && !recent ? (await query<{ sequence: number }>(
         'SELECT coalesce(max(sequence_num),0)::int AS sequence FROM session_messages WHERE workspace_id=$1 AND session_id=$2',
         [authority.execution.security.access.workspaceId,sessionId])).rows[0].sequence : 0
       // Shared model input uses the canonical source-admitting reader. Its
       // accumulator retains ancestry before plain comment bodies are returned.
-      const rows = authority ? (await readAdmittedSessionQuery({ sessionId,throughSequence:through,authority })).history
+      const rows = recent && authority
+        ? await (await import('../turn/history.js')).readRecentTurnHistory(sessionId, recent.beforeSequence, { native: authority, evidence: authority.accumulator })
+        : authority ? (await readAdmittedSessionQuery({ sessionId,throughSequence:through,authority })).history
         : await getSessionMessages(sessionId)
       return rows
         .filter((m) => m.role === 'user' || m.role === 'assistant')
-        .map((m) => ({
+        .map((m) => inheritScopeSources({
           id: m.id,
           threadId,
           role: m.role === 'assistant' ? ('assistant' as const) : ('user' as const),
@@ -510,7 +515,7 @@ export function createDbCommentThreadStore(): CommentThreadStore {
           senderUserId: m.senderUserId ?? null,
           createdAt:
             m.createdAt instanceof Date ? m.createdAt.toISOString() : String(m.createdAt),
-        }))
+        }, m))
     },
 
     async listEmptyThreadIdsForPage(userId: string, pageId: string): Promise<string[]> {

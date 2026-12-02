@@ -21,7 +21,7 @@ import {authSessionStore} from '../db/auth-session-store.js'
 import {admitModelInput} from '../context-scope/admission.js'
 import { assembleTurnPublication } from '../turn/publication.js'
 import {createBufferedWebPublication} from '../db/conversation-publication-recovery.js'
-import type { CapturedTurnHistory } from '../turn/history.js'
+import { readRecentTurnHistory, type CapturedTurnHistory } from '../turn/history.js'
 import { createAttendedDeliveryAudienceAuthorizer } from '../context-scope/attended-audience.js'
 import { bindScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { runTurnSessionStateDiff } from '../turn/session-state.js'
@@ -48,7 +48,7 @@ import { createHash } from 'node:crypto'
 import { renderSystemContext } from '@use-brian/agent-runtime/providers/system-context.js'
 import { Router } from 'express'
 import { z } from 'zod'
-import { getDefaultAssistant, getUserAssistant, getWorkspacePrimaryAssistant, getUserProfilesByIds, readAttendedChatIdentity, updateUserLastSeenTz, resolveAssistantAccess } from '../db/users.js'
+import { getDefaultAssistant, getUserAssistant, getWorkspacePrimaryAssistant, getConversationSpeakerNames, readAttendedChatIdentity, updateUserLastSeenTz, resolveAssistantAccess } from '../db/users.js'
 import { ConversationVisibilityError, conversationReadersActive, promoteNativeConversationLegacyHistory, readConversationMemberTiers, readConversationVisibility } from '../db/conversation-visibility.js'
 import { charterNeedsIntake, CHARTER_INTAKE_ADDENDUM } from '../charter-intake-contract.js'
 import { resolvePresenceTimezone } from '../auth/client-timezone.js'
@@ -5048,6 +5048,64 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         } },
       })
 
+      const findPageDiscussion = async () => (await query<{ id: string }>(
+        'SELECT id FROM comment_threads WHERE workspace_id=$1 AND session_id=$2', [assistant.workspaceId, session.id],
+      )).rows[0]
+      // The first dispatch and full discovery use the same human/assistant
+      // attribution for rooms and multi-voice personal threads.
+      const unnamedWebSpeakers = new Map<string, string>()
+      const webHistorySpeakers = async (dbMessages: readonly SessionMessage[]) => {
+        let sharedSenderNames: Map<string, string> | undefined
+        /** Multi-voice sessions — rooms (T9) AND the doc dock's per-turn-
+         *  addressable personal thread: assistant-id → name, for labeling
+         *  FOREIGN assistant turns at assembly (`toStampedMessages`
+         *  `assistantVoices`) — the answering model must never mistake another
+         *  assistant's words for its own. The human-sender half is every
+         *  workspace session (`attribution`): a personal thread has one human. */
+        let roomAssistantVoices: { names: Map<string, string>; currentAssistantId: string } | undefined
+        if (turnPolicy.multiVoice) {
+          try {
+            const senderIds = turnPolicy.attribution
+              ? [
+                  ...new Set(
+                    dbMessages
+                      .map((m) => m.senderUserId)
+                      .filter((id): id is string => Boolean(id)),
+                  ),
+                ]
+              : []
+            if (senderIds.length > 0) {
+              sharedSenderNames = await getConversationSpeakerNames(senderIds)
+              for (const id of senderIds) {
+                if (sharedSenderNames.has(id)) continue
+                if (!unnamedWebSpeakers.has(id)) unnamedWebSpeakers.set(id, `Participant ${unnamedWebSpeakers.size + 1}`)
+                sharedSenderNames.set(id, unnamedWebSpeakers.get(id)!)
+              }
+            }
+            const voiceIds = [
+              ...new Set(
+                dbMessages
+                  .map((m) => m.senderAssistantId)
+                  .filter((id): id is string => Boolean(id) && id !== assistant.id),
+              ),
+            ]
+            if (voiceIds.length > 0) {
+              const voiceRows = await query<{ id: string; name: string }>(
+                `SELECT id, name FROM assistants WHERE id = ANY($1::uuid[])`,
+                [voiceIds],
+              )
+              roomAssistantVoices = {
+                names: new Map(voiceRows.rows.map((r) => [r.id, r.name])),
+                currentAssistantId: assistant.id,
+              }
+            }
+          } catch (err) {
+            console.warn('[chat] shared-session sender lookup failed:', err)
+          }
+        }
+
+        return { sharedSenderNames, roomAssistantVoices }
+      }
       const discoverWebContext = async (signal: AbortSignal) => {
         const { backgroundLlmRuntime, backgroundProvider, backgroundModel, backgroundUsageAttribution } = await getBackground()
         let operateSiteIntent = !researchMode && !!message && detectOperateSiteIntent(message)
@@ -5249,63 +5307,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         pendingAnnotation = nativeClassification?.pendingAnnotation
         const workflowProposalReceipt = latestWorkflowProposalReceipt(dbMessages)
 
-        // Speaker attribution for a workspace-shared chat (chat-app.md →
-        // "Attribution reaches the model"). One batched profile lookup over the
-        // session's distinct authors; the map rides into `toStampedMessages`,
-        // which labels each human turn `[stamp] Alice: …` at ASSEMBLY time.
-        // Stored content stays clean, so this is reversible and never bakes a
-        // name prefix into history. A lookup failure degrades to unlabelled
-        // turns — worse for the model, never fatal for the user.
-        let sharedSenderNames: Map<string, string> | undefined
-        let sharedParticipants: string[] = []
-        /** Multi-voice sessions — rooms (T9) AND the doc dock's per-turn-
-         *  addressable personal thread: assistant-id → name, for labeling
-         *  FOREIGN assistant turns at assembly (`toStampedMessages`
-         *  `assistantVoices`) — the answering model must never mistake another
-         *  assistant's words for its own. The human-sender half is every
-         *  workspace session (`attribution`): a personal thread has one human. */
-        let roomAssistantVoices: { names: Map<string, string>; currentAssistantId: string } | undefined
-        if (turnPolicy.multiVoice) {
-          try {
-            const senderIds = turnPolicy.attribution
-              ? [
-                  ...new Set(
-                    dbMessages
-                      .map((m) => m.senderUserId)
-                      .filter((id): id is string => Boolean(id)),
-                  ),
-                ]
-              : []
-            if (senderIds.length > 0) {
-              const profiles = await getUserProfilesByIds(senderIds)
-              sharedSenderNames = new Map(
-                [...profiles.entries()]
-                  .filter(([, p]) => Boolean(p.name))
-                  .map(([id, p]) => [id, p.name as string]),
-              )
-              sharedParticipants = [...new Set(sharedSenderNames.values())]
-            }
-            const voiceIds = [
-              ...new Set(
-                dbMessages
-                  .map((m) => m.senderAssistantId)
-                  .filter((id): id is string => Boolean(id) && id !== assistant.id),
-              ),
-            ]
-            if (voiceIds.length > 0) {
-              const voiceRows = await query<{ id: string; name: string }>(
-                `SELECT id, name FROM assistants WHERE id = ANY($1::uuid[])`,
-                [voiceIds],
-              )
-              roomAssistantVoices = {
-                names: new Map(voiceRows.rows.map((r) => [r.id, r.name])),
-                currentAssistantId: assistant.id,
-              }
-            }
-          } catch (err) {
-            console.warn('[chat] shared-session sender lookup failed:', err)
-          }
-        }
+        const { sharedSenderNames, roomAssistantVoices } = await webHistorySpeakers(dbMessages)
+        const sharedParticipants = [...new Set(sharedSenderNames?.values())]
 
         // Proactive compaction check (web = 1.0× threshold, linear profile).
         // Web chat: the authenticated user IS the owner, so ownerId === user.id.
@@ -7409,8 +7412,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               ? [{name,input:{calendarId:input.calendarId??'primary',timeMin:input.timeMin,timeMax:input.timeMax,maxResults:2500}}]:[]
           }) : [])
         const pageDiscussion = pageBoundTurn && loopTools.has('getCommentThread')
-          ? (await query<{ id: string }>('SELECT id FROM comment_threads WHERE workspace_id=$1 AND session_id=$2',
-              [assistant.workspaceId,session.id])).rows[0] : undefined
+          ? await findPageDiscussion() : undefined
         if (pageDiscussion) {
           const tool = loopTools.get('getCommentThread')!
           loopTools.set('getCommentThread', { ...tool, execute: (input, context) => {
@@ -7450,7 +7452,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           trustedContributions: [{ name: 'runtime', content: runtimeSystemContext },
             ...(retryHint ? [{ name: 'retry', content: retryHint.trim() }] : []),
             ...(fileIntentContext ? [{ name: 'attachment_intent', content: fileIntentContext }] : []), ...(pageDiscussion ? [{
-            name: 'page_discussion', content: `This turn starts with the current Page and newest comment. Earlier discussion remains available through getCommentThread({threadId: ${JSON.stringify(pageDiscussion.id)}}). If the request refers to earlier comments, choices or decisions, read that discussion before answering or editing. Do not ask the person to repeat it.`,
+            name: 'page_discussion', content: `If a choice or decision is missing from the recent comments, read the earlier Page discussion with getCommentThread({threadId: ${JSON.stringify(pageDiscussion.id)}}) before answering or editing.`,
           }] : [])],
           userVisibleContributions: [{ name: 'turn', content: userVisibleContext }],
           context: { preferredChannel, workflowProposalReceipt, requestTools: allTools, researchMode },
@@ -7509,7 +7511,14 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         const initialPrompt = [baseAssistantPrompt(null), charter && renderCharterBlock(charter)].filter(Boolean).join('\n\n')
         const hasExplicitTarget = replyTo?.id || requestedDocViewId || requestedKbSourceId
           || requestedViewingBrainEntry || requestedViewingSkillRowId || requestedResearchActivityId || discoverFeedTurn || officeLane || pageBoundTurn
+        // Workspace MCP has its own retained credential; it never falls back
+        // to a stored owner read. A Page discussion admits its own comments.
+        const canReadRecentConversation = pageBoundTurn
+          ? !!nativeTranscriptAuthority && docToolsTurn && activeCapabilities.has('home_app:page:read')
+          : !programmatic || !!nativeTranscriptAuthority
         const initialContributions = [
+          ...(!programmatic && canReadRecentConversation && !executionContext.security.access.sharedAudience && storedUserMsg.sequenceNum > 1
+            ? [{ name: 'private_dialogue', content: PRIVATE_TRANSCRIPT_INSTRUCTION }] : []),
           ...(retryHint ? [{ name: 'retry', content: retryHint.trim() }] : []),
           ...(reuseGroupInput ? [{ name: 'group_reply', content: 'Another assistant has already responded to this message. Request conversation context to read the earlier response before adding yours.' }] : []),
           ...(fileIntentContext ? [{name: 'attachment_intent', content: fileIntentContext}] : []),
@@ -7519,6 +7528,23 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         const preparedRun = await ownedTurn.prepareRun({
           systemPrompt: initialPrompt,
           messages: [initialMessage],
+          recentConversation: canReadRecentConversation ? async () => {
+            if (pageBoundTurn) {
+              if (storedUserMsg.sequenceNum === 1) return []
+              const thread = await findPageDiscussion()
+              if (!thread || !nativeTranscriptAuthority) return []
+              const { createDbCommentThreadStore } = await import('../db/comment-thread-store.js')
+              const comments = await createDbCommentThreadStore().listThreadComments(user.id, thread.id, nativeTranscriptAuthority,
+                { beforeSequence: storedUserMsg.sequenceNum })
+              return (comments ?? []).map(comment => bindScopeSources<Message>({ role: comment.role, content: comment.body }, boundScopeSources(comment)))
+            }
+            const rows = await readRecentTurnHistory(session.id, storedUserMsg.sequenceNum, {
+              native: nativeTranscriptAuthority ?? null, evidence: scopeAccumulator,
+            })
+            const { sharedSenderNames, roomAssistantVoices } = await webHistorySpeakers(rows)
+            return toStampedMessages(rows, user.timezone ?? 'UTC', sharedSenderNames, roomAssistantVoices)
+              .map((message, index) => bindScopeSources(message as Message, boundScopeSources(rows[index])))
+          } : undefined,
           candidateTools: !programmatic && !hasExplicitTarget && !reuseGroupInput && !researchMode && classifySession(session).surface === 'chat'
             ? options.tools : new Map(),
           trustedContributions: initialContributions,

@@ -80,7 +80,8 @@ export function privateTranscriptText(content: unknown, role: 'user'|'assistant'
 }
 
 /** Only a host native session lease can select this purpose; never a client flag. */
-export async function readPrivateTranscript(authority:SessionContextAuthority,sessionId:string,throughSequence:number):Promise<SessionMessage[]|null>{
+export async function readPrivateTranscript(authority:SessionContextAuthority,sessionId:string,throughSequence:number,
+ window?:{fromSequence:number}):Promise<SessionMessage[]|null>{
  const {execution,accumulator}=authority,{identity,security,lifecycle}=execution
  const credential=nativeCredentials.get(execution)
  if(identity.kind!=='attended'||identity.principal.kind!=='workspace_member'||identity.principal.authenticationKind!=='native_session'
@@ -88,6 +89,12 @@ export async function readPrivateTranscript(authority:SessionContextAuthority,se
   ||security.access.systemRead||execution.surface.systemRead||execution.surface.clientSelfMemory
   ||!credential||credential.userId!==security.access.userId)return null
  const workspaceId=security.access.workspaceId
+ if(window&&(!Number.isSafeInteger(window.fromSequence)||window.fromSequence<1||window.fromSequence>throughSequence))
+  throw new DerivedScopeError('scope_evidence_missing')
+ const parameters=[workspaceId,sessionId,credential.sessionId,credential.authVersion,throughSequence]
+ const statement=window?'SELECT capture_private_transcript($1,$2,$3,$4,$5,$6) AS value'
+  :'SELECT capture_private_transcript($1,$2,$3,$4,$5) AS value'
+ if(window)parameters.push(window.fromSequence-1)
  await security.authority.assertCurrent()
  return runWithAgentAccess(security.access,async()=>{
   const client=await getAppPool().connect()
@@ -96,12 +103,12 @@ export async function readPrivateTranscript(authority:SessionContextAuthority,se
    await client.query('BEGIN')
    await applyRLSGucs(client,security.access.userId)
    await client.query("SELECT set_config('app.v2_assistant_id',$1,true)",[execution.assistant.id])
-   const raw=(await client.query<{value:unknown}>('SELECT capture_private_transcript($1,$2,$3,$4,$5) AS value',
-    [workspaceId,sessionId,credential.sessionId,credential.authVersion,throughSequence])).rows[0]?.value
+   const raw=(await client.query<{value:unknown}>(statement,parameters)).rows[0]?.value
    if(raw===null){await client.query('ROLLBACK');return null}
    const parsed=capture.parse(raw),source:ScopeSource=parsed.source
    if(source.workspaceId!==workspaceId||source.userId!==security.access.userId)throw new DerivedScopeError('scope_source_changed')
    const rows=parsed.rows.flatMap(row=>{
+    if(window&&(row.sequence<window.fromSequence||row.sequence>throughSequence))throw new DerivedScopeError('scope_source_changed')
     const text=privateTranscriptText(row.content,row.role)
     return text?[bindScopeSources<SessionMessage>({id:row.id,sessionId,role:row.role,content:[{type:'text',text}],
      sequenceNum:row.sequence,createdAt:new Date(row.timestamp),replyToText:null,topicLabel:null,topicConfidence:null,

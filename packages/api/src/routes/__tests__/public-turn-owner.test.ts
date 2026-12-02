@@ -124,7 +124,7 @@ beforeEach(()=>{
   finalProviderText = 'Fictional public answer'
   mocks.assistant.mockResolvedValue(assistant);mocks.session.mockResolvedValue(session);mocks.freshSession.mockResolvedValue(session)
   mocks.query.mockImplementation(async () => {expect(held).not.toBeNull();return {rows:[]}})
-  mocks.add.mockImplementation(async row => {expect(held).not.toBeNull();return {id:`public-${row.role}`,role:row.role,content:row.content}})
+  mocks.add.mockImplementation(async row => {expect(held).not.toBeNull();return {id:`public-${row.role}`,role:row.role,content:row.content,sequenceNum:1}})
   mocks.history.mockResolvedValue([{role:'user',content:[{type:'text',text:'Fictional question'}]}]);mocks.truncate.mockResolvedValue({deletedMessages:[]})
   mocks.claim.mockImplementation(async ()=>{if(held)return null;held=`public-token-${++nextToken}`;return {token:held,turnId:`public-turn-${nextToken}`}})
   mocks.touch.mockImplementation(async (_id,token)=>({held:held===token,cancelRequested:false}))
@@ -338,7 +338,7 @@ describe('[COMP:api/public-turn] complete public operation ownership',()=>{
     expect(mocks.release).toHaveBeenLastCalledWith(session.id,'failed','public-token-1')
   })
   it('releases on assistant publication failure without reporting or billing success',async()=>{
-    mocks.add.mockImplementation(async row=>{if(row.role==='assistant')throw new Error('Fictional publication failure');return {id:'public-user'}})
+    mocks.add.mockImplementation(async row=>{if(row.role==='assistant')throw new Error('Fictional publication failure');return {id:'public-user',sequenceNum:1}})
     const run=start();await run.promise
     expect(run.res.statusCode).toBe(502);expect(mocks.usage).toHaveBeenCalledTimes(1)
     expect(mocks.release).toHaveBeenLastCalledWith(session.id,'failed','public-token-1')

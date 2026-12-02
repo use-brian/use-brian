@@ -18,7 +18,7 @@ vi.mock('../lease.js', async importOriginal => ({ ...await importOriginal<typeof
 }))
 import { openAssistantTurn, type AssistantTurn } from '../kernel.js'
 import { abortLocalTurn } from '../lease.js'
-import { configureTurnHistoryReaders, type TurnHistoryReaders } from '../history.js'
+import { configureTurnHistoryReaders, readRecentTurnHistory, type TurnHistoryReaders } from '../history.js'
 import { configureHarnessTurnContext } from '../../project-harness/turn-context.js'
 import { currentTurnFrame, setTurnSqlRecording } from '../../db/turn-sql-accounting.js'
 import type { SessionMessage } from '../../db/sessions.js'
@@ -80,6 +80,38 @@ describe('[COMP:api/turn-kernel] owner prepareHistory', () => {
     expect(classified.readHistory).toHaveBeenCalledExactlyOnceWith(f.native, null)
     expect(r.native).not.toHaveBeenCalled()
     expect(history.messages.map(entry => entry.id)).toEqual(['classified-1'])
+  })
+
+  it('searches four bounded pages, keeps the newest 16 visible messages, and enrolls just their evidence', async () => {
+    const f = await fixture()
+    const raw = Array.from({ length: 42 }, (_, i) => {
+      const sequenceNum = i + 1
+      const content = sequenceNum % 2 === 0 && ![10, 18].includes(sequenceNum)
+        ? [{ type: 'text', text: 'Internal work' }, { type: 'tool_use' }] : 'Visible note ' + sequenceNum
+      return bindScopeSources({ ...row(String(sequenceNum)), sequenceNum, content }, [source(String(sequenceNum))])
+    })
+    const r = readers({ stored: vi.fn(async () => raw) })
+    const recent = await readRecentTurnHistory(identity.session, 41, {
+      native: null, evidence: f.accumulator, projectStored: async rows => rows.filter(item => item.sequenceNum !== 23),
+    })
+    expect(vi.mocked(r.stored).mock.calls).toEqual([[33,40],[25,32],[17,24],[9,16]].map(([fromSequence,throughSequence]) =>
+      [identity.session, { fromSequence, throughSequence }]))
+    const visible = [10,11,13,15,17,18,19,21,25,27,29,31,33,35,37,39]
+    expect(recent.map(item => item.content[0].text)).toEqual(visible.map(sequence => 'Visible note ' + sequence))
+    expect(recent.flatMap(boundScopeSources)).toEqual(visible.map(sequence => source(String(sequence))))
+    expect(f.accumulator.evidence.sources).toEqual(visible.map(sequence => source(String(sequence))))
+    await f.owner.prepareHistory({ native: null })
+    expect(r.stored).toHaveBeenLastCalledWith(identity.session, {})
+  })
+
+  it('stops after two full pages and stops at the beginning of a shorter conversation', async () => {
+    const rows = Array.from({ length: 40 }, (_, i) => ({ ...row(String(i + 1)), sequenceNum: i + 1 }))
+    const r = readers({ stored: vi.fn(async () => rows) })
+    expect((await readRecentTurnHistory(identity.session, 41, { native: null })).map(item => item.sequenceNum))
+      .toEqual(rows.slice(-16).map(item => item.sequenceNum))
+    expect(r.stored).toHaveBeenCalledTimes(2)
+    expect((await readRecentTurnHistory(identity.session, 3, { native: null })).map(item => item.sequenceNum)).toEqual([1,2])
+    expect(r.stored).toHaveBeenLastCalledWith(identity.session, { fromSequence: 1, throughSequence: 2 })
   })
 
   it('reads the stored transcript with the adapter projection, held rows excluded by the reader', async () => {

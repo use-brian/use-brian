@@ -46,8 +46,8 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   const review=await request(app).get(`${base}/consent`).set('Authorization',`Bearer ${userToken}`).query({req:signed})
   return {base,verifier,signed,review}
  }
- async function connect(service:{id:string;clientId:string},scope:'read'|'read_write'='read_write'){const c=await consent(service,memberToken,scope);expect(c.review.status,JSON.stringify(c.review.body)).toBe(200)
-  const allowed=await request(app).post(`${c.base}/consent`).set('Authorization',`Bearer ${memberToken}`).send({req:c.signed,decision:'allow',workspaceId,review:c.review.body.application.review})
+ async function connect(service:{id:string;clientId:string},scope:'read'|'read_write'='read_write',nativeToken=memberToken){const c=await consent(service,nativeToken,scope);expect(c.review.status,JSON.stringify(c.review.body)).toBe(200)
+  const allowed=await request(app).post(`${c.base}/consent`).set('Authorization',`Bearer ${nativeToken}`).send({req:c.signed,decision:'allow',workspaceId,review:c.review.body.application.review})
   expect(allowed.status,JSON.stringify(allowed.body)).toBe(200);const code=new URL(allowed.body.redirectUrl).searchParams.get('code')!
   const tokenBody={grant_type:'authorization_code',client_id:service.clientId,redirect_uri:redirectUri,code,code_verifier:c.verifier}
   expect((await request(app).post(`${c.base}/token`).type('form').send({...tokenBody,code_verifier:'x'.repeat(43)})).status).toBe(400)
@@ -67,6 +67,32 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   expect(review.body.clientName).toBe('Fictional ERP')
   const ownerReview=await consent(service,ownerToken)
   expect(ownerReview.review.body.account).toEqual({id:owner,name:'Example Owner',email:`owner-${owner}@example.com`,avatarUrl:'https://profile.example/owner.png'})
+ })
+ it('only includes the authenticated human display name on opt-in without changing the access revision', async () => {
+  const service = await register()
+  const ownerGrant = await connect(service, 'read_write', ownerToken)
+  const memberGrant = await connect(service)
+  const path = `/api/external-services/${service.id}/context`
+  async function read(token: string, includeIdentity = false) {
+    const response = await request(app).get(path).query(includeIdentity ? {include: 'identity'} : {}).set('Authorization', `Bearer ${token}`)
+    expect(response.status).toBe(200)
+    return response.body
+  }
+  const initialOwner = await read(ownerGrant.token)
+  expect(initialOwner.identity).toBeUndefined()
+  expect(await read(ownerGrant.token, true)).toEqual({...initialOwner, identity: {displayName: 'Example Owner'}})
+  const initialMember = await read(memberGrant.token, true)
+  expect(initialMember.userId).toBe(member)
+  expect(initialMember.identity).toBeUndefined()
+
+  await pool.query('UPDATE users SET name=$2 WHERE id=$1', [member, '  Example Member  '])
+  try {
+    expect(await read(memberGrant.token, true)).toEqual({...initialMember, identity: {displayName: 'Example Member'}})
+    expect(await read(memberGrant.token)).toEqual(initialMember)
+    expect((await read(ownerGrant.token, true)).identity).toEqual({displayName: 'Example Owner'})
+  } finally {
+    await pool.query('UPDATE users SET name=NULL WHERE id=$1', [member])
+  }
  })
  it('uses real PKCE consent, single-use codes, current department tiers and shared Project modes without module admission',async()=>{
   const service=await register(),c=await connect(service)

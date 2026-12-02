@@ -58,7 +58,7 @@ export function externalServicesRoutes(options:Options):Router {
  })
  router.use('/:serviceId',(req,res,next)=>{if(!uuid.safeParse(req.params.serviceId).success){res.status(404).json({error:'access_unavailable'});return}next()})
  router.get('/:serviceId/context',async(req,res)=>{
-  const header=req.headers.authorization,context=header?.startsWith('Bearer ')?await authenticateExternalService(header.slice(7),String(req.params.serviceId)):null
+  const header=req.headers.authorization,context=header?.startsWith('Bearer ')?await authenticateExternalService(header.slice(7),String(req.params.serviceId),{includeIdentity:req.query.include==='identity'}):null
   if(!context){res.status(401).json({error:'invalid_token'});return}res.json(context)
  })
  router.post('/:serviceId/oauth/revoke',express.urlencoded({extended:false}),async(req,res)=>{
