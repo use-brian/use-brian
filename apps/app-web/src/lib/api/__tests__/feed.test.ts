@@ -28,6 +28,7 @@ import {
   fetchFeedTeamProfiles,
   fetchFeedVoiceMemories,
   fetchFeedWorkspaceMembers,
+  markFeedReadyPostPosted,
   rejectFeedDraft,
   removeFeedSavedDraftRecord,
   runFeedInspirationScan,
@@ -592,6 +593,28 @@ describe("[COMP:app-web/feed-sdk] feed SDK", () => {
       ok: false,
       error: "not posted",
     });
+  });
+
+  it("keeps platform deletion, audit removal and marking posted distinct on the wire", async () => {
+    const permalink = "https://example.test/post?id=1&lang=fr";
+    authFetch
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response("not JSON", { status: 409 }))
+      .mockResolvedValueOnce(jsonResponse({ error: "not ready" }, false, 409));
+
+    await expect(deleteFeedPublishedPost("a-1", "media-1")).resolves.toEqual({ ok: true });
+    await expect(removeFeedSavedDraftRecord("a-1", "ev-1")).resolves.toEqual({ ok: false, error: null });
+    await expect(markFeedReadyPostPosted("a-1", "ev-1", { permalink })).resolves.toEqual({
+      ok: false, error: "not ready",
+    });
+    const headers = { "Content-Type": "application/json" };
+    expect(authFetch.mock.calls).toEqual([
+      ["/api/distribution/a-1/posts/media-1", { method: "DELETE" }],
+      ["/api/distribution/a-1/saved-drafts/ev-1/remove", { method: "POST", headers, body: "{}" }],
+      ["/api/distribution/a-1/ready-posts/ev-1/mark-posted", {
+        method: "POST", headers, body: JSON.stringify({ permalink }),
+      }],
+    ]);
   });
 
   it("typing ping: fire-and-forget — network failure never throws", async () => {

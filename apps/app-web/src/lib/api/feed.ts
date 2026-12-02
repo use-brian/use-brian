@@ -37,6 +37,25 @@ import type {
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 
+type FeedMutationResult =
+  | { ok: true }
+  | { ok: false; error: string | null };
+
+function jsonRequest(method: "POST" | "PATCH" | "PUT", body: unknown): RequestInit {
+  return {
+    method,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+async function feedMutation(url: string, init: RequestInit): Promise<FeedMutationResult> {
+  const res = await authFetch(url, init);
+  if (res.ok) return { ok: true };
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  return { ok: false, error: data.error ?? null };
+}
+
 export type FeedCloudLink = {
   state: "native" | "disabled" | "unlinked" | "pending" | "linked" | "plan_required" | "error";
   assistantId?: string;
@@ -293,11 +312,7 @@ async function postFeedApprovalAction(
   url: string,
   body: Record<string, unknown>,
 ): Promise<FeedApprovalActionResult> {
-  const res = await authFetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
+  const res = await authFetch(url, jsonRequest("POST", body));
   if (res.ok) {
     const data = (await res.json().catch(() => ({}))) as {
       status?: string;
@@ -455,9 +470,7 @@ export type FeedVoiceMemoryInput = {
  * server's `error` message so the form picks its own fallback copy;
  * network failures still throw (feed-web's form contract).
  */
-export type FeedVoiceMutationResult =
-  | { ok: true }
-  | { ok: false; error: string | null };
+export type FeedVoiceMutationResult = FeedMutationResult;
 
 /**
  * The assistant's team-scope memories (`GET /:id/memories/team`). Throws on
@@ -481,30 +494,14 @@ export async function fetchFeedVoiceMemories(
   return { memories: body.memories ?? [], total: body.total ?? 0 };
 }
 
-async function sendFeedVoiceMutation(
-  url: string,
-  method: "POST" | "PATCH",
-  body: Record<string, unknown>,
-): Promise<FeedVoiceMutationResult> {
-  const res = await authFetch(url, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  if (res.ok) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? null };
-}
-
 /** Create a team-scope voice rule (`POST /:id/memories/team`). */
 export async function createFeedVoiceMemory(
   assistantId: string,
   input: FeedVoiceMemoryInput,
 ): Promise<FeedVoiceMutationResult> {
-  return sendFeedVoiceMutation(
+  return feedMutation(
     `${API_URL}/api/assistants/${assistantId}/memories/team`,
-    "POST",
-    input,
+    jsonRequest("POST", input),
   );
 }
 
@@ -517,10 +514,9 @@ export async function updateFeedVoiceMemory(
   memoryId: string,
   input: Omit<FeedVoiceMemoryInput, "type">,
 ): Promise<FeedVoiceMutationResult> {
-  return sendFeedVoiceMutation(
+  return feedMutation(
     `${API_URL}/api/assistants/${assistantId}/memories/${memoryId}`,
-    "PATCH",
-    input,
+    jsonRequest("PATCH", input),
   );
 }
 
@@ -705,9 +701,7 @@ export type FeedSavedDraft = {
  * server's `error` message is surfaced so callers pick their own fallback
  * copy (feed-web's inline-`setError` contract); network failures still throw.
  */
-export type FeedDraftMutationResult =
-  | { ok: true }
-  | { ok: false; error: string | null };
+export type FeedDraftMutationResult = FeedMutationResult;
 
 /**
  * The platform-scoped draft sessions
@@ -766,15 +760,11 @@ export async function createFeedDraftSession(
 > {
   const res = await authFetch(
     `${API_URL}/api/distribution/${assistantId}/draft-sessions`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        platform: body.platform,
-        ...(body.seed ? { seed: body.seed } : {}),
-        ...(body.title ? { title: body.title } : {}),
-      }),
-    },
+    jsonRequest("POST", {
+      platform: body.platform,
+      ...(body.seed ? { seed: body.seed } : {}),
+      ...(body.title ? { title: body.title } : {}),
+    }),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -789,13 +779,10 @@ export async function deleteFeedDraftSession(
   assistantId: string,
   sessionId: string,
 ): Promise<FeedDraftMutationResult> {
-  const res = await authFetch(
+  return feedMutation(
     `${API_URL}/api/distribution/${assistantId}/draft-sessions/${sessionId}`,
     { method: "DELETE" },
   );
-  if (res.ok) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? null };
 }
 
 /**
@@ -857,11 +844,7 @@ export async function saveFeedSessionDraft(
 > {
   const res = await authFetch(
     `${API_URL}/api/distribution/${assistantId}/draft-sessions/${sessionId}/save-draft`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonRequest("POST", body),
   );
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
@@ -881,13 +864,10 @@ export async function deleteFeedPublishedPost(
   assistantId: string,
   mediaId: string,
 ): Promise<FeedDraftMutationResult> {
-  const res = await authFetch(
+  return feedMutation(
     `${API_URL}/api/distribution/${assistantId}/posts/${mediaId}`,
     { method: "DELETE" },
   );
-  if (res.ok) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? null };
 }
 
 /**
@@ -898,17 +878,10 @@ export async function removeFeedSavedDraftRecord(
   assistantId: string,
   eventId: string,
 ): Promise<FeedDraftMutationResult> {
-  const res = await authFetch(
+  return feedMutation(
     `${API_URL}/api/distribution/${assistantId}/saved-drafts/${eventId}/remove`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    },
+    jsonRequest("POST", {}),
   );
-  if (res.ok) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? null };
 }
 
 /**
@@ -924,11 +897,7 @@ export async function sendFeedDraftTypingPing(
   try {
     await authFetch(
       `${API_URL}/api/distribution/${assistantId}/draft-sessions/${sessionId}/typing`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ isTyping }),
-      },
+      jsonRequest("POST", { isTyping }),
     );
   } catch {
     // best-effort
@@ -1132,11 +1101,7 @@ export async function saveFeedInspirationConfig(
 ): Promise<FeedInspirationConfig | undefined> {
   const res = await authFetch(
     `${API_URL}/api/distribution/${assistantId}/${platform}/inspiration`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(config),
-    },
+    jsonRequest("PUT", config),
   );
   if (!res.ok) throw new Error(`inspiration API ${res.status}`);
   const body = (await res.json()) as { config?: FeedInspirationConfig };
@@ -1210,9 +1175,7 @@ export type FeedProfilePolicy = {
  * server's `error` message is surfaced so callers pick their own fallback
  * copy (feed-web's inline-`setError` contract); network failures still throw.
  */
-export type FeedSettingsMutationResult =
-  | { ok: true }
-  | { ok: false; error: string | null };
+export type FeedSettingsMutationResult = FeedMutationResult;
 
 /**
  * All profiles for one assistant with policy fields (`GET /:assistantId`).
@@ -1237,17 +1200,10 @@ export async function updateFeedProfilePolicy(
   platform: FeedPlatform,
   body: { replyPolicy: FeedReplyPolicy },
 ): Promise<FeedSettingsMutationResult> {
-  const res = await authFetch(
+  return feedMutation(
     `${API_URL}/api/distribution/${assistantId}/${platform}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
+    jsonRequest("PATCH", body),
   );
-  if (res.ok) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? null };
 }
 
 /**
@@ -1258,13 +1214,10 @@ export async function disconnectFeedProfile(
   assistantId: string,
   platform: FeedPlatform,
 ): Promise<FeedSettingsMutationResult> {
-  const res = await authFetch(
+  return feedMutation(
     `${API_URL}/api/distribution/${assistantId}/${platform}`,
     { method: "DELETE" },
   );
-  if (res.ok) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? null };
 }
 
 /** One workspace member row as the feed settings members page renders it.
@@ -1304,17 +1257,10 @@ export async function updateFeedMemberDraftPermission(
   userId: string,
   canDraft: boolean,
 ): Promise<FeedSettingsMutationResult> {
-  const res = await authFetch(
+  return feedMutation(
     `${API_URL}/api/workspaces/${workspaceId}/members/${userId}/permissions`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ canDraft }),
-    },
+    jsonRequest("PATCH", { canDraft }),
   );
-  if (res.ok) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? null };
 }
 
 // ── Ready-to-post queue (docs/plans/feed-create-split.md D2/D6) ──────────
@@ -1329,17 +1275,10 @@ export async function markFeedReadyPostPosted(
   eventId: string,
   opts: { permalink?: string } = {},
 ): Promise<FeedDraftMutationResult> {
-  const res = await authFetch(
+  return feedMutation(
     `${API_URL}/api/distribution/${assistantId}/ready-posts/${eventId}/mark-posted`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(opts.permalink ? { permalink: opts.permalink } : {}),
-    },
+    jsonRequest("POST", opts.permalink ? { permalink: opts.permalink } : {}),
   );
-  if (res.ok) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? null };
 }
 
 // ── Marketing plan (docs/plans/feed-revamp.md §6) ────────────────────────
@@ -1361,6 +1300,16 @@ export async function fetchPlanSlots(
   return body.slots ?? [];
 }
 
+async function writePlanSlot(url: string, init: RequestInit) {
+  const res = await authFetch(url, init);
+  const data = (await res.json().catch(() => ({}))) as {
+    slot?: PlanSlot;
+    error?: string;
+  };
+  if (res.ok && data.slot) return { ok: true as const, slot: data.slot };
+  return { ok: false as const, error: data.error ?? null };
+}
+
 export async function createPlanSlot(
   assistantId: string,
   input: {
@@ -1372,20 +1321,10 @@ export async function createPlanSlot(
     brief?: string;
   },
 ): Promise<{ ok: true; slot: PlanSlot } | { ok: false; error: string | null }> {
-  const res = await authFetch(
+  return writePlanSlot(
     `${API_URL}/api/distribution/${assistantId}/plan-slots`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
+    jsonRequest("POST", input),
   );
-  const data = (await res.json().catch(() => ({}))) as {
-    slot?: PlanSlot;
-    error?: string;
-  };
-  if (res.ok && data.slot) return { ok: true, slot: data.slot };
-  return { ok: false, error: data.error ?? null };
 }
 
 /**
@@ -1403,33 +1342,20 @@ export async function updatePlanSlot(
     status?: PlanSlotMark;
   },
 ): Promise<{ ok: true; slot: PlanSlot } | { ok: false; error: string | null }> {
-  const res = await authFetch(
+  return writePlanSlot(
     `${API_URL}/api/distribution/${assistantId}/plan-slots/${slotId}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    },
+    jsonRequest("PATCH", patch),
   );
-  const data = (await res.json().catch(() => ({}))) as {
-    slot?: PlanSlot;
-    error?: string;
-  };
-  if (res.ok && data.slot) return { ok: true, slot: data.slot };
-  return { ok: false, error: data.error ?? null };
 }
 
 export async function deletePlanSlot(
   assistantId: string,
   slotId: string,
 ): Promise<FeedDraftMutationResult> {
-  const res = await authFetch(
+  return feedMutation(
     `${API_URL}/api/distribution/${assistantId}/plan-slots/${slotId}`,
     { method: "DELETE" },
   );
-  if (res.ok) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? null };
 }
 
 /**
@@ -1483,11 +1409,7 @@ export async function savePlanBrief(
 ): Promise<{ ok: true; brief: PlanBrief } | { ok: false; error: string | null }> {
   const res = await authFetch(
     `${API_URL}/api/distribution/${assistantId}/plan-brief`,
-    {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
+    jsonRequest("PUT", input),
   );
   const data = (await res.json().catch(() => ({}))) as {
     brief?: PlanBrief;
@@ -1542,11 +1464,10 @@ export async function createFeedIdea(
   assistantId: string,
   input: { text: string; note?: string; platformHint?: FeedPlatform },
 ): Promise<{ ok: true; idea: FeedIdea } | { ok: false; error: string | null }> {
-  const res = await authFetch(`${API_URL}/api/distribution/${assistantId}/ideas`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
+  const res = await authFetch(
+    `${API_URL}/api/distribution/${assistantId}/ideas`,
+    jsonRequest("POST", input),
+  );
   const data = (await res.json().catch(() => ({}))) as {
     idea?: FeedIdea;
     error?: string;
@@ -1572,11 +1493,7 @@ export async function updateFeedIdea(
 ): Promise<{ ok: true; idea: FeedIdea } | { ok: false; error: string | null }> {
   const res = await authFetch(
     `${API_URL}/api/distribution/${assistantId}/ideas/${ideaId}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    },
+    jsonRequest("PATCH", patch),
   );
   const data = (await res.json().catch(() => ({}))) as {
     idea?: FeedIdea;
@@ -1604,11 +1521,7 @@ export async function draftFromFeedIdea(
 > {
   const res = await authFetch(
     `${API_URL}/api/distribution/${assistantId}/ideas/${ideaId}/draft`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
+    jsonRequest("POST", input),
   );
   const data = (await res.json().catch(() => ({}))) as {
     idea?: FeedIdea;
@@ -1628,7 +1541,10 @@ export async function draftFromFeedIdea(
 }
 
 export async function exportFeedSessionArticle(assistantId: string, sessionId: string, expectedRevision: number, acknowledgeOmissions: boolean): Promise<Blob> {
-  const response = await authFetch(`${API_URL}/api/distribution/${assistantId}/draft-sessions/${sessionId}/export`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision, acknowledgeOmissions }) });
+  const response = await authFetch(
+    `${API_URL}/api/distribution/${assistantId}/draft-sessions/${sessionId}/export`,
+    jsonRequest("POST", { expectedRevision, acknowledgeOmissions }),
+  );
   if (!response.ok) throw new Error('feed_export_failed');
   return response.blob();
 }
