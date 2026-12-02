@@ -99,7 +99,7 @@ import {
 } from "@use-brian/chat-ui";
 import remarkGfm from "remark-gfm";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { navigateChatLocation } from "@/lib/chat-last-location";
+import { navigateChatLocation, type ChatView } from "@/lib/chat-location";
 import { ChatRecoveryAction } from "./chat-recovery";
 import { ChatLegacyHistory } from "./chat-legacy-history";
 import { ChatDisplayHistoryRow } from "./chat-display-history";
@@ -245,13 +245,6 @@ import {
   type ContextProject,
   type ContextTeam,
 } from "@/lib/api/context-scopes";
-import {
-  readChatLocation,
-  seedChatLocation,
-  writeChatLocation,
-  type ChatLocation,
-  type ChatView,
-} from "@/lib/chat-last-location";
 import { personalChatHandoffPath } from "@/lib/chat-handoff";
 import { accelEnterLabel } from "@/lib/surface-shortcuts";
 import type { ExternalActionConfirmation as ExternalRequest } from "@/lib/api/pending-questions";
@@ -666,25 +659,10 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     top: number;
     left: number;
   } | null>(null);
-  /** The open thread — URL state, so it is linkable and survives navigation. */
-  const urlSessionId = searchParams?.get("s") ?? null;
-  /** Which view is open. URL state too, so "the shared chats" is a link. */
-  const urlView: ChatView =
+  // Ordinary workspace entry has no session in the URL and opens New chat.
+  const activeSessionId = searchParams?.get("s") ?? null;
+  const view: ChatView =
     searchParams?.get("v") === "workspace" ? "workspace" : "personal";
-  /** Whether the URL names the location itself — a deep link, a rail row, an
-   *  in-surface navigation, the installer's fresh-chat hint. A BARE
-   *  `/w/<id>/chat` (how the nav rail, the Home app-bar and ⌘1 spell "the Chat
-   *  app") names nothing, which is when the remembered location speaks. */
-  const urlPinsLocation =
-    urlSessionId !== null ||
-    searchParams?.get("v") != null ||
-    searchParams?.get("assistant") != null;
-  /** The remembered location mid-restore, held until the URL catches up.
-   *  Rendering from it instead of waiting for `router.replace` to land is what
-   *  keeps re-entry from flashing the new-chat hero first. */
-  const [restoring, setRestoring] = useState<ChatLocation | null>(null);
-  const activeSessionId = restoring ? restoring.sessionId : urlSessionId;
-  const view: ChatView = restoring ? restoring.view : urlView;
   /**
    * The side pane of the open chat (chat-parity D4-D8). Its tabs and whether
    * it is open live in the per-chat store, not in this component, so they
@@ -1071,69 +1049,15 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     [pathname],
   );
 
-  /** A seed applied this mount, until the render it produced lands. Read by
-   *  the write effect below, which would otherwise commit the pre-restore
-   *  (bare) location over the memory it was just restored from. */
-  const seededRef = useRef<ChatLocation | null>(null);
-
   const selectSession = useCallback(
     (id: string | null, nextView: ChatView = view, preserveUpload = false) => {
       // Navigation intent wins immediately, before the URL render catches up.
       if (!preserveUpload) freshChannelIdRef.current = null;
-      // A user-driven move always outranks a restore still catching up.
-      seededRef.current = null;
-      setRestoring(null);
       const href = buildHref(id, nextView);
       if (!navigateChatLocation(href, true)) router.replace(href, { scroll: false });
     },
     [buildHref, router, view],
   );
-
-  // ── Re-entry: the remembered location ───────────────────────────────
-  // The Chat app is entered from the nav rail / Home app-bar / ⌘1, all of
-  // which target the BARE `/w/<id>/chat` — so without this, every surface
-  // switch reset the audience to Personal and closed the open thread. Only a
-  // bare URL restores, and only once per mount: a deep link, a rail row and an
-  // in-surface navigation all state a location outright and win, exactly the
-  // rule `seedDocTabs` applies to the doc tab strip. Clicking New chat while
-  // the surface is already mounted is a live URL change that never routes
-  // through here, so it still opens a fresh pane.
-  const restoreAttemptedRef = useRef(false);
-  useEffect(() => {
-    if (restoreAttemptedRef.current || !workspaceId) return;
-    restoreAttemptedRef.current = true;
-    const seed = seedChatLocation(
-      readChatLocation(workspaceId),
-      urlPinsLocation,
-    );
-    if (!seed) return;
-    seededRef.current = seed;
-    setRestoring(seed);
-    const href = buildHref(seed.sessionId, seed.view);
-    if (!navigateChatLocation(href, true)) router.replace(href, { scroll: false });
-  }, [buildHref, router, urlPinsLocation, workspaceId]);
-
-  // The rewrite landed — every restorable location produces a `?v=`/`?s=` URL
-  // — so the URL is authoritative again and the held seed is spent.
-  useEffect(() => {
-    if (restoring && urlPinsLocation) setRestoring(null);
-  }, [restoring, urlPinsLocation]);
-
-  // Remember where the user is, per workspace, for the next entry. Writing on
-  // every change (rather than on unmount) keeps the memory correct even when
-  // the tab is closed or the app is quit from inside a thread. The mount pass
-  // of this effect runs in the SAME commit as the restore above, still holding
-  // the bare location — writing it would erase the memory a tick before the
-  // restored render arrives, so a pending seed suppresses exactly that write.
-  useEffect(() => {
-    if (!workspaceId) return;
-    const seeded = seededRef.current;
-    if (seeded) {
-      if (seeded.view !== view || seeded.sessionId !== activeSessionId) return;
-      seededRef.current = null;
-    }
-    writeChatLocation(workspaceId, { view, sessionId: activeSessionId });
-  }, [activeSessionId, view, workspaceId]);
 
   // ── Assistant resolution ────────────────────────────────────────────
   // Sessions are assistant-bound (`/api/chat` rejects a send whose
@@ -2886,7 +2810,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       handoffAssistantRef.current=handoff.assistantId;
       resetPane();setPendingRecordings([]);setReplyTo(null);pendingReplyRef.current=null;setSelectionQuote(null);
       setPickedContextGroupId(null);setPickedContextProjectId(handoff.contextProjectId??null);setResearchMode(handoff.researchMode??false);setAskArmed(false);
-      setPickedAssistantId(handoff.assistantId);seededRef.current=null;setRestoring(null);
+      setPickedAssistantId(handoff.assistantId);
       router.replace(personalChatHandoffPath(workspaceId,handoff.assistantId,handoff.requestId),{scroll:false});
     },
     async validateAssistant(id) {
