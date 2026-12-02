@@ -7,8 +7,8 @@
  */
 
 import { z } from 'zod'
-import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
-import { googleFailure } from './_google-error.js'
+import { type Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { googleToolBuilder } from './_google-tool.js'
 import type { AuthorizedFile } from './google-drive.js'
 
 export type GoogleSheetsApi = {
@@ -70,8 +70,10 @@ function isAuthorized(id: string | undefined, authorized: AuthorizedFile[]): boo
   return authorized.some((f) => f.id === id)
 }
 
+const buildSheetsTool = googleToolBuilder('Sheets')
+
 export function createGoogleSheetsTools(api: GoogleSheetsApi, authorizedFiles: AuthorizedFile[] = []): Tool[] {
-  const getInfo = buildTool({
+  const getInfo = buildSheetsTool({
     name: 'googleSheetsGetInfo',
     description:
       'Get metadata for a Google Sheets spreadsheet — title, sheet names, and dimensions. ' +
@@ -83,17 +85,12 @@ export function createGoogleSheetsTools(api: GoogleSheetsApi, authorizedFiles: A
     isReadOnly: true,
     timeoutMs: 10_000,
 
-    async execute(input) {
-      try {
-        const data = await api.getSpreadsheetInfo(input.spreadsheetId)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleSheetsGetInfo', product: 'Sheets', target: `spreadsheet \`${input.spreadsheetId}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.getSpreadsheetInfo(input.spreadsheetId),
+    target: (input) => `spreadsheet \`${input.spreadsheetId}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const readRange = buildTool({
+  const readRange = buildSheetsTool({
     name: 'googleSheetsReadRange',
     description:
       'Read a range of cells from a Google Sheets spreadsheet. ' +
@@ -107,17 +104,12 @@ export function createGoogleSheetsTools(api: GoogleSheetsApi, authorizedFiles: A
     isReadOnly: true,
     timeoutMs: 15_000,
 
-    async execute(input) {
-      try {
-        const data = await api.readRange(input.spreadsheetId, input.range)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleSheetsReadRange', product: 'Sheets', target: `spreadsheet \`${input.spreadsheetId}\` range \`${input.range}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.readRange(input.spreadsheetId, input.range),
+    target: (input) => `spreadsheet \`${input.spreadsheetId}\` range \`${input.range}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const writeRange = buildTool({
+  const writeRange = buildSheetsTool({
     name: 'googleSheetsWriteRange',
     description:
       'Write values to a range in a Google Sheets spreadsheet. Overwrites existing data in the range. ' +
@@ -138,17 +130,12 @@ export function createGoogleSheetsTools(api: GoogleSheetsApi, authorizedFiles: A
       return !isAuthorized(id, authorizedFiles)
     },
 
-    async execute(input) {
-      try {
-        const data = await api.writeRange(input.spreadsheetId, input.range, input.values)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleSheetsWriteRange', product: 'Sheets', target: `spreadsheet \`${input.spreadsheetId}\` range \`${input.range}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.writeRange(input.spreadsheetId, input.range, input.values),
+    target: (input) => `spreadsheet \`${input.spreadsheetId}\` range \`${input.range}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const appendRows = buildTool({
+  const appendRows = buildSheetsTool({
     name: 'googleSheetsAppendRows',
     description:
       'Append rows to the end of a table in a Google Sheets spreadsheet. ' +
@@ -169,17 +156,12 @@ export function createGoogleSheetsTools(api: GoogleSheetsApi, authorizedFiles: A
       return !isAuthorized(id, authorizedFiles)
     },
 
-    async execute(input) {
-      try {
-        const data = await api.appendRows(input.spreadsheetId, input.range, input.values)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleSheetsAppendRows', product: 'Sheets', target: `spreadsheet \`${input.spreadsheetId}\` range \`${input.range}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.appendRows(input.spreadsheetId, input.range, input.values),
+    target: (input) => `spreadsheet \`${input.spreadsheetId}\` range \`${input.range}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const create = buildTool({
+  const create = buildSheetsTool({
     name: 'googleSheetsCreate',
     description:
       'Create a new, empty Google Sheets spreadsheet with the given title. ' +
@@ -203,17 +185,10 @@ export function createGoogleSheetsTools(api: GoogleSheetsApi, authorizedFiles: A
       return true
     },
 
-    async execute(input) {
-      try {
-        const data = await api.create(input.title)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleSheetsCreate', product: 'Sheets' })
-      }
-    },
+    run: (input) => api.create(input.title),
   })
 
-  const format = buildTool({
+  const format = buildSheetsTool({
     name: 'googleSheetsFormat',
     description:
       'Apply visual formatting and data validation to a Google Sheets spreadsheet. ' +
@@ -326,26 +301,21 @@ export function createGoogleSheetsTools(api: GoogleSheetsApi, authorizedFiles: A
       return !isAuthorized(id, authorizedFiles)
     },
 
-    async execute(input) {
-      try {
-        const data = await api.format(input.spreadsheetId, {
-          sheetName: input.sheetName,
-          boldHeader: input.boldHeader,
-          freezeRows: input.freezeRows,
-          freezeColumns: input.freezeColumns,
-          autoResizeColumns: input.autoResizeColumns,
-          columnWidths: input.columnWidths,
-          wrapText: input.wrapText,
-          dataValidations: input.dataValidations,
-        })
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleSheetsFormat', product: 'Sheets', target: `spreadsheet \`${input.spreadsheetId}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.format(input.spreadsheetId, {
+      sheetName: input.sheetName,
+      boldHeader: input.boldHeader,
+      freezeRows: input.freezeRows,
+      freezeColumns: input.freezeColumns,
+      autoResizeColumns: input.autoResizeColumns,
+      columnWidths: input.columnWidths,
+      wrapText: input.wrapText,
+      dataValidations: input.dataValidations,
+    }),
+    target: (input) => `spreadsheet \`${input.spreadsheetId}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const batchUpdate = buildTool({
+  const batchUpdate = buildSheetsTool({
     name: 'googleSheetsBatchUpdate',
     description:
       'Escape hatch for the full Google Sheets API. Forwards raw `requests` to ' +
@@ -416,23 +386,16 @@ export function createGoogleSheetsTools(api: GoogleSheetsApi, authorizedFiles: A
       return !isAuthorized(i.spreadsheetId, authorizedFiles)
     },
 
-    async execute(input) {
-      try {
-        const destructive = findDestructiveRequestTypes(input.requests)
-        if (destructive.length > 0 && !input.allowDestructive) {
-          return {
-            data:
-              `googleSheetsBatchUpdate did NOT run: the request for spreadsheet \`${input.spreadsheetId}\` contains destructive ops (${destructive.join(', ')}) and \`allowDestructive\` was not set. ` +
-              'Nothing was changed. If the user really wants these irreversible edits, confirm with them and retry the same requests with `allowDestructive: true`; otherwise drop the destructive ops.',
-            isError: true,
-          }
-        }
-        const data = await api.batchUpdate(input.spreadsheetId, input.requests)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleSheetsBatchUpdate', product: 'Sheets', target: `spreadsheet \`${input.spreadsheetId}\``, discoveryTool: 'googleDriveListFiles' })
+    refusal(input) {
+      const destructive = findDestructiveRequestTypes(input.requests)
+      if (destructive.length > 0 && !input.allowDestructive) {
+        return `googleSheetsBatchUpdate did NOT run: the request for spreadsheet \`${input.spreadsheetId}\` contains destructive ops (${destructive.join(', ')}) and \`allowDestructive\` was not set. ` +
+          'Nothing was changed. If the user really wants these irreversible edits, confirm with them and retry the same requests with `allowDestructive: true`; otherwise drop the destructive ops.'
       }
     },
+    run: (input) => api.batchUpdate(input.spreadsheetId, input.requests),
+    target: (input) => `spreadsheet \`${input.spreadsheetId}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
   return [getInfo, readRange, writeRange, appendRows, create, format, batchUpdate]

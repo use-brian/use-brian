@@ -7,8 +7,8 @@
  */
 
 import { z } from 'zod'
-import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
-import { googleFailure } from './_google-error.js'
+import { type Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { googleToolBuilder } from './_google-tool.js'
 import type { AuthorizedFile } from './google-drive.js'
 
 export type GoogleDocsApi = {
@@ -23,8 +23,10 @@ function isAuthorized(id: string | undefined, authorized: AuthorizedFile[]): boo
   return authorized.some((f) => f.id === id)
 }
 
+const buildDocsTool = googleToolBuilder('Docs')
+
 export function createGoogleDocsTools(api: GoogleDocsApi, authorizedFiles: AuthorizedFile[] = []): Tool[] {
-  const getContent = buildTool({
+  const getContent = buildDocsTool({
     name: 'googleDocsGetContent',
     description:
       'Read the full text content of a Google Doc by its document ID. ' +
@@ -36,17 +38,12 @@ export function createGoogleDocsTools(api: GoogleDocsApi, authorizedFiles: Autho
     isReadOnly: true,
     timeoutMs: 15_000,
 
-    async execute(input) {
-      try {
-        const data = await api.getContent(input.documentId)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleDocsGetContent', product: 'Docs', target: `document \`${input.documentId}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.getContent(input.documentId),
+    target: (input) => `document \`${input.documentId}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const appendText = buildTool({
+  const appendText = buildDocsTool({
     name: 'googleDocsAppendText',
     description:
       'Append text to the end of a Google Doc. ' +
@@ -65,17 +62,13 @@ export function createGoogleDocsTools(api: GoogleDocsApi, authorizedFiles: Autho
       return !isAuthorized(docId, authorizedFiles)
     },
 
-    async execute(input) {
-      try {
-        const data = await api.appendText(input.documentId, input.text)
-        return { data: data ?? 'Text appended successfully.' }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleDocsAppendText', product: 'Docs', target: `document \`${input.documentId}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.appendText(input.documentId, input.text),
+    resultData: (data) => data ?? 'Text appended successfully.',
+    target: (input) => `document \`${input.documentId}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const replaceText = buildTool({
+  const replaceText = buildDocsTool({
     name: 'googleDocsReplaceText',
     description:
       'Find and replace all occurrences of a text string in a Google Doc. Case-sensitive. ' +
@@ -95,17 +88,12 @@ export function createGoogleDocsTools(api: GoogleDocsApi, authorizedFiles: Autho
       return !isAuthorized(docId, authorizedFiles)
     },
 
-    async execute(input) {
-      try {
-        const data = await api.replaceText(input.documentId, input.findText, input.replaceText)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleDocsReplaceText', product: 'Docs', target: `document \`${input.documentId}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.replaceText(input.documentId, input.findText, input.replaceText),
+    target: (input) => `document \`${input.documentId}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const create = buildTool({
+  const create = buildDocsTool({
     name: 'googleDocsCreate',
     description:
       'Create a new, empty Google Doc with the given title. ' +
@@ -125,14 +113,7 @@ export function createGoogleDocsTools(api: GoogleDocsApi, authorizedFiles: Autho
       return true
     },
 
-    async execute(input) {
-      try {
-        const data = await api.create(input.title)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleDocsCreate', product: 'Docs' })
-      }
-    },
+    run: (input) => api.create(input.title),
   })
 
   return [getContent, appendText, replaceText, create]

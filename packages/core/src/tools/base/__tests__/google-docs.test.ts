@@ -71,8 +71,13 @@ describe('[COMP:tools/google-docs] createGoogleDocsTools', () => {
   it('getContent forwards the document id and returns the api payload', async () => {
     const api = stubApi()
     const tools = createGoogleDocsTools(api)
-    const res = await byName(tools, 'googleDocsGetContent').execute({ documentId: 'd-1' }, ctx)
+    // Start the injected callback synchronously; don't read the ID again to
+    // format a diagnostic on a successful read.
+    const documentId = vi.fn(() => 'd-1')
+    const pending = byName(tools, 'googleDocsGetContent').execute({ get documentId() { return documentId() } }, ctx)
     expect(api.getContent).toHaveBeenCalledWith('d-1')
+    const res = await pending
+    expect(documentId).toHaveBeenCalledTimes(1)
     expect(res.data).toEqual({ title: 'Doc', body: 'hello' })
     expect(res.isError).toBeFalsy()
   })
@@ -93,7 +98,7 @@ describe('[COMP:tools/google-docs] createGoogleDocsTools', () => {
   })
 
   it('getContent frames a plain (non-Google) throw with the tool and a no-retry verdict', async () => {
-    const api = stubApi({ getContent: vi.fn().mockRejectedValue(new Error('not found')) })
+    const api = stubApi({ getContent() { throw new Error('not found') } })
     const tools = createGoogleDocsTools(api)
     const res = await byName(tools, 'googleDocsGetContent').execute({ documentId: 'd-x' }, ctx)
     expect(res.isError).toBe(true)
