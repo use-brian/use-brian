@@ -97,10 +97,8 @@ const KNOWN_SCOPES = [
   // scope handler instead of the shared `visibilityPredicate` path.
   'entity_instance',
   // Workspace-file body chunks (`file_segments`, migration 297 —
-  // large-content-artifacts hybrid discoverability). UNLIKE
-  // transcript_segments (deliberately out so recordings never flood), this
-  // scope participates in unscoped search BUT is hard-capped per source
-  // artifact: ROW_NUMBER ≤ FILE_SEGMENT_ARM_CAP per file inside each arm,
+  // large-content-artifacts hybrid discoverability). This scope participates
+  // in unscoped search but is hard-capped per source artifact: ROW_NUMBER ≤ FILE_SEGMENT_ARM_CAP per file inside each arm,
   // and ≤ ARTIFACT_GROUP_CAP per file in the final fused page
   // (groupKey in fuseAndDiversifyTraced). Precision retrieval inside one
   // file is the dedicated searchFileSegments handler.
@@ -2162,9 +2160,8 @@ export async function search(
 // ── searchRecording() — dedicated single-recording scoped retrieval ──
 //
 // A long recording's transcript lives in `transcript_segments` (migration 280)
-// and is retrieved ONLY through this dedicated handler — never via
-// search()/KNOWN_SCOPES, so an unscoped searchBrain never floods on a
-// recording's 70-110 segments. Vector + ILIKE arms fused, scoped to ONE
+// and is discoverable through a capped general search scope. Here the
+// vector + ILIKE arms are fused for precision retrieval scoped to ONE
 // recording_id, through queryWithRLS + the shared visibility/access predicate
 // (so the sensitivity ladder + visibility double are enforced, not just
 // workspace RLS). MMR is disabled — for a single recording, ordered coverage
@@ -2180,8 +2177,8 @@ export type RecordingSegmentHit = {
   kind: 'speech' | 'visual'
 }
 
-const RECORDING_TOPK_DEFAULT = 8
-const RECORDING_TOPK_MAX = 20
+const SEGMENT_TOPK_DEFAULT = 8
+const SEGMENT_TOPK_MAX = 20
 
 type RecordingRow = {
   segment_index: number
@@ -2204,88 +2201,101 @@ function toRecordingHit(r: RecordingRow): RecordingSegmentHit {
   }
 }
 
+// Both precision surfaces search one parent, with identical access checks and
+// ranking. All SQL identifiers/projections below are supplied by the two callers,
+// never by search input. Grouped discovery has separate filters and admission.
+async function searchParentSegments<
+  Row extends { distance?: number | null },
+  Hit extends { segment_index: number },
+>(
+  actor: RetrievalActor,
+  input: { query: string; topK?: number },
+  parentId: () => string,
+  deps: RetrievalStoreDeps | undefined,
+  source: {
+    alias: string
+    table: string
+    parentColumn: string
+    textColumn: string
+    columns: string
+    name: string
+    toHit: (row: Row) => Hit
+  },
+): Promise<Hit[]> {
+  const { alias, table, columns, parentColumn, textColumn, toHit } = source
+  const topK = Math.min(Math.max(input.topK ?? SEGMENT_TOPK_DEFAULT, 1), SEGMENT_TOPK_MAX)
+  const query = input.query.trim()
+  const byIndex = new Map<number, { hit: Hit; distance: number }>()
+
+  function bindings(needle: string) {
+    const values: unknown[] = []
+    const visibility = visibilityPredicate(actor, undefined, values, { tableAlias: alias })
+    const parentIdx = values.push(parentId())
+    const needleIdx = values.push(needle)
+    const limIdx = values.push(topK)
+    return { values, visibility, parentIdx, needleIdx, limIdx }
+  }
+
+  // Only the vector arm soft-fails. The ILIKE arm also supports ordered browse.
+  if (deps?.embedder && query.length > 0) {
+    try {
+      const [embedding] = await deps.embedder.embed([query])
+      if (embedding && embedding.length > 0) {
+        const { values, visibility, parentIdx, needleIdx, limIdx } = bindings(toVectorLiteral(embedding))
+        const res = await queryWithRLS<Row>(
+          actor.userId,
+          `SELECT ${columns},
+                  ${alias}.embedding <=> $${needleIdx}::vector AS distance
+             FROM ${table} ${alias}
+            WHERE ${visibility}
+              AND ${alias}.${parentColumn} = $${parentIdx}
+              AND ${alias}.embedding IS NOT NULL
+            ORDER BY ${alias}.embedding <=> $${needleIdx}::vector
+            LIMIT $${limIdx}`,
+          values,
+        )
+        for (const r of res.rows) {
+          const hit = toHit(r)
+          byIndex.set(hit.segment_index, { hit, distance: Number(r.distance ?? Infinity) })
+        }
+      }
+    } catch (err) {
+      console.warn(`[${source.name}] vector arm failed; ILIKE-only:`, err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const { values, visibility, parentIdx, needleIdx, limIdx } = bindings(`%${query}%`)
+  const res = await queryWithRLS<Row>(
+    actor.userId,
+    `SELECT ${columns}
+       FROM ${table} ${alias}
+      WHERE ${visibility}
+        AND ${alias}.${parentColumn} = $${parentIdx}
+        AND ${alias}.${textColumn} ILIKE $${needleIdx}
+      ORDER BY ${alias}.segment_index
+      LIMIT $${limIdx}`,
+    values,
+  )
+  for (const r of res.rows) {
+    const hit = toHit(r)
+    if (!byIndex.has(hit.segment_index)) byIndex.set(hit.segment_index, { hit, distance: Infinity })
+  }
+  return [...byIndex.values()]
+    .sort((a, b) => a.distance - b.distance || a.hit.segment_index - b.hit.segment_index)
+    .slice(0, topK)
+    .map(({ hit }) => hit)
+}
+
 export async function searchRecording(
   actor: RetrievalActor,
   input: { recordingId: string; query: string; topK?: number },
   deps?: RetrievalStoreDeps,
 ): Promise<RecordingSegmentHit[]> {
-  const topK = Math.min(Math.max(input.topK ?? RECORDING_TOPK_DEFAULT, 1), RECORDING_TOPK_MAX)
-  const query = input.query.trim()
-
-  // Vector arm — soft-fails to [] (no embedder, empty query, embed error) so we
-  // degrade to the ILIKE arm; works before embeddings land or if the embedder
-  // is down (mirrors embedAndSearchVector).
-  const vectorHits: Array<RecordingSegmentHit & { distance: number }> = []
-  if (deps?.embedder && query.length > 0) {
-    try {
-      const [embedding] = await deps.embedder.embed([query])
-      if (embedding && embedding.length > 0) {
-        const values: unknown[] = []
-        const visibility = visibilityPredicate(actor, undefined, values, { tableAlias: 'ts' })
-        values.push(input.recordingId)
-        const ridIdx = values.length
-        values.push(toVectorLiteral(embedding))
-        const vecIdx = values.length
-        values.push(topK)
-        const limIdx = values.length
-        const res = await queryWithRLS<RecordingRow>(
-          actor.userId,
-          `SELECT ts.segment_index, ts.start_ms, ts.end_ms, ts.speaker, ts.segment_text, ts.kind,
-                  ts.embedding <=> $${vecIdx}::vector AS distance
-             FROM transcript_segments ts
-            WHERE ${visibility}
-              AND ts.recording_id = $${ridIdx}
-              AND ts.embedding IS NOT NULL
-            ORDER BY ts.embedding <=> $${vecIdx}::vector
-            LIMIT $${limIdx}`,
-          values,
-        )
-        for (const r of res.rows) {
-          vectorHits.push({ ...toRecordingHit(r), distance: Number(r.distance ?? Infinity) })
-        }
-      }
-    } catch (err) {
-      console.warn(
-        '[searchRecording] vector arm failed; ILIKE-only:',
-        err instanceof Error ? err.message : String(err),
-      )
-    }
-  }
-
-  // ILIKE arm — immediate (no embeddings needed). Empty query matches every
-  // segment in the recording (ordered browse).
-  const ftsValues: unknown[] = []
-  const ftsVisibility = visibilityPredicate(actor, undefined, ftsValues, { tableAlias: 'ts' })
-  ftsValues.push(input.recordingId)
-  const fRidIdx = ftsValues.length
-  ftsValues.push(`%${query}%`)
-  const likeIdx = ftsValues.length
-  ftsValues.push(topK)
-  const fLimIdx = ftsValues.length
-  const ftsRes = await queryWithRLS<RecordingRow>(
-    actor.userId,
-    `SELECT ts.segment_index, ts.start_ms, ts.end_ms, ts.speaker, ts.segment_text, ts.kind
-       FROM transcript_segments ts
-      WHERE ${ftsVisibility}
-        AND ts.recording_id = $${fRidIdx}
-        AND ts.segment_text ILIKE $${likeIdx}
-      ORDER BY ts.segment_index
-      LIMIT $${fLimIdx}`,
-    ftsValues,
-  )
-
-  // Fuse: dedupe by segment_index; vector hits (ordered by distance) first,
-  // then ILIKE-only hits by segment_index (distance = Infinity). MMR disabled.
-  const byIndex = new Map<number, RecordingSegmentHit & { distance: number }>()
-  for (const v of vectorHits) byIndex.set(v.segment_index, v)
-  for (const r of ftsRes.rows) {
-    const hit = toRecordingHit(r)
-    if (!byIndex.has(hit.segment_index)) byIndex.set(hit.segment_index, { ...hit, distance: Infinity })
-  }
-  return [...byIndex.values()]
-    .sort((a, b) => a.distance - b.distance || a.segment_index - b.segment_index)
-    .slice(0, topK)
-    .map(({ distance: _distance, ...hit }) => hit)
+  return searchParentSegments(actor, input, () => input.recordingId, deps, {
+    alias: 'ts', table: 'transcript_segments', parentColumn: 'recording_id', textColumn: 'segment_text',
+    columns: 'ts.segment_index, ts.start_ms, ts.end_ms, ts.speaker, ts.segment_text, ts.kind',
+    name: 'searchRecording', toHit: toRecordingHit,
+  })
 }
 
 /**
@@ -2394,8 +2404,8 @@ export async function readRecordingRangePublic(
 // large document's chunked body lives in `file_segments` (migration 297).
 // Vector + ILIKE arms fused, scoped to ONE file_id, through queryWithRLS + the
 // shared visibility/access predicate. MMR disabled — inside one document,
-// ordered coverage beats diversity. UNLIKE transcript_segments, file_segment
-// ALSO participates in general search() via a capped scope (hybrid
+// ordered coverage beats diversity. Like transcript segments, file segments
+// also participate in general search() via a capped scope (hybrid
 // discoverability); this handler is the precision surface behind the
 // searchFileContent tool.
 
@@ -2406,9 +2416,6 @@ export type FileSegmentHit = {
   heading_path: string[]
   content: string
 }
-
-const FILE_SEGMENT_TOPK_DEFAULT = 8
-const FILE_SEGMENT_TOPK_MAX = 20
 
 type FileSegmentRow = {
   segment_index: number
@@ -2434,82 +2441,11 @@ export async function searchFileSegments(
   input: { fileId: string; query: string; topK?: number },
   deps?: RetrievalStoreDeps,
 ): Promise<FileSegmentHit[]> {
-  const topK = Math.min(Math.max(input.topK ?? FILE_SEGMENT_TOPK_DEFAULT, 1), FILE_SEGMENT_TOPK_MAX)
-  const query = input.query.trim()
-
-  // Vector arm — soft-fails to [] (no embedder, empty query, embed error) so we
-  // degrade to the ILIKE arm; works before embeddings land.
-  const vectorHits: Array<FileSegmentHit & { distance: number }> = []
-  if (deps?.embedder && query.length > 0) {
-    try {
-      const [embedding] = await deps.embedder.embed([query])
-      if (embedding && embedding.length > 0) {
-        const values: unknown[] = []
-        const visibility = visibilityPredicate(actor, undefined, values, { tableAlias: 'fs' })
-        values.push(input.fileId)
-        const fidIdx = values.length
-        values.push(toVectorLiteral(embedding))
-        const vecIdx = values.length
-        values.push(topK)
-        const limIdx = values.length
-        const res = await queryWithRLS<FileSegmentRow>(
-          actor.userId,
-          `SELECT fs.segment_index, fs.char_start, fs.char_end, fs.heading_path, fs.content,
-                  fs.embedding <=> $${vecIdx}::vector AS distance
-             FROM file_segments fs
-            WHERE ${visibility}
-              AND fs.file_id = $${fidIdx}
-              AND fs.embedding IS NOT NULL
-            ORDER BY fs.embedding <=> $${vecIdx}::vector
-            LIMIT $${limIdx}`,
-          values,
-        )
-        for (const r of res.rows) {
-          vectorHits.push({ ...toFileSegmentHit(r), distance: Number(r.distance ?? Infinity) })
-        }
-      }
-    } catch (err) {
-      console.warn(
-        '[searchFileSegments] vector arm failed; ILIKE-only:',
-        err instanceof Error ? err.message : String(err),
-      )
-    }
-  }
-
-  // ILIKE arm — immediate (no embeddings needed). Empty query matches every
-  // segment in the file (ordered browse).
-  const ftsValues: unknown[] = []
-  const ftsVisibility = visibilityPredicate(actor, undefined, ftsValues, { tableAlias: 'fs' })
-  ftsValues.push(input.fileId)
-  const fFidIdx = ftsValues.length
-  ftsValues.push(`%${query}%`)
-  const likeIdx = ftsValues.length
-  ftsValues.push(topK)
-  const fLimIdx = ftsValues.length
-  const ftsRes = await queryWithRLS<FileSegmentRow>(
-    actor.userId,
-    `SELECT fs.segment_index, fs.char_start, fs.char_end, fs.heading_path, fs.content
-       FROM file_segments fs
-      WHERE ${ftsVisibility}
-        AND fs.file_id = $${fFidIdx}
-        AND fs.content ILIKE $${likeIdx}
-      ORDER BY fs.segment_index
-      LIMIT $${fLimIdx}`,
-    ftsValues,
-  )
-
-  // Fuse: dedupe by segment_index; vector hits (by distance) first, then
-  // ILIKE-only hits by segment_index (distance = Infinity). MMR disabled.
-  const byIndex = new Map<number, FileSegmentHit & { distance: number }>()
-  for (const v of vectorHits) byIndex.set(v.segment_index, v)
-  for (const r of ftsRes.rows) {
-    const hit = toFileSegmentHit(r)
-    if (!byIndex.has(hit.segment_index)) byIndex.set(hit.segment_index, { ...hit, distance: Infinity })
-  }
-  return [...byIndex.values()]
-    .sort((a, b) => a.distance - b.distance || a.segment_index - b.segment_index)
-    .slice(0, topK)
-    .map(({ distance: _distance, ...hit }) => hit)
+  return searchParentSegments(actor, input, () => input.fileId, deps, {
+    alias: 'fs', table: 'file_segments', parentColumn: 'file_id', textColumn: 'content',
+    columns: 'fs.segment_index, fs.char_start, fs.char_end, fs.heading_path, fs.content',
+    name: 'searchFileSegments', toHit: toFileSegmentHit,
+  })
 }
 
 /**
