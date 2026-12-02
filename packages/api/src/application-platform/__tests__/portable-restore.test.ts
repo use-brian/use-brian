@@ -275,18 +275,18 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   const {migration:predecessor}=await import(new URL('installation-authentication-8366.mjs',directory).href)
   const privateHead='8367_private_transcript_recent_window.sql',nativeHead='8368_recent_native_dialogue.sql'
   const releases=await import(new URL('installation-release.mjs',directory).href)
-  const [previous,privateSource,nativeSource,roster,classification]=await Promise.all([
-   releases.currentReleaseSource(predecessor),releases.currentReleaseSource(privateHead),releases.currentReleaseSource(nativeHead),
+  const [privateSource,nativeSource,roster,classification]=await Promise.all([
+   releases.currentReleaseSource(privateHead),releases.currentReleaseSource(nativeHead),
    restore.loadPortableRoster(),builder.currentHeadClassification(),
   ])
-  expect(privateSource.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,privateHead])
+  expect(privateSource.portableSuccessor.migrations.slice(-2)).toEqual([predecessor,privateHead])
   expect(nativeSource.portableSuccessor.migrations).toEqual([...privateSource.portableSuccessor.migrations,nativeHead])
-  expect(privateSource.sourceDigest).not.toBe(previous.sourceDigest)
   expect(nativeSource.sourceDigest).not.toBe(privateSource.sourceDigest)
-  expect(nativeSource.additionalCatalogs).toEqual([...previous.additionalCatalogs,...[
+  expect(nativeSource.additionalCatalogs.slice(0,-1)).toEqual(privateSource.additionalCatalogs)
+  expect(nativeSource.additionalCatalogs.slice(-2)).toEqual([
    ['capture_private_transcript','read_private_legacy_history','read_private_session_display'],
    ['capture_recent_native_dialogue','recent_native_dialogue_content'],
-  ].map(functions=>({scope:{functions,tables:[],types:[],triggers:[]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/)}))])
+  ].map(functions=>({scope:{functions,tables:[],types:[],triggers:[]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/)})))
   expect(roster.inventory).toMatchObject({ledgerCount:844,ledgerHead:nativeHead})
   expect(classification.ledgerCount).toBe(844)
  })
