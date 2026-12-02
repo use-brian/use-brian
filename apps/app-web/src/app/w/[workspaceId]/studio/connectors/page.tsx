@@ -53,6 +53,8 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
 import { Check, Download, FolderOpen, Pencil, Upload, X } from "lucide-react";
 import { authFetch } from "@/lib/auth-fetch";
+import { SetupActions, SetupDisclosure, SetupInput } from "./setup-controls";
+import { BucketSetupForm, useBucketSetup, type BucketSetup } from "./bucket-setup";
 import { BrowseDirectory } from "./browse-directory";
 import { useConnectorsList } from "./use-connectors-list";
 import type { Connector } from "@/lib/api/connectors";
@@ -1172,22 +1174,12 @@ function ConnectorsList() {
 
   // Bring-your-own GCS storage form state (the `gcs` connector). Unlike PAT,
   // it needs a service-account key + bucket and validates on the server.
-  const [showGcsForm, setShowGcsForm] = useState<string | null>(null);
-  const [gcsKey, setGcsKey] = useState("");
-  const [gcsBucket, setGcsBucket] = useState("");
-  const [gcsProjectId, setGcsProjectId] = useState("");
-  const [gcsError, setGcsError] = useState<string | null>(null);
+  const gcsSetup = useBucketSetup("gcs");
 
   // Bring-your-own S3-compatible storage form state (the `s3` connector).
   // Sibling of the GCS form: bucket + region + endpoint + access/secret keys,
   // validated on the server.
-  const [showS3Form, setShowS3Form] = useState<string | null>(null);
-  const [s3Bucket, setS3Bucket] = useState("");
-  const [s3Region, setS3Region] = useState("");
-  const [s3Endpoint, setS3Endpoint] = useState("");
-  const [s3AccessKeyId, setS3AccessKeyId] = useState("");
-  const [s3SecretKey, setS3SecretKey] = useState("");
-  const [s3Error, setS3Error] = useState<string | null>(null);
+  const s3Setup = useBucketSetup("s3");
 
   const [showLocalForm, setShowLocalForm] = useState<string | null>(null);
   const [localDirPath, setLocalDirPath] = useState("");
@@ -1744,9 +1736,8 @@ function ConnectorsList() {
     // GCS bring-your-own storage — show the SA-key + bucket form (validated
     // server-side) instead of the generic mark-connected POST.
     if (id === "gcs") {
-      setShowGcsForm(rid);
+      gcsSetup.open(rid);
       revealConnectForm(rid);
-      setGcsError(null);
       setConnecting(null);
       return;
     }
@@ -1754,9 +1745,8 @@ function ConnectorsList() {
     // S3-compatible bring-your-own storage — show the access-key + bucket form
     // (validated server-side) instead of the generic mark-connected POST.
     if (id === "s3") {
-      setShowS3Form(rid);
+      s3Setup.open(rid);
       revealConnectForm(rid);
-      setS3Error(null);
       setConnecting(null);
       return;
     }
@@ -2585,43 +2575,32 @@ function ConnectorsList() {
             {tc.msgraph.workspaceCredentialNote}
           </p>
         )}
-        <input
-          type="text"
+        <SetupInput
           placeholder={tc.msgraph.appIdPlaceholder}
           value={msgraphAppId}
-          onChange={(e) => setMsGraphAppId(e.target.value)}
+          onValueChange={setMsGraphAppId}
           autoComplete="off"
-          autoFocus={!isPhoneViewport()}
-          className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+          initialFocus
         />
-        <input
+        <SetupInput
           type="password"
           placeholder={tc.msgraph.appSecretPlaceholder}
           value={msgraphAppSecret}
-          onChange={(e) => setMsGraphAppSecret(e.target.value)}
+          onValueChange={setMsGraphAppSecret}
           autoComplete="off"
-          className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
         />
-        <input
-          type="text"
+        <SetupInput
           placeholder={tc.msgraph.tenantPlaceholder}
           value={msgraphTenantId}
-          onChange={(e) => setMsGraphTenantId(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") saveMsGraphApp(sel); }}
+          onValueChange={setMsGraphTenantId}
+          onEnter={() => saveMsGraphApp(sel)}
           autoComplete="off"
-          className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
         />
         <p className="text-[11px] text-muted-foreground">{tc.msgraph.tenantHelp}</p>
         {/* Where the values come from. The admin has to register the app and
             allow our redirect URI before any of this works, so the redirect
             URI is shown verbatim to copy. */}
-        <button
-          onClick={() => setMsGraphShowHelp((v) => !v)}
-          className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground transition-colors"
-        >
-          {tc.msgraph.helpTitle}
-        </button>
-        {msgraphShowHelp && (
+        <SetupDisclosure label={tc.msgraph.helpTitle} open={msgraphShowHelp} setOpen={setMsGraphShowHelp}>
           <div className="space-y-1">
             <p className="text-[11px] text-muted-foreground">{tc.msgraph.helpBody}</p>
             <p className="text-[11px] text-muted-foreground">
@@ -2633,23 +2612,16 @@ function ConnectorsList() {
             <p className="text-[11px] text-muted-foreground">{tc.msgraph.helpScopes}</p>
             <p className="text-[11px] text-muted-foreground">{tc.msgraph.helpConsent}</p>
           </div>
-        )}
-        {msgraphError && <p className="text-xs text-destructive">{msgraphError}</p>}
-        <div className="flex gap-2">
-          <button
-            onClick={closeMsGraphForm}
-            className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-          >
-            {tc.cancel}
-          </button>
-          <button
-            onClick={() => saveMsGraphApp(sel)}
-            disabled={!msgraphAppId.trim() || !msgraphAppSecret.trim() || connecting === rid}
-            className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-          >
-            {connecting === rid ? tc.msgraph.connectingBtn : tc.msgraph.connectBtn}
-          </button>
-        </div>
+        </SetupDisclosure>
+        <SetupActions
+          error={msgraphError}
+          onCancel={closeMsGraphForm}
+          onSubmit={() => saveMsGraphApp(sel)}
+          disabled={!msgraphAppId.trim() || !msgraphAppSecret.trim()}
+          busy={connecting === rid}
+          busyLabel={tc.msgraph.connectingBtn}
+          submitLabel={tc.msgraph.connectBtn}
+        />
         {/* Only offered once a workspace row exists: removing falls the
             workspace back to deployment config, and live connections are
             unaffected (their app pair rides in the grant envelope, not in
@@ -2893,41 +2865,40 @@ function ConnectorsList() {
 
   // Connect the workspace's own GCS bucket. The server validates the key with
   // a write/read/delete probe before persisting, so a bad key surfaces here.
-  async function handleSaveGcs(c: Connector) {
-    if (!gcsKey.trim() || !gcsBucket.trim()) return;
+  // Connect the workspace's own S3-compatible bucket. The server validates the
+  // keys with a write/read/delete probe before persisting, so bad keys or a
+  // wrong endpoint surface here.
+  async function handleSaveBucket(c: Connector, setup: BucketSetup) {
+    if (!setup.valid) return;
     const rid = rowId(c);
+    const copy = tc[setup.provider];
     setConnecting(rid);
-    setGcsError(null);
+    setup.setError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/gcs/connect`, {
+      const res = await authFetch(`${API_URL}/api/connectors/${setup.provider}/connect`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workspaceId,
-          serviceAccountKey: gcsKey.trim(),
-          bucket: gcsBucket.trim(),
-          projectId: gcsProjectId.trim() || undefined,
-        }),
+        body: JSON.stringify({ workspaceId, ...setup.credentials() }),
       });
       if (res.ok) {
         mutateConnectors((prev) => prev.map((x) => (isSameRow(x, c) ? { ...x, connected: true } : x)));
         setSelected(rid);
-        setShowGcsForm(null);
-        setGcsKey(""); setGcsBucket(""); setGcsProjectId("");
+        setup.close();
         fetchConnectors();
       } else {
         const data = (await res.json().catch(() => ({}))) as { code?: string };
-        setGcsError(
-          data.code === "permission_denied" ? tc.gcs.errPermission
-          : data.code === "bucket_unreachable" ? tc.gcs.errBucket
-          : data.code === "invalid_key" ? tc.gcs.errKey
-          : tc.gcs.errGeneric,
+        setup.setError(
+          data.code === "permission_denied" ? copy.errPermission
+          : data.code === "bucket_unreachable" ? copy.errBucket
+          : data.code === "invalid_key" ? copy.errKey
+          : copy.errGeneric,
         );
       }
     } catch {
-      setGcsError(tc.gcs.errGeneric);
+      setup.setError(copy.errGeneric);
+    } finally {
+      setConnecting(null);
     }
-    setConnecting(null);
   }
 
   // Resolve the mail server from the address domain's MX records (on blur).
@@ -3018,48 +2989,6 @@ function ConnectorsList() {
       }
     } catch {
       setImapError(tc.imap.errGeneric);
-    }
-    setConnecting(null);
-  }
-
-  // Connect the workspace's own S3-compatible bucket. The server validates the
-  // keys with a write/read/delete probe before persisting, so bad keys or a
-  // wrong endpoint surface here.
-  async function handleSaveS3(c: Connector) {
-    if (!s3Bucket.trim() || !s3AccessKeyId.trim() || !s3SecretKey.trim()) return;
-    const rid = rowId(c);
-    setConnecting(rid);
-    setS3Error(null);
-    try {
-      const res = await authFetch(`${API_URL}/api/connectors/s3/connect`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workspaceId,
-          bucket: s3Bucket.trim(),
-          region: s3Region.trim() || undefined,
-          endpoint: s3Endpoint.trim() || undefined,
-          accessKeyId: s3AccessKeyId.trim(),
-          secretAccessKey: s3SecretKey,
-        }),
-      });
-      if (res.ok) {
-        mutateConnectors((prev) => prev.map((x) => (isSameRow(x, c) ? { ...x, connected: true } : x)));
-        setSelected(rid);
-        setShowS3Form(null);
-        setS3Bucket(""); setS3Region(""); setS3Endpoint(""); setS3AccessKeyId(""); setS3SecretKey("");
-        fetchConnectors();
-      } else {
-        const data = (await res.json().catch(() => ({}))) as { code?: string };
-        setS3Error(
-          data.code === "permission_denied" ? tc.s3.errPermission
-          : data.code === "bucket_unreachable" ? tc.s3.errBucket
-          : data.code === "invalid_key" ? tc.s3.errKey
-          : tc.s3.errGeneric,
-        );
-      }
-    } catch {
-      setS3Error(tc.s3.errGeneric);
     }
     setConnecting(null);
   }
@@ -4189,30 +4118,22 @@ function ConnectorsList() {
                   {wsReconnectId === iid && !isOauth && sel.id !== "imap" && (
                     <div className="space-y-2">
                       <p className="text-xs text-muted-foreground">{tc.wsReconnectDesc}</p>
-                      <input
+                      <SetupInput
                         type="password"
                         placeholder={tc.wsReconnectSecretPlaceholder}
                         value={wsReconnectSecret}
-                        onChange={(e) => setWsReconnectSecret(e.target.value)}
-                        onKeyDown={(e) => { if (e.key === "Enter") handleWsReconnect(sel); }}
-                        className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                        autoFocus={!isPhoneViewport()}
+                        onValueChange={setWsReconnectSecret}
+                        onEnter={() => handleWsReconnect(sel)}
+                        initialFocus
                       />
-                      <div className="flex gap-2">
-                        <button
-                          onClick={() => { setWsReconnectId(null); setWsReconnectSecret(""); }}
-                          className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                        >
-                          {tc.cancel}
-                        </button>
-                        <button
-                          onClick={() => handleWsReconnect(sel)}
-                          disabled={!wsReconnectSecret.trim() || connecting === rid}
-                          className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                        >
-                          {connecting === rid ? tc.savingBtn : tc.saveBtn}
-                        </button>
-                      </div>
+                      <SetupActions
+                        onCancel={() => { setWsReconnectId(null); setWsReconnectSecret(""); }}
+                        onSubmit={() => handleWsReconnect(sel)}
+                        disabled={!wsReconnectSecret.trim()}
+                        busy={connecting === rid}
+                        busyLabel={tc.savingBtn}
+                        submitLabel={tc.saveBtn}
+                      />
                     </div>
                   )}
 
@@ -4807,30 +4728,22 @@ function ConnectorsList() {
                         {tc.patHelpLink}
                       </a>
                     </p>
-                    <input
+                    <SetupInput
                       type="password"
                       placeholder={tc.tokenPlaceholderGh}
                       value={patInput}
-                      onChange={(e) => setPatInput(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") handleSavePat(sel); }}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                      autoFocus={!isPhoneViewport()}
+                      onValueChange={setPatInput}
+                      onEnter={() => handleSavePat(sel)}
+                      initialFocus
                     />
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => { setShowPatInput(null); setPatInput(""); }}
-                        className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {tc.cancel}
-                      </button>
-                      <button
-                        onClick={() => handleSavePat(sel)}
-                        disabled={!patInput.trim() || connecting === rid}
-                        className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {connecting === rid ? tc.savingBtn : tc.saveBtn}
-                      </button>
-                    </div>
+                    <SetupActions
+                      onCancel={() => { setShowPatInput(null); setPatInput(""); }}
+                      onSubmit={() => handleSavePat(sel)}
+                      disabled={!patInput.trim()}
+                      busy={connecting === rid}
+                      busyLabel={tc.savingBtn}
+                      submitLabel={tc.saveBtn}
+                    />
                   </div>
                 )}
 
@@ -4840,60 +4753,43 @@ function ConnectorsList() {
                 {showWordPressForm === rid && (
                   <div className="space-y-2">
                     <p className="text-xs text-muted-foreground">{tc.wordpress.formHelp}</p>
-                    <input
+                    <SetupInput
                       type="url"
                       placeholder={tc.wordpress.siteUrlPlaceholder}
                       value={wordpressSiteUrl}
-                      onChange={(event) => { setWordpressSiteUrl(event.target.value); setWordpressError(null); }}
+                      onValueChange={(value) => { setWordpressSiteUrl(value); setWordpressError(null); }}
                       autoComplete="url"
-                      autoFocus={!isPhoneViewport()}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+                      initialFocus
                     />
-                    <input
-                      type="text"
+                    <SetupInput
                       placeholder={tc.wordpress.usernamePlaceholder}
                       value={wordpressUsername}
-                      onChange={(event) => { setWordpressUsername(event.target.value); setWordpressError(null); }}
+                      onValueChange={(value) => { setWordpressUsername(value); setWordpressError(null); }}
                       autoComplete="username"
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
                     />
-                    <input
+                    <SetupInput
                       type="password"
                       placeholder={tc.wordpress.applicationPasswordPlaceholder}
                       value={wordpressApplicationPassword}
-                      onChange={(event) => { setWordpressApplicationPassword(event.target.value); setWordpressError(null); }}
-                      onKeyDown={(event) => { if (event.key === "Enter") handleSaveWordPress(sel); }}
+                      onValueChange={(value) => { setWordpressApplicationPassword(value); setWordpressError(null); }}
+                      onEnter={() => handleSaveWordPress(sel)}
                       autoComplete="off"
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
                     />
-                    <button
-                      onClick={() => setWordpressShowHelp((visible) => !visible)}
-                      className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground transition-colors"
-                    >
-                      {tc.wordpress.helpTitle}
-                    </button>
-                    {wordpressShowHelp && (
+                    <SetupDisclosure label={tc.wordpress.helpTitle} open={wordpressShowHelp} setOpen={setWordpressShowHelp}>
                       <div className="space-y-1 text-[11px] text-muted-foreground">
                         <p>{tc.wordpress.helpBridge}</p>
                         <p>{tc.wordpress.helpPassword}</p>
                       </div>
-                    )}
-                    {wordpressError && <p className="text-xs text-destructive">{wordpressError}</p>}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={closeWordPressForm}
-                        className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {tc.cancel}
-                      </button>
-                      <button
-                        onClick={() => handleSaveWordPress(sel)}
-                        disabled={!wordpressSiteUrl.trim() || !wordpressUsername.trim() || !wordpressApplicationPassword.trim() || connecting === rid}
-                        className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {connecting === rid ? tc.wordpress.verifyingBtn : tc.wordpress.connectBtn}
-                      </button>
-                    </div>
+                    </SetupDisclosure>
+                    <SetupActions
+                      error={wordpressError}
+                      onCancel={closeWordPressForm}
+                      onSubmit={() => handleSaveWordPress(sel)}
+                      disabled={!wordpressSiteUrl.trim() || !wordpressUsername.trim() || !wordpressApplicationPassword.trim()}
+                      busy={connecting === rid}
+                      busyLabel={tc.wordpress.verifyingBtn}
+                      submitLabel={tc.wordpress.connectBtn}
+                    />
                   </div>
                 )}
                 {showGscForm === rid && (
@@ -4909,58 +4805,41 @@ function ConnectorsList() {
                       rows={5}
                       className="w-full text-[16px] md:text-xs font-mono bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30 resize-y"
                     />
-                    <input
-                      type="text"
+                    <SetupInput
                       placeholder={tc.gsc.defaultSitePlaceholder}
                       value={gscDefaultSite}
-                      onChange={(event) => { setGscDefaultSite(event.target.value); setGscError(null); }}
-                      onKeyDown={(event) => { if (event.key === "Enter") handleSaveGsc(sel); }}
+                      onValueChange={(value) => { setGscDefaultSite(value); setGscError(null); }}
+                      onEnter={() => handleSaveGsc(sel)}
                       autoComplete="off"
                       spellCheck={false}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
                     />
-                    <button
-                      onClick={() => setGscShowHelp((visible) => !visible)}
-                      className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground transition-colors"
-                    >
-                      {tc.gsc.helpTitle}
-                    </button>
-                    {gscShowHelp && (
+                    <SetupDisclosure label={tc.gsc.helpTitle} open={gscShowHelp} setOpen={setGscShowHelp}>
                       <div className="space-y-1 text-[11px] text-muted-foreground">
                         <p>{tc.gsc.helpStep1}</p>
                         <p>{tc.gsc.helpStep2}</p>
                         <p>{tc.gsc.helpStep3}</p>
                       </div>
-                    )}
-                    {gscError && <p className="text-xs text-destructive">{gscError}</p>}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={closeGscForm}
-                        className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {tc.cancel}
-                      </button>
-                      <button
-                        onClick={() => handleSaveGsc(sel)}
-                        disabled={!gscKeyJson.trim() || connecting === rid}
-                        className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {connecting === rid ? tc.gsc.verifyingBtn : tc.gsc.connectBtn}
-                      </button>
-                    </div>
+                    </SetupDisclosure>
+                    <SetupActions
+                      error={gscError}
+                      onCancel={closeGscForm}
+                      onSubmit={() => handleSaveGsc(sel)}
+                      disabled={!gscKeyJson.trim()}
+                      busy={connecting === rid}
+                      busyLabel={tc.gsc.verifyingBtn}
+                      submitLabel={tc.gsc.connectBtn}
+                    />
                   </div>
                 )}
                 {showShopifyForm === rid && (
                   <ShopifySetupGate instanceId={shopifyConnectOpts?.instanceId??sel.connectorInstanceId??undefined} reconnect={!shopifyConnectOpts?.addAnother&&Boolean(shopifyConnectOpts?.instanceId??sel.connectorInstanceId)} legacy={<div className="space-y-2">
                     <p className="text-xs text-muted-foreground">{tc.shopify.formHelp}</p>
-                    <input
-                      type="text"
+                    <SetupInput
                       placeholder={tc.shopify.domainPlaceholder}
                       value={shopifyDomain}
-                      onChange={(e) => handleShopifyDomainChange(e.target.value)}
+                      onValueChange={handleShopifyDomainChange}
                       onBlur={handleShopifyDomainBlur}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                      autoFocus={!isPhoneViewport()}
+                      initialFocus
                     />
                     {/* Branded-domain resolution feedback: detecting → detected → fallback hint. */}
                     {shopifyResolving ? (
@@ -4975,33 +4854,24 @@ function ConnectorsList() {
                     ) : null}
                     {/* PRIMARY: the merchant's own app credentials. */}
                     <p className="text-xs text-muted-foreground">{tc.shopify.appLabel}</p>
-                    <input
-                      type="text"
+                    <SetupInput
                       placeholder={tc.shopify.appIdPlaceholder}
                       value={shopifyAppId}
-                      onChange={(e) => setShopifyAppId(e.target.value)}
+                      onValueChange={setShopifyAppId}
                       autoComplete="off"
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
                     />
-                    <input
+                    <SetupInput
                       type="password"
                       placeholder={tc.shopify.appSecretPlaceholder}
                       value={shopifyAppSecret}
-                      onChange={(e) => setShopifyAppSecret(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") startShopifyByoConnect(sel); }}
+                      onValueChange={setShopifyAppSecret}
+                      onEnter={() => startShopifyByoConnect(sel)}
                       autoComplete="off"
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
                     />
                     {/* Where the credentials come from — the imap
                         passwordHelpTitle disclosure pattern. Needed: the merchant
                         has to create the app and allow our redirect URI first. */}
-                    <button
-                      onClick={() => setShopifyShowHelp((v) => !v)}
-                      className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground transition-colors"
-                    >
-                      {tc.shopify.appHelpTitle}
-                    </button>
-                    {shopifyShowHelp && (
+                    <SetupDisclosure label={tc.shopify.appHelpTitle} open={shopifyShowHelp} setOpen={setShopifyShowHelp}>
                       <div className="space-y-1">
                         <p className="text-[11px] text-muted-foreground">{tc.shopify.appHelpBody}</p>
                         <p className="text-[11px] text-muted-foreground">
@@ -5012,50 +4882,36 @@ function ConnectorsList() {
                         </p>
                         <p className="text-[11px] text-muted-foreground">{tc.shopify.tokenHelpScopes}</p>
                       </div>
-                    )}
-                    {shopifyError && <p className="text-xs text-destructive">{shopifyError}</p>}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => {
-                          setShowShopifyForm(null);
-                          setShopifyDomain(""); setShopifyToken("");
-                          setShopifyAppId(""); setShopifyAppSecret("");
-                          setShopifyError(null); setShopifyConnectOpts(null);
-                          setShopifyResolved(null); setShopifyResolving(false); setShopifyResolveFailed(false);
-                          setShopifyShowHelp(false); setShopifyShowPaste(false);
-                        }}
-                        className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {tc.cancel}
-                      </button>
-                      <button
-                        onClick={() => startShopifyByoConnect(sel)}
-                        disabled={!shopifyDomain.trim() || !shopifyAppId.trim() || !shopifyAppSecret.trim() || connecting === rid || shopifyResolving}
-                        className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {connecting === rid ? tc.shopify.connectingBtn : tc.shopify.appConnectBtn}
-                      </button>
-                    </div>
+                    </SetupDisclosure>
+                    <SetupActions
+                      error={shopifyError}
+                      onCancel={() => {
+                        setShowShopifyForm(null);
+                        setShopifyDomain(""); setShopifyToken("");
+                        setShopifyAppId(""); setShopifyAppSecret("");
+                        setShopifyError(null); setShopifyConnectOpts(null);
+                        setShopifyResolved(null); setShopifyResolving(false); setShopifyResolveFailed(false);
+                        setShopifyShowHelp(false); setShopifyShowPaste(false);
+                      }}
+                      onSubmit={() => startShopifyByoConnect(sel)}
+                      disabled={!shopifyDomain.trim() || !shopifyAppId.trim() || !shopifyAppSecret.trim() || shopifyResolving}
+                      busy={connecting === rid}
+                      busyLabel={tc.shopify.connectingBtn}
+                      submitLabel={tc.shopify.appConnectBtn}
+                    />
                     {/* ESCAPE HATCH: a pre-2026 admin-created custom app still has
                         a pasteable token. Collapsed, because no store created
                         today can produce one. */}
-                    <button
-                      onClick={() => setShopifyShowPaste((v) => !v)}
-                      className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground transition-colors"
-                    >
-                      {tc.shopify.pasteToggle}
-                    </button>
-                    {shopifyShowPaste && (
+                    <SetupDisclosure label={tc.shopify.pasteToggle} open={shopifyShowPaste} setOpen={setShopifyShowPaste}>
                       <div className="space-y-2 border-l-2 border-border pl-3">
                         <p className="text-[11px] text-muted-foreground">{tc.shopify.pasteHelp}</p>
-                        <input
+                        <SetupInput
                           type="password"
                           placeholder={tc.shopify.tokenPlaceholder}
                           value={shopifyToken}
-                          onChange={(e) => setShopifyToken(e.target.value)}
-                          onKeyDown={(e) => { if (e.key === "Enter") handleSaveShopifyToken(sel); }}
+                          onValueChange={setShopifyToken}
+                          onEnter={() => handleSaveShopifyToken(sel)}
                           autoComplete="off"
-                          className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
                         />
                         <p className="text-[11px] text-muted-foreground">{tc.shopify.tokenHelpNotSecret}</p>
                         <button
@@ -5066,203 +4922,83 @@ function ConnectorsList() {
                           {connecting === rid ? tc.shopify.verifyingBtn : tc.shopify.connectBtn}
                         </button>
                       </div>
-                    )}
+                    </SetupDisclosure>
                   </div>}/>
                 )}
 
                 {/* GCS bring-your-own storage form — SA key + bucket, validated
                     server-side before the binding is saved. */}
-                {showGcsForm === rid && (
-                  <div className="space-y-2">
-                    <p className="text-xs text-muted-foreground">{tc.gcs.formHelp}</p>
-                    <textarea
-                      placeholder={tc.gcs.keyPlaceholder}
-                      value={gcsKey}
-                      onChange={(e) => setGcsKey(e.target.value)}
-                      rows={4}
-                      className="w-full text-[16px] md:text-sm font-mono bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                      autoFocus={!isPhoneViewport()}
-                    />
-                    <input
-                      type="text"
-                      placeholder={tc.gcs.bucketPlaceholder}
-                      value={gcsBucket}
-                      onChange={(e) => setGcsBucket(e.target.value)}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                    />
-                    <input
-                      type="text"
-                      placeholder={tc.gcs.projectIdPlaceholder}
-                      value={gcsProjectId}
-                      onChange={(e) => setGcsProjectId(e.target.value)}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                    />
-                    <p className="text-[11px] text-muted-foreground">{tc.gcs.leastPriv}</p>
-                    <p className="text-[11px] text-muted-foreground">{tc.gcs.regionNote}</p>
-                    {gcsError && <p className="text-xs text-destructive">{gcsError}</p>}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => { setShowGcsForm(null); setGcsKey(""); setGcsBucket(""); setGcsProjectId(""); setGcsError(null); }}
-                        className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {tc.cancel}
-                      </button>
-                      <button
-                        onClick={() => handleSaveGcs(sel)}
-                        disabled={!gcsKey.trim() || !gcsBucket.trim() || connecting === rid}
-                        className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {connecting === rid ? tc.gcs.validatingBtn : tc.gcs.connectBtn}
-                      </button>
-                    </div>
-                  </div>
+                {gcsSetup.row === rid && (
+                  <BucketSetupForm setup={gcsSetup} busy={connecting === rid} onSubmit={() => handleSaveBucket(sel, gcsSetup)} />
                 )}
 
                 {/* S3-compatible bring-your-own storage form — bucket + region +
                     endpoint + access/secret keys, validated server-side before
                     the binding is saved. */}
-                {showS3Form === rid && (
-                  <div className="space-y-2">
-                    <p className="text-xs text-muted-foreground">{tc.s3.formHelp}</p>
-                    <input
-                      type="text"
-                      placeholder={tc.s3.bucketPlaceholder}
-                      value={s3Bucket}
-                      onChange={(e) => setS3Bucket(e.target.value)}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                      autoFocus={!isPhoneViewport()}
-                    />
-                    <input
-                      type="text"
-                      placeholder={tc.s3.regionPlaceholder}
-                      value={s3Region}
-                      onChange={(e) => setS3Region(e.target.value)}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                    />
-                    <input
-                      type="text"
-                      placeholder={tc.s3.endpointPlaceholder}
-                      value={s3Endpoint}
-                      onChange={(e) => setS3Endpoint(e.target.value)}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                    />
-                    <input
-                      type="text"
-                      placeholder={tc.s3.accessKeyPlaceholder}
-                      value={s3AccessKeyId}
-                      onChange={(e) => setS3AccessKeyId(e.target.value)}
-                      autoComplete="off"
-                      className="w-full text-[16px] md:text-sm font-mono bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                    />
-                    <input
-                      type="password"
-                      placeholder={tc.s3.secretKeyPlaceholder}
-                      value={s3SecretKey}
-                      onChange={(e) => setS3SecretKey(e.target.value)}
-                      autoComplete="off"
-                      className="w-full text-[16px] md:text-sm font-mono bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                    />
-                    <p className="text-[11px] text-muted-foreground">{tc.s3.leastPriv}</p>
-                    <p className="text-[11px] text-muted-foreground">{tc.s3.endpointNote}</p>
-                    {s3Error && <p className="text-xs text-destructive">{s3Error}</p>}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => { setShowS3Form(null); setS3Bucket(""); setS3Region(""); setS3Endpoint(""); setS3AccessKeyId(""); setS3SecretKey(""); setS3Error(null); }}
-                        className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {tc.cancel}
-                      </button>
-                      <button
-                        onClick={() => handleSaveS3(sel)}
-                        disabled={!s3Bucket.trim() || !s3AccessKeyId.trim() || !s3SecretKey.trim() || connecting === rid}
-                        className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {connecting === rid ? tc.s3.validatingBtn : tc.s3.connectBtn}
-                      </button>
-                    </div>
-                  </div>
+                {s3Setup.row === rid && (
+                  <BucketSetupForm setup={s3Setup} busy={connecting === rid} onSubmit={() => handleSaveBucket(sel, s3Setup)} />
                 )}
 
                 {showLocalForm === rid && (
                   <div className="space-y-2">
                     <p className="text-xs text-muted-foreground">{tc.local.formHelp}</p>
-                    <input
-                      type="text"
+                    <SetupInput
                       placeholder={tc.local.pathPlaceholder}
                       value={localDirPath}
-                      onChange={(e) => setLocalDirPath(e.target.value)}
-                      className="w-full text-[16px] md:text-sm font-mono bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                      autoFocus={!isPhoneViewport()}
+                      onValueChange={setLocalDirPath}
+                      mono
+                      initialFocus
                     />
                     <p className="text-[11px] text-muted-foreground">{tc.local.pathNote}</p>
-                    {localDirError && <p className="text-xs text-destructive">{localDirError}</p>}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => { setShowLocalForm(null); setLocalDirPath(""); setLocalDirError(null); }}
-                        className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {tc.cancel}
-                      </button>
-                      <button
-                        onClick={() => handleSaveLocal(sel)}
-                        disabled={!workspaceId || !localDirPath.trim() || connecting === rid}
-                        className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {connecting === rid ? tc.local.scanningBtn : tc.local.connectBtn}
-                      </button>
-                    </div>
+                    <SetupActions
+                      error={localDirError}
+                      onCancel={() => { setShowLocalForm(null); setLocalDirPath(""); setLocalDirError(null); }}
+                      onSubmit={() => handleSaveLocal(sel)}
+                      disabled={!workspaceId || !localDirPath.trim()}
+                      busy={connecting === rid}
+                      busyLabel={tc.local.scanningBtn}
+                      submitLabel={tc.local.connectBtn}
+                    />
                   </div>
                 )}
 
                 {showCliForm === rid && (
                   <div className="space-y-2">
                     <p className="text-xs text-muted-foreground">{tc.cli.formHelp}</p>
-                    <input
-                      type="text"
+                    <SetupInput
                       placeholder={tc.cli.labelPlaceholder}
                       value={newCliLabel}
-                      onChange={(e) => setNewCliLabel(e.target.value)}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                      autoFocus={!isPhoneViewport()}
+                      onValueChange={setNewCliLabel}
+                      initialFocus
                     />
-                    <input
-                      type="text"
+                    <SetupInput
                       placeholder={tc.cli.pathPlaceholder}
                       value={newCliBinaryPath}
-                      onChange={(e) => setNewCliBinaryPath(e.target.value)}
-                      className="w-full text-[16px] md:text-sm font-mono bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+                      onValueChange={setNewCliBinaryPath}
+                      mono
                     />
-                    <input
-                      type="text"
+                    <SetupInput
                       placeholder={tc.cli.argsPlaceholder}
                       value={newCliArgs}
-                      onChange={(e) => setNewCliArgs(e.target.value)}
-                      className="w-full text-[16px] md:text-sm font-mono bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+                      onValueChange={setNewCliArgs}
+                      mono
                     />
-                    <input
-                      type="text"
+                    <SetupInput
                       placeholder={tc.cli.cwdPlaceholder}
                       value={newCliCwd}
-                      onChange={(e) => setNewCliCwd(e.target.value)}
-                      className="w-full text-[16px] md:text-sm font-mono bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+                      onValueChange={setNewCliCwd}
+                      mono
                     />
                     <p className="text-[11px] text-muted-foreground">{tc.cli.pathNote}</p>
-                    {newCliError && <p className="text-xs text-destructive">{newCliError}</p>}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => { setShowCliForm(null); setNewCliLabel(""); setNewCliBinaryPath(""); setNewCliArgs(""); setNewCliCwd(""); setNewCliError(null); }}
-                        className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {tc.cancel}
-                      </button>
-                      <button
-                        onClick={() => handleSaveCli(sel)}
-                        disabled={!newCliLabel.trim() || !newCliBinaryPath.trim() || connecting === rid}
-                        className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {connecting === rid ? tc.cli.connectingBtn : tc.cli.connectBtn}
-                      </button>
-                    </div>
+                    <SetupActions
+                      error={newCliError}
+                      onCancel={() => { setShowCliForm(null); setNewCliLabel(""); setNewCliBinaryPath(""); setNewCliArgs(""); setNewCliCwd(""); setNewCliError(null); }}
+                      onSubmit={() => handleSaveCli(sel)}
+                      disabled={!newCliLabel.trim() || !newCliBinaryPath.trim()}
+                      busy={connecting === rid}
+                      busyLabel={tc.cli.connectingBtn}
+                      submitLabel={tc.cli.connectBtn}
+                    />
                   </div>
                 )}
 
@@ -5281,14 +5017,13 @@ function ConnectorsList() {
                 {showImapForm === rid && (
                   <div className="space-y-2">
                     <p className="text-xs text-muted-foreground">{tc.imap.formHelp}</p>
-                    <input
+                    <SetupInput
                       type="email"
                       placeholder={tc.imap.emailPlaceholder}
                       value={imapEmail}
-                      onChange={(e) => { setImapEmail(e.target.value); setImapResolved(false); setImapPreset(null); }}
+                      onValueChange={(value) => { setImapEmail(value); setImapResolved(false); setImapPreset(null); }}
                       onBlur={() => { if (!imapResolved) void handleResolveImapPreset(); }}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                      autoFocus={!isPhoneViewport()}
+                      initialFocus
                     />
                     {imapDetecting && <p className="text-[11px] text-muted-foreground">{tc.imap.detecting}</p>}
                     {!imapDetecting && imapPreset?.presetId === "alimail" && (
@@ -5300,22 +5035,15 @@ function ConnectorsList() {
                     {!imapDetecting && imapResolved && !imapPreset && (
                       <p className="text-[11px] text-muted-foreground">{tc.imap.notDetected}</p>
                     )}
-                    <input
+                    <SetupInput
                       type="password"
                       placeholder={tc.imap.passwordPlaceholder}
                       value={imapPassword}
-                      onChange={(e) => setImapPassword(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") handleSaveImap(sel); }}
+                      onValueChange={setImapPassword}
+                      onEnter={() => handleSaveImap(sel)}
                       autoComplete="off"
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
                     />
-                    <button
-                      onClick={() => setImapShowHelp((v) => !v)}
-                      className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground transition-colors"
-                    >
-                      {tc.imap.passwordHelpTitle}
-                    </button>
-                    {imapShowHelp && (
+                    <SetupDisclosure label={tc.imap.passwordHelpTitle} open={imapShowHelp} setOpen={setImapShowHelp}>
                       <p className="text-[11px] text-muted-foreground">
                         {imapPreset?.presetId === "alimail"
                           ? tc.imap.passwordHelpAlimail
@@ -5323,7 +5051,7 @@ function ConnectorsList() {
                             ? tc.imap.passwordHelpGmail
                             : tc.imap.passwordHelpGeneric}
                       </p>
-                    )}
+                    </SetupDisclosure>
                     {!imapShowAdvanced && (
                       <button
                         onClick={() => setImapShowAdvanced(true)}
@@ -5334,59 +5062,44 @@ function ConnectorsList() {
                     )}
                     {imapShowAdvanced && (
                       <div className="grid grid-cols-2 gap-2">
-                        <input
-                          type="text"
+                        <SetupInput
                           placeholder={tc.imap.imapHostPlaceholder}
                           value={imapHostIn}
-                          onChange={(e) => setImapHostIn(e.target.value)}
-                          className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+                          onValueChange={setImapHostIn}
                         />
-                        <input
-                          type="text"
+                        <SetupInput
                           inputMode="numeric"
                           placeholder={tc.imap.imapPortPlaceholder}
                           value={imapPortIn}
-                          onChange={(e) => setImapPortIn(e.target.value)}
-                          className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+                          onValueChange={setImapPortIn}
                         />
-                        <input
-                          type="text"
+                        <SetupInput
                           placeholder={tc.imap.smtpHostPlaceholder}
                           value={imapSmtpHostIn}
-                          onChange={(e) => setImapSmtpHostIn(e.target.value)}
-                          className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+                          onValueChange={setImapSmtpHostIn}
                         />
-                        <input
-                          type="text"
+                        <SetupInput
                           inputMode="numeric"
                           placeholder={tc.imap.smtpPortPlaceholder}
                           value={imapSmtpPortIn}
-                          onChange={(e) => setImapSmtpPortIn(e.target.value)}
-                          className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+                          onValueChange={setImapSmtpPortIn}
                         />
                       </div>
                     )}
-                    {imapError && <p className="text-xs text-destructive">{imapError}</p>}
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => {
-                          setShowImapForm(null);
-                          setImapEmail(""); setImapPassword(""); setImapPreset(null); setImapResolved(false);
-                          setImapShowAdvanced(false); setImapShowHelp(false); setImapError(null);
-                          setImapHostIn(""); setImapPortIn("993"); setImapSmtpHostIn(""); setImapSmtpPortIn("465");
-                        }}
-                        className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {tc.cancel}
-                      </button>
-                      <button
-                        onClick={() => handleSaveImap(sel)}
-                        disabled={!imapEmail.trim().includes("@") || !imapPassword || connecting === rid}
-                        className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {connecting === rid ? tc.imap.verifyingBtn : tc.imap.connectBtn}
-                      </button>
-                    </div>
+                    <SetupActions
+                      error={imapError}
+                      onCancel={() => {
+                        setShowImapForm(null);
+                        setImapEmail(""); setImapPassword(""); setImapPreset(null); setImapResolved(false);
+                        setImapShowAdvanced(false); setImapShowHelp(false); setImapError(null);
+                        setImapHostIn(""); setImapPortIn("993"); setImapSmtpHostIn(""); setImapSmtpPortIn("465");
+                      }}
+                      onSubmit={() => handleSaveImap(sel)}
+                      disabled={!imapEmail.trim().includes("@") || !imapPassword}
+                      busy={connecting === rid}
+                      busyLabel={tc.imap.verifyingBtn}
+                      submitLabel={tc.imap.connectBtn}
+                    />
                   </div>
                 )}
 
@@ -5395,37 +5108,27 @@ function ConnectorsList() {
                 {addAnotherFor === sel.id && sel.isPrimary && (
                   <div className="space-y-2 border border-primary/30 rounded-lg p-3">
                     <div className="text-[13px] font-medium">{tc.addAnotherAccount.replace("{name}", sel.name)}</div>
-                    <input
-                      type="text"
+                    <SetupInput
                       placeholder={tc.nicknamePlaceholder}
                       value={addLabel}
-                      onChange={(e) => setAddLabel(e.target.value)}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
-                      autoFocus={!isPhoneViewport()}
+                      onValueChange={setAddLabel}
+                      initialFocus
                     />
-                    <input
+                    <SetupInput
                       type="password"
                       placeholder={tc.tokenPlaceholderGh}
                       value={addPat}
-                      onChange={(e) => setAddPat(e.target.value)}
-                      onKeyDown={(e) => { if (e.key === "Enter") handleSaveAddAnother(sel.id); }}
-                      className="w-full text-[16px] md:text-sm bg-muted/50 border border-border rounded-lg px-3 py-2 focus:outline-none focus:ring-2 focus:ring-primary/30"
+                      onValueChange={setAddPat}
+                      onEnter={() => handleSaveAddAnother(sel.id)}
                     />
-                    <div className="flex gap-2">
-                      <button
-                        onClick={() => { setAddAnotherFor(null); setAddPat(""); setAddLabel(""); }}
-                        className="text-xs font-medium border border-border px-3 py-1 rounded-lg text-muted-foreground hover:bg-muted transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {tc.cancel}
-                      </button>
-                      <button
-                        onClick={() => handleSaveAddAnother(sel.id)}
-                        disabled={!addPat.trim() || connecting === `add:${sel.id}`}
-                        className="text-xs font-medium bg-action text-action-foreground px-3 py-1 rounded-lg hover:bg-action/90 disabled:opacity-50 transition-colors min-h-11 sm:min-h-0"
-                      >
-                        {connecting === `add:${sel.id}` ? tc.savingBtn : tc.addAccountBtn}
-                      </button>
-                    </div>
+                    <SetupActions
+                      onCancel={() => { setAddAnotherFor(null); setAddPat(""); setAddLabel(""); }}
+                      onSubmit={() => handleSaveAddAnother(sel.id)}
+                      disabled={!addPat.trim()}
+                      busy={connecting === `add:${sel.id}`}
+                      busyLabel={tc.savingBtn}
+                      submitLabel={tc.addAccountBtn}
+                    />
                   </div>
                 )}
 
