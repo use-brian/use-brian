@@ -129,6 +129,7 @@ import {
 import { StudioTopbarActions } from "@/components/studio/studio-topbar";
 import { ScrollableNav } from "@/components/scrollable-nav";
 import { ChannelIdentityFooter } from "@/components/channel-identity/channel-identity";
+import { SetupAssistantSelect, SetupField, useSetupClipboard, useSetupField } from "./channel-setup-controls";
 import { WechatConnectTab } from "./wechat-connect";
 import { getUserInfo } from "@/lib/user";
 import { DISPLAY_API_URL } from "@/lib/display-api-url";
@@ -2572,24 +2573,24 @@ export function AddChannelForm({
     | { kind: "msteams"; webhookUrl: string }
     | { kind: "custom"; channelId: string; kindLabel: string | null; bridgeToken: string }
   >(null);
-  const [copied, setCopied] = useState(false);
-  const [inviteCopied, setInviteCopied] = useState(false);
+  const clipboard = useSetupClipboard();
+  const inviteClipboard = useSetupClipboard();
   const [defaultAssistantId, setDefaultAssistantId] = useState("");
-  const [slackBotToken, setSlackBotToken] = useState("");
-  const [signingSecret, setSigningSecret] = useState("");
-  const [tgBotToken, setTgBotToken] = useState("");
-  const [dcBotToken, setDcBotToken] = useState("");
+  const slackBotTokenField = useSetupField();
+  const signingSecretField = useSetupField();
+  const tgBotTokenField = useSetupField();
+  const dcBotTokenField = useSetupField();
   const [feishuBrand, setFeishuBrand] = useState<"feishu" | "lark">("feishu");
-  const [feishuAppId, setFeishuAppId] = useState("");
-  const [feishuAppSecret, setFeishuAppSecret] = useState("");
-  const [feishuPermissionsCopied, setFeishuPermissionsCopied] = useState(false);
-  const [msAppId, setMsAppId] = useState("");
-  const [msAppPassword, setMsAppPassword] = useState("");
-  const [msTenantId, setMsTenantId] = useState("");
-  const [emailUsername, setEmailUsername] = useState("");
+  const feishuAppIdField = useSetupField();
+  const feishuAppSecretField = useSetupField();
+  const permissionsClipboard = useSetupClipboard();
+  const msAppIdField = useSetupField();
+  const msAppPasswordField = useSetupField();
+  const msTenantIdField = useSetupField();
+  const emailUsernameField = useSetupField();
   const [emailDomainId, setEmailDomainId] = useState<string>("__default__");
-  const [customName, setCustomName] = useState("");
-  const [customKind, setCustomKind] = useState("");
+  const customNameField = useSetupField();
+  const customKindField = useSetupField();
   const verifiedDomains = useMemo(
     () => emailDomains.filter((d) => d.status === "verified"),
     [emailDomains],
@@ -2602,7 +2603,7 @@ export function AddChannelForm({
     "AI assistant powered by Use Brian",
   );
   const [bgColor, setBgColor] = useState("#1e293b");
-  const [manifestCopied, setManifestCopied] = useState(false);
+  const manifestClipboard = useSetupClipboard();
   const manifest = useMemo(
     () =>
       buildManifest(PLACEHOLDER_SLACK_WEBHOOK_URL, {
@@ -2613,35 +2614,6 @@ export function AddChannelForm({
     [appName, appDescription, bgColor],
   );
 
-  // Base UI's <SelectValue> renders the raw value (the "__none__" sentinel or an
-  // assistant UUID) unless the Root gets an items map; this id→name map (plus
-  // the None label) makes the trigger show readable text.
-  const defaultAssistantItems = useMemo(
-    () => ({
-      __none__: add.defaultAssistantNone,
-      ...Object.fromEntries(assistants.map((a) => [a.id, a.name])),
-    }),
-    [assistants, add.defaultAssistantNone],
-  );
-  const requiredAssistantItems = useMemo(
-    () => Object.fromEntries(assistants.map((a) => [a.id, a.name])),
-    [assistants],
-  );
-
-  function copyManifest(): void {
-    void navigator.clipboard.writeText(manifest).then(() => {
-      setManifestCopied(true);
-      setTimeout(() => setManifestCopied(false), 2000);
-    });
-  }
-
-  function copyFeishuPermissions(): void {
-    void navigator.clipboard.writeText(FEISHU_PERMISSION_IMPORT).then(() => {
-      setFeishuPermissionsCopied(true);
-      setTimeout(() => setFeishuPermissionsCopied(false), 2000);
-    });
-  }
-
   async function submit(): Promise<void> {
     setSubmitting(true);
     setError(null);
@@ -2649,8 +2621,8 @@ export function AddChannelForm({
     try {
       if (platform === "slack") {
         const result = await connectSlackChannel(workspaceId, {
-          botToken: slackBotToken,
-          signingSecret,
+          botToken: slackBotTokenField.value,
+          signingSecret: signingSecretField.value,
           defaultAssistantId: defaultAssistantId || null,
         });
         await onCreated(result.channel);
@@ -2660,11 +2632,11 @@ export function AddChannelForm({
           // doesn't know its own host (dev / misconfigured prod).
           webhookUrl: result.webhookUrl ?? result.webhookPath,
         });
-        setSlackBotToken("");
-        setSigningSecret("");
+        slackBotTokenField.setValue("");
+        signingSecretField.setValue("");
       } else if (platform === "telegram") {
         const result = await connectTelegramChannel(workspaceId, {
-          botToken: tgBotToken,
+          botToken: tgBotTokenField.value,
           defaultAssistantId: defaultAssistantId || null,
         });
         await onCreated(result.channel);
@@ -2673,11 +2645,11 @@ export function AddChannelForm({
           botUsername: result.botUsername,
           pairingCode: result.pairingCode,
         });
-        setTgBotToken("");
+        tgBotTokenField.setValue("");
       } else if (platform === "feishu") {
         const result = await connectFeishuChannel(workspaceId, {
-          appId: feishuAppId.trim(),
-          appSecret: feishuAppSecret,
+          appId: feishuAppIdField.value.trim(),
+          appSecret: feishuAppSecretField.value,
           brand: feishuBrand,
           defaultAssistantId: defaultAssistantId || null,
         });
@@ -2688,12 +2660,12 @@ export function AddChannelForm({
           brand: result.brand,
           connectorError: result.connectorError,
         });
-        setFeishuAppSecret("");
+        feishuAppSecretField.setValue("");
       } else if (platform === "msteams") {
         const result = await connectMsTeamsChannel(workspaceId, {
-          appId: msAppId.trim(),
-          appPassword: msAppPassword,
-          tenantId: msTenantId.trim(),
+          appId: msAppIdField.value.trim(),
+          appPassword: msAppPasswordField.value,
+          tenantId: msTenantIdField.value.trim(),
           defaultAssistantId: defaultAssistantId || null,
         });
         await onCreated(result.channel);
@@ -2701,13 +2673,13 @@ export function AddChannelForm({
           kind: "msteams",
           webhookUrl: result.webhookUrl ?? result.webhookPath,
         });
-        setMsAppId("");
-        setMsAppPassword("");
-        setMsTenantId("");
+        msAppIdField.setValue("");
+        msAppPasswordField.setValue("");
+        msTenantIdField.setValue("");
       } else if (platform === "custom") {
-        const kind = customKind.trim();
+        const kind = customKindField.value.trim();
         const result = await connectCustomChannel(workspaceId, {
-          displayName: customName.trim(),
+          displayName: customNameField.value.trim(),
           kind: kind || null,
           defaultAssistantId: defaultAssistantId || null,
         });
@@ -2718,12 +2690,12 @@ export function AddChannelForm({
           kindLabel: kind || null,
           bridgeToken: result.bridgeToken,
         });
-        setCustomName("");
-        setCustomKind("");
+        customNameField.setValue("");
+        customKindField.setValue("");
       } else if (platform === "email") {
         const result = await createEmailInbox({
           workspaceId,
-          username: emailUsername.trim(),
+          username: emailUsernameField.value.trim(),
           domainId: emailDomainId === "__default__" ? null : emailDomainId,
           assistantId: defaultAssistantId,
         });
@@ -2734,10 +2706,10 @@ export function AddChannelForm({
         if (created) await onCreated(created);
         await onEmailCreated?.();
         setSuccess({ kind: "email", address: result.address });
-        setEmailUsername("");
+        emailUsernameField.setValue("");
       } else {
         const result = await connectDiscordChannel(workspaceId, {
-          botToken: dcBotToken,
+          botToken: dcBotTokenField.value,
           defaultAssistantId: defaultAssistantId || null,
         });
         await onCreated(result.channel);
@@ -2747,7 +2719,7 @@ export function AddChannelForm({
           inviteUrl: discordInviteUrl(result.botId),
           connectorError: result.connectorError,
         });
-        setDcBotToken("");
+        dcBotTokenField.setValue("");
       }
     } catch (e) {
       setError((e as Error).message);
@@ -2760,41 +2732,25 @@ export function AddChannelForm({
     !submitting &&
     !success &&
     (platform === "slack"
-      ? slackBotToken.startsWith("xoxb-") && signingSecret.length >= 16
+      ? slackBotTokenField.value.startsWith("xoxb-") && signingSecretField.value.length >= 16
       : platform === "telegram"
-        ? tgBotToken.length > 0 &&
+        ? tgBotTokenField.value.length > 0 &&
           (isHostedEdition() || defaultAssistantId.length > 0)
         : platform === "feishu"
-          ? feishuAppId.trim().length > 0 && feishuAppSecret.length > 0
+          ? feishuAppIdField.value.trim().length > 0 && feishuAppSecretField.value.length > 0
         : platform === "msteams"
-          ? msAppId.trim().length > 0 && msAppPassword.length > 0 && msTenantId.trim().length > 0
+          ? msAppIdField.value.trim().length > 0 && msAppPasswordField.value.length > 0 && msTenantIdField.value.trim().length > 0
           : platform === "email"
-            ? /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(emailUsername.trim().toLowerCase()) &&
+            ? /^[a-z0-9](?:[a-z0-9._-]{0,62}[a-z0-9])?$/.test(emailUsernameField.value.trim().toLowerCase()) &&
               defaultAssistantId.length > 0
             : platform === "custom"
-              ? customName.trim().length > 0
-              : dcBotToken.length > 0);
+              ? customNameField.value.trim().length > 0
+              : dcBotTokenField.value.length > 0);
 
   function pickPlatform(p: ChannelPlatform): void {
     setPlatform(p);
     setSuccess(null);
     setError(null);
-  }
-
-  function copyInvite(): void {
-    if (success?.kind !== "discord") return;
-    void navigator.clipboard.writeText(success.inviteUrl).then(() => {
-      setInviteCopied(true);
-      setTimeout(() => setInviteCopied(false), 2000);
-    });
-  }
-
-  function copyWebhook(): void {
-    if (success?.kind !== "slack" && success?.kind !== "msteams") return;
-    void navigator.clipboard.writeText(success.webhookUrl).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
   }
 
   // Download the ready-to-upload Teams app package: manifest.json (bot id
@@ -2809,7 +2765,7 @@ export function AddChannelForm({
           return new Uint8Array(await res.arrayBuffer());
         }),
       );
-      const zip = buildTeamsAppPackage(msAppId, colorPng, outlinePng);
+      const zip = buildTeamsAppPackage(msAppIdField.value, colorPng, outlinePng);
       const blob = new Blob([zip], { type: "application/zip" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -2827,10 +2783,16 @@ export function AddChannelForm({
   // container border anyway - it only creates a spurious 1px vertical overflow.
   const TAB_BASE =
     "inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 px-3 py-1.5 text-sm transition-colors max-md:min-h-11";
-  // 16px below `md` (M4): iOS zooms the dialog on a 14px focus and stays
-  // zoomed; the constant carries the floor so every field it dresses does.
-  const FIELD_INPUT =
-    "text-[16px] md:text-sm rounded-md border border-border bg-background px-2 py-1.5 font-mono disabled:opacity-50";
+  const fieldsDisabled = submitting || !!success;
+  const doneButton = (
+    <button
+      type="button"
+      onClick={onClose}
+      className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
+    >
+      {add.done}
+    </button>
+  );
 
   return (
     <div className="flex flex-col gap-4">
@@ -2887,31 +2849,22 @@ export function AddChannelForm({
       ) : platform === "custom" ? (
         <div className="flex flex-col gap-3">
           <p className="text-xs text-muted-foreground">{add.custom.hint}</p>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium">{add.custom.nameLabel}</span>
-            <input
-              type="text"
-              value={customName}
-              onChange={(e) => setCustomName(e.target.value)}
-              placeholder={add.custom.namePlaceholder}
-              maxLength={200}
-              disabled={submitting || !!success}
-              className="text-[16px] md:text-sm rounded-md border border-border bg-background px-2 py-1.5 disabled:opacity-50"
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium">{add.custom.kindLabel}</span>
-            <input
-              type="text"
-              value={customKind}
-              onChange={(e) => setCustomKind(e.target.value)}
-              placeholder={add.custom.kindPlaceholder}
-              maxLength={64}
-              disabled={submitting || !!success}
-              className={FIELD_INPUT}
-            />
-            <span className="text-xs text-muted-foreground">{add.custom.kindHint}</span>
-          </label>
+          <SetupField
+            label={add.custom.nameLabel}
+            binding={customNameField}
+            placeholder={add.custom.namePlaceholder}
+            disabled={fieldsDisabled}
+            prose
+            maxLength={200}
+          />
+          <SetupField
+            label={add.custom.kindLabel}
+            binding={customKindField}
+            placeholder={add.custom.kindPlaceholder}
+            disabled={fieldsDisabled}
+            maxLength={64}
+            hint={add.custom.kindHint}
+          />
         </div>
       ) : platform === "slack" ? (
         <div className="flex flex-col gap-3">
@@ -2935,7 +2888,7 @@ export function AddChannelForm({
                     value={appName}
                     onChange={(e) => setAppName(e.target.value)}
                     maxLength={35}
-                    disabled={submitting || !!success}
+                    disabled={fieldsDisabled}
                     className="text-[16px] md:text-sm rounded-md border border-border bg-background px-2 py-1 max-md:min-h-11"
                   />
                 </label>
@@ -2945,7 +2898,7 @@ export function AddChannelForm({
                     type="color"
                     value={bgColor}
                     onChange={(e) => setBgColor(e.target.value)}
-                    disabled={submitting || !!success}
+                    disabled={fieldsDisabled}
                     className="h-8 w-12 rounded border border-border cursor-pointer max-md:min-h-11"
                   />
                 </label>
@@ -2957,7 +2910,7 @@ export function AddChannelForm({
                   value={appDescription}
                   onChange={(e) => setAppDescription(e.target.value)}
                   maxLength={140}
-                  disabled={submitting || !!success}
+                  disabled={fieldsDisabled}
                   className="text-[16px] md:text-sm rounded-md border border-border bg-background px-2 py-1 max-md:min-h-11"
                 />
               </label>
@@ -2968,54 +2921,43 @@ export function AddChannelForm({
                 </pre>
                 <button
                   type="button"
-                  onClick={copyManifest}
+                  onClick={() => manifestClipboard.copy(manifest)}
                   className="absolute top-1.5 right-1.5 text-xs rounded-md border border-border bg-background px-2 py-1 hover:bg-muted max-md:min-h-11 max-md:min-w-11"
                 >
-                  {manifestCopied ? add.copied : add.manifest.copyManifest}
+                  {manifestClipboard.copied ? add.copied : add.manifest.copyManifest}
                 </button>
               </div>
               <p className="text-xs text-muted-foreground">{add.manifest.afterCreate}</p>
             </div>
           )}
 
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium">{add.botTokenLabel}</span>
-            <input
-              type="password"
-              value={slackBotToken}
-              onChange={(e) => setSlackBotToken(e.target.value)}
-              placeholder="xoxb-..."
-              disabled={submitting || !!success}
-              className={cn(FIELD_INPUT, "max-md:min-h-11")}
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium">{add.signingSecretLabel}</span>
-            <input
-              type="password"
-              value={signingSecret}
-              onChange={(e) => setSigningSecret(e.target.value)}
-              placeholder="••••••••••••••••"
-              disabled={submitting || !!success}
-              className={cn(FIELD_INPUT, "max-md:min-h-11")}
-            />
-          </label>
+          <SetupField
+            label={add.botTokenLabel}
+            binding={slackBotTokenField}
+            placeholder="xoxb-..."
+            disabled={fieldsDisabled}
+            secret
+            tall
+          />
+          <SetupField
+            label={add.signingSecretLabel}
+            binding={signingSecretField}
+            placeholder="••••••••••••••••"
+            disabled={fieldsDisabled}
+            secret
+            tall
+          />
         </div>
       ) : platform === "email" ? (
         <div className="flex flex-col gap-3">
           <p className="text-xs text-muted-foreground">{add.emailHint}</p>
           <div className="flex flex-wrap items-end gap-2">
-            <label className="flex flex-col gap-1">
-              <span className="text-xs font-medium">{add.emailUsernameLabel}</span>
-              <input
-                type="text"
-                value={emailUsername}
-                onChange={(e) => setEmailUsername(e.target.value)}
-                placeholder="ada"
-                disabled={submitting || !!success}
-                className={FIELD_INPUT}
-              />
-            </label>
+            <SetupField
+              label={add.emailUsernameLabel}
+              binding={emailUsernameField}
+              placeholder="ada"
+              disabled={fieldsDisabled}
+            />
             <span className="pb-1.5 text-sm text-muted-foreground">@</span>
             <label className="flex flex-col gap-1">
               <span className="text-xs font-medium">{add.emailDomainLabel}</span>
@@ -3028,7 +2970,7 @@ export function AddChannelForm({
                   __default__: "agentmail.to",
                   ...Object.fromEntries(verifiedDomains.map((d) => [d.id, d.domain])),
                 }}
-                disabled={submitting || !!success}
+                disabled={fieldsDisabled}
               >
                 <SelectTrigger size="sm" className="text-[16px] md:text-sm">
                   <SelectValue />
@@ -3109,46 +3051,28 @@ export function AddChannelForm({
             </li>
           </ol>
 
-          <label className="flex flex-col gap-1">
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium">
-              <KeyRound className="size-3.5 text-muted-foreground" aria-hidden />
-              {add.botTokenLabel}
-            </span>
-            <input
-              type="password"
-              value={tgBotToken}
-              onChange={(e) => setTgBotToken(e.target.value)}
-              placeholder="123456:ABC-..."
-              disabled={submitting || !!success}
-              className={FIELD_INPUT}
-            />
-          </label>
+          <SetupField
+            label={add.botTokenLabel}
+            binding={tgBotTokenField}
+            placeholder="123456:ABC-..."
+            disabled={fieldsDisabled}
+            secret
+            icon={<KeyRound className="size-3.5 text-muted-foreground" aria-hidden />}
+          />
 
           <label className="flex flex-col gap-1">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium">
               <Bot className="size-3.5 text-muted-foreground" aria-hidden />
               {add.defaultAssistantLabel}
             </span>
-            <Select
-              value={defaultAssistantId || "__none__"}
-              onValueChange={(v) =>
-                setDefaultAssistantId(v && v !== "__none__" ? v : "")
-              }
-              items={defaultAssistantItems}
-              disabled={submitting || !!success}
-            >
-              <SelectTrigger size="sm" className="text-[16px] md:text-sm">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="__none__">{add.defaultAssistantNone}</SelectItem>
-                {assistants.map((a) => (
-                  <SelectItem key={a.id} value={a.id}>
-                    {a.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+            <SetupAssistantSelect
+              assistants={assistants}
+              value={defaultAssistantId}
+              onChange={setDefaultAssistantId}
+              disabled={fieldsDisabled}
+              noneLabel={add.defaultAssistantNone}
+              triggerClassName="text-[16px] md:text-sm"
+            />
           </label>
         </div>
       ) : platform === "feishu" ? (
@@ -3178,7 +3102,7 @@ export function AddChannelForm({
                 feishu: add.feishu.brandFeishu,
                 lark: add.feishu.brandLark,
               }}
-              disabled={submitting || !!success}
+              disabled={fieldsDisabled}
             >
               <SelectTrigger size="sm" className="text-[16px] md:text-sm">
                 <SelectValue />
@@ -3209,10 +3133,10 @@ export function AddChannelForm({
                   </pre>
                   <button
                     type="button"
-                    onClick={copyFeishuPermissions}
+                    onClick={() => permissionsClipboard.copy(FEISHU_PERMISSION_IMPORT)}
                     className="rounded-md border border-border bg-background px-2 py-1 text-xs font-medium hover:bg-muted"
                   >
-                    {feishuPermissionsCopied
+                    {permissionsClipboard.copied
                       ? add.feishu.permissionsCopied
                       : add.feishu.copyPermissions}
                   </button>
@@ -3246,28 +3170,19 @@ export function AddChannelForm({
           <p className="text-xs text-muted-foreground">
             {add.feishu.credentialsHint}
           </p>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium">{add.feishu.appIdLabel}</span>
-            <input
-              type="text"
-              value={feishuAppId}
-              onChange={(e) => setFeishuAppId(e.target.value)}
-              placeholder="cli_..."
-              disabled={submitting || !!success}
-              className={FIELD_INPUT}
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium">{add.feishu.appSecretLabel}</span>
-            <input
-              type="password"
-              value={feishuAppSecret}
-              onChange={(e) => setFeishuAppSecret(e.target.value)}
-              placeholder="••••••••••••••••"
-              disabled={submitting || !!success}
-              className={FIELD_INPUT}
-            />
-          </label>
+          <SetupField
+            label={add.feishu.appIdLabel}
+            binding={feishuAppIdField}
+            placeholder="cli_..."
+            disabled={fieldsDisabled}
+          />
+          <SetupField
+            label={add.feishu.appSecretLabel}
+            binding={feishuAppSecretField}
+            placeholder="••••••••••••••••"
+            disabled={fieldsDisabled}
+            secret
+          />
         </div>
       ) : platform === "msteams" ? (
         <div className="flex flex-col gap-3">
@@ -3280,39 +3195,25 @@ export function AddChannelForm({
           >
             {add.msteamsPortalLink}
           </a>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium">{add.appIdLabel}</span>
-            <input
-              type="text"
-              value={msAppId}
-              onChange={(e) => setMsAppId(e.target.value)}
-              placeholder="00000000-0000-0000-0000-000000000000"
-              disabled={submitting || !!success}
-              className={FIELD_INPUT}
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium">{add.appPasswordLabel}</span>
-            <input
-              type="password"
-              value={msAppPassword}
-              onChange={(e) => setMsAppPassword(e.target.value)}
-              placeholder="••••••••••••••••"
-              disabled={submitting || !!success}
-              className={FIELD_INPUT}
-            />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium">{add.tenantIdLabel}</span>
-            <input
-              type="text"
-              value={msTenantId}
-              onChange={(e) => setMsTenantId(e.target.value)}
-              placeholder="00000000-0000-0000-0000-000000000000"
-              disabled={submitting || !!success}
-              className={FIELD_INPUT}
-            />
-          </label>
+          <SetupField
+            label={add.appIdLabel}
+            binding={msAppIdField}
+            placeholder="00000000-0000-0000-0000-000000000000"
+            disabled={fieldsDisabled}
+          />
+          <SetupField
+            label={add.appPasswordLabel}
+            binding={msAppPasswordField}
+            placeholder="••••••••••••••••"
+            disabled={fieldsDisabled}
+            secret
+          />
+          <SetupField
+            label={add.tenantIdLabel}
+            binding={msTenantIdField}
+            placeholder="00000000-0000-0000-0000-000000000000"
+            disabled={fieldsDisabled}
+          />
           <button
             type="button"
             onClick={() => void downloadTeamsPackage()}
@@ -3332,17 +3233,13 @@ export function AddChannelForm({
           >
             {add.discordPortalLink}
           </a>
-          <label className="flex flex-col gap-1">
-            <span className="text-xs font-medium">{add.botTokenLabel}</span>
-            <input
-              type="password"
-              value={dcBotToken}
-              onChange={(e) => setDcBotToken(e.target.value)}
-              placeholder="MTIzNDU2..."
-              disabled={submitting || !!success}
-              className={FIELD_INPUT}
-            />
-          </label>
+          <SetupField
+            label={add.botTokenLabel}
+            binding={dcBotTokenField}
+            placeholder="MTIzNDU2..."
+            disabled={fieldsDisabled}
+            secret
+          />
         </div>
       )}
 
@@ -3353,42 +3250,15 @@ export function AddChannelForm({
               ? add.emailHandlerLabel
               : add.defaultAssistantLabel}
           </span>
-          <Select
-            value={
-              platform === "email"
-                ? defaultAssistantId
-                : defaultAssistantId || "__none__"
-            }
-            onValueChange={(v) =>
-              setDefaultAssistantId(v && v !== "__none__" ? v : "")
-            }
-            items={
-              platform === "email"
-                ? requiredAssistantItems
-                : defaultAssistantItems
-            }
-            disabled={submitting || !!success}
-          >
-            <SelectTrigger size="sm" className="text-[16px] md:text-sm max-md:min-h-11">
-              <SelectValue
-                placeholder={
-                  platform === "email"
-                    ? add.emailHandlerPlaceholder
-                    : undefined
-                }
-              />
-            </SelectTrigger>
-            <SelectContent>
-              {platform !== "email" && (
-                <SelectItem value="__none__">{add.defaultAssistantNone}</SelectItem>
-              )}
-              {assistants.map((a) => (
-                <SelectItem key={a.id} value={a.id}>
-                  {a.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+          <SetupAssistantSelect
+            assistants={assistants}
+            value={defaultAssistantId}
+            onChange={setDefaultAssistantId}
+            disabled={fieldsDisabled}
+            noneLabel={platform === "email" ? undefined : add.defaultAssistantNone}
+            placeholder={platform === "email" ? add.emailHandlerPlaceholder : undefined}
+            triggerClassName="text-[16px] md:text-sm max-md:min-h-11"
+          />
           <span className="text-xs text-muted-foreground">
             {platform === "email"
               ? add.emailHandlerHint
@@ -3411,33 +3281,6 @@ export function AddChannelForm({
         </div>
       )}
 
-      {success?.kind === "slack" && (
-        <div className="rounded-md bg-emerald-500/5 p-3 flex flex-col gap-2">
-          <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400">
-            {add.connectedSlack}
-          </p>
-          <p className="text-xs text-muted-foreground">{add.slackWebhookHint}</p>
-          <code className="text-xs bg-muted px-2 py-1.5 rounded font-mono break-all">
-            {success.webhookUrl}
-          </code>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={copyWebhook}
-              className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
-            >
-              {copied ? add.copied : add.copyWebhook}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
-            >
-              {add.done}
-            </button>
-          </div>
-        </div>
-      )}
       {success?.kind === "custom" && (
         <div className="rounded-md bg-emerald-500/5 p-3 flex flex-col gap-3">
           <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400">
@@ -3449,48 +3292,42 @@ export function AddChannelForm({
             kind={success.kindLabel}
           />
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
-            >
-              {add.done}
-            </button>
+            {doneButton}
           </div>
         </div>
       )}
-      {success?.kind === "msteams" && (
+      {(success?.kind === "slack" || success?.kind === "msteams") && (
         <div className="rounded-md bg-emerald-500/5 p-3 flex flex-col gap-2">
           <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400">
-            {add.connectedMsTeams}
+            {success.kind === "slack" ? add.connectedSlack : add.connectedMsTeams}
           </p>
-          <p className="text-xs text-muted-foreground">{add.msteamsWebhookHint}</p>
+          <p className="text-xs text-muted-foreground">
+            {success.kind === "slack" ? add.slackWebhookHint : add.msteamsWebhookHint}
+          </p>
           <code className="text-xs bg-muted px-2 py-1.5 rounded font-mono break-all">
             {success.webhookUrl}
           </code>
-          <p className="text-xs text-muted-foreground">{add.msteamsUploadHint}</p>
+          {success.kind === "msteams" && (
+            <p className="text-xs text-muted-foreground">{add.msteamsUploadHint}</p>
+          )}
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={copyWebhook}
+              onClick={() => clipboard.copy(success.webhookUrl)}
               className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
             >
-              {copied ? add.copied : add.copyWebhook}
+              {clipboard.copied ? add.copied : add.copyWebhook}
             </button>
-            <button
-              type="button"
-              onClick={() => void downloadTeamsPackage()}
-              className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
-            >
-              {add.downloadPackage}
-            </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
-            >
-              {add.done}
-            </button>
+            {success.kind === "msteams" && (
+              <button
+                type="button"
+                onClick={() => void downloadTeamsPackage()}
+                className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
+              >
+                {add.downloadPackage}
+              </button>
+            )}
+            {doneButton}
           </div>
         </div>
       )}
@@ -3499,13 +3336,7 @@ export function AddChannelForm({
           <p className="text-sm font-medium text-emerald-600 dark:text-emerald-400 break-all">
             {format(add.connectedEmail, { address: success.address })}
           </p>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
-          >
-            {add.done}
-          </button>
+          {doneButton}
         </div>
       )}
       {success?.kind === "telegram" && (
@@ -3541,13 +3372,7 @@ export function AddChannelForm({
                 {add.telegramPairingOpen}
               </a>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
-            >
-              {add.done}
-            </button>
+            {doneButton}
           </div>
         </div>
       )}
@@ -3571,13 +3396,7 @@ export function AddChannelForm({
             {add.feishu.testHint}
           </p>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={onClose}
-              className="rounded-md border border-border px-2 py-1 text-xs font-medium hover:bg-muted"
-            >
-              {add.done}
-            </button>
+            {doneButton}
           </div>
         </div>
       )}
@@ -3606,18 +3425,12 @@ export function AddChannelForm({
             </a>
             <button
               type="button"
-              onClick={copyInvite}
+              onClick={() => inviteClipboard.copy(success.inviteUrl)}
               className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
             >
-              {inviteCopied ? add.copied : add.copyInvite}
+              {inviteClipboard.copied ? add.copied : add.copyInvite}
             </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
-            >
-              {add.done}
-            </button>
+            {doneButton}
           </div>
         </div>
       )}
@@ -3659,15 +3472,15 @@ function WhatsappConnectTab({
   const add = t.studioPage.channels.add;
   const [phase, setPhase] = useState<WaConnectPhase>({ kind: "idle" });
   const [mode, setMode] = useState<"cloud" | "linked">(initialMode);
-  const [accessToken, setAccessToken] = useState("");
-  const [appSecret, setAppSecret] = useState("");
-  const [phoneNumberId, setPhoneNumberId] = useState("");
-  const [wabaId, setWabaId] = useState("");
+  const accessTokenField = useSetupField();
+  const appSecretField = useSetupField();
+  const phoneNumberIdField = useSetupField();
+  const wabaIdField = useSetupField();
   const [assistantId, setAssistantId] = useState("");
   const [cloudSubmitting, setCloudSubmitting] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [cloudResult, setCloudResult] = useState<{ webhookUrl: string; verifyToken: string } | null>(null);
-  const [copiedCloud, setCopiedCloud] = useState(false);
+  const cloudClipboard = useSetupClipboard();
   const abortRef = useRef<AbortController | null>(null);
 
   const start = useCallback(() => {
@@ -3701,10 +3514,10 @@ function WhatsappConnectTab({
     setCloudError(null);
     try {
       const result = await connectWhatsAppCloudChannel(workspaceId, {
-        accessToken,
-        appSecret,
-        phoneNumberId: phoneNumberId.trim(),
-        wabaId: wabaId.trim(),
+        accessToken: accessTokenField.value,
+        appSecret: appSecretField.value,
+        phoneNumberId: phoneNumberIdField.value.trim(),
+        wabaId: wabaIdField.value.trim(),
         defaultAssistantId: assistantId || null,
       });
       onCloudConnected?.(result.channel);
@@ -3718,10 +3531,7 @@ function WhatsappConnectTab({
 
   function copyCloudSetup(): void {
     if (!cloudResult) return;
-    void navigator.clipboard.writeText(`${cloudResult.webhookUrl}\n${cloudResult.verifyToken}`).then(() => {
-      setCopiedCloud(true);
-      setTimeout(() => setCopiedCloud(false), 2000);
-    });
+    cloudClipboard.copy(`${cloudResult.webhookUrl}\n${cloudResult.verifyToken}`);
   }
 
   return (
@@ -3752,7 +3562,7 @@ function WhatsappConnectTab({
             <p className="text-xs text-muted-foreground">{add.whatsappCloudVerifyHint}</p>
             <code className="break-all rounded bg-muted px-2 py-1.5 text-xs">{cloudResult.verifyToken}</code>
             <button type="button" onClick={copyCloudSetup} className="self-start rounded-md border border-border px-2 py-1 text-xs hover:bg-muted">
-              {copiedCloud ? add.copied : add.whatsappCloudCopySetup}
+              {cloudClipboard.copied ? add.copied : add.whatsappCloudCopySetup}
             </button>
           </div>
         ) : (
@@ -3761,44 +3571,47 @@ function WhatsappConnectTab({
             <a href="https://developers.facebook.com/apps/" target="_blank" rel="noreferrer" className="self-start text-xs text-primary hover:underline">
               {add.whatsappCloudPortalLink}
             </a>
-            {[
-              [add.whatsappAccessTokenLabel, accessToken, setAccessToken, "EAAB...", "password"],
-              [add.whatsappAppSecretLabel, appSecret, setAppSecret, "••••••••••••••••", "password"],
-              [add.whatsappPhoneNumberIdLabel, phoneNumberId, setPhoneNumberId, "123456789012345", "text"],
-              [add.whatsappWabaIdLabel, wabaId, setWabaId, "123456789012345", "text"],
-            ].map(([label, value, setter, placeholder, type]) => (
-              <label key={label as string} className="flex flex-col gap-1">
-                <span className="text-xs font-medium">{label as string}</span>
-                <input
-                  type={type as string}
-                  value={value as string}
-                  onChange={(e) => (setter as (v: string) => void)(e.target.value)}
-                  placeholder={placeholder as string}
-                  disabled={cloudSubmitting}
-                  className="rounded-md border border-border bg-background px-2 py-1.5 font-mono text-[16px] md:text-sm disabled:opacity-50"
-                />
-              </label>
-            ))}
+            <SetupField
+              label={add.whatsappAccessTokenLabel}
+              binding={accessTokenField}
+              placeholder="EAAB..."
+              disabled={cloudSubmitting}
+              secret
+            />
+            <SetupField
+              label={add.whatsappAppSecretLabel}
+              binding={appSecretField}
+              placeholder="••••••••••••••••"
+              disabled={cloudSubmitting}
+              secret
+            />
+            <SetupField
+              label={add.whatsappPhoneNumberIdLabel}
+              binding={phoneNumberIdField}
+              placeholder="123456789012345"
+              disabled={cloudSubmitting}
+            />
+            <SetupField
+              label={add.whatsappWabaIdLabel}
+              binding={wabaIdField}
+              placeholder="123456789012345"
+              disabled={cloudSubmitting}
+            />
             <label className="flex flex-col gap-1">
               <span className="text-xs font-medium">{add.defaultAssistantLabel}</span>
-              <Select
-                value={assistantId || "__none__"}
-                onValueChange={(v) => setAssistantId(v && v !== "__none__" ? v : "")}
-                items={{ __none__: add.defaultAssistantNone, ...Object.fromEntries(assistants.map((a) => [a.id, a.name])) }}
+              <SetupAssistantSelect
+                assistants={assistants}
+                value={assistantId}
+                onChange={setAssistantId}
                 disabled={cloudSubmitting}
-              >
-                <SelectTrigger size="sm"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="__none__">{add.defaultAssistantNone}</SelectItem>
-                  {assistants.map((a) => <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
+                noneLabel={add.defaultAssistantNone}
+              />
             </label>
             <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => void connectCloud()}
-                disabled={cloudSubmitting || !accessToken || appSecret.length < 8 || !/^\d+$/.test(phoneNumberId) || !/^\d+$/.test(wabaId)}
+                disabled={cloudSubmitting || !accessTokenField.value || appSecretField.value.length < 8 || !/^\d+$/.test(phoneNumberIdField.value) || !/^\d+$/.test(wabaIdField.value)}
                 className="self-start rounded-md bg-action px-3 py-1.5 text-sm font-medium text-action-foreground disabled:opacity-50"
               >
                 {cloudSubmitting ? add.connecting : add.connect}
@@ -3867,19 +3680,14 @@ function CopyValueButton({
   label: string;
   copiedLabel: string;
 }) {
-  const [copied, setCopied] = useState(false);
+  const clipboard = useSetupClipboard();
   return (
     <button
       type="button"
-      onClick={() => {
-        void navigator.clipboard.writeText(value).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 2000);
-        });
-      }}
+      onClick={() => clipboard.copy(value)}
       className="shrink-0 text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
     >
-      {copied ? copiedLabel : label}
+      {clipboard.copied ? copiedLabel : label}
     </button>
   );
 }
@@ -4854,7 +4662,7 @@ function EmailInboxSection({
   >(inbox?.accessMode ?? "allowlist");
   const [allowedActions, setAllowedActions] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const clipboard = useSetupClipboard();
   const governanceId = inbox?.connectorInstanceId
     ? `agentmail:${inbox.connectorInstanceId}`
     : null;
@@ -4907,13 +4715,6 @@ function EmailInboxSection({
       cancelled = true;
     };
   }, [selectedHandlerId, governanceId, em.saveError]);
-
-  function copyAddress(): void {
-    void navigator.clipboard.writeText(address).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
-  }
 
   async function saveAllowlist(next: string[]): Promise<void> {
     setSaving(true);
@@ -5068,10 +4869,10 @@ function EmailInboxSection({
         </code>
         <button
           type="button"
-          onClick={copyAddress}
+          onClick={() => clipboard.copy(address)}
           className="text-xs font-medium rounded-md border border-border px-2 py-1 hover:bg-muted"
         >
-          {copied ? em.copied : em.copyAddress}
+          {clipboard.copied ? em.copied : em.copyAddress}
         </button>
       </div>
 
