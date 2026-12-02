@@ -46,6 +46,20 @@ for(const kind of ['comments','suggestions'] as const) describe(`[COMP:app-web/o
     expect(host.querySelector('textarea')!.value).toBe('Unsaved local draft');
     expect(changed.mock.lastCall?.[0]).toEqual(expect.arrayContaining([expect.objectContaining({status:kind==='comments'?'resolved':'accepted'})]));
   });
+  it('preserves the draft and reports a transient mutation failure without a reload', async () => {
+    setup('6000');
+    await render(kind);
+    input('Unsaved draft');
+    state.fetch.mockClear().mockImplementation(async () => response({error: 'temporary'}, '0', 500));
+    await click(kind === 'comments' ? en.office.comment : en.office.acceptAll);
+    expect(state.fetch).toHaveBeenCalledTimes(1);
+    expect(posts()).toHaveLength(1);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+      kind === 'comments' ? en.office.loadFailed : en.office.suggestionCreateFailed,
+    );
+    expect(host.querySelector('textarea')?.value).toBe('Unsaved draft');
+    expect(applied).not.toHaveBeenCalled();
+  });
   it('expires collection contents, drafts and parent highlights',async()=>{
     setup();await render(kind);input('Protected draft');expect(host.querySelector('textarea')).not.toBeNull();
     state.fetch.mockImplementation(pending);await act(async()=>vi.advanceTimersByTime(801));
