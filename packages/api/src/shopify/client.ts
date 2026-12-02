@@ -506,23 +506,41 @@ export async function getShop(auth: ShopifyAuth): Promise<unknown> {
 
 export type ShopifyListParams = { query?: string; first?: number; cursor?: string }
 
-export async function listProducts(auth: ShopifyAuth, params: ShopifyListParams = {}): Promise<unknown> {
-  const data = await shopifyGraphql<{ products?: unknown }>(auth, `
-    query ListProducts($first: Int!, $after: String, $query: String) {
-      products(first: $first, after: $after, query: $query) {
+type ShopifyConnection = {
+  pageInfo: { hasNextPage: boolean; endCursor: string | null }
+  edges: Array<{ node: unknown }>
+}
+
+/** Read one cursor page unchanged. Field selections (including nested limits) belong to each operation. */
+async function readConnection<K extends string>(
+  auth: ShopifyAuth,
+  params: ShopifyListParams,
+  operation: string,
+  root: K,
+  nodeSelection: string,
+  { defaultFirst = 10, newestFirst = false } = {},
+) {
+  const sort = newestFirst ? ', sortKey: CREATED_AT, reverse: true' : ''
+  const data = await shopifyGraphql<Partial<Record<K, ShopifyConnection | null>>>(auth, `
+    query ${operation}($first: Int!, $after: String, $query: String) {
+      ${root}(first: $first, after: $after, query: $query${sort}) {
         pageInfo { hasNextPage endCursor }
-        edges { node {
+        edges { node ${nodeSelection} }
+      }
+    }
+  `, { first: params.first ?? defaultFirst, after: params.cursor ?? null, query: params.query ?? null })
+  return data[root]
+}
+
+export async function listProducts(auth: ShopifyAuth, params: ShopifyListParams = {}): Promise<unknown> {
+  return readConnection(auth, params, 'ListProducts', 'products', `{
           id title handle status vendor productType tags totalInventory updatedAt
           featuredMedia { preview { image { url altText } } }
           priceRangeV2 {
             minVariantPrice { amount currencyCode }
             maxVariantPrice { amount currencyCode }
           }
-        } }
-      }
-    }
-  `, { first: params.first ?? 10, after: params.cursor ?? null, query: params.query ?? null })
-  return data.products
+        }`)
 }
 
 export async function getProduct(auth: ShopifyAuth, productId: string): Promise<unknown> {
@@ -546,11 +564,7 @@ export async function getProduct(auth: ShopifyAuth, productId: string): Promise<
 }
 
 export async function listOrders(auth: ShopifyAuth, params: ShopifyListParams = {}): Promise<unknown> {
-  const data = await shopifyGraphql<{ orders?: unknown }>(auth, `
-    query ListOrders($first: Int!, $after: String, $query: String) {
-      orders(first: $first, after: $after, query: $query, sortKey: CREATED_AT, reverse: true) {
-        pageInfo { hasNextPage endCursor }
-        edges { node {
+  return readConnection(auth, params, 'ListOrders', 'orders', `{
           id name createdAt
           displayFinancialStatus displayFulfillmentStatus
           totalPriceSet { shopMoney { amount currencyCode } }
@@ -559,11 +573,7 @@ export async function listOrders(auth: ShopifyAuth, params: ShopifyListParams = 
             pageInfo { hasNextPage }
             edges { node { title quantity sku variantTitle } }
           }
-        } }
-      }
-    }
-  `, { first: params.first ?? 10, after: params.cursor ?? null, query: params.query ?? null })
-  return data.orders
+        }`, { newestFirst: true })
 }
 
 export async function getOrder(auth: ShopifyAuth, orderId: string): Promise<unknown> {
@@ -591,20 +601,12 @@ export async function getOrder(auth: ShopifyAuth, orderId: string): Promise<unkn
 }
 
 export async function searchCustomers(auth: ShopifyAuth, params: ShopifyListParams = {}): Promise<unknown> {
-  const data = await shopifyGraphql<{ customers?: unknown }>(auth, `
-    query SearchCustomers($first: Int!, $after: String, $query: String) {
-      customers(first: $first, after: $after, query: $query) {
-        pageInfo { hasNextPage endCursor }
-        edges { node {
+  return readConnection(auth, params, 'SearchCustomers', 'customers', `{
           id displayName email phone
           numberOfOrders
           amountSpent { amount currencyCode }
           tags createdAt
-        } }
-      }
-    }
-  `, { first: params.first ?? 10, after: params.cursor ?? null, query: params.query ?? null })
-  return data.customers
+        }`)
 }
 
 export async function getCustomer(auth: ShopifyAuth, customerId: string): Promise<unknown> {
@@ -708,11 +710,7 @@ export async function previewCustomerSegment(
  * reports `inventoryQuantity: 0` with no levels at all.
  */
 export async function getInventoryLevels(auth: ShopifyAuth, params: ShopifyListParams = {}): Promise<unknown> {
-  const data = await shopifyGraphql<{ productVariants?: unknown }>(auth, `
-    query InventoryLevels($first: Int!, $after: String, $query: String) {
-      productVariants(first: $first, after: $after, query: $query) {
-        pageInfo { hasNextPage endCursor }
-        edges { node {
+  return readConnection(auth, params, 'InventoryLevels', 'productVariants', `{
           id title sku inventoryQuantity
           product { id title }
           inventoryItem {
@@ -724,11 +722,7 @@ export async function getInventoryLevels(auth: ShopifyAuth, params: ShopifyListP
               } }
             }
           }
-        } }
-      }
-    }
-  `, { first: params.first ?? 20, after: params.cursor ?? null, query: params.query ?? null })
-  return data.productVariants
+        }`, { defaultFirst: 20 })
 }
 
 // ── Mutations (v1 write slice) ───────────────────────────────
@@ -899,39 +893,19 @@ export async function addTags(
 // ── Queries (P4 catalog) ─────────────────────────────────────
 
 export async function listCollections(auth: ShopifyAuth, params: ShopifyListParams = {}): Promise<unknown> {
-  const data = await shopifyGraphql<{ collections?: unknown }>(auth, `
-    query ListCollections($first: Int!, $after: String, $query: String) {
-      collections(first: $first, after: $after, query: $query) {
-        pageInfo { hasNextPage endCursor }
-        edges { node { id title handle updatedAt productsCount { count } } }
-      }
-    }
-  `, { first: params.first ?? 10, after: params.cursor ?? null, query: params.query ?? null })
-  return data.collections
+  return readConnection(auth, params, 'ListCollections', 'collections', `{ id title handle updatedAt productsCount { count } }`)
 }
 
 export async function listDraftOrders(auth: ShopifyAuth, params: ShopifyListParams = {}): Promise<unknown> {
-  const data = await shopifyGraphql<{ draftOrders?: unknown }>(auth, `
-    query ListDraftOrders($first: Int!, $after: String, $query: String) {
-      draftOrders(first: $first, after: $after, query: $query) {
-        pageInfo { hasNextPage endCursor }
-        edges { node {
+  return readConnection(auth, params, 'ListDraftOrders', 'draftOrders', `{
           id name status invoiceUrl createdAt updatedAt
           totalPriceSet { shopMoney { amount currencyCode } }
           customer { displayName email }
-        } }
-      }
-    }
-  `, { first: params.first ?? 10, after: params.cursor ?? null, query: params.query ?? null })
-  return data.draftOrders
+        }`)
 }
 
 export async function listDiscounts(auth: ShopifyAuth, params: ShopifyListParams = {}): Promise<unknown> {
-  const data = await shopifyGraphql<{ discountNodes?: unknown }>(auth, `
-    query ListDiscounts($first: Int!, $after: String, $query: String) {
-      discountNodes(first: $first, after: $after, query: $query) {
-        pageInfo { hasNextPage endCursor }
-        edges { node {
+  return readConnection(auth, params, 'ListDiscounts', 'discountNodes', `{
           id
           discount {
             __typename
@@ -951,28 +925,16 @@ export async function listDiscounts(auth: ShopifyAuth, params: ShopifyListParams
             ... on DiscountAutomaticFreeShipping { title status startsAt endsAt }
             ... on DiscountAutomaticBxgy { title status startsAt endsAt }
           }
-        } }
-      }
-    }
-  `, { first: params.first ?? 10, after: params.cursor ?? null, query: params.query ?? null })
-  return data.discountNodes
+        }`)
 }
 
 export async function listAbandonedCheckouts(auth: ShopifyAuth, params: ShopifyListParams = {}): Promise<unknown> {
-  const data = await shopifyGraphql<{ abandonedCheckouts?: unknown }>(auth, `
-    query ListAbandonedCheckouts($first: Int!, $after: String, $query: String) {
-      abandonedCheckouts(first: $first, after: $after, query: $query) {
-        pageInfo { hasNextPage endCursor }
-        edges { node {
+  return readConnection(auth, params, 'ListAbandonedCheckouts', 'abandonedCheckouts', `{
           id createdAt abandonedCheckoutUrl
           totalPriceSet { shopMoney { amount currencyCode } }
           lineItems(first: 5) { edges { node { title quantity } } }
           customer { displayName email }
-        } }
-      }
-    }
-  `, { first: params.first ?? 10, after: params.cursor ?? null, query: params.query ?? null })
-  return data.abandonedCheckouts
+        }`)
 }
 
 /** Shopify Payments balance + recent payouts. Null when the shop doesn't use Shopify Payments. */
