@@ -33,11 +33,9 @@
  */
 
 import { Node, type Editor } from "@tiptap/core";
-import { ReactRenderer } from "@tiptap/react";
-import { Suggestion, type SuggestionProps } from "@tiptap/suggestion";
+import { createMentionSuggestionRenderer } from "./mention-suggestion-renderer";
+import { Suggestion } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
-import { createSuggestionDismiss } from "../suggestion-dismiss";
-import { onViewportChange, positionSuggestionPopup } from "@/lib/popup-clamp";
 import { isCurrentDirectoryPage } from "@/lib/api/mentions";
 
 /**
@@ -49,10 +47,7 @@ import { isCurrentDirectoryPage } from "@/lib/api/mentions";
 const pageMentionPluginKey = new PluginKey("docPageMention");
 
 import {
-  MentionPopup,
-  type MentionItem,
   type MentionPopupProps,
-  type MentionPopupRef,
   type PageMentionItem,
 } from "./mention-popup";
 
@@ -217,97 +212,16 @@ export function createPageMentionExtension(
             insertPageMention(editor, props);
           },
           items: async ({ query }) => fetchPages(workspaceId, query),
-          render: () => {
-            let component:
-              | ReactRenderer<MentionPopupRef, MentionPopupProps>
-              | null = null;
-            // Escape-to-close — see `suggestion-dismiss.ts`. The plugin stays
-            // active while `@…` is in the doc, so returning `true` alone never
-            // closed the popup; we hide it and skip updates for this token.
-            const dismiss = createSuggestionDismiss();
-
-            const setHidden = (hidden: boolean) => {
-              const el = component?.element as HTMLElement | undefined;
-              if (el) el.style.display = hidden ? "none" : "";
-            };
-
-            // Clamp + flip inside the visible viewport (responsive contract
-            // M5); re-placed when the keyboard changes the visual viewport.
-            let lastProps: SuggestionProps<PageMentionItem> | null = null;
-            let stopViewport: (() => void) | null = null;
-            const position = (props: SuggestionProps<PageMentionItem>) => {
-              lastProps = props;
-              const el = component?.element as HTMLElement | undefined;
-              if (!el) return;
-              const rect = props.clientRect?.();
-              if (!rect) return;
-              positionSuggestionPopup(el, rect, { width: 320, height: 300 });
-            };
-
-            return {
-              onStart: (props) => {
-                dismiss.reset();
-                stopViewport = onViewportChange(() => {
-                  if (lastProps) position(lastProps);
-                });
-                component = new ReactRenderer<MentionPopupRef, MentionPopupProps>(
-                  MentionPopup,
-                  {
-                    props: {
-                      people: [],
-                      pages: props.items,
-                      pagesWorkspaceId: workspaceId,
-                      query: props.query,
-                      initialTab: "pages",
-                      onSelect: (item: MentionItem) => {
-                        if (item.kind === "page") props.command(item);
-                      },
-                      labels: popupLabels,
-                    },
-                    editor: props.editor,
-                  },
-                );
-                if (typeof document !== "undefined") {
-                  document.body.appendChild(component.element);
-                }
-                position(props);
-              },
-              onUpdate: (props) => {
-                if (dismiss.shouldSkipUpdate()) return;
-                component?.updateProps({
-                  people: [],
-                  pages: props.items,
-                  pagesWorkspaceId: workspaceId,
-                  query: props.query,
-                  onSelect: (item: MentionItem) => {
-                    if (item.kind === "page") props.command(item);
-                  },
-                  labels: popupLabels,
-                });
-                position(props);
-              },
-              onKeyDown: (props) => {
-                const action = dismiss.onKey(props.event.key);
-                if (action === "dismiss") {
-                  setHidden(true);
-                  return true;
-                }
-                if (action === "passthrough") return false;
-                return component?.ref?.onKeyDown(props) ?? false;
-              },
-              onExit: () => {
-                dismiss.reset();
-                stopViewport?.();
-                stopViewport = null;
-                lastProps = null;
-                if (component) {
-                  component.element.parentNode?.removeChild(component.element);
-                  component.destroy();
-                  component = null;
-                }
-              },
-            };
-          },
+          render: createMentionSuggestionRenderer<PageMentionItem>("pages", (props) => ({
+            people: [],
+            pages: props.items,
+            pagesWorkspaceId: workspaceId,
+            query: props.query,
+            onSelect: (item) => {
+              if (item.kind === "page") props.command(item);
+            },
+            labels: popupLabels,
+          })),
         }),
       );
 

@@ -36,11 +36,9 @@ import { isCurrentDirectoryPage, isCurrentDirectoryPerson } from "@/lib/api/ment
  */
 
 import { Node, type Editor } from "@tiptap/core";
-import { ReactRenderer } from "@tiptap/react";
-import { Suggestion, type SuggestionProps } from "@tiptap/suggestion";
+import { createMentionSuggestionRenderer } from "./mention-suggestion-renderer";
+import { Suggestion } from "@tiptap/suggestion";
 import { PluginKey } from "@tiptap/pm/state";
-import { createSuggestionDismiss } from "../suggestion-dismiss";
-import { onViewportChange, positionSuggestionPopup } from "@/lib/popup-clamp";
 
 /**
  * Distinct suggestion plugin key — see the note in `slash-menu.tsx`. The `@`
@@ -51,10 +49,8 @@ import { onViewportChange, positionSuggestionPopup } from "@/lib/popup-clamp";
 const personMentionPluginKey = new PluginKey("docPersonMention");
 
 import {
-  MentionPopup,
   type MentionItem,
   type MentionPopupProps,
-  type MentionPopupRef,
   type PageMentionItem,
   type PersonMentionItem,
 } from "./mention-popup";
@@ -212,107 +208,23 @@ export function createPersonMentionExtension(
             ]);
             return [...people, ...pages];
           },
-          render: () => {
-            let component:
-              | ReactRenderer<MentionPopupRef, MentionPopupProps>
-              | null = null;
-            // Escape-to-close — see `suggestion-dismiss.ts`. The plugin stays
-            // active while `@…` is in the doc, so returning `true` alone never
-            // closed the popup; we hide it and skip updates for this token.
-            const dismiss = createSuggestionDismiss();
-
-            const setHidden = (hidden: boolean) => {
-              const el = component?.element as HTMLElement | undefined;
-              if (el) el.style.display = hidden ? "none" : "";
-            };
-
-            const splitItems = (items: MentionItem[]) => {
-              const people: PersonMentionItem[] = [];
-              const pages: PageMentionItem[] = [];
-              for (const item of items) {
-                if (item.kind === "person") people.push(item);
-                else pages.push(item);
-              }
-              return { people, pages };
-            };
-
-            // Clamp + flip inside the visible viewport (responsive contract
-            // M5); re-placed when the keyboard changes the visual viewport.
-            let lastProps: SuggestionProps<MentionItem> | null = null;
-            let stopViewport: (() => void) | null = null;
-            const position = (props: SuggestionProps<MentionItem>) => {
-              lastProps = props;
-              const el = component?.element as HTMLElement | undefined;
-              if (!el) return;
-              const rect = props.clientRect?.();
-              if (!rect) return;
-              positionSuggestionPopup(el, rect, { width: 320, height: 300 });
-            };
-
+          render: createMentionSuggestionRenderer<MentionItem>("people", (props) => {
+            const people: PersonMentionItem[] = [];
+            const pages: PageMentionItem[] = [];
+            for (const item of props.items) {
+              if (item.kind === "person") people.push(item);
+              else pages.push(item);
+            }
             return {
-              onStart: (props) => {
-                dismiss.reset();
-                stopViewport = onViewportChange(() => {
-                  if (lastProps) position(lastProps);
-                });
-                const { people, pages } = splitItems(props.items);
-                component = new ReactRenderer<MentionPopupRef, MentionPopupProps>(
-                  MentionPopup,
-                  {
-                    props: {
-                      people,
-                      peopleWorkspaceId: workspaceId,
-                      pagesWorkspaceId: fetchPages ? workspaceId : undefined,
-                      query: props.query,
-                      pages,
-                      initialTab: "people",
-                      onSelect: (item: MentionItem) => props.command(item),
-                      labels: popupLabels,
-                    },
-                    editor: props.editor,
-                  },
-                );
-                if (typeof document !== "undefined") {
-                  document.body.appendChild(component.element);
-                }
-                position(props);
-              },
-              onUpdate: (props) => {
-                if (dismiss.shouldSkipUpdate()) return;
-                const { people, pages } = splitItems(props.items);
-                component?.updateProps({
-                  people,
-                  peopleWorkspaceId: workspaceId,
-                  pagesWorkspaceId: fetchPages ? workspaceId : undefined,
-                  query: props.query,
-                  pages,
-                  onSelect: (item: MentionItem) => props.command(item),
-                  labels: popupLabels,
-                });
-                position(props);
-              },
-              onKeyDown: (props) => {
-                const action = dismiss.onKey(props.event.key);
-                if (action === "dismiss") {
-                  setHidden(true);
-                  return true;
-                }
-                if (action === "passthrough") return false;
-                return component?.ref?.onKeyDown(props) ?? false;
-              },
-              onExit: () => {
-                dismiss.reset();
-                stopViewport?.();
-                stopViewport = null;
-                lastProps = null;
-                if (component) {
-                  component.element.parentNode?.removeChild(component.element);
-                  component.destroy();
-                  component = null;
-                }
-              },
+              people,
+              peopleWorkspaceId: workspaceId,
+              pagesWorkspaceId: fetchPages ? workspaceId : undefined,
+              query: props.query,
+              pages,
+              onSelect: (item) => props.command(item),
+              labels: popupLabels,
             };
-          },
+          }),
         }),
       );
 
