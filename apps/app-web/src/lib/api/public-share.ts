@@ -139,38 +139,6 @@ export type GuestThreadView = {
   comments: GuestComment[];
 };
 
-/** `?page=<id>` suffix scoping a token route to a sub-page of the shared root
- *  (subtree cascade); empty for the root itself. */
-function pageScope(pageId?: string): string {
-  return pageId ? `?page=${encodeURIComponent(pageId)}` : "";
-}
-
-/** Absolute URL for a shared page's media (image/file) byte stream. */
-function publicMediaUrl(token: string, blockId: string, pageId?: string): string {
-  return `${API_URL}/api/public/pages/${encodeURIComponent(token)}/media/${encodeURIComponent(blockId)}${pageScope(pageId)}`;
-}
-
-/** Absolute URL for the shared page's SSE stream (grant + refresh signals). */
-function publicStreamUrl(token: string, pageId?: string): string {
-  return `${API_URL}/api/public/pages/${encodeURIComponent(token)}/stream${pageScope(pageId)}`;
-}
-
-/** Media/stream URLs for a page published by id (the "one universal URL" model). */
-function publishedMediaUrl(pageId: string, blockId: string): string {
-  return `${API_URL}/api/public/published/${encodeURIComponent(pageId)}/media/${encodeURIComponent(blockId)}`;
-}
-function publishedStreamUrl(pageId: string): string {
-  return `${API_URL}/api/public/published/${encodeURIComponent(pageId)}/stream`;
-}
-
-/** Media/stream URLs for a page served on a customer's custom domain. */
-function siteMediaUrl(host: string, blockId: string, pageId?: string): string {
-  return `${API_URL}/api/public/sites/${encodeURIComponent(host)}/media/${encodeURIComponent(blockId)}${pageScope(pageId)}`;
-}
-function siteStreamUrl(host: string, pageId?: string): string {
-  return `${API_URL}/api/public/sites/${encodeURIComponent(host)}/stream${pageScope(pageId)}`;
-}
-
 /**
  * A public viewer's source: either an "anyone with the link" token (optionally
  * scoped to a sub-page of the shared root via `pageId` — the subtree cascade),
@@ -190,28 +158,41 @@ export type PublicSource =
       pageId?: string;
     };
 
+type PublicEndpoint =
+  | "page" | "stream" | "recording/media-url" | "comment-threads"
+  | { media: string } | { fromIndex: number } | { guestSessionToken: string };
+
+function familyPath(source: PublicSource, endpoint: PublicEndpoint): string {
+  const encode = encodeURIComponent;
+  const family = source.kind === "link" ? `pages/${encode(source.token)}`
+    : source.kind === "site" ? `sites/${encode(source.host)}`
+    : `published/${encode(source.pageId)}`;
+  const root = `/api/public/${family}`;
+  if (endpoint === "page" && source.kind === "site") return `${root}/page?path=${encode(source.path)}`;
+
+  const page = source.kind !== "published" && source.pageId ? `page=${encode(source.pageId)}` : "";
+  const scope = page ? `?${page}` : "";
+  if (typeof endpoint === "string") return root + (endpoint === "page" ? "" : `/${endpoint}`) + scope;
+  if ("media" in endpoint) return `${root}/media/${encode(endpoint.media)}${scope}`;
+  if ("fromIndex" in endpoint) return `${root}/recording/transcript${scope}${page ? "&" : "?"}fromIndex=${endpoint.fromIndex}`;
+
+  const guest = endpoint.guestSessionToken ? `guestSessionToken=${encode(endpoint.guestSessionToken)}` : "";
+  const query = [guest, page].filter(Boolean).join("&");
+  return `${root}/comments${query ? `?${query}` : ""}`;
+}
+
+async function readJson<T>(url: string, init: RequestInit, error = "Could not load the shared page"): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) throw new Error(error);
+  return res.json();
+}
+
 export function publicMediaUrlFor(source: PublicSource, blockId: string): string {
-  if (source.kind === "site") return siteMediaUrl(source.host, blockId, source.pageId);
-  return source.kind === "link"
-    ? publicMediaUrl(source.token, blockId, source.pageId)
-    : publishedMediaUrl(source.pageId, blockId);
+  return API_URL + familyPath(source, { media: blockId });
 }
 
-/** Base URL for the source's recording endpoints (`<base>/media-url`,
- *  `<base>/transcript`). The recording is resolved server-side from the
- *  PAGE's own pointer — no recording id rides the URL. */
-function publicRecordingBase(source: PublicSource): string {
-  if (source.kind === "site") {
-    return `${API_URL}/api/public/sites/${encodeURIComponent(source.host)}/recording`;
-  }
-  return source.kind === "link"
-    ? `${API_URL}/api/public/pages/${encodeURIComponent(source.token)}/recording`
-    : `${API_URL}/api/public/published/${encodeURIComponent(source.pageId)}/recording`;
-}
-
-/** `?page=` scope for a link/site sub-page view; published views never scope. */
-function publicRecordingScope(source: PublicSource): string {
-  return source.kind === "published" ? "" : pageScope(source.pageId);
+export function publicStreamUrlFor(source: PublicSource): string {
+  return API_URL + familyPath(source, "stream");
 }
 
 /**
@@ -222,11 +203,7 @@ function publicRecordingScope(source: PublicSource): string {
 export async function getPublicRecordingMediaUrl(
   source: PublicSource,
 ): Promise<{ url: string; expiresAt: string; mime: string; durationMs: number | null }> {
-  const res = await fetch(`${publicRecordingBase(source)}/media-url${publicRecordingScope(source)}`, {
-    cache: "no-store",
-  });
-  if (!res.ok) throw new Error("Could not load the audio");
-  return (await res.json()) as { url: string; expiresAt: string; mime: string; durationMs: number | null };
+  return readJson(API_URL + familyPath(source, "recording/media-url"), { cache: "no-store" }, "Could not load the audio");
 }
 
 /** One page of the shared recording's transcript (authed-route shape). */
@@ -245,31 +222,9 @@ export async function getPublicRecordingTranscript(
   hasMore: boolean;
   toIndex: number;
 }> {
-  const scope = publicRecordingScope(source);
-  const joiner = scope ? "&" : "?";
-  const res = await fetch(
-    `${publicRecordingBase(source)}/transcript${scope}${joiner}fromIndex=${fromIndex}`,
-    { cache: "no-store" },
-  );
-  if (!res.ok) throw new Error("Could not load the transcript");
-  return (await res.json()) as {
-    segments: {
-      segment_index: number;
-      start_ms: number;
-      end_ms: number;
-      speaker: string | null;
-      segment_text: string;
-    }[];
-    hasMore: boolean;
-    toIndex: number;
-  };
+  return readJson(API_URL + familyPath(source, { fromIndex }), { cache: "no-store" }, "Could not load the transcript");
 }
-export function publicStreamUrlFor(source: PublicSource): string {
-  if (source.kind === "site") return siteStreamUrl(source.host, source.pageId);
-  return source.kind === "link"
-    ? publicStreamUrl(source.token, source.pageId)
-    : publishedStreamUrl(source.pageId);
-}
+
 export async function fetchPublicPageFor(source: PublicSource, opts?: { signal?: AbortSignal }): Promise<PublicPage | null> {
   if (source.kind === "site") {
     const result = await getSitePage(source.host, source.path, opts);
@@ -281,14 +236,20 @@ export async function fetchPublicPageFor(source: PublicSource, opts?: { signal?:
     }
     return result.page;
   }
-  return source.kind === "link"
-    ? getPublicPage(source.token, source.pageId, opts)
-    : getPublishedPage(source.pageId, opts);
+  return readPage(source, opts);
 }
 
 export type SitePageResult =
   | { kind: "page"; page: PublicPage }
   | { kind: "redirect"; location: string };
+
+async function readPage<T = PublicPage>(source: PublicSource, opts?: { signal?: AbortSignal }): Promise<T | null> {
+  try {
+    return await readJson<T>(fetchApiBase() + familyPath(source, "page"), { cache: "no-store", signal: opts?.signal });
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Fetch a page served on a custom domain by host + site path. Distinguishes
@@ -300,20 +261,12 @@ export async function getSitePage(
   path: string,
   opts?: { signal?: AbortSignal },
 ): Promise<SitePageResult | null> {
-  try {
-    const res = await fetch(
-      `${fetchApiBase()}/api/public/sites/${encodeURIComponent(host)}/page?path=${encodeURIComponent(path)}`,
-      { cache: "no-store", signal: opts?.signal },
-    );
-    if (!res.ok) return null;
-    const body = (await res.json()) as PublicPage | { redirect: string };
-    if ("redirect" in body && typeof body.redirect === "string") {
-      return { kind: "redirect", location: body.redirect };
-    }
-    return { kind: "page", page: body as PublicPage };
-  } catch {
-    return null;
+  const body = await readPage<PublicPage | { redirect: string }>({ kind: "site", host, path }, opts);
+  if (body === null || typeof body !== "object") return null;
+  if ("redirect" in body && typeof body.redirect === "string") {
+    return { kind: "redirect", location: body.redirect };
   }
+  return { kind: "page", page: body as PublicPage };
 }
 
 /**
@@ -327,16 +280,7 @@ export async function getPublicPage(
   pageId?: string,
   opts?: { signal?: AbortSignal },
 ): Promise<PublicPage | null> {
-  try {
-    const res = await fetch(
-      `${fetchApiBase()}/api/public/pages/${encodeURIComponent(token)}${pageScope(pageId)}`,
-      { cache: "no-store", signal: opts?.signal },
-    );
-    if (!res.ok) return null;
-    return (await res.json()) as PublicPage;
-  } catch {
-    return null;
-  }
+  return readPage({ kind: "link", token, pageId }, opts);
 }
 
 /** Fetch a page published to the web by its id (the universal-URL model). */
@@ -344,36 +288,7 @@ export async function getPublishedPage(
   pageId: string,
   opts?: { signal?: AbortSignal },
 ): Promise<PublicPage | null> {
-  try {
-    const res = await fetch(
-      `${fetchApiBase()}/api/public/published/${encodeURIComponent(pageId)}`,
-      { cache: "no-store", signal: opts?.signal },
-    );
-    if (!res.ok) return null;
-    return (await res.json()) as PublicPage;
-  } catch {
-    return null;
-  }
-}
-
-/** Base URL of the source's guest-comment endpoints (`<base>/comment-threads`,
- *  `<base>/comments`), one per public address family; link + site views scope
- *  to the viewed sub-page with `?page=`, a published view never scopes (its
- *  address IS the page). */
-function guestCommentUrl(source: PublicSource, suffix: string, params: Record<string, string | undefined> = {}): string {
-  const base =
-    source.kind === "link"
-      ? `${API_URL}/api/public/pages/${encodeURIComponent(source.token)}`
-      : source.kind === "site"
-        ? `${API_URL}/api/public/sites/${encodeURIComponent(source.host)}`
-        : `${API_URL}/api/public/published/${encodeURIComponent(source.pageId)}`;
-  const all: Record<string, string | undefined> = { ...params };
-  if (source.kind !== "published") all.page = source.pageId;
-  const qs = Object.entries(all)
-    .filter((e): e is [string, string] => Boolean(e[1]))
-    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
-    .join("&");
-  return `${base}${suffix}${qs ? `?${qs}` : ""}`;
+  return readPage({ kind: "published", pageId }, opts);
 }
 
 /** Post a new guest comment thread on the viewed page. Returns the (possibly
@@ -393,13 +308,11 @@ export async function postGuestComment(
   },
 ): Promise<{ threadId: string; guestSessionToken: string } | null> {
   try {
-    const res = await fetch(guestCommentUrl(source, "/comment-threads"), {
+    return await readJson(API_URL + familyPath(source, "comment-threads"), {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(args),
     });
-    if (!res.ok) return null;
-    return (await res.json()) as { threadId: string; guestSessionToken: string };
   } catch {
     return null;
   }
@@ -411,11 +324,9 @@ export async function listGuestComments(
   guestSessionToken: string,
 ): Promise<GuestThreadView[]> {
   try {
-    const res = await fetch(guestCommentUrl(source, "/comments", { guestSessionToken }), {
+    const body = await readJson<{ threads: GuestThreadView[] }>(API_URL + familyPath(source, { guestSessionToken }), {
       cache: "no-store",
     });
-    if (!res.ok) return [];
-    const body = (await res.json()) as { threads: GuestThreadView[] };
     return body.threads ?? [];
   } catch {
     return [];
