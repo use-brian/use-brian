@@ -456,7 +456,7 @@ function sessionJwt(seconds: number, suffix: string) {
 const ownerTarget = { ...local, auth: "local-session" as const };
 
 /** Model actual Chromium behavior: cookie events precede response/redirect. */
-async function mockAppBridge(options: { status?: number; error?: string; pause?: Promise<void>; omitCookies?: boolean; location?: string; appUrl?: string } = {}) {
+async function mockAppBridge(options: { status?: number; error?: string; pause?: Promise<void>; omitCookies?: boolean; location?: string; appUrl?: string; profile?: { id: string; name: string | null; email: string | null } } = {}) {
   const { EventEmitter } = await import("node:events");
   const pair = { accessToken: sessionJwt(3600, "fresh-access"), refreshToken: sessionJwt(2592000, "fresh-refresh") };
   state.request.mockImplementation((requestOptions: any) => {
@@ -466,7 +466,7 @@ async function mockAppBridge(options: { status?: number; error?: string; pause?:
         const status = options.status ?? 200;
         if ((status === 200 || status === 307) && !options.omitCookies) {
           for (const [name, value] of Object.entries({ access_token: pair.accessToken, refresh_token: pair.refreshToken,
-            user: encodeURIComponent(JSON.stringify({ id: "same-user", name: "You", email: "owner@local" })) })) {
+            user: encodeURIComponent(JSON.stringify(options.profile ?? { id: "same-user", name: "You", email: "owner@local" })) })) {
             await requestOptions.session.cookies.set({ url: options.appUrl ?? ownerTarget.appUrl, name, value });
           }
         }
@@ -489,6 +489,19 @@ async function mockAppBridge(options: { status?: number; error?: string; pause?:
 describe("[COMP:app-desktop/main] bundled owner session refresh", () => {
   beforeEach(() => setup("local-session"));
   const refresh = () => state.handlers.get("Use Brian:refresh-tokens")!(sender());
+
+  it("restores the verified native member from a token-only session when the server returns no profile labels", async () => {
+    const legacy = { ...tokens("legacy"), user: undefined };
+    store.put(ownerTarget, legacy);
+    await mockAppBridge({ profile: { id: "same-user", name: null, email: null } });
+    const user = { id: "same-user", name: "", email: "" };
+    expect(await refresh()).toMatchObject({ kind: "ok", tokens: { user } });
+    const event = { ...sender(), returnValue: null };
+    state.handlers.get("Use Brian:get-tokens")!(event);
+    expect(event.returnValue).toMatchObject({ user });
+    expect(store.rows(ownerTarget).filter(row => row.appUrl === ownerTarget.appUrl)).toHaveLength(1);
+    expect(store.current(cloud)?.user?.name).toBe("cloud");
+  });
 
   it("refreshes through app-web, persists first, and shares one request between renderers", async () => {
     let release!: () => void;

@@ -233,12 +233,19 @@ describe("[COMP:app-desktop/token-store] serializeRendererTokens", () => {
     expect(serializeRendererTokens({ accessToken: "", refreshToken: "r" }, NOW)).toBeNull();
   });
 
-  it("drops a malformed user", () => {
+  it("accepts a nullable API profile in the legacy renderer refresh and after disk restart", () => {
+    const old = { accessToken: "a", refreshToken: "r", user: { id: "member", name: null, email: null } };
+    const expected = { id: "member", name: "", email: "" };
+    expect(parseStoredTokens(serializeRendererTokens(old, NOW)!)?.user).toEqual(expected);
+    expect(parseStoredTokens(JSON.stringify({ ...old, accessTokenExpiresAt: NOW }))?.user).toEqual(expected);
+  });
+
+  it("rejects malformed user IDs from renderer IPC", () => {
     const raw = serializeRendererTokens(
       { accessToken: "a", refreshToken: "r", user: { id: 7 } },
       NOW,
     );
-    expect(parseStoredTokens(raw as string)?.user).toBeUndefined();
+    expect(raw).toBeNull();
   });
 });
 

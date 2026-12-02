@@ -23,7 +23,7 @@
  * [COMP:app-desktop/desktop-accounts]
  */
 
-import type { SessionCookieSpec } from "./desktop-auth.js";
+import { desktopUserSchema, type SessionCookieSpec } from "./desktop-auth.js";
 
 /** Server-only map of userId → that account's refresh token (mirrors web's `AccountStore`). */
 export type AccountStore = Record<string, string>;
@@ -103,18 +103,15 @@ export function parseAccountDir(raw: string | null | undefined): AccountDirEntry
  * (`buildSessionCookies`); we keep only the directory fields.
  */
 export function parseUserCookieValue(raw: string | null | undefined): AccountDirEntry | null {
-  const parsed = parseJsonCookie<Partial<AccountDirEntry>>(raw, {} as Partial<AccountDirEntry>);
-  if (!parsed.id || !parsed.email) return null;
-  return {
-    id: parsed.id,
-    name: parsed.name ?? parsed.email,
-    email: parsed.email,
-    ...(
-      typeof parsed.avatarUrl === "string" || parsed.avatarUrl === null
-        ? { avatarUrl: parsed.avatarUrl }
-        : {}
-    ),
-  };
+  const parsed = parseJsonCookie<Partial<AccountDirEntry> | null>(raw, null);
+  if (!parsed) return null;
+  // The thin-shell picker historically uses the email for an absent name
+  // and ignores unrelated cookie metadata. Keep that presentation fallback local.
+  const user = desktopUserSchema.safeParse({
+    id: parsed.id, name: parsed.name ?? parsed.email, email: parsed.email,
+    ...(typeof parsed.avatarUrl === "string" || parsed.avatarUrl === null ? { avatarUrl: parsed.avatarUrl } : {}),
+  });
+  return user.success ? user.data : null;
 }
 
 /** Insert or replace (by id) an entry in the directory; returns a new array (mirrors `upsertAccountDir`). */

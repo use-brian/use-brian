@@ -68,6 +68,16 @@ describe('[COMP:app-desktop/link-navigation] pending destination coordinator', (
     expect(made.persisted.at(-1)).toBeNull()
   })
 
+  it('continues the pending link under the verified replacement for a legacy row', async () => {
+    const recoveredKey = 'recovered-account'
+    const made = fixture({ refreshAccount: vi.fn(async () => ({ kind: 'ok' as const, accessToken: 'rotated', accountKey: recoveredKey })) })
+    const requestId = made.coordinator.open(destination())
+    await settle()
+    expect(made.deps.authorize).toHaveBeenCalledWith(recoveredKey, 'rotated', destination())
+    expect(made.deps.deliver).toHaveBeenCalledWith(recoveredKey, '/w/workspace-1/p/page-1', requestId)
+    expect(made.persisted.at(-1)).toMatchObject({ selectedAccountKey: recoveredKey })
+  })
+
   it('deduplicates repeated OS delivery of the same pending link', async () => {
     let release!: () => void
     const wait = new Promise<void>((resolve) => { release = resolve })

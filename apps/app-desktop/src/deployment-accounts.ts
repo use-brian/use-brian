@@ -2,6 +2,7 @@
  * Spec: docs/architecture/features/app-desktop.md -> One account picker across deployments.
  */
 import { z } from "zod";
+import { desktopUserSchema } from "./desktop-auth.js";
 import { encryptBlob, type StoredTokens, type TokenCipher } from "./desktop-token-store.js";
 import { parseDesktopConfig, type DesktopPublicConfig, type TargetAuth, type TargetKind } from "./target-store.js";
 
@@ -17,13 +18,15 @@ const targetSchema = z.object({
 const tokensSchema = z.object({
   accessToken: z.string().min(1), refreshToken: z.string().min(1),
   accessTokenExpiresAt: z.number().finite(),
-  user: z.object({
-    id: z.string(),
-    name: z.string(),
-    email: z.string(),
-    avatarUrl: z.string().url().nullable().optional(),
-    plan: z.string().optional(),
-  }).optional(),
+  // Older directories accepted any string ID. Keep the credential at its old
+  // key until a verified refresh identifies it, without admitting that ID.
+  user: desktopUserSchema.extend({ id: z.string(), avatarUrl: z.string().url().nullable().optional() }).optional(),
+  legacyDirectoryId: z.string().optional(),
+}).transform(tokens => {
+  if (tokens.user && !desktopUserSchema.shape.id.safeParse(tokens.user.id).success) {
+    return { ...tokens, legacyDirectoryId: tokens.user.id, user: undefined };
+  }
+  return tokens;
 });
 const presentationSchema = z.object({
   displayName: z.string().trim().max(80),
@@ -52,7 +55,7 @@ export function deploymentKey(target: AccountTarget): string {
   return JSON.stringify([target.kind, target.appUrl.replace(/\/+$/, ""), target.apiUrl.replace(/\/+$/, ""), target.auth]);
 }
 export function deploymentAccountKey(entry: SavedDeploymentAccount): string {
-  return JSON.stringify([deploymentKey(entry.target), entry.tokens.user?.id ?? ""]);
+  return JSON.stringify([deploymentKey(entry.target), entry.tokens.user?.id ?? entry.tokens.legacyDirectoryId ?? ""]);
 }
 export function deploymentKind(target: AccountTarget): DeploymentAccountRow["deployment"] {
   if (target.kind === "cloud") return "cloud";
@@ -135,9 +138,34 @@ export class DeploymentAccounts {
     return { entries: structuredClone(store.entries), active: { ...store.active } };
   }
   put(target: AccountTarget, tokens: StoredTokens, activate = true): boolean {
+    return this.saveSession(target, tokens, activate);
+  }
+  /** Save a verified rotation against the exact credential it consumed. */
+  rotate(target: AccountTarget, previous: StoredTokens, received: StoredTokens, activate = true): StoredTokens | null {
+    const tokens = received.user ? received : { ...received, user: previous.user, legacyDirectoryId: previous.legacyDirectoryId };
+    return this.saveSession(target, tokens, activate, previous) ? tokens : null;
+  }
+  private saveSession(target: AccountTarget, tokens: StoredTokens, activate: boolean, refreshedFrom?: StoredTokens): boolean {
+    if (tokens.user && !desktopUserSchema.shape.id.safeParse(tokens.user.id).success) return false;
     return this.change((store) => {
       const entry = { target, tokens };
       const key = deploymentAccountKey(entry);
+      // A verified rotation can identify a legacy entry whose old parser discarded
+      // its profile. Replace its exact refresh credential atomically with the named row.
+      if (refreshedFrom) {
+        const oldKey = deploymentAccountKey({ target, tokens: refreshedFrom });
+        const oldIndex = store.entries.findIndex(saved => deploymentAccountKey(saved) === oldKey);
+        const previous = store.entries[oldIndex];
+        if (!previous || previous.tokens.refreshToken !== refreshedFrom.refreshToken ||
+            (previous.tokens.user && previous.tokens.user.id !== tokens.user?.id)) return false;
+        if (oldKey !== key) {
+          const named = store.entries.find(saved => deploymentAccountKey(saved) === key);
+          store.entries[oldIndex] = { ...previous, ...named, ...entry };
+          if (named) store.entries.splice(store.entries.indexOf(named), 1);
+          if (store.order) store.order = [...new Set(store.order.map(value => value === oldKey ? key : value))];
+          if (store.active[deploymentKey(target)] === oldKey) store.active[deploymentKey(target)] = key;
+        }
+      }
       const index = store.entries.findIndex((saved) => deploymentAccountKey(saved) === key);
       if (index === -1) store.entries.push(entry);
       else store.entries[index] = { ...store.entries[index], ...entry };

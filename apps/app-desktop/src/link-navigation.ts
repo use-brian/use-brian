@@ -55,7 +55,7 @@ export type PendingLinkNavigation = Readonly<{
 }>
 
 export type RefreshAccountResult =
-  | Readonly<{ kind: 'ok'; accessToken: string }>
+  | Readonly<{ kind: 'ok'; accessToken: string; accountKey?: string }>
   | Readonly<{ kind: 'reauthenticate' }>
   | Readonly<{ kind: 'unreachable' }>
 
@@ -323,8 +323,14 @@ export class LinkNavigationCoordinator {
       this.emit()
       return
     }
+    // Refresh can bind a token-only legacy entry to its verified account key.
+    const verifiedKey = refreshed.accountKey ?? accountKey
+    if (verifiedKey !== accountKey) {
+      intent.selectedAccountKey = verifiedKey
+      this.emit()
+    }
     const authorized = await this.deps.authorize(
-      accountKey,
+      verifiedKey,
       refreshed.accessToken,
       intent.destination,
     )
@@ -336,7 +342,7 @@ export class LinkNavigationCoordinator {
     }
     intent.resolved = authorized.destination
     this.committing = true
-    const outcome = await this.deps.deliver(accountKey, authorized.route, requestId)
+    const outcome = await this.deps.deliver(verifiedKey, authorized.route, requestId)
     this.committing = false
     if (this.active(requestId)) {
       intent.phase = outcome === 'delivered' ? 'delivering' : outcome

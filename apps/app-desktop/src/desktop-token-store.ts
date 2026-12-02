@@ -20,7 +20,7 @@
  * [COMP:app-desktop/token-store]
  */
 
-import type { DesktopSession } from "./desktop-auth.js";
+import { desktopUserSchema, type DesktopSession } from "./desktop-auth.js";
 
 /**
  * The persisted token record. Mirrors the renderer-facing `DesktopTokens`
@@ -32,13 +32,9 @@ export interface StoredTokens {
   refreshToken: string;
   /** Unix ms at which the access token expires. */
   accessTokenExpiresAt: number;
-  user?: {
-    id: string;
-    name: string;
-    email: string;
-    avatarUrl?: string | null;
-    plan?: string;
-  };
+  user?: DesktopSession["user"];
+  /** Only addresses an old saved row whose ID failed validation. Never a viewer ID. */
+  legacyDirectoryId?: string;
 }
 
 /**
@@ -51,26 +47,6 @@ export interface TokenCipher {
   isAvailable(): boolean;
   encryptString(plain: string): Buffer;
   decryptString(buf: Buffer): string;
-}
-
-/** Validate + narrow a raw `user` value to the stored shape, or `undefined`. */
-function normalizeUser(raw: unknown): StoredTokens["user"] | undefined {
-  if (!raw || typeof raw !== "object") return undefined;
-  const u = raw as Record<string, unknown>;
-  if (typeof u.id !== "string" || typeof u.name !== "string" || typeof u.email !== "string") {
-    return undefined;
-  }
-  return {
-    id: u.id,
-    name: u.name,
-    email: u.email,
-    ...(
-      typeof u.avatarUrl === "string" || u.avatarUrl === null
-        ? { avatarUrl: u.avatarUrl }
-        : {}
-    ),
-    ...(typeof u.plan === "string" ? { plan: u.plan } : {}),
-  };
 }
 
 /**
@@ -106,6 +82,7 @@ export function parseStoredTokens(raw: string): StoredTokens | null {
   } catch {
     return null;
   }
+  if (obj == null || typeof obj !== "object") return null;
   if (typeof obj.accessToken !== "string" || obj.accessToken.length === 0) return null;
   if (typeof obj.refreshToken !== "string" || obj.refreshToken.length === 0) return null;
   if (typeof obj.accessTokenExpiresAt !== "number" || !Number.isFinite(obj.accessTokenExpiresAt)) {
@@ -117,9 +94,9 @@ export function parseStoredTokens(raw: string): StoredTokens | null {
     refreshToken: obj.refreshToken,
     accessTokenExpiresAt: obj.accessTokenExpiresAt,
   };
-  // `user` is optional and display-only; keep it only when it is the right shape.
-  const user = normalizeUser(obj.user);
-  if (user) out.user = user;
+  // A legacy record without a usable identity can recover it on authenticated refresh.
+  const user = desktopUserSchema.safeParse(obj.user);
+  if (user.success) out.user = user.data;
   return out;
 }
 
@@ -162,8 +139,11 @@ export function serializeRendererTokens(input: unknown, nowMs: number): string |
     refreshToken: o.refreshToken,
     accessTokenExpiresAt: decodeAccessTokenExpiryMs(o.accessToken) ?? nowMs,
   };
-  const user = normalizeUser(o.user);
-  if (user) record.user = user;
+  if (o.user !== undefined) {
+    const user = desktopUserSchema.safeParse(o.user);
+    if (!user.success) return null;
+    record.user = user.data;
+  }
   return JSON.stringify(record);
 }
 

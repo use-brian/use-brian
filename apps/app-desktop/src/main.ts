@@ -2420,10 +2420,10 @@ const linkNavigation = new LinkNavigationCoordinator({
     }
     const tokens = parseStoredTokens(serializeTokens(refreshed, Date.now()));
     if (!tokens) return { kind: "unreachable" };
-    tokens.user ??= saved.tokens.user;
     // Persist rotation independently from eventual navigation activation.
-    if (!deploymentAccounts.put(saved.target, tokens, false)) return { kind: "unreachable" };
-    return { kind: "ok", accessToken: tokens.accessToken };
+    const updated = deploymentAccounts.rotate(saved.target, saved.tokens, tokens, false);
+    if (!updated) return { kind: "unreachable" };
+    return { kind: "ok", accessToken: updated.accessToken, accountKey: deploymentAccountKey({ target: saved.target, tokens: updated }) };
   },
   async authorize(accountKey, accessToken, destination) {
     const saved = deploymentAccounts.find(accountKey);
@@ -2495,12 +2495,13 @@ function readStoredTokens(): StoredTokens | null {
   return deploymentAccounts.current(accountTarget());
 }
 
-function persistSession(sess: DesktopSession): boolean {
+function persistSession(sess: DesktopSession, refreshedFrom?: StoredTokens): boolean {
   const tokens = parseStoredTokens(serializeTokens(sess, Date.now()));
   if (!tokens) return false;
-  tokens.user ??= readStoredTokens()?.user;
-  if (tokens.user?.id !== readStoredTokens()?.user?.id) embeddedBrowser.dispose();
-  return deploymentAccounts.put(accountTarget(), tokens);
+  const previousId = readStoredTokens()?.user?.id;
+  const saved = refreshedFrom ? deploymentAccounts.rotate(accountTarget(), refreshedFrom, tokens) : deploymentAccounts.put(accountTarget(), tokens);
+  if (saved && readStoredTokens()?.user?.id !== previousId) embeddedBrowser.dispose();
+  return Boolean(saved);
 }
 
 function persistRendererTokens(input: unknown): void {
@@ -2630,10 +2631,9 @@ async function selectDeploymentAccount(key: string, initialRoute?: string, linkR
       deploymentAccounts.remove(key);
       return { ok: false, error: "reauth" };
     }
-    const tokens = parseStoredTokens(serializeTokens(result, Date.now()));
+    const received = parseStoredTokens(serializeTokens(result, Date.now()));
+    const tokens = received && deploymentAccounts.rotate(saved.target, saved.tokens, received, false);
     if (!tokens) return { ok: false, error: "switch" };
-    tokens.user ??= saved.tokens.user;
-    if (!deploymentAccounts.put(saved.target, tokens, false)) return { ok: false, error: "switch" };
     const installSession = async () => {
       if (!deploymentAccounts.put(saved.target, tokens)) throw new Error("Could not save the selected account");
       if (!cfg.bundled) {
@@ -3806,7 +3806,7 @@ async function refreshBundledTokens(event: IpcMainInvokeEvent): Promise<Renderer
         const current = readStoredTokens();
         if (!valid() || current?.refreshToken !== stored.refreshToken || current.user?.id !== stored.user?.id) return { kind: "transient" };
         if (!result) { clearStoredTokens(); return { kind: "unauthenticated" }; }
-        if (!persistSession(result)) return { kind: "transient" };
+        if (!persistSession(result, stored)) return { kind: "transient" };
         const persisted = readStoredTokens();
         if (!persisted) return { kind: "transient" };
         return { kind: "ok", tokens: { accessToken: persisted.accessToken, refreshToken: persisted.refreshToken, user: persisted.user } };
