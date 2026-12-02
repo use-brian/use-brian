@@ -677,6 +677,11 @@ export async function listAuditSessions(opts: {
   );
 }
 
+async function sessionRequestError(res: Response, fallback: string): Promise<Error> {
+  const body = (await res.json().catch(() => ({}))) as { error?: string };
+  return new Error(body.error ?? fallback);
+}
+
 /**
  * Start a workspace-shared chat (`POST /api/sessions/workspace`). Explicit
  * create rather than a flag on the first turn, so the thread is listable by
@@ -694,10 +699,7 @@ export async function createWorkspaceSession(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ workspaceId, ...(assistantId ? { assistantId } : {}), ...context }),
   });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `Create failed: ${res.status}`);
-  }
+  if (!res.ok) throw await sessionRequestError(res, `Create failed: ${res.status}`);
   return toWorkspaceSession((await res.json()) as RawWorkspaceRow);
 }
 
@@ -723,10 +725,7 @@ export async function rebindWorkspaceSessionAssistant(
       body: JSON.stringify({ assistantId }),
     },
   );
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `Assistant change failed: ${res.status}`);
-  }
+  if (!res.ok) throw await sessionRequestError(res, `Assistant change failed: ${res.status}`);
 }
 
 /**
@@ -762,10 +761,7 @@ export async function postRoomMessage(
       }),
     },
   );
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `Post failed: ${res.status}`);
-  }
+  if (!res.ok) throw await sessionRequestError(res, `Post failed: ${res.status}`);
   const body = (await res.json()) as {
     id: string;
     sequenceNum: number;
@@ -791,10 +787,7 @@ export async function fetchMentionableRoster(
   const res = await authFetch(
     `${API_URL}/api/sessions/${encodeURIComponent(sessionId)}/mentionable`,
   );
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `Mentionable roster failed: ${res.status}`);
-  }
+  if (!res.ok) throw await sessionRequestError(res, `Mentionable roster failed: ${res.status}`);
   return (await res.json()) as {
     assistants: { id: string; name: string }[];
     members: { id: string; name: string }[];
@@ -823,10 +816,7 @@ export async function stopTurn(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ sessionId, ...(expectedTurnId !== undefined ? { turnId: expectedTurnId } : {}) }),
   });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `Stop failed: ${res.status}`);
-  }
+  if (!res.ok) throw await sessionRequestError(res, `Stop failed: ${res.status}`);
   return z.object({
     stopped: z.boolean(), via: z.string().optional(), reason: z.string().nullable().optional(),
     turnId: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(), outcome: z.string().optional(),
@@ -855,10 +845,7 @@ export async function editRoomMessage(
       body: JSON.stringify({ message }),
     },
   );
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `Edit failed: ${res.status}`);
-  }
+  if (!res.ok) throw await sessionRequestError(res, `Edit failed: ${res.status}`);
   const body = (await res.json().catch(() => ({}))) as {
     unreachableMentions?: UnreachableMention[];
   };
@@ -902,10 +889,7 @@ export async function renameSessionTitle(
       body: JSON.stringify({ title }),
     },
   );
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `Rename failed: ${res.status}`);
-  }
+  if (!res.ok) throw await sessionRequestError(res, `Rename failed: ${res.status}`);
 }
 
 /** Delete a session (`DELETE /api/sessions/:id`). Throws on rejection — a 409
@@ -915,10 +899,7 @@ export async function deleteSession(sessionId: string): Promise<void> {
     `${API_URL}/api/sessions/${encodeURIComponent(sessionId)}`,
     { method: "DELETE" },
   );
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `Delete failed: ${res.status}`);
-  }
+  if (!res.ok) throw await sessionRequestError(res, `Delete failed: ${res.status}`);
 }
 
 /**

@@ -313,13 +313,14 @@ export type ConnectSlackResult = {
   webhookUrl: string | null;
 };
 
-/** Create or refresh a Slack channel for a workspace. */
-export async function connectSlackChannel(
+async function connectChannel<T>(
   workspaceId: string,
-  input: ConnectSlackInput,
-): Promise<ConnectSlackResult> {
+  channelPath: string,
+  input: object,
+  providerName: string,
+): Promise<T> {
   const res = await authFetch(
-    `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/slack`,
+    `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/${channelPath}`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -327,15 +328,18 @@ export async function connectSlackChannel(
     },
   );
   if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      detail?: string;
-    };
-    throw new Error(
-      data.detail ?? data.error ?? `Slack connect failed (${res.status})`,
-    );
+    const data = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
+    throw new Error(data.detail ?? data.error ?? `${providerName} connect failed (${res.status})`);
   }
-  return (await res.json()) as ConnectSlackResult;
+  return (await res.json()) as T;
+}
+
+/** Create or refresh a Slack channel for a workspace. */
+export async function connectSlackChannel(
+  workspaceId: string,
+  input: ConnectSlackInput,
+): Promise<ConnectSlackResult> {
+  return connectChannel(workspaceId, "slack", input, "Slack");
 }
 
 export type ConnectTelegramInput = {
@@ -358,24 +362,7 @@ export async function connectTelegramChannel(
   workspaceId: string,
   input: ConnectTelegramInput,
 ): Promise<ConnectTelegramResult> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/telegram`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
-  );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      detail?: string;
-    };
-    throw new Error(
-      data.detail ?? data.error ?? `Telegram connect failed (${res.status})`,
-    );
-  }
-  return (await res.json()) as ConnectTelegramResult;
+  return connectChannel(workspaceId, "telegram", input, "Telegram");
 }
 
 export type ConnectDiscordInput = {
@@ -406,24 +393,7 @@ export async function connectDiscordChannel(
   workspaceId: string,
   input: ConnectDiscordInput,
 ): Promise<ConnectDiscordResult> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/discord`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
-  );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      detail?: string;
-    };
-    throw new Error(
-      data.detail ?? data.error ?? `Discord connect failed (${res.status})`,
-    );
-  }
-  return (await res.json()) as ConnectDiscordResult;
+  return connectChannel(workspaceId, "discord", input, "Discord");
 }
 
 export type ConnectFeishuInput = {
@@ -448,24 +418,7 @@ export async function connectFeishuChannel(
   workspaceId: string,
   input: ConnectFeishuInput,
 ): Promise<ConnectFeishuResult> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/feishu`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
-  );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      detail?: string;
-    };
-    throw new Error(
-      data.detail ?? data.error ?? `Feishu/Lark connect failed (${res.status})`,
-    );
-  }
-  return (await res.json()) as ConnectFeishuResult;
+  return connectChannel(workspaceId, "feishu", input, "Feishu/Lark");
 }
 
 export type ConnectMsTeamsInput = {
@@ -492,24 +445,7 @@ export async function connectMsTeamsChannel(
   workspaceId: string,
   input: ConnectMsTeamsInput,
 ): Promise<ConnectMsTeamsResult> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/msteams`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
-  );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      detail?: string;
-    };
-    throw new Error(
-      data.detail ?? data.error ?? `Teams connect failed (${res.status})`,
-    );
-  }
-  return (await res.json()) as ConnectMsTeamsResult;
+  return connectChannel(workspaceId, "msteams", input, "Teams");
 }
 
 export type ConnectWhatsAppCloudInput = {
@@ -583,19 +519,7 @@ export async function connectWhatsAppCloudChannel(
   workspaceId: string,
   input: ConnectWhatsAppCloudInput,
 ): Promise<ConnectWhatsAppCloudResult> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/channels/whatsapp-cloud`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(input),
-    },
-  );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string; detail?: string };
-    throw new Error(data.detail ?? data.error ?? `WhatsApp connect failed (${res.status})`);
-  }
-  return (await res.json()) as ConnectWhatsAppCloudResult;
+  return connectChannel(workspaceId, "whatsapp-cloud", input, "WhatsApp");
 }
 
 // ── WeChat — QR pairing (poll-based) ────────────────────────────

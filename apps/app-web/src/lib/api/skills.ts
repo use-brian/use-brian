@@ -153,6 +153,11 @@ export type CreateSkillInput = {
   sourceDigest?: string;
 };
 
+async function skillFailure(res: Response, fallback: string): Promise<{ ok: false; error: string }> {
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  return { ok: false, error: data.error ?? fallback };
+}
+
 /**
  * Author a skill from the Brain (plan §7.1 — Brain hosts create). Backed by
  * the workspace-aware branch of `POST /api/skills`; governance-at-birth makes
@@ -170,10 +175,7 @@ export async function createSkill(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(input),
   });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to create skill" };
-  }
+  if (!res.ok) return skillFailure(res, "Failed to create skill");
   // 201 body is the projection — accept it bare or `{ skill }`-wrapped so a
   // wrapper change on the (parallel) backend never breaks the creator.
   const data = (await res.json().catch(() => ({}))) as
@@ -201,10 +203,7 @@ export async function confirmSkill(
       body: JSON.stringify({ workspaceId }),
     },
   );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to confirm skill" };
-  }
+  if (!res.ok) return skillFailure(res, "Failed to confirm skill");
   return { ok: true };
 }
 
@@ -238,10 +237,7 @@ export async function updateSkill(
       body: JSON.stringify(updates),
     },
   );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to update skill" };
-  }
+  if (!res.ok) return skillFailure(res, "Failed to update skill");
   return { ok: true };
 }
 
@@ -257,8 +253,7 @@ export async function deleteSkill(
     { method: "DELETE" },
   );
   if (res.ok || res.status === 404) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? "Failed to delete skill" };
+  return skillFailure(res, "Failed to delete skill");
 }
 
 // ── Skill-centric assistant access (plan §4 — the dual of Studio's
@@ -285,21 +280,13 @@ export type SkillAccessResult =
     }
   | { ok: false; status: number; error: string };
 
-/** Which assistants this skill is enabled for. Backed by
- *  `GET /api/skills/:id/access`. 501 ⇒ the access surface isn't deployed yet
- *  (the editor degrades to a note); 404 ⇒ non-member or missing skill. */
-export async function getSkillAccess(
-  skillRowId: string,
-): Promise<SkillAccessResult> {
-  const res = await authFetch(
-    `${API_URL}/api/skills/${encodeURIComponent(skillRowId)}/access`,
-  );
+async function readSkillAccess(res: Response, fallback: string): Promise<SkillAccessResult> {
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
     return {
       ok: false,
       status: res.status,
-      error: data.error ?? "Failed to load skill access",
+      error: data.error ?? fallback,
     };
   }
   const data = (await res.json()) as {
@@ -311,6 +298,18 @@ export async function getSkillAccess(
     assistants: data.assistants ?? [],
     allAssistants: data.allAssistants ?? false,
   };
+}
+
+/** Which assistants this skill is enabled for. Backed by
+ *  `GET /api/skills/:id/access`. 501 ⇒ the access surface isn't deployed yet
+ *  (the editor degrades to a note); 404 ⇒ non-member or missing skill. */
+export async function getSkillAccess(
+  skillRowId: string,
+): Promise<SkillAccessResult> {
+  const res = await authFetch(
+    `${API_URL}/api/skills/${encodeURIComponent(skillRowId)}/access`,
+  );
+  return readSkillAccess(res, "Failed to load skill access");
 }
 
 /**
@@ -339,23 +338,7 @@ export async function setSkillAccess(
       body: JSON.stringify(scope),
     },
   );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return {
-      ok: false,
-      status: res.status,
-      error: data.error ?? "Failed to update skill access",
-    };
-  }
-  const data = (await res.json()) as {
-    assistants?: SkillAccessAssistant[];
-    allAssistants?: boolean;
-  };
-  return {
-    ok: true,
-    assistants: data.assistants ?? [],
-    allAssistants: data.allAssistants ?? false,
-  };
+  return readSkillAccess(res, "Failed to update skill access");
 }
 
 // ── Creator + editor chat: conversational draft turns + templates ────
@@ -589,10 +572,7 @@ export async function listImportGithubInstances(
     `${API_URL}/api/skills/import/github/instances?workspaceId=${encodeURIComponent(workspaceId)}`,
   );
   if (res.status === 409) return { ok: true, instances: [] };
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to list GitHub connectors" };
-  }
+  if (!res.ok) return skillFailure(res, "Failed to list GitHub connectors");
   const data = (await res.json().catch(() => ({}))) as {
     instances?: SkillImportGithubInstance[];
   };
@@ -616,10 +596,7 @@ export async function listImportGithubRepos(
   const res = await authFetch(
     `${API_URL}/api/skills/import/github/repos?workspaceId=${encodeURIComponent(workspaceId)}&connectorInstanceId=${encodeURIComponent(connectorInstanceId)}`,
   );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to list repositories" };
-  }
+  if (!res.ok) return skillFailure(res, "Failed to list repositories");
   const data = (await res.json().catch(() => ({}))) as {
     repos?: SkillImportGithubRepo[];
   };
@@ -652,10 +629,7 @@ export async function listImportGithubContents(
   const res = await authFetch(
     `${API_URL}/api/skills/import/github/contents?${params.toString()}`,
   );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to read the repository" };
-  }
+  if (!res.ok) return skillFailure(res, "Failed to read the repository");
   const data = (await res.json().catch(() => ({}))) as {
     entries?: SkillImportGithubEntry[];
   };
@@ -716,10 +690,7 @@ export async function listSkillFiles(
 ): Promise<{ ok: true; files: SkillFile[] } | { ok: false; error: string }> {
   const res = await authFetch(`${API_URL}/api/skills/${skillRowId}/files`);
   if (res.status === 501) return { ok: true, files: [] };
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to load support files" };
-  }
+  if (!res.ok) return skillFailure(res, "Failed to load support files");
   const data = (await res.json().catch(() => ({}))) as { files?: SkillFile[] };
   return { ok: true, files: Array.isArray(data.files) ? data.files : [] };
 }
@@ -740,10 +711,7 @@ export async function saveSkillFile(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(file),
   });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to save the file" };
-  }
+  if (!res.ok) return skillFailure(res, "Failed to save the file");
   const data = (await res.json().catch(() => ({}))) as { file?: SkillFile };
   if (!data.file) return { ok: false, error: "Failed to save the file" };
   return { ok: true, file: data.file };
@@ -759,10 +727,7 @@ export async function deleteSkillFile(
     `${API_URL}/api/skills/${skillRowId}/files?${params.toString()}`,
     { method: "DELETE" },
   );
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to delete the file" };
-  }
+  if (!res.ok) return skillFailure(res, "Failed to delete the file");
   return { ok: true };
 }
 
@@ -833,10 +798,7 @@ export async function applySkillGroups(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ workspaceId, assignments }),
   });
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    return { ok: false, error: data.error ?? "Failed to apply groups" };
-  }
+  if (!res.ok) return skillFailure(res, "Failed to apply groups");
   const data = (await res.json().catch(() => ({}))) as {
     updated?: number;
     failed?: string[];
