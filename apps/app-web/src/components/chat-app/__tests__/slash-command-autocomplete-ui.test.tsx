@@ -114,6 +114,14 @@ async function type(text: string) {
   });
 }
 
+async function press(key: string, isComposing = false) {
+  const event = new KeyboardEvent("keydown", {
+    key, isComposing, bubbles: true, cancelable: true,
+  });
+  await act(async () => { input().dispatchEvent(event); });
+  return event;
+}
+
 beforeEach(() => {
   listSlashCommandsMock.mockReset();
 });
@@ -137,6 +145,7 @@ describe("[COMP:app-web/slash-command-autocomplete] visible command UX", () => {
 
     await type("/");
     expect(container!.querySelector('[role="listbox"]')).toBeTruthy();
+    expect((await press("ArrowDown")).defaultPrevented).toBe(false);
     expect(container!.textContent).toContain("Loading commands");
 
     await act(async () => resolveRoster(roster));
@@ -171,7 +180,24 @@ describe("[COMP:app-web/slash-command-autocomplete] visible command UX", () => {
     await act(async () => {});
 
     expect(container!.querySelector('[role="listbox"]')).toBeTruthy();
+    expect((await press("ArrowUp")).defaultPrevented).toBe(false);
     expect(container!.textContent).toContain("No matching commands");
+    expect((await press("Escape")).defaultPrevented).toBe(true);
+    expect(container!.querySelector('[role="listbox"]')).toBeNull();
+  });
+
+  it("leaves composing keys untouched, then navigates and confirms the slug", async () => {
+    listSlashCommandsMock.mockResolvedValue(roster);
+    await mount();
+    await type("/");
+    for (const key of ["ArrowDown", "Escape", "Enter", "Tab"]) {
+      expect((await press(key, true)).defaultPrevented).toBe(false);
+    }
+    expect(input().value).toBe("/");
+    expect(container!.querySelector('[aria-selected="true"]')?.textContent).toContain("/goal");
+    expect((await press("ArrowDown")).defaultPrevented).toBe(true);
+    expect((await press("Tab")).defaultPrevented).toBe(true);
+    expect(input().value).toBe("/workflow_daily_digest ");
   });
 
   it("turns a pick into a command strip and removes only its prefix", async () => {

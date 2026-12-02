@@ -119,20 +119,15 @@ async function type(text: string) {
   });
 }
 
-async function press(key: string, shiftKey = false) {
+async function press(key: string, shiftKey = false, isComposing = false) {
   const input = container!.querySelector<HTMLTextAreaElement>(
     '[data-testid="input"]',
   )!;
-  await act(async () => {
-    input.dispatchEvent(
-      new KeyboardEvent("keydown", {
-        key,
-        shiftKey,
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
+  const event = new KeyboardEvent("keydown", {
+    key, shiftKey, isComposing, bubbles: true, cancelable: true,
   });
+  await act(async () => { input.dispatchEvent(event); });
+  return event;
 }
 
 function inputValue(): string {
@@ -179,6 +174,7 @@ describe("[COMP:app-web/mention-autocomplete] dismissing the popup", () => {
     const outside = container!.querySelector<HTMLElement>(
       '[data-testid="outside"]',
     )!;
+    outside.addEventListener("pointerdown", (event) => event.stopPropagation());
     await act(async () => {
       outside.dispatchEvent(new Event("pointerdown", { bubbles: true }));
     });
@@ -216,6 +212,23 @@ describe("[COMP:app-web/mention-autocomplete] dismissing the popup", () => {
 });
 
 describe("[COMP:app-web/mention-autocomplete] confirming with the keyboard", () => {
+  it("leaves unmatched mentions closed and arrows to the field", async () => {
+    await mount();
+    await type("@missing");
+    expect(container!.querySelector('[role="listbox"]')).toBeNull();
+    expect((await press("ArrowDown")).defaultPrevented).toBe(false);
+  });
+
+  it("ignores navigation, dismissal and confirmation during composition", async () => {
+    await mount();
+    await type("@Blend");
+    for (const key of ["ArrowDown", "Escape", "Enter", "Tab"]) {
+      expect((await press(key, false, true)).defaultPrevented).toBe(false);
+    }
+    expect(inputValue()).toBe("@Blend");
+    expect(options()[0].getAttribute("aria-selected")).toBe("true");
+  });
+
   it("takes the highlighted option on Tab", async () => {
     await mount();
     await type("@Blend");
@@ -236,7 +249,12 @@ describe("[COMP:app-web/mention-autocomplete] confirming with the keyboard", () 
     // highlight was never the one Tab landed on.
     await mount();
     await type("@Blend");
+    let scrolled: ScrollIntoViewOptions | undefined;
+    options()[1].scrollIntoView = (options) => {
+      if (typeof options === "object") scrolled = options;
+    };
     await press("ArrowDown");
+    expect(scrolled).toEqual({ block: "nearest" });
     await press("Tab");
     expect(inputValue()).toBe("@Blendit Media ");
   });

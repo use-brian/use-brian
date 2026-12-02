@@ -33,13 +33,11 @@ import {
 import { User } from "lucide-react";
 import { AssistantAvatar } from "@/components/assistant-avatar";
 import { useT, format } from "@/lib/i18n/client";
+import { useAutocompleteInteractions } from "./use-autocomplete-interactions";
 import { cn } from "@/lib/utils";
 import {
-  acceptsMentionSelection,
   completeTrailingAssistantMention,
   mentionCandidatesFor,
-  mentionNavigationDelta,
-  nextMentionSelectionIndex,
   resolveMentionQuery,
   resolveMentionSpans,
   type MentionQuery,
@@ -159,64 +157,12 @@ export function useAssistantMentions(params: {
     setQuery(null);
   }, []);
 
-  // A pointer anywhere outside the field + popup collapses it. Capture phase
-  // so it beats whatever the click is actually for; the popup's own options
-  // sit inside the container and are untouched.
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: PointerEvent) => {
-      const root = containerRef.current;
-      if (root && event.target instanceof Node && root.contains(event.target)) {
-        return;
-      }
-      dismiss();
-    };
-    document.addEventListener("pointerdown", onPointerDown, true);
-    return () => document.removeEventListener("pointerdown", onPointerDown, true);
-  }, [open, dismiss]);
-
-  // Keep the active option visible while keyboard navigation cycles a roster
-  // longer than the popup's scrollable viewport.
-  useEffect(() => {
-    if (!open) return;
-    const active = listRef.current?.querySelector('[aria-selected="true"]');
-    // Optional call: keeping the active option visible is a nicety, and it
-    // must never be the reason a render throws.
-    active?.scrollIntoView?.({ block: "nearest" });
-  }, [open, selectedIndex]);
-
-  const handleKeyDown = useCallback(
-    (event: KeyboardEvent<HTMLTextAreaElement>) => {
-      if (!open || event.nativeEvent.isComposing) return;
-      if (event.key === "Escape") {
-        // Consume it: the popup is the innermost thing Escape can close, and
-        // the surfaces above (editor, panel, modal) must not close with it.
-        event.preventDefault();
-        event.stopPropagation();
-        dismiss();
-        return;
-      }
-      if (acceptsMentionSelection(event.key, event.shiftKey)) {
-        const selected = candidates[selectedIndex];
-        if (!selected) return;
-        // preventDefault keeps Enter from sending the half-typed message and
-        // Tab from leaving the field.
-        event.preventDefault();
-        insert(selected.name);
-        return;
-      }
-      const navigationDelta = mentionNavigationDelta(event.key);
-      if (navigationDelta !== null) {
-        // preventDefault keeps ArrowUp/ArrowDown from moving the caret while
-        // the popup is open.
-        event.preventDefault();
-        setSelectedIndex((current) =>
-          nextMentionSelectionIndex(current, candidates.length, navigationDelta),
-        );
-      }
-    },
-    [candidates, dismiss, insert, open, selectedIndex],
-  );
+  const handleKeyDown = useAutocompleteInteractions({
+    open, containerRef, listRef, selectedIndex, setSelectedIndex,
+    candidateCount: candidates.length,
+    selectedValue: candidates[selectedIndex]?.name,
+    insert, dismiss,
+  });
 
   // Every resolved mention becomes a highlight range; a member's range
   // carries the extra class ChatComposer appends alongside the base chip
