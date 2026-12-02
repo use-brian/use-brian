@@ -37,6 +37,7 @@
  */
 
 import { Router } from 'express'
+import { sendRouteFailure } from './route-failure.js'
 import { z } from 'zod'
 import { query } from '../db/client.js'
 import {
@@ -384,8 +385,7 @@ export function skillRoutes({
         skills: merged.map((s) => ({ ...s, starred: starred.has((s as { id: string }).id) })),
       })
     } catch (err) {
-      console.error('[skills] catalog failed:', err)
-      res.status(500).json({ error: 'Failed to load skill catalog' })
+      sendRouteFailure(res, '[skills] catalog failed:', err, 'Failed to load skill catalog')
     }
   })
 
@@ -447,8 +447,7 @@ export function skillRoutes({
         },
       })
     } catch (err) {
-      console.error('[skills] catalog detail failed:', err)
-      res.status(500).json({ error: 'Failed to load template skill' })
+      sendRouteFailure(res, '[skills] catalog detail failed:', err, 'Failed to load template skill')
     }
   })
 
@@ -665,8 +664,7 @@ export function skillRoutes({
       })
       res.json({ skills: projected })
     } catch (err) {
-      console.error('[skills] workspace list failed:', err)
-      res.status(500).json({ error: 'Failed to list workspace skills' })
+      sendRouteFailure(res, '[skills] workspace list failed:', err, 'Failed to list workspace skills')
     }
   })
 
@@ -1006,8 +1004,7 @@ export function skillRoutes({
         instances: instances.map((i) => ({ id: i.id, label: i.label, connectedEmail: i.connectedEmail })),
       })
     } catch (err) {
-      console.error('[skills] import instances failed:', err)
-      res.status(500).json({ error: 'Failed to list GitHub connectors' })
+      sendRouteFailure(res, '[skills] import instances failed:', err, 'Failed to list GitHub connectors')
     }
   })
 
@@ -1342,8 +1339,7 @@ export function skillRoutes({
       if (!skill) { res.status(404).json({ error: 'Skill not found' }); return }
       res.json(skill)
     } catch (err) {
-      console.error('[skills] update failed:', err)
-      res.status(500).json({ error: 'Failed to update skill' })
+      sendRouteFailure(res, '[skills] update failed:', err, 'Failed to update skill')
     }
   })
 
@@ -1363,8 +1359,7 @@ export function skillRoutes({
       if (!deleted) { res.status(404).json({ error: 'Skill not found' }); return }
       res.status(204).end()
     } catch (err) {
-      console.error('[skills] delete failed:', err)
-      res.status(500).json({ error: 'Failed to delete skill' })
+      sendRouteFailure(res, '[skills] delete failed:', err, 'Failed to delete skill')
     }
   })
 
@@ -1402,8 +1397,7 @@ export function skillRoutes({
       await workspaceSkillStore.confirmSkill(userId, workspaceId, req.params.id)
       res.json({ ok: true })
     } catch (err) {
-      console.error('[skills] confirm failed:', err)
-      res.status(500).json({ error: 'Failed to confirm skill' })
+      sendRouteFailure(res, '[skills] confirm failed:', err, 'Failed to confirm skill')
     }
   })
 
@@ -1457,8 +1451,7 @@ export function skillRoutes({
         })),
       })
     } catch (err) {
-      console.error('[skills] access list failed:', err)
-      res.status(500).json({ error: 'Failed to list skill access' })
+      sendRouteFailure(res, '[skills] access list failed:', err, 'Failed to list skill access')
     }
   })
 
@@ -1544,8 +1537,7 @@ export function skillRoutes({
         })),
       })
     } catch (err) {
-      console.error('[skills] access update failed:', err)
-      res.status(500).json({ error: 'Failed to update skill access' })
+      sendRouteFailure(res, '[skills] access update failed:', err, 'Failed to update skill access')
     }
   })
 
@@ -1656,8 +1648,7 @@ export function skillRoutes({
       })
       res.json({ suggestions, considered: candidates.length })
     } catch (err) {
-      console.error('[skills] categorize failed:', err)
-      res.status(500).json({ error: 'Failed to suggest groups' })
+      sendRouteFailure(res, '[skills] categorize failed:', err, 'Failed to suggest groups')
     }
   })
 
@@ -1767,8 +1758,7 @@ export function skillRoutes({
       const rows = await workspaceSkillFilesStore!.list(req.params.id, { actingUserId: userId })
       res.json({ files: rows.map(toSupportFileJson) })
     } catch (err) {
-      console.error('[skills] list support files failed:', err)
-      res.status(500).json({ error: 'Failed to list support files' })
+      sendRouteFailure(res, '[skills] list support files failed:', err, 'Failed to list support files')
     }
   })
 
@@ -1806,8 +1796,7 @@ export function skillRoutes({
       })
       res.status(isNew ? 201 : 200).json({ file: toSupportFileJson(row) })
     } catch (err) {
-      console.error('[skills] support file upsert failed:', err)
-      res.status(500).json({ error: 'Failed to save the support file' })
+      sendRouteFailure(res, '[skills] support file upsert failed:', err, 'Failed to save the support file')
     }
   })
 
@@ -1830,8 +1819,7 @@ export function skillRoutes({
       if (!removed) { res.status(404).json({ error: 'Support file not found' }); return }
       res.json({ deleted: true })
     } catch (err) {
-      console.error('[skills] support file delete failed:', err)
-      res.status(500).json({ error: 'Failed to delete the support file' })
+      sendRouteFailure(res, '[skills] support file delete failed:', err, 'Failed to delete the support file')
     }
   })
 
@@ -1851,8 +1839,7 @@ export function skillRoutes({
       if (!ok) { res.status(404).json({ error: 'Skill not found' }); return }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[skills] publish failed:', err)
-      res.status(500).json({ error: 'Failed to publish skill' })
+      sendRouteFailure(res, '[skills] publish failed:', err, 'Failed to publish skill')
     }
   })
 
@@ -1872,8 +1859,7 @@ export function skillRoutes({
       if (!ok) { res.status(404).json({ error: 'Skill not found' }); return }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[skills] unpublish failed:', err)
-      res.status(500).json({ error: 'Failed to unpublish skill' })
+      sendRouteFailure(res, '[skills] unpublish failed:', err, 'Failed to unpublish skill')
     }
   })
 
@@ -1887,8 +1873,7 @@ export function skillRoutes({
       await skillStore.star(userId, req.params.id)
       res.json({ ok: true })
     } catch (err) {
-      console.error('[skills] star failed:', err)
-      res.status(500).json({ error: 'Failed to star skill' })
+      sendRouteFailure(res, '[skills] star failed:', err, 'Failed to star skill')
     }
   })
 
@@ -1902,8 +1887,7 @@ export function skillRoutes({
       await skillStore.unstar(userId, req.params.id)
       res.json({ ok: true })
     } catch (err) {
-      console.error('[skills] unstar failed:', err)
-      res.status(500).json({ error: 'Failed to unstar skill' })
+      sendRouteFailure(res, '[skills] unstar failed:', err, 'Failed to unstar skill')
     }
   })
 

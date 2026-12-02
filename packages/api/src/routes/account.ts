@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { sendRouteFailure } from './route-failure.js'
 import multer from 'multer'
 import { query, queryWithRLS, getPool } from '../db/client.js'
 import {
@@ -146,8 +147,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
         })),
       })
     } catch (error) {
-      console.error('[account] list auth sessions failed:', error)
-      res.status(500).json({ error: 'Failed to list devices' })
+      sendRouteFailure(res, '[account] list auth sessions failed:', error, 'Failed to list devices')
     }
   })
 
@@ -163,8 +163,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       }
       res.json({ ok: true })
     } catch (error) {
-      console.error('[account] revoke current auth session failed:', error)
-      res.status(500).json({ error: 'Failed to log out this device' })
+      sendRouteFailure(res, '[account] revoke current auth session failed:', error, 'Failed to log out this device')
     }
   })
 
@@ -187,8 +186,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       }
       res.json({ ok: true, current: sessionId === req.authSessionId })
     } catch (error) {
-      console.error('[account] revoke auth session failed:', error)
-      res.status(500).json({ error: 'Failed to log out device' })
+      sendRouteFailure(res, '[account] revoke auth session failed:', error, 'Failed to log out device')
     }
   })
 
@@ -206,8 +204,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       }
       res.json({ ok: true })
     } catch (error) {
-      console.error('[account] revoke all auth sessions failed:', error)
-      res.status(500).json({ error: 'Failed to log out all devices' })
+      sendRouteFailure(res, '[account] revoke all auth sessions failed:', error, 'Failed to log out all devices')
     }
   })
 
@@ -227,8 +224,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       const linkedAccounts = await options.linkedAccountStore.listForUser(userId)
       res.json({ linkedAccounts })
     } catch (err) {
-      console.error('[account] list linked accounts failed:', err)
-      res.status(500).json({ error: 'Failed to list linked accounts' })
+      sendRouteFailure(res, '[account] list linked accounts failed:', err, 'Failed to list linked accounts')
     }
   })
 
@@ -304,8 +300,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
         : []
       res.json({ emailMatches: matches.rows, emailMatching, emailMatchingVisible, wechatBindings, wechatChannels })
     } catch (err) {
-      console.error('[account] channel identities failed:', err)
-      res.status(500).json({ error: 'Failed to load channel identities' })
+      sendRouteFailure(res, '[account] channel identities failed:', err, 'Failed to load channel identities')
     }
   })
 
@@ -347,8 +342,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       }
       res.json({ code: minted.code, expiresAt: minted.expiresAt, channelName: minted.channelName })
     } catch (err) {
-      console.error('[account] wechat link-code failed:', err)
-      res.status(500).json({ error: 'Failed to generate linking code' })
+      sendRouteFailure(res, '[account] wechat link-code failed:', err, 'Failed to generate linking code')
     }
   })
 
@@ -378,8 +372,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[account] wechat binding revoke failed:', err)
-      res.status(500).json({ error: 'Failed to disconnect' })
+      sendRouteFailure(res, '[account] wechat binding revoke failed:', err, 'Failed to disconnect')
     }
   })
 
@@ -403,8 +396,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[account] delete linked account failed:', err)
-      res.status(500).json({ error: 'Failed to delete linked account' })
+      sendRouteFailure(res, '[account] delete linked account failed:', err, 'Failed to delete linked account')
     }
   })
 
@@ -472,8 +464,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       const code = await options.linkCodeStore.create({ userId, assistantId })
       res.json({ code: code.code, expiresAt: code.expiresAt, botUsername })
     } catch (err) {
-      console.error('[account] telegram link-code failed:', err)
-      res.status(500).json({ error: 'Failed to generate linking code' })
+      sendRouteFailure(res, '[account] telegram link-code failed:', err, 'Failed to generate linking code')
     }
   })
 
@@ -516,8 +507,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       const code = await options.linkCodeStore.create({ userId, assistantId })
       res.json({ code: code.code, expiresAt: code.expiresAt })
     } catch (err) {
-      console.error('[account] slack link-code failed:', err)
-      res.status(500).json({ error: 'Failed to generate linking code' })
+      sendRouteFailure(res, '[account] slack link-code failed:', err, 'Failed to generate linking code')
     }
   })
 
@@ -554,8 +544,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       const code = await options.linkCodeStore.create({ userId, assistantId })
       res.json({ code: code.code, expiresAt: code.expiresAt })
     } catch (err) {
-      console.error('[account] feishu link-code failed:', err)
-      res.status(500).json({ error: 'Failed to generate linking code' })
+      sendRouteFailure(res, '[account] feishu link-code failed:', err, 'Failed to generate linking code')
     }
   })
 
@@ -608,8 +597,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       const code = await options.linkCodeStore.create({ userId, assistantId })
       res.json({ code: code.code, expiresAt: code.expiresAt, officialNumber })
     } catch (err) {
-      console.error('[account] whatsapp link-code failed:', err)
-      res.status(500).json({ error: 'Failed to generate linking code' })
+      sendRouteFailure(res, '[account] whatsapp link-code failed:', err, 'Failed to generate linking code')
     }
   })
 
@@ -640,8 +628,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       await updateUserTimezone(userId, timezone)
       res.json({ ok: true, timezone })
     } catch (err) {
-      console.error('[account] timezone update failed:', err)
-      res.status(500).json({ error: 'Failed to update timezone' })
+      sendRouteFailure(res, '[account] timezone update failed:', err, 'Failed to update timezone')
     }
   })
 
@@ -702,8 +689,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
         soulsDeleted: souls.rowCount ?? 0,
       })
     } catch (err) {
-      console.error('Delete memories error:', err)
-      res.status(500).json({ error: 'Failed to delete memories' })
+      sendRouteFailure(res, 'Delete memories error:', err, 'Failed to delete memories')
     }
   })
 
@@ -906,8 +892,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
       await updateUserProfile(userId, { name })
       res.json({ name })
     } catch (err) {
-      console.error('[account] profile update failed:', err)
-      res.status(500).json({ error: 'Failed to update profile' })
+      sendRouteFailure(res, '[account] profile update failed:', err, 'Failed to update profile')
     }
   })
 
@@ -996,8 +981,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
         }
         res.json({ avatarUrl })
       } catch (err) {
-        console.error('[account] avatar upload failed:', err)
-        res.status(500).json({ error: 'Failed to upload avatar' })
+        sendRouteFailure(res, '[account] avatar upload failed:', err, 'Failed to upload avatar')
       }
     })
 
@@ -1022,8 +1006,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
         }
         res.json({ ok: true })
       } catch (err) {
-        console.error('[account] avatar delete failed:', err)
-        res.status(500).json({ error: 'Failed to remove avatar' })
+        sendRouteFailure(res, '[account] avatar delete failed:', err, 'Failed to remove avatar')
       }
     })
   }
@@ -1065,8 +1048,7 @@ export function accountAvatarPublicRoutes(options: {
       res.setHeader('Cache-Control', 'public, max-age=3600')
       res.send(blob.bytes)
     } catch (err) {
-      console.error('[account] avatar proxy failed:', err)
-      res.status(500).json({ error: 'Failed to load avatar' })
+      sendRouteFailure(res, '[account] avatar proxy failed:', err, 'Failed to load avatar')
     }
   })
 

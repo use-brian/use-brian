@@ -19,6 +19,7 @@
 
 import { sessionKindSql } from '../session-kind.js'
 import { Router } from 'express'
+import { sendRouteFailure } from './route-failure.js'
 import {departmentRouteReview,executeReviewedDepartmentRoute} from '../workspace-access/reviewed-route.js'
 import {WorkspaceAccessError} from '../workspace-access/policy.js'
 import { queryWithRLS, query, getPool } from '../db/client.js'
@@ -225,8 +226,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         appType: row.app_type,
       })
     } catch (err) {
-      console.error('[assistants] get failed:', err)
-      res.status(500).json({ error: 'Failed to get assistant' })
+      sendRouteFailure(res, '[assistants] get failed:', err, 'Failed to get assistant')
     }
   })
 
@@ -529,8 +529,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         clearance: row.clearance,
       })
     } catch (err) {
-      console.error('[assistants] update failed:', err)
-      res.status(500).json({ error: 'Failed to update assistant' })
+      sendRouteFailure(res, '[assistants] update failed:', err, 'Failed to update assistant')
     }
   })
 
@@ -553,8 +552,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         maxActiveDecision: MAX_ACTIVE_DECISION_PLAYBOOK_RULES,
       })
     } catch (err) {
-      console.error('[assistants] playbook list failed:', err)
-      res.status(500).json({ error: 'Failed to list playbook rules' })
+      sendRouteFailure(res, '[assistants] playbook list failed:', err, 'Failed to list playbook rules')
     }
   })
 
@@ -612,8 +610,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         )
         res.json({ rule: result })
       } catch (err) {
-        console.error('[assistants] playbook decision failed:', err)
-        res.status(500).json({ error: 'Failed to apply playbook decision' })
+        sendRouteFailure(res, '[assistants] playbook decision failed:', err, 'Failed to apply playbook decision')
       }
     },
   )
@@ -786,8 +783,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         })),
       })
     } catch (err) {
-      console.error('[assistants] primitive-grants list failed:', err)
-      res.status(500).json({ error: 'Failed to list primitive grants' })
+      sendRouteFailure(res, '[assistants] primitive-grants list failed:', err, 'Failed to list primitive grants')
     }
   })
 
@@ -865,8 +861,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       const active = new Set(await options.capabilityStore.listActive(assistantId))
       res.json({ capability, enabled: active.has(capability), group: groupOf(capability) })
     } catch (err) {
-      console.error('[assistants] primitive-grants patch failed:', err)
-      res.status(500).json({ error: 'Failed to update primitive grant' })
+      sendRouteFailure(res, '[assistants] primitive-grants patch failed:', err, 'Failed to update primitive grant')
     }
   })
 
@@ -885,8 +880,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       )
       res.json({ iconSeed: newSeed })
     } catch (err) {
-      console.error('[assistants] regenerate-icon failed:', err)
-      res.status(500).json({ error: 'Failed to regenerate icon' })
+      sendRouteFailure(res, '[assistants] regenerate-icon failed:', err, 'Failed to regenerate icon')
     }
   })
 
@@ -1192,8 +1186,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         .map(({ sortCreatedAt: _sortCreatedAt, sortProvider: _sortProvider, ...connector }) => connector)
       res.json({ connectors })
     } catch (err) {
-      console.error('[assistants] list connectors failed:', err)
-      res.status(500).json({ error: 'Failed to list connectors' })
+      sendRouteFailure(res, '[assistants] list connectors failed:', err, 'Failed to list connectors')
     }
   })
 
@@ -1213,8 +1206,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       await options.assistantConnectorStore.setEnabled(assistantId, connectorId, true)
       res.json({ ok: true })
     } catch (err) {
-      console.error('[assistants] enable connector failed:', err)
-      res.status(500).json({ error: 'Failed to enable connector' })
+      sendRouteFailure(res, '[assistants] enable connector failed:', err, 'Failed to enable connector')
     }
   })
 
@@ -1234,8 +1226,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       await options.assistantConnectorStore.setEnabled(assistantId, connectorId, false)
       res.json({ ok: true })
     } catch (err) {
-      console.error('[assistants] disable connector failed:', err)
-      res.status(500).json({ error: 'Failed to disable connector' })
+      sendRouteFailure(res, '[assistants] disable connector failed:', err, 'Failed to disable connector')
     }
   })
 
@@ -1421,8 +1412,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       }, classifyPickerTools(server.tools))
       res.json({ tools, serverName: server.name })
     } catch (err) {
-      console.error('[assistants] tool discovery failed:', err)
-      res.status(500).json({ error: 'Failed to discover tools' })
+      sendRouteFailure(res, '[assistants] tool discovery failed:', err, 'Failed to discover tools')
     }
   })
 
@@ -1511,8 +1501,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
 
       res.json({ ok: true })
     } catch (err) {
-      console.error('[assistants] policy update failed:', err)
-      res.status(500).json({ error: 'Failed to update policy' })
+      sendRouteFailure(res, '[assistants] policy update failed:', err, 'Failed to update policy')
     }
   })
 
@@ -1558,8 +1547,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         totalPages: Math.ceil(total / limit),
       })
     } catch (err) {
-      console.error('[assistants] list jobs failed:', err)
-      res.status(500).json({ error: 'Failed to list jobs' })
+      sendRouteFailure(res, '[assistants] list jobs failed:', err, 'Failed to list jobs')
     }
   })
 
@@ -1625,8 +1613,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         },
       })
     } catch (err) {
-      console.error('[assistants] update job failed:', err)
-      res.status(500).json({ error: 'Failed to update job' })
+      sendRouteFailure(res, '[assistants] update job failed:', err, 'Failed to update job')
     }
   })
 
@@ -1655,8 +1642,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       }
       res.json({ drift })
     } catch (err) {
-      console.error('[assistants] tz-drift check failed:', err)
-      res.status(500).json({ error: 'Failed to check tz drift' })
+      sendRouteFailure(res, '[assistants] tz-drift check failed:', err, 'Failed to check tz drift')
     }
   })
 
@@ -1670,8 +1656,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       await setTzNudgeSuppression(member.userId, until)
       res.json({ ok: true, suppressedUntil: until.toISOString() })
     } catch (err) {
-      console.error('[assistants] tz-drift suppress failed:', err)
-      res.status(500).json({ error: 'Failed to suppress nudge' })
+      sendRouteFailure(res, '[assistants] tz-drift suppress failed:', err, 'Failed to suppress nudge')
     }
   })
 
@@ -1687,8 +1672,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       if (!deleted) { res.status(404).json({ error: 'Job not found' }); return }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[assistants] delete job failed:', err)
-      res.status(500).json({ error: 'Failed to delete job' })
+      sendRouteFailure(res, '[assistants] delete job failed:', err, 'Failed to delete job')
     }
   })
 
@@ -1834,8 +1818,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         workspaceSkills,
       })
     } catch (err) {
-      console.error('[assistants] list skills failed:', err)
-      res.status(500).json({ error: 'Failed to list skills' })
+      sendRouteFailure(res, '[assistants] list skills failed:', err, 'Failed to list skills')
     }
   })
 
@@ -1849,8 +1832,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       await options.skillStore.setEnabled(assistantId, skillId, true)
       res.json({ ok: true })
     } catch (err) {
-      console.error('[assistants] enable skill failed:', err)
-      res.status(500).json({ error: 'Failed to enable skill' })
+      sendRouteFailure(res, '[assistants] enable skill failed:', err, 'Failed to enable skill')
     }
   })
 
@@ -1864,8 +1846,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       await options.skillStore.setEnabled(assistantId, skillId, false)
       res.json({ ok: true })
     } catch (err) {
-      console.error('[assistants] disable skill failed:', err)
-      res.status(500).json({ error: 'Failed to disable skill' })
+      sendRouteFailure(res, '[assistants] disable skill failed:', err, 'Failed to disable skill')
     }
   })
 
@@ -1951,8 +1932,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[assistants] enable workspace skill failed:', err)
-      res.status(500).json({ error: 'Failed to enable skill' })
+      sendRouteFailure(res, '[assistants] enable workspace skill failed:', err, 'Failed to enable skill')
     }
   })
 
@@ -2007,8 +1987,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[assistants] disable workspace skill failed:', err)
-      res.status(500).json({ error: 'Failed to disable skill' })
+      sendRouteFailure(res, '[assistants] disable workspace skill failed:', err, 'Failed to disable skill')
     }
   })
 

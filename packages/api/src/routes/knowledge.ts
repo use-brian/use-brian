@@ -17,6 +17,7 @@
  */
 
 import { Router, type Request, type Response } from 'express'
+import { sendRouteFailure } from './route-failure.js'
 import { z } from 'zod'
 import { query, queryWithRLS } from '../db/client.js'
 import { resolveAssistantAccess } from '../db/users.js'
@@ -701,8 +702,7 @@ export function knowledgeRoutes({
         })
       }
     } catch (err) {
-      console.error('[knowledge] list entries failed:', err)
-      res.status(500).json({ error: 'Failed to list entries' })
+      sendRouteFailure(res, '[knowledge] list entries failed:', err, 'Failed to list entries')
     }
   })
 
@@ -719,8 +719,7 @@ export function knowledgeRoutes({
       }
       res.json(entry)
     } catch (err) {
-      console.error('[knowledge] get entry failed:', err)
-      res.status(500).json({ error: 'Failed to get entry' })
+      sendRouteFailure(res, '[knowledge] get entry failed:', err, 'Failed to get entry')
     }
   })
 
@@ -785,8 +784,7 @@ export function knowledgeRoutes({
       if (!deleted) { res.status(404).json({ error: 'Entry not found' }); return }
       res.status(204).end()
     } catch (err) {
-      console.error('[knowledge] delete entry failed:', err)
-      res.status(500).json({ error: 'Failed to delete entry' })
+      sendRouteFailure(res, '[knowledge] delete entry failed:', err, 'Failed to delete entry')
     }
   })
 
@@ -807,8 +805,7 @@ export function knowledgeRoutes({
       const disabled = new Set(disabledIds)
       res.json({ sources: sources.map((s) => ({ ...s, enabled: !disabled.has(s.id) })) })
     } catch (err) {
-      console.error('[knowledge] list sources failed:', err)
-      res.status(500).json({ error: 'Failed to list sources' })
+      sendRouteFailure(res, '[knowledge] list sources failed:', err, 'Failed to list sources')
     }
   })
 
@@ -840,8 +837,7 @@ export function knowledgeRoutes({
       await knowledgeStore.setSourceDisabled({ assistantId: ctx.assistantId, sourceId, disabled: !enabled, userId: ctx.userId })
       res.json({ ok: true, enabled })
     } catch (err) {
-      console.error('[knowledge] toggle source enablement failed:', err)
-      res.status(500).json({ error: 'Failed to update source' })
+      sendRouteFailure(res, '[knowledge] toggle source enablement failed:', err, 'Failed to update source')
     }
   })
 
@@ -890,8 +886,7 @@ export function knowledgeRoutes({
       if (!deleted) { res.status(404).json({ error: 'Source not found' }); return }
       res.status(204).end()
     } catch (err) {
-      console.error('[knowledge] delete source failed:', err)
-      res.status(500).json({ error: 'Failed to disconnect source' })
+      sendRouteFailure(res, '[knowledge] delete source failed:', err, 'Failed to disconnect source')
     }
   })
 
@@ -916,8 +911,7 @@ export function knowledgeRoutes({
         res.status(501).json({ error: 'Sync worker not configured' })
       }
     } catch (err) {
-      console.error('[knowledge] trigger sync failed:', err)
-      res.status(500).json({ error: 'Failed to trigger sync' })
+      sendRouteFailure(res, '[knowledge] trigger sync failed:', err, 'Failed to trigger sync')
     }
   })
 
@@ -947,8 +941,7 @@ export function knowledgeRoutes({
         })),
       })
     } catch (err) {
-      console.error('[knowledge] list github instances failed:', err)
-      res.status(500).json({ error: 'Failed to list GitHub connectors' })
+      sendRouteFailure(res, '[knowledge] list github instances failed:', err, 'Failed to list GitHub connectors')
     }
   })
 
@@ -987,8 +980,7 @@ export function knowledgeRoutes({
         })),
       })
     } catch (err) {
-      console.error('[knowledge] list github repos failed:', err)
-      res.status(500).json({ error: 'Failed to list repos' })
+      sendRouteFailure(res, '[knowledge] list github repos failed:', err, 'Failed to list repos')
     }
   })
 
@@ -1020,8 +1012,7 @@ export function knowledgeRoutes({
       }
       res.json({ branches: result.items.map((b) => b.name) })
     } catch (err) {
-      console.error('[knowledge] list branches failed:', err)
-      res.status(500).json({ error: 'Failed to list branches' })
+      sendRouteFailure(res, '[knowledge] list branches failed:', err, 'Failed to list branches')
     }
   })
 
@@ -1202,8 +1193,7 @@ export function workspaceKnowledgeRoutes({
       const rules = await knowledgeCaptureRuleStore.listForWorkspace(auth.workspaceId)
       res.json({ rules, canManage: auth.role === 'owner' || auth.role === 'admin' })
     } catch (err) {
-      console.error('[knowledge:workspace] list capture rules failed:', err)
-      res.status(500).json({ error: 'Failed to list capture rules' })
+      sendRouteFailure(res, '[knowledge:workspace] list capture rules failed:', err, 'Failed to list capture rules')
     }
   })
 
@@ -1228,8 +1218,7 @@ export function workspaceKnowledgeRoutes({
       })
       res.status(201).json({ rule })
     } catch (err) {
-      console.error('[knowledge:workspace] create capture rule failed:', err)
-      res.status(500).json({ error: 'Failed to create capture rule' })
+      sendRouteFailure(res, '[knowledge:workspace] create capture rule failed:', err, 'Failed to create capture rule')
     }
   })
 
@@ -1255,8 +1244,7 @@ export function workspaceKnowledgeRoutes({
       if (!rule) { res.status(404).json({ error: 'Capture rule not found' }); return }
       res.json({ rule })
     } catch (err) {
-      console.error('[knowledge:workspace] update capture rule failed:', err)
-      res.status(500).json({ error: 'Failed to update capture rule' })
+      sendRouteFailure(res, '[knowledge:workspace] update capture rule failed:', err, 'Failed to update capture rule')
     }
   })
 
@@ -1275,8 +1263,7 @@ export function workspaceKnowledgeRoutes({
       if (!deleted) { res.status(404).json({ error: 'Capture rule not found' }); return }
       res.status(204).end()
     } catch (err) {
-      console.error('[knowledge:workspace] delete capture rule failed:', err)
-      res.status(500).json({ error: 'Failed to delete capture rule' })
+      sendRouteFailure(res, '[knowledge:workspace] delete capture rule failed:', err, 'Failed to delete capture rule')
     }
   })
 
@@ -1371,8 +1358,7 @@ export function workspaceKnowledgeRoutes({
         repoUrl: `https://github.com/${target.source.repo}`,
       })
     } catch (err) {
-      console.error('[knowledge:workspace] edit-capability failed:', err)
-      res.status(500).json({ error: 'Failed to check edit capability' })
+      sendRouteFailure(res, '[knowledge:workspace] edit-capability failed:', err, 'Failed to check edit capability')
     }
   })
 
@@ -1431,8 +1417,7 @@ export function workspaceKnowledgeRoutes({
       }
       res.json({ ok: true, mode: 'local', entryId: result.entryId, path: result.path })
     } catch (err) {
-      console.error('[knowledge:workspace] local entry update failed:', err)
-      res.status(500).json({ error: 'Failed to update the local knowledge entry.' })
+      sendRouteFailure(res, '[knowledge:workspace] local entry update failed:', err, 'Failed to update the local knowledge entry.')
     }
   })
 
@@ -1558,8 +1543,7 @@ export function workspaceKnowledgeRoutes({
         manualCount: bySource.get(null) ?? 0,
       })
     } catch (err) {
-      console.error('[knowledge:workspace] list sources failed:', err)
-      res.status(500).json({ error: 'Failed to list sources' })
+      sendRouteFailure(res, '[knowledge:workspace] list sources failed:', err, 'Failed to list sources')
     }
   })
 
@@ -1586,8 +1570,7 @@ export function workspaceKnowledgeRoutes({
       await openLocalPath(root)
       res.json({ ok: true })
     } catch (err) {
-      console.error('[knowledge:workspace] open local source failed:', err)
-      res.status(500).json({ error: 'Failed to open the local knowledge directory.' })
+      sendRouteFailure(res, '[knowledge:workspace] open local source failed:', err, 'Failed to open the local knowledge directory.')
     }
   })
 
@@ -1658,8 +1641,7 @@ export function workspaceKnowledgeRoutes({
       if (!deleted) { res.status(404).json({ error: 'Source not found' }); return }
       res.status(204).end()
     } catch (err) {
-      console.error('[knowledge:workspace] delete source failed:', err)
-      res.status(500).json({ error: 'Failed to disconnect source' })
+      sendRouteFailure(res, '[knowledge:workspace] delete source failed:', err, 'Failed to disconnect source')
     }
   })
 
@@ -1679,8 +1661,7 @@ export function workspaceKnowledgeRoutes({
         res.status(501).json({ error: 'Sync worker not configured' })
       }
     } catch (err) {
-      console.error('[knowledge:workspace] trigger sync failed:', err)
-      res.status(500).json({ error: 'Failed to trigger sync' })
+      sendRouteFailure(res, '[knowledge:workspace] trigger sync failed:', err, 'Failed to trigger sync')
     }
   })
 
@@ -1722,8 +1703,7 @@ export function workspaceKnowledgeRoutes({
       }
       res.json({ source: updated, resyncScheduled: true })
     } catch (err) {
-      console.error('[knowledge:workspace] update source settings failed:', err)
-      res.status(500).json({ error: 'Failed to update source settings' })
+      sendRouteFailure(res, '[knowledge:workspace] update source settings failed:', err, 'Failed to update source settings')
     }
   })
 
@@ -1768,8 +1748,7 @@ export function workspaceKnowledgeRoutes({
         : 0
       res.json({ agent, attemptsThisWeek, writable: sourceWritable(source) })
     } catch (err) {
-      console.error('[knowledge:workspace] get maintenance failed:', err)
-      res.status(500).json({ error: 'Failed to load the maintenance agent' })
+      sendRouteFailure(res, '[knowledge:workspace] get maintenance failed:', err, 'Failed to load the maintenance agent')
     }
   })
 
@@ -1882,8 +1861,7 @@ export function workspaceKnowledgeRoutes({
       })
       res.json({ agent })
     } catch (err) {
-      console.error('[knowledge:workspace] put maintenance failed:', err)
-      res.status(500).json({ error: 'Failed to save the maintenance agent' })
+      sendRouteFailure(res, '[knowledge:workspace] put maintenance failed:', err, 'Failed to save the maintenance agent')
     }
   })
 
@@ -1902,8 +1880,7 @@ export function workspaceKnowledgeRoutes({
       await teardownMaintenance(source.id)
       res.status(204).end()
     } catch (err) {
-      console.error('[knowledge:workspace] delete maintenance failed:', err)
-      res.status(500).json({ error: 'Failed to remove the maintenance agent' })
+      sendRouteFailure(res, '[knowledge:workspace] delete maintenance failed:', err, 'Failed to remove the maintenance agent')
     }
   })
 
@@ -1921,8 +1898,7 @@ export function workspaceKnowledgeRoutes({
         })),
       })
     } catch (err) {
-      console.error('[knowledge:workspace] list instances failed:', err)
-      res.status(500).json({ error: 'Failed to list GitHub connectors' })
+      sendRouteFailure(res, '[knowledge:workspace] list instances failed:', err, 'Failed to list GitHub connectors')
     }
   })
 
@@ -1950,8 +1926,7 @@ export function workspaceKnowledgeRoutes({
         })),
       })
     } catch (err) {
-      console.error('[knowledge:workspace] list repos failed:', err)
-      res.status(500).json({ error: 'Failed to list repos' })
+      sendRouteFailure(res, '[knowledge:workspace] list repos failed:', err, 'Failed to list repos')
     }
   })
 
@@ -1971,8 +1946,7 @@ export function workspaceKnowledgeRoutes({
       }
       res.json({ branches: result.items.map((b) => b.name) })
     } catch (err) {
-      console.error('[knowledge:workspace] list branches failed:', err)
-      res.status(500).json({ error: 'Failed to list branches' })
+      sendRouteFailure(res, '[knowledge:workspace] list branches failed:', err, 'Failed to list branches')
     }
   })
 

@@ -56,6 +56,7 @@
  */
 
 import { Router } from 'express'
+import { sendRouteFailure } from './route-failure.js'
 import { connectorSetupRoutes } from '../connectors/setup-routes.js'
 import { shopifySetupRoutes } from '../connectors/shopify-setup-routes.js'
 import type { TransactionalConnectorSetup } from '../connectors/transactional-setup.js'
@@ -545,8 +546,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       await connectorInstanceStore.setConfigSystem(existing.id, { disconnectedAt: new Date().toISOString() })
       res.json({ ok: true })
     } catch (err) {
-      console.error('[connectors] gcs disconnect failed:', err)
-      res.status(500).json({ error: 'Failed to disconnect GCS storage' })
+      sendRouteFailure(res, '[connectors] gcs disconnect failed:', err, 'Failed to disconnect GCS storage')
     }
   })
 
@@ -667,8 +667,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       await connectorInstanceStore.setConfigSystem(existing.id, { disconnectedAt: new Date().toISOString() })
       res.json({ ok: true })
     } catch (err) {
-      console.error('[connectors] s3 disconnect failed:', err)
-      res.status(500).json({ error: 'Failed to disconnect S3 storage' })
+      sendRouteFailure(res, '[connectors] s3 disconnect failed:', err, 'Failed to disconnect S3 storage')
     }
   })
 
@@ -753,8 +752,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       })
       res.json({ ok: true, fileCount: scan.fileCount, totalBytes: scan.totalBytes, ...result })
     } catch (err) {
-      console.error('[connectors] local import failed:', err)
-      res.status(500).json({ error: 'Failed to import Local Directory files' })
+      sendRouteFailure(res, '[connectors] local import failed:', err, 'Failed to import Local Directory files')
     }
   })
 
@@ -839,8 +837,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       await connectorInstanceStore.setConfigSystem(existing.id, { disconnectedAt: new Date().toISOString() })
       res.json({ ok: true })
     } catch (err) {
-      console.error('[connectors] local disconnect failed:', err)
-      res.status(500).json({ error: 'Failed to disconnect local storage' })
+      sendRouteFailure(res, '[connectors] local disconnect failed:', err, 'Failed to disconnect local storage')
     }
   })
 
@@ -967,8 +964,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
         },
       })
     } catch (err) {
-      console.error('[connectors] CLI config read failed:', err)
-      res.status(500).json({ error: 'Failed to load CLI connector' })
+      sendRouteFailure(res, '[connectors] CLI config read failed:', err, 'Failed to load CLI connector')
     }
   })
 
@@ -1307,8 +1303,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
         idle: readMailboxIdleStatus(resolved.instance.config),
       })
     } catch (err) {
-      console.error('[connectors] imap sync-status failed:', err)
-      res.status(500).json({ error: 'Failed to read sync status' })
+      sendRouteFailure(res, '[connectors] imap sync-status failed:', err, 'Failed to read sync status')
     }
   })
 
@@ -1333,8 +1328,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       await connectorInstanceStore.setConfigSystem(resolved.instance.id, { sendAsAliases: normalized.aliases })
       res.json({ ok: true, instanceId: resolved.instance.id, sendAsAliases: normalized.aliases })
     } catch (err) {
-      console.error('[connectors] imap send-as update failed:', err)
-      res.status(500).json({ error: 'Failed to update send-as aliases' })
+      sendRouteFailure(res, '[connectors] imap send-as update failed:', err, 'Failed to update send-as aliases')
     }
   })
 
@@ -1347,8 +1341,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       const result = await probeImapHistory(resolved)
       res.json(result)
     } catch (err) {
-      console.error('[connectors] imap backfill preflight failed:', err)
-      res.status(500).json({ error: 'Failed to probe the mailbox' })
+      sendRouteFailure(res, '[connectors] imap backfill preflight failed:', err, 'Failed to probe the mailbox')
     }
   })
 
@@ -1411,8 +1404,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
         estimateComplete: probed.complete,
       })
     } catch (err) {
-      console.error('[connectors] imap backfill arm failed:', err)
-      res.status(500).json({ error: 'Failed to start the backfill' })
+      sendRouteFailure(res, '[connectors] imap backfill arm failed:', err, 'Failed to start the backfill')
     }
   })
 
@@ -1481,8 +1473,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
 
       res.json({ connectors: rows })
     } catch (err) {
-      console.error('[connectors] list failed:', err)
-      res.status(500).json({ error: 'Failed to list connectors' })
+      sendRouteFailure(res, '[connectors] list failed:', err, 'Failed to list connectors')
     }
   })
 
@@ -1494,8 +1485,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       const directory = await lifecycle.directory(userId)
       res.json({ directory })
     } catch (err) {
-      console.error('[connectors] directory failed:', err)
-      res.status(500).json({ error: 'Failed to load directory' })
+      sendRouteFailure(res, '[connectors] directory failed:', err, 'Failed to load directory')
     }
   })
 
@@ -1513,8 +1503,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       const created = await lifecycle.install(userId, entry.id)
       res.json({ ok: true, connectorInstanceId: created.id })
     } catch (err) {
-      console.error('[connectors] directory add failed:', err)
-      res.status(500).json({ error: 'Failed to add connector' })
+      sendRouteFailure(res, '[connectors] directory add failed:', err, 'Failed to add connector')
     }
   })
 
@@ -1548,8 +1537,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
         }))
       res.json({ connectors })
     } catch (err) {
-      console.error('[connectors] workspace connector list failed:', err)
-      res.status(500).json({ error: 'Failed to list workspace connectors' })
+      sendRouteFailure(res, '[connectors] workspace connector list failed:', err, 'Failed to list workspace connectors')
     }
   })
 
@@ -1644,8 +1632,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
         tools,
       })
     } catch (err) {
-      console.error('[connectors] custom tool discovery failed:', err)
-      res.status(500).json({ error: 'Failed to discover tools' })
+      sendRouteFailure(res, '[connectors] custom tool discovery failed:', err, 'Failed to discover tools')
     }
   })
 
@@ -1672,8 +1659,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       })
       res.json({ ok: true })
     } catch (err) {
-      console.error('[connectors] policy update failed:', err)
-      res.status(500).json({ error: 'Failed to update policy' })
+      sendRouteFailure(res, '[connectors] policy update failed:', err, 'Failed to update policy')
     }
   })
 
@@ -1685,8 +1671,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       const config = await lifecycle.getConfig(userId, { kind: 'primary', provider: req.params.provider })
       res.json({ config })
     } catch (err) {
-      console.error('[connectors] get config failed:', err)
-      res.status(500).json({ error: 'Failed to load config' })
+      sendRouteFailure(res, '[connectors] get config failed:', err, 'Failed to load config')
     }
   })
 
@@ -1699,8 +1684,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       const config = await lifecycle.configure(userId, { kind: 'primary', provider: req.params.provider }, patch)
       res.json({ config })
     } catch (err) {
-      console.error('[connectors] set config failed:', err)
-      res.status(500).json({ error: 'Failed to save config' })
+      sendRouteFailure(res, '[connectors] set config failed:', err, 'Failed to save config')
     }
   })
 
@@ -1837,8 +1821,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       })
       res.json({ ok: true, connectorInstanceId: created.id })
     } catch (err) {
-      console.error('[connectors] shopify app-credentials failed:', err)
-      res.status(500).json({ error: 'store_failed' })
+      sendRouteFailure(res, '[connectors] shopify app-credentials failed:', err, 'store_failed')
     }
   })
 

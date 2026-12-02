@@ -17,6 +17,7 @@ import { dispatchPersistedWebInput } from './_incoming-chat-event.js'
 import { createSessionStreamAuthority } from '../session-stream-authority.js'
 import { guardFeedStream } from '../content-planning/source-authority.js'
 import { Router } from 'express'
+import { sendRouteFailure } from './route-failure.js'
 import { findOrCreateUser, getDefaultAssistant, getUserAssistant, getUserProfilesByIds, getWorkspacePrimaryAssistant } from '../db/users.js'
 import { addSessionMessage, countSessionHumans, createPersonalWebSession, createWorkspaceChatSession, findSessionByChannel, findSessionById, getSessionMessageById, readSessionById, rebindSessionAssistant, updateSessionMessageText, type Session } from '../db/sessions.js'
 import { isWorkspaceAdmin, setRoomCapture } from '../channel-room/room.js'
@@ -538,8 +539,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         humanCount: 1,
       })))
     } catch (err) {
-      console.error('Sessions list error:', err)
-      res.status(500).json({ error: 'Failed to load sessions' })
+      sendRouteFailure(res, 'Sessions list error:', err, 'Failed to load sessions')
     }
   })
 
@@ -710,8 +710,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         policy: clientSessionPolicy(sessionPolicy(classifySession(s), { humanCount: humans.get(s.id) })),
       })))
     } catch (err) {
-      console.error('Workspace sessions list error:', err)
-      res.status(500).json({ error: 'Failed to load workspace chats' })
+      sendRouteFailure(res, 'Workspace sessions list error:', err, 'Failed to load workspace chats')
     }
   })
 
@@ -966,8 +965,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       if (!updated.rows[0]) { res.status(409).json({ error: 'context_locked' }); return }
       res.json(updated.rows[0])
     } catch (error) {
-      console.error('Session context update error:', error)
-      res.status(500).json({ error: 'Failed to update session context' })
+      sendRouteFailure(res, 'Session context update error:', error, 'Failed to update session context')
     }
   })
 
@@ -1023,8 +1021,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         lastActive: session.lastActiveAt,
       })
     } catch (err) {
-      console.error('Session by-channel error:', err)
-      res.status(500).json({ error: 'Failed to lookup session' })
+      sendRouteFailure(res, 'Session by-channel error:', err, 'Failed to lookup session')
     }
   })
 
@@ -1059,8 +1056,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       if (actor && !metadata) { res.status(404).json({ error: 'Session not found' }); return }
       res.json({ ...detail, ...metadata })
     } catch (err) {
-      console.error('Session read error:', err)
-      res.status(500).json({ error: 'Failed to load session' })
+      sendRouteFailure(res, 'Session read error:', err, 'Failed to load session')
     }
   })
 
@@ -1120,8 +1116,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       }
       res.json({ archived: body.data.archived })
     } catch (err) {
-      console.error('Session archive error:', err)
-      res.status(500).json({ error: 'Failed to update session archive' })
+      sendRouteFailure(res, 'Session archive error:', err, 'Failed to update session archive')
     }
   })
 
@@ -1293,8 +1288,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
 
       res.json({ ok: true })
     } catch (err) {
-      console.error('Session delete error:', err)
-      res.status(500).json({ error: 'Failed to delete session' })
+      sendRouteFailure(res, 'Session delete error:', err, 'Failed to delete session')
     }
   })
 
@@ -1329,8 +1323,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       }
       res.json(trace)
     } catch (err) {
-      console.error('[sessions] turn trace failed:', err)
-      res.status(500).json({ error: 'Failed to load turn trace' })
+      sendRouteFailure(res, '[sessions] turn trace failed:', err, 'Failed to load turn trace')
     }
   })
 
@@ -1369,8 +1362,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       }
       res.type(payload.mediaType).send(payload.content)
     } catch (err) {
-      console.error('[sessions] payload fetch failed:', err)
-      res.status(500).json({ error: 'Failed to load payload' })
+      sendRouteFailure(res, '[sessions] payload fetch failed:', err, 'Failed to load payload')
     }
   })
 
@@ -1529,8 +1521,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       await setRoomCapture(session.id, parsed.data.enabled)
       res.json({ ok: true, roomCapture: parsed.data.enabled })
     } catch (err) {
-      console.error('Room capture update error:', err)
-      res.status(500).json({ error: 'Failed to update capture' })
+      sendRouteFailure(res, 'Room capture update error:', err, 'Failed to update capture')
     }
   })
 
@@ -1693,8 +1684,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         unreachableMentions,
       })
     } catch (err) {
-      console.error('Room post error:', err)
-      res.status(500).json({ error: 'Failed to post message' })
+      sendRouteFailure(res, 'Room post error:', err, 'Failed to post message')
     }
   })
 
@@ -1849,8 +1839,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         unreachableMentions,
       })
     } catch (err) {
-      console.error('Room message edit error:', err)
-      res.status(500).json({ error: 'Failed to edit message' })
+      sendRouteFailure(res, 'Room message edit error:', err, 'Failed to edit message')
     }
   })
 
@@ -1901,8 +1890,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         members: reachableMembers,
       })
     } catch (err) {
-      console.error('Mentionable roster error:', err)
-      res.status(500).json({ error: 'Failed to load mentionable roster' })
+      sendRouteFailure(res, 'Mentionable roster error:', err, 'Failed to load mentionable roster')
     }
   })
 
@@ -1936,8 +1924,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       })
       res.status(204).end()
     } catch (err) {
-      console.error('Room typing beacon error:', err)
-      res.status(500).json({ error: 'Failed to update typing state' })
+      sendRouteFailure(res, 'Room typing beacon error:', err, 'Failed to update typing state')
     }
   })
 
@@ -2038,8 +2025,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       })
       res.json({ ok: true, assistantId: candidate.id })
     } catch (err) {
-      console.error('Room assistant rebind error:', err)
-      res.status(500).json({ error: 'Failed to change the assistant' })
+      sendRouteFailure(res, 'Room assistant rebind error:', err, 'Failed to change the assistant')
     }
   })
 
@@ -2128,8 +2114,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         createdAt: p.createdAt,
       })))
     } catch (err) {
-      console.error('Pins list error:', err)
-      res.status(500).json({ error: 'Failed to load pins' })
+      sendRouteFailure(res, 'Pins list error:', err, 'Failed to load pins')
     }
   })
 
@@ -2160,8 +2145,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       })
       res.status(201).json({ id: pin.id, kind: pin.kind, position: pin.position })
     } catch (err) {
-      console.error('Pin add error:', err)
-      res.status(500).json({ error: 'Failed to add pin' })
+      sendRouteFailure(res, 'Pin add error:', err, 'Failed to add pin')
     }
   })
 
@@ -2178,8 +2162,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       })
       res.json({ ok: true })
     } catch (err) {
-      console.error('Pin remove error:', err)
-      res.status(500).json({ error: 'Failed to remove pin' })
+      sendRouteFailure(res, 'Pin remove error:', err, 'Failed to remove pin')
     }
   })
 

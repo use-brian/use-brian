@@ -29,6 +29,7 @@ import { resolveWorkspaceViewpoint } from '../db/workspace-viewpoint.js'
  */
 
 import { Router } from 'express'
+import { sendRouteFailure } from './route-failure.js'
 import { getWorkspaceTokenUsage } from '../db/oss-usage-store.js'
 import { seedBuiltinPrimitiveCapabilities } from '../db/capability-seed.js'
 import { z } from 'zod'
@@ -205,8 +206,7 @@ export function workspaceRoutes({
       const workspace = await workspaceStore.create(userId, name.trim(), purpose?.trim() ?? '')
       res.status(201).json(workspace)
     } catch (err) {
-      console.error('[workspaces] create failed:', err)
-      res.status(500).json({ error: 'Failed to create workspace' })
+      sendRouteFailure(res, '[workspaces] create failed:', err, 'Failed to create workspace')
     }
   })
 
@@ -223,8 +223,7 @@ export function workspaceRoutes({
       // Remove after 2026-06-08.
       res.json({ workspaces, teams: workspaces })
     } catch (err) {
-      console.error('[workspaces] list failed:', err)
-      res.status(500).json({ error: 'Failed to list workspaces' })
+      sendRouteFailure(res, '[workspaces] list failed:', err, 'Failed to list workspaces')
     }
   })
 
@@ -257,8 +256,7 @@ export function workspaceRoutes({
       }
       res.json(preferences)
     } catch (err) {
-      console.error('[workspaces] picker preferences update failed:', err)
-      res.status(500).json({ error: 'Failed to update picker preferences' })
+      sendRouteFailure(res, '[workspaces] picker preferences update failed:', err, 'Failed to update picker preferences')
     }
   })
 
@@ -291,8 +289,7 @@ export function workspaceRoutes({
       if (!await requireWorkspaceRole(req as any, res, 'member')) return
       res.json(await getWorkspaceTokenUsage(req.params.workspaceId))
     } catch (error) {
-      console.error('[workspaces] token usage failed', error)
-      res.status(500).json({ error: 'Failed to load token usage' })
+      sendRouteFailure(res, '[workspaces] token usage failed', error, 'Failed to load token usage')
     }
   })
 
@@ -346,8 +343,7 @@ export function workspaceRoutes({
         me: { id: userId },
       })
     } catch (err) {
-      console.error('[workspaces] get failed:', err)
-      res.status(500).json({ error: 'Failed to get workspace' })
+      sendRouteFailure(res, '[workspaces] get failed:', err, 'Failed to get workspace')
     }
   })
 
@@ -517,8 +513,7 @@ export function workspaceRoutes({
 
       res.json({ events })
     } catch (err) {
-      console.error('[workspaces] audit failed:', err)
-      res.status(500).json({ error: 'Failed to load audit feed' })
+      sendRouteFailure(res, '[workspaces] audit failed:', err, 'Failed to load audit feed')
     }
   })
 
@@ -807,8 +802,7 @@ export function workspaceRoutes({
       }
       res.json(team)
     } catch (err) {
-      console.error('[workspaces] update failed:', err)
-      res.status(500).json({ error: 'Failed to update workspace' })
+      sendRouteFailure(res, '[workspaces] update failed:', err, 'Failed to update workspace')
     }
   })
 
@@ -843,8 +837,7 @@ export function workspaceRoutes({
       }
       res.status(204).end()
     } catch (err) {
-      console.error('[workspaces] delete failed:', err)
-      res.status(500).json({ error: 'Failed to delete workspace' })
+      sendRouteFailure(res, '[workspaces] delete failed:', err, 'Failed to delete workspace')
     }
   })
 
@@ -950,8 +943,7 @@ export function workspaceRoutes({
           return
       }
     } catch (err) {
-      console.error('[workspaces] transfer ownership failed:', err)
-      res.status(500).json({ error: 'Failed to transfer ownership' })
+      sendRouteFailure(res, '[workspaces] transfer ownership failed:', err, 'Failed to transfer ownership')
     }
   })
 
@@ -1036,8 +1028,7 @@ export function workspaceRoutes({
       }
       res.status(204).end()
     } catch (err) {
-      console.error('[workspaces] remove member failed:', err)
-      res.status(500).json({ error: 'Failed to remove member' })
+      sendRouteFailure(res, '[workspaces] remove member failed:', err, 'Failed to remove member')
     }
   })
 
@@ -1075,8 +1066,7 @@ export function workspaceRoutes({
       }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[workspaces] update role failed:', err)
-      res.status(500).json({ error: 'Failed to update role' })
+      sendRouteFailure(res, '[workspaces] update role failed:', err, 'Failed to update role')
     }
   })
 
@@ -1129,8 +1119,7 @@ export function workspaceRoutes({
       }
       res.json({ ok: true, canDraft })
     } catch (err) {
-      console.error('[workspaces] update permissions failed:', err)
-      res.status(500).json({ error: 'Failed to update permissions' })
+      sendRouteFailure(res, '[workspaces] update permissions failed:', err, 'Failed to update permissions')
     }
   })
 
@@ -1237,8 +1226,7 @@ export function workspaceRoutes({
       await Promise.all(sends)
       res.status(201).json({ results })
     } catch (err) {
-      console.error('[workspaces] invite failed:', err)
-      res.status(500).json({ error: 'Failed to send invitations' })
+      sendRouteFailure(res, '[workspaces] invite failed:', err, 'Failed to send invitations')
     }
   })
 
@@ -1255,8 +1243,7 @@ export function workspaceRoutes({
       const invitations = await invitationStore.listPending(req.params.workspaceId)
       res.json({ invitations })
     } catch (err) {
-      console.error('[workspaces] list invitations failed:', err)
-      res.status(500).json({ error: 'Failed to list invitations' })
+      sendRouteFailure(res, '[workspaces] list invitations failed:', err, 'Failed to list invitations')
     }
   })
 
@@ -1283,8 +1270,7 @@ export function workspaceRoutes({
       }
       res.status(204).end()
     } catch (err) {
-      console.error('[workspaces] revoke invitation failed:', err)
-      res.status(500).json({ error: 'Failed to revoke invitation' })
+      sendRouteFailure(res, '[workspaces] revoke invitation failed:', err, 'Failed to revoke invitation')
     }
   })
 
@@ -1636,8 +1622,7 @@ export function workspaceRoutes({
           : null
       res.json({ memories: rows, cursor: nextCursor })
     } catch (err) {
-      console.error('[workspaces] unverified list failed:', err)
-      res.status(500).json({ error: 'Failed to list unverified memories' })
+      sendRouteFailure(res, '[workspaces] unverified list failed:', err, 'Failed to list unverified memories')
     }
   })
 
@@ -1657,8 +1642,7 @@ export function workspaceRoutes({
       const count = await countUnverifiedByWorkspace(ctx)
       res.json({ pending: count })
     } catch (err) {
-      console.error('[workspaces] unverified count failed:', err)
-      res.status(500).json({ error: 'Failed to count unverified memories' })
+      sendRouteFailure(res, '[workspaces] unverified count failed:', err, 'Failed to count unverified memories')
     }
   })
 
@@ -1700,8 +1684,7 @@ export function workspaceRoutes({
       const transferred = await transferWorkspaceMemories(fromAssistantId, toAssistantId, workspaceId)
       res.json({ transferred })
     } catch (err) {
-      console.error('[workspaces] transfer memories failed:', err)
-      res.status(500).json({ error: 'Failed to transfer memories' })
+      sendRouteFailure(res, '[workspaces] transfer memories failed:', err, 'Failed to transfer memories')
     }
   })
 
@@ -1732,8 +1715,7 @@ export function workspaceRoutes({
       notifyWorkspaceChange(workspaceId, 'workspace_config', 'update')
       res.json({ iconSeed: newSeed })
     } catch (err) {
-      console.error('[workspaces] regenerate-icon failed:', err)
-      res.status(500).json({ error: 'Failed to regenerate icon' })
+      sendRouteFailure(res, '[workspaces] regenerate-icon failed:', err, 'Failed to regenerate icon')
     }
   })
 
