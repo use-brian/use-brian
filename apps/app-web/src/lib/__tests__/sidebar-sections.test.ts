@@ -6,8 +6,11 @@
 import { describe, it, expect } from "vitest";
 import {
   PRIVATE_SECTION_KEY,
+  orderTeamspaces,
   parseSectionDropId,
+  parseTeamspaceSortId,
   sectionDropId,
+  teamspaceSortId,
 } from "../sidebar-sections";
 
 describe("[COMP:app-web/teamspace-sections] sectionDropId / parseSectionDropId", () => {
@@ -41,5 +44,23 @@ describe("[COMP:app-web/teamspace-sections] sectionDropId / parseSectionDropId",
     expect(parseSectionDropId(sectionDropId("__private__x"))).toEqual({
       teamspaceId: "__private__x",
     });
+  });
+});
+
+describe("[COMP:app-web/teamspace-sections] personal section ordering", () => {
+  it("keeps sorting targets separate from page filing targets", () => {
+    expect(parseTeamspaceSortId(teamspaceSortId("space-a"))).toBe("space-a");
+    expect(parseSectionDropId(teamspaceSortId("space-a"))).toBeNull();
+    expect(parseTeamspaceSortId(sectionDropId("space-a"))).toBeNull();
+    expect(parseTeamspaceSortId(sectionDropId(null))).toBeNull();
+    expect(parseTeamspaceSortId("page-a::before")).toBeNull();
+  });
+
+  it("honors personal order, ignores unavailable ids, and appends newly visible teamspaces", () => {
+    const teamspaces = [{ id: "general" }, { id: "space-a" }, { id: "new-space" }];
+    expect(orderTeamspaces(teamspaces, [])).toEqual(teamspaces);
+    expect(orderTeamspaces(teamspaces, ["space-a", "removed", "space-a", "general"])).toEqual([
+      teamspaces[1], teamspaces[0], teamspaces[2],
+    ]);
   });
 });

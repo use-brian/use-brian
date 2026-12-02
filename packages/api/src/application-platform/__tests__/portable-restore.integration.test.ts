@@ -283,7 +283,8 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
      catalog:(await client.query(`SELECT p.oid::text,pg_get_functiondef(p.oid) definition,p.proacl::text FROM pg_proc p
       WHERE p.pronamespace='public'::regnamespace AND (p.proname LIKE 'project_harness_%' OR p.proname LIKE 'harness_execution_%'
        OR p.proname LIKE 'capture_native_prompt_memory_sections_%' OR p.proname LIKE 'observe_native_prompt_memory_field_%'
-       OR p.proname LIKE 'read_native_memory_query_projection_%' OR p.proname IN('conversation_dag','application_native_source_edges_dispatch'))
+       OR p.proname LIKE 'read_native_memory_query_projection_%' OR p.proname IN('conversation_dag','application_native_source_edges_dispatch',
+        'capture_private_transcript','read_private_legacy_history','read_private_session_display','capture_recent_native_dialogue','recent_native_dialogue_content'))
       ORDER BY p.oid`)).rows,
      connectorConstraints:(await client.query(`SELECT conname,pg_get_constraintdef(oid) definition,convalidated FROM pg_constraint WHERE conrelid='public.connector_instance'::regclass ORDER BY conname`)).rows,
      index:(await client.query(`SELECT pg_get_indexdef(to_regclass('public.application_field_observation_sources_by_resource')) AS definition`)).rows,
@@ -293,6 +294,14 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
      ['acl',`GRANT EXECUTE ON FUNCTION public.harness_execution_human(uuid,uuid) TO app_user`,'portable_successor_catalog_changed'],
      ['trigger',`ALTER TABLE public.project_harness_runs DISABLE TRIGGER harness_run_audit`,'portable_successor_catalog_changed'],
      ['unknown-prefix',`CREATE FUNCTION public.harness_execution_unreviewed() RETURNS int LANGUAGE sql AS 'SELECT 1'`,'portable_successor_unknown_catalog_object'],
+     ...(head>='8368_recent_native_dialogue.sql'?[
+      ['recent-native-dialogue-capture-grant','GRANT EXECUTE ON FUNCTION public.capture_recent_native_dialogue(uuid,uuid,integer,integer,uuid[],text[],boolean) TO PUBLIC','installation_additional_catalog_changed'],
+      ['recent-native-dialogue-receipt',`DELETE FROM public._migrations WHERE name='8368_recent_native_dialogue.sql'`,'portable_successor_migration_tail_missing'],
+     ]:[]),
+     ...(head>='8367_private_transcript_recent_window.sql'?[
+      ['recent-private-transcript-overload','ALTER FUNCTION public.read_private_session_display(uuid,uuid,uuid,integer,integer,integer,integer) STRICT','installation_additional_catalog_changed'],
+      ['recent-private-transcript-receipt',`DELETE FROM public._migrations WHERE name='8367_private_transcript_recent_window.sql'`,'portable_successor_migration_tail_missing'],
+     ]:[]),
      ...(head>='8365_msgraph_archive_subscriptions.sql'?[
       ['teams-subscription-grant','GRANT SELECT ON public.msgraph_archive_subscriptions TO app_user','installation_additional_catalog_changed'],
       ['teams-chats-disable-rls','ALTER TABLE public.msgraph_archive_chats DISABLE ROW LEVEL SECURITY','installation_additional_catalog_changed'],

@@ -33,16 +33,19 @@ import {
 } from "@/lib/surface-cache";
 import {
   DndContext,
+  type CollisionDetection,
   type DragEndEvent,
   type DragStartEvent,
   DragOverlay,
   MouseSensor,
   TouchSensor,
   pointerWithin,
+  useDraggable,
   useDroppable,
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { arrayMove } from "@dnd-kit/sortable";
 import {
   ChevronRight,
   MoreHorizontal,
@@ -88,7 +91,8 @@ import {
   type ContextAwareReparentMove,
   type TreeNode,
 } from "@/lib/sidebar-tree";
-import { parseSectionDropId, sectionDropId } from "@/lib/sidebar-sections";
+import { orderTeamspaces, parseSectionDropId, parseTeamspaceSortId, sectionDropId, teamspaceSortId } from "@/lib/sidebar-sections";
+import { useSidebarPreference } from "@/lib/workspace-apps";
 import { fetchInbox, type InboxPayload } from "@/lib/api/inbox";
 import { DOC_COMMENTS_CHANGED_EVENT } from "@/lib/comment-events";
 import { WorkspaceSwitcher } from "@/components/workspace-switcher";
@@ -120,6 +124,16 @@ export const WORKSPACE_STATUS_ROW_HEIGHT_CLASS =
 
 /** One nesting step, the same 12px SidebarTreeNode applies per depth. */
 const TEAMSPACE_CHILD_INDENT = 12;
+
+const sidebarCollisions: CollisionDetection = (args) => {
+  const sortingTeamspace = parseTeamspaceSortId(String(args.active.id)) !== null;
+  return pointerWithin({
+    ...args,
+    droppableContainers: args.droppableContainers.filter(
+      ({ id }) => (parseTeamspaceSortId(String(id)) !== null) === sortingTeamspace,
+    ),
+  });
+};
 
 export type SidebarMove = ContextAwareReparentMove;
 
@@ -333,6 +347,9 @@ export function DocSidebar(props: Props) {
   // case `buildTree`'s orphan promotion roots it in its OWN section (visible
   // beats vanished).
   const allRows = useMemo(() => [...saved, ...drafts], [saved, drafts]);
+  const teamspacePreference = useSidebarPreference(workspaceId, "teamspace-order");
+  const orderedTeamspaces = orderTeamspaces(props.teamspaces, teamspacePreference.ids);
+  const canSortTeamspaces = teamspacePreference.ready && orderedTeamspaces.length > 1;
   const rowsByTeamspace = useMemo(
     () => groupRowsByTeamspace(allRows),
     [allRows],
@@ -377,6 +394,15 @@ export function DocSidebar(props: Props) {
   );
 
   const draggedRow = draggingId ? allRows.find((row) => row.id === draggingId) : undefined;
+  const draggedTeamspaceId = draggingId ? parseTeamspaceSortId(draggingId) : null;
+  const draggedTeamspaceIndex = orderedTeamspaces.findIndex(({ id }) => id === draggedTeamspaceId);
+  const draggedTeamspace = orderedTeamspaces[draggedTeamspaceIndex];
+
+  function moveTeamspace(from: number, to: number) {
+    if (!canSortTeamspaces || from < 0 || to < 0 || to >= orderedTeamspaces.length || from === to) return;
+    teamspacePreference.save(arrayMove(orderedTeamspaces, from, to).map(({ id }) => id));
+  }
+
   function appendPosition(siblings: ViewListRow[]) {
     return siblings.reduce((end, row) => Math.max(end, row.position + 1), 0);
   }
@@ -408,6 +434,15 @@ export function DocSidebar(props: Props) {
     const { active, over } = event;
     if (!over) return;
     const draggedId = String(active.id);
+    const sortedTeamspaceId = parseTeamspaceSortId(draggedId);
+    if (sortedTeamspaceId) {
+      const targetId = parseTeamspaceSortId(String(over.id));
+      moveTeamspace(
+        orderedTeamspaces.findIndex(({ id }) => id === sortedTeamspaceId),
+        orderedTeamspaces.findIndex(({ id }) => id === targetId),
+      );
+      return;
+    }
 
     // Section-header drop — file the dragged page (and, server-side, its
     // whole subtree) at that teamspace's root, appended after its roots.
@@ -596,7 +631,7 @@ export function DocSidebar(props: Props) {
             the page at that section's root. */}
           <DndContext
             sensors={sensors}
-            collisionDetection={pointerWithin}
+            collisionDetection={sidebarCollisions}
             onDragCancel={() => setDraggingId(null)}
             onDragStart={handleDragStart}
             onDragEnd={handleDragEnd}
@@ -610,7 +645,7 @@ export function DocSidebar(props: Props) {
               offlineTitle={offline ? t.offlineUnavailable : undefined}
             />
 
-            {props.teamspaces.map((ts) => (
+            {orderedTeamspaces.map((ts, index) => (
               <TeamspaceRow
                 key={ts.id}
                 teamspace={ts}
@@ -620,6 +655,11 @@ export function DocSidebar(props: Props) {
                 newPageDisabled={props.busyNewDraft}
                 dragging={draggingId !== null}
                 dropDisabled={!!draggedRow?.sharedProjectId}
+                sortDisabled={!canSortTeamspaces}
+                sortPlacement={draggedTeamspaceIndex < 0 || draggedTeamspaceIndex === index
+                  ? null : draggedTeamspaceIndex < index ? "after" : "before"}
+                onMoveUp={canSortTeamspaces && index > 0 ? () => moveTeamspace(index, index - 1) : undefined}
+                onMoveDown={canSortTeamspaces && index < orderedTeamspaces.length - 1 ? () => moveTeamspace(index, index + 1) : undefined}
                 onOpenSettings={(tab) => props.onTeamspaceSettings(ts.id, tab)}
                 onLeave={() => props.onLeaveTeamspace(ts.id)}
                 onDelete={() => props.onDeleteTeamspace(ts.id)}
@@ -685,9 +725,9 @@ export function DocSidebar(props: Props) {
               {privateTree.length > 0 && renderSectionBody(privateTree)}
             </PrivateGroupSection>
             <DragOverlay dropAnimation={null}>
-              {draggedRow && (
+              {(draggedRow || draggedTeamspace) && (
                 <div className="pointer-events-none w-fit max-w-full translate-x-3 translate-y-full truncate rounded-md bg-sidebar-accent px-2 py-1 text-sm text-sidebar-accent-foreground shadow-sm">
-                  {draggedRow.name?.trim() || t.breadcrumbUntitled}
+                  {(draggedRow ?? draggedTeamspace)?.name?.trim() || t.breadcrumbUntitled}
                 </div>
               )}
             </DragOverlay>
@@ -767,10 +807,8 @@ function TeamspacesGroupHeader({
  * beneath it. Differences from a page row: clicking the row toggles
  * collapse/expand instead of navigating (a teamspace has no page view), and
  * the whole row is a DROP ZONE (`sectionDropId`) that files a dropped page at
- * this teamspace's root. Hover reveals the teamspace `⋯` (Add members /
- * Settings / Leave / Delete via `TeamspaceSectionMenu`) then `+` (new page
- * here), out of flow like a page row's actions. Child rows share this row's
- * width, content indented one level, with the same gap used between pages.
+ * this teamspace's root. Dragging the title sorts the entire section. Hover
+ * reveals the teamspace menu and new-page action, out of flow like on pages.
  *
  * [COMP:app-web/teamspace-sections]
  */
@@ -783,6 +821,10 @@ function TeamspaceRow({
   newPageTitle,
   dragging,
   dropDisabled,
+  sortDisabled,
+  sortPlacement,
+  onMoveUp,
+  onMoveDown,
   onOpenSettings,
   onLeave,
   onDelete,
@@ -797,6 +839,10 @@ function TeamspaceRow({
   /** True while any sidebar row is being dragged (hides hover actions). */
   dragging: boolean;
   dropDisabled: boolean;
+  sortDisabled: boolean;
+  sortPlacement: "before" | "after" | null;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
   onOpenSettings: (tab: "general" | "members") => void;
   onLeave: () => void;
   onDelete: () => void;
@@ -804,9 +850,18 @@ function TeamspaceRow({
 }) {
   const t = useT().docPage;
   const drop = useDroppable({ id: sectionDropId(teamspace.id), disabled: dropDisabled });
+  const sortId = teamspaceSortId(teamspace.id);
+  const drag = useDraggable({ id: sortId, disabled: sortDisabled });
+  const sortDrop = useDroppable({ id: sortId, disabled: sortDisabled });
   const title = teamspace.name?.trim() ? teamspace.name : t.breadcrumbUntitled;
   return (
-    <>
+    <div ref={sortDrop.setNodeRef} className={drag.isDragging ? "relative opacity-50" : "relative"}>
+      {sortDrop.isOver && sortPlacement && (
+        <span
+          aria-hidden
+          className={`pointer-events-none absolute inset-x-1 z-10 border-t-2 border-sidebar-foreground ${sortPlacement === "before" ? "top-0" : "bottom-0"}`}
+        />
+      )}
       <div
         ref={drop.setNodeRef}
         className={[
@@ -859,7 +914,9 @@ function TeamspaceRow({
           type="button"
           onClick={onToggle}
           title={title}
-          className="flex min-w-0 flex-1 items-center py-1 pr-[4.5rem] text-left md:pr-0 md:group-hover/row:pr-14 md:group-focus-within/row:pr-14"
+          ref={drag.setNodeRef}
+          className={`flex min-h-11 min-w-0 flex-1 items-center py-1 pr-24 text-left md:min-h-0 md:pr-0 md:group-hover/row:pr-14 md:group-focus-within/row:pr-14 ${sortDisabled ? "" : "cursor-grab active:cursor-grabbing"}`}
+          {...drag.listeners}
         >
           <span className="min-w-0 flex-1 truncate font-medium">{title}</span>
         </button>
@@ -874,6 +931,8 @@ function TeamspaceRow({
               onOpenSettings={onOpenSettings}
               onLeave={onLeave}
               onDelete={onDelete}
+              onMoveUp={onMoveUp}
+              onMoveDown={onMoveDown}
             />
             <button
               type="button"
@@ -884,7 +943,7 @@ function TeamspaceRow({
                 e.stopPropagation();
                 onNewPage();
               }}
-              className="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 md:size-6"
+              className="flex size-11 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 md:size-6"
             >
               <Plus className="size-3.5" />
             </button>
@@ -896,7 +955,7 @@ function TeamspaceRow({
           first page. Indent lives on the page content, not this wrapper, so
           a hovered page pill is as wide as the teamspace row. */}
       {!collapsed && <div className="mt-1.5 space-y-1.5">{children}</div>}
-    </>
+    </div>
   );
 }
 
@@ -966,25 +1025,29 @@ function PrivateGroupSection({
  * members / Teamspace settings / Delete) show only with `canManage` — the
  * single management gate off the list response. Leave shows for ANY member
  * on a non-default teamspace; Delete additionally needs `canManage`. The
- * General (default) teamspace can be neither left nor deleted, so a plain
- * General member gets no menu at all (returns null → `+` only).
+ * General (default) teamspace can be neither left nor deleted. Personal
+ * ordering actions are available independently of management permissions.
  */
 function TeamspaceSectionMenu({
   teamspace,
   onOpenSettings,
   onLeave,
   onDelete,
+  onMoveUp,
+  onMoveDown,
 }: {
   teamspace: Teamspace;
   onOpenSettings: (tab: "general" | "members") => void;
   onLeave: () => void;
   onDelete: () => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
 }) {
   const t = useT().docPage;
   const canManage = teamspace.canManage;
   const canLeave = !teamspace.isDefault;
   const canDelete = canManage && !teamspace.isDefault;
-  if (!canManage && !canLeave) return null;
+  if (!canManage && !canLeave && !onMoveUp && !onMoveDown) return null;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
@@ -993,13 +1056,24 @@ function TeamspaceSectionMenu({
             type="button"
             aria-label={t.teamspaceMenuAria}
             onClick={(e) => e.stopPropagation()}
-            className="flex size-8 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:size-5"
+            className="flex size-11 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:size-5"
           >
             <MoreHorizontal className="size-3.5" />
           </button>
         }
       />
       <DropdownMenuContent>
+        {(onMoveUp || onMoveDown) && (
+          <>
+            <DropdownMenuItem className="min-h-11 md:min-h-0" disabled={!onMoveUp} onClick={onMoveUp}>
+              {t.sidebarRowMoveUp}
+            </DropdownMenuItem>
+            <DropdownMenuItem className="min-h-11 md:min-h-0" disabled={!onMoveDown} onClick={onMoveDown}>
+              {t.sidebarRowMoveDown}
+            </DropdownMenuItem>
+            {(canManage || canLeave) && <DropdownMenuSeparator />}
+          </>
+        )}
         {canManage && (
           <>
             <DropdownMenuItem onClick={() => onOpenSettings("members")}>

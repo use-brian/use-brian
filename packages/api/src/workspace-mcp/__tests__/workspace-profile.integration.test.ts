@@ -69,7 +69,7 @@ import { brainKeysRoutes } from '../../routes/brain-keys.js'
 import { apiKeyRoutes } from '../../routes/api-keys.js'
 import { brainMcpRoutes } from '../../brain-mcp/server.js'
 import { assistantMcpRoutes } from '../../routes/assistant-mcp.js'
-import { findOrCreateWorkspaceMcpSession } from '../../db/sessions.js'
+import { addSessionMessage, findOrCreateWorkspaceMcpSession, readSessionMessageScopeSource } from '../../db/sessions.js'
 import { createWorkspaceMcpProfile } from '../profile.js'
 import { createSessionPinTools } from '../../session-pin-tools.js'
 import { injectWorkspaceMcpSkills } from '../skills.js'
@@ -164,6 +164,7 @@ const capabilityStore = createDbCapabilityStore()
 const approvalsStore = createPendingApprovalsStore()
 let includeDatabaseSkills = false
 const databaseSkills = createDbSkillStore(), workspaceSkills = createDbWorkspaceSkillStore()
+let observeNativeInput: ((messages: string) => void) | undefined
     const provider: LLMProvider = { name: 'fictional-native-model', models: [chatTierDefaults().standard],
       async *stream(request) {
         yield { type: 'message_start', model: request.model }
@@ -171,8 +172,9 @@ const databaseSkills = createDbSkillStore(), workspaceSkills = createDbWorkspace
         yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 2, outputTokens: 2 } }
       },
       createSession(options) {
-        return { async *send(_messages, sendOptions) {
+        return { async *send(messages, sendOptions) {
           await (sendOptions?.assertInputAuthority ?? options.assertInputAuthority)?.()
+          observeNativeInput?.(JSON.stringify(messages))
           yield { type: 'message_start', model: options.model }
           yield { type: 'text_delta', text: 'Fictional native reply.' }
           yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 3, outputTokens: 3 } }
@@ -1023,6 +1025,24 @@ describe('[COMP:api/workspace-mcp] explicit native workspace profiles', () => {
       expect(rows.some(row => JSON.stringify(row.content).includes('Fictional native reply.'))).toBe(true)
       expect(rows.filter(row => row.role === 'user').every(row => row.sender_user_id === null)).toBe(true)
       expect(rows.some(row => JSON.stringify(row.content).includes(bytes.toString()))).toBe(true)
+      const sessionId = result.body.result.structuredContent.data.sessionId
+      const scope = await readSessionMessageScopeSource(workspace, ids[0])
+      expect(scope).toBeDefined()
+      for (let i = 0; i < 8; i++) {
+        await addSessionMessage({ sessionId, role: 'user', content: 'Fictional intervening machine note ' + i, scope: scope! })
+      }
+      const followupInputs: string[] = []
+      observeNativeInput = messages => followupInputs.push(messages)
+      const followup = await call(surface, key.key, 'tools/call', { name: 'runBrian', arguments: { message: 'Use that fictional reply.' } })
+      expect(followup.body.result.structuredContent.data.sessionId).toBe(result.body.result.structuredContent.data.sessionId)
+      profile.runWorker!.start()
+      await profile.runWorker!.tick()
+      await profile.runWorker!.stop()
+      const continued = await call(surface, key.key, 'tools/call', { name: 'getBrianRunResult', arguments: { runId: followup.body.result.structuredContent.data.runId } })
+      expect(continued.body.result.structuredContent.data.status, JSON.stringify(continued.body.result)).toBe('succeeded')
+      expect(followupInputs).toHaveLength(1)
+      expect(followupInputs[0]).toContain('Fictional native reply.')
+      expect(followupInputs[0]).toContain('Use that fictional reply.')
       const cached = (await pool.query('SELECT id,source_file_version FROM file_cache WHERE source_file_id=$1', [fileId])).rows
       expect(cached).toHaveLength(1)
       const access = { workspaceId: workspace, userId: actor, assistantId: assistant, assistantKind: 'primary' as const }
@@ -1037,7 +1057,7 @@ describe('[COMP:api/workspace-mcp] explicit native workspace profiles', () => {
       expect(await getFileCachePreviewProjection(access, cached[0].id)).toBeNull()
       expect((await store.getBySession(attached!.sessionId, access)).map(f => f.id)).not.toContain(cached[0].id)
 
-    } finally { await profile.runWorker!.stop() }
+    } finally { observeNativeInput = undefined; await profile.runWorker!.stop() }
   }, 300_000)
   it.each(['brain','assistant'] as const)('%s records research under the actual machine conversation',async surface=>{
     const key=await issue(surface,false,{contextGroupId:departmentId})

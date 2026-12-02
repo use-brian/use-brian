@@ -310,7 +310,7 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
     expect(wire).not.toContain('PRIVATE_')
     if(mainRequests.length===1){
      expect(JSON.stringify(request.contents)).toContain(messageText)
-     expect(wire).not.toContain(historyMarker)
+     if(!compact)expect(wire).not.toContain('Fictional Calendar retained turn 1.')
      expect(wire).not.toContain(indexedTranscriptMarker)
      expect(JSON.stringify(request.tools)).toContain('readChatHistory')
      expect(JSON.stringify(request.tools)).not.toContain('mcp_call')
@@ -563,9 +563,10 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
   const result=await runCalendarTurn('3101-followup',undefined,nextEvent)
   expect(result.failureNotices).toEqual([])
   expect(result.mainRequests).toHaveLength(3);expect(result.googleRequests).toHaveLength(1)
-  // Discovery supplies the prior published reply; the next round receives
-  // the new event from the actual Calendar tool.
-  expect(JSON.stringify(result.mainRequests[0].contents)).not.toContain(eventMarker)
+  // The follow-up already carries the delivered answer. Reading Calendar
+  // then supplies the new event to its continuation.
+  expect(JSON.stringify(result.mainRequests[0].contents)).toContain(eventMarker)
+  expect(JSON.stringify(result.mainRequests[0].contents)).not.toContain(nextEvent)
   expect(JSON.stringify(result.mainRequests[1].contents)).toContain(eventMarker)
   expect(JSON.stringify(result.mainRequests[2].contents)).toContain(nextEvent)
   expect(result.sent).toEqual([result.replyText])

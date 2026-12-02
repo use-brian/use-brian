@@ -84,7 +84,7 @@ import { listContextProjects, type ContextProject } from "@/lib/api/context-scop
 import { mutateSurfaceCache, useCachedResource } from "@/lib/surface-cache";
 import { chatArchivedSessionsCacheKey, chatSessionsCacheKey, chatSharedSessionsCacheKey, surfaceDataKey } from "@/lib/surface-prefetch";
 import { isRoomUnread } from "@/lib/chat-seen";
-import { navigateChatLocation } from "@/lib/chat-last-location";
+import { navigateChatLocation } from "@/lib/chat-location";
 import { requestSidebarClose } from "@/lib/sidebar-close";
 import { needsChatActivityPoll, useObservedChatSessions } from "@/lib/chat-stream-observation";
 

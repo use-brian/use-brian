@@ -241,9 +241,9 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
  it('authenticates the two Teams archive releases and transfers only durable selection data', {timeout:30_000}, async()=>{
   const {archiveChatsRelease,archiveSubscriptionsRelease}=await import(new URL('installation-authentication-8365.mjs',directory).href)
   const releases=await import(new URL('installation-release.mjs',directory).href)
-  const [oldSource,chatSource,subSource,roster,classification]=await Promise.all([
+  const [oldSource,chatSource,subSource,roster]=await Promise.all([
    releases.currentReleaseSource('8363_workspace_file_page_ancestry.sql'), releases.currentReleaseSource(archiveChatsRelease.migration),
-   releases.currentReleaseSource(archiveSubscriptionsRelease.migration), restore.loadPortableRoster(),builder.currentHeadClassification(),
+   releases.currentReleaseSource(archiveSubscriptionsRelease.migration), restore.loadPortableRoster(),
   ])
   expect(chatSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,archiveChatsRelease.migration])
   expect(subSource.portableSuccessor.migrations).toEqual([...chatSource.portableSuccessor.migrations,archiveSubscriptionsRelease.migration])
@@ -251,8 +251,6 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(subSource.additionalCatalogs.slice(-2).map((c:{scope:{tables:string[]}})=>c.scope.tables)).toEqual([
    ['ingest_outbox','msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions'],['msgraph_archive_subscriptions'],
   ])
-  expect(roster.inventory.ledgerCount).toBe(842)
-  expect(classification.ledgerCount).toBe(842)
   expect(roster.tables.msgraph_archive_subscriptions).toEqual({class:'derived',rule:'D-teams-subscription'})
   expect(roster.tables.msgraph_archive_chats.stripOnTransfer).toEqual(['lease_id','lease_until','next_link','scan_started_at','last_sync_at','last_error'])
   for(const table of ['msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions'])
@@ -261,8 +259,8 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
  it('authenticates the schedule handoff trigger after the Teams archive and suspends it during restore', { timeout: pairedProfileTimeout }, async()=>{
   const {migration}=await import(new URL('installation-authentication-8366.mjs',directory).href)
   const releases=await import(new URL('installation-release.mjs',directory).href)
-  const [roster,classification,oldSource,newSource]=await Promise.all([
-   restore.loadPortableRoster(),builder.currentHeadClassification(),
+  const [roster,oldSource,newSource]=await Promise.all([
+   restore.loadPortableRoster(),
    releases.currentReleaseSource('8365_msgraph_archive_subscriptions.sql'),releases.currentReleaseSource(migration),
   ])
   expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,migration])
@@ -271,9 +269,26 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(newSource.additionalCatalogs).toEqual([...oldSource.additionalCatalogs,expect.objectContaining({
    scope:{functions:[name],tables:[],types:[],triggers:[name]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/),
   })])
-  expect(roster.inventory).toMatchObject({ledgerCount:842,ledgerHead:migration})
-  expect(classification.ledgerCount).toBe(842)
   expect(roster.triggers[`workflows.${name}`]).toMatchObject({class:'suspended:derived-effect',events:['update']})
+ })
+ it('binds both recent dialogue releases and advances the current roster', { timeout: pairedProfileTimeout }, async()=>{
+  const {migration:predecessor}=await import(new URL('installation-authentication-8366.mjs',directory).href)
+  const privateHead='8367_private_transcript_recent_window.sql',nativeHead='8368_recent_native_dialogue.sql'
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const [privateSource,nativeSource,roster,classification]=await Promise.all([
+   releases.currentReleaseSource(privateHead),releases.currentReleaseSource(nativeHead),
+   restore.loadPortableRoster(),builder.currentHeadClassification(),
+  ])
+  expect(privateSource.portableSuccessor.migrations.slice(-2)).toEqual([predecessor,privateHead])
+  expect(nativeSource.portableSuccessor.migrations).toEqual([...privateSource.portableSuccessor.migrations,nativeHead])
+  expect(nativeSource.sourceDigest).not.toBe(privateSource.sourceDigest)
+  expect(nativeSource.additionalCatalogs.slice(0,-1)).toEqual(privateSource.additionalCatalogs)
+  expect(nativeSource.additionalCatalogs.slice(-2)).toEqual([
+   ['capture_private_transcript','read_private_legacy_history','read_private_session_display'],
+   ['capture_recent_native_dialogue','recent_native_dialogue_content'],
+  ].map(functions=>({scope:{functions,tables:[],types:[],triggers:[]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/)})))
+  expect(roster.inventory).toMatchObject({ledgerCount:844,ledgerHead:nativeHead})
+  expect(classification.ledgerCount).toBe(844)
  })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()

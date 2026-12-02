@@ -20,7 +20,7 @@ import type {AccessCeiling} from '@use-brian/agent-runtime/security/access-ceili
 import {boundScopeSource} from '@use-brian/agent-runtime/security/source-evidence.js'
 import {addSessionMessage,readSessionMessageScopeSource,type SessionMessage,type SessionMessageAttachment} from './sessions.js'
 import {publicConversationScope,readPublicConversationFloor,type PublicTurnConversationBinding} from './public-conversation.js'
-import {channelEvidenceFitsEnvelope,pinVerifiedChannelPublication,selectVerifiedChannelHistory,type ChannelRecordPublication} from './verified-channel-record.js'
+import {recentTextSlots,channelEvidenceFitsEnvelope,pinVerifiedChannelPublication,selectVerifiedChannelHistory,type ChannelRecordPublication} from './verified-channel-record.js'
 import {assertSessionMessagePublicationFrame,acceptSessionMessagePublicationAnnotation,withSessionMessagePublication,readJointSessionQueryFrame,readRetainedContextFrame,readSessionQueryFrame} from './session-context-revisions.js'
 
 export type ConversationSelection=Readonly<{sessionId:string;throughSequence:number;topicThroughSequence:number}>
@@ -111,6 +111,46 @@ export async function sessionQueryRootMetadata(workspaceId:string,sessionId:stri
   WHERE h.workspace_id=$1 AND h.session_id=$2 AND m.sequence_num<=$4`,[workspaceId,sessionId,throughSequence,topicThrough])).rows
   .flatMap(row=>row.source?[row.source]:[])
 }
+const dialoguePoint = z.object({ values: body.omit({ attachments: true }), sources: z.array(captureSource).min(1) })
+
+/** Capture only the recent, concrete dialogue points. Unlike a full
+ * conversation query, this sample makes no claim about earlier history or
+ * topic annotations. Every returned field has its own retained receipt. */
+export async function readRecentAdmittedSessionDialogue(authority: SessionContextAuthority, sessionId: string, fromSequence: number, throughSequence: number, addressedOnly = false): Promise<SessionMessage[]> {
+  const { execution } = authority
+  const workspaceId = execution.security.access.workspaceId
+  if (execution.lifecycle.sessionId !== sessionId || execution.lifecycle.sessionPersisted === false ||
+    !Number.isSafeInteger(fromSequence) || !Number.isSafeInteger(throughSequence) || fromSequence < 1 ||
+    throughSequence < fromSequence || throughSequence - fromSequence >= recentTextSlots) changed()
+  await execution.security.authority.assertCurrent()
+  // Discover only candidate metadata under the original principal and room
+  // floor, before preparing any external source a candidate depends on.
+  const candidates = await readSessionQueryFrame(authority, [], async client => {
+    const { rows } = await client.query<{ source: ScopeSource }>(`SELECT jsonb_build_object(
+      'workspaceId',m.workspace_id,'userId',m.user_id,'assistantId',m.assistant_id,'sensitivity',m.sensitivity,
+      'compartments',m.compartments,'projectIds',m.project_ids,'resourceKind','session_message','resourceId',m.id,'version',m.scope_version::text) AS source
+      FROM session_messages m WHERE m.workspace_id=$1 AND m.session_id=$2 AND m.sequence_num BETWEEN $3 AND $4
+      AND m.role IN ('user','assistant') AND m.scope_version IS NOT NULL AND m.scope_held IS FALSE AND (NOT $5 OR m.channel_message_id IS NOT NULL)
+      AND public.recent_native_dialogue_content(m.content) ORDER BY m.sequence_num`, [workspaceId, sessionId, fromSequence, throughSequence, addressedOnly])
+    return { value: rows.map(row => row.source), sources: [] }
+  })
+  const selected = await selectVerifiedChannelHistory(execution, candidates.map(root => root.resourceId))
+  const roots = candidates.filter(root => !selected || selected.has(root.resourceId))
+  return readSessionQueryFrame(authority, roots, async client => {
+    const { rows } = await client.query<{ id: string; sequence: number; point: unknown }>(`SELECT id, sequence, point
+      FROM public.capture_recent_native_dialogue($1,$2,$3,$4,$5,$6,$7)`, [workspaceId, sessionId, fromSequence, throughSequence,
+        roots.map(root => root.resourceId), roots.map(root => root.version), addressedOnly])
+    const value = rows.map(({ id, sequence, point }) => {
+      const { values, sources } = dialoguePoint.parse(point)
+      if (values.id !== id || values.sequenceNum !== sequence || sources[0].resourceKind !== 'application_field'
+        || sources.some(source => source.workspaceId !== workspaceId)) changed()
+      return bindScopeSources<SessionMessage>({ ...values, sessionId, createdAt: new Date(values.createdAt),
+        replyToText: null, topicLabel: null, topicConfidence: null, attachments: [] }, sources)
+    })
+    return { value, sources: value.flatMap(boundScopeSources) }
+  })
+}
+
 /** One invocation's detached data. Every consumer still admits its complete
  * original sources at dispatch; none of these methods returns an allow receipt. */
 type CurrentConversationInput={id:string;sequence:number;annotationRevisionId?:string}

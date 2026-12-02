@@ -28,6 +28,7 @@ const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/
 await assertLocalFixture()
 
 const { chatRoutes } = await import('../chat.js')
+const { addSessionMessage } = await import('../../db/sessions.js')
 const { getAppPool, getPool } = await import('../../db/client.js')
 const { authSessionStore } = await import('../../db/auth-session-store.js')
 const { createDbMemoryStore } = await import('../../db/memory-store.js')
@@ -66,10 +67,11 @@ async function harness(variant: Variant, model: Model, helperClearance: 'interna
     [helperId, f.ownerId, f.workspaceId, helperClearance])
   const device = (await authSessionStore.create(f.ownerId, { deviceLabel: 'Fictional clearance browser', userAgent: null, ipAddress: null }))!
   let calls = 0
+  const requests: string[] = []
   const provider: LLMProvider = { name: 'fictional-clearance', models: ['fixture'], stream: async function* () {
     yield { type: 'message_start', model: 'fixture' } as StreamChunk; yield { type: 'text_delta', text: 'Fictional title' } as StreamChunk
     yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } } as StreamChunk },
-    createSession() { return { send() { const reply = `Fictional member ${++calls} answer.`; return (async function* () {
+    createSession() { return { send(messages) { requests.push(JSON.stringify(messages)); const reply = `Fictional member ${++calls} answer.`; return (async function* () {
       yield { type: 'message_start' as const, model: 'fixture' }
       yield { type: 'text_delta' as const, text: reply }
       yield { type: 'message_end' as const, stopReason: 'end_turn' as const, usage: { inputTokens: 2, outputTokens: 2 } }
@@ -105,12 +107,31 @@ async function harness(variant: Variant, model: Model, helperClearance: 'interna
   }
   const rowCount = async () => Number((await f.pool.query<{ n: string }>('SELECT count(*) AS n FROM session_messages WHERE session_id=$1', [sessionId])).rows[0]?.n)
   const savedId = (out: Frame[]) => String(out.find(frame => frame.event === 'user_message_saved')?.data.id ?? '')
-  return { f, helperId, post, history, settledHistory, rowCount, savedId, calls: () => calls, sessionId: () => sessionId }
+  return { f, helperId, post, requests, history, settledHistory, rowCount, savedId, calls: () => calls, sessionId: () => sessionId }
 }
 
 const models = ['legacy', 'department-v2'] as const
 
 describe.sequential('[COMP:api/room-mechanics] clearance is checked at invitation (M5Q-7 variant A)', () => {
+  it('attributes recent room dialogue without disclosing an unnamed member’s account email', async () => {
+    const h = await harness('room', 'legacy', 'internal')
+    try {
+      const email = 'unnamed-speaker@example.invalid'
+      await h.f.pool.query("UPDATE workspace_members SET clearance='confidential' WHERE workspace_id=$1 AND user_id=$2", [h.f.workspaceId, h.f.firstId])
+      await h.f.pool.query('UPDATE users SET name=NULL,email=$2 WHERE id=$1', [h.f.firstId, email])
+      await h.f.pool.query("UPDATE users SET name='Juniper' WHERE id=$1", [h.f.secondId])
+      for (const [senderUserId, note] of [[h.f.firstId, 'The green notebook.'], [h.f.secondId, 'The red notebook.']]) {
+        await addSessionMessage({ sessionId: h.sessionId(), role: 'user', senderUserId, content: [{ type: 'text', text: note }], scope: h.f.envelope })
+      }
+      const out = await h.post({ assistantId: h.f.assistantId, ask: true, message: 'Which notebooks were mentioned?' })
+      expect(out.some(frame => frame.event === 'assistant_message_saved'), JSON.stringify(out)).toBe(true)
+      expect(h.requests).toHaveLength(1)
+      expect(h.requests[0]).toContain('Participant 1: The green notebook.')
+      expect(h.requests[0]).toContain('Juniper: The red notebook.')
+      expect(h.requests[0]).not.toContain(email)
+    } finally { await h.f.cleanup() }
+  }, 45_000)
+
   it.each(models)('rejects a room mention of an internal assistant into a confidential room; the cleared member still answers (%s)', async (model) => {
     const h = await harness('room', model, 'internal')
     try {

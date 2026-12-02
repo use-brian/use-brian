@@ -33,7 +33,8 @@ import {channelUserErrorText} from '../routes/_channel-error-text.js'
 const {assertLocalFixture}=await import(new URL('../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
 await assertLocalFixture()
 const [owner,workspace,assistant,channel,integration]=Array.from({length:5},()=>randomUUID())
-const conversation='-1000001001:topic:17',bot='987650001',sender='9100001001'
+let topic=17,conversation:string
+const bot='987650001',sender='9100001001'
 const key=randomBytes(32),instances=createConnectorInstanceStore(key),grants=createConnectorGrantStore()
 const connectorStore=createDbConnectorStore(key),settings=createDbMcpSettingsStore()
 const assistantConnectors=createDbAssistantConnectorStore(),linkedAccounts=createDbLinkedAccountStore()
@@ -78,27 +79,18 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
   await query("INSERT INTO assistants(id,name,workspace_id,clearance) VALUES($1,'Fictional continuity assistant',$2,'confidential')",[assistant,workspace])
   await linkedAccounts.upsert({userId:owner,assistantId:assistant,provider:'telegram',providerId:sender})
   await query("INSERT INTO channels(id,workspace_id,channel_type,display_name) VALUES($1,$2,'telegram','Fictional continuity bot')",[channel,workspace])
-  const config={requireMentionOverrides:[{chatId:'-1000001001',topicId:17}],deliveryAudienceBindings:[{version:1,
+  const config={requireMentionOverrides:Array.from({length:5},(_,index)=>({chatId:'-1000001001',topicId:17+index})),deliveryAudienceBindings:[{version:1,
    channelId:'-1000001001',clearance:'confidential',expiresAt:null,approvedAt:'2026-10-01T00:00:00Z',projectIds:[],
    audienceType:'group',compartments:[],companyWide:true,recipientUserId:null,approvedByUserId:owner}]}
   await query("INSERT INTO channel_integrations(id,channel_id,channel_type,credentials,bot_user_id,config) VALUES($1,$2,'telegram',$3,$4,$5)",
    [integration,channel,encryptCredentials({bot_token:'fictional-operational-bot',webhook_secret:'fictional-operational-hook'},key),bot,config])
-  await query('INSERT INTO channel_assistants(channel_id,assistant_id,external_surface_id) VALUES($1,$2,$3)',[channel,assistant,conversation])
+  await query('INSERT INTO channel_assistants(channel_id,assistant_id,external_surface_id) VALUES($1,$2,$3)',[channel,assistant,'-1000001001'])
   await confirmChannelRecordingOwner(integration,owner)
-  const personal=await incoming('initial-personal','Create a recording for this fictional conversation.')
-  expect(personal).not.toBeNull()
-  await changeChannelRecording({integrationId:integration,actorId:owner,id:personal!.policy.id,revision:personal!.policy.revision,
-   enabled:true,destination:'workspace',projectId:null})
-  const retained=await incoming('retained-question',retainedMarker)
-  sessionId=retained!.session.id
-  await delivered('retained-answer','The fictional Friday plan is recorded.')
   mailbox=await instances.createUserInstance({userId:owner,createdBy:owner,provider:'imap',label:'Fictional mailbox',custom:false,
    connected:true,credentials:{type:'imap',email:'reader@example.invalid',appPassword:'fictional-password',imapHost:'imap.example.invalid',imapPort:993,smtpHost:'smtp.example.invalid',smtpPort:465},
    config:{mailboxIdle:{status:'connected',since:'2030-01-01T00:00:00Z',lastEventAt:null,lastError:null}}})
   await grants.create({actingUserId:owner,connectorInstanceId:mailbox.id,targetType:'workspace',targetId:workspace,compartments:[],projectIds:[]})
   await assistantConnectors.setEnabled(assistant,'imap',true)
-  history=await historySnapshot();expect(history).toHaveLength(2)
-  bindings=await bindingSnapshot()
  },30_000)
  afterAll(async()=>{
   vi.unstubAllGlobals()
@@ -168,6 +160,18 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
  })
 
  async function runTurn(id:string,authorityChange:boolean,credentialCurrent?:()=>Promise<boolean>,hold?:'before-progress'|'before-release'){
+  // A source hold invalidates descendants in that conversation even after a
+  // later release. Each test starts with an independent recorded topic.
+  conversation=`-1000001001:topic:${topic++}`
+  const personal=await incoming('initial-personal','Create a recording for this fictional conversation.')
+  expect(personal).not.toBeNull()
+  await changeChannelRecording({integrationId:integration,actorId:owner,id:personal!.policy.id,revision:personal!.policy.revision,
+   enabled:true,destination:'workspace',projectId:null})
+  const retained=await incoming('retained-question',retainedMarker)
+  sessionId=retained!.session.id
+  await delivered('retained-answer','The fictional Friday plan is recorded.')
+  history=await historySnapshot();expect(history).toHaveLength(2)
+  bindings=await bindingSnapshot()
   const mainRequests:ModelRequest[]=[],sent:string[]=[],errors:Error[]=[],notices:string[]=[]
   const dispatchOrder:Array<{phase:string;at:string;round?:number}>=[]
   const mark=(phase:string,round?:number)=>dispatchOrder.push({phase,at:new Date().toISOString(),...(round===undefined?{}:{round})})
@@ -196,7 +200,8 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
     expect(tools).not.toContain('listChatChannels')
     if(mainRequests.length===1){
      expect(contents).toContain(messageText)
-     expect(contents).not.toContain(retainedMarker)
+     expect(contents).toContain(retainedMarker)
+     expect(contents).toContain('The fictional Friday plan is recorded.')
      expect(tools).toContain('readChatHistory')
      return modelResponse([{functionCall:{id:'operational-context',name:'readChatHistory',
       args:{need:'missing_tool',target:'Find the mailbox search capability'}},thoughtSignature:'fictional-context'}])
@@ -287,7 +292,7 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
   expect(await historySnapshot()).toEqual(history);expect(await bindingSnapshot()).toEqual(bindings)
   expect((await query('SELECT status,turn_lease_token,turn_end_reason FROM sessions WHERE id=$1',[sessionId])).rows[0]).toEqual({status:'failed',turn_lease_token:null,turn_end_reason:'failed'})
  },90_000)
- it('rechecks the original channel credential after native evidence and withholds the continuation',async()=>{
+ it('rechecks the original channel credential after native evidence and withholds first dispatch',async()=>{
   const app=getAppPool(),original=app.query.bind(app)
   let current=true,nativeCaptures=0
   const checks:boolean[]=[]
@@ -302,10 +307,10 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
    const result=await runTurn('channel-credential-withdrawn',false,async()=>{checks.push(current);return current})
    expect(nativeCaptures).toBe(1)
    expect(checks[0]).toBe(true);expect(checks.at(-1)).toBe(false)
-   expect(result.mainRequests).toHaveLength(1)
+   expect(result.mainRequests).toHaveLength(0)
    expect(result.sent).toEqual([])
    expect(result.errors).toHaveLength(1)
-   expect(result.errors[0]).toMatchObject({name:'AuthorityChangedError',reason:'authority_changed',retrySafe:false})
+   expect(result.errors[0]).toMatchObject({reason:'authority_changed',retrySafe:false})
    expect(result.notices).toEqual([safeNotice])
    expect(result.onCleanup).toHaveBeenCalledOnce()
    expect((await query('SELECT id FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionId,'reply-channel-credential-withdrawn'])).rows).toEqual([])
@@ -320,7 +325,7 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
    expect(result.mainRequests).toHaveLength(5)
    expect(result.sent).toEqual([])
    expect(result.notices).toEqual([safeNotice])
-   expect(result.errors[0]).toMatchObject({reason:'delivery_audience_unverified',retrySafe:false})
+   expect(result.errors[0]).toMatchObject({name:'AuthorityChangedError',reason:'authority_changed',retrySafe:false})
   }finally{await query("UPDATE session_messages SET scope_held=false WHERE session_id=$1 AND channel_message_id='retained-question'",[sessionId])}
  },90_000)
  it('withholds and stores no final recorder reply when a source is held after the last model request',async()=>{
@@ -328,7 +333,7 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
    const result=await runTurn('held-before-final-release',false,undefined,'before-release')
    expect(result.mainRequests).toHaveLength(6)
    expect(result.sent).toEqual([]);expect(result.notices).toEqual([safeNotice])
-   expect(result.errors[0]).toMatchObject({name:'DeliveryAudienceUnverifiedError',reason:'delivery_audience_unverified',retrySafe:false})
+   expect(result.errors[0]).toMatchObject({name:'AuthorityChangedError',reason:'authority_changed',retrySafe:false})
    expect((await query('SELECT id FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionId,'reply-held-before-final-release'])).rows).toEqual([])
    expect((await query('SELECT scope_held FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionId,'retained-question'])).rows).toEqual([{scope_held:true}])
   }finally{await query("UPDATE session_messages SET scope_held=false WHERE session_id=$1 AND channel_message_id='retained-question'",[sessionId])}

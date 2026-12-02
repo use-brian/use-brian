@@ -364,6 +364,17 @@ export async function findUserById(id: string): Promise<User | null> {
   return result.rows[0] ?? null
 }
 
+/** Model attribution for already admitted speakers. Account emails are private
+ * identifiers, including when a profile uses its email as a display name. */
+export async function getConversationSpeakerNames(ids: readonly string[]): Promise<Map<string, string>> {
+  if (!ids.length) return new Map()
+  const { rows } = await query<{ id: string; name: string }>(
+    "SELECT id, trim(name) AS name FROM users WHERE id = ANY($1::uuid[]) AND trim(name) <> ''",
+    [[...new Set(ids)]],
+  )
+  return new Map(rows.filter(row => !/^\S+@\S+$/.test(row.name)).map(row => [row.id, row.name]))
+}
+
 /**
  * Resolve display names for a set of user IDs in one batched query. Used by
  * read paths that render *other* workspace members' identities (e.g. doc

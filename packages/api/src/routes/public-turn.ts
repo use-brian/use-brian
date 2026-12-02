@@ -1,6 +1,7 @@
 import { createAttendedDeliveryAudienceAuthorizer } from '../context-scope/attended-audience.js'
 import type { TurnCapabilityRequest } from '../turn/capabilities.js'
 import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
+import { readRecentTurnHistory } from '../turn/history.js'
 import { withTurnInference } from '../turn/runtime.js'
 import { PER_TURN_FILES_INDEX_CAP, PER_TURN_INDEX_CAP } from '../turn/index-caps.js'
 import { bindScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
@@ -1605,6 +1606,14 @@ async function executePublicTurnInScope(
         initialMailboxCapabilities: internalScope && deps.connectorStore && deps.mcpSettingsStore
           ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
           : undefined,
+        recentConversation: storedUserMsg.sequenceNum === 1 ? undefined : async () => {
+          await assertTurnCurrent()
+          const recent = await readRecentTurnHistory(session.id, storedUserMsg.sequenceNum, {
+            native: null, publicConversation, evidence: scopeAccumulator,
+          })
+          await assertDeliveryAudience()
+          return recent
+        },
         contextDiscovery: discoverContext,
       })
       await assertTurnCurrent()
