@@ -8,14 +8,9 @@ import { currentOfflineWriteAuthority, sameOfflineWriteAuthority, pinOfflineWrit
  * `packages/api/src/routes/views.ts` (migration 184). Ordinary reads use
  * `authFetch`; authored page replay pins its original native session.
  *
- * Wire types are declared locally rather than imported from
- * `@use-brian/core` — the core barrel pulls in `skills/loader` which
- * uses Node's `fs`, breaking client bundles. (The same constraint
- * drives `packages/views-renderer/src/types.ts` to import from
- * `@use-brian/core/views/a2ui.js` directly.) The shapes here
- * mirror the canonical types in `packages/core/src/views/blocks.ts`
- * and `packages/core/src/views/types.ts`; the Zod validators on the
- * server are the authoritative contract.
+ * Identical block variants use the canonical core union exposed by doc-model.
+ * Browser projections stay local: in particular, bindings are opaque here,
+ * while the server validates them as entity-specific discriminated unions.
  *
  * See `docs/architecture/features/views.md` § Phase 1 → HTTP routes.
  *
@@ -143,24 +138,15 @@ export type ViewDisplay = {
   filters?: { propertyName: string; op: string; value?: unknown }[];
 };
 
-export type TextBlock = {
-  kind: "text";
-  id: string;
-  text: string;
-  variant?: "body" | "muted" | "caption";
-};
+// doc-model exposes core's Block through its public template contract.
+type TemplateBlock = CustomPageTemplate["blocks"][number];
+type BlockOfKind<K extends TemplateBlock["kind"]> = Extract<TemplateBlock, { kind: K }>;
 
-export type HeadingBlock = {
-  kind: "heading";
-  id: string;
-  level: 1 | 2 | 3 | 4;
-  text: string;
-};
+export type TextBlock = BlockOfKind<"text">;
 
-export type DividerBlock = {
-  kind: "divider";
-  id: string;
-};
+export type HeadingBlock = BlockOfKind<"heading">;
+
+export type DividerBlock = BlockOfKind<"divider">;
 
 export type DataBlock = {
   kind: "data";
@@ -175,16 +161,7 @@ export type DataBlock = {
  * `series`, kpi reads `value`. Mirrors the canonical core `ChartData` in
  * `packages/core/src/views/blocks.ts`.
  */
-export type ChartData = {
-  points?: { label: string; value: number; color?: string }[];
-  series?: { name: string; points: { x: string | number; y: number }[] }[];
-  value?: number | string;
-  delta?: number;
-  format?: "plain" | "currency" | "percent" | "integer";
-  currency?: string;
-  tone?: "default" | "success" | "warning" | "danger";
-  orientation?: "vertical" | "horizontal";
-};
+export type ChartData = NonNullable<BlockOfKind<"chart">["data"]>;
 
 /**
  * A chart block — carries EXACTLY ONE source: `data` (inline,
@@ -207,13 +184,7 @@ export type ChartBlock = {
  * SVG client-side (`views-renderer`'s `Diagram` widget). v1 is Mermaid-only
  * and static. Mirrors the canonical core `DiagramBlock`.
  */
-export type DiagramBlock = {
-  kind: "diagram";
-  id: string;
-  syntax: "mermaid";
-  code: string;
-  title?: string;
-};
+export type DiagramBlock = BlockOfKind<"diagram">;
 
 // ── Phase 2 block extensions ─────────────────────────────────────────
 //
@@ -231,15 +202,9 @@ export type DiagramBlock = {
 // authoritative contract and now validates rich blocks authored through
 // `renderPage` / `patchPage`.
 
-export type RichTextContent = Record<string, unknown>;
+export type RichTextContent = NonNullable<BlockOfKind<"quote">["richText"]>;
 
-export type FileRef = {
-  bucket: string;
-  path: string;
-  mimeType: string;
-  sizeBytes: number;
-  name: string;
-};
+export type FileRef = NonNullable<FileBlock["ref"]>;
 
 export type CalloutBlock = {
   kind: "callout";
@@ -248,12 +213,7 @@ export type CalloutBlock = {
   richText?: RichTextContent;
 };
 
-export type CodeBlock = {
-  kind: "code";
-  id: string;
-  language: string;
-  code: string;
-};
+export type CodeBlock = BlockOfKind<"code">;
 
 type QuoteBlock = {
   kind: "quote";
@@ -302,19 +262,9 @@ type TableBlock = {
   hasHeaderColumn?: boolean;
 };
 
-export type ImageBlock = {
-  kind: "image";
-  id: string;
-  ref: FileRef | null;
-  alt?: string;
-  caption?: string;
-};
+export type ImageBlock = BlockOfKind<"image">;
 
-export type FileBlock = {
-  kind: "file";
-  id: string;
-  ref: FileRef | null;
-};
+export type FileBlock = BlockOfKind<"file">;
 
 type BookmarkMeta = {
   title?: string;
@@ -336,12 +286,7 @@ type BookmarkBlock = {
  * is the freshly-inserted, awaiting-URL state. Mirrors the canonical core
  * block kind in `packages/core/src/views/blocks.ts`.
  */
-export type VideoBlock = {
-  kind: "video";
-  id: string;
-  url: string;
-  caption?: string;
-};
+export type VideoBlock = BlockOfKind<"video">;
 
 /**
  * Inline audio player from a URL. Same `url: ""` empty-state convention as
@@ -365,11 +310,7 @@ type AudioBlock = {
  * Mirrors the canonical core block kind being added in
  * `packages/core/src/views/blocks.ts`.
  */
-export type ChildPageBlock = {
-  kind: "child_page";
-  id: string;
-  childPageId: string;
-};
+export type ChildPageBlock = BlockOfKind<"child_page">;
 
 /**
  * Authoring-only directive carrying a blueprint section's extraction
@@ -377,19 +318,7 @@ export type ChildPageBlock = {
  * appears in blueprint templates, never a normal page. Mirrors the canonical
  * core `ExtractionSlotBlock` in `packages/core/src/views/blocks.ts`.
  */
-export type ExtractionSlotBlock = {
-  kind: "extraction_slot";
-  id: string;
-  instruction: string;
-  outputType?: "prose" | "list" | "table";
-  /** Contract v2 (typed fields) — all optional; absent means a markdown field
-   *  keyed by the slugified preceding heading. Mirrors the core schema. */
-  fieldKey?: string;
-  fieldType?: "markdown" | "string" | "number" | "date" | "boolean" | "enum" | "entityRef";
-  options?: string[];
-  entityKind?: "company" | "contact" | "deal" | "task";
-  required?: boolean;
-};
+export type ExtractionSlotBlock = BlockOfKind<"extraction_slot">;
 
 export type Block =
   | TextBlock
