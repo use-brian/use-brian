@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { unstable_doesMiddlewareMatch, unstable_getResponseFromNextConfig } from 'next/experimental/testing/server'
+import nextConfig from '../../../../../next.config'
+import { config, proxy } from '@/proxy'
 import { GET, POST } from './route'
 
 const fetchMock = vi.fn()
@@ -17,6 +20,20 @@ function logoutRequest(form = false) {
 }
 
 describe('[COMP:app/outpost-auth] logout intent', () => {
+  it.each([
+    ['/logout?next=%2Finvite', 'same-origin', "'self' https://app.portal.example"],
+    ['/login/verify?token=example', 'no-referrer', "'self'"],
+    ['/invite', 'no-referrer', "'self'"],
+  ])('serves the document policies for %s', async (path, policy, formAction) => {
+    vi.stubEnv('AUTHED_APP_URL', 'https://app.portal.example')
+    const url = `http://localhost:3005${path}`
+    const response = unstable_doesMiddlewareMatch({ config, nextConfig, url })
+      ? proxy()
+      : await unstable_getResponseFromNextConfig({ url, nextConfig })
+    expect(response.headers.get('referrer-policy')).toBe(policy)
+    expect(response.headers.get('content-security-policy')).toBe(`frame-ancestors 'none'; base-uri 'self'; form-action ${formAction}`)
+  })
+
   it('GET asks for confirmation without clearing cookies', () => {
     const response = GET(new Request('http://localhost:3005/api/auth/logout?next=http%3A%2F%2Flocalhost%3A3003%2Fw%2Fone'))
     expect(new URL(response.headers.get('location')!).pathname).toBe('/logout')
@@ -95,10 +112,13 @@ describe('[COMP:app/outpost-auth] logout intent', () => {
     expect(response.headers.get('set-cookie')).toBeNull()
   })
 
-  it('rejects cross-site logout POSTs', async () => {
+  it.each([
+    ['https://other.example', 'cross-site'],
+    ['null', 'same-origin'],
+  ])('rejects logout POSTs with Origin %s', async (origin, site) => {
     const response = await POST(new Request('http://localhost:3005/api/auth/logout', {
       method: 'POST',
-      headers: { Origin: 'https://evil.example', 'Sec-Fetch-Site': 'cross-site' },
+      headers: { Origin: origin, 'Sec-Fetch-Site': site },
     }))
     expect(response.status).toBe(403)
     expect(response.headers.get('set-cookie')).toBeNull()

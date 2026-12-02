@@ -19,6 +19,11 @@ identify which trigger occurred on the reported host.
 
 - Logout GET remains non-mutating. Confirmation POST retains origin/fetch-site
   checks and return-origin validation.
+- The `/logout` confirmation page uses `Referrer-Policy: same-origin` so
+  the browser includes the portal origin on its native form POST. Other portal
+  pages keep `no-referrer`, including magic-link and invitation pages. The
+  confirmation page's form policy allows the portal and the configured app
+  origin so the browser can follow the successful POST's redirect.
 - The portal sends its HttpOnly refresh token to `POST /auth/logout` before
   expiring host-only and shared-domain access, refresh, and user cookies.
 - The API verifies the refresh JWT and revokes its owned session idempotently.
