@@ -2,7 +2,7 @@
 // Called only after execution-sql.ts authenticates each immutable source.
 type PublicationPrefix = '' | `${'a' | 'c'}${number}_`
 
-export function publicationCatalogOrderingExecutionSql(sql: string, prefix: PublicationPrefix = ''): string {
+function orderedCatalogSql(sql: string, prefix: PublicationPrefix): string {
   type Part = string | { slot: { kind: string; template: unknown } }
   const template = (parts: Part[], index: number) => {
     const part = parts[index]
@@ -91,14 +91,25 @@ END $catalog_order$;
   // declared pre-installer table snapshot outside a catalogLiteral body slot.
   if (snapshotCall) sql = sql.replace(snapshotCall,
     snapshotCall.replace(`${prefix}publication_json(`, `${prefix}publication_ordered_catalog(`))
-  if (prefix.startsWith('a')) {
-    // Several later migrations reuse a8314_. Keep the new temporary renderer in
-    // the source-owned cleanup roster, just like the original compiler helpers.
-    const cleanup = `p.proname=ANY(ARRAY['${prefix}publication_default_profile_boolean_false'`
-    if (sql.split(cleanup).length !== 2) throw new Error('publication: catalog ordering cleanup boundary changed')
-    sql = sql.replace(cleanup, cleanup.replace('ARRAY[', `ARRAY['${prefix}publication_ordered_catalog',`))
-  }
   return sql
+}
+
+function orderedCatalogCleanup(sql: string, prefix: PublicationPrefix): string {
+  // Include the temporary renderer alongside the compiler that owns it.
+  const anchor = `p.proname=ANY(ARRAY['${prefix}publication_default_profile_boolean_false'`
+  if (sql.split(anchor).length !== 2) throw new Error('publication: catalog ordering cleanup boundary changed')
+  return sql.replace(anchor, anchor.replace('ARRAY[', `ARRAY['${prefix}publication_ordered_catalog',`))
+}
+
+export function publicationCatalogOrderingExecutionSql(sql: string, prefix: PublicationPrefix = ''): string {
+  const ordered = orderedCatalogSql(sql, prefix)
+  return prefix.startsWith('a') ? orderedCatalogCleanup(ordered, prefix) : ordered
+}
+
+/** The independent release verifier keeps its historical SQL and cleanup in separate queries. */
+export function publicationCatalogVerificationSql(source: { sql: string; cleanup: string }) {
+  const prefix = 'a8314_'
+  return { sql: orderedCatalogSql(source.sql, prefix), cleanup: orderedCatalogCleanup(source.cleanup, prefix) }
 }
 
 // Reviewed copies of the conversion compiler. Each still renders the original

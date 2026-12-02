@@ -2,6 +2,7 @@ import pg from 'pg'
 import { performance } from 'node:perf_hooks'
 
 /** [COMP:api/migration-diagnostics] Metadata-only observation, never migration authority. */
+export const migrationLockKeySql = "pg_catalog.hashtextextended('use-brian:migrations', 0)"
 type MigrationPhase = 'migration_lock' | 'ledger' | 'recovery' | 'prepare' | 'apply'
 type Phase = { phase: MigrationPhase; file?: string; started: number }
 type Blocker = { pid: number; state: string | null; transactionAgeMs: number | null }
@@ -86,14 +87,24 @@ export class MigrationDiagnostics {
     if (!phase) return
     try {
       const observer = await this.connection()
+      // Between the migrate connection's lock probes it is idle, so
+      // pg_blocking_pids would be empty even while another installer owns the
+      // key. pg_locks exposes a bigint advisory key as two unsigned OIDs.
+      const blockerPids = phase.phase === 'migration_lock' ? `ARRAY(
+        SELECT l.pid FROM pg_catalog.pg_locks l WHERE l.locktype='advisory'
+          AND l.database=a.datid AND l.objsubid=1 AND l.granted AND l.pid<>a.pid
+          AND l.classid=((${migrationLockKeySql} >> 32) & 4294967295)::oid
+          AND l.objid=(${migrationLockKeySql} & 4294967295)::oid ORDER BY l.pid
+      )` : 'pg_catalog.pg_blocking_pids(a.pid)'
       const { rows } = await observer.query<Observation>(`SELECT a.state,
         a.wait_event_type AS "waitEventType",a.wait_event AS "waitEvent",
-        pg_blocking_pids(a.pid) AS "blockerPids",
+        blocking.pids AS "blockerPids",
         (SELECT jsonb_agg(jsonb_build_object('pid',b.pid,'state',b.state,
           'transactionAgeMs',CASE WHEN b.xact_start IS NULL THEN NULL ELSE
             greatest(0,floor(extract(epoch FROM (clock_timestamp()-b.xact_start))*1000)) END)
-          ORDER BY b.pid) FROM pg_stat_activity b WHERE b.pid=ANY(pg_blocking_pids(a.pid))) AS blockers
-        FROM pg_stat_activity a WHERE a.pid=$1 AND a.datname=current_database()`, [this.backendPid])
+          ORDER BY b.pid) FROM pg_catalog.pg_stat_activity b WHERE b.pid=ANY(blocking.pids)) AS blockers
+        FROM pg_catalog.pg_stat_activity a CROSS JOIN LATERAL (SELECT ${blockerPids} AS pids) blocking
+        WHERE a.pid=$1 AND a.datname=current_database()`, [this.backendPid])
       if (this.stopped || this.active !== phase) return
       this.emit({ event: rows.length ? 'migration_progress' : 'migration_observation_unavailable',
         phase: phase.phase, file: phase.file, elapsedMs: Math.round(performance.now() - phase.started),

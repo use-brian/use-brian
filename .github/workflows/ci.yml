@@ -534,6 +534,12 @@ jobs:
       - name: Restore database test dependencies
         run: tar -xzf "$RUNNER_TEMP/database-test-dependencies.tgz"
 
+      - name: Compare fresh PostgreSQL installation with historical replay
+        if: needs.ci-scope.outputs.historical == 'true' && matrix.shard == 4
+        env:
+          BRIAN_TEST_PG_BIN: /usr/lib/postgresql/18/bin
+        run: node --test scripts/__tests__/fresh-baseline.integration.test.mjs
+
       - *isolation-acceptance
       - *isolation-receipt
 

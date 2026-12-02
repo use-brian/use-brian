@@ -15,25 +15,32 @@ vi.mock('node:fs/promises', async (original) => ({
 import { nativePageCompletionRecoverySql } from '../migration-recovery.js'
 import { runMigrations } from '../migrate.js'
 
+function reply(sql: string) {
+  if (sql.includes('pg_backend_pid()')) return { rows: [{ pid: 123 }] }
+  if (sql.includes('pg_try_advisory_lock')) return { rows: [{ acquired: true }] }
+  if (sql.includes("to_regclass('public._migrations') IS NOT NULL AS present")) return { rows: [{ present: true }] }
+  return { rows: [] }
+}
+
 describe('[COMP:api/migration-recovery] serialized migration recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     db.connect.mockResolvedValue(undefined)
     db.end.mockResolvedValue(undefined)
-    db.query.mockImplementation(async (sql: string) => ({ rows: sql.includes('pg_backend_pid()') ? [{ pid: 123 }] : [] }))
+    db.query.mockImplementation(async (sql: string) => reply(sql))
   })
 
   it('waits for the migration lock before reading or recovering the ledger', async () => {
-    let release!: () => void
+    let held = true
     db.query.mockImplementation(async (sql: string) => {
-      if (sql.includes('pg_advisory_lock')) await new Promise<void>(resolve => { release = resolve })
-      return { rows: sql.includes('pg_backend_pid()') ? [{ pid: 123 }] : [] }
+      if (held && sql.includes('pg_try_advisory_lock')) return { rows: [{ acquired: false }] }
+      return reply(sql)
     })
     const running = runMigrations({ databaseUrl: 'postgresql://fixture@localhost/fixture' })
-    await vi.waitFor(() => expect(db.query).toHaveBeenCalledTimes(2))
-    expect(db.query.mock.calls[1][0]).toContain("pg_advisory_lock(hashtextextended('use-brian:migrations', 0))")
+    await vi.waitFor(() => expect(db.query.mock.calls.filter(([sql]) => String(sql).includes('pg_try_advisory_lock')).length).toBeGreaterThanOrEqual(2))
+    expect(db.query.mock.calls[1][0]).toContain("pg_try_advisory_lock(pg_catalog.hashtextextended('use-brian:migrations', 0))")
     expect(db.query.mock.calls.some(([sql]) => String(sql).includes('_migrations'))).toBe(false)
-    release()
+    held = false
     await running
     const calls = db.query.mock.calls.map(([sql]) => String(sql))
     const recovery = calls.findIndex(sql => sql.startsWith('DO $recover_page_completion$'))
@@ -46,7 +53,7 @@ describe('[COMP:api/migration-recovery] serialized migration recovery', () => {
   it('closes the lock-owning session and never continues after failed authentication', async () => {
     db.query.mockImplementation(async (sql: string) => {
       if (sql.startsWith('DO $recover_page_completion$')) throw new Error('canonical successor changed')
-      return { rows: sql.includes('pg_backend_pid()') ? [{ pid: 123 }] : [] }
+      return reply(sql)
     })
     await expect(runMigrations({ databaseUrl: 'postgresql://fixture@localhost/fixture' })).rejects.toThrow('canonical successor changed')
     expect(db.end).toHaveBeenCalledOnce()
@@ -57,7 +64,7 @@ describe('[COMP:api/migration-recovery] serialized migration recovery', () => {
     const original = Object.assign(new Error('canonical successor changed'), { code: '55000' })
     db.query.mockImplementation(async (sql: string) => {
       if (sql.startsWith('DO $recover_page_completion$')) throw original
-      return { rows: sql.includes('pg_backend_pid()') ? [{ pid: 123 }] : [] }
+      return reply(sql)
     })
     db.end.mockRejectedValueOnce(new Error('connection cleanup failed'))
     await expect(runMigrations({ databaseUrl: 'postgresql://fixture@localhost/fixture' })).rejects.toBe(original)

@@ -88,6 +88,11 @@ COPY --from=build /app/packages/doc-model/dist ./packages/doc-model/dist
 COPY --from=build /app/apps/api/dist ./apps/api/dist
 COPY packages/api/scripts ./packages/api/scripts
 COPY packages/api/migrations ./packages/api/migrations
+# The standalone migration CLI resolves the same helper paths as a source checkout.
+RUN --network=none cd packages/api \
+    && mkdir -p src \
+    && ln -s ../dist/migrations src/migrations \
+    && node --import tsx --input-type=module -e "await import('./scripts/migrate.ts')"
 
 RUN install -d -o node -g node /data /data/files
 

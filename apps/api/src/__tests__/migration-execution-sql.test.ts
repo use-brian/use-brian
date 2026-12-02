@@ -96,16 +96,50 @@ test('[COMP:api/migration-execution-sql] repins the identical catalog, including
 test('[COMP:api/migration-execution-sql] refuses unknown consumers outside public and preserves the catalog on rollback', async () => {
   const { db, old } = await fixture()
   try {
-    await db.exec(`CREATE SCHEMA unexpected; CREATE FUNCTION unexpected.consumer() RETURNS text LANGUAGE sql AS ${literal(`SELECT '${old.fingerprint}'`)};`)
-    const before = await catalog(db)
-    for (const sql of [original, optimized]) {
-      await db.exec('SAVEPOINT refusal')
-      await assert.rejects(db.exec(sql), /unauthenticated_pin_consumer/)
-      await db.exec('ROLLBACK TO SAVEPOINT refusal')
-      assert.deepEqual(await catalog(db), before)
-      assert.equal((await db.query<{ candidate: string | null }>("SELECT to_regclass('pg_temp.migration_pin_candidates') AS candidate")).rows[0].candidate, null)
+    await db.exec('CREATE SCHEMA unexpected')
+    const quotedBody = (await db.query<{ value: string }>('SELECT quote_literal($1) AS value', [old.body])).rows[0].value
+    // A hash can occur inside a longer literal or comment; a quoted body can
+    // appear without an accompanying hash. Every such caller must be found.
+    for (const consumer of [`SELECT 'a${old.fingerprint}f'`, `SELECT 'ok' /* ${old.hash} */`, `SELECT ${quotedBody}`]) {
+      await db.exec(`CREATE OR REPLACE FUNCTION unexpected.consumer() RETURNS text LANGUAGE sql AS ${literal(consumer)};`)
+      const before = await catalog(db)
+      for (const sql of [original, optimized]) {
+        await db.exec('SAVEPOINT refusal')
+        await assert.rejects(db.exec(sql), /unauthenticated_pin_consumer/)
+        await db.exec('ROLLBACK TO SAVEPOINT refusal')
+        assert.deepEqual(await catalog(db), before)
+        assert.equal((await db.query<{ candidate: string | null }>("SELECT to_regclass('pg_temp.migration_pin_candidates') AS candidate")).rows[0].candidate, null)
+      }
     }
   } finally { await db.exec('ROLLBACK'); await db.close() }
+})
+
+test('[COMP:api/migration-execution-sql] 8269 detects a fingerprint-only caller of a later retirement target', async () => {
+  const name = '8269_canonical_conversation_publication.sql'
+  const raw = await readFile(new URL(name, migrations), 'utf8')
+  const retire = (sql: string) => sql.match(/^DO \$retire\$[\s\S]*?END \$retire\$;/m)![0]
+  const list = retire(raw).match(/FOREACH routine IN ARRAY ARRAY\[(.*?)\]::text\[\] LOOP/)![1]
+  const routines = [...list.matchAll(/'([^']+)'/g)].map(match => match[1])
+  const target = routines.at(-1)!
+  const db = new PGlite()
+  try {
+    await db.exec(`CREATE ROLE migration_owner NOSUPERUSER NOBYPASSRLS;
+      GRANT CREATE,USAGE ON SCHEMA public TO migration_owner; SET ROLE migration_owner; BEGIN;`)
+    for (const signature of routines) {
+      await db.exec(`CREATE FUNCTION public.${signature} RETURNS text LANGUAGE sql AS 'SELECT ''old''';`)
+    }
+    const pin = (await db.query<{ value: string }>(`SELECT encode(sha256(convert_to(to_jsonb(p)::text,'UTF8')),'hex') AS value
+      FROM pg_proc p WHERE p.oid=$1::regprocedure`, [target])).rows[0].value
+    for (const block of [retire(raw), retire(toMigrationExecutionSql(raw, name))]) {
+      await db.exec('SAVEPOINT empty_scan')
+      await db.exec(block)
+      assert.equal((await db.query<{ target: string | null }>('SELECT to_regprocedure($1)::text AS target', [target])).rows[0].target, null)
+      await db.exec('ROLLBACK TO SAVEPOINT empty_scan')
+      await db.exec(`SAVEPOINT pinned_scan; CREATE FUNCTION public.still_used() RETURNS text LANGUAGE sql AS ${literal(`SELECT 'x${pin}x'`)};`)
+      await assert.rejects(db.exec(block), { message: 'conversation_retirement_has_consumer: ' + target, detail: 'still_used()' })
+      await db.exec('ROLLBACK TO SAVEPOINT pinned_scan')
+    }
+  } finally { await db.close() }
 })
 
 test('[COMP:api/migration-execution-sql] authenticates every adapted immutable source and leaves other migrations alone', async () => {

@@ -18,6 +18,16 @@ Model requests go only to the backend you configure. Connectors and upgraded
 search providers make outbound calls only when you turn them on. Your local
 database and files are never moved to a Brian-hosted service.
 
+### First PostgreSQL startup
+
+On an empty PostgreSQL 18 database prepared with Brian’s ordinary owner,
+`app_user`, `pg_trgm` and `vector`, the OSS migration command automatically
+loads a versioned baseline. The schema, initial data and covered migration
+filenames commit together. You can rerun the same command after an interruption.
+The installer logs `[migration] baseline through=...` when it takes this path.
+Existing databases resume from their migration ledger. Custom database setups
+and embedded PGLite use the historical migration path.
+
 ### Local Outpost authentication
 
 The local launcher defaults to the single-user OSS edition. Set

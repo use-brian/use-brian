@@ -62,6 +62,20 @@ const reviewed: Readonly<Record<string, readonly [string, number]>> = {
 const callers = 'FOR caller IN SELECT p.oid,p.prosrc FROM pg_proc p'
 const update = 'EXECUTE replace(pg_get_functiondef(caller.oid),caller.prosrc,body);'
 
+/** 8269 compares each retiring function's complete catalog fingerprint against
+ * every possible caller. The target record is fixed throughout that scan. */
+function retirementFingerprintSql(sql: string): string {
+  const header = 'DO $retire$ DECLARE routine text;target pg_proc;'
+  const select = "SELECT * INTO STRICT target FROM pg_proc WHERE oid=to_regprocedure('public.'||routine);"
+  const fingerprint = "encode(sha256(convert_to(to_jsonb(target)::text,'UTF8')),'hex')"
+  if (sql.split(header).length !== 2 || sql.split(select).length !== 2 || sql.split(fingerprint).length !== 3) {
+    throw new Error('8269: unexpected retirement fingerprint checks')
+  }
+  return sql.replaceAll(fingerprint, 'retiring_fingerprint')
+    .replace(header, `${header}retiring_fingerprint text;`)
+    .replace(select, `${select}\n  retiring_fingerprint:=${fingerprint};`)
+}
+
 /** System-first lookup must not choose the creation schema for an app helper. */
 function privatePagePredicateNamespace(sql: string): string {
   for (const prefix of ['CREATE FUNCTION ', 'REVOKE ALL ON FUNCTION ']) {
@@ -166,7 +180,7 @@ export function toMigrationExecutionSql(sql: string, file: string): string {
     // snapshot until 8269 itself revokes it and repins its callers atomically.
     const anchor = "(expected->>'appExecute')::boolean OR legacy_app_default"
     if (sql.split(anchor).length !== 2) throw new Error('8269: private prerequisite ACL check changed')
-    return sql.replace(anchor, `${anchor} OR (
+    return retirementFingerprintSql(sql).replace(anchor, `${anchor} OR (
        expected->>'signature'='read_native_session_query_cohort_nodes(uuid,jsonb)'
        AND EXISTS (SELECT 1 FROM public._migrations WHERE name='81110_legacy_function_execute_privileges.sql')
        AND NOT EXISTS (SELECT 1 FROM pg_default_acl WHERE defaclrole=owner_id
@@ -208,18 +222,15 @@ export function toMigrationExecutionSql(sql: string, file: string): string {
     let body = block.replace(callers,
       'FOR caller IN SELECT p.oid,p.prosrc FROM pg_temp.migration_pin_candidates p')
     body = body.replace(update, `${update} UPDATE pg_temp.migration_pin_candidates SET prosrc=body WHERE oid=caller.oid;`)
-    // Retain the exact quoted-body predicate behind an indexable necessary filter.
+    // A quoted body must fit in its caller. Checking the TOAST byte length
+    // first avoids fetching shorter bodies while retaining every literal match.
     body = body.replaceAll('position(previous.quoted_body IN p.prosrc)>0',
-      "(p.prosrc LIKE '%'||replace(replace(replace(previous.quoted_body,chr(92),chr(92)||chr(92)),'%',chr(92)||'%'),'_',chr(92)||'_')||'%' AND position(previous.quoted_body IN p.prosrc)>0)")
-    for (const field of ['fingerprint', 'body_hash']) {
-      body = body.replaceAll(`position(previous.${field} IN p.prosrc)>0`, `p.prosrc LIKE '%'||previous.${field}||'%'`)
-    }
+      '(octet_length(p.prosrc)>=octet_length(previous.quoted_body) AND position(previous.quoted_body IN p.prosrc)>0)')
     return `CREATE TEMP TABLE pg_temp.migration_pin_candidates (
       oid oid PRIMARY KEY, pronamespace oid, prokind "char", prosrc text
     ) ON COMMIT DROP;
     ALTER TABLE pg_temp.migration_pin_candidates ALTER COLUMN prosrc SET STORAGE EXTERNAL;
     INSERT INTO pg_temp.migration_pin_candidates SELECT oid,pronamespace,prokind,prosrc||'' FROM pg_catalog.pg_proc;
-    CREATE INDEX ON pg_temp.migration_pin_candidates USING gin (prosrc public.gin_trgm_ops);
     DO ${tag}${body}${tag};
     DROP TABLE pg_temp.migration_pin_candidates;`
   })
