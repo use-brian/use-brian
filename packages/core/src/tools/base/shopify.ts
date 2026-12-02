@@ -479,38 +479,74 @@ export type ShopifyFileBytesReader = (
   | { error: string; notFound?: boolean }
 >
 
+type ShopifyToolSpec<S extends z.ZodType> = Pick<Tool<S>, 'name' | 'description' | 'inputSchema' | 'execute' | 'timeoutMs'> & {
+  errorContext?: (input: z.infer<S>) => { target?: string; discoveryTool: string }
+}
+
+function shopifyToolBuilder(mode: 'read' | 'write') {
+  const mutating = mode === 'write'
+  return function define<S extends z.ZodType>({ execute, errorContext, ...spec }: ShopifyToolSpec<S>): Tool<S> {
+    return buildTool({
+      timeoutMs: 15_000,
+      ...spec,
+      isConcurrencySafe: !mutating,
+      isReadOnly: !mutating,
+      requiresConfirmation: mutating,
+      async execute(input, context) {
+        try {
+          return await execute(input, context)
+        } catch (err) {
+          return connectorError({ provider: 'Shopify', tool: spec.name, mutating, ...errorContext?.(input), err })
+        }
+      },
+    })
+  }
+}
+
+const shopifyRead = shopifyToolBuilder('read')
+const shopifyWrite = shopifyToolBuilder('write')
+
+const productContext = ({ productId }: { productId: string }) => ({
+  target: `product \`${productId}\``, discoveryTool: 'shopifyListProducts',
+})
+const orderContext = ({ orderId }: { orderId: string }) => ({
+  target: `order \`${orderId}\``, discoveryTool: 'shopifyListOrders',
+})
+const customerContext = ({ customerId }: { customerId: string }) => ({
+  target: `customer \`${customerId}\``, discoveryTool: 'shopifySearchCustomers',
+})
+const draftOrderContext = ({ draftOrderId }: { draftOrderId: string }) => ({
+  target: `draft order \`${draftOrderId}\``, discoveryTool: 'shopifyListDraftOrders',
+})
+const themeContext = ({ themeId }: { themeId?: string }) => ({
+  target: themeId ? `theme \`${themeId}\`` : undefined, discoveryTool: 'shopifyListThemes',
+})
+
 export function createShopifyTools(
   api: ShopifyApi,
   opts?: { readFileBytes?: ShopifyFileBytesReader },
 ): Tool[] {
-  const getShop = buildTool({
+  const getShop = shopifyRead({
     name: 'shopifyGetShop',
     description:
       'Get the connected Shopify store: name, myshopify domain, primary domain, plan, currency, and timezone. ' +
       'Cheap connection sanity check.',
     inputSchema: z.object({}),
-    isConcurrencySafe: true,
-    isReadOnly: true,
     timeoutMs: 10_000,
-
     async execute() {
-      try {
-        const s = ((await api.getShop()) ?? {}) as Json
-        return { data: {
-          name: str(s, 'name'),
-          myshopify_domain: str(s, 'myshopifyDomain'),
-          primary_domain: str(obj(s, 'primaryDomain'), 'host'),
-          currency: str(s, 'currencyCode'),
-          timezone: str(s, 'ianaTimezone'),
-          plan: str(obj(s, 'plan'), 'displayName'),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyGetShop', err })
-      }
+      const s = ((await api.getShop()) ?? {}) as Json
+      return { data: {
+        name: str(s, 'name'),
+        myshopify_domain: str(s, 'myshopifyDomain'),
+        primary_domain: str(obj(s, 'primaryDomain'), 'host'),
+        currency: str(s, 'currencyCode'),
+        timezone: str(s, 'ianaTimezone'),
+        plan: str(obj(s, 'plan'), 'displayName'),
+      } }
     },
   })
 
-  const listProducts = buildTool({
+  const listProducts = shopifyRead({
     name: 'shopifyListProducts',
     description:
       'Search and list products in the Shopify store. Supports Shopify search query syntax via `query` ' +
@@ -521,22 +557,14 @@ export function createShopifyTools(
       first: z.number().optional().describe('Rows per page (default 10, max 50).'),
       cursor: z.string().optional().describe('Pagination cursor (`end_cursor` from the previous page).'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
-
     async execute(input) {
-      try {
-        const first = Math.min(input.first ?? 10, 50)
-        const data = await api.listProducts({ ...input, first })
-        return { data: projectConnection(data, first, productRow) }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyListProducts', err })
-      }
+      const first = Math.min(input.first ?? 10, 50)
+      const data = await api.listProducts({ ...input, first })
+      return { data: projectConnection(data, first, productRow) }
     },
   })
 
-  const getProduct = buildTool({
+  const getProduct = shopifyRead({
     name: 'shopifyGetProduct',
     description:
       'Get a Shopify product by id, including description, SEO fields, and variants with SKU, price, and ' +
@@ -547,36 +575,29 @@ export function createShopifyTools(
     inputSchema: z.object({
       productId: z.string().describe('Product id (numeric or GID).'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
-
+    errorContext: productContext,
     async execute(input) {
-      try {
-        const p = ((await api.getProduct(input.productId)) ?? {}) as Json
-        if (!p.id) return { data: `Shopify has no product \`${input.productId}\` in this store. Either the id is wrong (pass the numeric id or the \`gid://shopify/Product/…\` GID) or the product was deleted. Call \`shopifyListProducts\` (with a title \`query\`) to get a current id; retrying this exact id will keep failing.`, isError: true }
-        return { data: {
-          ...productRow(p),
-          description: str(p, 'description'),
-          url: str(p, 'onlineStoreUrl'),
-          // Which page layout this product uses. Absent until 2026-08-10, and
-          // its absence was load-bearing: "make one like that page" is the
-          // common ask, and nothing could answer WHICH template that page
-          // uses, so every route led to creating a new one instead of reusing.
-          // null means the theme default.
-          template_suffix: str(p, 'templateSuffix') ?? null,
-          seo_title: str(obj(p, 'seo'), 'title'),
-          seo_description: str(obj(p, 'seo'), 'description'),
-          created_at: str(p, 'createdAt'),
-          variants: connRows((p.variants ?? {}) as Json).map(variantRow),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyGetProduct', target: `product \`${input.productId}\``, discoveryTool: 'shopifyListProducts', err })
-      }
+      const p = ((await api.getProduct(input.productId)) ?? {}) as Json
+      if (!p.id) return { data: `Shopify has no product \`${input.productId}\` in this store. Either the id is wrong (pass the numeric id or the \`gid://shopify/Product/…\` GID) or the product was deleted. Call \`shopifyListProducts\` (with a title \`query\`) to get a current id; retrying this exact id will keep failing.`, isError: true }
+      return { data: {
+        ...productRow(p),
+        description: str(p, 'description'),
+        url: str(p, 'onlineStoreUrl'),
+        // Which page layout this product uses. Absent until 2026-08-10, and
+        // its absence was load-bearing: "make one like that page" is the
+        // common ask, and nothing could answer WHICH template that page
+        // uses, so every route led to creating a new one instead of reusing.
+        // null means the theme default.
+        template_suffix: str(p, 'templateSuffix') ?? null,
+        seo_title: str(obj(p, 'seo'), 'title'),
+        seo_description: str(obj(p, 'seo'), 'description'),
+        created_at: str(p, 'createdAt'),
+        variants: connRows((p.variants ?? {}) as Json).map(variantRow),
+      } }
     },
   })
 
-  const listOrders = buildTool({
+  const listOrders = shopifyRead({
     name: 'shopifyListOrders',
     description:
       'List Shopify orders, newest first. Supports Shopify search query syntax via `query` ' +
@@ -588,22 +609,14 @@ export function createShopifyTools(
       first: z.number().optional().describe('Rows per page (default 10, max 50).'),
       cursor: z.string().optional().describe('Pagination cursor (`end_cursor` from the previous page).'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
-
     async execute(input) {
-      try {
-        const first = Math.min(input.first ?? 10, 50)
-        const data = await api.listOrders({ ...input, first })
-        return { data: projectConnection(data, first, orderRow) }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyListOrders', err })
-      }
+      const first = Math.min(input.first ?? 10, 50)
+      const data = await api.listOrders({ ...input, first })
+      return { data: projectConnection(data, first, orderRow) }
     },
   })
 
-  const getOrder = buildTool({
+  const getOrder = shopifyRead({
     name: 'shopifyGetOrder',
     description:
       'Get a Shopify order by id: line items, customer, shipping address, fulfillment status with tracking ' +
@@ -612,49 +625,42 @@ export function createShopifyTools(
     inputSchema: z.object({
       orderId: z.string().describe('Order id (numeric or GID) — not the #1234 order number.'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
-
+    errorContext: orderContext,
     async execute(input) {
-      try {
-        const o = ((await api.getOrder(input.orderId)) ?? {}) as Json
-        if (!o.id) return { data: `Shopify has no order \`${input.orderId}\` in this store. Either the id is wrong (pass the numeric id or the \`gid://shopify/Order/…\` GID — an order NAME like \`#1001\` is not an id) or the order was deleted. Call \`shopifyListOrders\` (\`query: "name:#1001"\`) to get a current id; retrying this exact id will keep failing.`, isError: true }
-        return { data: {
-          ...orderRow(o),
-          email: str(o, 'email'),
-          phone: str(o, 'phone'),
-          note: str(o, 'note'),
-          tags: o.tags,
-          cancelled_at: str(o, 'cancelledAt'),
-          subtotal: money(o, 'subtotalPriceSet'),
-          shipping: money(o, 'totalShippingPriceSet'),
-          tax: money(o, 'totalTaxSet'),
-          shipping_address: obj(o, 'shippingAddress'),
-          line_items: connRows((o.lineItems ?? {}) as Json).map((li) => ({
-            title: str(li, 'title'),
-            quantity: num(li, 'quantity'),
-            sku: str(li, 'sku'),
-            unit_price: money(li, 'discountedUnitPriceSet'),
+      const o = ((await api.getOrder(input.orderId)) ?? {}) as Json
+      if (!o.id) return { data: `Shopify has no order \`${input.orderId}\` in this store. Either the id is wrong (pass the numeric id or the \`gid://shopify/Order/…\` GID — an order NAME like \`#1001\` is not an id) or the order was deleted. Call \`shopifyListOrders\` (\`query: "name:#1001"\`) to get a current id; retrying this exact id will keep failing.`, isError: true }
+      return { data: {
+        ...orderRow(o),
+        email: str(o, 'email'),
+        phone: str(o, 'phone'),
+        note: str(o, 'note'),
+        tags: o.tags,
+        cancelled_at: str(o, 'cancelledAt'),
+        subtotal: money(o, 'subtotalPriceSet'),
+        shipping: money(o, 'totalShippingPriceSet'),
+        tax: money(o, 'totalTaxSet'),
+        shipping_address: obj(o, 'shippingAddress'),
+        line_items: connRows((o.lineItems ?? {}) as Json).map((li) => ({
+          title: str(li, 'title'),
+          quantity: num(li, 'quantity'),
+          sku: str(li, 'sku'),
+          unit_price: money(li, 'discountedUnitPriceSet'),
+        })),
+        fulfillments: asRows(o.fulfillments).map((f) => ({
+          status: str(f, 'status'),
+          created_at: str(f, 'createdAt'),
+          tracking: asRows(f.trackingInfo).map((t) => ({
+            number: str(t, 'number'),
+            url: str(t, 'url'),
+            company: str(t, 'company'),
           })),
-          fulfillments: asRows(o.fulfillments).map((f) => ({
-            status: str(f, 'status'),
-            created_at: str(f, 'createdAt'),
-            tracking: asRows(f.trackingInfo).map((t) => ({
-              number: str(t, 'number'),
-              url: str(t, 'url'),
-              company: str(t, 'company'),
-            })),
-          })),
-          risk: str(obj(o, 'risk'), 'recommendation'),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyGetOrder', target: `order \`${input.orderId}\``, discoveryTool: 'shopifyListOrders', err })
-      }
+        })),
+        risk: str(obj(o, 'risk'), 'recommendation'),
+      } }
     },
   })
 
-  const searchCustomers = buildTool({
+  const searchCustomers = shopifyRead({
     name: 'shopifySearchCustomers',
     description:
       'Search Shopify customers by email, name, phone, or tag using Shopify query syntax ' +
@@ -665,22 +671,14 @@ export function createShopifyTools(
       first: z.number().optional().describe('Rows per page (default 10, max 50).'),
       cursor: z.string().optional().describe('Pagination cursor (`end_cursor` from the previous page).'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
-
     async execute(input) {
-      try {
-        const first = Math.min(input.first ?? 10, 50)
-        const data = await api.searchCustomers({ ...input, first })
-        return { data: projectConnection(data, first, customerRow) }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifySearchCustomers', err })
-      }
+      const first = Math.min(input.first ?? 10, 50)
+      const data = await api.searchCustomers({ ...input, first })
+      return { data: projectConnection(data, first, customerRow) }
     },
   })
 
-  const getCustomer = buildTool({
+  const getCustomer = shopifyRead({
     name: 'shopifyGetCustomer',
     description:
       'Get a Shopify customer by id: contact details, note, tags, order count, total spent, and last order. ' +
@@ -688,29 +686,22 @@ export function createShopifyTools(
     inputSchema: z.object({
       customerId: z.string().describe('Customer id (numeric or GID).'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
-
+    errorContext: customerContext,
     async execute(input) {
-      try {
-        const c = ((await api.getCustomer(input.customerId)) ?? {}) as Json
-        if (!c.id) return { data: `Shopify has no customer \`${input.customerId}\` in this store. Either the id is wrong (pass the numeric id or the \`gid://shopify/Customer/…\` GID) or the customer was deleted. Call \`shopifySearchCustomers\` (by email or name) to get a current id; retrying this exact id will keep failing.`, isError: true }
-        const lastOrder = obj(c, 'lastOrder')
-        return { data: {
-          ...customerRow(c),
-          first_name: str(c, 'firstName'),
-          last_name: str(c, 'lastName'),
-          note: str(c, 'note'),
-          verified_email: bool(c, 'verifiedEmail'),
-          location: obj(c, 'defaultAddress'),
-          last_order: lastOrder
-            ? { id: str(lastOrder, 'id'), name: str(lastOrder, 'name'), created_at: str(lastOrder, 'createdAt') }
-            : undefined,
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyGetCustomer', target: `customer \`${input.customerId}\``, discoveryTool: 'shopifySearchCustomers', err })
-      }
+      const c = ((await api.getCustomer(input.customerId)) ?? {}) as Json
+      if (!c.id) return { data: `Shopify has no customer \`${input.customerId}\` in this store. Either the id is wrong (pass the numeric id or the \`gid://shopify/Customer/…\` GID) or the customer was deleted. Call \`shopifySearchCustomers\` (by email or name) to get a current id; retrying this exact id will keep failing.`, isError: true }
+      const lastOrder = obj(c, 'lastOrder')
+      return { data: {
+        ...customerRow(c),
+        first_name: str(c, 'firstName'),
+        last_name: str(c, 'lastName'),
+        note: str(c, 'note'),
+        verified_email: bool(c, 'verifiedEmail'),
+        location: obj(c, 'defaultAddress'),
+        last_order: lastOrder
+          ? { id: str(lastOrder, 'id'), name: str(lastOrder, 'name'), created_at: str(lastOrder, 'createdAt') }
+          : undefined,
+      } }
     },
   })
 
@@ -735,30 +726,23 @@ export function createShopifyTools(
     }
   }
 
-  const previewCustomerSegmentTool = buildTool({
+  const previewCustomerSegmentTool = shopifyRead({
     name: 'shopifyPreviewCustomerSegment',
     description:
       'Count a privacy-preserving Shopify campaign audience. Always includes only email subscribers. ' +
       'product_buyers means subscribers who bought any selected product over all time; it does not need read_all_orders. ' +
       'Returns only the audience query and total count, never customer rows or email addresses.',
     inputSchema: z.object(customerSegmentFields).superRefine(validateCustomerSegment),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const data = ((await api.previewCustomerSegment(input)) ?? {}) as Json
-        return { data: {
-          query: str(data, 'query'),
-          total_count: num(data, 'totalCount'),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyPreviewCustomerSegment', err })
-      }
+      const data = ((await api.previewCustomerSegment(input)) ?? {}) as Json
+      return { data: {
+        query: str(data, 'query'),
+        total_count: num(data, 'totalCount'),
+      } }
     },
   })
 
-  const getInventoryLevels = buildTool({
+  const getInventoryLevels = shopifyRead({
     name: 'shopifyGetInventoryLevels',
     description:
       'Get inventory quantities for product variants, with per-location available counts. ' +
@@ -771,36 +755,32 @@ export function createShopifyTools(
       first: z.number().optional().describe('Variants per page (default 20, max 25).'),
       cursor: z.string().optional().describe('end_cursor from a previous page.'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
-
+    errorContext: (input) => ({
+      target: input.productId ? `product \`${input.productId}\`` : undefined,
+      discoveryTool: 'shopifyListProducts',
+    }),
     async execute(input) {
-      try {
-        const filters: string[] = []
-        if (input.productId) {
-          const pid = numericId(input.productId)
-          if (!pid) return { data: `\`productId\` \`${input.productId}\` is not a Shopify product id — pass the numeric id (e.g. \`8123456789\`) or the GID (\`gid://shopify/Product/8123456789\`), never a handle or title. Call \`shopifyListProducts\` with a title \`query\` to get the id; the same value will fail the same way.`, isError: true }
-          filters.push(`product_id:${pid}`)
-        }
-        if (input.sku) filters.push(`sku:${input.sku}`)
-        // 25, not 50: this query costs `2 + first * 35` and Shopify rejects any
-        // single query over 1000 points before running it. 50 was 1752 and had
-        // never worked. See the client's `getInventoryLevels` for the arithmetic.
-        const first = Math.min(input.first ?? 20, 25)
-        const data = await api.getInventoryLevels({
-          query: filters.length ? filters.join(' ') : undefined,
-          first,
-          cursor: input.cursor,
-        })
-        return { data: projectConnection(data, first, inventoryLevelRow) }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyGetInventoryLevels', target: input.productId ? `product \`${input.productId}\`` : undefined, discoveryTool: 'shopifyListProducts', err })
+      const filters: string[] = []
+      if (input.productId) {
+        const pid = numericId(input.productId)
+        if (!pid) return { data: `\`productId\` \`${input.productId}\` is not a Shopify product id — pass the numeric id (e.g. \`8123456789\`) or the GID (\`gid://shopify/Product/8123456789\`), never a handle or title. Call \`shopifyListProducts\` with a title \`query\` to get the id; the same value will fail the same way.`, isError: true }
+        filters.push(`product_id:${pid}`)
       }
+      if (input.sku) filters.push(`sku:${input.sku}`)
+      // 25, not 50: this query costs `2 + first * 35` and Shopify rejects any
+      // single query over 1000 points before running it. 50 was 1752 and had
+      // never worked. See the client's `getInventoryLevels` for the arithmetic.
+      const first = Math.min(input.first ?? 20, 25)
+      const data = await api.getInventoryLevels({
+        query: filters.length ? filters.join(' ') : undefined,
+        first,
+        cursor: input.cursor,
+      })
+      return { data: projectConnection(data, first, inventoryLevelRow) }
     },
   })
 
-  const updateProductTool = buildTool({
+  const updateProductTool = shopifyWrite({
     name: 'shopifyUpdateProduct',
     description:
       'Update a Shopify product: title, description, tags, status (ACTIVE / DRAFT / ARCHIVED — archiving is ' +
@@ -815,37 +795,29 @@ export function createShopifyTools(
       seoTitle: z.string().optional().describe('SEO page title.'),
       seoDescription: z.string().optional().describe('SEO meta description.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
-
+    errorContext: productContext,
     async execute(input) {
-      try {
-        const data = ((await api.updateProduct({
-          id: input.productId,
-          title: input.title,
-          descriptionHtml: input.description,
-          tags: input.tags,
-          status: input.status,
-          seoTitle: input.seoTitle,
-          seoDescription: input.seoDescription,
-        })) ?? {}) as Json
-        const p = obj(data, 'product')
-        return { data: {
-          id: str(p, 'id'),
-          title: str(p, 'title'),
-          status: str(p, 'status'),
-          tags: p?.tags,
-          updated_at: str(p, 'updatedAt'),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyUpdateProduct', target: `product \`${input.productId}\``, discoveryTool: 'shopifyListProducts', mutating: true, err })
-      }
+      const data = ((await api.updateProduct({
+        id: input.productId,
+        title: input.title,
+        descriptionHtml: input.description,
+        tags: input.tags,
+        status: input.status,
+        seoTitle: input.seoTitle,
+        seoDescription: input.seoDescription,
+      })) ?? {}) as Json
+      const p = obj(data, 'product')
+      return { data: {
+        id: str(p, 'id'),
+        title: str(p, 'title'),
+        status: str(p, 'status'),
+        tags: p?.tags,
+        updated_at: str(p, 'updatedAt'),
+      } }
     },
   })
 
-  const createDraftOrderTool = buildTool({
+  const createDraftOrderTool = shopifyWrite({
     name: 'shopifyCreateDraftOrder',
     description:
       'Create a Shopify draft order — a quote or invoice the merchant can send or complete later. ' +
@@ -863,29 +835,24 @@ export function createShopifyTools(
       note: z.string().optional().describe('Internal note on the draft order.'),
       tags: z.array(z.string()).optional().describe('Tags for the draft order.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
-
+    errorContext: (input) => ({
+      target: input.customerId ? `customer \`${input.customerId}\`` : undefined,
+      discoveryTool: 'shopifySearchCustomers',
+    }),
     async execute(input) {
-      try {
-        const data = ((await api.createDraftOrder(input)) ?? {}) as Json
-        const d = obj(data, 'draftOrder')
-        return { data: {
-          id: str(d, 'id'),
-          name: str(d, 'name'),
-          status: str(d, 'status'),
-          invoice_url: str(d, 'invoiceUrl'),
-          total: money(d, 'totalPriceSet'),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyCreateDraftOrder', target: input.customerId ? `customer \`${input.customerId}\`` : undefined, discoveryTool: 'shopifySearchCustomers', mutating: true, err })
-      }
+      const data = ((await api.createDraftOrder(input)) ?? {}) as Json
+      const d = obj(data, 'draftOrder')
+      return { data: {
+        id: str(d, 'id'),
+        name: str(d, 'name'),
+        status: str(d, 'status'),
+        invoice_url: str(d, 'invoiceUrl'),
+        total: money(d, 'totalPriceSet'),
+      } }
     },
   })
 
-  const addTagsTool = buildTool({
+  const addTagsTool = shopifyWrite({
     name: 'shopifyAddTags',
     description:
       'Add tags to a Shopify order, customer, or product (existing tags are kept). ' +
@@ -895,25 +862,16 @@ export function createShopifyTools(
       resourceId: z.string().describe('Resource id (numeric or GID).'),
       tags: z.array(z.string()).min(1).describe('Tags to add.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
-
     async execute(input) {
-      try {
-        const data = ((await api.addTags(input.resource, input.resourceId, input.tags)) ?? {}) as Json
-        return { data: {
-          id: str(obj(data, 'node'), 'id'),
-          tags_added: input.tags,
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyAddTags', mutating: true, err })
-      }
+      const data = ((await api.addTags(input.resource, input.resourceId, input.tags)) ?? {}) as Json
+      return { data: {
+        id: str(obj(data, 'node'), 'id'),
+        tags_added: input.tags,
+      } }
     },
   })
 
-  const listCollections = buildTool({
+  const listCollections = shopifyRead({
     name: 'shopifyListCollections',
     description: 'List product collections in the Shopify store, with product counts. Supports Shopify query syntax via `query` (e.g. "title:Summer*").',
     inputSchema: z.object({
@@ -921,20 +879,13 @@ export function createShopifyTools(
       first: z.number().optional().describe('Rows per page (default 10, max 50).'),
       cursor: z.string().optional().describe('Pagination cursor.'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const first = Math.min(input.first ?? 10, 50)
-        return { data: projectConnection(await api.listCollections({ ...input, first }), first, collectionRow) }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyListCollections', err })
-      }
+      const first = Math.min(input.first ?? 10, 50)
+      return { data: projectConnection(await api.listCollections({ ...input, first }), first, collectionRow) }
     },
   })
 
-  const listDraftOrdersTool = buildTool({
+  const listDraftOrdersTool = shopifyRead({
     name: 'shopifyListDraftOrders',
     description: 'List Shopify draft orders (open quotes and invoices) with status, total, customer, and invoice URL. Query syntax supported (e.g. "status:open").',
     inputSchema: z.object({
@@ -942,20 +893,13 @@ export function createShopifyTools(
       first: z.number().optional().describe('Rows per page (default 10, max 50).'),
       cursor: z.string().optional().describe('Pagination cursor.'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const first = Math.min(input.first ?? 10, 50)
-        return { data: projectConnection(await api.listDraftOrders({ ...input, first }), first, draftOrderRow) }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyListDraftOrders', err })
-      }
+      const first = Math.min(input.first ?? 10, 50)
+      return { data: projectConnection(await api.listDraftOrders({ ...input, first }), first, draftOrderRow) }
     },
   })
 
-  const listDiscountsTool = buildTool({
+  const listDiscountsTool = shopifyRead({
     name: 'shopifyListDiscounts',
     description:
       'List Shopify discounts and promo codes - both code discounts and automatic discounts - with status, codes, usage counts, and validity window. ' +
@@ -965,20 +909,13 @@ export function createShopifyTools(
       first: z.number().optional().describe('Rows per page (default 10, max 50).'),
       cursor: z.string().optional().describe('Pagination cursor.'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const first = Math.min(input.first ?? 10, 50)
-        return { data: projectConnection(await api.listDiscounts({ ...input, first }), first, discountRow) }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyListDiscounts', err })
-      }
+      const first = Math.min(input.first ?? 10, 50)
+      return { data: projectConnection(await api.listDiscounts({ ...input, first }), first, discountRow) }
     },
   })
 
-  const listAbandonedCheckoutsTool = buildTool({
+  const listAbandonedCheckoutsTool = shopifyRead({
     name: 'shopifyListAbandonedCheckouts',
     description: 'List abandoned checkouts with cart value, items, customer contact, and the recovery URL - the raw material for recovery outreach.',
     inputSchema: z.object({
@@ -986,69 +923,48 @@ export function createShopifyTools(
       first: z.number().optional().describe('Rows per page (default 10, max 50).'),
       cursor: z.string().optional().describe('Pagination cursor.'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const first = Math.min(input.first ?? 10, 50)
-        return { data: projectConnection(await api.listAbandonedCheckouts({ ...input, first }), first, checkoutRow) }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyListAbandonedCheckouts', err })
-      }
+      const first = Math.min(input.first ?? 10, 50)
+      return { data: projectConnection(await api.listAbandonedCheckouts({ ...input, first }), first, checkoutRow) }
     },
   })
 
-  const getPayoutsSummaryTool = buildTool({
+  const getPayoutsSummaryTool = shopifyRead({
     name: 'shopifyGetPayoutsSummary',
     description: 'Get the Shopify Payments balance and recent payouts (read-only by API design). Only works for stores on Shopify Payments.',
     inputSchema: z.object({
       first: z.number().optional().describe('Recent payouts to return (default 10, max 25).'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const account = (await api.getPayoutsSummary({ first: Math.min(input.first ?? 10, 25) })) as Json | null
-        if (!account) return { data: 'This store does not use Shopify Payments, so there is no payouts / disputes ledger to read (a third-party gateway holds that data). This is a permanent property of the store, not a transient failure or a bad argument — do not retry; tell the user and point them at their payment provider\'s dashboard.', isError: true }
-        return { data: {
-          balance: asRows(account.balance).map((b) => plainMoney(b)),
-          payout_interval: str(obj(account, 'payoutSchedule'), 'interval'),
-          payouts: connRows(obj(account, 'payouts')).map((p) => ({
-            id: str(p, 'id'),
-            issued_at: str(p, 'issuedAt'),
-            status: str(p, 'status'),
-            net: plainMoney(obj(p, 'net')),
-          })),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyGetPayoutsSummary', err })
-      }
+      const account = (await api.getPayoutsSummary({ first: Math.min(input.first ?? 10, 25) })) as Json | null
+      if (!account) return { data: 'This store does not use Shopify Payments, so there is no payouts / disputes ledger to read (a third-party gateway holds that data). This is a permanent property of the store, not a transient failure or a bad argument — do not retry; tell the user and point them at their payment provider\'s dashboard.', isError: true }
+      return { data: {
+        balance: asRows(account.balance).map((b) => plainMoney(b)),
+        payout_interval: str(obj(account, 'payoutSchedule'), 'interval'),
+        payouts: connRows(obj(account, 'payouts')).map((p) => ({
+          id: str(p, 'id'),
+          issued_at: str(p, 'issuedAt'),
+          status: str(p, 'status'),
+          net: plainMoney(obj(p, 'net')),
+        })),
+      } }
     },
   })
 
-  const listDisputesTool = buildTool({
+  const listDisputesTool = shopifyRead({
     name: 'shopifyListDisputes',
     description: 'List Shopify Payments disputes and chargebacks with amount, reason, status, and evidence deadline. Only works for stores on Shopify Payments.',
     inputSchema: z.object({
       first: z.number().optional().describe('Rows to return (default 10, max 25).'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const account = (await api.listDisputes({ first: Math.min(input.first ?? 10, 25) })) as Json | null
-        if (!account) return { data: 'This store does not use Shopify Payments, so there is no payouts / disputes ledger to read (a third-party gateway holds that data). This is a permanent property of the store, not a transient failure or a bad argument — do not retry; tell the user and point them at their payment provider\'s dashboard.', isError: true }
-        return { data: connRows(obj(account, 'disputes')).map(disputeRow) }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyListDisputes', err })
-      }
+      const account = (await api.listDisputes({ first: Math.min(input.first ?? 10, 25) })) as Json | null
+      if (!account) return { data: 'This store does not use Shopify Payments, so there is no payouts / disputes ledger to read (a third-party gateway holds that data). This is a permanent property of the store, not a transient failure or a bad argument — do not retry; tell the user and point them at their payment provider\'s dashboard.', isError: true }
+      return { data: connRows(obj(account, 'disputes')).map(disputeRow) }
     },
   })
 
-  const listContentTool = buildTool({
+  const listContentTool = shopifyRead({
     name: 'shopifyListContent',
     description: 'List online-store content: pages, blog articles, or blogs (pick with `kind`).',
     inputSchema: z.object({
@@ -1057,28 +973,21 @@ export function createShopifyTools(
       first: z.number().optional().describe('Rows per page (default 10, max 50).'),
       cursor: z.string().optional().describe('Pagination cursor.'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const first = Math.min(input.first ?? 10, 50)
-        const data = await api.listContent({ ...input, first })
-        return { data: projectConnection(data, first, (n) => ({
-          id: str(n, 'id'),
-          title: str(n, 'title'),
-          handle: str(n, 'handle'),
-          blog: str(obj(n, 'blog'), 'title'),
-          published_at: str(n, 'publishedAt'),
-          updated_at: str(n, 'updatedAt'),
-        })) }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyListContent', err })
-      }
+      const first = Math.min(input.first ?? 10, 50)
+      const data = await api.listContent({ ...input, first })
+      return { data: projectConnection(data, first, (n) => ({
+        id: str(n, 'id'),
+        title: str(n, 'title'),
+        handle: str(n, 'handle'),
+        blog: str(obj(n, 'blog'), 'title'),
+        published_at: str(n, 'publishedAt'),
+        updated_at: str(n, 'updatedAt'),
+      })) }
     },
   })
 
-  const salesReportTool = buildTool({
+  const salesReportTool = shopifyRead({
     name: 'shopifySalesReport',
     description:
       'Aggregate sales over a date range: order count, revenue, average order value, and top items by quantity. ' +
@@ -1089,52 +998,46 @@ export function createShopifyTools(
       until: z.string().optional().describe('End date (YYYY-MM-DD, inclusive).'),
       query: z.string().optional().describe('Extra Shopify order query filters (e.g. "financial_status:paid").'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
     timeoutMs: 60_000,
     async execute(input) {
-      try {
-        const filters: string[] = []
-        if (input.since) filters.push(`created_at:>=${input.since}`)
-        if (input.until) filters.push(`created_at:<=${input.until}`)
-        if (input.query) filters.push(input.query)
-        const { orders, truncated } = await api.fetchOrdersRange({
-          query: filters.length ? filters.join(' ') : undefined,
-          maxOrders: 500,
-        })
-        let revenue = 0
-        let currency: string | undefined
-        const itemQty = new Map<string, number>()
-        for (const raw of orders) {
-          const o = (raw ?? {}) as Json
-          const m = obj(obj(o, 'totalPriceSet'), 'shopMoney')
-          const amount = Number.parseFloat(str(m, 'amount') ?? '')
-          if (Number.isFinite(amount)) revenue += amount
-          currency = currency ?? str(m, 'currencyCode')
-          for (const li of connRows(obj(o, 'lineItems'))) {
-            const title = str(li, 'title') ?? 'item'
-            itemQty.set(title, (itemQty.get(title) ?? 0) + (num(li, 'quantity') ?? 0))
-          }
+      const filters: string[] = []
+      if (input.since) filters.push(`created_at:>=${input.since}`)
+      if (input.until) filters.push(`created_at:<=${input.until}`)
+      if (input.query) filters.push(input.query)
+      const { orders, truncated } = await api.fetchOrdersRange({
+        query: filters.length ? filters.join(' ') : undefined,
+        maxOrders: 500,
+      })
+      let revenue = 0
+      let currency: string | undefined
+      const itemQty = new Map<string, number>()
+      for (const raw of orders) {
+        const o = (raw ?? {}) as Json
+        const m = obj(obj(o, 'totalPriceSet'), 'shopMoney')
+        const amount = Number.parseFloat(str(m, 'amount') ?? '')
+        if (Number.isFinite(amount)) revenue += amount
+        currency = currency ?? str(m, 'currencyCode')
+        for (const li of connRows(obj(o, 'lineItems'))) {
+          const title = str(li, 'title') ?? 'item'
+          itemQty.set(title, (itemQty.get(title) ?? 0) + (num(li, 'quantity') ?? 0))
         }
-        const count = orders.length
-        return { data: {
-          orders_count: count,
-          revenue: `${revenue.toFixed(2)}${currency ? ` ${currency}` : ''}`,
-          average_order_value: count > 0 ? `${(revenue / count).toFixed(2)}${currency ? ` ${currency}` : ''}` : undefined,
-          top_items: [...itemQty.entries()]
-            .sort((a, b) => b[1] - a[1])
-            .slice(0, 10)
-            .map(([title, qty]) => ({ title, quantity: qty })),
-          truncated,
-          ...(truncated ? { note: 'More than 500 orders matched - figures cover the first 500. Narrow the date range for exact numbers.' } : {}),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifySalesReport', err })
       }
+      const count = orders.length
+      return { data: {
+        orders_count: count,
+        revenue: `${revenue.toFixed(2)}${currency ? ` ${currency}` : ''}`,
+        average_order_value: count > 0 ? `${(revenue / count).toFixed(2)}${currency ? ` ${currency}` : ''}` : undefined,
+        top_items: [...itemQty.entries()]
+          .sort((a, b) => b[1] - a[1])
+          .slice(0, 10)
+          .map(([title, qty]) => ({ title, quantity: qty })),
+        truncated,
+        ...(truncated ? { note: 'More than 500 orders matched - figures cover the first 500. Narrow the date range for exact numbers.' } : {}),
+      } }
     },
   })
 
-  const storefrontFunnelTool = buildTool({
+  const storefrontFunnelTool = shopifyRead({
     name: 'shopifyStorefrontFunnel',
     description:
       'Storefront conversion funnel from Shopify analytics: sessions, visitors, how many added to cart, ' +
@@ -1151,47 +1054,41 @@ export function createShopifyTools(
       compareToPreviousPeriod: z.boolean().optional().describe('Add percent-change columns against the preceding window of equal length. Use this when asked what changed.'),
       limit: z.number().optional().describe('Max rows when grouping (default unlimited, capped at 100).'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
     timeoutMs: 60_000,
     async execute(input) {
-      try {
-        const table = await api.storefrontFunnel({
-          since: input.since,
-          until: input.until,
-          groupBy: input.groupBy,
-          timeseries: input.timeseries,
-          compareToPreviousPeriod: input.compareToPreviousPeriod,
-          limit: input.limit,
-        })
-        const rows = tableToObjects(table).map((row) => {
-          const dropoff = cartDropoff(row)
-          return dropoff ? { ...row, ...dropoff } : row
-        })
-        // No rows, or rows with no sessions at all, after the bot filter. This
-        // is a real finding, not a broken query: the store had traffic that
-        // Shopify classified entirely as bots. Saying so is the difference
-        // between "your storefront got no real visitors" and the merchant
-        // reading a bare zero as a tooling failure. Shopify also drops the
-        // column list when a filtered group matches nothing, so an empty
-        // result genuinely looks malformed unless it is named.
-        const noHumanTraffic = rows.length === 0 || rows.every((r) => numberish(r.sessions) === 0)
-        return { data: {
-          period: `${input.since ?? '-30d'} to ${input.until ?? 'today'}`,
-          rows,
-          row_count: rows.length,
-          ...(noHumanTraffic
-            ? { no_human_sessions: 'No human sessions in this window. Bot traffic is excluded, so a store whose visits were all bots reports zero here - that is a real finding about the storefront, not a failed query.' }
-            : {}),
-          note:
-            'Sessions here are anonymous aggregates. A session that added to cart but never reached checkout ' +
-            'cannot be identified or contacted - report it as a count and act on it by fixing the cart or ' +
-            'checkout experience, not by reaching out to individuals.',
-          shopifyql: table.shopifyql,
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyStorefrontFunnel', err })
-      }
+      const table = await api.storefrontFunnel({
+        since: input.since,
+        until: input.until,
+        groupBy: input.groupBy,
+        timeseries: input.timeseries,
+        compareToPreviousPeriod: input.compareToPreviousPeriod,
+        limit: input.limit,
+      })
+      const rows = tableToObjects(table).map((row) => {
+        const dropoff = cartDropoff(row)
+        return dropoff ? { ...row, ...dropoff } : row
+      })
+      // No rows, or rows with no sessions at all, after the bot filter. This
+      // is a real finding, not a broken query: the store had traffic that
+      // Shopify classified entirely as bots. Saying so is the difference
+      // between "your storefront got no real visitors" and the merchant
+      // reading a bare zero as a tooling failure. Shopify also drops the
+      // column list when a filtered group matches nothing, so an empty
+      // result genuinely looks malformed unless it is named.
+      const noHumanTraffic = rows.length === 0 || rows.every((r) => numberish(r.sessions) === 0)
+      return { data: {
+        period: `${input.since ?? '-30d'} to ${input.until ?? 'today'}`,
+        rows,
+        row_count: rows.length,
+        ...(noHumanTraffic
+          ? { no_human_sessions: 'No human sessions in this window. Bot traffic is excluded, so a store whose visits were all bots reports zero here - that is a real finding about the storefront, not a failed query.' }
+          : {}),
+        note:
+          'Sessions here are anonymous aggregates. A session that added to cart but never reached checkout ' +
+          'cannot be identified or contacted - report it as a count and act on it by fixing the cart or ' +
+          'checkout experience, not by reaching out to individuals.',
+        shopifyql: table.shopifyql,
+      } }
     },
   })
 
@@ -1262,7 +1159,7 @@ export function createShopifyTools(
     },
   })
 
-  const createProductTool = buildTool({
+  const createProductTool = shopifyWrite({
     name: 'shopifyCreateProduct',
     description:
       'Create a new Shopify product (title, description, vendor, type, tags, status - defaults to DRAFT so nothing goes live unreviewed). ' +
@@ -1275,25 +1172,17 @@ export function createShopifyTools(
       tags: z.array(z.string()).optional().describe('Tags.'),
       status: z.enum(['ACTIVE', 'ARCHIVED', 'DRAFT']).optional().describe('Status (default DRAFT).'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const data = ((await api.createProduct({
-          title: input.title,
-          descriptionHtml: input.description,
-          vendor: input.vendor,
-          productType: input.productType,
-          tags: input.tags,
-          status: input.status ?? 'DRAFT',
-        })) ?? {}) as Json
-        const p = obj(data, 'product')
-        return { data: { id: str(p, 'id'), title: str(p, 'title'), handle: str(p, 'handle'), status: str(p, 'status') } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyCreateProduct', mutating: true, err })
-      }
+      const data = ((await api.createProduct({
+        title: input.title,
+        descriptionHtml: input.description,
+        vendor: input.vendor,
+        productType: input.productType,
+        tags: input.tags,
+        status: input.status ?? 'DRAFT',
+      })) ?? {}) as Json
+      const p = obj(data, 'product')
+      return { data: { id: str(p, 'id'), title: str(p, 'title'), handle: str(p, 'handle'), status: str(p, 'status') } }
     },
   })
 
@@ -1302,7 +1191,7 @@ export function createShopifyTools(
   // image, no price, and unpublished regardless of `status`. These four finish
   // the job. See docs/architecture/integrations/shopify.md → "Product authoring".
 
-  const addProductImageTool = buildTool({
+  const addProductImageTool = shopifyWrite({
     name: 'shopifyAddProductImage',
     description:
       'Add an image to a Shopify product. ' +
@@ -1315,10 +1204,8 @@ export function createShopifyTools(
       file: z.string().describe('Workspace file id (UUID), absolute workspace path, or the id from an <attached_file> tag the user just sent.'),
       alt: z.string().optional().describe('Alt text for accessibility and SEO.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
     timeoutMs: 60_000,
+    errorContext: productContext,
     async execute(input, context) {
       // No reader wired: say so. Silently omitting the tool would leave the
       // model asserting it uploaded an image it never touched.
@@ -1328,46 +1215,42 @@ export function createShopifyTools(
           isError: true,
         }
       }
-      try {
-        const file = await opts.readFileBytes(context, input.file)
-        if ('error' in file) {
-          // A bare "not found" sends the model hunting for a different
-          // reference. Nine times in ten the reference was fine and the step
-          // was missing, so say which step.
-          if (file.notFound) {
-            return {
-              data:
-                `${file.error} If ${input.file} is a file the user just attached, this surface could not read it from the upload cache ` +
-                `(it may have expired - uploads are kept ~7 days). Try saveFileToBrain with fileId "${input.file}"; if that also fails, ask the user to re-attach. ` +
-                'Do not retry this tool with the same id, and do not guess a different one.',
-              isError: true,
-            }
+      const file = await opts.readFileBytes(context, input.file)
+      if ('error' in file) {
+        // A bare "not found" sends the model hunting for a different
+        // reference. Nine times in ten the reference was fine and the step
+        // was missing, so say which step.
+        if (file.notFound) {
+          return {
+            data:
+              `${file.error} If ${input.file} is a file the user just attached, this surface could not read it from the upload cache ` +
+              `(it may have expired - uploads are kept ~7 days). Try saveFileToBrain with fileId "${input.file}"; if that also fails, ask the user to re-attach. ` +
+              'Do not retry this tool with the same id, and do not guess a different one.',
+            isError: true,
           }
-          return { data: file.error, isError: true }
         }
-        if (!file.mimeType.startsWith('image/')) {
-          return { data: `That file is ${file.mimeType}, not an image. Shopify product media must be an image file.`, isError: true }
-        }
-        const data = ((await api.addProductImage({
-          productId: input.productId,
-          bytes: file.bytes,
-          filename: file.fileName,
-          mimeType: file.mimeType,
-          alt: input.alt,
-        })) ?? {}) as Json
-        const p = obj(data, 'product')
-        return { data: {
-          product_id: str(p, 'id'),
-          uploaded: file.fileName,
-          note: 'Shopify processes product images asynchronously - it may take a few seconds to appear.',
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyAddProductImage', target: `product \`${input.productId}\``, discoveryTool: 'shopifyListProducts', mutating: true, err })
+        return { data: file.error, isError: true }
       }
+      if (!file.mimeType.startsWith('image/')) {
+        return { data: `That file is ${file.mimeType}, not an image. Shopify product media must be an image file.`, isError: true }
+      }
+      const data = ((await api.addProductImage({
+        productId: input.productId,
+        bytes: file.bytes,
+        filename: file.fileName,
+        mimeType: file.mimeType,
+        alt: input.alt,
+      })) ?? {}) as Json
+      const p = obj(data, 'product')
+      return { data: {
+        product_id: str(p, 'id'),
+        uploaded: file.fileName,
+        note: 'Shopify processes product images asynchronously - it may take a few seconds to appear.',
+      } }
     },
   })
 
-  const setProductPriceTool = buildTool({
+  const setProductPriceTool = shopifyWrite({
     name: 'shopifySetProductPrice',
     description:
       'Set the price of a Shopify product variant (and optionally its compare-at price and SKU). ' +
@@ -1382,27 +1265,20 @@ export function createShopifyTools(
       sku: z.string().optional().describe('Optional SKU for the variant.'),
       variantId: z.string().optional().describe('Variant id - required only when the product has more than one variant.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
+    errorContext: productContext,
     async execute(input) {
-      try {
-        const data = ((await api.setVariantPrice(input)) ?? {}) as Json
-        const variants = asRows(data.productVariants).map((v) => ({
-          id: str(v, 'id'),
-          title: str(v, 'title'),
-          price: str(v, 'price'),
-          compare_at_price: str(v, 'compareAtPrice'),
-        }))
-        return { data: { variants } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifySetProductPrice', target: `product \`${input.productId}\``, discoveryTool: 'shopifyListProducts', mutating: true, err })
-      }
+      const data = ((await api.setVariantPrice(input)) ?? {}) as Json
+      const variants = asRows(data.productVariants).map((v) => ({
+        id: str(v, 'id'),
+        title: str(v, 'title'),
+        price: str(v, 'price'),
+        compare_at_price: str(v, 'compareAtPrice'),
+      }))
+      return { data: { variants } }
     },
   })
 
-  const publishProductTool = buildTool({
+  const publishProductTool = shopifyWrite({
     name: 'shopifyPublishProduct',
     description:
       'Publish a Shopify product to the Online Store so customers can see and buy it. ' +
@@ -1415,33 +1291,26 @@ export function createShopifyTools(
       productId: z.string().describe('Product id (numeric or GID).'),
       publicationId: z.string().optional().describe('Sales channel publication id. Defaults to the Online Store.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
+    errorContext: productContext,
     async execute(input) {
-      try {
-        const data = ((await api.publishProduct(input)) ?? {}) as Json
-        const status = str(data, 'product_status')
-        const visible = bool(data, 'visible') === true
-        return { data: {
-          published_to: str(data, 'published_to'),
-          product_status: status,
-          visible,
-          // Not a hedge — a DRAFT product is genuinely not on the storefront
-          // after a successful publish. Saying "published" without this reads
-          // to the user as "live", and they will go looking for it.
-          note: visible
-            ? 'Published and visible on the storefront.'
-            : `Published, but the product status is ${status ?? 'not ACTIVE'} so it is NOT visible to customers yet. Set the status to ACTIVE with shopifyUpdateProduct to make it live.`,
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyPublishProduct', target: `product \`${input.productId}\``, discoveryTool: 'shopifyListProducts', mutating: true, err })
-      }
+      const data = ((await api.publishProduct(input)) ?? {}) as Json
+      const status = str(data, 'product_status')
+      const visible = bool(data, 'visible') === true
+      return { data: {
+        published_to: str(data, 'published_to'),
+        product_status: status,
+        visible,
+        // Not a hedge — a DRAFT product is genuinely not on the storefront
+        // after a successful publish. Saying "published" without this reads
+        // to the user as "live", and they will go looking for it.
+        note: visible
+          ? 'Published and visible on the storefront.'
+          : `Published, but the product status is ${status ?? 'not ACTIVE'} so it is NOT visible to customers yet. Set the status to ACTIVE with shopifyUpdateProduct to make it live.`,
+      } }
     },
   })
 
-  const setProductMetafieldsTool = buildTool({
+  const setProductMetafieldsTool = shopifyWrite({
     name: 'shopifySetProductMetafields',
     description:
       'Set structured metafields on a Shopify product (ingredients, nutrition, FAQ, and similar). ' +
@@ -1458,29 +1327,23 @@ export function createShopifyTools(
         value: z.string().describe('Value as a string; JSON types take a JSON-encoded string.'),
       })).min(1).describe('Metafields to set (existing namespace/key pairs are overwritten).'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
     timeoutMs: 20_000,
+    errorContext: productContext,
     async execute(input) {
-      try {
-        const data = ((await api.setProductMetafields(input)) ?? {}) as Json
-        const metafields = asRows(data.metafields).map((m) => ({
-          namespace: str(m, 'namespace'),
-          key: str(m, 'key'),
-          type: str(m, 'type'),
-        }))
-        return { data: {
-          metafields,
-          note: 'Written to the product. These render on the storefront only if the theme template reads them.',
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifySetProductMetafields', target: `product \`${input.productId}\``, discoveryTool: 'shopifyListProducts', mutating: true, err })
-      }
+      const data = ((await api.setProductMetafields(input)) ?? {}) as Json
+      const metafields = asRows(data.metafields).map((m) => ({
+        namespace: str(m, 'namespace'),
+        key: str(m, 'key'),
+        type: str(m, 'type'),
+      }))
+      return { data: {
+        metafields,
+        note: 'Written to the product. These render on the storefront only if the theme template reads them.',
+      } }
     },
   })
 
-  const setProductOptionsTool = buildTool({
+  const setProductOptionsTool = shopifyWrite({
     name: 'shopifySetProductOptions',
     description:
       'Rename a Shopify product\'s option and its values - the labels shown on the storefront variant picker. ' +
@@ -1494,21 +1357,14 @@ export function createShopifyTools(
       values: z.array(z.string()).optional().describe('New value labels, in the option\'s existing order. Cannot be longer than the current value list.'),
       optionId: z.string().optional().describe('Option id - required only when the product has more than one option.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
+    errorContext: productContext,
     async execute(input) {
-      try {
-        const data = ((await api.setProductOptions(input)) ?? {}) as Json
-        const options = asRows(obj(data, 'product')?.options).map((o) => ({
-          name: str(o, 'name'),
-          values: asRows(o.optionValues).map((v) => str(v, 'name')),
-        }))
-        return { data: { options } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifySetProductOptions', target: `product \`${input.productId}\``, discoveryTool: 'shopifyListProducts', mutating: true, err })
-      }
+      const data = ((await api.setProductOptions(input)) ?? {}) as Json
+      const options = asRows(obj(data, 'product')?.options).map((o) => ({
+        name: str(o, 'name'),
+        values: asRows(o.optionValues).map((v) => str(v, 'name')),
+      }))
+      return { data: { options } }
     },
   })
 
@@ -1518,26 +1374,19 @@ export function createShopifyTools(
   // difference between "the product exists" and "the page looks right". It is
   // also the one write that can break a storefront for every visitor.
 
-  const listThemesTool = buildTool({
+  const listThemesTool = shopifyRead({
     name: 'shopifyListThemes',
     description:
       'List the store\'s online store themes with their ids and roles. The MAIN theme is the live one customers see. ' +
       'Use before reading or creating a product page template when the user has more than one theme.',
     inputSchema: z.object({}),
-    isConcurrencySafe: true,
-    isReadOnly: true,
-    timeoutMs: 15_000,
     async execute() {
-      try {
-        const themes = await api.listThemes()
-        return { data: { themes } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyListThemes', err })
-      }
+      const themes = await api.listThemes()
+      return { data: { themes } }
     },
   })
 
-  const listProductTemplatesTool = buildTool({
+  const listProductTemplatesTool = shopifyRead({
     name: 'shopifyListProductTemplates',
     description:
       'List the product page templates that already exist in a theme, each with its ordered section stack ' +
@@ -1547,24 +1396,19 @@ export function createShopifyTools(
     inputSchema: z.object({
       themeId: z.string().optional().describe('Theme id. Defaults to the live (MAIN) theme.'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
     timeoutMs: 20_000,
+    errorContext: themeContext,
     async execute(input) {
-      try {
-        const data = ((await api.listProductTemplates(input)) ?? {}) as Json
-        return { data: {
-          theme: str(data, 'themeName'),
-          theme_id: str(data, 'themeId'),
-          templates: data.templates ?? [],
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyListProductTemplates', target: input.themeId ? `theme \`${input.themeId}\`` : undefined, discoveryTool: 'shopifyListThemes', err })
-      }
+      const data = ((await api.listProductTemplates(input)) ?? {}) as Json
+      return { data: {
+        theme: str(data, 'themeName'),
+        theme_id: str(data, 'themeId'),
+        templates: data.templates ?? [],
+      } }
     },
   })
 
-  const readProductTemplateTool = buildTool({
+  const readProductTemplateTool = shopifyRead({
     name: 'shopifyReadProductTemplate',
     description:
       'Read a product page template from the theme, as JSON. Omit suffix for the theme default (templates/product.json), ' +
@@ -1575,25 +1419,22 @@ export function createShopifyTools(
       suffix: z.string().optional().describe('Template suffix to read, e.g. "detox-protein-mix". Omit for the theme default.'),
       themeId: z.string().optional().describe('Theme id. Defaults to the live (MAIN) theme.'),
     }),
-    isConcurrencySafe: true,
-    isReadOnly: true,
     timeoutMs: 20_000,
+    errorContext: themeContext,
     async execute(input) {
-      try {
-        const data = ((await api.readProductTemplate(input)) ?? {}) as Json
-        return { data: {
-          theme: str(data, 'themeName'),
-          theme_id: str(data, 'themeId'),
-          filename: str(data, 'filename'),
-          template: str(data, 'content'),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyReadProductTemplate', target: input.themeId ? `theme \`${input.themeId}\`` : undefined, discoveryTool: 'shopifyListThemes', err })
-      }
+      const data = ((await api.readProductTemplate(input)) ?? {}) as Json
+      return { data: {
+        theme: str(data, 'themeName'),
+        theme_id: str(data, 'themeId'),
+        filename: str(data, 'filename'),
+        template: str(data, 'content'),
+      } }
     },
   })
 
-  const createProductTemplateTool = buildTool({
+  // Destructive, not merely write: this lands in the theme customers are
+  // served from, and a bad page is not visible in the Shopify admin.
+  const createProductTemplateTool = shopifyWrite({
     name: 'shopifyCreateProductTemplate',
     description:
       'Create a NEW product page template in the theme, then point a product at it with shopifySetProductTemplate. ' +
@@ -1605,28 +1446,20 @@ export function createShopifyTools(
       template: z.string().describe('The complete template JSON: a "sections" object and an "order" array.'),
       themeId: z.string().optional().describe('Theme id. Defaults to the live (MAIN) theme.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    // Destructive, not merely write: this lands in the theme customers are
-    // served from, and a bad page is not visible in the Shopify admin.
-    requiresConfirmation: true,
     timeoutMs: 30_000,
+    errorContext: themeContext,
     async execute(input) {
-      try {
-        const data = ((await api.createProductTemplate(input)) ?? {}) as Json
-        return { data: {
-          theme: str(data, 'theme'),
-          filename: str(data, 'filename'),
-          suffix: str(data, 'suffix'),
-          note: 'Created. The page does not change until a product is pointed at it with shopifySetProductTemplate.',
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyCreateProductTemplate', target: input.themeId ? `theme \`${input.themeId}\`` : undefined, discoveryTool: 'shopifyListThemes', mutating: true, err })
-      }
+      const data = ((await api.createProductTemplate(input)) ?? {}) as Json
+      return { data: {
+        theme: str(data, 'theme'),
+        filename: str(data, 'filename'),
+        suffix: str(data, 'suffix'),
+        note: 'Created. The page does not change until a product is pointed at it with shopifySetProductTemplate.',
+      } }
     },
   })
 
-  const setProductTemplateTool = buildTool({
+  const setProductTemplateTool = shopifyWrite({
     name: 'shopifySetProductTemplate',
     description:
       'Point a Shopify product at a page template, changing the layout its product page uses. ' +
@@ -1636,22 +1469,15 @@ export function createShopifyTools(
       productId: z.string().describe('Product id (numeric or GID).'),
       templateSuffix: z.string().nullable().describe('Template suffix, e.g. "hojicha-black-maca", or null for the theme default.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
+    errorContext: productContext,
     async execute(input) {
-      try {
-        const data = ((await api.setProductTemplate(input)) ?? {}) as Json
-        const p = obj(data, 'product')
-        return { data: { id: str(p, 'id'), template_suffix: str(p, 'templateSuffix') ?? '(theme default)' } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifySetProductTemplate', target: `product \`${input.productId}\``, discoveryTool: 'shopifyListProducts', mutating: true, err })
-      }
+      const data = ((await api.setProductTemplate(input)) ?? {}) as Json
+      const p = obj(data, 'product')
+      return { data: { id: str(p, 'id'), template_suffix: str(p, 'templateSuffix') ?? '(theme default)' } }
     },
   })
 
-  const sendDraftOrderInvoiceTool = buildTool({
+  const sendDraftOrderInvoiceTool = shopifyWrite({
     name: 'shopifySendDraftOrderInvoice',
     description:
       'Email the invoice for a Shopify draft order to its customer. ' +
@@ -1659,22 +1485,15 @@ export function createShopifyTools(
     inputSchema: z.object({
       draftOrderId: z.string().describe('Draft order id (numeric or GID).'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
+    errorContext: draftOrderContext,
     async execute(input) {
-      try {
-        const data = ((await api.sendDraftOrderInvoice(input.draftOrderId)) ?? {}) as Json
-        const d = obj(data, 'draftOrder')
-        return { data: { id: str(d, 'id'), name: str(d, 'name'), invoice_url: str(d, 'invoiceUrl'), invoice_sent_at: str(d, 'invoiceSentAt') } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifySendDraftOrderInvoice', target: `draft order \`${input.draftOrderId}\``, discoveryTool: 'shopifyListDraftOrders', mutating: true, err })
-      }
+      const data = ((await api.sendDraftOrderInvoice(input.draftOrderId)) ?? {}) as Json
+      const d = obj(data, 'draftOrder')
+      return { data: { id: str(d, 'id'), name: str(d, 'name'), invoice_url: str(d, 'invoiceUrl'), invoice_sent_at: str(d, 'invoiceSentAt') } }
     },
   })
 
-  const updateCustomerTool = buildTool({
+  const updateCustomerTool = shopifyWrite({
     name: 'shopifyUpdateCustomer',
     description:
       'Update a Shopify customer\'s note or tags. Marketing consent is deliberately not writable. ' +
@@ -1684,22 +1503,15 @@ export function createShopifyTools(
       note: z.string().optional().describe('Replacement customer note.'),
       tags: z.array(z.string()).optional().describe('Replacement tag list (overwrites existing tags; to only add, use shopifyAddTags).'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
+    errorContext: customerContext,
     async execute(input) {
-      try {
-        const data = ((await api.updateCustomer({ id: input.customerId, note: input.note, tags: input.tags })) ?? {}) as Json
-        const c = obj(data, 'customer')
-        return { data: { id: str(c, 'id'), name: str(c, 'displayName'), note: str(c, 'note'), tags: c?.tags } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyUpdateCustomer', target: `customer \`${input.customerId}\``, discoveryTool: 'shopifySearchCustomers', mutating: true, err })
-      }
+      const data = ((await api.updateCustomer({ id: input.customerId, note: input.note, tags: input.tags })) ?? {}) as Json
+      const c = obj(data, 'customer')
+      return { data: { id: str(c, 'id'), name: str(c, 'displayName'), note: str(c, 'note'), tags: c?.tags } }
     },
   })
 
-  const setInventoryTool = buildTool({
+  const setInventoryTool = shopifyWrite({
     name: 'shopifySetInventory',
     description:
       'Set the available inventory quantity for a product variant at a location. If the variant is stocked at more than one ' +
@@ -1710,21 +1522,17 @@ export function createShopifyTools(
       quantity: z.number().describe('New available quantity (absolute, not a delta).'),
       locationId: z.string().optional().describe('Location id (needed when stocked at several locations).'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
+    errorContext: (input) => ({
+      target: `variant \`${input.variantId}\``,
+      discoveryTool: 'shopifyGetProduct',
+    }),
     async execute(input) {
-      try {
-        await api.setInventoryQuantity(input)
-        return { data: { variant_id: input.variantId, available: input.quantity } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifySetInventory', target: `variant \`${input.variantId}\``, discoveryTool: 'shopifyGetProduct', mutating: true, err })
-      }
+      await api.setInventoryQuantity(input)
+      return { data: { variant_id: input.variantId, available: input.quantity } }
     },
   })
 
-  const createFulfillmentTool = buildTool({
+  const createFulfillmentTool = shopifyWrite({
     name: 'shopifyCreateFulfillment',
     description:
       'Mark a Shopify order fulfilled (all open fulfillment orders), optionally with a tracking number and customer notification. ' +
@@ -1736,26 +1544,20 @@ export function createShopifyTools(
       trackingUrl: z.string().optional().describe('Tracking URL.'),
       notifyCustomer: z.boolean().optional().describe('Email the customer the shipment notification (default false).'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
     timeoutMs: 20_000,
+    errorContext: orderContext,
     async execute(input) {
-      try {
-        const data = ((await api.createFulfillment(input)) ?? {}) as Json
-        const f = obj(data, 'fulfillment')
-        return { data: {
-          id: str(f, 'id'),
-          status: str(f, 'status'),
-          tracking: asRows(f?.trackingInfo).map((t) => ({ number: str(t, 'number'), company: str(t, 'company'), url: str(t, 'url') })),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyCreateFulfillment', target: `order \`${input.orderId}\``, discoveryTool: 'shopifyListOrders', mutating: true, err })
-      }
+      const data = ((await api.createFulfillment(input)) ?? {}) as Json
+      const f = obj(data, 'fulfillment')
+      return { data: {
+        id: str(f, 'id'),
+        status: str(f, 'status'),
+        tracking: asRows(f?.trackingInfo).map((t) => ({ number: str(t, 'number'), company: str(t, 'company'), url: str(t, 'url') })),
+      } }
     },
   })
 
-  const createDiscountCodeTool = buildTool({
+  const createDiscountCodeTool = shopifyWrite({
     name: 'shopifyCreateDiscountCode',
     description:
       'Create a Shopify promo code: percentage off (percentage) or a fixed amount off (amount), storewide, all customers, ' +
@@ -1793,31 +1595,23 @@ export function createShopifyTools(
         (v) => (typeof v.percentage === 'number') !== (typeof v.amount === 'string' && v.amount.length > 0),
         { message: 'Pass exactly one of percentage or amount.' },
       ),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const data = ((await api.createDiscountCode(input)) ?? {}) as Json
-        const node = obj(data, 'codeDiscountNode')
-        const d = obj(node, 'codeDiscount')
-        return { data: {
-          id: str(node, 'id'),
-          code: connRows(obj(d, 'codes')).map((c) => str(c, 'code'))[0] ?? input.code,
-          title: str(d, 'title'),
-          status: str(d, 'status'),
-          starts_at: str(d, 'startsAt'),
-          ends_at: str(d, 'endsAt'),
-          usage_limit: num(d, 'usageLimit'),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyCreateDiscountCode', mutating: true, err })
-      }
+      const data = ((await api.createDiscountCode(input)) ?? {}) as Json
+      const node = obj(data, 'codeDiscountNode')
+      const d = obj(node, 'codeDiscount')
+      return { data: {
+        id: str(node, 'id'),
+        code: connRows(obj(d, 'codes')).map((c) => str(c, 'code'))[0] ?? input.code,
+        title: str(d, 'title'),
+        status: str(d, 'status'),
+        starts_at: str(d, 'startsAt'),
+        ends_at: str(d, 'endsAt'),
+        usage_limit: num(d, 'usageLimit'),
+      } }
     },
   })
 
-  const createCustomerSegmentTool = buildTool({
+  const createCustomerSegmentTool = shopifyWrite({
     name: 'shopifyCreateCustomerSegment',
     description:
       'Create or reuse a saved Shopify customer segment for a restock campaign. The audience always contains only ' +
@@ -1827,28 +1621,21 @@ export function createShopifyTools(
       ...customerSegmentFields,
       name: z.string().trim().min(1).max(255).describe('Saved segment name shown in Shopify admin.'),
     }).superRefine(validateCustomerSegment),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
     timeoutMs: 20_000,
     async execute(input) {
-      try {
-        const data = ((await api.createCustomerSegment(input)) ?? {}) as Json
-        const segment = obj(data, 'segment')
-        return { data: {
-          id: str(segment, 'id'),
-          name: str(segment, 'name'),
-          query: str(segment, 'query'),
-          reused: bool(data, 'reused') ?? false,
-          admin_url: str(data, 'adminUrl'),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyCreateCustomerSegment', mutating: true, err })
-      }
+      const data = ((await api.createCustomerSegment(input)) ?? {}) as Json
+      const segment = obj(data, 'segment')
+      return { data: {
+        id: str(segment, 'id'),
+        name: str(segment, 'name'),
+        query: str(segment, 'query'),
+        reused: bool(data, 'reused') ?? false,
+        admin_url: str(data, 'adminUrl'),
+      } }
     },
   })
 
-  const createContentTool = buildTool({
+  const createContentTool = shopifyWrite({
     name: 'shopifyCreateContent',
     description:
       'Create an online-store page or blog article (articles land on the shop\'s first blog unless blogId is given). ' +
@@ -1860,22 +1647,14 @@ export function createShopifyTools(
       publish: z.boolean().optional().describe('Publish immediately (default false = draft).'),
       blogId: z.string().optional().describe('Blog id for articles (defaults to the first blog).'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
     async execute(input) {
-      try {
-        const data = ((await api.createContent(input)) ?? {}) as Json
-        const n = obj(data, 'page') ?? obj(data, 'article')
-        return { data: { id: str(n, 'id'), title: str(n, 'title'), handle: str(n, 'handle'), published: input.publish ?? false } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyCreateContent', mutating: true, err })
-      }
+      const data = ((await api.createContent(input)) ?? {}) as Json
+      const n = obj(data, 'page') ?? obj(data, 'article')
+      return { data: { id: str(n, 'id'), title: str(n, 'title'), handle: str(n, 'handle'), published: input.publish ?? false } }
     },
   })
 
-  const cancelOrderTool = buildTool({
+  const cancelOrderTool = shopifyWrite({
     name: 'shopifyCancelOrder',
     description:
       'Cancel a Shopify order, with restock, refund, and customer-notification options. This is destructive and cannot be undone. ' +
@@ -1888,27 +1667,21 @@ export function createShopifyTools(
       notifyCustomer: z.boolean().optional().describe('Notify the customer (default true).'),
       staffNote: z.string().optional().describe('Internal note.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
     timeoutMs: 20_000,
+    errorContext: orderContext,
     async execute(input) {
-      try {
-        await api.cancelOrder(input)
-        return { data: {
-          order_id: input.orderId,
-          cancelled: true,
-          restocked: input.restock ?? true,
-          refunded: input.refund ?? true,
-          customer_notified: input.notifyCustomer ?? true,
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyCancelOrder', target: `order \`${input.orderId}\``, discoveryTool: 'shopifyListOrders', mutating: true, err })
-      }
+      await api.cancelOrder(input)
+      return { data: {
+        order_id: input.orderId,
+        cancelled: true,
+        restocked: input.restock ?? true,
+        refunded: input.refund ?? true,
+        customer_notified: input.notifyCustomer ?? true,
+      } }
     },
   })
 
-  const refundOrderTool = buildTool({
+  const refundOrderTool = shopifyWrite({
     name: 'shopifyRefundOrder',
     description:
       'Refund a Shopify order - the full order by default, or specific line items. Amounts come from Shopify\'s suggested ' +
@@ -1923,26 +1696,20 @@ export function createShopifyTools(
       notify: z.boolean().optional().describe('Notify the customer (default true).'),
       note: z.string().optional().describe('Refund note.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
     timeoutMs: 20_000,
+    errorContext: orderContext,
     async execute(input) {
-      try {
-        const data = ((await api.refundOrder(input)) ?? {}) as Json
-        const r = obj(data, 'refund')
-        return { data: {
-          refund_id: str(r, 'id'),
-          refunded: money(r, 'totalRefundedSet'),
-          order_id: input.orderId,
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyRefundOrder', target: `order \`${input.orderId}\``, discoveryTool: 'shopifyListOrders', mutating: true, err })
-      }
+      const data = ((await api.refundOrder(input)) ?? {}) as Json
+      const r = obj(data, 'refund')
+      return { data: {
+        refund_id: str(r, 'id'),
+        refunded: money(r, 'totalRefundedSet'),
+        order_id: input.orderId,
+      } }
     },
   })
 
-  const completeDraftOrderTool = buildTool({
+  const completeDraftOrderTool = shopifyWrite({
     name: 'shopifyCompleteDraftOrder',
     description:
       'Convert a Shopify draft order into a real order (marked payment-pending by default - it creates a payable order, ' +
@@ -1952,24 +1719,17 @@ export function createShopifyTools(
       draftOrderId: z.string().describe('Draft order id (numeric or GID).'),
       paymentPending: z.boolean().optional().describe('Mark the order payment-pending (default true) instead of paid.'),
     }),
-    isConcurrencySafe: false,
-    isReadOnly: false,
-    requiresConfirmation: true,
-    timeoutMs: 15_000,
+    errorContext: draftOrderContext,
     async execute(input) {
-      try {
-        const data = ((await api.completeDraftOrder(input)) ?? {}) as Json
-        const d = obj(data, 'draftOrder')
-        const o = obj(d, 'order')
-        return { data: {
-          draft_order_id: str(d, 'id'),
-          status: str(d, 'status'),
-          order_id: str(o, 'id'),
-          order_name: str(o, 'name'),
-        } }
-      } catch (err) {
-        return connectorError({ provider: 'Shopify', tool: 'shopifyCompleteDraftOrder', target: `draft order \`${input.draftOrderId}\``, discoveryTool: 'shopifyListDraftOrders', mutating: true, err })
-      }
+      const data = ((await api.completeDraftOrder(input)) ?? {}) as Json
+      const d = obj(data, 'draftOrder')
+      const o = obj(d, 'order')
+      return { data: {
+        draft_order_id: str(d, 'id'),
+        status: str(d, 'status'),
+        order_id: str(o, 'id'),
+        order_name: str(o, 'name'),
+      } }
     },
   })
 
