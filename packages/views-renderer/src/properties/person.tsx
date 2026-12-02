@@ -12,7 +12,8 @@
  * [COMP:views/property-person]
  */
 
-import { useEffect, useRef, useState, type JSX } from 'react'
+import type { JSX } from 'react'
+import { ReferenceEditor } from './reference-editor.js'
 import type { A2UIRowValue, PersonWidget } from '../types.js'
 import type { PropertyEditorProps, PropertyModule } from './types.js'
 import { Empty } from './empty.js'
@@ -47,62 +48,14 @@ function Editor(props: PropertyEditorProps): JSX.Element | null {
   // "not yet editable" and falls back to the read-only Cell.
   const members = props.hints?.members ?? []
   if (members.length === 0) return null
-  return <PersonEditor {...props} members={members} />
-}
-
-function PersonEditor(
-  props: PropertyEditorProps & { members: readonly import('../types.js').PersonWidget[] },
-): JSX.Element {
-  const initial = asPerson(props.value)
-  const { members } = props
-  const [draftId, setDraftId] = useState<string>(initial?.id ?? '')
-  const ref = useRef<HTMLSelectElement | null>(null)
-
-  useEffect(() => {
-    ref.current?.focus()
-  }, [])
-
-  function commit(id: string): void {
-    if (id === (initial?.id ?? '')) {
-      props.onCancel()
-      return
-    }
-    if (id === '') {
-      props.onCommit(null)
-      return
-    }
-    const match = members.find((m) => m.id === id)
-    if (!match) {
-      props.onCancel()
-      return
-    }
-    props.onCommit(match)
-  }
-
   return (
-    <select
-      ref={ref}
-      className="w-full rounded-sm border border-border bg-background px-2 py-1 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary/40"
-      value={draftId}
-      onChange={(e) => {
-        setDraftId(e.target.value)
-        commit(e.target.value)
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault()
-          props.onCancel()
-        }
-      }}
-      onBlur={() => {
-        if (draftId === (initial?.id ?? '')) props.onCancel()
-      }}
-    >
-      <option value="">—</option>
-      {members.map((m) => (
-        <option key={m.id} value={m.id}>{m.name}</option>
-      ))}
-    </select>
+    <ReferenceEditor key="person"
+      initialId={asPerson(props.value)?.id ?? ''}
+      options={members}
+      getLabel={option => option.name}
+      onCancel={props.onCancel}
+      onCommit={props.onCommit}
+    />
   )
 }
 

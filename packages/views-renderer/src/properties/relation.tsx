@@ -14,7 +14,8 @@
  * [COMP:views/property-relation]
  */
 
-import { useEffect, useRef, useState, type JSX } from 'react'
+import type { JSX } from 'react'
+import { ReferenceEditor } from './reference-editor.js'
 import type { A2UIRowValue, OnActionHandler, RelationWidget } from '../types.js'
 import type { PropertyEditorProps, PropertyModule } from './types.js'
 import { Empty } from './empty.js'
@@ -58,62 +59,14 @@ function Editor(props: PropertyEditorProps): JSX.Element | null {
   // back to the read-only Cell. Hooks must run unconditionally below.
   const options = props.hints?.relationOptions ?? []
   if (options.length === 0) return null
-  return <RelationEditor {...props} options={options} />
-}
-
-function RelationEditor(
-  props: PropertyEditorProps & { options: readonly RelationWidget[] },
-): JSX.Element {
-  const initial = asRelation(props.value)
-  const { options } = props
-  const [draftId, setDraftId] = useState<string>(initial?.id ?? '')
-  const ref = useRef<HTMLSelectElement | null>(null)
-
-  useEffect(() => {
-    ref.current?.focus()
-  }, [])
-
-  function commit(id: string): void {
-    if (id === (initial?.id ?? '')) {
-      props.onCancel()
-      return
-    }
-    if (id === '') {
-      props.onCommit(null)
-      return
-    }
-    const match = options.find((opt) => opt.id === id)
-    if (!match) {
-      props.onCancel()
-      return
-    }
-    props.onCommit(match)
-  }
-
   return (
-    <select
-      ref={ref}
-      className="w-full rounded-sm border border-border bg-background px-2 py-1 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary/40"
-      value={draftId}
-      onChange={(e) => {
-        setDraftId(e.target.value)
-        commit(e.target.value)
-      }}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape') {
-          e.preventDefault()
-          props.onCancel()
-        }
-      }}
-      onBlur={() => {
-        if (draftId === (initial?.id ?? '')) props.onCancel()
-      }}
-    >
-      <option value="">—</option>
-      {options.map((opt) => (
-        <option key={opt.id} value={opt.id}>{opt.label}</option>
-      ))}
-    </select>
+    <ReferenceEditor key="relation"
+      initialId={asRelation(props.value)?.id ?? ''}
+      options={options}
+      getLabel={option => option.label}
+      onCancel={props.onCancel}
+      onCommit={props.onCommit}
+    />
   )
 }
 
