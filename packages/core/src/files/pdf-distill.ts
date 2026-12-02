@@ -43,6 +43,7 @@ export { DASHSCOPE_RENDER_WIDTH, PROVIDER_RENDER_WIDTH, DASHSCOPE_CHUNK_PAGES, P
  */
 
 import type { TokenUsage } from '@use-brian/agent-runtime/providers/types.js'
+import { addUsage } from '../media/token-usage.js'
 import { renderPdfPages, type RenderPdfPagesResult } from './pdf-pages.js'
 
 const PDF_DISTILL_PROMPT =
@@ -172,21 +173,6 @@ function chunkPrompt(pages: VisionPage[], totalPages: number): string {
     `Use exactly these page numbers in the headings: ${numbers}.\n` +
     `Required completion markers: ${pages.map((page) => pdfPageCompletionMarker(page.pageNumber)).join(' ')}`
   )
-}
-
-// ── Usage arithmetic ───────────────────────────────────────────
-
-function addUsage(left: TokenUsage | null, right: TokenUsage | null): TokenUsage | null {
-  if (!left) return right
-  if (!right) return left
-  const cacheReadTokens = (left.cacheReadTokens ?? 0) + (right.cacheReadTokens ?? 0)
-  const cacheWriteTokens = (left.cacheWriteTokens ?? 0) + (right.cacheWriteTokens ?? 0)
-  return {
-    inputTokens: left.inputTokens + right.inputTokens,
-    outputTokens: left.outputTokens + right.outputTokens,
-    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
-  }
 }
 
 // ── Bounded fan-out ────────────────────────────────────────────

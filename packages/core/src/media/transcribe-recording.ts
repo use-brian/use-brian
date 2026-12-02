@@ -65,6 +65,7 @@
  */
 
 import type { TokenUsage } from '@use-brian/agent-runtime/providers/types.js'
+import { extractGoogleUsage, geminiCandidateText, type GeminiResponse } from './gemini-response.js'
 import { geminiSamplingConfig } from '@use-brian/agent-runtime/providers/gemini.js'
 import {
   aiStudioTransport,
@@ -296,29 +297,7 @@ function lastTimestampMs(utterances: TranscribedUtterance[]): number {
 
 // ── Gemini wire types (the slices we read) ──────────────────────────
 
-type GeminiPart = { text?: string; fileData?: { mimeType: string; fileUri: string }; file_data?: { mime_type: string; file_uri: string } }
-type GeminiUsageMetadata = {
-  promptTokenCount?: number
-  candidatesTokenCount?: number
-  thoughtsTokenCount?: number
-  cachedContentTokenCount?: number
-}
-type GeminiGenerateResponse = {
-  candidates?: Array<{ content?: { parts?: GeminiPart[] }; finishReason?: string }>
-  usageMetadata?: GeminiUsageMetadata
-}
 type GeminiFile = { uri?: string; name?: string; state?: string; mimeType?: string }
-
-function extractUsage(meta: GeminiUsageMetadata | undefined): TokenUsage | null {
-  if (!meta) return null
-  const cached = meta.cachedContentTokenCount ?? 0
-  const thoughts = meta.thoughtsTokenCount ?? 0
-  return {
-    inputTokens: (meta.promptTokenCount ?? 0) - cached,
-    outputTokens: (meta.candidatesTokenCount ?? 0) + thoughts,
-    ...(cached > 0 ? { cacheReadTokens: cached } : {}),
-  }
-}
 
 function isTransientFetchError(err: unknown): boolean {
   const msg = err instanceof Error ? `${err.message} ${String((err as { cause?: unknown }).cause ?? '')}` : String(err)
@@ -594,18 +573,18 @@ async function consumeGeminiSSE(
   if (!res.body) throw new Error('Gemini transcription: no response body')
   let text = ''
   let finishReason = 'STOP'
-  let usageMeta: GeminiUsageMetadata | undefined
+  let usageMeta: GeminiResponse['usageMetadata']
 
   const consume = (data: string): void => {
     if (!data) return
-    let chunk: GeminiGenerateResponse
+    let chunk: GeminiResponse
     try {
-      chunk = JSON.parse(data) as GeminiGenerateResponse
+      chunk = JSON.parse(data) as GeminiResponse
     } catch {
       return // skip malformed JSON (same stance as streamGeminiSSE)
     }
     const cand = chunk.candidates?.[0]
-    text += (cand?.content?.parts ?? []).map((p) => p.text ?? '').join('')
+    text += geminiCandidateText(cand)
     if (cand?.finishReason) finishReason = cand.finishReason
     if (chunk.usageMetadata) usageMeta = chunk.usageMetadata
   }
@@ -629,7 +608,7 @@ async function consumeGeminiSSE(
     }
   }
   if (buffer.startsWith('data: ')) consume(buffer.slice(6).trim())
-  return { text, finishReason, usage: extractUsage(usageMeta) }
+  return { text, finishReason, usage: extractGoogleUsage(usageMeta) }
 }
 
 function formatTimestamp(ms: number): string {

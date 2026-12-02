@@ -77,7 +77,7 @@ describe('[COMP:files/distill] distillFileToText', () => {
           },
           finishReason: 'STOP',
         }],
-        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5 },
+        usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 5, cachedContentTokenCount: 2, thoughtsTokenCount: 1 },
       })
     })
 
@@ -90,7 +90,8 @@ describe('[COMP:files/distill] distillFileToText', () => {
     expect(result.text).toContain('complete text')
     expect(result.text).not.toContain('cut off')
     expect(result.text).not.toContain('PDF_PAGE_1_COMPLETE')
-    expect(result.usage).toEqual({ inputTokens: 20, outputTokens: 10 })
+    expect(result.usage).toEqual({ inputTokens: 16, outputTokens: 12, cacheReadTokens: 4 })
+    expect(result.usageByModel).toEqual([{ model: result.model, usage: result.usage }])
     expect(result.pageCount).toBe(1)
     expect(result.truncated).toBe(false)
   })

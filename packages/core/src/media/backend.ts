@@ -56,6 +56,8 @@ import {
   pdfPageCompletionMarker,
   stripPdfPageCompletionMarkers,
 } from './pdf-contract.js'
+import { extractGoogleUsage, geminiCandidateText, type GeminiResponse } from './gemini-response.js'
+import { addUsage } from './token-usage.js'
 import type { VisionCaller } from '../files/pdf-distill.js'
 
 export type MediaBackend =
@@ -183,35 +185,6 @@ async function prepareDashScopeImage(buffer: Buffer, mime: string): Promise<{ bu
 
 // ── Google (AI Studio + Vertex) ────────────────────────────────
 
-type GeminiPart = { text?: string }
-type GeminiResponse = {
-  candidates?: Array<{ content?: { parts?: GeminiPart[] }; finishReason?: string }>
-  usageMetadata?: {
-    promptTokenCount?: number
-    candidatesTokenCount?: number
-    cachedContentTokenCount?: number
-    thoughtsTokenCount?: number
-  }
-}
-
-/**
- * Billing-accurate usage. Two adjustments that are easy to drop and cost real
- * money if you do: cached tokens are SUBTRACTED from input (Gemini reports them
- * inside promptTokenCount, so counting both double-bills the cache), and
- * thinking tokens are ADDED to output (they are billed as output but reported
- * separately). Mirrors the extraction these two callers each had inline.
- */
-function extractGoogleUsage(meta: GeminiResponse['usageMetadata']): TokenUsage | null {
-  if (!meta) return null
-  const cached = meta.cachedContentTokenCount ?? 0
-  const thoughts = meta.thoughtsTokenCount ?? 0
-  return {
-    inputTokens: (meta.promptTokenCount ?? 0) - cached,
-    outputTokens: (meta.candidatesTokenCount ?? 0) + thoughts,
-    ...(cached > 0 ? { cacheReadTokens: cached } : {}),
-  }
-}
-
 type GeminiInputPart = { text: string } | { inlineData: { mimeType: string; data: string } }
 
 /** One `generateContent` call over arbitrary parts (text + any number of blobs). */
@@ -246,10 +219,7 @@ async function googleGenerate(
   }
 
   const payload = (await response.json()) as GeminiResponse
-  const text = (payload.candidates?.[0]?.content?.parts ?? [])
-    .map((p) => p.text ?? '')
-    .join('')
-    .trim()
+  const text = geminiCandidateText(payload.candidates?.[0]).trim()
 
   const usage = extractGoogleUsage(payload.usageMetadata)
   if (usage && authorization.recordSpend) {
@@ -268,14 +238,14 @@ async function runGoogle(
   req: MediaRequest,
 ): Promise<MediaResult> {
   const fetchFn = req.fetchFn ?? fetch
-  if (req.mime !== 'application/pdf') {
-    return withTimeout(req.timeoutMs, undefined, (signal) =>
+  const readInline = (prompt: string) =>
+    withTimeout(req.timeoutMs, undefined, (signal) =>
       googleGenerate(
         fetchFn,
         transport,
         req.model,
         [
-          { text: req.prompt },
+          { text: prompt },
           { inlineData: { mimeType: req.mime, data: req.buffer.toString('base64') } },
         ],
         req.maxOutputTokens,
@@ -283,7 +253,7 @@ async function runGoogle(
         signal,
       ),
     )
-  }
+  if (req.mime !== 'application/pdf') return readInline(req.prompt)
 
   // The pdf.js page probe loads at first PDF, never at module evaluation (M4 step 5).
   const { probePdfPageCount } = await import('../files/pdf-pages.js')
@@ -298,20 +268,7 @@ async function runGoogle(
       'Never emit a marker before the whole page is complete. Required markers: ' +
       pageNumbers.map(pdfPageCompletionMarker).join(' ')
     try {
-      native = await withTimeout(req.timeoutMs, undefined, (signal) =>
-        googleGenerate(
-          fetchFn,
-          transport,
-          req.model,
-          [
-            { text: req.prompt + markerInstruction },
-            { inlineData: { mimeType: req.mime, data: req.buffer.toString('base64') } },
-          ],
-          req.maxOutputTokens,
-          req.errorLabel,
-          signal,
-        ),
-      )
+      native = await readInline(req.prompt + markerInstruction)
     } catch (error) {
       nativeFailure = error
       console.warn(`[media/backend] Gemini native PDF read failed; trying rendered pages: ${String(error)}`)
@@ -388,19 +345,6 @@ const SUPPORTED_AUDIO = /^audio\//
 const SUPPORTED_IMAGE = /^image\//
 
 type DashScopeFileUploadResponse = { id?: string }
-
-function addUsage(left: TokenUsage | null, right: TokenUsage | null): TokenUsage | null {
-  if (!left) return right
-  if (!right) return left
-  const cacheReadTokens = (left.cacheReadTokens ?? 0) + (right.cacheReadTokens ?? 0)
-  const cacheWriteTokens = (left.cacheWriteTokens ?? 0) + (right.cacheWriteTokens ?? 0)
-  return {
-    inputTokens: left.inputTokens + right.inputTokens,
-    outputTokens: left.outputTokens + right.outputTokens,
-    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
-    ...(cacheWriteTokens > 0 ? { cacheWriteTokens } : {}),
-  }
-}
 
 async function uploadDashScopeFile(
   backend: Extract<MediaBackend, { kind: 'dashscope' }>,

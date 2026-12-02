@@ -16,7 +16,7 @@ describe('[COMP:media/transcribe] transcribeAudio', () => {
       captured.url = String(url)
       captured.init = init
       return mockResponse({
-        candidates: [{ content: { parts: [{ text: 'hello world' }] } }],
+        candidates: [{ content: { parts: [{ text: ' hello ' }, { inlineData: {} }, { text: 'world ' }] } }],
       })
     })
 
