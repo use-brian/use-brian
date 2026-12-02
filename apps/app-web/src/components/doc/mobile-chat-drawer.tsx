@@ -44,8 +44,8 @@ import {
   useId,
   useRef,
   useState,
-  type TouchEvent as ReactTouchEvent,
 } from "react";
+import { useBottomSheet } from "@/lib/use-bottom-sheet";
 import { MessageSquare, Sparkles, X } from "lucide-react";
 import { FloatingChat } from "../chrome/floating-chat";
 import { AssistantAvatar } from "../assistant-avatar";
@@ -103,8 +103,7 @@ type Props = {
   onMessageBrianRevealed?: () => void;
 };
 
-/** Vertical pixel threshold (downward swipe) that dismisses the bottom sheet. */
-export const SWIPE_DISMISS_THRESHOLD_PX = 60;
+export { SWIPE_DISMISS_THRESHOLD_PX } from "@/lib/use-bottom-sheet";
 
 export function MobileChatDrawer({
   workspaceId,
@@ -168,57 +167,7 @@ export function MobileChatDrawer({
     }
   }, [seed, openDrawer]);
 
-  // ESC dismisses. Bound at the window level so the drawer doesn't need
-  // focus to respond.
-  useEffect(() => {
-    if (!open) return;
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        close();
-      }
-    }
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, close]);
-
-  // Body-scroll lock while the drawer is open — the doc page sits
-  // behind a backdrop and shouldn't scroll underneath the chat.
-  useEffect(() => {
-    if (!open) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [open]);
-
-  // Swipe-down-to-dismiss handlers (bottom sheet). Tracks the touch's vertical
-  // delta; releasing past the threshold closes the sheet. Bound to the grab
-  // handle / header zone only (below), so it never fights the chat scroll.
-  const swipeStartYRef = useRef<number | null>(null);
-  const swipeDeltaYRef = useRef<number>(0);
-  const onTouchStart = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
-    const t0 = e.touches[0];
-    if (!t0) return;
-    swipeStartYRef.current = t0.clientY;
-    swipeDeltaYRef.current = 0;
-  }, []);
-  const onTouchMove = useCallback((e: ReactTouchEvent<HTMLDivElement>) => {
-    if (swipeStartYRef.current === null) return;
-    const t0 = e.touches[0];
-    if (!t0) return;
-    const dy = t0.clientY - swipeStartYRef.current;
-    // Only track downward swipes (positive dy). Upward does nothing.
-    swipeDeltaYRef.current = Math.max(0, dy);
-  }, []);
-  const onTouchEnd = useCallback(() => {
-    if (swipeDeltaYRef.current >= SWIPE_DISMISS_THRESHOLD_PX) {
-      close();
-    }
-    swipeStartYRef.current = null;
-    swipeDeltaYRef.current = 0;
-  }, [close]);
+  const grabHandleProps = useBottomSheet(open, close, "chat");
 
   return (
     <div className={cn("contents", className)}>
@@ -292,9 +241,7 @@ export function MobileChatDrawer({
             never competes with the chat scroll below. `touch-none` lets us own
             the vertical gesture instead of the page trying to scroll. */}
         <div
-          onTouchStart={onTouchStart}
-          onTouchMove={onTouchMove}
-          onTouchEnd={onTouchEnd}
+          {...grabHandleProps}
           className="shrink-0 cursor-grab touch-none select-none"
         >
           <div className="flex justify-center pb-1 pt-2.5">

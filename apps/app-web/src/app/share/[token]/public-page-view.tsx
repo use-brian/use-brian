@@ -28,8 +28,8 @@ import {
   useState,
   type RefObject,
   type MouseEvent as ReactMouseEvent,
-  type TouchEvent as ReactTouchEvent,
 } from "react";
+import { useBottomSheet } from "@/lib/use-bottom-sheet";
 import { FileText, MessageSquare, X } from "lucide-react";
 import { isImageIcon } from "@use-brian/shared/page-icon";
 import {
@@ -273,10 +273,6 @@ export function commentThreadIdAt(target: EventTarget | null): string | null {
   return id && id.length > 0 ? id : null;
 }
 
-/** Vertical pixel threshold (downward swipe) that dismisses the bottom sheet —
- *  matches the chat drawer's `SWIPE_DISMISS_THRESHOLD_PX`. */
-const SWIPE_DISMISS_THRESHOLD_PX = 60;
-
 /**
  * Mobile comment drawer — a bottom sheet that slides up from the bottom edge
  * when a viewer taps a highlighted comment in the text (Notion's mobile
@@ -303,43 +299,7 @@ export function MobileCommentDrawer({
     if (thread) setShown(thread);
   }, [thread]);
 
-  // Escape dismiss — bound at the window so the sheet needn't hold focus.
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  // Body-scroll lock while open — the page behind the backdrop shouldn't scroll.
-  useEffect(() => {
-    if (!open) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    return () => {
-      document.body.style.overflow = prev;
-    };
-  }, [open]);
-
-  // Swipe-down-to-dismiss, scoped to the grab handle so it never fights the
-  // card's own scroll.
-  const startY = useRef<number | null>(null);
-  const deltaY = useRef(0);
-  const onTouchStart = (e: ReactTouchEvent<HTMLDivElement>) => {
-    startY.current = e.touches[0]?.clientY ?? null;
-    deltaY.current = 0;
-  };
-  const onTouchMove = (e: ReactTouchEvent<HTMLDivElement>) => {
-    if (startY.current === null) return;
-    deltaY.current = Math.max(0, (e.touches[0]?.clientY ?? 0) - startY.current);
-  };
-  const onTouchEnd = () => {
-    if (deltaY.current >= SWIPE_DISMISS_THRESHOLD_PX) onClose();
-    startY.current = null;
-    deltaY.current = 0;
-  };
+  const grabHandleProps = useBottomSheet(open, onClose, "comment");
 
   return (
     <div className="xl:hidden" aria-hidden={!open}>
@@ -365,9 +325,7 @@ export function MobileCommentDrawer({
         {/* Grab handle + title — owns the swipe-down dismiss (`touch-none` so the
             vertical gesture is ours, not a page scroll). */}
         <div
-          onTouchStart={onTouchStart}
-          onTouchMove={onTouchMove}
-          onTouchEnd={onTouchEnd}
+          {...grabHandleProps}
           className="shrink-0 cursor-grab touch-none select-none"
         >
           <div className="flex justify-center pb-1 pt-2.5">
