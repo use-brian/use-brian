@@ -17,9 +17,10 @@
  * [COMP:views/property-phone]
  */
 
-import { useEffect, useRef, useState, type JSX } from 'react'
+import type { JSX } from 'react'
+import { linkEditor } from './link-editor.js'
 import type { A2UIRowValue } from '../types.js'
-import type { PropertyEditorProps, PropertyModule } from './types.js'
+import type { PropertyModule } from './types.js'
 import { Empty } from './empty.js'
 import { sortByStringKey } from './sort-by-string-key.js'
 
@@ -81,55 +82,7 @@ function Cell(props: { value: A2UIRowValue }): JSX.Element {
   )
 }
 
-function Editor(props: PropertyEditorProps): JSX.Element {
-  const initial = asPhone(props.value) ?? ''
-  const [draft, setDraft] = useState<string>(initial)
-  const ref = useRef<HTMLInputElement | null>(null)
-
-  useEffect(() => {
-    ref.current?.focus()
-    ref.current?.select()
-  }, [])
-
-  function commit(): void {
-    const next = draft.trim()
-    if (next === initial.trim()) {
-      props.onCancel()
-      return
-    }
-    if (next.length === 0) {
-      props.onCommit(null)
-      return
-    }
-    if (!isValidPhone(next)) {
-      props.onCancel()
-      return
-    }
-    props.onCommit(next)
-  }
-
-  return (
-    <input
-      ref={ref}
-      type="tel"
-      inputMode="tel"
-      autoComplete="tel"
-      className="w-full rounded-sm border border-border bg-background px-2 py-1 text-sm tabular-nums outline-none focus:border-primary focus:ring-1 focus:ring-primary/40"
-      value={draft}
-      onChange={(e) => setDraft(e.target.value)}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') {
-          e.preventDefault()
-          commit()
-        } else if (e.key === 'Escape') {
-          e.preventDefault()
-          props.onCancel()
-        }
-      }}
-      onBlur={commit}
-    />
-  )
-}
+const Editor = linkEditor('tel', asPhone, isValidPhone)
 
 function Icon(props: { className?: string }): JSX.Element {
   // Lucide Phone-style handset, hand-rolled inline SVG.
