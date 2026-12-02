@@ -89,14 +89,16 @@ function serializeAction(a: PageAction) {
 export function pageActionsRoutes(opts: PageActionsRouteOptions): Router {
   const router = Router()
 
-  /** Workflow-kind actions must point at a live workflow in the same workspace. */
-  async function validateWorkflowAction(
+  /** Validate the binding target on both create and update. */
+  async function validateActionBinding(
     userId: string,
     workspaceId: string,
-    action: { kind: string; workflowId?: string },
+    action: PageAction['action'],
   ): Promise<string | null> {
-    if (action.kind !== 'workflow') return null
-    const workflow = await opts.workflowStore.getById(userId, action.workflowId ?? '')
+    if (action.kind === 'goal') {
+      return opts.goalStore ? null : 'Goal actions are not available on this deployment.'
+    }
+    const workflow = await opts.workflowStore.getById(userId, action.workflowId)
     if (!workflow || workflow.workspaceId !== workspaceId) {
       return 'action.workflowId does not match a workflow in this workspace.'
     }
@@ -127,11 +129,8 @@ export function pageActionsRoutes(opts: PageActionsRouteOptions): Router {
         return badRequest(res, 'scope.pageId does not match a page in this workspace.')
       }
     }
-    const actionError = await validateWorkflowAction(userId, body.workspaceId, body.action)
+    const actionError = await validateActionBinding(userId, body.workspaceId, body.action)
     if (actionError) return badRequest(res, actionError)
-    if (body.action.kind === 'goal' && !opts.goalStore) {
-      return badRequest(res, 'Goal actions are not available on this deployment.')
-    }
 
     const created = await opts.pageActionsStore.create(userId, {
       workspaceId: body.workspaceId,
@@ -175,11 +174,8 @@ export function pageActionsRoutes(opts: PageActionsRouteOptions): Router {
     const existing = await opts.pageActionsStore.getById(userId, req.params.id)
     if (!existing) return notFound(res, 'Action not found')
     if (parsed.data.action) {
-      const actionError = await validateWorkflowAction(userId, existing.workspaceId, parsed.data.action)
+      const actionError = await validateActionBinding(userId, existing.workspaceId, parsed.data.action)
       if (actionError) return badRequest(res, actionError)
-      if (parsed.data.action.kind === 'goal' && !opts.goalStore) {
-        return badRequest(res, 'Goal actions are not available on this deployment.')
-      }
     }
     const updated = await opts.pageActionsStore.update(userId, req.params.id, parsed.data)
     if (!updated) return notFound(res, 'Action not found')

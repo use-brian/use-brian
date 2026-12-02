@@ -32,6 +32,7 @@ import { externalApprovals, ExternalApprovalError } from '../external-approvals/
  */
 
 import { Router } from 'express'
+import { requireApprovalQueueWorkspace } from './approval-queue-access.js'
 import { z } from 'zod'
 import { executeDepartmentAccessCommand } from '../workspace-access/service.js'
 import { WorkspaceAccessError } from '../workspace-access/policy.js'
@@ -157,22 +158,9 @@ export function approvalsRoutes(opts: UnifiedApprovalRouteOptions): Router {
 
   // GET / — every pending approval for the workspace, full projection.
   router.get('/', async (req, res) => {
-    const userId = (req as { userId?: string }).userId
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
-    const workspaceId =
-      typeof req.query.workspaceId === 'string' ? req.query.workspaceId : null
-    if (!workspaceId) {
-      res.status(400).json({ error: 'workspaceId query param is required' })
-      return
-    }
-    const role = await opts.workspaceStore.getRole(userId, workspaceId)
-    if (!role) {
-      res.status(404).json({ error: 'Not found' })
-      return
-    }
+    const scope = await requireApprovalQueueWorkspace(req, res, opts.workspaceStore)
+    if (!scope) return
+    const { userId, workspaceId } = scope
 
     const rows = await opts.approvalsStore.listPendingForWorkspace(userId, workspaceId)
     res.json({ approvals: rows.map(serializeApproval) })
@@ -180,22 +168,9 @@ export function approvalsRoutes(opts: UnifiedApprovalRouteOptions): Router {
 
   // GET /count — pending count for the workspace (nav badge).
   router.get('/count', async (req, res) => {
-    const userId = (req as { userId?: string }).userId
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
-    const workspaceId =
-      typeof req.query.workspaceId === 'string' ? req.query.workspaceId : null
-    if (!workspaceId) {
-      res.status(400).json({ error: 'workspaceId query param is required' })
-      return
-    }
-    const role = await opts.workspaceStore.getRole(userId, workspaceId)
-    if (!role) {
-      res.status(404).json({ error: 'Not found' })
-      return
-    }
+    const scope = await requireApprovalQueueWorkspace(req, res, opts.workspaceStore)
+    if (!scope) return
+    const { userId, workspaceId } = scope
     const rows = await opts.approvalsStore.listPendingForWorkspace(userId, workspaceId)
     res.json({ pending: rows.length })
   })

@@ -11,7 +11,7 @@
  * [COMP:api/approval-routes]
  */
 
-import { Router } from 'express'
+import { Router, type RequestHandler } from 'express'
 import type { PendingApprovalsStore } from '../db/pending-approvals-store.js'
 import type { WorkspaceStore } from '../db/workspace-store.js'
 import { resumeFromApproval, type ApprovalBridgeDeps } from '../workflow/approval.js'
@@ -51,52 +51,35 @@ export function workflowApprovalsRoutes(
     })
   })
 
-  // POST /approvals/:id/approve — flip + resume.
-  router.post('/approvals/:id/approve', async (req, res) => {
-    const userId = (req as { userId?: string }).userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
-    const id = req.params.id
+  function respond(decision: 'approved' | 'rejected'): RequestHandler<{ id: string }> {
+    return async (req, res) => {
+      const userId = (req as { userId?: string }).userId
+      if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+      const id = req.params.id
+      const reason: unknown = decision === 'rejected' ? req.body?.reason : undefined
 
-    const approval = await opts.approvalsStore.getById(userId, id)
-    if (!approval) { res.status(404).json({ error: 'Approval not found' }); return }
-    if (approval.approverUserId !== userId) {
-      res.status(403).json({ error: 'Only the assigned approver can respond' })
-      return
+      const approval = await opts.approvalsStore.getById(userId, id)
+      if (!approval) { res.status(404).json({ error: 'Approval not found' }); return }
+      if (approval.approverUserId !== userId) {
+        res.status(403).json({ error: 'Only the assigned approver can respond' })
+        return
+      }
+      if (approval.status !== 'pending') {
+        res.json({ status: approval.status, runId: approval.workflowRunId, idempotent: true })
+        return
+      }
+
+      const result = decision === 'approved'
+        ? await resumeFromApproval(opts.bridgeDeps, id, decision, userId)
+        : await resumeFromApproval(opts.bridgeDeps, id, decision, userId,
+            typeof reason === 'string' ? reason.slice(0, 1000) : undefined)
+      if (result.status === 'unavailable') { res.status(404).json({ error: 'Approval not found' }); return }
+      res.json(result)
     }
-    if (approval.status !== 'pending') {
-      res.json({ status: approval.status, runId: approval.workflowRunId, idempotent: true })
-      return
-    }
+  }
 
-    const result = await resumeFromApproval(opts.bridgeDeps, id, 'approved', userId)
-    if (result.status === 'unavailable') { res.status(404).json({ error: 'Approval not found' }); return }
-    res.json(result)
-  })
-
-  // POST /approvals/:id/reject — flip + mark run failed.
-  router.post('/approvals/:id/reject', async (req, res) => {
-    const userId = (req as { userId?: string }).userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
-    const id = req.params.id
-
-    const body = (req.body ?? {}) as { reason?: string }
-    const reason = typeof body.reason === 'string' ? body.reason.slice(0, 1000) : undefined
-
-    const approval = await opts.approvalsStore.getById(userId, id)
-    if (!approval) { res.status(404).json({ error: 'Approval not found' }); return }
-    if (approval.approverUserId !== userId) {
-      res.status(403).json({ error: 'Only the assigned approver can respond' })
-      return
-    }
-    if (approval.status !== 'pending') {
-      res.json({ status: approval.status, runId: approval.workflowRunId, idempotent: true })
-      return
-    }
-
-    const result = await resumeFromApproval(opts.bridgeDeps, id, 'rejected', userId, reason)
-    if (result.status === 'unavailable') { res.status(404).json({ error: 'Approval not found' }); return }
-    res.json(result)
-  })
+  router.post('/approvals/:id/approve', respond('approved'))
+  router.post('/approvals/:id/reject', respond('rejected'))
 
   return router
 }

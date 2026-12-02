@@ -25,7 +25,8 @@
  *   POST   /:id/reject             — mark rejected, no mutation
  */
 
-import { Router } from 'express'
+import { requireApprovalQueueWorkspace } from './approval-queue-access.js'
+import { Router, type Response } from 'express'
 import {
   matchInducedSkill,
   type ExistingSkillForMatch,
@@ -76,22 +77,9 @@ export function skillApprovalsRoutes(opts: SkillApprovalRouteOptions): Router {
   // ── GET / — list pending skill approvals for the workspace ──────
 
   router.get('/', async (req, res) => {
-    const userId = (req as { userId?: string }).userId
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
-    const workspaceId =
-      typeof req.query.workspaceId === 'string' ? req.query.workspaceId : null
-    if (!workspaceId) {
-      res.status(400).json({ error: 'workspaceId query param is required' })
-      return
-    }
-    const role = await opts.workspaceStore.getRole(userId, workspaceId)
-    if (!role) {
-      res.status(404).json({ error: 'Not found' })
-      return
-    }
+    const scope = await requireApprovalQueueWorkspace(req, res, opts.workspaceStore)
+    if (!scope) return
+    const { userId, workspaceId } = scope
 
     try {
       const rows = await opts.approvalsStore.listSkillApprovals(userId, workspaceId)
@@ -211,16 +199,7 @@ export function skillApprovalsRoutes(opts: SkillApprovalRouteOptions): Router {
     }
   })
 
-  // ── POST /:id/approve — apply the proposed mutation ─────────────
-
-  router.post('/:id/approve', async (req, res) => {
-    const userId = (req as { userId?: string }).userId
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
-    const approvalId = req.params.id
-
+  async function pendingSkillDecision(userId: string, approvalId: string, decision: 'approve' | 'reject', res: Response) {
     const approval = await opts.approvalsStore.getById(userId, approvalId)
     if (!approval) {
       res.status(404).json({ error: 'Approval not found' })
@@ -234,16 +213,34 @@ export function skillApprovalsRoutes(opts: SkillApprovalRouteOptions): Router {
       res.status(400).json({ error: 'Approval is not a skill approval' })
       return
     }
-    if (approval.arguments?.operation==='routine_intake') { res.status(409).json({error:'routine_exact_decision_required'}); return }
+    if (approval.arguments?.operation === 'routine_intake') {
+      res.status(409).json({ error: 'routine_exact_decision_required' })
+      return
+    }
     const role = await opts.workspaceStore.getRole(userId, approval.workspaceId)
     if (!role) {
-      res.status(403).json({ error: 'Only workspace members can approve' })
+      res.status(403).json({ error: `Only workspace members can ${decision}` })
       return
     }
     if (approval.status !== 'pending') {
       res.json({ status: approval.status, idempotent: true })
       return
     }
+    return approval
+  }
+
+  // ── POST /:id/approve — apply the proposed mutation ─────────────
+
+  router.post('/:id/approve', async (req, res) => {
+    const userId = (req as { userId?: string }).userId
+    if (!userId) {
+      res.status(401).json({ error: 'Unauthorized' })
+      return
+    }
+    const approvalId = req.params.id
+
+    const approval = await pendingSkillDecision(userId, approvalId, 'approve', res)
+    if (!approval) return
 
     try {
       let attachOutcome: { applied: boolean; error?: string } | undefined
@@ -308,29 +305,8 @@ export function skillApprovalsRoutes(opts: SkillApprovalRouteOptions): Router {
     const reason =
       typeof body.reason === 'string' ? body.reason.slice(0, 1000) : undefined
 
-    const approval = await opts.approvalsStore.getById(userId, approvalId)
-    if (!approval) {
-      res.status(404).json({ error: 'Approval not found' })
-      return
-    }
-    if (
-      approval.kind !== 'staged_skill_update' &&
-      approval.kind !== 'staged_skill_creation' &&
-      approval.kind !== 'workflow_refinement'
-    ) {
-      res.status(400).json({ error: 'Approval is not a skill approval' })
-      return
-    }
-    if (approval.arguments?.operation==='routine_intake') { res.status(409).json({error:'routine_exact_decision_required'}); return }
-    const role = await opts.workspaceStore.getRole(userId, approval.workspaceId)
-    if (!role) {
-      res.status(403).json({ error: 'Only workspace members can reject' })
-      return
-    }
-    if (approval.status !== 'pending') {
-      res.json({ status: approval.status, idempotent: true })
-      return
-    }
+    const approval = await pendingSkillDecision(userId, approvalId, 'reject', res)
+    if (!approval) return
 
     const settled = await opts.approvalsStore.respond(approvalId, 'rejected', userId, reason)
     res.json({ status: 'rejected', approval: settled })
