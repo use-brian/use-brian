@@ -1,6 +1,5 @@
 /** First-party campaign collection, conversion, and report persistence. [COMP:campaigns/tracking] */
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import type { PoolClient } from 'pg'
 import {
   classifyCampaignRequest,
   normalizeBrowserOccurredAt,
@@ -18,7 +17,7 @@ import {
   type CampaignTrustedConversion,
 } from '@use-brian/shared/campaigns'
 import { getPool } from './client.js'
-import type { CampaignQueryable } from './campaign-store.js'
+import { withCampaignTransaction, type CampaignQueryable } from './campaign-store.js'
 
 const COLLECTIONS_PER_MINUTE = 1_000
 
@@ -85,19 +84,6 @@ const SITE_COLUMNS = `id,workspace_id AS "workspaceId",public_id AS "publicId",n
   allowed_origins AS "allowedOrigins",conversion_definitions AS "conversionDefinitions",
   storage_mode AS "storageMode",cookie_domain AS "cookieDomain",site_group_key AS "siteGroupKey",
   raw_retention_days AS "rawRetentionDays",aggregate_retention_months AS "aggregateRetentionMonths",enabled,version`
-
-async function transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-    const output = await run(client)
-    await client.query('COMMIT')
-    return output
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally { client.release() }
-}
 
 function parseCredential(token: string): { prefix: string; hash: string } | null {
   const match = /^(sk_campaign_[A-Za-z0-9_-]{8,64})\.([A-Za-z0-9_-]{32,128})$/.exec(token)
@@ -246,7 +232,7 @@ export function createCampaignTrackingStore() {
       const keyPrefix = `sk_campaign_${randomBytes(9).toString('base64url')}`
       const secret = `${keyPrefix}.${randomBytes(32).toString('base64url')}`
       const secretHash = createHash('sha256').update(secret).digest('hex')
-      return transaction(async (client) => {
+      return withCampaignTransaction(async (client) => {
         const inserted = await client.query<{ id: string }>(
           `INSERT INTO campaign_site_credentials(workspace_id,site_id,key_prefix,secret_hash,created_by)
            SELECT $1,$2,$3,$4,$5 WHERE EXISTS(
@@ -317,7 +303,7 @@ export function createCampaignTrackingStore() {
       const receivedAt = new Date()
       const occurredAt = normalizeBrowserOccurredAt(event.occurredAt, receivedAt)
       const requestFingerprint = fingerprint(event)
-      return transaction(async (client) => {
+      return withCampaignTransaction(async (client) => {
         const quota = await client.query<{ count: string }>(
           `SELECT count(*)::text AS count FROM campaign_events WHERE site_id=$1 AND received_at >= clock_timestamp()-interval '1 minute'`,
           [site.id],
@@ -360,7 +346,7 @@ export function createCampaignTrackingStore() {
 
     async recordRedirectRequest(link: { workspaceId: string; id: string; destination: string }, userAgent?: string, test = false): Promise<void> {
       const destinationOrigin = new URL(link.destination).origin
-      await transaction(async (client) => {
+      await withCampaignTransaction(async (client) => {
         const siteResult = await client.query<Record<string, unknown>>(
           `SELECT ${SITE_COLUMNS} FROM campaign_sites
             WHERE workspace_id=$1 AND enabled=true AND allowed_origins @> $2::jsonb
@@ -388,7 +374,7 @@ export function createCampaignTrackingStore() {
       if (conversion.subject?.kind === 'contact') {
         throw new CampaignError('forbidden', 'A site credential cannot assert a CRM contact identity.')
       }
-      return transaction(client => insertTrustedConversion(client, principal.site, conversion, 'server_trusted'))
+      return withCampaignTransaction(client => insertTrustedConversion(client, principal.site, conversion, 'server_trusted'))
     },
 
     async recordCommittedConversion(client: CampaignQueryable, workspaceId: string, payload: {
@@ -513,7 +499,7 @@ export function createCampaignTrackingStore() {
 }
 
 export async function pruneCampaignTracking(now = new Date()): Promise<{ events: number; aggregates: number }> {
-  const result = await transaction(async (client) => {
+  const result = await withCampaignTransaction(async (client) => {
     const events = await client.query('DELETE FROM campaign_events WHERE expires_at <= $1', [now])
     const aggregates = await client.query(
       `DELETE FROM campaign_daily_metrics m USING campaign_sites s

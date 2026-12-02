@@ -69,7 +69,7 @@ function actorReference(context: CampaignContext): string {
   return context.actor.userId ?? context.actor.assistantId ?? context.actor.credentialId ?? context.actor.sessionId ?? context.actor.kind
 }
 
-async function transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
+export async function withCampaignTransaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
   const client = await getPool().connect()
   try {
     await client.query('BEGIN')
@@ -113,7 +113,7 @@ export function createDbCampaignStore() {
       fingerprint: string,
       run: (client: PoolClient) => Promise<Record<string, unknown>>,
     ): Promise<CampaignCommandReceipt> {
-      return transaction(async (client) => {
+      return withCampaignTransaction(async (client) => {
         await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`${context.workspaceId}:${idempotencyKey}`])
         const replay = await client.query<{ fingerprint: string; result: Record<string, unknown> }>(
           `SELECT request_fingerprint AS fingerprint,result
