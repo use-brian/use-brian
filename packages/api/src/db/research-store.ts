@@ -25,6 +25,7 @@ import {
   type ResearchSourceRef,
 } from '@use-brian/core/research/contracts.js'
 import { applyRLSGucs, getAppPool, getPool, rollbackAndRelease } from './client.js'
+import { withOwnedTransaction } from './owned-transaction.js'
 import { appendDecisionEvent } from './decision-event-store.js'
 import { classifySession, sessionPolicy, type SessionKindRow } from '../session-kind.js'
 
@@ -152,18 +153,7 @@ async function asViewer<T>(userId: string, work: (client: pg.PoolClient) => Prom
 
 /** Owner-pool transaction for a domain write plus its journal append. */
 export async function withResearchTransaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-    const result = await work(client)
-    await client.query('COMMIT')
-    return result
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    client.release()
-  }
+  return withOwnedTransaction(getPool(), 'suppress', work)
 }
 
 /** Exact persisted identity, not an audience/envelope supplied by a caller. */

@@ -5,6 +5,7 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { getPool } from "./client.js";
+import { withOwnedTransaction } from "./owned-transaction.js";
 import {
   DEFAULT_INTERACTION_RULE,
   type InteractionCapture,
@@ -40,18 +41,7 @@ export function createLiveInteractionStore(
 ) {
   const db = () => pool ?? getPool();
   async function tx<T>(fn: (c: PoolClient) => Promise<T>): Promise<T> {
-    const c = await db().connect();
-    try {
-      await c.query("BEGIN");
-      const v = await fn(c);
-      await c.query("COMMIT");
-      return v;
-    } catch (e) {
-      await c.query("ROLLBACK");
-      throw e;
-    } finally {
-      c.release();
-    }
+    return withOwnedTransaction(db(), "propagate", fn);
   }
   // Deliberately constant: neither provider diagnostics nor speech enters this field.
   const detectorError = "Could not process spoken input. Please try again or type your question.";

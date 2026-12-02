@@ -3,7 +3,7 @@ import type { Pool, PoolClient } from 'pg'
 /** Own a fresh client from the caller-selected pool. The caller still owns all
  * role/authority setup inside work. Not for borrowed clients or early commits. */
 export async function withOwnedTransaction<T>(
-  pool: Pool,
+  pool: Pick<Pool, 'connect'>,
   rollbackError: 'propagate' | 'suppress',
   work: (client: PoolClient) => Promise<T>,
 ): Promise<T> {

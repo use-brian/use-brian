@@ -20,6 +20,7 @@ import {
 } from '@use-brian/core/crm/operations-types.js'
 import { lockNativeDeliveryPrincipal } from './delivery-native-authority.js'
 import { getPool } from '../db/client.js'
+import { withOwnedTransaction } from '../db/owned-transaction.js'
 import { lockCrmIntegrationCredential } from '../db/crm-integration-store.js'
 import { inspectCrmMailAdmission, type CrmMailContext } from './delivery-policy.js'
 import { bindCrmDeliveryHooks, type CrmMailAdmission } from './delivery-scope.js'
@@ -53,10 +54,7 @@ function mailScope(context:CrmOperationsContext,connectorInstanceId:string):CrmM
   throw new CrmOperationsError('not_authorized','CRM delivery requires authenticated sending authority.')
 }
 async function transaction<T>(fn:(client:PoolClient)=>Promise<T>):Promise<T> {
-  const client=await getPool().connect()
-  try {await client.query('BEGIN');const result=await fn(client);await client.query('COMMIT');return result}
-  catch(error){await client.query('ROLLBACK').catch(()=>{});throw error}
-  finally{client.release()}
+  return withOwnedTransaction(getPool(), 'suppress', fn)
 }
 async function authorize(client:PoolClient,context:CrmOperationsContext,operation:'crm.delivery.read'|'crm.delivery.dispatch',row?:Row) {
   if(context.actor.kind==='integration_key') {

@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { suggestInternalAlias } from '@use-brian/shared/desktop-links'
 import { getPool } from './client.js'
+import { withOwnedTransaction } from './owned-transaction.js'
 
 export type InternalLinkAliases = Readonly<{
   workspaceId: string
@@ -68,18 +69,7 @@ class AliasConflictError extends Error {
 }
 
 async function inTransaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-    const result = await run(client)
-    await client.query('COMMIT')
-    return result
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+  return withOwnedTransaction(getPool(), 'propagate', run)
 }
 
 async function currentAliases(

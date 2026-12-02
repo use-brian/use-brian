@@ -24,6 +24,7 @@ import type { AccessContext } from '@use-brian/agent-runtime/security/access-con
 
 import { buildAccessPredicate } from './access-predicate.js'
 import { getPool, queryWithRLS } from './client.js'
+import { withOwnedTransaction } from './owned-transaction.js'
 
 type Queryable = Pick<pg.Pool | pg.PoolClient, 'query'>
 
@@ -123,18 +124,7 @@ async function loadRun(exec: Queryable, runId: string): Promise<ExtractionApplic
 }
 
 async function transaction<T>(fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-    const result = await fn(client)
-    await client.query('COMMIT')
-    return result
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    client.release()
-  }
+  return withOwnedTransaction(getPool(), 'suppress', fn)
 }
 
 function leaseLost(): never {

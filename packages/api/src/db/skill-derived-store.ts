@@ -13,6 +13,7 @@ import type {
 import { bindScopeSource } from '@use-brian/agent-runtime/security/source-evidence.js'
 import type pg from 'pg'
 import { getPool } from './client.js'
+import { withOwnedTransaction } from './owned-transaction.js'
 import { recordDerivedResource, validateDerivedMemoryInputs } from './derived-scope-store.js'
 
 type RevisionRow = ResourceScope & {
@@ -108,18 +109,7 @@ async function withCurrentRevision(
 }
 
 async function inTransaction<T>(work: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-    const result = await work(client)
-    await client.query('COMMIT')
-    return result
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    client.release()
-  }
+  return withOwnedTransaction(getPool(), 'suppress', work)
 }
 
 export async function applyDerivedSkillPatch(params: {

@@ -73,6 +73,7 @@ import type {
 } from '@use-brian/core/embeddings/worker.js'
 import { resolveEmbedBudgetSegments, resolveEmbedRecencyWindowMonths } from '@use-brian/core/embeddings/worker.js'
 import { getPool } from './client.js'
+import { withOwnedTransaction } from './owned-transaction.js'
 import { AGENT_MEMORY_GUEST_PRINCIPAL_NAMESPACE } from './external-principal.js'
 import { backgroundWorkspaceFilter } from '../background-inference-policy.js'
 
@@ -265,18 +266,7 @@ async function approxEmbeddedCount(
 async function inShortTransaction<T>(
   fn: (client: pg.PoolClient) => Promise<T>,
 ): Promise<T> {
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-    const out = await fn(client)
-    await client.query('COMMIT')
-    return out
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw err
-  } finally {
-    client.release()
-  }
+  return withOwnedTransaction(getPool(), 'suppress', fn)
 }
 
 export function createDbEmbeddingStore(excludedBackgroundWorkspaceIdsSql?: string): EmbeddingStore {

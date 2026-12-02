@@ -14,6 +14,7 @@ import {
   type CampaignEmailMetadata,
 } from '@use-brian/shared/campaigns'
 import { getPool, query } from '../db/client.js'
+import { withOwnedTransaction } from '../db/owned-transaction.js'
 import { associationOrderReadPredicate, loadAssociationOrderScope } from '../association/source-scope.js'
 import type { AssociationActor } from '@use-brian/core/association/domain.js'
 import {
@@ -60,18 +61,7 @@ function assertSendAuthority(context: CampaignContext): asserts context is Dispa
 }
 
 async function transaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-    const result = await run(client)
-    await client.query('COMMIT')
-    return result
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    client.release()
-  }
+  return withOwnedTransaction(getPool(), 'suppress', run)
 }
 
 async function finishDispatch(workspaceId: string, dispatchId: string): Promise<void> {

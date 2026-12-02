@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { getPool, query } from '../db/client.js'
+import { withOwnedTransaction } from '../db/owned-transaction.js'
 
 export const sha256 = (bytes: Buffer | string) => createHash('sha256').update(bytes).digest('hex')
 export class WatchError extends Error {
@@ -45,9 +46,7 @@ function credentials() {
   return { accessToken: `wra_${randomBytes(32).toString('base64url')}`, renewalToken: `wrr_${randomBytes(32).toString('base64url')}`, expiresIn: 900, audience: 'watch-recording-v1' }
 }
 export async function transaction<T>(work: (db: PoolClient) => Promise<T>): Promise<T> {
-  const db = await getPool().connect()
-  try { await db.query('BEGIN'); const result = await work(db); await db.query('COMMIT'); return result }
-  catch (e) { await db.query('ROLLBACK'); throw e } finally { db.release() }
+  return withOwnedTransaction(getPool(), 'propagate', work)
 }
 
 export const watchStore = {
