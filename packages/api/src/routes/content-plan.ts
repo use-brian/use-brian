@@ -26,10 +26,8 @@ import {
   createContentPlanningStore,
   type ContentPlanningStore,
 } from '../db/content-planning-store.js'
-import {
-  resolvePlanningAccess,
-  type PlanningAccessContext,
-} from './content-planning.js'
+import type { PlanningAccessContext } from '../content-planning/access.js'
+import { createPlanningRouteGate } from './planning-route-gate.js'
 
 export interface ContentPlanRouteOptions {
   store?: ContentPlanStore
@@ -82,36 +80,7 @@ export function contentPlanRoutes(
   const router = Router()
   const store = options.store ?? createContentPlanStore()
   const planningStore = options.planningStore ?? createContentPlanningStore()
-  const resolveAccess = options.resolveAccess ?? resolvePlanningAccess
-
-  async function access(
-    req: { userId?: string; params: { assistantId: string } },
-    res: Response,
-  ): Promise<PlanningAccessContext | null> {
-    if (!req.userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return null
-    }
-    const ctx = await resolveAccess(req.userId, req.params.assistantId)
-    if (!ctx) {
-      res.status(403).json({ error: 'Not a member of this workspace.' })
-      return null
-    }
-    return ctx
-  }
-
-  /** Reads need membership; every mutation needs the same gate drafting does. */
-  function requireDraftPermission(
-    ctx: PlanningAccessContext,
-    res: Response,
-  ): boolean {
-    if (ctx.canDraft) return true
-    res.status(403).json({
-      error:
-        'Draft permission required. Ask a workspace admin to grant you draft access.',
-    })
-    return false
-  }
+  const admit = createPlanningRouteGate(options.resolveAccess)
 
   function readMonth(value: unknown, res: Response): string | null {
     const month = typeof value === 'string' ? value : ''
@@ -127,7 +96,7 @@ export function contentPlanRoutes(
   router.get<{ assistantId: string }>(
     '/:assistantId/plan-slots',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       const month = readMonth(req.query.month, res)
       if (!month) return
@@ -147,8 +116,8 @@ export function contentPlanRoutes(
   router.post<{ assistantId: string }>(
     '/:assistantId/plan-slots',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const body = (req.body ?? {}) as Record<string, unknown>
       if (!isContentPlanPlatform(body.platform)) {
         res.status(400).json({
@@ -196,8 +165,8 @@ export function contentPlanRoutes(
   router.patch<{ assistantId: string; slotId: string }>(
     '/:assistantId/plan-slots/:slotId',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const body = (req.body ?? {}) as Record<string, unknown>
       const patch: Parameters<ContentPlanStore['updateSlot']>[0]['patch'] = {}
 
@@ -266,8 +235,8 @@ export function contentPlanRoutes(
   router.delete<{ assistantId: string; slotId: string }>(
     '/:assistantId/plan-slots/:slotId',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       try {
         const removed = await store.deleteSlot(
           req.params.assistantId,
@@ -294,8 +263,8 @@ export function contentPlanRoutes(
   router.post<{ assistantId: string; slotId: string }>(
     '/:assistantId/plan-slots/:slotId/draft',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const { assistantId, slotId } = req.params
       try {
         const slot = await store.getSlot(assistantId, slotId)
@@ -335,7 +304,7 @@ export function contentPlanRoutes(
   router.post<{ assistantId: string }>(
     '/:assistantId/plan-session',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       try {
         const { sessionId } = await store.ensurePlanSession({
@@ -355,7 +324,7 @@ export function contentPlanRoutes(
   router.get<{ assistantId: string }>(
     '/:assistantId/plan-brief',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       const month = readMonth(req.query.month, res)
       if (!month) return
@@ -384,8 +353,8 @@ export function contentPlanRoutes(
   router.put<{ assistantId: string }>(
     '/:assistantId/plan-brief',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const body = (req.body ?? {}) as Record<string, unknown>
       const month = readMonth(body.month, res)
       if (!month) return

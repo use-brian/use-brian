@@ -1,4 +1,5 @@
-import { resolvePlanningAccess, type PlanningAccessContext } from '../content-planning/access.js'
+import type { PlanningAccessContext } from '../content-planning/access.js'
+import { createPlanningRouteGate } from './planning-route-gate.js'
 export { resolvePlanningAccess, type PlanningAccessContext } from '../content-planning/access.js'
 import { guardFeedStream } from '../content-planning/source-authority.js'
 import { FeedCollaborationError } from '../db/feed-collaboration-store.js'
@@ -87,38 +88,11 @@ export function contentPlanningRoutes(
 ): Router {
   const router = Router()
   const store = options.store ?? createContentPlanningStore()
-  const resolveAccess = options.resolveAccess ?? resolvePlanningAccess
+  const admit = createPlanningRouteGate(options.resolveAccess)
   const resolveWorkspaceAccess =
     options.resolveWorkspaceAccess
     ?? (async (userId, workspaceId) =>
       (await getWorkspaceMembershipSystem(userId, workspaceId)) !== null)
-
-  async function access(
-    req: { userId?: string; params: { assistantId: string } },
-    res: Response,
-  ): Promise<PlanningAccessContext | null> {
-    if (!req.userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return null
-    }
-    const ctx = await resolveAccess(req.userId, req.params.assistantId)
-    if (!ctx) {
-      res.status(403).json({ error: 'Not a member of this workspace.' })
-      return null
-    }
-    return ctx
-  }
-
-  function requireDraftPermission(
-    ctx: PlanningAccessContext,
-    res: Response,
-  ): boolean {
-    if (ctx.canDraft) return true
-    res.status(403).json({
-      error: 'Draft permission required. Ask a workspace admin to grant you draft access.',
-    })
-    return false
-  }
 
   // The OSS build has no connected-provider profiles. Returning a successful
   // empty collection lets the shared surface distinguish "no connections"
@@ -141,8 +115,8 @@ export function contentPlanningRoutes(
   router.post<{ assistantId: string }>(
     '/:assistantId/draft-sessions',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const body = (req.body ?? {}) as Record<string, unknown>
       if (!isContentPlanningPlatform(body.platform)) {
         res.status(400).json({
@@ -178,7 +152,7 @@ export function contentPlanningRoutes(
   router.get<{ assistantId: string }>(
     '/:assistantId/draft-sessions',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       const platform =
         isContentPlanningPlatform(req.query.platform)
@@ -202,8 +176,8 @@ export function contentPlanningRoutes(
   router.patch<{ assistantId: string; sessionId: string }>(
     '/:assistantId/draft-sessions/:sessionId',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const title = parseContentDraftSessionTitle(
         (req.body as Record<string, unknown> | undefined)?.title,
       )
@@ -232,7 +206,7 @@ export function contentPlanningRoutes(
   router.get<{ assistantId: string; sessionId: string }>(
     '/:assistantId/draft-sessions/:sessionId/saved-drafts',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       if (!(await store.sessionExists(req.params.assistantId, req.params.sessionId))) {
         res.status(404).json({ error: 'Draft session not found' })
@@ -249,7 +223,7 @@ export function contentPlanningRoutes(
   router.delete<{ assistantId: string; sessionId: string }>(
     '/:assistantId/draft-sessions/:sessionId',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       const isAdmin = ctx.role === 'owner' || ctx.role === 'admin'
       const removed = await store.discardSession({
@@ -273,8 +247,8 @@ export function contentPlanningRoutes(
   router.post<{ assistantId: string; sessionId: string }>(
     '/:assistantId/draft-sessions/:sessionId/save-draft',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const parsed = parseContentDraftBody(req.body)
       if (parsed === 'invalid') {
         res.status(400).json({
@@ -307,7 +281,7 @@ export function contentPlanningRoutes(
   router.get<{ assistantId: string }>(
     '/:assistantId/approvals',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       const requested = Number(req.query.limit)
       const limit = Number.isFinite(requested)
@@ -321,8 +295,8 @@ export function contentPlanningRoutes(
   router.post<{ assistantId: string; eventId: string }>(
     '/:assistantId/approvals/:eventId/approve',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const text =
         typeof req.body?.text === 'string'
           ? req.body.text.trim().slice(0, 4_000)
@@ -377,8 +351,8 @@ export function contentPlanningRoutes(
   router.post<{ assistantId: string; eventId: string }>(
     '/:assistantId/approvals/:eventId/reject',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const updated = await store.reject({
         assistantId: req.params.assistantId,
         draftId: req.params.eventId,
@@ -398,7 +372,7 @@ export function contentPlanningRoutes(
   router.get<{ assistantId: string }>(
     '/:assistantId/ready-posts',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       const ready = await store.listReady(req.params.assistantId)
       res.json({
@@ -422,8 +396,8 @@ export function contentPlanningRoutes(
   router.post<{ assistantId: string; eventId: string }>(
     '/:assistantId/ready-posts/:eventId/mark-posted',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const permalink =
         typeof req.body?.permalink === 'string'
           ? req.body.permalink.trim().slice(0, 2_048)
@@ -449,8 +423,8 @@ export function contentPlanningRoutes(
   router.post<{ assistantId: string; eventId: string }>(
     '/:assistantId/ready-posts/:eventId/discard',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const updated = await store.discardReady({
         assistantId: req.params.assistantId,
         draftId: req.params.eventId,
@@ -467,8 +441,8 @@ export function contentPlanningRoutes(
   router.post<{ assistantId: string; eventId: string }>(
     '/:assistantId/saved-drafts/:eventId/remove',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const updated = await store.removeDraft({
         assistantId: req.params.assistantId,
         draftId: req.params.eventId,
@@ -488,7 +462,7 @@ export function contentPlanningRoutes(
   router.post<{ assistantId: string; sessionId: string }>(
     '/:assistantId/draft-sessions/:sessionId/post-preview',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       const url = typeof req.body?.url === 'string' ? req.body.url.trim() : ''
       if (!url || url.length > 2_000 || !isHttpUrl(url)) {
@@ -506,7 +480,7 @@ export function contentPlanningRoutes(
   router.get<{ assistantId: string; sessionId: string }>(
     '/:assistantId/draft-sessions/:sessionId/stream',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       const session = await findSessionById(req.params.sessionId)
       if (
@@ -583,7 +557,7 @@ export function contentPlanningRoutes(
   router.post<{ assistantId: string; sessionId: string }>(
     '/:assistantId/draft-sessions/:sessionId/typing',
     async (req, res) => {
-      const ctx = await access(req, res)
+      const ctx = await admit('member', req, res)
       if (!ctx) return
       if (!(await store.sessionExists(req.params.assistantId, req.params.sessionId))) {
         res.status(404).json({ error: 'Draft session not found' })

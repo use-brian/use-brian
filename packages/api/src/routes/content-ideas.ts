@@ -10,7 +10,7 @@
  * [COMP:feed/content-ideas-routes]
  */
 
-import { Router, type Response } from 'express'
+import { Router } from 'express'
 import {
   createContentIdeasStore,
   deriveIdeaStatus,
@@ -27,10 +27,8 @@ import {
   createContentPlanningStore,
   type ContentPlanningStore,
 } from '../db/content-planning-store.js'
-import {
-  resolvePlanningAccess,
-  type PlanningAccessContext,
-} from './content-planning.js'
+import type { PlanningAccessContext } from '../content-planning/access.js'
+import { createPlanningRouteGate } from './planning-route-gate.js'
 
 export interface ContentIdeasRouteOptions {
   store?: ContentIdeasStore
@@ -57,39 +55,10 @@ export function contentIdeasRoutes(
   const store = options.store ?? createContentIdeasStore()
   const planStore = options.planStore ?? createContentPlanStore()
   const planningStore = options.planningStore ?? createContentPlanningStore()
-  const resolveAccess = options.resolveAccess ?? resolvePlanningAccess
-
-  async function access(
-    req: { userId?: string; params: { assistantId: string } },
-    res: Response,
-  ): Promise<PlanningAccessContext | null> {
-    if (!req.userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return null
-    }
-    const ctx = await resolveAccess(req.userId, req.params.assistantId)
-    if (!ctx) {
-      res.status(403).json({ error: 'Not a member of this workspace.' })
-      return null
-    }
-    return ctx
-  }
-
-  /** Reads need membership; every mutation needs the same gate drafting does. */
-  function requireDraftPermission(
-    ctx: PlanningAccessContext,
-    res: Response,
-  ): boolean {
-    if (ctx.canDraft) return true
-    res.status(403).json({
-      error:
-        'Draft permission required. Ask a workspace admin to grant you draft access.',
-    })
-    return false
-  }
+  const admit = createPlanningRouteGate(options.resolveAccess)
 
   router.get<{ assistantId: string }>('/:assistantId/ideas', async (req, res) => {
-    const ctx = await access(req, res)
+    const ctx = await admit('member', req, res)
     if (!ctx) return
     const rawStatus = req.query.status
     if (rawStatus !== undefined && !isIdeaStatus(rawStatus)) {
@@ -111,8 +80,8 @@ export function contentIdeasRoutes(
   })
 
   router.post<{ assistantId: string }>('/:assistantId/ideas', async (req, res) => {
-    const ctx = await access(req, res)
-    if (!ctx || !requireDraftPermission(ctx, res)) return
+    const ctx = await admit('draft', req, res)
+    if (!ctx) return
     const body = (req.body ?? {}) as Record<string, unknown>
     const text =
       typeof body.text === 'string' ? body.text.trim().slice(0, MAX_TEXT) : ''
@@ -154,8 +123,8 @@ export function contentIdeasRoutes(
   router.patch<{ assistantId: string; ideaId: string }>(
     '/:assistantId/ideas/:ideaId',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const body = (req.body ?? {}) as Record<string, unknown>
       const patch: Parameters<ContentIdeasStore['updateIdea']>[0]['patch'] = {}
 
@@ -246,8 +215,8 @@ export function contentIdeasRoutes(
   router.post<{ assistantId: string; ideaId: string }>(
     '/:assistantId/ideas/:ideaId/draft',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       const { assistantId, ideaId } = req.params
       const body = (req.body ?? {}) as Record<string, unknown>
       if (body.platform !== undefined && !isContentPlanPlatform(body.platform)) {
@@ -324,8 +293,8 @@ export function contentIdeasRoutes(
   router.delete<{ assistantId: string; ideaId: string }>(
     '/:assistantId/ideas/:ideaId',
     async (req, res) => {
-      const ctx = await access(req, res)
-      if (!ctx || !requireDraftPermission(ctx, res)) return
+      const ctx = await admit('draft', req, res)
+      if (!ctx) return
       try {
         const removed = await store.deleteIdea(
           req.params.assistantId,
