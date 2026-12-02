@@ -544,6 +544,44 @@ export type ViewMetadata = PageReadCapabilities & {
   published?: boolean;
 };
 
+function workspaceUrl(workspaceId: string, resource: string): string {
+  return `${API_URL}/api/workspaces/${workspaceId}/${resource}`;
+}
+
+function viewUrl(viewId: string, resource: string): string {
+  return `${API_URL}/api/views/${viewId}/${resource}`;
+}
+
+function jsonMutation(method: "PATCH" | "PUT" | "POST", body: unknown): RequestInit {
+  return {
+    method,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+function pageRequest(path: string, init: RequestInit, session?: PinnedOfflineSession): Promise<Response> {
+  return session ? session.request(path, init) : authFetch(`${API_URL}${path}`, init);
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  return json<T>(await authFetch(url, init));
+}
+
+function assertOk(res: Response): void {
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+async function assertCodeOk(res: Response): Promise<void> {
+  if (!res.ok) throw new Error(await errorCode(res));
+}
+
+async function codedJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await authFetch(url, init);
+  await assertCodeOk(res);
+  return json<T>(res);
+}
+
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const text = await res.text().catch(() => "");
@@ -665,8 +703,9 @@ export async function getView(viewId: string, options?: { networkOnly?: boolean 
 export async function listCustomPageTemplates(
   workspaceId: string,
 ): Promise<CustomPageTemplateSummary[]> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/page-templates`);
-  const body = await json<{ templates: CustomPageTemplateSummary[] }>(res);
+  const body = await requestJson<{ templates: CustomPageTemplateSummary[] }>(
+    workspaceUrl(workspaceId, "page-templates"),
+  );
   return body.templates;
 }
 
@@ -674,8 +713,9 @@ export async function getCustomPageTemplate(
   workspaceId: string,
   id: string,
 ): Promise<CustomPageTemplate> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/page-templates/${id}`);
-  const body = await json<{ template: CustomPageTemplate }>(res);
+  const body = await requestJson<{ template: CustomPageTemplate }>(
+    workspaceUrl(workspaceId, `page-templates/${id}`),
+  );
   return body.template;
 }
 
@@ -683,12 +723,10 @@ export async function createCustomPageTemplate(
   workspaceId: string,
   input: CustomTemplateCreateInput,
 ): Promise<CustomPageTemplate> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/page-templates`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  const body = await json<{ template: CustomPageTemplate }>(res);
+  const body = await requestJson<{ template: CustomPageTemplate }>(
+    workspaceUrl(workspaceId, "page-templates"),
+    jsonMutation("POST", input),
+  );
   return body.template;
 }
 
@@ -709,15 +747,10 @@ export async function updateCustomPageTemplate(
   id: string,
   patch: CustomTemplateUpdateInput,
 ): Promise<CustomPageTemplate> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${workspaceId}/page-templates/${id}`,
-    {
-      method: "PATCH",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(patch),
-    },
+  const body = await requestJson<{ template: CustomPageTemplate }>(
+    workspaceUrl(workspaceId, `page-templates/${id}`),
+    jsonMutation("PATCH", patch),
   );
-  const body = await json<{ template: CustomPageTemplate }>(res);
   return body.template;
 }
 
@@ -725,11 +758,7 @@ export async function deleteCustomPageTemplate(
   workspaceId: string,
   id: string,
 ): Promise<void> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${workspaceId}/page-templates/${id}`,
-    { method: "DELETE" },
-  );
-  await json<{ ok: true }>(res);
+  await requestJson(workspaceUrl(workspaceId, `page-templates/${id}`), { method: "DELETE" });
 }
 
 // ── Blueprint records (migration 307) ─────────────────────────────────
@@ -755,10 +784,9 @@ export async function listBlueprintRecords(
   workspaceId: string,
   blueprintId: string,
 ): Promise<BlueprintRecordSummary[]> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${workspaceId}/blueprints/${blueprintId}/records`,
+  const body = await requestJson<{ records: BlueprintRecordSummary[] }>(
+    workspaceUrl(workspaceId, `blueprints/${blueprintId}/records`),
   );
-  const body = await json<{ records: BlueprintRecordSummary[] }>(res);
   return body.records;
 }
 
@@ -767,11 +795,10 @@ export async function openBlueprintRecordPage(
   workspaceId: string,
   recordId: string,
 ): Promise<{ pageId: string }> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${workspaceId}/blueprint-records/${recordId}/page`,
+  return requestJson(
+    workspaceUrl(workspaceId, `blueprint-records/${recordId}/page`),
     { method: "POST" },
   );
-  return json(res);
 }
 
 // ── Generate from brain (structural-synthesis: fill a blueprint from memory) ──
@@ -781,11 +808,10 @@ export async function estimateBlueprintGenerate(
   workspaceId: string,
   blueprintId: string,
 ): Promise<{ blueprintId: string; name: string; sectionCount: number; surchargeCredits: number }> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${workspaceId}/blueprints/${blueprintId}/estimate`,
+  return requestJson(
+    workspaceUrl(workspaceId, `blueprints/${blueprintId}/estimate`),
     { method: "POST" },
   );
-  return json(res);
 }
 
 /** Run the fill from the brain; charges the surcharge on success. `requestId`
@@ -795,15 +821,10 @@ export async function generateBlueprintFromBrain(
   blueprintId: string,
   input: { subject: string; requestId: string; sensitivity?: string },
 ): Promise<{ pageId: string | null; chargedCredits: number }> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${workspaceId}/blueprints/${blueprintId}/generate`,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(input),
-    },
+  return requestJson(
+    workspaceUrl(workspaceId, `blueprints/${blueprintId}/generate`),
+    jsonMutation("POST", input),
   );
-  return json(res);
 }
 
 // ── Page sharing (migration 249) ──────────────────────────────────────
@@ -822,16 +843,13 @@ export type PageGrant = {
 };
 
 export async function listGrants(viewId: string): Promise<PageGrant[]> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/grants`);
-  const body = await json<{ grants: PageGrant[] }>(res);
+  const body = await requestJson<{ grants: PageGrant[] }>(viewUrl(viewId, "grants"));
   return body.grants;
 }
 
 export async function revokeGrant(viewId: string, grantId: string): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/grants/${grantId}`, {
-    method: "DELETE",
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const res = await authFetch(viewUrl(viewId, `grants/${grantId}`), { method: "DELETE" });
+  assertOk(res);
 }
 
 // ── Phase 3: member/group grants ──────────────────────────────────────
@@ -851,8 +869,7 @@ export type PublishState = { published: boolean; indexable: boolean; role: Publi
 export async function listShareGrants(
   viewId: string,
 ): Promise<{ grants: PageGrant[]; identityGrants: IdentityGrant[]; publish: PublishState }> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/grants`);
-  return json<{ grants: PageGrant[]; identityGrants: IdentityGrant[]; publish: PublishState }>(res);
+  return requestJson(viewUrl(viewId, "grants"));
 }
 
 /** Publish the page to one universal web URL (`/share/p/<viewId>`). Idempotent.
@@ -864,11 +881,10 @@ export async function publishPage(
   role?: PublishRole,
   review?: { declassify?: boolean; reason?: string },
 ): Promise<PublishState> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/publish`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ indexable, ...(role ? { role } : {}), ...(review ?? {}) }),
-  });
+  const res = await authFetch(
+    viewUrl(viewId, "publish"),
+    jsonMutation("POST", { indexable, ...(role ? { role } : {}), ...(review ?? {}) }),
+  );
   if (res.status === 409 || res.status === 403) {
     const body = await res.json().catch(() => ({})) as { code?: string };
     if (body.code === "not_public" || body.code === "department_widening_review_required" || body.code === "department_widening_forbidden") {
@@ -890,8 +906,8 @@ export class PublishReviewError extends Error {
 
 /** Unpublish: revoke the page's universal web URL. */
 export async function unpublishPage(viewId: string): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/unpublish`, { method: "POST" });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const res = await authFetch(viewUrl(viewId, "unpublish"), { method: "POST" });
+  assertOk(res);
 }
 
 // ── Custom domains + page slugs (migration 324) ───────────────────────
@@ -935,8 +951,7 @@ export type SiteState = { domains: SiteDomainRow[] };
 /** Publish-tab state: every connected workspace domain from this page's
  *  perspective. Connecting/claiming lives in Settings → Domains. */
 export async function getSiteState(viewId: string): Promise<SiteState> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/site`);
-  return json<SiteState>(res);
+  return requestJson(viewUrl(viewId, "site"));
 }
 
 // ── Workspace domain lifecycle (Settings → Domains) ───────────
@@ -952,8 +967,7 @@ export async function listWorkspaceDomains(workspaceId: string): Promise<{
   subdomainApex: string | null;
   subdomainIsFirstParty: boolean;
 }> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/domains`);
-  return json(res);
+  return requestJson(workspaceUrl(workspaceId, "domains"));
 }
 
 /** Connect a customer hostname to the workspace (unbound — assign a default
@@ -963,34 +977,25 @@ export async function connectWorkspaceDomain(
   workspaceId: string,
   hostname: string,
 ): Promise<{ domain: PageDomain; instructions: DnsInstruction[] }> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/domains`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ hostname }),
-  });
-  if (!res.ok) throw new Error(await errorCode(res));
-  return json(res);
+  return codedJson(workspaceUrl(workspaceId, "domains"), jsonMutation("POST", { hostname }));
 }
 
 export async function checkWorkspaceDomain(
   workspaceId: string,
   domainId: string,
 ): Promise<{ domain: PageDomain; live: boolean; instructions: DnsInstruction[] }> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${workspaceId}/domains/${domainId}/check`,
+  return requestJson(
+    workspaceUrl(workspaceId, `domains/${domainId}/check`),
     { method: "POST" },
   );
-  return json(res);
 }
 
 export async function removeWorkspaceDomain(
   workspaceId: string,
   domainId: string,
 ): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/domains/${domainId}`, {
-    method: "DELETE",
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const res = await authFetch(workspaceUrl(workspaceId, `domains/${domainId}`), { method: "DELETE" });
+  assertOk(res);
 }
 
 /** Set/clear what serves at `/` on a domain. */
@@ -999,16 +1004,10 @@ export async function setDomainDefaultPage(
   domainId: string,
   pageId: string | null,
 ): Promise<{ domain: PageDomain }> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${workspaceId}/domains/${domainId}/default-page`,
-    {
-      method: "PUT",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ pageId }),
-    },
+  return codedJson(
+    workspaceUrl(workspaceId, `domains/${domainId}/default-page`),
+    jsonMutation("PUT", { pageId }),
   );
-  if (!res.ok) throw new Error(await errorCode(res));
-  return json(res);
 }
 
 export type WorkspaceSubdomain = {
@@ -1023,20 +1022,14 @@ export type WorkspaceSubdomain = {
 export async function getSubdomainSuggestion(
   workspaceId: string,
 ): Promise<{ label: string; apex: string; hostname: string }> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/subdomain-suggestion`);
-  if (!res.ok) throw new Error(await errorCode(res));
-  return json(res);
+  return codedJson(workspaceUrl(workspaceId, "subdomain-suggestion"));
 }
 
 export async function checkSubdomainAvailability(
   workspaceId: string,
   label: string,
 ): Promise<{ valid: boolean; reserved: boolean; available: boolean; apex: string; hostname: string }> {
-  const res = await authFetch(
-    `${API_URL}/api/workspaces/${workspaceId}/subdomain-availability?label=${encodeURIComponent(label)}`,
-  );
-  if (!res.ok) throw new Error(await errorCode(res));
-  return json(res);
+  return codedJson(workspaceUrl(workspaceId, `subdomain-availability?label=${encodeURIComponent(label)}`));
 }
 
 /** Claim the workspace's subdomain, unbound. Throws the server's error code
@@ -1045,13 +1038,7 @@ export async function claimSubdomain(
   workspaceId: string,
   label: string,
 ): Promise<{ subdomain: WorkspaceSubdomain }> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/subdomain`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ label }),
-  });
-  if (!res.ok) throw new Error(await errorCode(res));
-  return json(res);
+  return codedJson(workspaceUrl(workspaceId, "subdomain"), jsonMutation("POST", { label }));
 }
 
 /** Rename (or Reset with a random label). Hard-swap: the old hostname stops
@@ -1060,20 +1047,12 @@ export async function renameSubdomain(
   workspaceId: string,
   label: string,
 ): Promise<{ subdomain: WorkspaceSubdomain }> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/subdomain`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ label }),
-  });
-  if (!res.ok) throw new Error(await errorCode(res));
-  return json(res);
+  return codedJson(workspaceUrl(workspaceId, "subdomain"), jsonMutation("PUT", { label }));
 }
 
 export async function releaseSubdomain(workspaceId: string): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/subdomain`, {
-    method: "DELETE",
-  });
-  if (!res.ok) throw new Error(await errorCode(res));
+  const res = await authFetch(workspaceUrl(workspaceId, "subdomain"), { method: "DELETE" });
+  await assertCodeOk(res);
 }
 
 /** Set/replace this page's slug on a domain (old slug 301s to the new one). */
@@ -1082,13 +1061,7 @@ export async function setPageSlug(
   domainId: string,
   slug: string,
 ): Promise<{ slug: string; previousSlug: string | null }> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/slug`, {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ domainId, slug }),
-  });
-  if (!res.ok) throw new Error(await errorCode(res));
-  return json(res);
+  return codedJson(viewUrl(viewId, "slug"), jsonMutation("PUT", { domainId, slug }));
 }
 
 export async function checkSlugAvailability(
@@ -1096,10 +1069,8 @@ export async function checkSlugAvailability(
   domainId: string,
   slug: string,
 ): Promise<{ valid: boolean; available: boolean; current: boolean }> {
-  const res = await authFetch(
-    `${API_URL}/api/views/${viewId}/slug-availability?domainId=${encodeURIComponent(domainId)}&slug=${encodeURIComponent(slug)}`,
-  );
-  return json(res);
+  const query = `domainId=${encodeURIComponent(domainId)}&slug=${encodeURIComponent(slug)}`;
+  return requestJson(viewUrl(viewId, `slug-availability?${query}`));
 }
 
 /** The server's short error `code` when present, else `HTTP <status>`. */
@@ -1118,32 +1089,22 @@ export async function upsertIdentityGrant(
   viewId: string,
   input: { principalType: "user" | "group" | "workspace"; principalRef: string; role: GrantRole },
 ): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/grants`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const res = await authFetch(viewUrl(viewId, "grants"), jsonMutation("POST", input));
+  assertOk(res);
 }
 
 export async function updateGrantRole(viewId: string, grantId: string, role: GrantRole): Promise<void> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/grants/${grantId}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ role }),
-  });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const res = await authFetch(viewUrl(viewId, `grants/${grantId}`), jsonMutation("PATCH", { role }));
+  assertOk(res);
 }
 
 export async function listShareableMembers(viewId: string): Promise<ShareMember[]> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/shareable-members`);
-  const body = await json<{ members: ShareMember[] }>(res);
+  const body = await requestJson<{ members: ShareMember[] }>(viewUrl(viewId, "shareable-members"));
   return body.members;
 }
 
 export async function listWorkspaceGroups(viewId: string): Promise<WorkspaceGroup[]> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/groups`);
-  const body = await json<{ groups: WorkspaceGroup[] }>(res);
+  const body = await requestJson<{ groups: WorkspaceGroup[] }>(viewUrl(viewId, "groups"));
   return body.groups;
 }
 
@@ -1151,17 +1112,27 @@ export async function listWorkspaceGroups(viewId: string): Promise<WorkspaceGrou
 
 
 export async function saveView(viewId: string): Promise<ViewMetadata> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/save`, {
-    method: "PATCH",
-  });
-  return json<ViewMetadata>(res);
+  return requestJson(viewUrl(viewId, "save"), { method: "PATCH" });
 }
 
 export async function unsaveView(viewId: string): Promise<ViewMetadata> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/unsave`, {
-    method: "PATCH",
-  });
-  return json<ViewMetadata>(res);
+  return requestJson(viewUrl(viewId, "unsave"), { method: "PATCH" });
+}
+
+async function patchViewMetadata(
+  viewId: string,
+  patch: Partial<Pick<ViewMetadata, "name" | "icon" | "fullWidth" | "clearance">>,
+  session?: PinnedOfflineSession,
+): Promise<ViewMetadata> {
+  const path = `/api/saved-views/${encodeURIComponent(viewId)}`;
+  const res = await pageRequest(path, jsonMutation("PATCH", patch), session);
+  if (session && res.status !== 200) throw offlineWriteUnavailable();
+  const result = await json<ViewMetadata>(res);
+  if (session) {
+    session.assertCurrent();
+    if (result.id !== viewId || result.workspaceId !== session.authority.workspaceId) throw offlineWriteUnavailable();
+  }
+  return result;
 }
 
 /**
@@ -1173,22 +1144,7 @@ export async function renameView(
   name: string,
   session?: PinnedOfflineSession,
 ): Promise<ViewMetadata> {
-  const path = `/api/saved-views/${encodeURIComponent(viewId)}`;
-  const res = await (session ? session.request(path, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name }),
-  }) : authFetch(`${API_URL}${path}`, {
-    method: "PATCH", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ name }),
-  }));
-  if (session && res.status !== 200) throw offlineWriteUnavailable();
-  const result = await json<ViewMetadata>(res);
-  if (session) {
-    session.assertCurrent();
-    if (result.id !== viewId || result.workspaceId !== session.authority.workspaceId) throw offlineWriteUnavailable();
-  }
-  return result;
+  return patchViewMetadata(viewId, { name }, session);
 }
 
 /**
@@ -1201,22 +1157,7 @@ export async function setViewIcon(
   icon: string | null,
   session?: PinnedOfflineSession,
 ): Promise<ViewMetadata> {
-  const path = `/api/saved-views/${encodeURIComponent(viewId)}`;
-  const res = await (session ? session.request(path, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ icon }),
-  }) : authFetch(`${API_URL}${path}`, {
-    method: "PATCH", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ icon }),
-  }));
-  if (session && res.status !== 200) throw offlineWriteUnavailable();
-  const result = await json<ViewMetadata>(res);
-  if (session) {
-    session.assertCurrent();
-    if (result.id !== viewId || result.workspaceId !== session.authority.workspaceId) throw offlineWriteUnavailable();
-  }
-  return result;
+  return patchViewMetadata(viewId, { icon }, session);
 }
 
 /**
@@ -1230,22 +1171,7 @@ export async function setViewFullWidth(
   fullWidth: boolean,
   session?: PinnedOfflineSession,
 ): Promise<ViewMetadata> {
-  const path = `/api/saved-views/${encodeURIComponent(viewId)}`;
-  const res = await (session ? session.request(path, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ fullWidth }),
-  }) : authFetch(`${API_URL}${path}`, {
-    method: "PATCH", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ fullWidth }),
-  }));
-  if (session && res.status !== 200) throw offlineWriteUnavailable();
-  const result = await json<ViewMetadata>(res);
-  if (session) {
-    session.assertCurrent();
-    if (result.id !== viewId || result.workspaceId !== session.authority.workspaceId) throw offlineWriteUnavailable();
-  }
-  return result;
+  return patchViewMetadata(viewId, { fullWidth }, session);
 }
 
 /**
@@ -1260,12 +1186,11 @@ export async function setPageLinkedRecording(
   recordingId: string | null,
   session?: PinnedOfflineSession,
 ): Promise<ViewMetadata> {
-  const request = session ? session.request : (path: string, init?: RequestInit) => authFetch(`${API_URL}${path}`, init);
-  const res = await request(`/api/saved-views/${viewId}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ linkedRecordingId: recordingId }),
-  });
+  const res = await pageRequest(
+    `/api/saved-views/${viewId}`,
+    jsonMutation("PATCH", { linkedRecordingId: recordingId }),
+    session,
+  );
   return json<ViewMetadata>(res);
 }
 
@@ -1279,12 +1204,7 @@ export async function setViewBrainSync(
   viewId: string,
   brainSyncEnabled: boolean,
 ): Promise<ViewMetadata> {
-  const res = await authFetch(`${API_URL}/api/saved-views/${viewId}`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ brainSyncEnabled }),
-  });
-  return json<ViewMetadata>(res);
+  return requestJson(`${API_URL}/api/saved-views/${viewId}`, jsonMutation("PATCH", { brainSyncEnabled }));
 }
 
 /**
@@ -1312,22 +1232,7 @@ export async function setViewClearance(
   clearance: "public" | "internal" | "confidential",
   session?: PinnedOfflineSession,
 ): Promise<ViewMetadata> {
-  const path = `/api/saved-views/${encodeURIComponent(viewId)}`;
-  const res = await (session ? session.request(path, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ clearance }),
-  }) : authFetch(`${API_URL}${path}`, {
-    method: "PATCH", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ clearance }),
-  }));
-  if (session && res.status !== 200) throw offlineWriteUnavailable();
-  const result = await json<ViewMetadata>(res);
-  if (session) {
-    session.assertCurrent();
-    if (result.id !== viewId || result.workspaceId !== session.authority.workspaceId) throw offlineWriteUnavailable();
-  }
-  return result;
+  return patchViewMetadata(viewId, { clearance }, session);
 }
 
 /**
@@ -1443,25 +1348,22 @@ export async function supportsOfflinePageIds(workspaceId: string, session?: Pinn
 /** Network-only executor; the outbox calls this without re-enqueueing. */
 export async function createDraftOnServer(params: DraftInput, session?: PinnedOfflineSession): Promise<ViewMetadata> {
   const path = `/api/workspaces/${params.workspaceId}/views/draft`;
-  const res = await (session ? session.request : (path: string, init?: RequestInit) => authFetch(`${API_URL}${path}`, init))(
+  const res = await pageRequest(
     path,
-    {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({
-        ...(params.id ? { id: params.id } : {}),
-        ...(params.name ? { name: params.name } : {}),
-        ...(params.binding ? { binding: params.binding } : {}),
-        ...(params.nestParentId ? { nestParentId: params.nestParentId } : {}),
-        // `null` is a meaningful value (private) — spread on `!== undefined`,
-        // not truthiness, so it reaches the wire.
-        ...(params.teamspaceId !== undefined
-          ? { teamspaceId: params.teamspaceId }
-          : {}),
-        ...(params.sharedProjectId ? { sharedProjectId: params.sharedProjectId } : {}),
-        ...(params.blocks ? { blocks: params.blocks } : {}),
-      }),
-    },
+    jsonMutation("POST", {
+      ...(params.id ? { id: params.id } : {}),
+      ...(params.name ? { name: params.name } : {}),
+      ...(params.binding ? { binding: params.binding } : {}),
+      ...(params.nestParentId ? { nestParentId: params.nestParentId } : {}),
+      // `null` is a meaningful value (private) — spread on `!== undefined`,
+      // not truthiness, so it reaches the wire.
+      ...(params.teamspaceId !== undefined
+        ? { teamspaceId: params.teamspaceId }
+        : {}),
+      ...(params.sharedProjectId ? { sharedProjectId: params.sharedProjectId } : {}),
+      ...(params.blocks ? { blocks: params.blocks } : {}),
+    }),
+    session,
   );
   const view = await json<ViewMetadata>(res);
   if (session) {
@@ -1484,11 +1386,7 @@ export async function commitPageCreatedEvent(
   session?: PinnedOfflineSession,
 ): Promise<{ committed: boolean }> {
   const path = `/api/views/${viewId}/commit-created`;
-  const res = await (session ? session.request : (path: string, init?: RequestInit) => authFetch(`${API_URL}${path}`, init))(path, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: "{}",
-  });
+  const res = await pageRequest(path, jsonMutation("POST", {}), session);
   const result = await json<{ committed: boolean }>(res);
   if (session) { session.assertCurrent(); if (typeof result.committed !== "boolean") throw offlineWriteUnavailable(); }
   return result;
@@ -1527,12 +1425,7 @@ export async function reparentView(
   viewId: string,
   body: ReparentViewInput,
 ): Promise<ViewMetadata> {
-  const res = await authFetch(`${API_URL}/api/views/${viewId}/reparent`, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-  return json<ViewMetadata>(res);
+  return requestJson(viewUrl(viewId, "reparent"), jsonMutation("PATCH", body));
 }
 
 // ── Workspace assistants on the doc surface ───────────────────────
