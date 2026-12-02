@@ -13,30 +13,7 @@
  * [COMP:app-web/share-dialog]
  */
 
-import type { Metadata } from "next";
-import { headers } from "next/headers";
-import { notFound } from "next/navigation";
-import { buildShareMetadata, getPublicPage } from "@/lib/api/public-share";
-import { joinSocialImageUrl, requestPublicOrigin } from "@/lib/page-social-card";
-import { PublicPageView } from "../../public-page-view";
+import { tokenSubpage } from "@/app/share/share-route";
 
-type Params = { params: Promise<{ token: string; pageId: string }> };
-
-export async function generateMetadata({ params }: Params): Promise<Metadata> {
-  const { token, pageId } = await params;
-  const h = await headers();
-  const origin = requestPublicOrigin(h.get("x-forwarded-proto"), h.get("x-forwarded-host") ?? h.get("host"));
-  const page = await getPublicPage(token, pageId);
-  const path = `/share/${encodeURIComponent(token)}/p/${encodeURIComponent(pageId)}`;
-  return buildShareMetadata(page, {
-    image: joinSocialImageUrl(origin, `${path}/opengraph-image`),
-    pageUrl: `${origin}${path}`,
-  });
-}
-
-export default async function SharedSubPage({ params }: Params) {
-  const { token, pageId } = await params;
-  const initial = await getPublicPage(token, pageId);
-  if (!initial) notFound();
-  return <PublicPageView source={{ kind: "link", token, pageId }} initial={initial} />;
-}
+export const generateMetadata = tokenSubpage.metadata;
+export default tokenSubpage.Page;

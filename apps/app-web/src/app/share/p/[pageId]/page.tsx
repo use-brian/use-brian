@@ -11,29 +11,7 @@
  * [COMP:app-web/share-dialog]
  */
 
-import type { Metadata } from "next";
-import { headers } from "next/headers";
-import { notFound } from "next/navigation";
-import { buildShareMetadata, getPublishedPage } from "@/lib/api/public-share";
-import { joinSocialImageUrl, requestPublicOrigin } from "@/lib/page-social-card";
-import { PublicPageView } from "../../[token]/public-page-view";
+import { published } from "@/app/share/share-route";
 
-type Params = { params: Promise<{ pageId: string }> };
-
-export async function generateMetadata({ params }: Params): Promise<Metadata> {
-  const { pageId } = await params;
-  const h = await headers();
-  const origin = requestPublicOrigin(h.get("x-forwarded-proto"), h.get("x-forwarded-host") ?? h.get("host"));
-  const page = await getPublishedPage(pageId);
-  return buildShareMetadata(page, {
-    image: joinSocialImageUrl(origin, `/share/p/${encodeURIComponent(pageId)}/opengraph-image`),
-    pageUrl: `${origin}/share/p/${encodeURIComponent(pageId)}`,
-  });
-}
-
-export default async function PublishedPage({ params }: Params) {
-  const { pageId } = await params;
-  const initial = await getPublishedPage(pageId);
-  if (!initial) notFound();
-  return <PublicPageView source={{ kind: "published", pageId }} initial={initial} />;
-}
+export const generateMetadata = published.metadata;
+export default published.Page;
