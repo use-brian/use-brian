@@ -54,8 +54,7 @@ import { AttachmentChips, FileDropOverlay } from "@/components/doc/attachment-ch
 import { pinnedToBottom } from "@/components/doc/comment-scroll";
 import { CommentQuoteReply } from "@/components/doc/comment-quote-reply";
 import { composeQuotedBody, quoteForRow } from "@/components/doc/comment-quote";
-import { useFileAttachments } from "@/lib/use-file-attachments";
-import { useRecordingUpload } from "@/lib/recordings/use-recording-upload";
+import { StagedRecordingChips, useCommentAttachments } from "./comment-attachments";
 import { RecordingUploadStatus } from "@/components/recordings/recording-upload-status";
 import { dispatchRecordingParticipantsUpdated } from "@/lib/recordings/recording-events";
 import { useFileDrop } from "@/lib/use-file-drop";
@@ -374,7 +373,6 @@ export function CommentThreadBody({
   const t = useT().comments;
   const tAttach = useT().attachments;
   const tChat = useT().chat;
-  const tRec = useT().recordings;
   const composerRef = React.useRef<HTMLTextAreaElement>(null);
   const scrollRef = React.useRef<HTMLDivElement>(null);
   // Whether the thread is parked at its newest message. While pinned, fresh
@@ -390,22 +388,11 @@ export function CommentThreadBody({
   // pipeline rather than the inline file_cache path; attachment stops before
   // blueprint choice or transcription. The turn references it here so the
   // assistant asks what the user wants. See recordings.md → "Chat entry".
-  const rec = useRecordingUpload(workspaceId, assistantId);
-  const [pendingRecordings, setPendingRecordings] = React.useState<
-    { recordingId: string; title: string }[]
-  >([]);
-  const att = useFileAttachments(() => thread.sessionId, {
-    onRouteMedia: async (files) => {
-      for (const file of files) {
-        const staged = await rec.stage(file);
-        if (staged) {
-          setPendingRecordings((prev) => [
-            ...prev,
-            { recordingId: staged.recordingId, title: staged.title },
-          ]);
-        }
-      }
-    },
+  const { rec, att, pendingRecordings, setPendingRecordings } = useCommentAttachments({
+    workspaceId,
+    assistantId,
+    routeMedia: true,
+    getSessionId: () => thread.sessionId,
   });
   const drop = useFileDrop((files) => { if (renderAssistantPicker) setAiReply(true); void att.upload(files); }, { disabled: rec.busy });
   // Model tier + research toggle for the reply turn — shared with the floating
@@ -1068,19 +1055,7 @@ export function CommentThreadBody({
             className="max-h-32 min-h-[24px] w-full resize-none border-0 bg-transparent p-0 text-[16px] leading-relaxed outline-none focus-visible:shadow-none placeholder:text-muted-foreground/70 md:text-[14px]"
           />
           {aiReply || renderAssistantPicker ? <AttachmentChips attachments={att.attachments} onRemove={att.remove} className={renderAssistantPicker ? "[&_button]:size-11 md:[&_button]:size-4" : undefined} /> : null}
-          {pendingRecordings.length > 0 ? (
-            <div className="mt-1 flex flex-wrap gap-1.5">
-              {pendingRecordings.map((r) => (
-                <span
-                  key={r.recordingId}
-                  className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground"
-                >
-                  <span aria-hidden>◉</span>
-                  {tRec.chatStagedChip.replace("{name}", r.title)}
-                </span>
-              ))}
-            </div>
-          ) : null}
+          <StagedRecordingChips recordings={pendingRecordings} />
           <RecordingUploadStatus
             status={rec.status}
             uploadProgress={rec.uploadProgress}

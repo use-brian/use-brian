@@ -48,9 +48,8 @@ import {
 import { type AssistantIdentity } from "@/lib/api/views";
 import { ComposerControls, useComposerControls } from "@/components/doc/composer-controls";
 import { AttachmentChips, FileDropOverlay } from "@/components/doc/attachment-chips";
-import { useFileAttachments } from "@/lib/use-file-attachments";
+import { StagedRecordingChips, useCommentAttachments } from "./comment-attachments";
 import { useFileDrop } from "@/lib/use-file-drop";
-import { useRecordingUpload } from "@/lib/recordings/use-recording-upload";
 import { RecordingUploadStatus } from "@/components/recordings/recording-upload-status";
 import { CommentAssistantPicker, useCommentAssistant } from "./comment-assistant-picker";
 import { useAutoGrowTextarea } from "@/lib/use-auto-grow-textarea";
@@ -89,7 +88,6 @@ export function PageComments({
 }: Props) {
   const t = useT().comments;
   const tAttach = useT().attachments;
-  const tRec = useT().recordings;
   const [draft, setDraft, draftStorageFailed] = useDurableDraft(workspaceId, `page:${pageId}`, currentUser?.id);
   const [busy, setBusy] = React.useState(false);
   const voice = useCommentAssistant(workspaceId, assistantId);
@@ -103,28 +101,11 @@ export function PageComments({
   // not transcribed) and rides the seeded first turn as attachedRecordingIds —
   // the same contract a thread reply has. Only wired when the page has a doc
   // assistant to bind the recording to; without one, video keeps rejecting.
-  const rec = useRecordingUpload(workspaceId, targetAssistantId ?? "");
-  const [pendingRecordings, setPendingRecordings] = React.useState<
-    { recordingId: string; title: string }[]
-  >([]);
-  const att = useFileAttachments(
-    undefined,
-    assistantId
-      ? {
-          onRouteMedia: async (files) => {
-            for (const file of files) {
-              const staged = await rec.stage(file);
-              if (staged) {
-                setPendingRecordings((prev) => [
-                  ...prev,
-                  { recordingId: staged.recordingId, title: staged.title },
-                ]);
-              }
-            }
-          },
-        }
-      : undefined,
-  );
+  const { rec, att, pendingRecordings, setPendingRecordings } = useCommentAttachments({
+    workspaceId,
+    assistantId: targetAssistantId ?? "",
+    routeMedia: !!assistantId,
+  });
   // Model tier + research toggle for the FIRST comment (the starter) — shared
   // with the floating chat + the in-thread reply composer via <ComposerControls>.
   const controls = useComposerControls(workspaceId);
@@ -340,20 +321,12 @@ export function PageComments({
               }}
             />
             <AttachmentChips attachments={att.attachments} onRemove={att.remove} className="[&_button]:size-11 md:[&_button]:size-4" />
-            {pendingRecordings.length > 0 ? (
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                {pendingRecordings.map((r) => (
-                  <span
-                    key={r.recordingId}
-                    className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground"
-                  >
-                    <span aria-hidden>◉</span>
-                    {tRec.chatStagedChip.replace("{name}", r.title)}
-                    <button type="button" aria-label={`${tAttach.remove} ${r.title}`} className="inline-flex size-11 items-center justify-center rounded hover:bg-muted md:size-6" onClick={() => setPendingRecordings(rows => rows.filter(row => row.recordingId !== r.recordingId))}><X className="size-3" aria-hidden /></button>
-                  </span>
-                ))}
-              </div>
-            ) : null}
+            <StagedRecordingChips
+              recordings={pendingRecordings}
+              renderAction={r => (
+                <button type="button" aria-label={`${tAttach.remove} ${r.title}`} className="inline-flex size-11 items-center justify-center rounded hover:bg-muted md:size-6" onClick={() => setPendingRecordings(rows => rows.filter(row => row.recordingId !== r.recordingId))}><X className="size-3" aria-hidden /></button>
+              )}
+            />
             {aiReply ? (
               <RecordingUploadStatus
                 status={rec.status}

@@ -32,9 +32,8 @@ import { useT } from "@/lib/i18n/client";
 import { ComposerControls, useComposerControls } from "@/components/doc/composer-controls";
 import { CommentComposer } from "@/components/doc/comment-composer";
 import { AttachmentChips, FileDropOverlay } from "@/components/doc/attachment-chips";
-import { useFileAttachments } from "@/lib/use-file-attachments";
+import { StagedRecordingChips, useCommentAttachments } from "./comment-attachments";
 import { useFileDrop } from "@/lib/use-file-drop";
-import { useRecordingUpload } from "@/lib/recordings/use-recording-upload";
 import { RecordingUploadStatus } from "@/components/recordings/recording-upload-status";
 import { isInsideComposerPopup } from "@/lib/comment-dismiss";
 import { type ModelTier } from "@/lib/chat-model";
@@ -92,7 +91,6 @@ export function NewCommentPopover({
 }: Props) {
   const t = useT().comments;
   const tAttach = useT().attachments;
-  const tRec = useT().recordings;
   const open = !!anchorEl;
   const panelRef = React.useRef<HTMLDivElement>(null);
   const composerRef = React.useRef<HTMLTextAreaElement>(null);
@@ -112,28 +110,11 @@ export function NewCommentPopover({
   // meaningful on the AI path, so hidden + cleared when AI reply is off.
   // Video / recording-sized audio routes to the recording pipeline and rides
   // the seeded first turn — only when an assistant exists to bind it to.
-  const rec = useRecordingUpload(workspaceId, assistantId ?? "");
-  const [pendingRecordings, setPendingRecordings] = React.useState<
-    { recordingId: string; title: string }[]
-  >([]);
-  const att = useFileAttachments(
-    undefined,
-    assistantId
-      ? {
-          onRouteMedia: async (files) => {
-            for (const file of files) {
-              const staged = await rec.stage(file);
-              if (staged) {
-                setPendingRecordings((prev) => [
-                  ...prev,
-                  { recordingId: staged.recordingId, title: staged.title },
-                ]);
-              }
-            }
-          },
-        }
-      : undefined,
-  );
+  const { rec, att, pendingRecordings, setPendingRecordings } = useCommentAttachments({
+    workspaceId,
+    assistantId: assistantId ?? "",
+    routeMedia: !!assistantId,
+  });
   const drop = useFileDrop((files) => void att.upload(files), {
     disabled: !aiReply || rec.busy,
   });
@@ -249,19 +230,7 @@ export function NewCommentPopover({
           {aiReply ? (
             <>
               <AttachmentChips attachments={att.attachments} onRemove={att.remove} />
-              {pendingRecordings.length > 0 ? (
-                <div className="mt-1 flex flex-wrap gap-1.5">
-                  {pendingRecordings.map((r) => (
-                    <span
-                      key={r.recordingId}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-2 py-0.5 text-xs text-muted-foreground"
-                    >
-                      <span aria-hidden>◉</span>
-                      {tRec.chatStagedChip.replace("{name}", r.title)}
-                    </span>
-                  ))}
-                </div>
-              ) : null}
+              <StagedRecordingChips recordings={pendingRecordings} />
               <RecordingUploadStatus
                 status={rec.status}
                 uploadProgress={rec.uploadProgress}

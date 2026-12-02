@@ -10,7 +10,7 @@ import type { CommentThread } from "@/lib/api/comments";
 import type { DocSessionMessage } from "@/lib/api/sessions";
 
 const mocks = vi.hoisted(() => ({
-  create: vi.fn(), auth: vi.fn(), roster: vi.fn(), rows: [] as DocSessionMessage[],
+  recordingUpload: vi.fn(), create: vi.fn(), auth: vi.fn(), roster: vi.fn(), rows: [] as DocSessionMessage[],
 }));
 const voices = [
   { id: "a1", name: "Alpha", iconSeed: 1, kind: "primary", appType: null },
@@ -18,6 +18,11 @@ const voices = [
 ];
 vi.mock("@/lib/api/views", async original => ({ ...await original<typeof import("@/lib/api/views")>(), listWorkspaceAssistants: mocks.roster }));
 vi.mock("@/lib/api/comments", async original => ({ ...await original<typeof import("@/lib/api/comments")>(), createCommentThread: mocks.create }));
+vi.mock("@/lib/api/recordings", async original => ({
+  ...await original<typeof import("@/lib/api/recordings")>(),
+  startRecordingUpload: mocks.recordingUpload,
+  estimateRecording: async () => ({ durationSeconds: 5, surchargeCredits: 0 }),
+}));
 vi.mock("@/lib/auth-fetch", () => ({ authFetch: mocks.auth }));
 vi.mock("@/lib/api/sessions", async original => ({ ...await original<typeof import("@/lib/api/sessions")>(), fetchSessionMessages: async () => [...mocks.rows] }));
 vi.mock("@/lib/offline/application-write-authority", () => ({ currentOfflineWriteAuthority: () => ({ apiOrigin: "https://api.example", viewerId: "u1", workspaceId: "ws1" }) }));
@@ -98,6 +103,22 @@ describe("[COMP:app-web/comment-assistant-picker] Unified Page composer", () => 
     await act(async () => toggle.click());
     await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${en.comments.send}"]`)!.click());
     expect(onSubmitted).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ aiReply: true, fileIds: ["file-one"] }));
+  });
+  it("stages clips for the selected assistant and sends only the retained recording id", async () => {
+    mocks.recordingUpload.mockImplementation(async ({ file }: { file: File }) => ({ recordingId: `id-${file.name}` }));
+    const onSubmitted = vi.fn();
+    await mount(<PageComments pageId="clips" workspaceId="ws1" assistantId="a1" threads={[]} onPick={() => {}} onSubmitted={onSubmitted} />);
+    await choose("Beta");
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const files = ["one.mp4", "two.mp4"].map(name => new File(["clip"], name, { type: "video/mp4" }));
+    await act(async () => {
+      Object.defineProperty(input, "files", { value: files });
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(mocks.recordingUpload).toHaveBeenNthCalledWith(2, expect.objectContaining({ assistantId: "a2", workspaceId: "ws1", file: files[1] }));
+    await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${en.attachments.remove} one.mp4"]`)!.click());
+    await act(async () => host.querySelector<HTMLButtonElement>(`[aria-label="${en.comments.send}"]`)!.click());
+    expect(onSubmitted).toHaveBeenCalledWith(thread, expect.objectContaining({ aiReply: true, attachedRecordingIds: ["id-two.mp4"] }));
   });
   it("does not add selection or upload capabilities to read-only comments", async () => {
     await mount(<PageComments pageId="readonly" workspaceId="ws1" threads={[]} onPick={() => {}} onSubmitted={() => {}} />);
