@@ -54,7 +54,7 @@ import {
   type FinalizedOutputSelection,
 } from '@use-brian/agent-runtime/engine/turn-output.js'
 import type { ContentBlock, Message } from '@use-brian/agent-runtime/providers/types.js'
-import { bindScopeSources, inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
+import { inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { ToolContext, Tool } from '@use-brian/agent-runtime/tools/types.js'
 import {createTerminalPublicationOwner} from './terminal-publication.js'
@@ -80,7 +80,7 @@ import { currentTurnFrame, readTurnSqlLedger, turnSqlRecordingEnabled, withTurnF
 import type { SessionMessage } from '../db/sessions.js'
 import { writeTurnPublication, type TurnPublicationRequest } from './publication.js'
 import { captureCapabilityComposition, captureCapabilityDiscovery, captureInitialChatArchiveTools, captureInitialKnowledgeSearch, captureInitialMailboxTools, initialCurrentTurnTools, initialWorkspaceChatArchiveTools, type TurnCapabilityProfile, type TurnCapabilityRequest, type TurnCapabilityResult } from './capabilities.js'
-import { captureTurnHistory, readRecentChannelText, recentChannelTextSelectionsCurrent, type CapturedTurnHistory, type RecentChannelTextWitness, type TurnHistoryRequest } from './history.js'
+import { captureTurnHistory, readAutomaticChannelDialogue, readRecentChannelText, recentChannelTextSelectionsCurrent, type CapturedTurnHistory, type RecentChannelTextWitness, type TurnHistoryRequest } from './history.js'
 import type { TelegramTextWindow } from '../db/verified-channel-record.js'
 import { assertInitialReadEvidenceCurrent, closeInitialReadEvidence } from './initial-read-authority.js'
 import { resumePredecessorSlotWait, type ResumeSlotWaitOptions } from './resume-recovery.js'
@@ -666,11 +666,16 @@ class AssistantTurnOwner {
         return { selection, nextCursor: page.nextCursor }
       }
       if (paged && telegramHistory.window.beforeSequence > 1) {
-        recentConversation = async () => {
-          const { selection } = await readPage(undefined, this.params.abortController.signal)
-          if (!selection.available) return []
-          return bindScopeSources(selection.messages.map(({ role, text, speakerLabel }) => ({ role, content: speakerLabel ? `[${speakerLabel}] ${text}` : text })), selection.sources)
-        }
+        recentConversation = () => readAutomaticChannelDialogue<string | undefined>(undefined, async cursor => {
+          // A recorded group can have stronger speaker/lease requirements for
+          // continuation. Keep its admitted first page when that grant is absent.
+          if (cursor !== undefined && !continuedRecentText && telegramHistory.source.kind === 'native'
+            && telegramHistory.source.groupCredential
+            && !await recentChannelTextSelectionsCurrent(telegramHistory.source, recentSelections, true)) {
+            return { selection: { available: false, quote: undefined } }
+          }
+          return readPage(cursor, this.params.abortController.signal)
+        })
       }
       const discoveryTool: Tool = {
         name: CONVERSATION_CONTEXT_TOOL,

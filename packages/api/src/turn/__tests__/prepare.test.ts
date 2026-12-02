@@ -221,8 +221,12 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
   it('sends bounded prior dialogue before a follow-up without a history tool call', async () => {
     const scripted = capturingProvider()
     const f = await fixture({ provider: scripted.provider })
-    const initial: Message = { role: 'user', content: 'What time does it start?' }
-    const recent: Message[] = Array.from({ length: 9 }, (_, i) => ({ role: 'user', content: `Question ${i}` }))
+    const initial: Message = { role: 'user', content: 'Which venue did we pick, and at what time?' }
+    const recent: Message[] = Array.from({ length: 17 }, (_, i) => i % 2 === 0
+      ? { role: 'user', content: `Question ${i}` }
+      : { role: 'assistant', content: `Answer ${i}` })
+    recent[2] = { role: 'user', content: 'Please meet me at the library instead of the observatory.' }
+    recent[3] = { role: 'assistant', content: 'I’ll use the library.' }
     recent.push({ role: 'assistant', content: 'The workshop starts at nine.' }, {
       role: 'user', content: [{ type: 'tool_result', toolUseId: 'hidden', name: 'getDiagnostic', content: 'Hidden diagnostic' }],
     })
@@ -230,7 +234,7 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     await f.owner.prepareRun({ systemPrompt: 'Fictional assistant', messages: [initial],
       candidateTools: new Map(), recentConversation: async () => recent, contextDiscovery: discover })
     await f.owner.run({ loop: owned(f.context), sink: { kind: 'sse' } })
-    expect(scripted.captured[0].sends).toEqual([[...recent.slice(2, 10), initial]])
+    expect(scripted.captured[0].sends).toEqual([[...recent.slice(2, 18), initial]])
     expect(discover).not.toHaveBeenCalled()
   })
 

@@ -12,7 +12,7 @@ import { bindTelegramKnowledgeGroup, telegramKnowledgeGroup, telegramKnowledgeUs
 import { bindScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { resourceScopeKey } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { TurnCapabilityRequest } from '../turn/capabilities.js'
-import { readRecentChannelText, readRecentTurnHistory, recentChannelTextSelectionsCurrent, type TelegramHistorySource } from '../turn/history.js'
+import { readAutomaticChannelDialogue, readRecentChannelText, readRecentTurnHistory, recentChannelTextSelectionsCurrent, type RecentChannelTextWitness, type TelegramHistorySource } from '../turn/history.js'
 import type { BoundTelegramHistorySelection, TurnRunPreparationInput } from '../turn/prepare.js'
 import { channelConnectorDisplayName } from '../db/channel-connector-provider.js'
 import { CapabilityCatalogUnavailableError } from '../mcp/discovery-diagnostics.js'
@@ -3363,14 +3363,18 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
             role: row.role, content: `[${row.senderUserId && labels.get(row.senderUserId) || 'Participant'}] ${row.content[0]!.text}`,
           }, boundScopeSources(row)))
         }
-        const window = { beforeSequence: userMessageRow.sequenceNum, includeUnaddressedDialogue: !isGroupChat }
-        const selection = await readRecentChannelText(historySource, window, abortController.signal, false)
-        if (!selection.available || !selection.messages.length) return []
-        scopeAccumulator.note({ sources: selection.sources })
-        retainInitialReadEvidence(executionContext, 'channel:recent-dialogue', async () => {
-          if (!await recentChannelTextSelectionsCurrent(historySource, [selection.witness], false)) throw new AuthorityChangedError(false)
+        const witnesses: RecentChannelTextWitness[] = []
+        const dialogue = await readAutomaticChannelDialogue(userMessageRow.sequenceNum, async beforeSequence => {
+          const window = { beforeSequence, includeUnaddressedDialogue: !isGroupChat }
+          const selection = await readRecentChannelText(historySource, window, abortController.signal, false)
+          if (!selection.available) return { selection }
+          witnesses.push(selection.witness)
+          return { selection, nextCursor: selection.nextBeforeSequence }
         })
-        return selection.messages.map(({ role, text, speakerLabel }) => ({ role, content: speakerLabel ? `[${speakerLabel}] ${text}` : text }))
+        if (dialogue.length) retainInitialReadEvidence(executionContext, 'channel:recent-dialogue', async () => {
+          if (!await recentChannelTextSelectionsCurrent(historySource, witnesses, false)) throw new AuthorityChangedError(false)
+        })
+        return dialogue
       },
       candidateTools: senderIsWorkspaceMember && !isolatedAudience ? tools : new Map(),
       conversationReference,

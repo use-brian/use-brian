@@ -651,6 +651,10 @@ describe.sequential('[COMP:api/private-transcript] ordinary private conversation
  it.each(['ordinary','greeting','retry','channel-retry','compacted','history-timeout','summary-timeout'])('passes old dialogue to the actual web provider: %s',async mode=>{
   const compacted=mode==='compacted'||mode==='summary-timeout'
   const c=await setup()
+  if(mode==='ordinary'){
+   for(let i=0;i<17;i++)await addSessionMessage({sessionId:c.session.id,role:'assistant',scope:c.scope,
+    content:[{type:'tool_use',id:'fixture-'+i,name:'fixture',input:{note:'Unsent private tool payload'}}]})
+  }
   if(compacted)expect(await setCompactSummaryAndBoundary(c.session.id,'The office opens at nine; amber notebook selected.',c.reply.sequenceNum,null,
    {authority:c.original,derivation:{producer:'fixture:old-summary',sources:c.original.accumulator.evidence.sources??[]}})).not.toBeNull()
   await c.f.pool.query('DELETE FROM memories WHERE id=$1',[c.memory.id])
@@ -694,6 +698,7 @@ describe.sequential('[COMP:api/private-transcript] ordinary private conversation
   expect(resume).not.toHaveBeenCalled()
   expect(calls.length,response.text).toBeGreaterThan(0)
   expect(JSON.stringify(calls[0])).toContain('We chose the amber notebook. The office opens at nine.')
+  expect(JSON.stringify(calls[0])).not.toContain('Unsent private tool payload')
   const history=(await readAttendedSessionHistory(await c.fresh(),c.session.id)).messages
   expect(history.at(-1)?.content).toEqual([{type:'text',text:'We chose the amber notebook.'}])
   if(failedInput){

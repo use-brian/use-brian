@@ -82,27 +82,36 @@ describe('[COMP:api/turn-kernel] owner prepareHistory', () => {
     expect(history.messages.map(entry => entry.id)).toEqual(['classified-1'])
   })
 
-  it('acquires recent prior dialogue separately, retaining only eligible stored evidence', async () => {
+  it('searches four bounded pages, keeps the newest 16 visible messages, and enrolls just their evidence', async () => {
     const f = await fixture()
-    const storedRow = (id: string, sequenceNum: number, content: unknown) => bindScopeSources({
-      ...row(id), sequenceNum, content,
-    }, [source(id)])
-    const earlier = storedRow('visible', 15, [{ type: 'text', text: 'Earlier request' }])
-    const r = readers({ stored: vi.fn(async () => [
-      storedRow('old', 10, 'Outside the window'), earlier,
-      storedRow('private', 16, 'Excluded by the audience'),
-      storedRow('internal', 17, [{ type: 'text', text: 'Working' }, { type: 'tool_use' }]),
-      storedRow('current', 20, 'Current turn'),
-    ]) })
-    const recent = await readRecentTurnHistory(identity.session, 20, {
-      native: null, evidence: f.accumulator, projectStored: async rows => rows.filter(item => item.id !== 'private'),
+    const raw = Array.from({ length: 42 }, (_, i) => {
+      const sequenceNum = i + 1
+      const content = sequenceNum % 2 === 0 && ![10, 18].includes(sequenceNum)
+        ? [{ type: 'text', text: 'Internal work' }, { type: 'tool_use' }] : 'Visible note ' + sequenceNum
+      return bindScopeSources({ ...row(String(sequenceNum)), sequenceNum, content }, [source(String(sequenceNum))])
     })
-    expect(r.stored).toHaveBeenCalledExactlyOnceWith(identity.session, { fromSequence: 12, throughSequence: 19 })
-    expect(recent.map(item => item.content)).toEqual([[{ type: 'text', text: 'Earlier request' }]])
-    expect(boundScopeSources(recent[0])).toEqual([source('visible')])
-    expect(f.accumulator.evidence.sources).toEqual([source('visible')])
+    const r = readers({ stored: vi.fn(async () => raw) })
+    const recent = await readRecentTurnHistory(identity.session, 41, {
+      native: null, evidence: f.accumulator, projectStored: async rows => rows.filter(item => item.sequenceNum !== 23),
+    })
+    expect(vi.mocked(r.stored).mock.calls).toEqual([[33,40],[25,32],[17,24],[9,16]].map(([fromSequence,throughSequence]) =>
+      [identity.session, { fromSequence, throughSequence }]))
+    const visible = [10,11,13,15,17,18,19,21,25,27,29,31,33,35,37,39]
+    expect(recent.map(item => item.content[0].text)).toEqual(visible.map(sequence => 'Visible note ' + sequence))
+    expect(recent.flatMap(boundScopeSources)).toEqual(visible.map(sequence => source(String(sequence))))
+    expect(f.accumulator.evidence.sources).toEqual(visible.map(sequence => source(String(sequence))))
     await f.owner.prepareHistory({ native: null })
     expect(r.stored).toHaveBeenLastCalledWith(identity.session, {})
+  })
+
+  it('stops after two full pages and stops at the beginning of a shorter conversation', async () => {
+    const rows = Array.from({ length: 40 }, (_, i) => ({ ...row(String(i + 1)), sequenceNum: i + 1 }))
+    const r = readers({ stored: vi.fn(async () => rows) })
+    expect((await readRecentTurnHistory(identity.session, 41, { native: null })).map(item => item.sequenceNum))
+      .toEqual(rows.slice(-16).map(item => item.sequenceNum))
+    expect(r.stored).toHaveBeenCalledTimes(2)
+    expect((await readRecentTurnHistory(identity.session, 3, { native: null })).map(item => item.sequenceNum)).toEqual([1,2])
+    expect(r.stored).toHaveBeenLastCalledWith(identity.session, { fromSequence: 1, throughSequence: 2 })
   })
 
   it('reads the stored transcript with the adapter projection, held rows excluded by the reader', async () => {

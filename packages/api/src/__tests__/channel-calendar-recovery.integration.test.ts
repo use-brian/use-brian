@@ -310,7 +310,7 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
     expect(wire).not.toContain('PRIVATE_')
     if(mainRequests.length===1){
      expect(JSON.stringify(request.contents)).toContain(messageText)
-     expect(wire).not.toContain('Fictional Calendar retained turn 1.')
+     if(!compact)expect(wire).not.toContain('Fictional Calendar retained turn 1.')
      expect(wire).not.toContain(indexedTranscriptMarker)
      expect(JSON.stringify(request.tools)).toContain('readChatHistory')
      expect(JSON.stringify(request.tools)).not.toContain('mcp_call')

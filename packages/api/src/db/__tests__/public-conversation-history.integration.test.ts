@@ -180,6 +180,7 @@ describe('[COMP:api/conversation-visibility] public history receiving', () => {
       const firstHistory = await read().expect(200)
       expect(firstHistory.body.messages.map((message: { content: string }) => message.content))
         .toEqual(['Fictional first visitor request', 'Fictional public answer'])
+      for (let i = 0; i < 4; i++) await send('Fictional intervening visitor note ' + i).expect(200)
       providerInputs.length = 0
       await send('Fictional follow-up request').expect(200)
       expect(providerInputs[0]).toContain('Fictional first visitor request')

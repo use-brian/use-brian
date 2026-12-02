@@ -264,6 +264,9 @@ describe.sequential('[COMP:api/page-thread-audience] current Page input and reta
       assistantId: t.f.assistantId, pageId: t.pageId, anchorKind: 'human_range' })
     const title = 'The proposed heading is Juniper.'
     await addSessionMessage({ sessionId: t.session.id, role: 'assistant', content: title, scope: t.envelope })
+    for (let i = 0; i < 9; i++) {
+      await addSessionMessage({ sessionId: t.session.id, role: 'user', content: 'Fictional editorial comment ' + i, scope: t.envelope })
+    }
     await addSessionMessage({ sessionId: other.sessionId, role: 'user', content: 'Separate discussion material.', scope: t.envelope })
     await expect(store.listThreadComments(t.f.ownerId, other.id, t.authority, { beforeSequence: 2 })).rejects.toThrow('scope_source_changed')
     const caps = createDbCapabilityStore()

@@ -2,8 +2,11 @@
 import type { Message } from '@use-brian/agent-runtime/providers/types.js'
 import type { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { boundScopeSources, inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
-import { recentTextSlots } from '../db/verified-channel-record.js'
 import { privateHistoryText } from '../db/session-legacy-history.js'
+
+// The automatic window is independent of the cursor size of explicit history reads.
+export const recentDialogueLimit = 16
+export const recentDialogueScanLimit = 32
 
 export function clipRecent(text: string): string {
   if (text.length <= 1000) return text
@@ -13,7 +16,8 @@ export function clipRecent(text: string): string {
 
 export function recentDialogueMessages(rows: readonly Message[], accumulator?: ContextScopeAccumulator): Message[] {
   const recent: Message[] = []
-  for (let index = rows.length - 1; index >= 0 && recent.length < recentTextSlots; index--) {
+  const oldest = Math.max(0, rows.length - recentDialogueScanLimit)
+  for (let index = rows.length - 1; index >= oldest && recent.length < recentDialogueLimit; index--) {
     const row = rows[index]!
     if (row.role !== 'user' && row.role !== 'assistant') continue
     if (Array.isArray(row.content) && row.content.some(block =>

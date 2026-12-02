@@ -118,21 +118,24 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
     const room = (await current.f.pool.query('SELECT visibility,anchor_kind,effective_clearance FROM sessions WHERE id=$1', [current.sessionRef.id])).rows[0]
     expect(room).toMatchObject({ visibility: 'workspace', anchor_kind: 'channel', effective_clearance: 'internal' })
   })
-  it.each(['group thread', 'direct chat'])('sends the previous delivered Slack dialogue with the next question in the same %s', async destination => {
+  it.each(['group thread', 'direct chat'])('includes delivered Slack dialogue older than eight positions with the next question in the same %s', async destination => {
     const direct = destination === 'direct chat'
     const current = await setup({ direct })
     await current.f.pool.query("UPDATE users SET name='Fictional Observer' WHERE id=$1", [current.f.ownerId])
     const question = 'Please summarize the fictional calibration.'
-    const followup = 'What did you just say?'
+    const followup = 'What was my original calibration request?'
     await current.run(question)
-    await current.run(followup, '1790000002.000001')
+    for (let index = 1; index <= 4; index++) {
+      await current.run(`Record handoff number ${index}.`, `1790000002.00000${index}`)
+    }
+    await current.run(followup, '1790000003.000001')
     expect(current.errors).toEqual([])
-    expect(current.requests).toHaveLength(2)
-    const messages = current.requests[1]!
-    expect(messages.map(message => message.role)).toEqual(['user', 'assistant', 'user'])
-    expect(messages[0]!.content).toBe(direct ? question : `[Fictional Observer] ${question}`)
-    expect(JSON.stringify(messages[1]!.content)).toContain(current.responses[0])
-    expect(JSON.stringify(messages[2]!.content)).toContain(followup)
+    expect(current.requests).toHaveLength(6)
+    const messages = current.requests.at(-1)!
+    expect(messages).toHaveLength(11)
+    expect(messages[0]).toEqual({ role: 'user', content: direct ? question : `[Fictional Observer] ${question}` })
+    expect(messages[1]).toEqual({ role: 'assistant', content: current.responses[0] })
+    expect(JSON.stringify(messages.at(-1)?.content)).toContain(followup)
   })
   it('withholds the Slack follow-up when the previous reply is held after model dispatch', async () => {
     const current = await setup({ holdPreviousReply: true })

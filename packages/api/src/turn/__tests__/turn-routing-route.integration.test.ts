@@ -184,6 +184,10 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
         const earlier = await addSessionMessage({ sessionId: session.id, role: 'user', content: [{ type: 'text', text: 'Earlier fictional question about tools.' }],
           senderUserId: f.ownerId, scope: { ...f.envelope, userId: f.ownerId } })
         if (fixed.priorAssistant) {
+          for (let i = 0; i < 9; i++) {
+            await addSessionMessage({ sessionId: session.id, role: i % 2 ? 'assistant' : 'user',
+              content: [{ type: 'text', text: 'Fictional title discussion ' + i }], scope: { ...f.envelope, userId: f.ownerId } })
+          }
           await addSessionMessage({ sessionId: session.id, role: 'assistant', content: [{ type: 'text', text: fixed.priorAssistant }],
             senderAssistantId: f.assistantId, scope: { ...f.envelope, userId: f.ownerId } })
         }

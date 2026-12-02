@@ -69,7 +69,7 @@ import { brainKeysRoutes } from '../../routes/brain-keys.js'
 import { apiKeyRoutes } from '../../routes/api-keys.js'
 import { brainMcpRoutes } from '../../brain-mcp/server.js'
 import { assistantMcpRoutes } from '../../routes/assistant-mcp.js'
-import { findOrCreateWorkspaceMcpSession } from '../../db/sessions.js'
+import { addSessionMessage, findOrCreateWorkspaceMcpSession, readSessionMessageScopeSource } from '../../db/sessions.js'
 import { createWorkspaceMcpProfile } from '../profile.js'
 import { createSessionPinTools } from '../../session-pin-tools.js'
 import { injectWorkspaceMcpSkills } from '../skills.js'
@@ -1025,6 +1025,12 @@ describe('[COMP:api/workspace-mcp] explicit native workspace profiles', () => {
       expect(rows.some(row => JSON.stringify(row.content).includes('Fictional native reply.'))).toBe(true)
       expect(rows.filter(row => row.role === 'user').every(row => row.sender_user_id === null)).toBe(true)
       expect(rows.some(row => JSON.stringify(row.content).includes(bytes.toString()))).toBe(true)
+      const sessionId = result.body.result.structuredContent.data.sessionId
+      const scope = await readSessionMessageScopeSource(workspace, ids[0])
+      expect(scope).toBeDefined()
+      for (let i = 0; i < 8; i++) {
+        await addSessionMessage({ sessionId, role: 'user', content: 'Fictional intervening machine note ' + i, scope: scope! })
+      }
       const followupInputs: string[] = []
       observeNativeInput = messages => followupInputs.push(messages)
       const followup = await call(surface, key.key, 'tools/call', { name: 'runBrian', arguments: { message: 'Use that fictional reply.' } })
