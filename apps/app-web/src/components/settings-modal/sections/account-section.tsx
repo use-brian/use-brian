@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 // Ported from apps/web/src/app/(app)/settings/account/page.tsx
 // (AccountPage → AccountSection). The earlier app-web port was a thinner
@@ -529,11 +530,7 @@ function HandleSection() {
     setSaving(true);
     setError("");
     try {
-      const res = await authFetch(`${API_URL}/api/handles/me`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ handle: input.trim().toLowerCase() }),
-      });
+      const res = await authFetch(`${API_URL}/api/handles/me`, jsonRequest("PATCH", { handle: input.trim().toLowerCase() }));
       if (res.ok) {
         const data = await res.json();
         setHandle(data.handle);

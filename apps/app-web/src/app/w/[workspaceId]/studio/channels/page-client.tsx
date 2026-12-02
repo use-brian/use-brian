@@ -31,6 +31,7 @@
  * [COMP:app-web/studio-channels]
  */
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { ChannelRecordingsPanel } from "@/components/channels/channel-recordings";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "@/lib/i18n/client";
@@ -4828,14 +4829,10 @@ function EmailInboxSection({
     try {
       const res = await authFetch(
         `${API_URL}/api/assistant-connector-grants/${encodeURIComponent(selectedHandlerId)}/${encodeURIComponent(governanceId)}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            readAllowed: true,
-            allowedActions: Array.from(next),
-          }),
-        },
+        jsonRequest("PATCH", {
+          readAllowed: true,
+          allowedActions: Array.from(next),
+        }),
       );
       if (!res.ok) throw new Error(em.saveError);
     } catch {

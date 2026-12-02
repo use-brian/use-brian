@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { AttendedSourceSetup } from "@/components/connectors/attended-source-setup";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
@@ -317,11 +318,7 @@ function GDriveAuthorizedFiles({ connectorInstanceId }: { connectorInstanceId?: 
   const handlePicked = useCallback(
     async (picked: PickedFile[]) => {
       try {
-        const res = await authFetch(`${API_URL}/api/connectors/gdrive/authorized-files`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ files: picked }),
-        });
+        const res = await authFetch(`${API_URL}/api/connectors/gdrive/authorized-files`, jsonRequest("POST", { files: picked }));
         if (!res.ok) throw new Error(gd.saveFailed);
         await fetchAll();
         // Jump to the tab matching the first picked file so the user sees it.
@@ -593,16 +590,12 @@ function GDriveCatalogScopePanel(props: { workspaceId: string; connectorInstance
     setError(null);
     try {
       const selectedFolders = scope === "selected_folders" ? folders : [];
-      const estimateRes = await authFetch(`${API_URL}/api/connectors/gdrive/catalog-estimate`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workspaceId: props.workspaceId,
-          connectorInstanceId: props.connectorInstanceId,
-          syncScope: scope,
-          selectedFolders,
-        }),
-      });
+      const estimateRes = await authFetch(`${API_URL}/api/connectors/gdrive/catalog-estimate`, jsonRequest("POST", {
+        workspaceId: props.workspaceId,
+        connectorInstanceId: props.connectorInstanceId,
+        syncScope: scope,
+        selectedFolders,
+      }));
       if (estimateRes.status === 403) throw new Error(copy.errNotAdmin);
       if (!estimateRes.ok) throw new Error(copy.errEstimate);
       const estimate = await estimateRes.json() as { estimatedFiles: number; totalItems: number };
@@ -613,17 +606,13 @@ function GDriveCatalogScopePanel(props: { workspaceId: string; connectorInstance
         cancelLabel: copy.cancelBtn,
       });
       if (!confirmed) return;
-      const saveRes = await authFetch(`${API_URL}/api/connectors/gdrive/catalog-scope`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workspaceId: props.workspaceId,
-          connectorInstanceId: props.connectorInstanceId,
-          syncScope: scope,
-          selectedFolders,
-          estimatedFiles: estimate.estimatedFiles,
-        }),
-      });
+      const saveRes = await authFetch(`${API_URL}/api/connectors/gdrive/catalog-scope`, jsonRequest("PUT", {
+        workspaceId: props.workspaceId,
+        connectorInstanceId: props.connectorInstanceId,
+        syncScope: scope,
+        selectedFolders,
+        estimatedFiles: estimate.estimatedFiles,
+      }));
       if (saveRes.status === 403) throw new Error(copy.errNotAdmin);
       if (!saveRes.ok) throw new Error(copy.errSave);
       setStatus((current) => ({
@@ -864,15 +853,11 @@ function GDriveEnrichmentImport(props: { workspaceId: string; connectorInstanceI
       let accepted = 0;
       let skipped = 0;
       for (const files of batches) {
-        const res = await authFetch(`${API_URL}/api/connectors/gdrive/enrichment-import`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            workspaceId: props.workspaceId,
-            connectorInstanceId: props.connectorInstanceId,
-            bundle: { schemaVersion: 1, source: "google-drive", files },
-          }),
-        });
+        const res = await authFetch(`${API_URL}/api/connectors/gdrive/enrichment-import`, jsonRequest("POST", {
+          workspaceId: props.workspaceId,
+          connectorInstanceId: props.connectorInstanceId,
+          bundle: { schemaVersion: 1, source: "google-drive", files },
+        }));
         if (res.status === 403) throw new Error(copy.errNotAdmin);
         if (!res.ok) throw new Error(copy.errInvalidBundle);
         const data = await res.json() as { accepted?: number; skipped?: number };
@@ -1624,11 +1609,7 @@ function ConnectorsList() {
 
   async function saveConfig(target: ConfigTarget, config: Record<string, unknown>) {
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/${target.path}/config`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(config),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/${target.path}/config`, jsonRequest("PATCH", config));
       if (res.ok) {
         const data = await res.json();
         setConfigMap((prev) => ({ ...prev, [target.key]: data.config ?? {} }));
@@ -1989,11 +1970,7 @@ function ConnectorsList() {
     if (!addPat.trim()) return;
     setConnecting(`add:${provider}`);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/${provider}/store-credentials`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ pat: addPat.trim(), createNew: true, label: addLabel.trim() || undefined }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/${provider}/store-credentials`, jsonRequest("POST", { pat: addPat.trim(), createNew: true, label: addLabel.trim() || undefined }));
       if (res.ok) {
         const data = (await res.json().catch(() => ({}))) as { connectorInstanceId?: string };
         setAddAnotherFor(null);
@@ -2020,11 +1997,7 @@ function ConnectorsList() {
     const iid = c.connectorInstanceId;
     if (!iid || !renameLabel.trim()) return;
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/instances/${iid}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ label: renameLabel.trim() }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/instances/${iid}`, jsonRequest("PATCH", { label: renameLabel.trim() }));
       if (res.ok) {
         mutateConnectors((prev) => prev.map((x) => (isSameRow(x, c) ? { ...x, label: renameLabel.trim() } : x)));
         setRenamingId(null);
@@ -2043,11 +2016,7 @@ function ConnectorsList() {
     try {
       const body: Record<string, unknown> = { pat: patInput.trim() };
       if (c.connectorInstanceId) body.instanceId = c.connectorInstanceId;
-      const res = await authFetch(`${API_URL}/api/connectors/${c.id}/store-credentials`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/${c.id}/store-credentials`, jsonRequest("POST", body));
       if (res.ok) {
         // The multi-instance paths name the instance they minted/reconnected;
         // arming with it keeps the auto-expose off any OTHER instance of the
@@ -2083,11 +2052,7 @@ function ConnectorsList() {
     const raw = shopifyDomain.trim();
     if (!raw || !raw.includes(".")) return null;
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/shopify/resolve-domain`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ input: raw }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/shopify/resolve-domain`, jsonRequest("POST", { input: raw }));
       if (res.ok) {
         const data = (await res.json().catch(() => ({}))) as { shopDomain?: string };
         if (data.shopDomain) {
@@ -2156,11 +2121,7 @@ function ConnectorsList() {
     setConnecting(rid);
     setGdriveConnectError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/gdrive/app-credentials`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId, clientId, clientSecret, projectNumber, pickerApiKey }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/gdrive/app-credentials`, jsonRequest("PUT", { workspaceId, clientId, clientSecret, projectNumber, pickerApiKey }));
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         setGdriveConnectError(
@@ -2258,16 +2219,12 @@ function ConnectorsList() {
     setConnecting(rid);
     setMsGraphError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/msgraph/app-credentials`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          workspaceId,
-          clientId,
-          clientSecret,
-          tenantId: msgraphTenantId.trim() || null,
-        }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/msgraph/app-credentials`, jsonRequest("PUT", {
+        workspaceId,
+        clientId,
+        clientSecret,
+        tenantId: msgraphTenantId.trim() || null,
+      }));
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
         // 403 is the one failure with a specific remedy (ask an owner), so it
@@ -2779,14 +2736,10 @@ function ConnectorsList() {
     setWordpressError(null);
     try {
       const instanceId = opts?.instanceId ?? c.connectorInstanceId;
-      const response = await authFetch(`${API_URL}/api/connectors/wordpress/store-credentials`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          wordpressCredentials: { siteUrl, username, applicationPassword },
-          ...(opts?.addAnother ? { createNew: true } : instanceId ? { instanceId } : {}),
-        }),
-      });
+      const response = await authFetch(`${API_URL}/api/connectors/wordpress/store-credentials`, jsonRequest("POST", {
+        wordpressCredentials: { siteUrl, username, applicationPassword },
+        ...(opts?.addAnother ? { createNew: true } : instanceId ? { instanceId } : {}),
+      }));
       if (response.ok) {
         const data = (await response.json().catch(() => ({}))) as { connectorInstanceId?: string };
         mutateConnectors((prev) => prev.map((item) => (isSameRow(item, c) ? { ...item, connected: true } : item)));
@@ -2830,14 +2783,10 @@ function ConnectorsList() {
     setGscError(null);
     try {
       const instanceId = opts?.instanceId ?? c.connectorInstanceId;
-      const response = await authFetch(`${API_URL}/api/connectors/gsc/store-credentials`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          gscCredentials: { keyJson, ...(defaultSite ? { defaultSite } : {}) },
-          ...(opts?.addAnother ? { createNew: true } : instanceId ? { instanceId } : {}),
-        }),
-      });
+      const response = await authFetch(`${API_URL}/api/connectors/gsc/store-credentials`, jsonRequest("POST", {
+        gscCredentials: { keyJson, ...(defaultSite ? { defaultSite } : {}) },
+        ...(opts?.addAnother ? { createNew: true } : instanceId ? { instanceId } : {}),
+      }));
       if (response.ok) {
         const data = (await response.json().catch(() => ({}))) as { connectorInstanceId?: string };
         mutateConnectors((prev) => prev.map((item) => (isSameRow(item, c) ? { ...item, connected: true } : item)));
@@ -2875,11 +2824,7 @@ function ConnectorsList() {
     setConnecting(rid);
     setup.setError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/${setup.provider}/connect`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId, ...setup.credentials() }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/${setup.provider}/connect`, jsonRequest("POST", { workspaceId, ...setup.credentials() }));
       if (res.ok) {
         mutateConnectors((prev) => prev.map((x) => (isSameRow(x, c) ? { ...x, connected: true } : x)));
         setSelected(rid);
@@ -2909,11 +2854,7 @@ function ConnectorsList() {
     if (!email.includes("@")) return;
     setImapDetecting(true);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/imap/resolve`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/imap/resolve`, jsonRequest("POST", { email }));
       const data = (await res.json().catch(() => ({}))) as {
         preset?: { presetId: string; imapHost: string; imapPort: number; smtpHost: string; smtpPort: number } | null;
       };
@@ -2956,11 +2897,7 @@ function ConnectorsList() {
           }
         : {};
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/imap/connect`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, appPassword: imapPassword, ...explicitHosts }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/imap/connect`, jsonRequest("POST", { email, appPassword: imapPassword, ...explicitHosts }));
       if (res.ok) {
         const data = (await res.json().catch(() => ({}))) as { connectorInstanceId?: string };
         mutateConnectors((prev) => prev.map((x) => (isSameRow(x, c) ? { ...x, connected: true } : x)));
@@ -3015,11 +2952,7 @@ function ConnectorsList() {
   }
 
   async function preflightLocal(path?: string): Promise<LocalPreflight | null> {
-    const res = await authFetch(`${API_URL}/api/connectors/local/preflight`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId, ...(path ? { path } : {}) }),
-    });
+    const res = await authFetch(`${API_URL}/api/connectors/local/preflight`, jsonRequest("POST", { workspaceId, ...(path ? { path } : {}) }));
     if (!res.ok) return null;
     return res.json() as Promise<LocalPreflight>;
   }
@@ -3050,11 +2983,7 @@ function ConnectorsList() {
   }
 
   async function importLocalDirectory(): Promise<LocalImportResult | null> {
-    const res = await authFetch(`${API_URL}/api/connectors/local/import`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId }),
-    });
+    const res = await authFetch(`${API_URL}/api/connectors/local/import`, jsonRequest("POST", { workspaceId }));
     if (!res.ok) return null;
     return res.json() as Promise<LocalImportResult>;
   }
@@ -3130,16 +3059,12 @@ function ConnectorsList() {
     setConnecting(rid);
     setNewCliError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/cli/connect`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          label: newCliLabel.trim(),
-          binaryPath: newCliBinaryPath.trim(),
-          args: newCliArgs.trim() ? newCliArgs.trim().split(/\s+/) : undefined,
-          cwd: newCliCwd.trim() || undefined,
-        }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/cli/connect`, jsonRequest("POST", {
+        label: newCliLabel.trim(),
+        binaryPath: newCliBinaryPath.trim(),
+        args: newCliArgs.trim() ? newCliArgs.trim().split(/\s+/) : undefined,
+        cwd: newCliCwd.trim() || undefined,
+      }));
       if (res.ok) {
         const data = (await res.json().catch(() => ({}))) as { connectorInstanceId?: string };
         setShowCliForm(null);
@@ -3165,17 +3090,13 @@ function ConnectorsList() {
     setConnecting(rid);
     setCliError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/cli/${c.connectorInstanceId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          label: cliLabel.trim(),
-          binaryPath: cliBinaryPath.trim(),
-          args: cliArgs.trim() ? cliArgs.trim().split(/\s+/) : [],
-          cwd: cliCwd.trim(),
-          timeoutMs: Number(cliTimeoutMs),
-        }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/cli/${c.connectorInstanceId}`, jsonRequest("PATCH", {
+        label: cliLabel.trim(),
+        binaryPath: cliBinaryPath.trim(),
+        args: cliArgs.trim() ? cliArgs.trim().split(/\s+/) : [],
+        cwd: cliCwd.trim(),
+        timeoutMs: Number(cliTimeoutMs),
+      }));
       if (res.ok) {
         setToolsMap((prev) => {
           const next = { ...prev };
@@ -3201,10 +3122,7 @@ function ConnectorsList() {
       return { ...prev, [connectorId]: { ...entry, tools: entry.tools.map((tool) => (tool.name === toolName ? { ...tool, policy } : tool)) } };
     });
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/${connectorId}/tools/policy`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serverName, toolName, policy }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/${connectorId}/tools/policy`, jsonRequest("POST", { serverName, toolName, policy }));
       if (!res.ok) throw new Error("Failed to update tool policy");
     } catch { loadTools(connectorId); }
   }
@@ -3228,10 +3146,7 @@ function ConnectorsList() {
     );
     if (!built.ok) { setEditAuthError(built.error); return; }
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/custom/${id}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(built.payload),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/custom/${id}`, jsonRequest("PATCH", built.payload));
       if (res.ok) {
         mutateConnectors((prev) => prev.map((c) => c.id === id
           ? {
@@ -3270,10 +3185,7 @@ function ConnectorsList() {
     );
     if (!built.ok) { setAddAuthError(built.error); return; }
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/custom`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(built.payload),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/custom`, jsonRequest("POST", built.payload));
       if (res.ok) {
         const data = await res.json() as {
           id: string;
@@ -3362,11 +3274,7 @@ function ConnectorsList() {
 
   async function disconnectStorageConnector(c: Connector): Promise<boolean> {
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/${c.id}/disconnect`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/${c.id}/disconnect`, jsonRequest("POST", { workspaceId }));
       if (!res.ok) return false;
       mutateConnectors((prev) =>
         prev.map((x) => (isSameRow(x, c) ? { ...x, connected: false } : x)),
@@ -3467,11 +3375,7 @@ function ConnectorsList() {
     setTransferringId(iid);
     setTransferError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/connector-instances/${iid}/transfer`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workspaceId: active.id }),
-      });
+      const res = await authFetch(`${API_URL}/api/connector-instances/${iid}/transfer`, jsonRequest("POST", { workspaceId: active.id }));
       if (!res.ok) throw new Error();
       // Ownership changed: the row leaves Personal and reappears as a managed
       // workspace connector. Keep it selected and refetch both lists + the
@@ -3500,11 +3404,7 @@ function ConnectorsList() {
     try {
       const res = await authFetch(
         `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/connectors/${iid}/credentials`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ clientSecret: wsReconnectSecret.trim() }),
-        },
+        jsonRequest("POST", { clientSecret: wsReconnectSecret.trim() }),
       );
       if (!res.ok) throw new Error();
       setWsReconnectId(null);
@@ -3538,11 +3438,7 @@ function ConnectorsList() {
     try {
       const res = await authFetch(
         `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/connectors/${iid}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ label: wsEditLabel.trim() || undefined, sensitivity: wsEditSensitivity }),
-        },
+        jsonRequest("PATCH", { label: wsEditLabel.trim() || undefined, sensitivity: wsEditSensitivity }),
       );
       if (!res.ok) throw new Error();
       const data = (await res.json().catch(() => ({}))) as {
@@ -3568,11 +3464,7 @@ function ConnectorsList() {
     try {
       const res = await authFetch(
         `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/connectors/${instanceId}/tools/${encodeURIComponent(toolName)}/policy`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(classification ? { policy, classification } : { policy }),
-        },
+        jsonRequest("PUT", classification ? { policy, classification } : { policy }),
       );
       if (!res.ok) throw new Error();
     } catch {
@@ -3588,14 +3480,10 @@ function ConnectorsList() {
     try {
       const res = await authFetch(
         `${API_URL}/api/connector-instances/${connectorInstanceId}/grants`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            targetType: "workspace",
-            targetId: active.id,
-          }),
-        },
+        jsonRequest("POST", {
+          targetType: "workspace",
+          targetId: active.id,
+        }),
       );
       if (!res.ok) throw new Error();
       fetchGrants();
@@ -4546,11 +4434,7 @@ function ConnectorsList() {
                     <DrivePicker
                       connectorInstanceId={sel.connectorInstanceId}
                       onPicked={async (picked) => {
-                        const res = await authFetch(`${API_URL}/api/connectors/gdrive/authorized-files`, {
-                          method: "POST",
-                          headers: { "Content-Type": "application/json" },
-                          body: JSON.stringify({ files: picked }),
-                        });
+                        const res = await authFetch(`${API_URL}/api/connectors/gdrive/authorized-files`, jsonRequest("POST", { files: picked }));
                         if (res.ok) setExpandTab("settings");
                       }}
                       onError={(msg) => setGdriveError(msg)}

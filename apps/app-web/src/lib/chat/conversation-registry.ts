@@ -10,6 +10,7 @@
  * Contract: docs/architecture/features/chat-app.md → "Shared client controller
  * ownership". [COMP:app-web/conversation-registry]
  */
+import { jsonRequest } from "@/lib/api/_json-request";
 import { CHAT_SESSIONS_REFRESH_EVENT, type ChatCacheFenceSignal } from "@/lib/chat-session-events";
 import { chatHistoryScope, evictChatHistory, retainedChatHistoryIsCurrent } from "@/lib/offline/chat-history-cache";
 import { LIVE_REFRESH_EVENT, type LiveRefreshDetail } from "@/lib/workspace-events";
@@ -259,11 +260,7 @@ export function createDefaultConversationTransport(): ConversationTransport {
     readStatus: readChatTurnStatus,
     stopTurn: (sessionId, turnId) => stopTurn(sessionId, turnId),
     async confirmLive({ sessionId, toolCallId, decision, comment }) {
-      const res = await authFetch(`${apiOrigin()}/api/chat/confirm`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ sessionId, toolCallId, decision, ...(comment ? { comment } : {}) }),
-      });
+      const res = await authFetch(`${apiOrigin()}/api/chat/confirm`, jsonRequest("POST", { sessionId, toolCallId, decision, ...(comment ? { comment } : {}) }));
       return { ok: res.ok, status: res.status };
     },
     respondRestored: (approvalId, decision, comment, options) =>

@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 // [COMP:app-web/redeem] — see docs/architecture/features/promo-codes.md
 //
@@ -109,15 +110,11 @@ export function RedeemForm({
       }
       setResult({ kind: "submitting" });
       try {
-        const res = await authFetch(`${API_URL}/api/promo/redeem`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            workspace_id: targetWorkspaceId,
-            code: trimmed,
-            ...(opts?.replaceExisting ? { replace_existing: true } : {}),
-          }),
-        });
+        const res = await authFetch(`${API_URL}/api/promo/redeem`, jsonRequest("POST", {
+          workspace_id: targetWorkspaceId,
+          code: trimmed,
+          ...(opts?.replaceExisting ? { replace_existing: true } : {}),
+        }));
         const body = (await res.json().catch(() => ({}))) as {
           error?: string;
           reason?: string;

@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Studio -> Knowledge -> Automatic capture.
@@ -142,11 +143,7 @@ export function KbCaptureRules({
         id === "new"
           ? `${API_URL}/api/workspaces/${workspaceId}/knowledge/capture-rules`
           : `${API_URL}/api/workspaces/${workspaceId}/knowledge/capture-rules/${id}`,
-        {
-          method: id === "new" ? "POST" : "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(next),
-        },
+        jsonRequest(id === "new" ? "POST" : "PUT", next),
       );
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };

@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Feed first run — extracted from `feed-home.tsx`'s `EmptyHome` when the home
@@ -118,16 +119,12 @@ export function FeedOnboarding({
     setBusy(true);
     setError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/assistants`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: trimmed,
-          kind: "app",
-          appType: "distribution",
-          workspaceId: team.workspaceId,
-        }),
-      });
+      const res = await authFetch(`${API_URL}/api/assistants`, jsonRequest("POST", {
+        name: trimmed,
+        kind: "app",
+        appType: "distribution",
+        workspaceId: team.workspaceId,
+      }));
       if (!res.ok) {
         const b = (await res.json().catch(() => ({}))) as { error?: string };
         throw new Error(b?.error ?? t.home.emptyCreateFailed);

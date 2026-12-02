@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 // [COMP:app-web/plan-gate] — see docs/architecture/platform/cost-and-pricing.md
 // → "No free plan: the hosted paid gate (2026-07-10)"
@@ -177,11 +178,7 @@ export function PlanGate({ workspaceId }: { workspaceId: string }) {
     setCheckoutPending(true);
     setCheckoutError(false);
     try {
-      const res = await authFetch(`${API_URL}/api/billing/checkout`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(planGateTrialCheckoutBody(workspaceId)),
-      });
+      const res = await authFetch(`${API_URL}/api/billing/checkout`, jsonRequest("POST", planGateTrialCheckoutBody(workspaceId)));
       const data = (await res.json().catch(() => ({}))) as { url?: string };
       if (!res.ok || !data.url) {
         setCheckoutError(true);

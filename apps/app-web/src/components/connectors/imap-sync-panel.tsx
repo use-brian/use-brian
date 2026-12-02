@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Connected-card panel for the Company Email (imap) connector: archive sync
@@ -150,11 +151,7 @@ export function ImapSyncPanel({ instanceId }: { instanceId?: string } = {}) {
     setProbing(true);
     setError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/imap/backfill/preflight`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instanceId }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/imap/backfill/preflight`, jsonRequest("POST", { instanceId }));
       if (res.ok) return (await res.json()) as ProbeResult;
       setError(tm.backfillFailed);
     } catch {
@@ -174,11 +171,7 @@ export function ImapSyncPanel({ instanceId }: { instanceId?: string } = {}) {
     setArming(true);
     setError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/imap/backfill`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ scope, instanceId }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/imap/backfill`, jsonRequest("POST", { scope, instanceId }));
       if (res.ok) {
         setSyncStarted(true);
         setProbe(null);
@@ -211,11 +204,7 @@ export function ImapSyncPanel({ instanceId }: { instanceId?: string } = {}) {
     setAliasSaving(true);
     setAliasError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/connectors/imap/send-as`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ instanceId, sendAsAliases: next }),
-      });
+      const res = await authFetch(`${API_URL}/api/connectors/imap/send-as`, jsonRequest("PATCH", { instanceId, sendAsAliases: next }));
       if (res.ok) {
         const body = (await res.json()) as { sendAsAliases?: string[] };
         setStatus((prev) => (prev ? { ...prev, sendAsAliases: body.sendAsAliases ?? next } : prev));

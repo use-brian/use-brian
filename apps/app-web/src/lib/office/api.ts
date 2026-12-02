@@ -1,3 +1,4 @@
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /** Client-safe Office REST SDK. [COMP:app-web/office-home] */
 import { authFetch } from "@/lib/auth-fetch";
@@ -63,9 +64,7 @@ type OfficeJobLatestEvent = { code: string; safeNarration: string | null };
 
 type OfficeTemplateChoice = {templateVersionId:string;name:string};
 export async function resumeOfficeGeneration(input: {artifactId:string;jobId:string;templateVersionId:string}): Promise<{artifactId:string;jobId:string}> {
-  return json(await authFetch(`${API_URL}/api/office/jobs/${input.jobId}/template`,{
-    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input),
-  }),"office_generation_recovery_failed");
+  return json(await authFetch(`${API_URL}/api/office/jobs/${input.jobId}/template`,jsonRequest("POST", input)),"office_generation_recovery_failed");
 }
 
 export type OfficeJobFailureKind = "presentation_fit" | "presentation_plan" | "fit" | "unexpected";
@@ -212,11 +211,7 @@ export async function createOfficeArtifact(input: {
   idempotencyKey: string;
 }): Promise<{ artifactId: string; jobId: string }> {
   return json(
-    await authFetch(`${API_URL}/api/office/artifacts`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...input, sourceHandles: input.sourceHandles ?? [] }),
-    }),
+    await authFetch(`${API_URL}/api/office/artifacts`, jsonRequest("POST", { ...input, sourceHandles: input.sourceHandles ?? [] })),
     "office_create_failed",
   );
 }
@@ -244,16 +239,12 @@ export async function admitOfficeImageResource(artifactId: string, workspaceId: 
   const source = upload.files[0];
   if (!source?.id || source.error) throw new Error(source?.error ?? 'office_image_upload_failed');
   const started = performance.now(), viewerId = getUserInfo()?.id;
-  const response = await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/resources`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ fileId: source.id, kind: 'image' }) });
+  const response = await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/resources`, jsonRequest('POST', { fileId: source.id, kind: 'image' }));
   return protectedMediaJson(response, 'office_image_admission_failed', started, viewerId);
 }
 
 export async function submitOfficeCommand(artifactId: string, expectedSeq: number, command: OfficeCommand, mode: "apply" | "suggest"): Promise<OfficeLiveSnapshot | { mode: "suggestion" }> {
-  return json(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/commands`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ expectedSeq, command, mode }),
-  }), "office_command_failed");
+  return json(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/commands`, jsonRequest("POST", { expectedSeq, command, mode })), "office_command_failed");
 }
 
 export async function listOfficeComments(artifactId: string): Promise<OfficeCommentThread[]> {
@@ -261,40 +252,28 @@ export async function listOfficeComments(artifactId: string): Promise<OfficeComm
 }
 
 export async function detachMissingOfficeComments(artifactId: string): Promise<number> {
-  const body = await json<{ detached: number }>(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/comments/detach-missing`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({}),
-  }), "office_comments_detach_failed");
+  const body = await json<{ detached: number }>(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/comments/detach-missing`, jsonRequest("POST", {})), "office_comments_detach_failed");
   return body.detached;
 }
 
 export async function createOfficeComment(input: { artifactId: string; anchor: OfficeCommentThread["anchor"]; body: string; mentions?: string[]; invokeBrian?: { assistantId: string; expectedVersion: number; idempotencyKey: string } }): Promise<{ revision?: { jobId: string; mode: "direct" | "proposal" } | "version_conflict" | null }> {
-  return json(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(input.artifactId)}/comments`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ anchor: input.anchor, body: input.body, mentions: input.mentions ?? [], invokeBrian: input.invokeBrian }),
-  }), "office_comment_failed");
+  return json(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(input.artifactId)}/comments`, jsonRequest("POST", { anchor: input.anchor, body: input.body, mentions: input.mentions ?? [], invokeBrian: input.invokeBrian })), "office_comment_failed");
 }
 
 export async function resolveOfficeComment(threadId: string, resolved: boolean): Promise<void> {
-  await json(await authFetch(`${API_URL}/api/office/comment-threads/${encodeURIComponent(threadId)}/resolve`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ resolved }),
-  }), "office_comment_resolve_failed");
+  await json(await authFetch(`${API_URL}/api/office/comment-threads/${encodeURIComponent(threadId)}/resolve`, jsonRequest("POST", { resolved })), "office_comment_resolve_failed");
 }
 
 export async function replyOfficeComment(threadId: string, body: string, mentions: string[] = []): Promise<void> {
-  await json(await authFetch(`${API_URL}/api/office/comment-threads/${encodeURIComponent(threadId)}/replies`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ body, mentions }) }), "office_comment_reply_failed");
+  await json(await authFetch(`${API_URL}/api/office/comment-threads/${encodeURIComponent(threadId)}/replies`, jsonRequest("POST", { body, mentions })), "office_comment_reply_failed");
 }
 
 export async function updateOfficeCommentThread(threadId: string, input: { assignedUserId: string | null; assignedToBrian: boolean; dueAt: string | null }): Promise<void> {
-  await json(await authFetch(`${API_URL}/api/office/comment-threads/${encodeURIComponent(threadId)}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }), "office_comment_update_failed");
+  await json(await authFetch(`${API_URL}/api/office/comment-threads/${encodeURIComponent(threadId)}`, jsonRequest("PATCH", input)), "office_comment_update_failed");
 }
 
 export async function reactOfficeComment(messageId: string, reaction: "thumbs_up" | "heart" | "check", active: boolean): Promise<void> {
-  await json(await authFetch(`${API_URL}/api/office/comment-messages/${encodeURIComponent(messageId)}/reactions`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reaction, active }) }), "office_comment_reaction_failed");
+  await json(await authFetch(`${API_URL}/api/office/comment-messages/${encodeURIComponent(messageId)}/reactions`, jsonRequest("POST", { reaction, active })), "office_comment_reaction_failed");
 }
 
 export async function listOfficeSuggestions(artifactId: string): Promise<OfficeSuggestion[]> {
@@ -302,7 +281,7 @@ export async function listOfficeSuggestions(artifactId: string): Promise<OfficeS
 }
 
 export async function decideOfficeSuggestion(suggestionId: string, decision: "accepted" | "rejected"): Promise<void> {
-  await json(await authFetch(`${API_URL}/api/office/suggestions/${encodeURIComponent(suggestionId)}/decision`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision }) }), "office_suggestion_decision_failed");
+  await json(await authFetch(`${API_URL}/api/office/suggestions/${encodeURIComponent(suggestionId)}/decision`, jsonRequest("POST", { decision })), "office_suggestion_decision_failed");
 }
 
 export async function listOfficeVersions(artifactId: string): Promise<OfficeVersion[]> {
@@ -314,21 +293,15 @@ export async function previewOfficeVersion(artifactId: string, versionId: string
 }
 
 export async function nameOfficeVersion(artifactId: string, versionId: string, summary: string): Promise<OfficeVersion[]> {
-  return metadata<OfficeVersion[],{versions:OfficeVersion[]}>(`artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(versionId)}`,"office_version_name_failed",body=>body.versions,{
-    method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({summary})
-  })
+  return metadata<OfficeVersion[],{versions:OfficeVersion[]}>(`artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(versionId)}`,"office_version_name_failed",body=>body.versions,jsonRequest("PATCH", {summary}))
 }
 
 export async function copyOfficeVersion(artifactId: string, versionId: string, title: string): Promise<{ artifactId: string; version: number; artifact: OfficeArtifact }> {
-  return metadata<{artifactId:string;version:number;artifact:OfficeArtifact}>(`artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(versionId)}/copy`,"office_version_copy_failed",value=>value,{
-    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({title})
-  })
+  return metadata<{artifactId:string;version:number;artifact:OfficeArtifact}>(`artifacts/${encodeURIComponent(artifactId)}/versions/${encodeURIComponent(versionId)}/copy`,"office_version_copy_failed",value=>value,jsonRequest("POST", {title}))
 }
 
 export async function restoreOfficeVersion(artifactId: string, targetVersionId: string, expectedVersion: number, summary: string): Promise<OfficeVersion[]> {
-  return metadata<OfficeVersion[],{version:{id:string;version:number};versions:OfficeVersion[]}>(`artifacts/${encodeURIComponent(artifactId)}/restore`,"office_version_restore_failed",body=>body.versions,{
-    method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({targetVersionId,expectedVersion,summary})
-  })
+  return metadata<OfficeVersion[],{version:{id:string;version:number};versions:OfficeVersion[]}>(`artifacts/${encodeURIComponent(artifactId)}/restore`,"office_version_restore_failed",body=>body.versions,jsonRequest("POST", {targetVersionId,expectedVersion,summary}))
 }
 
 export async function getOfficeSharing(artifactId: string): Promise<OfficeSharing> {
@@ -336,7 +309,7 @@ export async function getOfficeSharing(artifactId: string): Promise<OfficeSharin
 }
 
 export async function setOfficeGrant(artifactId: string, userId: string, role: "view" | "comment" | "edit"): Promise<OfficeSharing> {
-  return metadata<OfficeSharing>(`artifacts/${encodeURIComponent(artifactId)}/sharing/${encodeURIComponent(userId)}`,"office_sharing_update_failed",value=>value,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify({role})})
+  return metadata<OfficeSharing>(`artifacts/${encodeURIComponent(artifactId)}/sharing/${encodeURIComponent(userId)}`,"office_sharing_update_failed",value=>value,jsonRequest("PUT", {role}))
 }
 
 export async function revokeOfficeGrant(artifactId: string, userId: string): Promise<OfficeSharing> {
@@ -344,7 +317,7 @@ export async function revokeOfficeGrant(artifactId: string, userId: string): Pro
 }
 
 export async function setOfficeDefaultRole(artifactId: string, defaultWorkspaceRole: "view" | "comment" | "edit"): Promise<OfficeSharing> {
-  return metadata<OfficeSharing>(`artifacts/${encodeURIComponent(artifactId)}/sharing`,"office_sharing_default_failed",value=>value,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify({defaultWorkspaceRole})})
+  return metadata<OfficeSharing>(`artifacts/${encodeURIComponent(artifactId)}/sharing`,"office_sharing_default_failed",value=>value,jsonRequest("PATCH", {defaultWorkspaceRole}))
 }
 
 /** The file's shared Brian conversation (office.md "Brian conversation in the file"). */
@@ -366,11 +339,7 @@ export async function startOfficeConversation(artifactId: string): Promise<{ ses
 
 export async function steerOfficeJob(jobId: string, instruction: string): Promise<void> {
   await json(
-    await authFetch(`${API_URL}/api/office/jobs/${encodeURIComponent(jobId)}/steering`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ instruction }),
-    }),
+    await authFetch(`${API_URL}/api/office/jobs/${encodeURIComponent(jobId)}/steering`, jsonRequest("POST", { instruction })),
     "office_steering_failed",
   );
 }
@@ -384,19 +353,15 @@ export async function getPublishedOfficeTemplate(templateId: string, versionId: 
 }
 
 export async function copyPublishedOfficeTemplate(templateId: string, versionId: string, name: string): Promise<{ id: string; draftArtifactId: string }> {
-  return json(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(templateId)}/versions/${encodeURIComponent(versionId)}/copy`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name }) }), "office_template_copy_failed");
+  return json(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(templateId)}/versions/${encodeURIComponent(versionId)}/copy`, jsonRequest("POST", { name })), "office_template_copy_failed");
 }
 
 export async function createOfficeTemplate(input: { workspaceId: string; family: OfficeFamily; name: string; description: string; creationMethod: "guided" | "upload"; canonicalWebsite?: string; companyHasNoWebsite?: boolean }): Promise<{ id: string; draftArtifactId: string }> {
-  return json(await authFetch(`${API_URL}/api/office/templates`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...input, sensitivity: "internal" }) }), "office_template_create_failed");
+  return json(await authFetch(`${API_URL}/api/office/templates`, jsonRequest("POST", { ...input, sensitivity: "internal" })), "office_template_create_failed");
 }
 
 export async function initializeOfficeTemplateDraft(input: { templateId: string; workspaceId: string; draftArtifactId: string }): Promise<OfficeLiveSnapshot> {
-  return json(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(input.templateId)}/draft/initialize`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId: input.workspaceId, draftArtifactId: input.draftArtifactId }),
-  }), "office_template_initialize_failed");
+  return json(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(input.templateId)}/draft/initialize`, jsonRequest("POST", { workspaceId: input.workspaceId, draftArtifactId: input.draftArtifactId })), "office_template_initialize_failed");
 }
 
 export async function getOfficeTemplateRouting(templateId: string): Promise<OfficeTemplateRoutingDraft> {
@@ -405,39 +370,27 @@ export async function getOfficeTemplateRouting(templateId: string): Promise<Offi
 
 export async function saveOfficeTemplateRouting(templateId: string, routing: OfficeTemplateRoutingDraft): Promise<OfficeTemplateRoutingDraft> {
   const body = await json<{ routing: OfficeTemplateRoutingDraft }>(
-    await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(templateId)}/routing`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ routing }),
-    }),
+    await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(templateId)}/routing`, jsonRequest("PUT", { routing })),
     "office_template_routing_save_failed",
   );
   return body.routing;
 }
 
 export async function compileOfficeTemplateDraft(input: { templateId: string; workspaceId: string; draftArtifactId: string }): Promise<{ jobId: string }> {
-  return json(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(input.templateId)}/compile`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId: input.workspaceId, draftArtifactId: input.draftArtifactId, assistantId: null, source: { kind: "scratch" }, idempotencyKey: crypto.randomUUID() }),
-  }), "office_template_compile_failed");
+  return json(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(input.templateId)}/compile`, jsonRequest("POST", { workspaceId: input.workspaceId, draftArtifactId: input.draftArtifactId, assistantId: null, source: { kind: "scratch" }, idempotencyKey: crypto.randomUUID() })), "office_template_compile_failed");
 }
 
 export async function importOfficeTemplateDraft(input: { templateId: string; workspaceId: string; draftArtifactId: string; fileId: string }): Promise<{ jobId: string }> {
-  return json(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(input.templateId)}/compile`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId: input.workspaceId, draftArtifactId: input.draftArtifactId, assistantId: null, source: { kind: "upload", fileId: input.fileId }, idempotencyKey: crypto.randomUUID() }),
-  }), "office_template_import_failed");
+  return json(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(input.templateId)}/compile`, jsonRequest("POST", { workspaceId: input.workspaceId, draftArtifactId: input.draftArtifactId, assistantId: null, source: { kind: "upload", fileId: input.fileId }, idempotencyKey: crypto.randomUUID() })), "office_template_import_failed");
 }
 
 export async function retryOfficeTemplateImport(input: { templateId: string; workspaceId: string; artifactId: string; failedJobId: string; fileId?: string }): Promise<{ jobId: string }> {
   const { templateId, ...body } = input;
-  return json(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(templateId)}/import/retry`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }), "office_template_recovery_failed");
+  return json(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(templateId)}/import/retry`, jsonRequest("POST", body)), "office_template_recovery_failed");
 }
 
 export async function transitionOfficeTemplateLifecycle(templateId: string, action: "deprecate" | "restore" | "trash" | "purge", reason: string): Promise<Record<string, unknown>> {
-  const body = await json<{ template: Record<string, unknown> }>(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(templateId)}/lifecycle`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, reason }) }), "office_template_lifecycle_failed");
+  const body = await json<{ template: Record<string, unknown> }>(await authFetch(`${API_URL}/api/office/templates/${encodeURIComponent(templateId)}/lifecycle`, jsonRequest("POST", { action, reason })), "office_template_lifecycle_failed");
   return body.template;
 }
 
@@ -458,7 +411,7 @@ export type OfficeReleaseInput = { expectedVersion: number; action: "export" | "
 
 export async function reviewOfficeRelease(artifactId: string, input: OfficeReleaseInput): Promise<OfficeReleaseReceipt> {
   const started = performance.now(), viewerId = getUserInfo()?.id;
-  const response = await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/releases/preflight`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+  const response = await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/releases/preflight`, jsonRequest("POST", input));
   return protectedMediaJson<OfficeReleaseReceipt, { receipt: OfficeReleaseReceipt }>(response, "office_release_review_failed", started, viewerId, body => body.receipt);
 }
 
@@ -466,7 +419,7 @@ export type OfficeReleaseResult = { releaseId?: string; fileId?: string; receipt
 
 export async function releaseOfficeArtifact(artifactId: string, input: OfficeReleaseInput): Promise<OfficeReleaseResult> {
   const started = performance.now(), viewerId = getUserInfo()?.id;
-  const response = await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/releases`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) });
+  const response = await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/releases`, jsonRequest("POST", input));
   if (response.status === 409) {
     const body = await response.clone().json().catch(() => null) as { receipt?: OfficeReleaseReceipt } | null;
     if (body?.receipt) {
@@ -517,27 +470,22 @@ export async function uploadPdfSessionImage(workspaceId: string, file: File): Pr
 }
 
 export async function admitPdfSessionImage(artifactId: string, expectedSeq: number, sourceAttachmentId: string): Promise<{ signatureResourceId: string; seq: number }> {
-  return json(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/pdf/signature-assets`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ source: { kind: 'file_cache', id: sourceAttachmentId }, expectedSeq }),
-  }), 'office_pdf_image_admission_failed');
+  return json(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/pdf/signature-assets`, jsonRequest('POST', { source: { kind: 'file_cache', id: sourceAttachmentId }, expectedSeq })), 'office_pdf_image_admission_failed');
 }
 
 export async function saveOfficePdfToFiles(artifactId: string, input: { expectedSeq: number; releaseHash: string; path: string }): Promise<{ fileId: string }> {
-  return json(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/pdf/save-to-files`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(input),
-  }), 'office_pdf_save_failed');
+  return json(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/pdf/save-to-files`, jsonRequest('POST', input)), 'office_pdf_save_failed');
 }
 
 export async function transitionOfficeLifecycle(artifactId: string, action: "archive" | "unarchive" | "trash" | "restore" | "purge", reason: string): Promise<OfficeArtifact> {
-  const body = await json<{ artifact: OfficeArtifact }>(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/lifecycle`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, reason }) }), "office_lifecycle_failed");
+  const body = await json<{ artifact: OfficeArtifact }>(await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/lifecycle`, jsonRequest("POST", { action, reason })), "office_lifecycle_failed");
   return body.artifact;
 }
 
 export type OfficeOfflineSyncResult = { status: string; reason?: string; quarantine?: boolean; seq?: number; recoveryArtifactId?: string };
 
 export async function syncOfficeOfflineCommands(input: { artifactId: string; expectedSeq: number; commands: OfficeCommand[]; deviceId: string; recoveryTitle: string; recoverySnapshot: OfficeArtifactSnapshot }): Promise<OfficeOfflineSyncResult> {
-  const response = await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(input.artifactId)}/offline-sync`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ expectedSeq: input.expectedSeq, commands: input.commands, deviceId: input.deviceId, recoveryTitle: input.recoveryTitle, recoverySnapshot: input.recoverySnapshot }) });
+  const response = await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(input.artifactId)}/offline-sync`, jsonRequest("POST", { expectedSeq: input.expectedSeq, commands: input.commands, deviceId: input.deviceId, recoveryTitle: input.recoveryTitle, recoverySnapshot: input.recoverySnapshot }));
   const body = await response.json() as OfficeOfflineSyncResult;
   if (!response.ok && response.status !== 409) throw new Error("office_offline_sync_failed");
   return body;
@@ -545,7 +493,7 @@ export async function syncOfficeOfflineCommands(input: { artifactId: string; exp
 
 export async function requestOfficeOfflinePackage(artifactId: string, deviceId: string, expectedVersion: number): Promise<{ manifest: Record<string, unknown>; signature: string; payload: unknown }> {
   const started = performance.now(), viewerId = getUserInfo()?.id;
-  const response = await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/offline-packages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ deviceId, pinned: true, expectedVersion }) });
+  const response = await authFetch(`${API_URL}/api/office/artifacts/${encodeURIComponent(artifactId)}/offline-packages`, jsonRequest("POST", { deviceId, pinned: true, expectedVersion }));
   return protectedMediaJson(response, "office_offline_package_failed", started, viewerId);
 }
 
@@ -558,7 +506,7 @@ export function getOfficeClassification(artifactId:string):Promise<OfficeClassif
   return metadata<OfficeClassification>(`artifacts/${encodeURIComponent(artifactId)}/classification`,"office_classification_failed");
 }
 export function restrictOfficeClassification(artifactId:string,input:{expectedRevision:string;departmentId?:string;sensitivity:OfficeClassification["sensitivity"]}):Promise<OfficeClassification> {
-  return metadata<OfficeClassification>(`artifacts/${encodeURIComponent(artifactId)}/classification`,"office_classification_failed",value=>value,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(input)});
+  return metadata<OfficeClassification>(`artifacts/${encodeURIComponent(artifactId)}/classification`,"office_classification_failed",value=>value,jsonRequest("POST", input));
 }
 
 /** Only current-readable, non-private workspace Office sources are returned. */
@@ -576,7 +524,7 @@ export async function listOfficeImportSources(workspaceId: string): Promise<Offi
   return body.files.filter(file => officeImportFamily(file.mime) !== null);
 }
 export async function importOfficeArtifact(input: { workspaceId: string; assistantId: string; family: Exclude<OfficeFamily, "pdf">; sourceFileId: string; title: string; sensitivity?: "public" | "internal" | "confidential"; idempotencyKey: string; templateVersionId?: string }): Promise<{ artifactId: string; jobId: string }> {
-  return json(await authFetch(`${API_URL}/api/office/imports`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }), "office_import_failed");
+  return json(await authFetch(`${API_URL}/api/office/imports`, jsonRequest("POST", input)), "office_import_failed");
 }
 
 /** Requeue the original import; the server rechecks source access and actor ownership. */

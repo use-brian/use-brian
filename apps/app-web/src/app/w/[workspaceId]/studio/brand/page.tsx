@@ -28,6 +28,7 @@
  * [COMP:app-web/studio-brand]
  */
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { authFetch } from "@/lib/auth-fetch";
 import { useWorkspaces } from "@/contexts/workspace-context";
@@ -121,11 +122,7 @@ export default function StudioBrandPage() {
     const name = newName.trim();
     if (!name) return;
     setError(null);
-    const res = await authFetch(base, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, slug: (newSlug.trim() || slugify(name)) }),
-    });
+    const res = await authFetch(base, jsonRequest("POST", { name, slug: (newSlug.trim() || slugify(name)) }));
     if (!res.ok) {
       setError((await res.json().catch(() => ({}))).error ?? copy.saveError);
       return;
@@ -147,11 +144,7 @@ export default function StudioBrandPage() {
     }
     setSaving(true);
     try {
-      const res = await authFetch(`${base}/${brand.id}/draft`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ changes: built.patch }),
-      });
+      const res = await authFetch(`${base}/${brand.id}/draft`, jsonRequest("PUT", { changes: built.patch }));
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
         // Field paths, so the person editing can fix the exact box rather than

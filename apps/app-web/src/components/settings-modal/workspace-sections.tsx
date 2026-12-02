@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Slim workspace settings sections for the app-web settings modal.
@@ -360,11 +361,7 @@ export function WorkspaceGeneralSection({ onWorkspaceDeleted }: { onWorkspaceDel
       return;
     }
     try {
-      const res = await authFetch(`${API_URL}/api/workspaces/${data.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: next }),
-      });
+      const res = await authFetch(`${API_URL}/api/workspaces/${data.id}`, jsonRequest("PATCH", { name: next }));
       if (res.ok) {
         // Propagate beyond this modal: the route context is a static
         // snapshot, so the top-left chrome (and any other `ctx.name`
@@ -394,11 +391,7 @@ export function WorkspaceGeneralSection({ onWorkspaceDeleted }: { onWorkspaceDel
     setPurposeSaving(true);
     setPurposeError("");
     try {
-      const res = await authFetch(`${API_URL}/api/workspaces/${data.id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ purpose: next }),
-      });
+      const res = await authFetch(`${API_URL}/api/workspaces/${data.id}`, jsonRequest("PATCH", { purpose: next }));
       if (res.ok) {
         await refetch();
         setEditingPurpose(false);
@@ -1377,15 +1370,11 @@ export function WorkspaceMembersSection({memberTarget,clearMember,selectMember,m
     setInviteError("");
     setResults(null);
     try {
-      const res = await authFetch(`${API_URL}/api/workspaces/${data.id}/invitations`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          emails: list,
-          role: inviteRole,
-          message: inviteMessage.trim() || undefined,
-        }),
-      });
+      const res = await authFetch(`${API_URL}/api/workspaces/${data.id}/invitations`, jsonRequest("POST", {
+        emails: list,
+        role: inviteRole,
+        message: inviteMessage.trim() || undefined,
+      }));
       if (res.ok) {
         const json = (await res.json()) as { results: InviteResult[] };
         setResults(json.results ?? []);
@@ -1408,11 +1397,7 @@ export function WorkspaceMembersSection({memberTarget,clearMember,selectMember,m
     if (!data) return;
     setInviteOpen(true);
     try {
-      const res = await authFetch(`${API_URL}/api/workspaces/${data.id}/invitations`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ emails: [email], role }),
-      });
+      const res = await authFetch(`${API_URL}/api/workspaces/${data.id}/invitations`, jsonRequest("POST", { emails: [email], role }));
       if (res.ok) {
         const json = (await res.json()) as { results: InviteResult[] };
         setResults(json.results ?? []);
@@ -1458,11 +1443,7 @@ export function WorkspaceMembersSection({memberTarget,clearMember,selectMember,m
   async function changeRole(userId: string, newRole: "admin" | "member") {
     if (!data) return;
     try {
-      await authFetch(`${API_URL}/api/workspaces/${data.id}/members/${userId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ role: newRole }),
-      });
+      await authFetch(`${API_URL}/api/workspaces/${data.id}/members/${userId}`, jsonRequest("PATCH", { role: newRole }));
       await refetch();
     } catch {
       // ignore

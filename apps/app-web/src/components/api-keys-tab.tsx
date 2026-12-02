@@ -1,5 +1,6 @@
 "use client";
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { Skeleton } from "@/components/skeleton";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
@@ -307,11 +308,7 @@ function ApiModelTierPanel({
     setSaving(true);
     setError(null);
     try {
-      const r = await authFetch(`${API_URL}/api/assistants/${assistantId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ apiModelAlias: next }),
-      });
+      const r = await authFetch(`${API_URL}/api/assistants/${assistantId}`, jsonRequest("PATCH", { apiModelAlias: next }));
       if (!r.ok) {
         setTier(prev);
         setError(t.apiKeys.modelTier.failed);
@@ -413,11 +410,7 @@ function PublicChatLinkPanel({ assistantId, t }: { assistantId: string; t: Dicti
     setBusy(true);
     setError(null);
     try {
-      const r = await authFetch(`${API_URL}/api/assistants/${assistantId}/chat-links`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
+      const r = await authFetch(`${API_URL}/api/assistants/${assistantId}/chat-links`, jsonRequest("POST", {}));
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       await load();
     } catch (err) {

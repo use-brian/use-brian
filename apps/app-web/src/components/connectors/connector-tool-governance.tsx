@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Merged per-connector governance table for an assistant (app-web).
@@ -164,11 +165,7 @@ export function ConnectorToolGovernance({
     try {
       const res = await authFetch(
         `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId!)}/connectors/${instanceId}/tools/${encodeURIComponent(toolName)}/policy`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ policy }),
-        },
+        jsonRequest("PUT", { policy }),
       );
       if (!res.ok) {
         setWsPolicies(prev);
@@ -188,14 +185,10 @@ export function ConnectorToolGovernance({
     try {
       const res = await authFetch(
         `${API_URL}/api/assistant-connector-grants/${assistantId}/${encodeURIComponent(governanceId)}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            readAllowed: true,
-            allowedActions: Array.from(next),
-          }),
-        },
+        jsonRequest("PATCH", {
+          readAllowed: true,
+          allowedActions: Array.from(next),
+        }),
       );
       if (!res.ok) {
         // Revert on failure

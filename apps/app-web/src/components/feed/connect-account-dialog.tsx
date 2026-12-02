@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Connect-an-account dialog — ported faithfully from
@@ -186,16 +187,12 @@ export function useConnectAccount() {
         }
         const res = await abortableAuthFetch(
           `${API_URL}/api/assistants`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              name,
-              kind: "app",
-              appType: "distribution",
-              workspaceId: team.workspaceId,
-            }),
-          },
+          jsonRequest("POST", {
+            name,
+            kind: "app",
+            appType: "distribution",
+            workspaceId: team.workspaceId,
+          }),
           controller.signal,
         );
         if (!res.ok) {

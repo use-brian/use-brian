@@ -1,5 +1,6 @@
 "use client";
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { HOME_APP_TOOL_CONFIG } from "@use-brian/shared";
 import {useDepartmentChange,DepartmentChangeFeedback} from "@/components/workspace-access/use-department-change";
 import { HomeAppToolSettings } from "./home-app-tool-settings";
@@ -269,11 +270,7 @@ export function AssistantDetail({
     const cached = getCachedAssistants();
     setCachedAssistants(cached.map((a) => (a.id === id ? { ...a, clearance: next } : a)));
     try {
-      const res = await authFetch(`${API_URL}/api/assistants/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ clearance: next }),
-      });
+      const res = await authFetch(`${API_URL}/api/assistants/${id}`, jsonRequest("PATCH", { clearance: next }));
       if (!res.ok) {
         patchAssistant({ clearance: prev });
         const rolledBack = getCachedAssistants();
@@ -723,18 +720,14 @@ function MemoryTab({ assistantId, workspaceId }: { assistantId: string; workspac
     try {
       const res = await authFetch(
         `${API_URL}/api/assistants/${assistantId}/memories/${selected.id}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            summary: editSummary,
-            detail: editDetail || null,
-            tags: editTags
-              .split(",")
-              .map((t) => t.trim())
-              .filter(Boolean),
-          }),
-        }
+        jsonRequest("PATCH", {
+          summary: editSummary,
+          detail: editDetail || null,
+          tags: editTags
+            .split(",")
+            .map((t) => t.trim())
+            .filter(Boolean),
+        })
       );
       if (res.ok) {
         const data = await res.json();
@@ -759,11 +752,7 @@ function MemoryTab({ assistantId, workspaceId }: { assistantId: string; workspac
     try {
       const res = await authFetch(
         `${API_URL}/api/assistants/${assistantId}/memories/${selected.id}/scope`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ scope: target === "team" ? "workspace" : target }),
-        }
+        jsonRequest("POST", { scope: target === "team" ? "workspace" : target })
       );
       if (res.ok) {
         const data = await res.json();
@@ -1593,11 +1582,7 @@ function ConnectorsTab({
     try {
       const res = await authFetch(
         `${API_URL}/api/assistants/${assistantId}/primitive-grants/${encodeURIComponent(capability)}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: enable }),
-        }
+        jsonRequest("PATCH", { enabled: enable })
       );
       if (!res.ok) throw new Error("toggle failed");
       // Trust the server's post-write read rather than the optimistic guess —
@@ -1656,11 +1641,7 @@ function ConnectorsTab({
     });
     try {
       // Save to assistant-scoped endpoint (L2)
-      await authFetch(`${API_URL}/api/assistants/${assistantId}/connectors/${encodeURIComponent(connectorId)}/tools/policy`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serverName, toolName, policy }),
-      });
+      await authFetch(`${API_URL}/api/assistants/${assistantId}/connectors/${encodeURIComponent(connectorId)}/tools/policy`, jsonRequest("POST", { serverName, toolName, policy }));
     } catch {
       loadTools(connectorId);
     }
@@ -2431,11 +2412,7 @@ function SettingsTab({
   async function decideRule(ruleId: string, decision: "approve" | "reject" | "retire") {
     setDecidingRule(ruleId);
     try {
-      const res = await authFetch(`${API_URL}/api/assistants/${assistantId}/playbook/${ruleId}/decision`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ decision }),
-      });
+      const res = await authFetch(`${API_URL}/api/assistants/${assistantId}/playbook/${ruleId}/decision`, jsonRequest("POST", { decision }));
       if (res.ok) {
         const { rule } = (await res.json()) as { rule: DecisionPlaybookRuleView };
         mutateSurfaceCache<AssistantSettingsSnapshot>(settingsKey, (current) => ({
@@ -2457,11 +2434,7 @@ function SettingsTab({
     if (!name.trim() || name.trim() === assistantName) return;
     setSaving("name");
     try {
-      const res = await authFetch(`${API_URL}/api/assistants/${assistantId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: name.trim() }),
-      });
+      const res = await authFetch(`${API_URL}/api/assistants/${assistantId}`, jsonRequest("PATCH", { name: name.trim() }));
       if (res.ok) {
         const data = await res.json();
         onRenamed(data.name);
@@ -2499,11 +2472,7 @@ function SettingsTab({
     if (Object.keys(patch).length === 0) return;
     setSaving("charter");
     try {
-      const res = await authFetch(`${API_URL}/api/assistants/${assistantId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ charter: patch }),
-      });
+      const res = await authFetch(`${API_URL}/api/assistants/${assistantId}`, jsonRequest("PATCH", { charter: patch }));
       if (res.ok) {
         const data = await res.json();
         const updated = {
@@ -2532,11 +2501,7 @@ function SettingsTab({
     setDefaultModel(value);
     setSavingModel(true);
     try {
-      const res = await authFetch(`${API_URL}/api/assistants/${assistantId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ defaultModelAlias: value }),
-      });
+      const res = await authFetch(`${API_URL}/api/assistants/${assistantId}`, jsonRequest("PATCH", { defaultModelAlias: value }));
       if (res.ok) {
         patchSettings({ defaultModelAlias: value });
         showFeedback("success", t.assistant.settings.defaultModelSaved);
@@ -3085,11 +3050,7 @@ function PrimitiveGrantsPanel({ assistantId }: { assistantId: string }) {
     try {
       const res = await authFetch(
         `${API_URL}/api/assistants/${assistantId}/primitive-grants/${capability}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled }),
-        },
+        jsonRequest("PATCH", { enabled }),
       );
       if (res.ok) {
         const data = (await res.json()) as PrimitiveGrantState;

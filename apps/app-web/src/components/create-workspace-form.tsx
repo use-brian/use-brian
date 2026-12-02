@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * In-app workspace-creation form, used by the workspace switcher's
@@ -94,11 +95,7 @@ export function CreateWorkspaceForm({
     setCreating(true);
     setError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/workspaces`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: n, purpose: p }),
-      });
+      const res = await authFetch(`${API_URL}/api/workspaces`, jsonRequest("POST", { name: n, purpose: p }));
       if (!res.ok) {
         const err = (await res.json().catch(() => ({}))) as {
           error?: string;

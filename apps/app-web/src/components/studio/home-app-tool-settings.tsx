@@ -1,5 +1,6 @@
 "use client";
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { Skeleton } from "@/components/skeleton";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { useEffect, useState } from "react";
@@ -41,11 +42,7 @@ export function HomeAppToolSettings({ assistantId, workspaceId }: { assistantId:
     setPending(capability);
     setSaveError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/assistants/${assistantId}/primitive-grants/${encodeURIComponent(capability)}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled }),
-      });
+      const res = await authFetch(`${API_URL}/api/assistants/${assistantId}/primitive-grants/${encodeURIComponent(capability)}`, jsonRequest("PATCH", { enabled }));
       if (!res.ok) throw new Error("save failed");
       const saved = await res.json() as Grant;
       if (saved.capability !== capability || typeof saved.enabled !== "boolean") throw new Error("invalid grant");

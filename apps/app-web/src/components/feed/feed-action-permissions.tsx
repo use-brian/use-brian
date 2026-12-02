@@ -1,6 +1,7 @@
 "use client";
 
 /** Canonical action policies, reachable without leaving Feed. [COMP:app-web/feed-action-permissions] */
+import { jsonRequest } from "@/lib/api/_json-request";
 import { useEffect, useState } from "react";
 import { Dialog } from "@base-ui/react/dialog";
 import { Settings2, X } from "lucide-react";
@@ -106,10 +107,7 @@ function ConnectorPermissions({ assistantId, connector }: { assistantId: string;
     if (!resource.data || saving) return;
     setSaving(true); setSaveError(false);
     try {
-      const response = await authFetch(`${API_URL}${path}/policy`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serverName: resource.data.serverName, toolName, policy }),
-      });
+      const response = await authFetch(`${API_URL}${path}/policy`, jsonRequest("POST", { serverName: resource.data.serverName, toolName, policy }));
       if (!response.ok) throw new Error("Permission save failed");
       await resource.refresh();
     } catch { setSaveError(true); }

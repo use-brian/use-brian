@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Assistant -> Brain -> Knowledge sub-tab (app-web).
@@ -158,11 +159,7 @@ export function KnowledgeTab({
     try {
       const res = await authFetch(
         `${API_URL}/api/assistants/${assistantId}/knowledge/sources/${sourceId}/enablement`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled }),
-        }
+        jsonRequest("PATCH", { enabled })
       );
       if (!res.ok) throw new Error("enablement failed");
     } catch {

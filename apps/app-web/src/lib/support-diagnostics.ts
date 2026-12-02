@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { authFetch } from "@/lib/auth-fetch";
 
@@ -55,11 +56,7 @@ export async function startSupportDiagnosticCapture(params: {
   durationHours: 1 | 24 | 168;
   includeContent: boolean;
 }): Promise<SupportDiagnosticStatus> {
-  const response = await authFetch(`${API_URL}/api/support-diagnostics/start`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
+  const response = await authFetch(`${API_URL}/api/support-diagnostics/start`, jsonRequest("POST", params));
   const status = (await requireOk(response).then((result) => result.json())) as SupportDiagnosticStatus;
   emitChanged();
   return status;
@@ -68,11 +65,7 @@ export async function startSupportDiagnosticCapture(params: {
 export async function stopSupportDiagnosticCapture(
   workspaceId: string,
 ): Promise<void> {
-  const response = await authFetch(`${API_URL}/api/support-diagnostics/active`, {
-    method: "DELETE",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId }),
-  });
+  const response = await authFetch(`${API_URL}/api/support-diagnostics/active`, jsonRequest("DELETE", { workspaceId }));
   await requireOk(response);
   emitChanged();
 }
@@ -82,11 +75,7 @@ export async function previewSupportDiagnosticCapsule(
 ): Promise<SupportDiagnosticPreview> {
   const response = await authFetch(
     `${API_URL}/api/support-diagnostics/capsule/preview`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ workspaceId }),
-    },
+    jsonRequest("POST", { workspaceId }),
   );
   return (await requireOk(response).then((result) => result.json())) as SupportDiagnosticPreview;
 }
@@ -94,11 +83,7 @@ export async function previewSupportDiagnosticCapsule(
 export async function downloadSupportDiagnosticCapsule(
   workspaceId: string,
 ): Promise<void> {
-  const response = await authFetch(`${API_URL}/api/support-diagnostics/capsule`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId }),
-  });
+  const response = await authFetch(`${API_URL}/api/support-diagnostics/capsule`, jsonRequest("POST", { workspaceId }));
   await requireOk(response);
 
   const blob = await response.blob();

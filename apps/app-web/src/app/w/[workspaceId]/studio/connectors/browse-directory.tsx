@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * BrowseDirectory (app-web) — the add-connector / browse-skills modal.
@@ -137,18 +138,14 @@ export function BrowseDirectory({ open, onClose, onConnectorAdded, onConnectorCo
     if (!skillForm.name.trim() || !skillForm.content.trim()) { setSkillError(t.browseDirectory.nameContentRequired); return; }
     setSavingSkill(true); setSkillError("");
     try {
-      const res = await authFetch(`${API_URL}/api/skills`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: skillForm.name.trim(),
-          description: skillForm.description.trim() || skillForm.name.trim(),
-          whenToUse: skillForm.whenToUse.trim() || undefined,
-          content: skillForm.content.trim(),
-          category: skillForm.category,
-          requiresConnectors: skillForm.requiresConnectors.split(",").map((s) => s.trim()).filter(Boolean),
-        }),
-      });
+      const res = await authFetch(`${API_URL}/api/skills`, jsonRequest("POST", {
+        name: skillForm.name.trim(),
+        description: skillForm.description.trim() || skillForm.name.trim(),
+        whenToUse: skillForm.whenToUse.trim() || undefined,
+        content: skillForm.content.trim(),
+        category: skillForm.category,
+        requiresConnectors: skillForm.requiresConnectors.split(",").map((s) => s.trim()).filter(Boolean),
+      }));
       if (res.ok) {
         setShowSkillEditor(false);
         setSkillForm({ name: "", description: "", whenToUse: "", content: "", category: "custom", requiresConnectors: "" });

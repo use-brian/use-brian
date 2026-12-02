@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Inline editor for one connector instance's `ingest_rules` rows.
@@ -464,11 +465,7 @@ export function IngestRuleEditor({ instanceId, source, rules, onChange, workspac
     setBusy(true);
     setError(null);
     try {
-      const res = await authFetch(`${API_URL}/api/ingest/rules/${editingId}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...parsed.value, workspaceId }),
-      });
+      const res = await authFetch(`${API_URL}/api/ingest/rules/${editingId}`, jsonRequest("PATCH", { ...parsed.value, workspaceId }));
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: unknown };
         throw new Error(typeof body?.error === "string" ? body.error : copy.errors.unknown);
@@ -499,11 +496,7 @@ export function IngestRuleEditor({ instanceId, source, rules, onChange, workspac
     try {
       const res = await authFetch(
         `${API_URL}/api/ingest/sources/${instanceId}/rules`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ ...parsed.value, workspaceId }),
-        },
+        jsonRequest("POST", { ...parsed.value, workspaceId }),
       );
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: unknown };

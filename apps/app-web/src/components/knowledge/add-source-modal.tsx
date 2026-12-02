@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Connect-a-knowledge-source modal (Studio → Knowledge, plan D1).
@@ -147,11 +148,7 @@ export function AddSourceModal({
             };
       const res = await authFetch(
         `${API_URL}/api/workspaces/${workspaceId}/knowledge/sources`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        },
+        jsonRequest("POST", body),
       );
       if (res.ok) {
         const data = (await res.json()) as {

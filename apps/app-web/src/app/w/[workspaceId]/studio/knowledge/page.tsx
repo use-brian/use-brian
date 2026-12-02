@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Studio → Knowledge — the master-detail knowledge-base surface (app-web).
@@ -169,11 +170,7 @@ export default function StudioKnowledgePage() {
     try {
       const res = await authFetch(
         `${API_URL}/api/workspaces/${activeId}/knowledge/sources/${source.id}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ defaultSensitivity: tier }),
-        },
+        jsonRequest("PATCH", { defaultSensitivity: tier }),
       );
       if (res.ok) {
         const data = (await res.json()) as { resyncScheduled?: boolean };

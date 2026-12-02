@@ -1,3 +1,4 @@
+import { jsonRequest } from "@/lib/api/_json-request";
 import type { IdentityWorkspace, IdentityPickerLabels } from '@use-brian/chat-ui';
 import { z } from 'zod';
 import {
@@ -51,10 +52,7 @@ function browserAssistantTransport(apiUrl: string, fetcher: (url: string, init?:
       return statusSchema.parse(await res.json());
     },
     async stopTurn(sessionId, turnId) {
-      const res = await fetcher(`${apiUrl}/api/chat/stop`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, ...(turnId !== undefined ? { turnId } : {}) }),
-      });
+      const res = await fetcher(`${apiUrl}/api/chat/stop`, jsonRequest('POST', { sessionId, ...(turnId !== undefined ? { turnId } : {}) }));
       if (!res.ok) throw new Error(`stop_failed: ${res.status}`);
       const body = await res.json().catch(() => ({})) as { stopped?: unknown };
       return { stopped: body.stopped === true };

@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Self-maintain agent config — the mandatory-field enable form on the focused
@@ -142,23 +143,19 @@ export function KbMaintenanceForm({
     try {
       const res = await authFetch(
         `${API_URL}/api/workspaces/${workspaceId}/knowledge/sources/${sourceId}/maintenance`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            enabled,
-            charter: charter.trim(),
-            pathScope: scope,
-            signals:
-              signalMode === "daily"
-                ? { mode: "daily", time: dailyTime }
-                : { mode: "events" },
-            similarityThreshold: thresholdPct / 100,
-            styleContract: styleContract.trim(),
-            sensitivityCeiling: ceiling,
-            weeklyProposalBudget: budget,
-          }),
-        },
+        jsonRequest("PUT", {
+          enabled,
+          charter: charter.trim(),
+          pathScope: scope,
+          signals:
+            signalMode === "daily"
+              ? { mode: "daily", time: dailyTime }
+              : { mode: "events" },
+          similarityThreshold: thresholdPct / 100,
+          styleContract: styleContract.trim(),
+          sensitivityCeiling: ceiling,
+          weeklyProposalBudget: budget,
+        }),
       );
       if (res.ok) {
         setEditing(false);
@@ -207,20 +204,16 @@ export function KbMaintenanceForm({
       try {
         const res = await authFetch(
           `${API_URL}/api/workspaces/${workspaceId}/knowledge/sources/${sourceId}/maintenance`,
-          {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              enabled: next,
-              charter: agent.charter,
-              pathScope: agent.pathScope,
-              signals: agent.signals,
-              similarityThreshold: agent.similarityThreshold,
-              styleContract: agent.styleContract,
-              sensitivityCeiling: agent.sensitivityCeiling,
-              weeklyProposalBudget: agent.weeklyProposalBudget,
-            }),
-          },
+          jsonRequest("PUT", {
+            enabled: next,
+            charter: agent.charter,
+            pathScope: agent.pathScope,
+            signals: agent.signals,
+            similarityThreshold: agent.similarityThreshold,
+            styleContract: agent.styleContract,
+            sensitivityCeiling: agent.sensitivityCeiling,
+            weeklyProposalBudget: agent.weeklyProposalBudget,
+          }),
         );
         if (!res.ok) setAgent({ ...agent, enabled: !next });
       } catch {

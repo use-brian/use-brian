@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { usePathname } from "next/navigation";
@@ -49,11 +50,7 @@ export function GeneralSection() {
 
   const saveTimezone = useCallback(async (tz: string) => {
     try {
-      await authFetch(`${API_URL}/api/account/timezone`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ timezone: tz }),
-      });
+      await authFetch(`${API_URL}/api/account/timezone`, jsonRequest("PATCH", { timezone: tz }));
     } catch (err) {
       console.error("Failed to save timezone:", err);
     }

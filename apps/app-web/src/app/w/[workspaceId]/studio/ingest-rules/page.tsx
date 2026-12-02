@@ -1,6 +1,7 @@
 "use client";
 
 
+import { jsonRequest } from "@/lib/api/_json-request";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Studio → Events — the ingestion control plane (app-web), master-detail.
@@ -193,11 +194,7 @@ function GithubRepoPicker({
     try {
       const res = await authFetch(
         `${API_URL}/api/ingest/sources/${instanceId}/github/repos`,
-        {
-          method: "PUT",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ repos: [...checked], orgs: [...checkedOrgs] }),
-        },
+        jsonRequest("PUT", { repos: [...checked], orgs: [...checkedOrgs] }),
       );
       if (!res.ok) throw new Error();
       setSaved(true);
@@ -432,11 +429,7 @@ export default function StudioIngestRulesPage() {
       // here routes its episodes to THIS workspace (exposed-connector ingestion).
       const res = await authFetch(
         `${API_URL}/api/ingest/sources/${s.instanceId}/${action}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ workspaceId: activeId }),
-        },
+        jsonRequest("POST", { workspaceId: activeId }),
       );
       if (!res.ok) throw new Error();
       const data = (await res.json()) as { source: IngestSource };
