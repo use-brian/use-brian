@@ -2655,6 +2655,57 @@ function ConnectorsList() {
     }
   }
 
+  // Validation and preflight belong to each form. Once submitted, keep the row
+  // busy through all success effects (including CLI's awaited tool refresh).
+  async function submitConnectorForm(
+    rid: string, setError: (message: string | null) => void, fallback: string,
+    submit: () => Promise<void>,
+  ) {
+    setConnecting(rid);
+    setError(null);
+    try {
+      await submit();
+    } catch {
+      setError(fallback);
+    } finally {
+      setConnecting(null);
+    }
+  }
+
+  // These forms keep a rejected draft for retry. PAT uses the same endpoint
+  // family but clears its primary draft even on failure.
+  function storeFormCredentials(c: Connector, form: {
+    provider: "wordpress" | "gsc" | "shopify";
+    credentials: Record<string, unknown>;
+    opts: ConnectorConnectOptions | null;
+    newLabel?: string;
+    setError: (message: string | null) => void;
+    fallback: string;
+    rejected: (body: { error?: string; clientEmail?: string }) => string;
+    close: () => void;
+  }) {
+    const rid = rowId(c);
+    return submitConnectorForm(rid, form.setError, form.fallback, async () => {
+      const instanceId = form.opts?.instanceId ?? c.connectorInstanceId;
+      const res = await authFetch(`${API_URL}/api/connectors/${form.provider}/store-credentials`, jsonRequest("POST", {
+        ...form.credentials,
+        ...(form.opts?.addAnother ? { createNew: true, label: form.newLabel } : instanceId ? { instanceId } : {}),
+      }));
+      const ok = res.ok;
+      const data = (await res.json().catch(() => ({}))) as { connectorInstanceId?: string; error?: string; clientEmail?: string };
+      if (!ok) {
+        form.setError(form.rejected(data));
+        return;
+      }
+      mutateConnectors((prev) => prev.map((item) => (isSameRow(item, c) ? { ...item, connected: true } : item)));
+      form.close();
+      setSelected(rid);
+      loadTools(c.id);
+      fetchConnectors();
+      setJustConnected({ slug: c.id, instanceId: data.connectorInstanceId ?? c.connectorInstanceId });
+    });
+  }
+
   // Shopify pasted Admin API token — the legacy escape hatch, for stores that
   // still have a pre-2026 admin-created custom app. The server probes the token
   // against `shop { name myshopifyDomain }` before storing anything, so a bad
@@ -2674,45 +2725,18 @@ function ConnectorsList() {
       setShopifyError(tc.shopify.errSecretPasted);
       return;
     }
-    const rid = rowId(c);
-    const opts = shopifyConnectOpts;
-    setConnecting(rid);
-    setShopifyError(null);
-    try {
-      const instanceId = opts?.instanceId ?? c.connectorInstanceId;
-      const res = await authFetch(`${API_URL}/api/connectors/shopify/store-credentials`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          shopifyTokens: { accessToken: shopifyToken.trim(), shopDomain },
-          // The shop domain plays the connectedEmail role in the Settings UI.
-          email: shopDomain,
-          ...(opts?.addAnother ? { createNew: true, label: shopDomain } : instanceId ? { instanceId } : {}),
-        }),
-      });
-      if (res.ok) {
-        const data = (await res.json().catch(() => ({}))) as { connectorInstanceId?: string };
-        mutateConnectors((prev) => prev.map((x) => (isSameRow(x, c) ? { ...x, connected: true } : x)));
+    return storeFormCredentials(c, {
+      provider: "shopify", opts: shopifyConnectOpts, newLabel: shopDomain,
+      credentials: { shopifyTokens: { accessToken: shopifyToken.trim(), shopDomain }, email: shopDomain },
+      setError: setShopifyError, fallback: tc.shopify.errSave,
+      rejected: (body) => body.error === "invalid_token" ? tc.shopify.errInvalidToken : tc.shopify.errSave,
+      close: () => {
         setShowShopifyForm(null);
         setShopifyDomain(""); setShopifyToken(""); setShopifyConnectOpts(null);
         setShopifyResolved(null); setShopifyResolving(false); setShopifyResolveFailed(false);
         setShopifyShowHelp(false);
-        setSelected(rid);
-        loadTools(c.id);
-        fetchConnectors();
-        setJustConnected({ slug: c.id, instanceId: data.connectorInstanceId ?? c.connectorInstanceId });
-      } else {
-        // The server rejected the token itself (it tried it against the store),
-        // which is a different fix for the user than a domain/network problem.
-        const body = (await res.json().catch(() => ({}))) as { error?: string };
-        setShopifyError(
-          body.error === "invalid_token" ? tc.shopify.errInvalidToken : tc.shopify.errSave,
-        );
-      }
-    } catch {
-      setShopifyError(tc.shopify.errSave);
-    }
-    setConnecting(null);
+      },
+    });
   }
 
   function closeWordPressForm() {
@@ -2730,38 +2754,17 @@ function ConnectorsList() {
     const username = wordpressUsername.trim();
     const applicationPassword = wordpressApplicationPassword.trim();
     if (!siteUrl || !username || !applicationPassword) return;
-    const rid = rowId(c);
-    const opts = wordpressConnectOpts;
-    setConnecting(rid);
-    setWordpressError(null);
-    try {
-      const instanceId = opts?.instanceId ?? c.connectorInstanceId;
-      const response = await authFetch(`${API_URL}/api/connectors/wordpress/store-credentials`, jsonRequest("POST", {
-        wordpressCredentials: { siteUrl, username, applicationPassword },
-        ...(opts?.addAnother ? { createNew: true } : instanceId ? { instanceId } : {}),
-      }));
-      if (response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { connectorInstanceId?: string };
-        mutateConnectors((prev) => prev.map((item) => (isSameRow(item, c) ? { ...item, connected: true } : item)));
-        closeWordPressForm();
-        setSelected(rid);
-        loadTools(c.id);
-        fetchConnectors();
-        setJustConnected({ slug: c.id, instanceId: data.connectorInstanceId ?? c.connectorInstanceId });
-      } else {
-        const body = (await response.json().catch(() => ({}))) as { error?: string };
-        setWordpressError(
-          body.error === "bridge_required" ? tc.wordpress.errBridge :
-          body.error === "invalid_credentials" ? tc.wordpress.errCredentials :
-          body.error === "forbidden" ? tc.wordpress.errForbidden :
-          body.error === "invalid_site_url" ? tc.wordpress.errSiteUrl :
-          tc.wordpress.errSave,
-        );
-      }
-    } catch {
-      setWordpressError(tc.wordpress.errSave);
-    }
-    setConnecting(null);
+    return storeFormCredentials(c, {
+      provider: "wordpress", opts: wordpressConnectOpts,
+      credentials: { wordpressCredentials: { siteUrl, username, applicationPassword } },
+      setError: setWordpressError, fallback: tc.wordpress.errSave,
+      rejected: (body) => body.error === "bridge_required" ? tc.wordpress.errBridge :
+        body.error === "invalid_credentials" ? tc.wordpress.errCredentials :
+        body.error === "forbidden" ? tc.wordpress.errForbidden :
+        body.error === "invalid_site_url" ? tc.wordpress.errSiteUrl :
+        tc.wordpress.errSave,
+      close: closeWordPressForm,
+    });
   }
 
   function closeGscForm() {
@@ -2777,39 +2780,18 @@ function ConnectorsList() {
     const keyJson = gscKeyJson.trim();
     const defaultSite = gscDefaultSite.trim();
     if (!keyJson) return;
-    const rid = rowId(c);
-    const opts = gscConnectOpts;
-    setConnecting(rid);
-    setGscError(null);
-    try {
-      const instanceId = opts?.instanceId ?? c.connectorInstanceId;
-      const response = await authFetch(`${API_URL}/api/connectors/gsc/store-credentials`, jsonRequest("POST", {
-        gscCredentials: { keyJson, ...(defaultSite ? { defaultSite } : {}) },
-        ...(opts?.addAnother ? { createNew: true } : instanceId ? { instanceId } : {}),
-      }));
-      if (response.ok) {
-        const data = (await response.json().catch(() => ({}))) as { connectorInstanceId?: string };
-        mutateConnectors((prev) => prev.map((item) => (isSameRow(item, c) ? { ...item, connected: true } : item)));
-        closeGscForm();
-        setSelected(rid);
-        loadTools(c.id);
-        fetchConnectors();
-        setJustConnected({ slug: c.id, instanceId: data.connectorInstanceId ?? c.connectorInstanceId });
-      } else {
-        const body = (await response.json().catch(() => ({}))) as { error?: string; clientEmail?: string };
-        setGscError(
-          body.error === "invalid_key_json" ? tc.gsc.errKeyJson :
-          body.error === "invalid_credentials" ? tc.gsc.errCredentials :
-          body.error === "no_properties" ? tc.gsc.errNoProperties.replace("{email}", body.clientEmail ?? "the service account") :
-          body.error === "unknown_property" ? tc.gsc.errUnknownProperty :
-          body.error === "forbidden" ? tc.gsc.errForbidden :
-          tc.gsc.errSave,
-        );
-      }
-    } catch {
-      setGscError(tc.gsc.errSave);
-    }
-    setConnecting(null);
+    return storeFormCredentials(c, {
+      provider: "gsc", opts: gscConnectOpts,
+      credentials: { gscCredentials: { keyJson, ...(defaultSite ? { defaultSite } : {}) } },
+      setError: setGscError, fallback: tc.gsc.errSave,
+      rejected: (body) => body.error === "invalid_key_json" ? tc.gsc.errKeyJson :
+        body.error === "invalid_credentials" ? tc.gsc.errCredentials :
+        body.error === "no_properties" ? tc.gsc.errNoProperties.replace("{email}", body.clientEmail ?? "the service account") :
+        body.error === "unknown_property" ? tc.gsc.errUnknownProperty :
+        body.error === "forbidden" ? tc.gsc.errForbidden :
+        tc.gsc.errSave,
+      close: closeGscForm,
+    });
   }
 
   // Connect the workspace's own GCS bucket. The server validates the key with
@@ -2821,9 +2803,7 @@ function ConnectorsList() {
     if (!setup.valid) return;
     const rid = rowId(c);
     const copy = tc[setup.provider];
-    setConnecting(rid);
-    setup.setError(null);
-    try {
+    return submitConnectorForm(rid, setup.setError, copy.errGeneric, async () => {
       const res = await authFetch(`${API_URL}/api/connectors/${setup.provider}/connect`, jsonRequest("POST", { workspaceId, ...setup.credentials() }));
       if (res.ok) {
         mutateConnectors((prev) => prev.map((x) => (isSameRow(x, c) ? { ...x, connected: true } : x)));
@@ -2839,11 +2819,7 @@ function ConnectorsList() {
           : copy.errGeneric,
         );
       }
-    } catch {
-      setup.setError(copy.errGeneric);
-    } finally {
-      setConnecting(null);
-    }
+    });
   }
 
   // Resolve the mail server from the address domain's MX records (on blur).
@@ -2885,18 +2861,16 @@ function ConnectorsList() {
     const email = imapEmail.trim();
     if (!email.includes("@") || !imapPassword) return;
     const rid = rowId(c);
-    setConnecting(rid);
-    setImapError(null);
-    const explicitHosts =
-      imapHostIn.trim() && imapSmtpHostIn.trim()
-        ? {
-            imapHost: imapHostIn.trim(),
-            imapPort: Number(imapPortIn) || 993,
-            smtpHost: imapSmtpHostIn.trim(),
-            smtpPort: Number(imapSmtpPortIn) || 465,
-          }
-        : {};
-    try {
+    return submitConnectorForm(rid, setImapError, tc.imap.errGeneric, async () => {
+      const explicitHosts =
+        imapHostIn.trim() && imapSmtpHostIn.trim()
+          ? {
+              imapHost: imapHostIn.trim(),
+              imapPort: Number(imapPortIn) || 993,
+              smtpHost: imapSmtpHostIn.trim(),
+              smtpPort: Number(imapSmtpPortIn) || 465,
+            }
+          : {};
       const res = await authFetch(`${API_URL}/api/connectors/imap/connect`, jsonRequest("POST", { email, appPassword: imapPassword, ...explicitHosts }));
       if (res.ok) {
         const data = (await res.json().catch(() => ({}))) as { connectorInstanceId?: string };
@@ -2924,10 +2898,7 @@ function ConnectorsList() {
           );
         }
       }
-    } catch {
-      setImapError(tc.imap.errGeneric);
-    }
-    setConnecting(null);
+    });
   }
 
   type LocalPreflight = { fileCount: number; totalBytes: number; truncated: boolean };
@@ -3056,9 +3027,7 @@ function ConnectorsList() {
   async function handleSaveCli(c: Connector) {
     if (!newCliLabel.trim() || !newCliBinaryPath.trim()) return;
     const rid = rowId(c);
-    setConnecting(rid);
-    setNewCliError(null);
-    try {
+    return submitConnectorForm(rid, setNewCliError, tc.cli.errGeneric, async () => {
       const res = await authFetch(`${API_URL}/api/connectors/cli/connect`, jsonRequest("POST", {
         label: newCliLabel.trim(),
         binaryPath: newCliBinaryPath.trim(),
@@ -3078,18 +3047,13 @@ function ConnectorsList() {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         setNewCliError(data.error ?? tc.cli.errGeneric);
       }
-    } catch {
-      setNewCliError(tc.cli.errGeneric);
-    }
-    setConnecting(null);
+    });
   }
 
   async function handleUpdateCli(c: Connector) {
     if (!c.connectorInstanceId || !cliLabel.trim() || !cliBinaryPath.trim()) return;
     const rid = rowId(c);
-    setConnecting(rid);
-    setCliError(null);
-    try {
+    return submitConnectorForm(rid, setCliError, tc.cli.errGeneric, async () => {
       const res = await authFetch(`${API_URL}/api/connectors/cli/${c.connectorInstanceId}`, jsonRequest("PATCH", {
         label: cliLabel.trim(),
         binaryPath: cliBinaryPath.trim(),
@@ -3109,10 +3073,7 @@ function ConnectorsList() {
         const data = (await res.json().catch(() => ({}))) as { error?: string };
         setCliError(data.error ?? tc.cli.errGeneric);
       }
-    } catch {
-      setCliError(tc.cli.errGeneric);
-    }
-    setConnecting(null);
+    });
   }
 
   async function handlePolicyChange(connectorId: string, serverName: string, toolName: string, policy: "allow" | "ask" | "block") {
