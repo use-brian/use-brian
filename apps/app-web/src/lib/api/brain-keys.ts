@@ -11,6 +11,7 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
  *
  * Spec: docs/architecture/features/programmatic-access.md.
  */
+import { jsonRequest } from "./_json-request";
 import { authFetch } from "@/lib/auth-fetch";
 import { DISPLAY_API_URL } from "@/lib/display-api-url";
 
@@ -60,6 +61,15 @@ export async function listBrainKeys(workspaceId: string): Promise<BrainKey[]> {
   return Array.isArray(data.keys) ? data.keys : [];
 }
 
+async function mutateKey(url: string, init: RequestInit): Promise<Response> {
+  const res = await authFetch(url, init);
+  if (!res.ok) {
+    const body = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(body.error ?? `HTTP ${res.status}`);
+  }
+  return res;
+}
+
 export async function createBrainKey(
   workspaceId: string,
   params: {
@@ -71,15 +81,7 @@ export async function createBrainKey(
     contextProjectId?: string | null;
   },
 ): Promise<CreatedBrainKey> {
-  const res = await authFetch(base(workspaceId), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `HTTP ${res.status}`);
-  }
+  const res = await mutateKey(base(workspaceId), jsonRequest("POST", params));
   return (await res.json()) as CreatedBrainKey;
 }
 
@@ -88,15 +90,10 @@ export async function updateBrainKeyMaxClearance(
   keyId: string,
   maxClearance: BrainKeyClearance | null,
 ): Promise<void> {
-  const res = await authFetch(`${base(workspaceId)}/${encodeURIComponent(keyId)}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ maxClearance }),
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `HTTP ${res.status}`);
-  }
+  await mutateKey(
+    `${base(workspaceId)}/${encodeURIComponent(keyId)}`,
+    jsonRequest("PATCH", { maxClearance }),
+  );
 }
 
 export async function updateBrainKeyCaptureBinding(
@@ -105,15 +102,10 @@ export async function updateBrainKeyCaptureBinding(
   assistantId: string | null,
   profileId: string | null,
 ): Promise<void> {
-  const res = await authFetch(`${base(workspaceId)}/${encodeURIComponent(keyId)}/capture`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ assistantId, profileId }),
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `HTTP ${res.status}`);
-  }
+  await mutateKey(
+    `${base(workspaceId)}/${encodeURIComponent(keyId)}/capture`,
+    jsonRequest("PUT", { assistantId, profileId }),
+  );
 }
 
 export async function revokeBrainKey(

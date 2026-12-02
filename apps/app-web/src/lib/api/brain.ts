@@ -12,6 +12,7 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
  * `lib/api/views.ts` / `lib/api/approvals.ts`.
  */
 
+import { jsonRequest } from "./_json-request";
 import { authFetch } from "@/lib/auth-fetch";
 import {
   BrainContentHttpError,
@@ -34,9 +35,7 @@ export async function fetchMemoryExport(
   signal: AbortSignal,
 ): Promise<{ kind: "file"; file: Blob } | { kind: "upgrade"; canManageBilling: boolean } | { kind: "denied" }> {
   const response = await authFetch(`${API_URL}/api/brain/memories/export`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ workspaceId, format }),
+    ...jsonRequest("POST", { workspaceId, format }),
     cache: "no-store",
     signal,
   });
@@ -576,11 +575,7 @@ export async function updateLocalKnowledgeEntry(
 ): Promise<KnowledgeDirectUpdateResult> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/knowledge/entries/${encodeURIComponent(entryId)}`,
-    {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content }),
-    },
+    jsonRequest("PATCH", { content }),
   );
   const data = (await res.json().catch(() => ({}))) as {
     entryId?: string;
@@ -629,11 +624,7 @@ export async function proposeKnowledgeEdit(
 ): Promise<KnowledgeProposalResult> {
   const res = await authFetch(
     `${API_URL}/api/workspaces/${encodeURIComponent(workspaceId)}/knowledge/entries/${encodeURIComponent(entryId)}/proposals`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    },
+    jsonRequest("POST", params),
   );
   const data = (await res.json().catch(() => ({}))) as {
     prUrl?: string;

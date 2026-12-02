@@ -24,6 +24,7 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
  *   POST   /api/brain-inbox/:workspaceId/:primitive/:rowId/edit-session
  */
 
+import { jsonRequest } from "./_json-request";
 import { authFetch } from "@/lib/auth-fetch";
 import {
   BrainContentHttpError,
@@ -202,6 +203,11 @@ export async function brainInboxCount(
   return (await res.json()) as BrainInboxCounts;
 }
 
+async function rowFailure(res: Response, action: string): Promise<{ ok: false; error: string }> {
+  const data = (await res.json().catch(() => ({}))) as { error?: string };
+  return { ok: false, error: data.error ?? `${action} failed (${res.status})` };
+}
+
 /** Confirm a row as-is. Generic across primitives. */
 export async function verifyBrainRow(
   workspaceId: string,
@@ -213,8 +219,7 @@ export async function verifyBrainRow(
     { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
   );
   if (res.ok) return { ok: true };
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? `Verify failed (${res.status})` };
+  return rowFailure(res, "Verify");
 }
 
 /** Adjust — memory + entity in v1. Other primitives return 405 and
@@ -312,9 +317,7 @@ export async function adjustBrainRow(
   const res = await authFetch(
     `${API_URL}/api/brain-inbox/${encodeURIComponent(workspaceId)}/${primitive}/${encodeURIComponent(rowId)}/adjust`,
     {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(changes),
+      ...jsonRequest("POST", changes),
       // The brain-inbox route 308-redirects memory adjusts to the
       // per-assistant route; fetch follows redirects by default.
       redirect: "follow",
@@ -326,8 +329,7 @@ export async function adjustBrainRow(
     const data = (await res.json().catch(() => ({}))) as unknown;
     return { ok: true, newId: parseAdjustNewId(data) };
   }
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? `Adjust failed (${res.status})` };
+  return rowFailure(res, "Adjust");
 }
 
 /**
@@ -360,11 +362,7 @@ export async function addEntityAlias(
 > {
   const res = await authFetch(
     `${API_URL}/api/brain-inbox/${encodeURIComponent(workspaceId)}/entity/${encodeURIComponent(entityId)}/aliases`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ alias }),
-    },
+    jsonRequest("POST", { alias }),
   );
   if (res.ok) {
     const data = (await res.json().catch(() => ({}))) as { aliases?: string[] };
@@ -399,8 +397,7 @@ export async function removeEntityAlias(
     const data = (await res.json().catch(() => ({}))) as { aliases?: string[] };
     return { ok: true, aliases: Array.isArray(data.aliases) ? data.aliases : [] };
   }
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? `Remove alias failed (${res.status})` };
+  return rowFailure(res, "Remove alias");
 }
 
 /** Non-CRM entity kind change (product ↔ project, etc). Rejects CRM
@@ -413,18 +410,13 @@ export async function reclassifyEntityKind(
 ): Promise<{ ok: true; kind: string } | { ok: false; error: string }> {
   const res = await authFetch(
     `${API_URL}/api/brain-inbox/${encodeURIComponent(workspaceId)}/entity/${encodeURIComponent(entityId)}/reclassify`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ kind, ...(reason ? { reason } : {}) }),
-    },
+    jsonRequest("POST", { kind, ...(reason ? { reason } : {}) }),
   );
   if (res.ok) {
     const data = (await res.json().catch(() => ({}))) as { kind?: string };
     return { ok: true, kind: data.kind ?? kind };
   }
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? `Reclassify failed (${res.status})` };
+  return rowFailure(res, "Reclassify");
 }
 
 export type PromoteToCrmParams = {
@@ -456,11 +448,7 @@ export async function promoteEntityToCrm(
 > {
   const res = await authFetch(
     `${API_URL}/api/brain-inbox/${encodeURIComponent(workspaceId)}/entity/${encodeURIComponent(entityId)}/promote-to-crm`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(params),
-    },
+    jsonRequest("POST", params),
   );
   if (res.ok) {
     const data = (await res.json().catch(() => ({}))) as {
@@ -473,8 +461,7 @@ export async function promoteEntityToCrm(
       specializationId: data.specializationId ?? "",
     };
   }
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? `Promote failed (${res.status})` };
+  return rowFailure(res, "Promote");
 }
 
 /** Soft-delete a row. Generic across primitives. */
@@ -502,18 +489,9 @@ export async function deleteBrainRow(
   const reason = options?.reason?.trim();
   const res = await authFetch(
     `${API_URL}/api/brain-inbox/${encodeURIComponent(workspaceId)}/${primitive}/${encodeURIComponent(rowId)}`,
-    {
-      method: "DELETE",
-      ...(reason
-        ? {
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              reason,
-              create_rule: options?.createRule === true,
-            }),
-          }
-        : {}),
-    },
+    reason
+      ? jsonRequest("DELETE", { reason, create_rule: options?.createRule === true })
+      : { method: "DELETE" },
   );
   if (res.ok) {
     const data = (await res.json().catch(() => ({}))) as {
@@ -523,8 +501,7 @@ export async function deleteBrainRow(
     };
     return { ok: true, ...data };
   }
-  const data = (await res.json().catch(() => ({}))) as { error?: string };
-  return { ok: false, error: data.error ?? `Delete failed (${res.status})` };
+  return rowFailure(res, "Delete");
 }
 
 /** Where a brain row came from — the Source block's clue line. */
