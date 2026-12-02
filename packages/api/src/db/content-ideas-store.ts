@@ -73,22 +73,6 @@ export function deriveIdeaStatus(input: {
   return 'open'
 }
 
-type IdeaRow = {
-  id: string
-  assistantId: string
-  text: string
-  note: string | null
-  platformHint: ContentPlanningPlatform | null
-  source: IdeaSource
-  status: IdeaStatus
-  slotId: string | null
-  sessionId: string | null
-  discardedAt: Date | null
-  createdBy: string | null
-  createdAt: Date
-  updatedAt: Date
-}
-
 const IDEA_SELECT = `
   SELECT i.id,
          i.assistant_id::text AS "assistantId",
@@ -154,7 +138,7 @@ export function createContentIdeasStore(): ContentIdeasStore {
            ELSE 'open'
          END) = $${values.length}`
       }
-      const result = await query<IdeaRow>(
+      const result = await query<ContentIdea>(
         `${IDEA_SELECT}
           ${where}
           ORDER BY i.created_at DESC`,
@@ -164,7 +148,7 @@ export function createContentIdeasStore(): ContentIdeasStore {
     },
 
     async getIdea(assistantId, ideaId) {
-      const result = await query<IdeaRow>(
+      const result = await query<ContentIdea>(
         `${IDEA_SELECT}
           WHERE i.assistant_id = $1 AND i.id = $2`,
         [assistantId, ideaId],

@@ -619,22 +619,7 @@ const CI_PUBLIC_COLS = `
   connector_instance_id as "connectorInstanceId"
 `
 
-type CiRow = {
-  identityGeneration?: number
-  id: string
-  channelId: string
-  channelType: string
-  teamId: string | null
-  teamName: string | null
-  botUserId: string | null
-  botUsername: string | null
-  config: ChannelIntegrationConfig
-  status: 'active' | 'revoked' | 'invalid'
-  createdAt: Date
-  updatedAt: Date
-  lastEventAt: Date | null
-  connectorInstanceId: string | null
-}
+type CiRow = ChannelIntegration
 
 /** Authority-changing subset of integration config. Kept pure for the route
  * and store tests; the DB store repeats the operator check so legacy callers

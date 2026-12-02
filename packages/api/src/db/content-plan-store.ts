@@ -163,23 +163,6 @@ export function deriveSlotStatus(input: {
   return input.mark
 }
 
-type SlotRow = {
-  id: string
-  assistantId: string
-  platform: ContentPlanningPlatform
-  scheduledFor: string
-  scheduledMinute: number | null
-  title: string
-  brief: string | null
-  media: PostMedia[]
-  status: PlanSlotStatus
-  draftId: string | null
-  sessionId: string | null
-  createdBy: string | null
-  createdAt: Date
-  updatedAt: Date
-}
-
 /**
  * The derived-status projection (§5). `to_char` keeps `scheduled_for` a
  * calendar day on the wire - `date` would otherwise arrive as a local-midnight
@@ -268,7 +251,7 @@ export function createContentPlanStore(): ContentPlanStore {
     async listSlots(params) {
       const range = parseMonthRange(params.month)
       if (!range) return []
-      const result = await query<SlotRow>(
+      const result = await query<PlanSlot>(
         `${SLOT_SELECT}
           WHERE s.assistant_id = $1
             AND s.scheduled_for >= $2::date
@@ -280,7 +263,7 @@ export function createContentPlanStore(): ContentPlanStore {
     },
 
     async getSlot(assistantId, slotId) {
-      const result = await query<SlotRow>(
+      const result = await query<PlanSlot>(
         `${SLOT_SELECT}
           WHERE s.assistant_id = $1 AND s.id = $2`,
         [assistantId, slotId],
