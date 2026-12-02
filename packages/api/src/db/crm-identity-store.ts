@@ -9,6 +9,7 @@
  * [COMP:crm/identity-bindings]
  */
 
+import { withOwnedTransaction } from './owned-transaction.js'
 import { EntityMergeError } from '@use-brian/core/corrections/entity-merge.js'
 import {
   stableExternalIdentityFromCrmRef,
@@ -114,18 +115,7 @@ async function withTransaction<T>(
   fn: (client: pg.PoolClient) => Promise<T>,
 ): Promise<T> {
   if (transactionClient) return fn(transactionClient)
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-    const result = await fn(client)
-    await client.query('COMMIT')
-    return result
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw err
-  } finally {
-    client.release()
-  }
+  return withOwnedTransaction(getPool(), 'suppress', fn)
 }
 
 export async function resolveCrmPersonIdentity(

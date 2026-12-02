@@ -16,6 +16,7 @@
  * Spec: docs/architecture/features/teamspaces.md. [COMP:api/teamspace-store]
  */
 
+import { withOwnedTransaction } from './owned-transaction.js'
 import type { JoinableTeamspace } from '@use-brian/shared/teamspaces'
 import type { Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { readAdmissionPolicy, usesClassicModeAdmission } from '../workspace-access/admission-policy-read.js'
@@ -283,9 +284,7 @@ export function createTeamspaceStore() {
       sensitivity: Sensitivity
       createdBy: string
     }): Promise<Teamspace> {
-      const client = await getPool().connect()
-      try {
-        await client.query('BEGIN')
+      return withOwnedTransaction(getPool(), 'suppress', async client => {
         await client.query('SELECT id FROM workspaces WHERE id=$1 FOR UPDATE', [params.workspaceId])
         const policy = await readAdmissionPolicy(client, params.workspaceId)
         // This legacy API has no reviewed department-link intent. Creating or
@@ -312,14 +311,8 @@ export function createTeamspaceStore() {
           `INSERT INTO teamspace_members (teamspace_id, user_id) VALUES ($1, $2)`,
           [teamspace.id, params.createdBy],
         )
-        await client.query('COMMIT')
         return teamspace
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => {})
-        throw err
-      } finally {
-        client.release()
-      }
+      })
     },
 
     async update(id: string, fields: TeamspaceUpdateFields): Promise<Teamspace | null> {

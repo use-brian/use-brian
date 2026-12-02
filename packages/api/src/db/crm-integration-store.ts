@@ -1,4 +1,5 @@
 /** CRM-only credential lifecycle/authentication. [COMP:api/crm-integration-auth] */
+import { withOwnedTransaction } from './owned-transaction.js'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
@@ -91,19 +92,10 @@ export async function lockCrmIntegrationCredential(client: PoolClient, workspace
  * keep their exact client. Mutations still use lockCrmIntegrationCredential. */
 export async function readCrmIntegrationCredential(client: Pool | PoolClient, workspaceId: string, credentialId: string): Promise<CrmIntegrationPrincipal> {
   if (!('release' in client)) {
-    const transaction = await client.connect()
-    try {
-      await transaction.query('BEGIN')
+    return withOwnedTransaction(client, 'propagate', async transaction => {
       await transaction.query('SELECT id FROM workspaces WHERE id=$1 FOR UPDATE', [workspaceId])
-      const principal = await readCrmIntegrationCredential(transaction, workspaceId, credentialId)
-      await transaction.query('COMMIT')
-      return principal
-    } catch (error) {
-      await transaction.query('ROLLBACK')
-      throw error
-    } finally {
-      transaction.release()
-    }
+      return readCrmIntegrationCredential(transaction, workspaceId, credentialId)
+    })
   }
   const result = await client.query<CrmIntegrationCredential & { v2: boolean }>(`SELECT ${COLUMNS},${GRANTS},
     (SELECT department_read_v2 FROM workspaces WHERE id=$1) AS v2

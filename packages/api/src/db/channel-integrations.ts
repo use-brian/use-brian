@@ -1,3 +1,4 @@
+import { withOwnedTransaction } from './owned-transaction.js'
 import { z } from 'zod'
 /**
  * Channel integration store — per-channel BYO chat-channel credentials.
@@ -1201,9 +1202,7 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
       // Row-locked: the Telegram webhook fires `seenChats` and the bot-add
       // audience approval for the same update without awaiting either, and a
       // plain read-modify-write let one silently erase the other.
-      const client = await getPool().connect()
-      try {
-        await client.query('BEGIN')
+      return withOwnedTransaction(getPool(), 'suppress', async client => {
         const current = await client.query<{ config: ChannelIntegrationConfig | null }>(
           `SELECT config FROM channel_integrations WHERE id = $1 FOR UPDATE`,
           [id],
@@ -1215,13 +1214,7 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
             [id, JSON.stringify(next)],
           )
         }
-        await client.query('COMMIT')
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => {})
-        throw err
-      } finally {
-        client.release()
-      }
+      })
     },
 
     async touchLastEventAt(id) {

@@ -1,6 +1,7 @@
 /** Current-source/RLS read projection. Spec: client-delivery-oversight.md.
  * [COMP:api/crm-delivery-oversight]
  */
+import { withOwnedTransaction } from './owned-transaction.js'
 import type { PoolClient, QueryResultRow } from 'pg'
 import {
   assessDelivery,
@@ -77,15 +78,10 @@ export async function deliveryLinkVisible(client: Pick<PoolClient, 'query'>, vie
 export function createCrmDeliveryReadStore(run?: Run): DeliveryReadPort {
   if (!run) {
     const read = async <T>(viewer: DeliveryViewer, fn: (port: DeliveryReadPort) => Promise<T>): Promise<T> => {
-      const client = await getAppPool().connect()
-      try {
-        await client.query('BEGIN')
+      return withOwnedTransaction(getAppPool(), 'propagate', async client => {
         await applyRLSGucs(client, viewer.userId)
-        const result = await fn(createCrmDeliveryReadStore((_userId, sql, values) => client.query(sql, values)))
-        await client.query('COMMIT')
-        return result
-      } catch (error) { await client.query('ROLLBACK'); throw error }
-      finally { client.release() }
+        return fn(createCrmDeliveryReadStore((_userId, sql, values) => client.query(sql, values)))
+      })
     }
     return { list: (v,w,q) => read(v,port=>port.list(v,w,q)), get: (v,w,id) => read(v,port=>port.get(v,w,id)),
       locateChatSource:(v,w,s,q,t)=>read(v,port=>port.locateChatSource!(v,w,s,q,t)) }

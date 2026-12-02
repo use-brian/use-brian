@@ -18,6 +18,7 @@
  * team→workspace rename + primary assistant + personal collapse).
  */
 
+import { withOwnedTransaction } from './owned-transaction.js'
 import type { PoolClient } from 'pg'
 import { decodeDepartmentSnapshot } from '../context-scope/department-resolver.js'
 import { transferAssistant } from './assistant-transfer-admission.js'
@@ -1477,9 +1478,7 @@ export function createWorkspaceStore(cascades: WorkspaceStoreCascades = {}): Wor
     },
 
     async addMember(_userId, workspaceId, memberUserId, role = 'member') {
-      const client = await getPool().connect()
-      try {
-        await client.query('BEGIN')
+      return withOwnedTransaction(getPool(), 'propagate', async client => {
         // Workspace first: serialize admission with access-policy changes.
         await client.query('SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [workspaceId])
         // Clearance tracks the role default (sensitivity.md → "User clearance
@@ -1505,20 +1504,12 @@ export function createWorkspaceStore(cascades: WorkspaceStoreCascades = {}): Wor
         )
 
         await joinDefaultTeamspacesSystem(workspaceId, memberUserId, client)
-        await client.query('COMMIT')
         return member
-      } catch (err) {
-        await client.query('ROLLBACK')
-        throw err
-      } finally {
-        client.release()
-      }
+      })
     },
 
     async ensureMemberSystem(workspaceId, memberUserId) {
-      const client = await getPool().connect()
-      try {
-        await client.query('BEGIN')
+      return withOwnedTransaction(getPool(), 'propagate', async client => {
         // Workspace first: serialize admission with access-policy changes.
         await client.query('SELECT id FROM workspaces WHERE id = $1 FOR UPDATE', [workspaceId])
         const result = await client.query<WorkspaceMember>(
@@ -1539,14 +1530,8 @@ export function createWorkspaceStore(cascades: WorkspaceStoreCascades = {}): Wor
           [memberUserId, workspaceId],
         )
         await joinDefaultTeamspacesSystem(workspaceId, memberUserId, client)
-        await client.query('COMMIT')
         return member
-      } catch (err) {
-        await client.query('ROLLBACK')
-        throw err
-      } finally {
-        client.release()
-      }
+      })
     },
 
     async removeMember(_userId, workspaceId, memberUserId) {

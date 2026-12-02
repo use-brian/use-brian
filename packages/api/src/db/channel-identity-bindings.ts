@@ -31,6 +31,7 @@
  * Component tag: [COMP:api/channel-identity-bindings].
  */
 
+import { withOwnedTransaction } from './owned-transaction.js'
 import { createHmac, randomInt } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { getPool, query, queryWithRLS } from './client.js'
@@ -228,18 +229,7 @@ export type ChannelIdentityBindingStore = ReturnType<typeof createChannelIdentit
 type Tx = Pick<PoolClient, 'query'>
 
 async function withTransaction<T>(fn: (client: Tx) => Promise<T>): Promise<T> {
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-    const result = await fn(client)
-    await client.query('COMMIT')
-    return result
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw err
-  } finally {
-    client.release()
-  }
+  return withOwnedTransaction(getPool(), 'suppress', fn)
 }
 
 async function lockBot(client: Tx, botId: string): Promise<void> {

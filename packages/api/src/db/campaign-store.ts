@@ -5,6 +5,7 @@ import type { CampaignCommandReceipt, CampaignContext } from '@use-brian/core/ca
 import type { CampaignUtm, CampaignChannel } from '@use-brian/shared/campaigns'
 import { CampaignError } from '@use-brian/core/campaigns/types.js'
 import { getPool } from './client.js'
+import { withOwnedTransaction } from './owned-transaction.js'
 
 export type CampaignQueryable = Pick<PoolClient, 'query'>
 
@@ -70,18 +71,7 @@ function actorReference(context: CampaignContext): string {
 }
 
 export async function withCampaignTransaction<T>(run: (client: PoolClient) => Promise<T>): Promise<T> {
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-    const value = await run(client)
-    await client.query('COMMIT')
-    return value
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+  return withOwnedTransaction(getPool(), 'propagate', run)
 }
 
 function mapCampaign(row: Record<string, unknown>): CampaignRow {

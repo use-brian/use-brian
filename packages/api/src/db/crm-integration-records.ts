@@ -1,6 +1,7 @@
 /** CRM record subset for manifest/import clients; no general Brain authority.
  * [COMP:api/crm-integration-auth]
  */
+import { withOwnedTransaction } from './owned-transaction.js'
 import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { requireCrmIntegrationOperation } from '@use-brian/core/crm/integration-authority.js'
@@ -141,18 +142,12 @@ export function createCrmIntegrationRecordReadStore(principal: CrmIntegrationPri
     }
   }
   const readTransaction = async <T>(read: (client: PoolClient, authority: RecordAuthority) => Promise<T>): Promise<T> => {
-    const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
+    return withOwnedTransaction(pool, 'suppress', async client => {
       const authority = await admission(client)
       const result = await read(client, authority)
       await renew(client, authority)
-      await client.query('COMMIT')
       return result
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => undefined)
-      throw error
-    } finally { client.release() }
+    })
   }
   return {
     async list(raw: unknown) {

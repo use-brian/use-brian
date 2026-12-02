@@ -10,6 +10,7 @@
  * [COMP:crm/r2-store]
  */
 
+import { withOwnedTransaction } from './owned-transaction.js'
 import {
   CRM_CONFIG_ENTITY_KINDS,
   CRM_PIPELINE_STAGE_CATEGORIES,
@@ -311,13 +312,11 @@ async function withCrmConfigTransaction<T>(
   if(transactionClient)return execute(transactionClient)
   if(!userId)throw new CrmOperationsError('not_authorized','Machine configuration requires a canonical transaction.')
   const protectedResource=(await query<{protected:boolean}>('SELECT application_native_crm_configuration_protected($1) AS protected',[workspaceId])).rows[0]?.protected===true
-  const client=await (protectedResource?getAppPool():getPool()).connect()
-  try {
-    await client.query('BEGIN');await applyRLSGucs(client,userId)
-    await lockCrmConfigurationMember(client,workspaceId,userId)
-    const value=await execute(client)
-    await client.query('COMMIT');return value
-  } catch(error) {await client.query('ROLLBACK');throw error} finally{client.release()}
+  return withOwnedTransaction(protectedResource ? getAppPool() : getPool(), 'propagate', async client => {
+    await applyRLSGucs(client, userId)
+    await lockCrmConfigurationMember(client, workspaceId, userId)
+    return execute(client)
+  })
 }
 
 function assertExactOrder(actual: string[], requested: string[]): void {

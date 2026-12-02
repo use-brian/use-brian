@@ -13,6 +13,7 @@
  * Component tag: [COMP:api/channel-user-store].
  */
 
+import { withOwnedTransaction } from './owned-transaction.js'
 import { captureMemoryVersions } from './brain-row-versions.js'
 import { query, getPool } from './client.js'
 import { findUserByEmail, findOrCreateUser, type User } from './users.js'
@@ -142,10 +143,7 @@ export function createDbChannelUserStore(): ChannelUserStore {
       // away when a member is deleted). We must delete the shadow's solo-
       // owned assistants first, then the user. Same pattern as
       // routes/account.ts (self-delete).
-      const client = await getPool().connect()
-      try {
-        await client.query('BEGIN')
-
+      return withOwnedTransaction(getPool(), 'suppress', async client => {
         const candidates = await client.query<{ id: string }>(
           `SELECT id FROM users
            WHERE auth_provider = 'channel'
@@ -180,15 +178,8 @@ export function createDbChannelUserStore(): ChannelUserStore {
             console.warn(`[pruning] Skipped shadow user ${id}:`, err)
           }
         }
-
-        await client.query('COMMIT')
         return deleted
-      } catch (err) {
-        await client.query('ROLLBACK').catch(() => {})
-        throw err
-      } finally {
-        client.release()
-      }
+      })
     },
   }
 }
@@ -455,11 +446,7 @@ export async function ensureTrustedChannelWorkspaceMembership(params: {
   provider: 'telegram'
   providerUserId: string
 }): Promise<void> {
-  const client = await getPool().connect()
-  let createdMembership = false
-  try {
-    await client.query('BEGIN')
-
+  const createdMembership = await withOwnedTransaction(getPool(), 'suppress', async client => {
     const inserted = await client.query<{ id: string }>(
       `INSERT INTO workspace_members (workspace_id, user_id, role, clearance)
        VALUES ($1, $2, 'member', 'confidential')
@@ -468,8 +455,8 @@ export async function ensureTrustedChannelWorkspaceMembership(params: {
       [params.workspaceId, params.userId],
     )
 
-    if (inserted.rows.length > 0) {
-      createdMembership = true
+    const created = inserted.rows.length > 0
+    if (created) {
       await client.query(
         `INSERT INTO channel_trusted_memberships (workspace_id, user_id)
          VALUES ($1, $2)`,
@@ -509,14 +496,8 @@ export async function ensureTrustedChannelWorkspaceMembership(params: {
        ON CONFLICT (assistant_id, user_id) DO NOTHING`,
       [params.workspaceId, params.userId],
     )
-
-    await client.query('COMMIT')
-  } catch (err) {
-    await client.query('ROLLBACK').catch(() => {})
-    throw err
-  } finally {
-    client.release()
-  }
+    return created
+  })
 
   // New workspace members join General just like the normal add-member seam.
   // Keep this outside the transaction because the shared helper owns default
@@ -567,10 +548,7 @@ async function findExistingShadow(provider: string, providerUserId: string): Pro
  * reassigning their sessions/memories to the canonical shadow.
  */
 async function normalizeShadowAuthProvider(canonicalUserId: string, provider: string, providerUserId: string): Promise<void> {
-  const client = await getPool().connect()
-  try {
-    await client.query('BEGIN')
-
+  return withOwnedTransaction(getPool(), 'propagate', async client => {
     // Find other shadows for the same provider user (different from canonical)
     const duplicates = await client.query<{ id: string }>(
       `SELECT id FROM users
@@ -672,12 +650,5 @@ async function normalizeShadowAuthProvider(canonicalUserId: string, provider: st
        WHERE id = $2`,
       [`${provider}:${providerUserId}`, canonicalUserId],
     )
-
-    await client.query('COMMIT')
-  } catch (err) {
-    await client.query('ROLLBACK')
-    throw err
-  } finally {
-    client.release()
-  }
+  })
 }

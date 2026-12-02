@@ -1,3 +1,4 @@
+import { withOwnedTransaction } from './owned-transaction.js'
 import type {
   CompanyListFilters,
   CompanyListRow,
@@ -54,15 +55,11 @@ function projectAfterCommit(transaction: CrmWriteTransaction | undefined, effect
 export async function runCrmWriteTransaction<T>(
   userId: string, write: (transaction: CrmWriteTransaction) => Promise<T>,
 ): Promise<T> {
-  const client = await getAppPool().connect(), effects: Array<() => void> = []
-  let result: T
-  try {
-    await client.query('BEGIN')
+  const effects: Array<() => void> = []
+  const result = await withOwnedTransaction(getAppPool(), 'suppress', async client => {
     await applyRLSGucs(client, userId)
-    result = await write({ client, afterCommit: effect => effects.push(effect) })
-    await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK').catch(() => {}); throw error }
-  finally { client.release() }
+    return write({ client, afterCommit: effect => effects.push(effect) })
+  })
   for (const effect of effects) effect()
   return result
 }
