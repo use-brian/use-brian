@@ -37,6 +37,7 @@ import { CrmReferenceRequestError, newCrmOperationId } from "@/lib/api/crm-refer
 import { readOfficeReleasedFile } from "@/lib/office/api";
 import { useT } from "@/lib/i18n/client";
 import type { Dictionary } from "@/lib/i18n/dictionaries/en";
+import { startPanelRead } from "./panel-read";
 import {
   CommercialInput,
   CommercialSelect,
@@ -482,12 +483,7 @@ export function InvoicePreparationPanel({ workspaceId, preparationId, canIssue, 
   const locked = writer.busy || writer.uncertain !== null;
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void getCrmPreparation(workspaceId, preparationId)
-      .then((found) => { if (!cancelled) setDetail(found); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(() => getCrmPreparation(workspaceId, preparationId), setDetail, setFailed);
   }, [workspaceId, preparationId, attempt]);
 
   useEffect(() => {

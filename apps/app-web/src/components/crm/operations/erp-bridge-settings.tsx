@@ -39,6 +39,7 @@ import {
 import { newCrmOperationId, type CrmReferenceRequestError } from "@/lib/api/crm-references";
 import { useT } from "@/lib/i18n/client";
 import type { Dictionary } from "@/lib/i18n/dictionaries/en";
+import { startPanelRead } from "./panel-read";
 import {
   RefusalLine,
   STABLE_KEY_PATTERN,
@@ -100,12 +101,7 @@ export function CrmErpBridgeSettings({ workspaceId, canConfigure }: { workspaceI
 
   useEffect(() => {
     if (!bindingKey) return;
-    let cancelled = false;
-    setFailed(false);
-    void getCrmErpBinding(workspaceId, bindingKey)
-      .then((found) => { if (!cancelled) setStatus(found); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(() => getCrmErpBinding(workspaceId, bindingKey), setStatus, setFailed);
   }, [workspaceId, bindingKey, attempt]);
 
   const reload = () => setAttempt((value) => value + 1);
@@ -327,12 +323,7 @@ function ImportDetail({ workspaceId, importId, canConfigure, writerState, onClos
   const locked = writer.busy || writer.uncertain !== null;
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void getCrmErpImport(workspaceId, importId)
-      .then((found) => { if (!cancelled) setDetail(found); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(() => getCrmErpImport(workspaceId, importId), setDetail, setFailed);
   }, [workspaceId, importId, attempt]);
 
   const refresh = () => { setAttempt((value) => value + 1); onChanged(); };
@@ -524,12 +515,7 @@ function CutoverDetail({ workspaceId, cutoverId, canConfigure, onClose, onChange
   const locked = writer.busy || writer.uncertain !== null;
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void getCrmErpCutover(workspaceId, cutoverId)
-      .then((found) => { if (!cancelled) setRun(found); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(() => getCrmErpCutover(workspaceId, cutoverId), setRun, setFailed);
   }, [workspaceId, cutoverId, attempt]);
 
   const refresh = () => { setAttempt((value) => value + 1); onChanged(); };

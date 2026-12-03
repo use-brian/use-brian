@@ -34,6 +34,7 @@ import {
 } from "@/lib/api/crm-commercial";
 import { listCrmReferenceDefinitions, newCrmOperationId, type CrmReferenceDefinition } from "@/lib/api/crm-references";
 import { useT } from "@/lib/i18n/client";
+import { startPanelRead } from "./panel-read";
 import {
   CommercialInput,
   CommercialSelect,
@@ -71,18 +72,15 @@ export function CrmCommercialSettings({ workspaceId, canConfigure }: { workspace
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void Promise.all([
-      listCrmSellers(workspaceId),
-      listCrmOperationDefinitions(workspaceId),
-      listCrmReferenceDefinitions(workspaceId).catch(() => [] as CrmReferenceDefinition[]),
-    ])
-      .then(([sellers, operations, referenceDefinitions]) => {
-        if (!cancelled) setData({ sellers, operations, referenceDefinitions });
-      })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(
+      () => Promise.all([
+        listCrmSellers(workspaceId),
+        listCrmOperationDefinitions(workspaceId),
+        listCrmReferenceDefinitions(workspaceId).catch(() => [] as CrmReferenceDefinition[]),
+      ]),
+      ([sellers, operations, referenceDefinitions]) => setData({ sellers, operations, referenceDefinitions }),
+      setFailed,
+    );
   }, [workspaceId, attempt]);
 
   const reload = () => setAttempt((value) => value + 1);
@@ -209,12 +207,11 @@ function SellerTerms({ workspaceId, seller, canConfigure }: { workspaceId: strin
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void listCrmCommercialProfiles(workspaceId, { sellerKey: seller.sellerKey })
-      .then((rows) => { if (!cancelled) setProfiles(rows); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(
+      () => listCrmCommercialProfiles(workspaceId, { sellerKey: seller.sellerKey }),
+      setProfiles,
+      setFailed,
+    );
   }, [workspaceId, seller.sellerKey, attempt]);
 
   const reload = () => setAttempt((value) => value + 1);

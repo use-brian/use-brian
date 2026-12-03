@@ -32,6 +32,7 @@ import {
 } from "@/lib/api/crm-governed";
 import { newCrmOperationId } from "@/lib/api/crm-references";
 import { useT } from "@/lib/i18n/client";
+import { startPanelRead } from "./panel-read";
 import {
   CommercialInput,
   CommercialSelect,
@@ -54,19 +55,17 @@ export function CrmGovernanceSettings({ workspaceId, canConfigure }: { workspace
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void Promise.all([
-      getCrmGovernance(workspaceId),
-      fetchDepartments(workspaceId).then((body) => body.departments).catch(() => null),
-    ])
-      .then(([found, directory]) => {
-        if (cancelled) return;
+    return startPanelRead(
+      () => Promise.all([
+        getCrmGovernance(workspaceId),
+        fetchDepartments(workspaceId).then((body) => body.departments).catch(() => null),
+      ]),
+      ([found, directory]) => {
         setGovernance(found);
         setDepartments(directory);
-      })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+      },
+      setFailed,
+    );
   }, [workspaceId, attempt]);
 
   const reload = () => setAttempt((value) => value + 1);

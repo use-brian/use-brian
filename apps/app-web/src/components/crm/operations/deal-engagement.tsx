@@ -39,6 +39,7 @@ import {
 } from "@/lib/api/crm-governed";
 import { newCrmOperationId } from "@/lib/api/crm-references";
 import { useT } from "@/lib/i18n/client";
+import { startPanelRead } from "./panel-read";
 import {
   CommercialInput,
   CommercialSelect,
@@ -101,21 +102,19 @@ export function CrmDealEngagement({ workspaceId, dealId, canConfigure, currentUs
   const [requestsKey, setRequestsKey] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void Promise.all([
-      getCrmEngagement(workspaceId, dealId),
-      getCrmGovernance(workspaceId).catch(() => null),
-      listCrmBillingRequests(workspaceId, { dealId }),
-      getCrmBillingBalance(workspaceId, dealId).catch(() => null),
-    ])
-      .then(([engagement, governance, billing, balance]) => {
-        if (cancelled) return;
+    return startPanelRead(
+      () => Promise.all([
+        getCrmEngagement(workspaceId, dealId),
+        getCrmGovernance(workspaceId).catch(() => null),
+        listCrmBillingRequests(workspaceId, { dealId }),
+        getCrmBillingBalance(workspaceId, dealId).catch(() => null),
+      ]),
+      ([engagement, governance, billing, balance]) => {
         if (!engagement) { setFailed(true); return; }
         setData({ engagement, governance, billing, balance });
-      })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+      },
+      setFailed,
+    );
   }, [workspaceId, dealId, attempt]);
 
   useEffect(() => {

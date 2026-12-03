@@ -11,6 +11,7 @@
  */
 
 import { useEffect, useState } from "react";
+import { startPanelRead } from "./panel-read";
 import { Hash } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
@@ -104,19 +105,14 @@ export function CrmRecordReferences({
   const writer = useReferenceCommand(workspaceId);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void Promise.all([
-      listCrmReferenceDefinitions(workspaceId),
-      listCrmReferencesForTarget(workspaceId, recordId),
-    ])
-      .then(([definitions, references]) => {
-        if (!cancelled) setData({ definitions, references });
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => { cancelled = true; };
+    return startPanelRead(
+      () => Promise.all([
+        listCrmReferenceDefinitions(workspaceId),
+        listCrmReferencesForTarget(workspaceId, recordId),
+      ]),
+      ([definitions, references]) => setData({ definitions, references }),
+      setFailed,
+    );
   }, [workspaceId, recordId, attempt]);
 
   useEffect(() => {
@@ -403,17 +399,16 @@ function AssignForm({
   const [remoteId, setRemoteId] = useState("");
 
   useEffect(() => {
-    let cancelled = false;
-    setPreviewFailed(false);
-    void previewCrmReference(workspaceId, {
-      definitionKey: definition.definitionKey,
-      targetId: recordId,
-      ...(businessDate ? { businessDate } : {}),
-      ...(categoryKey ? { categoryKey } : {}),
-    })
-      .then((next) => { if (!cancelled) setPreview(next); })
-      .catch(() => { if (!cancelled) setPreviewFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(
+      () => previewCrmReference(workspaceId, {
+        definitionKey: definition.definitionKey,
+        targetId: recordId,
+        ...(businessDate ? { businessDate } : {}),
+        ...(categoryKey ? { categoryKey } : {}),
+      }),
+      setPreview,
+      setPreviewFailed,
+    );
   }, [workspaceId, definition.definitionKey, recordId, businessDate, categoryKey, previewAttempt]);
 
   const mode = preview?.assignmentMode ?? definition.assignmentMode;

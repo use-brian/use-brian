@@ -40,6 +40,7 @@ import {
 } from "@/lib/api/crm-references";
 import { useT } from "@/lib/i18n/client";
 import type { Dictionary } from "@/lib/i18n/dictionaries/en";
+import { startPanelRead } from "./panel-read";
 import { describeReferenceRefusal, referenceInputClass, useReferenceCommand } from "./record-references";
 
 type ReferenceCopy = Dictionary["crmPage"]["references"];
@@ -129,12 +130,7 @@ export function CrmReferenceSettings({ workspaceId, canConfigure, onOpenRecord }
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void listCrmReferenceDefinitions(workspaceId, true)
-      .then((rows) => { if (!cancelled) setDefinitions(rows); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(() => listCrmReferenceDefinitions(workspaceId, true), setDefinitions, setFailed);
   }, [workspaceId, attempt]);
 
   const reload = () => setAttempt((value) => value + 1);
@@ -354,7 +350,7 @@ function DefinitionEditor({
   const update = (patch: Partial<CrmReferenceDefinitionInput>) => setDraft((current) => ({ ...current, ...patch }));
   const setSegments = (next: CrmReferenceSegment[]) => update({ format: next.length ? next : null });
 
-  function usePreset(kind: "client" | "invoice") {
+  function applyPreset(kind: "client" | "invoice") {
     setKeyTouched(true);
     setDraft(kind === "client" ? {
       ...emptyDraft(), definitionKey: "client_code", namespaceKey: "client_code", label: t.clientCodePreset,
@@ -452,8 +448,8 @@ function DefinitionEditor({
         {!definition && (
           <div>
             <div className="flex flex-wrap gap-2">
-              <Button size="sm" variant="outline" onClick={() => usePreset("client")}>{t.clientCodePreset}</Button>
-              <Button size="sm" variant="outline" onClick={() => usePreset("invoice")}>{t.invoicePreset}</Button>
+              <Button size="sm" variant="outline" onClick={() => applyPreset("client")}>{t.clientCodePreset}</Button>
+              <Button size="sm" variant="outline" onClick={() => applyPreset("invoice")}>{t.invoicePreset}</Button>
             </div>
             <p className="mt-1 text-xs text-muted-foreground">{t.invoicePresetHelp}</p>
           </div>

@@ -35,6 +35,7 @@ import {
 } from "@/lib/api/crm-commercial";
 import { CrmReferenceRequestError, newCrmOperationId } from "@/lib/api/crm-references";
 import { useT } from "@/lib/i18n/client";
+import { startPanelRead } from "./panel-read";
 import {
   CommercialInput,
   CommercialSelect,
@@ -76,15 +77,14 @@ export function CrmRecordAccounts({ workspaceId, companyId, canConfigure, contac
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void Promise.all([
-      listCrmCustomerAccounts(workspaceId, { companyId, includeArchived: true }),
-      listCrmSellers(workspaceId),
-    ])
-      .then(([accounts, sellers]) => { if (!cancelled) setData({ accounts, sellers }); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(
+      () => Promise.all([
+        listCrmCustomerAccounts(workspaceId, { companyId, includeArchived: true }),
+        listCrmSellers(workspaceId),
+      ]),
+      ([accounts, sellers]) => setData({ accounts, sellers }),
+      setFailed,
+    );
   }, [workspaceId, companyId, attempt]);
 
   useEffect(() => {
@@ -294,12 +294,7 @@ function AccountTerms({ workspaceId, account, canConfigure }: {
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void listCrmCommercialProfiles(workspaceId, { accountId: account.id })
-      .then((rows) => { if (!cancelled) setProfiles(rows); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(() => listCrmCommercialProfiles(workspaceId, { accountId: account.id }), setProfiles, setFailed);
   }, [workspaceId, account.id, attempt]);
 
   const reload = () => setAttempt((value) => value + 1);
@@ -389,17 +384,15 @@ function ResolvePreview({ workspaceId, accountId }: { workspaceId: string; accou
   const [resolveError, setResolveError] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void listCrmOperationDefinitions(workspaceId)
-      .then((rows) => {
-        if (cancelled) return;
+    return startPanelRead(
+      () => listCrmOperationDefinitions(workspaceId),
+      (rows) => {
         const usable = rows.filter((row) => row.currentVersionId);
         setOperations(usable);
         setOperationKey((current) => current || usable[0]?.operationKey || "");
-      })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+      },
+      setFailed,
+    );
   }, [workspaceId, attempt]);
 
   const dealValid = !dealId.trim() || UUID_PATTERN.test(dealId.trim());
@@ -501,15 +494,11 @@ function AccountInvoices({ workspaceId, account, canIssue, deals }: {
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void Promise.all([listCrmInvoices(workspaceId, { accountId: account.id }), listCrmOperationDefinitions(workspaceId)])
-      .then(([invoices, operations]) => {
-        if (cancelled) return;
-        setLoaded({ invoices, operations: operations.filter((operation) => operation.operationKind === "invoice" && operation.currentVersionId) });
-      })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(
+      () => Promise.all([listCrmInvoices(workspaceId, { accountId: account.id }), listCrmOperationDefinitions(workspaceId)]),
+      ([invoices, operations]) => setLoaded({ invoices, operations: operations.filter((operation) => operation.operationKind === "invoice" && operation.currentVersionId) }),
+      setFailed,
+    );
   }, [workspaceId, account.id, attempt]);
 
   const reload = () => setAttempt((value) => value + 1);

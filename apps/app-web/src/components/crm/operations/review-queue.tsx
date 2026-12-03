@@ -30,6 +30,7 @@ import {
 } from "@/lib/api/crm-governed";
 import { newCrmOperationId } from "@/lib/api/crm-references";
 import { useT } from "@/lib/i18n/client";
+import { startPanelRead } from "./panel-read";
 import { CommercialTextarea, RefusalLine, UncertainWrite, useCommercialCommand } from "./commercial-shared";
 import { ChangeDiffTable } from "./change-requests";
 import {
@@ -58,16 +59,15 @@ export function CrmReviewQueue({ workspaceId, canDecide, members, recordName }: 
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void Promise.all([
-      listCrmChangeRequests(workspaceId, { reviewable: true }),
-      listCrmBillingRequests(workspaceId, { state: "review" }),
-      getCrmGovernance(workspaceId).catch(() => null),
-    ])
-      .then(([changes, billing, governance]) => { if (!cancelled) setData({ changes, billing, governance }); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(
+      () => Promise.all([
+        listCrmChangeRequests(workspaceId, { reviewable: true }),
+        listCrmBillingRequests(workspaceId, { state: "review" }),
+        getCrmGovernance(workspaceId).catch(() => null),
+      ]),
+      ([changes, billing, governance]) => setData({ changes, billing, governance }),
+      setFailed,
+    );
   }, [workspaceId, attempt]);
 
   const reload = () => setAttempt((value) => value + 1);
@@ -148,12 +148,7 @@ function ChangeReviewItem({ workspaceId, request, canDecide, members, governance
   const locked = writer.busy || writer.uncertain !== null;
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void getCrmChangeRequest(workspaceId, request.id)
-      .then((found) => { if (!cancelled) setDetail(found); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(() => getCrmChangeRequest(workspaceId, request.id), setDetail, setFailed);
   }, [workspaceId, request.id, request.revision]);
 
   const latest = detail?.revisions.find((revision) => revision.revision === request.revision) ?? detail?.revisions[detail.revisions.length - 1] ?? null;

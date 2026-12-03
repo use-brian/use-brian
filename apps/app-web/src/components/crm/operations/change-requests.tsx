@@ -31,6 +31,7 @@ import {
 } from "@/lib/api/crm-governed";
 import { newCrmOperationId } from "@/lib/api/crm-references";
 import { useT } from "@/lib/i18n/client";
+import { startPanelRead } from "./panel-read";
 import {
   CommercialInput,
   CommercialSelect,
@@ -213,12 +214,7 @@ export function ChangeRequestList({ workspaceId, targetId, currentUserId, member
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    let cancelled = false;
-    setFailed(false);
-    void listCrmChangeRequests(workspaceId, { targetId })
-      .then((rows) => { if (!cancelled) setRequests(rows); })
-      .catch(() => { if (!cancelled) setFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(() => listCrmChangeRequests(workspaceId, { targetId }), setRequests, setFailed);
   }, [workspaceId, targetId, attempt, reloadKey]);
 
   const reload = () => { setAttempt((value) => value + 1); onChanged(); };
@@ -268,12 +264,7 @@ function ChangeRequestRow({ workspaceId, request, own, members, governance, onCh
 
   useEffect(() => {
     if (!historyOpen) return;
-    let cancelled = false;
-    setHistoryFailed(false);
-    void getCrmChangeRequest(workspaceId, request.id)
-      .then((found) => { if (!cancelled) setHistory(found); })
-      .catch(() => { if (!cancelled) setHistoryFailed(true); });
-    return () => { cancelled = true; };
+    return startPanelRead(() => getCrmChangeRequest(workspaceId, request.id), setHistory, setHistoryFailed);
   }, [historyOpen, workspaceId, request.id, request.version]);
 
   async function send(command: CrmCommercialCommand, message: string) {
