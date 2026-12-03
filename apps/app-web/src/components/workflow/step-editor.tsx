@@ -76,6 +76,7 @@ import {
   fieldUnderlineCls,
   quietFieldCls,
 } from "@/components/brain/skill-document";
+import { StaticLabelSelect } from "./static-label-select";
 import { cn } from "@/lib/utils";
 import { isPhoneViewport } from "@/lib/viewport";
 import { isImageIcon } from "@use-brian/shared/page-icon";
@@ -262,33 +263,20 @@ export function StepEditor({
           <div className="mt-3 grid items-start gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <div className="flex flex-col gap-1.5">
               <FieldLabel label={b.stepTypeLabel} />
-              <Select
+              <StaticLabelSelect
                 value={step.type}
                 onValueChange={(v) => {
                   if (v) onChange(convertStep(step, v as WorkflowStep["type"]));
                 }}
                 disabled={disabled}
-                // Base UI's <SelectValue> shows the raw value unless the Root
-                // gets an items label-map - without this it reads "tool_call".
                 items={{
                   assistant_call: b.stepTypeAssistantCall,
                   tool_call: b.stepTypeToolCall,
                   branch: b.stepTypeBranch,
                   wait: b.stepTypeWait,
                 }}
-              >
-                <SelectTrigger size="sm" className={RAIL_SELECT_CLS}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="assistant_call">
-                    {b.stepTypeAssistantCall}
-                  </SelectItem>
-                  <SelectItem value="tool_call">{b.stepTypeToolCall}</SelectItem>
-                  <SelectItem value="branch">{b.stepTypeBranch}</SelectItem>
-                  <SelectItem value="wait">{b.stepTypeWait}</SelectItem>
-                </SelectContent>
-              </Select>
+                triggerProps={{ size: "sm", className: RAIL_SELECT_CLS }}
+              />
             </div>
 
             {isAssistant && (
@@ -619,7 +607,7 @@ function ExecutionFields({
     <div className="flex flex-col gap-2.5">
       <div className="flex flex-col gap-1.5">
         <FieldLabel label={b.stepModelLabel} hint={b.stepModelHint} />
-        <Select
+        <StaticLabelSelect
           value={step.modelAlias ?? "pro"}
           onValueChange={(v) => {
             if (!v) return;
@@ -632,16 +620,8 @@ function ExecutionFields({
             pro: b.stepModelPro,
             max: b.stepModelMax,
           }}
-        >
-          <SelectTrigger size="sm" className={RAIL_SELECT_CLS}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="standard">{b.stepModelStandard}</SelectItem>
-            <SelectItem value="pro">{b.stepModelPro}</SelectItem>
-            <SelectItem value="max">{b.stepModelMax}</SelectItem>
-          </SelectContent>
-        </Select>
+          triggerProps={{ size: "sm", className: RAIL_SELECT_CLS }}
+        />
       </div>
 
       <SwitchRow
@@ -695,7 +675,7 @@ function ExecutionFields({
 
       <div className="flex flex-col gap-1.5">
         <FieldLabel label={b.sessionLabel} hint={b.sessionHint} />
-        <Select
+        <StaticLabelSelect
           value={step.session ?? "per_run"}
           onValueChange={(v) => {
             if (!v) return;
@@ -709,15 +689,8 @@ function ExecutionFields({
             per_run: b.sessionPerRun,
             persistent: b.sessionPersistent,
           }}
-        >
-          <SelectTrigger size="sm" className={RAIL_SELECT_CLS}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="per_run">{b.sessionPerRun}</SelectItem>
-            <SelectItem value="persistent">{b.sessionPersistent}</SelectItem>
-          </SelectContent>
-        </Select>
+          triggerProps={{ size: "sm", className: RAIL_SELECT_CLS }}
+        />
       </div>
 
       <div className="flex flex-col gap-1.5">
@@ -1421,23 +1394,15 @@ function SkillsField({
   };
   function ModeSelect({ slug, mode }: { slug: string; mode: SkillMode }) {
     return (
-      <Select
+      <StaticLabelSelect
         value={mode}
         onValueChange={(v) => {
           if (v) setMode(slug, v as SkillMode);
         }}
         disabled={disabled}
         items={MODE_ITEMS}
-      >
-        <SelectTrigger size="sm" className="w-[6.75rem] shrink-0 min-h-9 sm:min-h-0">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value="off">{b.skillsModeOff}</SelectItem>
-          <SelectItem value="offer">{b.skillsModeOffer}</SelectItem>
-          <SelectItem value="require">{b.skillsModeRequire}</SelectItem>
-        </SelectContent>
-      </Select>
+        triggerProps={{ size: "sm", className: "w-[6.75rem] shrink-0 min-h-9 sm:min-h-0" }}
+      />
     );
   }
 

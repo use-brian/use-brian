@@ -37,13 +37,7 @@ import {
   type WebhookOp,
   type WebhookRule,
 } from "@/lib/webhook-match";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { StaticLabelSelect } from "./static-label-select";
 import { cn } from "@/lib/utils";
 
 type Props = {
@@ -266,7 +260,7 @@ function WebhookMatchEditor({
         <div className="flex flex-col gap-2">
           {rules.length > 1 && (
             <div className="flex items-center gap-2">
-              <Select
+              <StaticLabelSelect
                 items={[
                   { value: "and", label: t.workflowPage.builder.webhookFilterCombineAll },
                   { value: "or", label: t.workflowPage.builder.webhookFilterCombineAny },
@@ -274,19 +268,8 @@ function WebhookMatchEditor({
                 value={combine}
                 onValueChange={(v) => commit(rules, v as WebhookCombine)}
                 disabled={disabled}
-              >
-                <SelectTrigger className="w-full sm:w-44 min-h-11 sm:min-h-0 text-[16px] md:text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="and">
-                    {t.workflowPage.builder.webhookFilterCombineAll}
-                  </SelectItem>
-                  <SelectItem value="or">
-                    {t.workflowPage.builder.webhookFilterCombineAny}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                triggerProps={{ className: "w-full sm:w-44 min-h-11 sm:min-h-0 text-[16px] md:text-xs" }}
+              />
             </div>
           )}
 
@@ -339,25 +322,13 @@ function RuleRow({
         disabled={disabled}
         className="flex-1 min-w-[8rem] min-h-11 sm:min-h-0 px-2 py-1.5 bg-background border border-border rounded text-[16px] md:text-xs font-mono outline-none focus:ring-2 focus:ring-ring disabled:opacity-60"
       />
-      <Select
+      <StaticLabelSelect
         items={WEBHOOK_OPS.map((op) => ({ value: op, label: opLabels[op] }))}
         value={rule.op}
         onValueChange={(v) => onChange({ op: v as WebhookOp })}
         disabled={disabled}
-      >
-        {/* Full width on a phone so a rule is [field] / [op] / [value] rather
-            than three clipped fragments (C 63). */}
-        <SelectTrigger className="w-full sm:w-36 min-h-11 sm:min-h-0 text-[16px] md:text-xs">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {WEBHOOK_OPS.map((op) => (
-            <SelectItem key={op} value={op}>
-              {opLabels[op]}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+        triggerProps={{ className: "w-full sm:w-36 min-h-11 sm:min-h-0 text-[16px] md:text-xs" }}
+      />
       <input
         type="text"
         value={rule.value}

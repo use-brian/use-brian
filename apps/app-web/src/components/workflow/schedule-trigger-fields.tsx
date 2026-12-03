@@ -31,13 +31,7 @@ import type {
   ScheduleConfig,
   WorkflowTrigger,
 } from "@/lib/api/workflow";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
+import { StaticLabelSelect } from "./static-label-select";
 import {
   SearchableSelect,
   type SearchableSelectItem,
@@ -127,7 +121,7 @@ export function ScheduleTriggerFields({ trigger, onChange, disabled }: Props) {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <div className="flex flex-col gap-1.5">
           <FieldLabel label={b.scheduleType} />
-          <Select
+          <StaticLabelSelect
             value={s.type}
             onValueChange={(v) => {
               if (v) setSchedule(defaultScheduleOf(v as ScheduleConfig["type"]));
@@ -140,18 +134,8 @@ export function ScheduleTriggerFields({ trigger, onChange, disabled }: Props) {
               once: b.scheduleTypeOnce,
               cron: b.scheduleTypeCron,
             }}
-          >
-            <SelectTrigger size="sm" className={SELECT_CLS}>
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="daily">{b.scheduleTypeDaily}</SelectItem>
-              <SelectItem value="weekly">{b.scheduleTypeWeekly}</SelectItem>
-              <SelectItem value="monthly">{b.scheduleTypeMonthly}</SelectItem>
-              <SelectItem value="once">{b.scheduleTypeOnce}</SelectItem>
-              <SelectItem value="cron">{b.scheduleTypeCron}</SelectItem>
-            </SelectContent>
-          </Select>
+            triggerProps={{ size: "sm", className: SELECT_CLS }}
+          />
         </div>
 
         {s.type === "weekly" && (
@@ -321,7 +305,7 @@ export function ScheduleTriggerFields({ trigger, onChange, disabled }: Props) {
                 label={b.scheduleModeLabel}
                 hint={b.scheduleModeHint}
               />
-              <Select
+              <StaticLabelSelect
                 value={trigger.mode ?? "local"}
                 onValueChange={(v) => {
                   if (v) onChange({ ...trigger, mode: v as "local" | "user" });
@@ -331,15 +315,8 @@ export function ScheduleTriggerFields({ trigger, onChange, disabled }: Props) {
                   local: b.scheduleModeLocal,
                   user: b.scheduleModeUser,
                 }}
-              >
-                <SelectTrigger size="sm" className={SELECT_CLS}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="local">{b.scheduleModeLocal}</SelectItem>
-                  <SelectItem value="user">{b.scheduleModeUser}</SelectItem>
-                </SelectContent>
-              </Select>
+                triggerProps={{ size: "sm", className: SELECT_CLS }}
+              />
             </div>
 
             {/* Delivery channel — type-only sugar; the server resolves the
@@ -350,7 +327,7 @@ export function ScheduleTriggerFields({ trigger, onChange, disabled }: Props) {
                 label={b.scheduleDeliveryLabel}
                 hint={b.scheduleDeliveryHint}
               />
-              <Select
+              <StaticLabelSelect
                 value={trigger.delivery?.channel ?? "none"}
                 onValueChange={(v) => {
                   if (!v) return;
@@ -373,22 +350,8 @@ export function ScheduleTriggerFields({ trigger, onChange, disabled }: Props) {
                   feishu: b.deliverChannelFeishu,
                   whatsapp: b.deliverChannelWhatsApp,
                 }}
-              >
-                <SelectTrigger size="sm" className={SELECT_CLS}>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">{b.scheduleDeliveryNone}</SelectItem>
-                  <SelectItem value="telegram">
-                    {b.deliverChannelTelegram}
-                  </SelectItem>
-                  <SelectItem value="slack">{b.deliverChannelSlack}</SelectItem>
-                  <SelectItem value="feishu">{b.deliverChannelFeishu}</SelectItem>
-                  <SelectItem value="whatsapp">
-                    {b.deliverChannelWhatsApp}
-                  </SelectItem>
-                </SelectContent>
-              </Select>
+                triggerProps={{ size: "sm", className: SELECT_CLS }}
+              />
             </div>
           </div>
 
