@@ -41,6 +41,8 @@ export type BoundTelegramHistorySelection = {
 export type TurnRunPreparationInput = TurnRunFrame & {
   /** With discovery, only the current-turn reads eligible on this surface enter the initial roster. */
   contextDiscovery?: (signal: AbortSignal) => Promise<DiscoveredTurnFrame>
+  /** Offer the ordinary full preparation as an explicit tool lookup on interactive web chat. */
+  loadAvailableTools?: boolean
   /** Earlier dialogue admitted for this exact conversation and original actor. */
   recentConversation?: () => Promise<readonly Message[]>
   /** Metadata projection for an authorized channel. The full execution roster is admitted afresh. */

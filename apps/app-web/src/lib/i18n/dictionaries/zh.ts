@@ -2089,6 +2089,7 @@ export const zh: Dictionary = {
     },
     toolNarration: {
       generic: "正在執行 {name}",
+      loadAvailableTools: "正在載入可用工具",
       readChatHistory: "正在查看聊天記錄",
       working: "處理中…",
       renderView: "正在起草檢視",

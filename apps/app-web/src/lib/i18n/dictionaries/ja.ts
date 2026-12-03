@@ -2095,6 +2095,7 @@ export const ja: Dictionary = {
     },
     toolNarration: {
       generic: "{name} を実行中",
+      loadAvailableTools: "利用可能なツールを読み込み中",
       readChatHistory: "チャット履歴を確認中",
       working: "処理中…",
       renderView: "ビューを下書き中",

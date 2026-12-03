@@ -319,6 +319,9 @@ export type DiscoveredQueryContext = Pick<QueryLoopOptions,
 export type QueryLoopOptions = {
   /** Host-only frame handoff. Neither the model nor nested tools can install a frame. */
   takeDiscoveredContext?: (proof: { firstAndOnlyCallFailed: boolean }) => DiscoveredQueryContext | undefined
+  /** Owner-bound, parameterless preparation tool offered on this initial frame.
+   * A missing registry entry may request the same preparation without replaying the rejected call. */
+  initialToolLoader?: Tool
   /** Complete host output operation, including admission and physical handoff.
    * When supplied, events go to this operation instead of being yielded.
    * Never inherited by nested loops through ToolContext. */
@@ -1161,6 +1164,10 @@ async function* queryLoopCore(
     // loop step index. Stays empty in Path A (in-memory-only) contexts.
     const pendingAwaitingApprovals: Array<QueryEvent & { type: 'awaiting_approval' }> = []
 
+    const loader = options.takeDiscoveredContext && options.initialToolLoader
+    const initialToolLoader = loader && tools.get(loader.name) === loader ? loader : undefined
+    const preparesContext = (name: string | undefined) => name === CONVERSATION_CONTEXT_TOOL
+      || (initialToolLoader !== undefined && name === initialToolLoader.name)
     const toolExecutor = createToolExecutor({
       tools,
       context,
@@ -1757,7 +1764,7 @@ async function* queryLoopCore(
 
     if (options.takeDiscoveredContext) {
       for (const receipt of allToolResults) {
-        if (receipt.type === 'tool_result' && receipt.name === CONVERSATION_CONTEXT_TOOL
+        if (receipt.type === 'tool_result' && preparesContext(receipt.name)
           && receipt.isError && toolExecutor.isPreExecutionFeedback(receipt)) refusedDiscoveryCalls++
       }
     }
@@ -2031,9 +2038,26 @@ async function* queryLoopCore(
     // The admitted frame still needs a provider round to answer the user.
     const discoveryReceipts = options.takeDiscoveredContext && allToolResults.filter((block): block is Extract<ContentBlock, { type: 'tool_result' }> =>
       block.type === 'tool_result' && response.content.some(call => call.type === 'tool_use' &&
-        call.name === CONVERSATION_CONTEXT_TOOL && call.id === block.toolUseId))
+        preparesContext(call.name) && call.id === block.toolUseId))
+    // Keep the rejected call paired in history. Only the bound preparation
+    // tool runs here. A connector action needs a new call on the admitted frame.
+    if (initialToolLoader && discoveryReceipts && !discoveryReceipts.length
+      && toolExecutor.rejectedUnknownTool && turn + 1 < maxTurns) {
+      context.abortSignal.throwIfAborted()
+      // Use the same executor, loop budget and authority as an explicit load.
+      // This host request has no model-authored call to persist or replay.
+      toolExecutor.addTool(crypto.randomUUID(), initialToolLoader.name, {})
+      for await (const { blocks } of toolExecutor.getRemainingResults()) {
+        for (const block of blocks) if (block.type === 'tool_result') discoveryReceipts.push(block)
+      }
+      if (stallWatchdog?.error) {
+        yield { type: 'error', error: stallWatchdog.error }
+        return
+      }
+      context.abortSignal.throwIfAborted()
+    }
     const discovery = discoveryReceipts?.length ? options.takeDiscoveredContext?.({
-      firstAndOnlyCallFailed: discoveryReceipts[0].isError === true && !options.resumeContext
+      firstAndOnlyCallFailed: discoveryReceipts?.[0]?.isError === true && !options.resumeContext
         && turn === 0 && startedToolCalls === 1 && loopStepIndex === 1,
     }) : undefined
     // Invalid and loop-blocked calls never entered discovery. Let the loop
@@ -2044,8 +2068,8 @@ async function* queryLoopCore(
     // A provider can likewise stop with end_turn after an independent initial
     // read. Feed its paired result back while leaving discovery available.
     const initialToolReceipt = options.takeDiscoveredContext && response.stopReason === 'end_turn'
-      && allToolResults.some(block => block.type === 'tool_result' && response.content.some(call =>
-        call.type === 'tool_use' && call.id === block.toolUseId && tools.has(call.name)))
+      && (discoveryReceipts?.length || allToolResults.some(block => block.type === 'tool_result' && response.content.some(call =>
+        call.type === 'tool_use' && call.id === block.toolUseId && tools.has(call.name))))
     if (!discovery && !initialToolReceipt && (!hasToolUse || response.stopReason !== 'tool_use') && rejectedToolInputs.size === 0) {
       // ── Phase 4b: Worker notification drain ────────────────
       // If background workers are still running, wait for them and

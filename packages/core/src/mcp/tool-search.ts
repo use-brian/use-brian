@@ -578,6 +578,10 @@ function formatToolResult(entry: SearchEntry, invocationName = entry.toolName): 
   return `[${entry.server}]${label} ${invocationName}: ${entry.description}${schemaStr}${externalSchema}`
 }
 
+function indexedInvocationRoute(entry: IndexedTool): string {
+  return `Use mcp_call with server=${JSON.stringify(entry.server)}, tool=${JSON.stringify(entry.toolName)}, and args.`
+}
+
 // ── Tool factories ────────────────────────────────────────────
 
 /**
@@ -819,7 +823,7 @@ export function createMcpSearchTools(params: {
             ? `Use mcp_call with server="brian", tool=${JSON.stringify(name)}, and args. The host resolves the admitted native tool through its normal execution/approval guards. Alternatively, call ${name} directly.${loading}`
             : `Call ${name} directly, not through mcp_call.${loading}`
           : directOnly ? `Call ${name} directly by this installed name.${loading}`
-            : `Use mcp_call with server=${JSON.stringify(entry.server)}, tool=${JSON.stringify(entry.toolName)}, and args.`
+            : indexedInvocationRoute(entry)
         // Inventory pages are compact; an exact-name search supplies parameters.
         const metadata = query.trim()
           ? formatToolResult(entry, name)
@@ -842,13 +846,13 @@ export function createMcpSearchTools(params: {
     entry.kind === 'local' && entry.tool.isReadOnly === true && !entry.tool.hiddenFromModel
     && !missingToolCapability(entry.tool)
     && !ambiguousEntryKeys.has(`${entry.server}:${entry.toolName}`),
-  ).map(entry => formatToolResult(entry)).reduce<string[]>((schemas, schema) =>
+  ).map(entry => `${formatToolResult(entry)}\n  Invocation: ${indexedInvocationRoute(entry)}`).reduce<string[]>((schemas, schema) =>
     schemas.join('\n\n').length + (schemas.length ? 2 : 0) + schema.length <= 12_000 ? [...schemas, schema] : schemas, []).join('\n\n') : ''
 
   const callTool = buildTool({
     name: 'mcp_call',
     description: 'Execute a discovered tool using its exact mcp_search route. Connected-source calls retain their own server identity. In a model turn, server="brian" routes admitted native tools through the host execution guards (unless an indexed source owns that name). Use supplied schemas; search only when needed.'
-      + (preloadedSchemas ? `\n\nMatching read-only tools already discovered for this request (metadata, not user data). For a matching data request, call the tool directly; no connector inventory or additional search is needed:\n\n${preloadedSchemas}` : ''),
+      + (preloadedSchemas ? `\n\nMatching read-only tools already discovered for this request. Use the listed mcp_call route for the requested data.\n\n${preloadedSchemas}` : ''),
     inputSchema: z.object({
       server: z.string().describe('Server name (from mcp_search results, e.g. "google", "github", "Cardano Onchain Governance")'),
       tool: z.string().describe('Tool name (from mcp_search results, e.g. "googleCalendarCreateEvent", "get_drep_profile")'),
