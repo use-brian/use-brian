@@ -10,7 +10,7 @@ vi.mock('pg', async () => {
     end = mock.end
   } } }
 })
-vi.mock('../migration-diagnostics.js', () => ({ MigrationDiagnostics: class {
+vi.mock('../migration-diagnostics.js', async (original) => ({ ...await original<typeof import('../migration-diagnostics.js')>(), MigrationDiagnostics: class {
   start() {} finish() { return 0 } fail() {} async stop() {}
 } }))
 vi.mock('../migration-recovery.js', () => ({ nativePageCompletionRecoverySql: async () => 'SELECT 123 /* recovery */' }))
@@ -23,6 +23,8 @@ beforeEach(() => {
   mock.end.mockResolvedValue(undefined)
   mock.query.mockImplementation(async (sql: string) => {
     if (sql.includes('pg_backend_pid()')) return { rows: [{ pid: 1 }] }
+    if (sql.includes('pg_try_advisory_lock')) return { rows: [{ acquired: true }] }
+    if (sql.includes("to_regclass('public._migrations') IS NOT NULL AS present")) return { rows: [{ present: true }] }
     if (sql === 'SELECT name FROM public._migrations ORDER BY name') return { rows: files.filter(f => f.endsWith('.sql') && !(projectHarnessSuccessorFiles as readonly string[]).includes(f)).map(name => ({ name })) }
     return { rows: [] }
   })
@@ -34,6 +36,7 @@ describe('[COMP:api/harness-migration-upgrade] actual native runner receipt/refu
     const beforeApply = vi.fn()
     mock.query.mockImplementation(async (sql: string) => {
       if (sql === projectHarnessCandidateBoundarySql) throw Error('project_harness_candidate_upgrade_unsupported')
+      if (sql.includes('pg_try_advisory_lock')) return { rows: [{ acquired: true }] }
       return { rows: [{ pid: 1 }] }
     })
     await expect(runMigrations({ databaseUrl: 'synthetic', beforeApply })).rejects.toThrow('project_harness_candidate_upgrade_unsupported')
@@ -67,6 +70,8 @@ describe('[COMP:api/harness-migration-upgrade] actual native runner receipt/refu
     mock.query.mockClear()
     mock.query.mockImplementation(async (sql: string) => {
       if (sql.includes('pg_backend_pid()')) return { rows: [{ pid: 1 }] }
+      if (sql.includes('pg_try_advisory_lock')) return { rows: [{ acquired: true }] }
+      if (sql.includes("to_regclass('public._migrations') IS NOT NULL AS present")) return { rows: [{ present: true }] }
       if (sql === 'SELECT name FROM public._migrations ORDER BY name') return { rows: files.filter(f => f.endsWith('.sql') && f !== projectHarnessSuccessorFiles[1] && f !== projectHarnessSuccessorFiles[2]).map(name => ({ name })) }
       return { rows: [] }
     })

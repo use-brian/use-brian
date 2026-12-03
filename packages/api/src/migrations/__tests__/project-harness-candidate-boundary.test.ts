@@ -57,7 +57,11 @@ describe.sequential('[COMP:api/harness-migration-upgrade] finite unsupported can
   it('refuses incomplete successor receipts', async () => { await check(ledger + `INSERT INTO _migrations VALUES('8337_project_chat_creation_admission.sql')`, true) })
   it('both actual entry points check before mutation; native new files bind their receipts', async () => {
     const native = await readFile(new URL('../../../scripts/migrate.ts', import.meta.url), 'utf8')
-    expect(native.indexOf('await client.query(projectHarnessCandidateBoundarySql)')).toBeLessThan(native.indexOf('CREATE TABLE IF NOT EXISTS public._migrations'))
+    const boundary = native.indexOf('await client.query(projectHarnessCandidateBoundarySql)')
+    expect(boundary).toBeGreaterThan(0)
+    for (const mutation of ['await installFreshBaseline(client, migrationFiles)', 'await client.query(migrationLedgerSql)']) {
+      expect(native.indexOf(mutation)).toBeGreaterThan(boundary)
+    }
     expect(native.indexOf('await client.query(projectHarnessCandidateBoundarySql)')).toBeLessThan(native.indexOf('await nativePageCompletionRecoverySql()'))
     expect(native).toContain('await applyNewMigration(client, file, sql)')
     const embedded = await readFile(new URL('../../../../../apps/api/src/migrate-pglite.ts', import.meta.url), 'utf8')

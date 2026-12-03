@@ -32,14 +32,19 @@ test('[COMP:api/migration-diagnostics] actual migration lock, DDL blocker, timin
   let pending
   try {
     const holderPid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
-    await t.test('a competing runner stays behind the advisory lock, then records one applied file', async () => {
+    await t.test("a waiting runner releases its snapshot for the owner's concurrent index build", async () => {
       const file = '9997_diagnostic_probe.sql'
       await writeFile(join(directory, file), 'BEGIN; CREATE TABLE diagnostic_probe(id integer); COMMIT;')
+      await holder.query('CREATE TABLE diagnostic_index_rows(id integer)')
       await holder.query("SELECT pg_advisory_lock(hashtextextended('use-brian:migrations',0))")
       pending = runMigrations({ databaseUrl: fixture.adminUrl, migrationDirs: [directory] })
       try {
         await until(() => events.some(event => event.event === 'migration_progress' && event.phase === 'migration_lock' && event.blockerPids.includes(holderPid)))
         assert.equal((await holder.query('SELECT count(*)::int AS n FROM _migrations WHERE name=$1', [file])).rows[0].n, 0)
+        await holder.query("SET statement_timeout='5s'")
+        // A partial index waits out older snapshots even on an empty table.
+        await holder.query('CREATE INDEX CONCURRENTLY diagnostic_waiter_index ON diagnostic_index_rows(id) WHERE id IS NOT NULL')
+        await holder.query('RESET statement_timeout')
       } finally { await holder.query("SELECT pg_advisory_unlock(hashtextextended('use-brian:migrations',0))") }
       assert.equal((await pending).appliedCount, 1); pending = undefined
       assert(events.some(event => event.phase === 'migration_lock' && event.status === 'acquired' && event.elapsedMs >= 10_000))

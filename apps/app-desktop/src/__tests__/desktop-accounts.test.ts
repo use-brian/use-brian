@@ -74,6 +74,11 @@ describe("[COMP:app-desktop/desktop-accounts] cookie parsing", () => {
     expect(parseUserCookieValue(JSON.stringify({ id: "u1", name: "x" }))).toBeNull();
   });
 
+  it("keeps a named identity when optional cookie metadata is malformed", () => {
+    const raw = JSON.stringify({ id: "member", name: "Member", email: null, plan: null, avatarUrl: 123 });
+    expect(parseUserCookieValue(raw)).toEqual({ id: "member", name: "Member", email: "" });
+  });
+
   it("backfills name from email when the user cookie has none", () => {
     expect(parseUserCookieValue(JSON.stringify({ id: "u1", email: "u1@x.io" }))).toEqual({
       id: "u1",

@@ -1,6 +1,7 @@
 import type { NextConfig } from "next";
 import { resolve } from "node:path";
 import { existsSync } from "node:fs";
+import { portalContentSecurityPolicy } from "./src/lib/security-headers";
 
 const openRoot = resolve(import.meta.dirname, "../..");
 const platformRoot = resolve(openRoot, "..");
@@ -27,7 +28,7 @@ const config: NextConfig = {
         { key: "X-Frame-Options", value: "DENY" },
         { key: "Referrer-Policy", value: "no-referrer" },
         { key: "X-Content-Type-Options", value: "nosniff" },
-        { key: "Content-Security-Policy", value: "frame-ancestors 'none'; base-uri 'self'; form-action 'self'" },
+        { key: "Content-Security-Policy", value: portalContentSecurityPolicy() },
       ],
     }];
   },

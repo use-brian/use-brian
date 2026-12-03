@@ -981,6 +981,13 @@ function ConnectorAuthSection(props: {
   const t = useT();
   const tc = t.settings.connectors;
   const secretPlaceholder = (label: string) => (props.editing ? tc.keepSecretPlaceholder : label);
+  const authMethods = [
+    { value: "none", label: tc.authTypeNone },
+    { value: "bearer", label: tc.authTypeBearer },
+    { value: "custom_header", label: tc.authTypeCustomHeader },
+    { value: "cloudflare_service_token", label: tc.authTypeCloudflareServiceToken },
+    { value: "oauth", label: tc.authTypeOauth },
+  ] satisfies { value: ConnectorAuthType; label: string }[];
   const errorText =
     props.error === "secretRequired" ? tc.authSecretRequired
     : props.error === "invalidHeaderName" ? tc.authInvalidHeaderName
@@ -988,18 +995,18 @@ function ConnectorAuthSection(props: {
     : null;
   return (
     <div className="space-y-3">
-      <div className="flex items-center gap-3">
-        <span className="text-xs text-muted-foreground shrink-0">{tc.authTypeLabel}</span>
-        <Select items={[{ value: "none", label: tc.authTypeNone }, { value: "bearer", label: tc.authTypeBearer }, { value: "custom_header", label: tc.authTypeCustomHeader }, { value: "cloudflare_service_token", label: tc.authTypeCloudflareServiceToken }, { value: "oauth", label: tc.authTypeOauth }]} value={props.authType} onValueChange={(v) => { if (v) props.onAuthType(v as ConnectorAuthType); }}>
-          <SelectTrigger size="sm" className="text-[16px] md:text-sm">
-            <SelectValue />
+      <div className="flex flex-wrap items-center gap-2 md:gap-3">
+        <span className="text-xs text-muted-foreground">{tc.authTypeLabel}</span>
+        <Select items={authMethods} value={props.authType} onValueChange={(v) => { if (v) props.onAuthType(v); }}>
+          <SelectTrigger size="sm" aria-label={tc.authTypeLabel} className="max-w-full max-md:w-full text-[16px] md:text-sm">
+            <SelectValue className="whitespace-normal" />
           </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="none">{tc.authTypeNone}</SelectItem>
-            <SelectItem value="bearer">{tc.authTypeBearer}</SelectItem>
-            <SelectItem value="custom_header">{tc.authTypeCustomHeader}</SelectItem>
-            <SelectItem value="cloudflare_service_token">{tc.authTypeCloudflareServiceToken}</SelectItem>
-            <SelectItem value="oauth">{tc.authTypeOauth}</SelectItem>
+          <SelectContent align="start" alignItemWithTrigger={false} className="w-max min-w-(--anchor-width) max-w-(--available-width)">
+            {authMethods.map(({ value, label }) => (
+              <SelectItem key={value} value={value}>
+                <span className="whitespace-normal">{label}</span>
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </div>

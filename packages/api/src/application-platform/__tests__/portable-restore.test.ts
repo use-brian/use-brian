@@ -59,8 +59,10 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
   await expect(readReviewedCrmCatalog(owner,{closedPrefixes:{functions:['project_harness_'],tables:['project_harness_']},functions:[],tables:[]}))
    .rejects.toThrow('portable_successor_unknown_catalog_object')
  })
- it('checks every extension receipt inside the authentication snapshot and rolls back refusal',async()=>{
+ it('checks every extension receipt inside the authentication snapshot and rolls back refusal', {timeout: 30_000}, async()=>{
   const {authenticateCrmSuccessor}=await import(new URL('crm-release-catalog.mjs',directory).href)
+  const profile=await import(new URL('installation-authentication-8334.mjs',directory).href)
+  const proof=await profile.currentInstallationAuthenticationSource()
   const catalog=JSON.stringify({routines:null,relations:null,types:null,triggers:null})
   const inventory={sha256:sha(catalog),routines:0,relations:0,types:0,triggers:0}
   const scope={functions:[],tables:[],types:[],triggers:[]}
@@ -69,12 +71,12 @@ describe('[COMP:api/portable-restore] reviewed harness extension',()=>{
    const queries:string[]=[]
    const owner={getTransactionStatus:()=>'I',async query(sql:string,args?:string[][]){
     queries.push(sql)
-    if(sql.includes('SELECT name FROM public._migrations'))return{rows:args![0].filter(name=>name!==missing).map(name=>({name}))}
-    if(sql==='reviewed proof')return{rows:[{witness_current:true,functions:1,local_digest:'a'.repeat(64)}]}
+    if(sql.startsWith('SELECT name FROM public._migrations'))return{rows:args![0].filter(name=>name!==missing).map(name=>({name}))}
+    if(sql.includes('CREATE FUNCTION pg_temp.a8314_publication_ordered_catalog'))return{rows:[{witness_current:true,functions:1,local_digest:'a'.repeat(64)}]}
     if(sql.includes('WITH runtime AS'))return{rows:[{catalog}]}
     return{rows:[]}
    }}
-   const attempt=authenticateCrmSuccessor(owner,{sql:'reviewed proof',cleanup:'reviewed cleanup',functions:1,sourceDigest:'proof',
+   const attempt=authenticateCrmSuccessor(owner,{sql:proof.sql,cleanup:proof.cleanup,functions:1,sourceDigest:'proof',
     crmScope:scope,crmInventory:inventory,portableSuccessor:{scope,inventory,migrations}})
    if(missing){await expect(attempt).rejects.toThrow('portable_successor_migration_tail_missing');expect(queries.at(-1)).toBe('ROLLBACK')}
    else{await expect(attempt).resolves.toMatchObject({witnessCurrent:true});expect(queries.at(-1)).toBe('COMMIT')}
@@ -271,12 +273,13 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   })])
   expect(roster.triggers[`workflows.${name}`]).toMatchObject({class:'suspended:derived-effect',events:['update']})
  })
- it('binds both recent dialogue releases and advances the current roster', { timeout: pairedProfileTimeout }, async()=>{
+ it('binds both recent dialogue releases and the department owner-edge successor', { timeout: pairedProfileTimeout }, async()=>{
   const {migration:predecessor}=await import(new URL('installation-authentication-8366.mjs',directory).href)
   const privateHead='8367_private_transcript_recent_window.sql',nativeHead='8368_recent_native_dialogue.sql'
   const releases=await import(new URL('installation-release.mjs',directory).href)
-  const [privateSource,nativeSource,roster,classification]=await Promise.all([
-   releases.currentReleaseSource(privateHead),releases.currentReleaseSource(nativeHead),
+  const cascadeHead='8369_department_owner_edge_cascade.sql'
+  const [privateSource,nativeSource,cascadeSource,roster,classification]=await Promise.all([
+   releases.currentReleaseSource(privateHead),releases.currentReleaseSource(nativeHead), releases.currentReleaseSource(cascadeHead),
    restore.loadPortableRoster(),builder.currentHeadClassification(),
   ])
   expect(privateSource.portableSuccessor.migrations.slice(-2)).toEqual([predecessor,privateHead])
@@ -287,8 +290,12 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    ['capture_private_transcript','read_private_legacy_history','read_private_session_display'],
    ['capture_recent_native_dialogue','recent_native_dialogue_content'],
   ].map(functions=>({scope:{functions,tables:[],types:[],triggers:[]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/)})))
-  expect(roster.inventory).toMatchObject({ledgerCount:844,ledgerHead:nativeHead})
-  expect(classification.ledgerCount).toBe(844)
+  expect(cascadeSource.portableSuccessor.migrations).toEqual([...nativeSource.portableSuccessor.migrations,cascadeHead])
+  expect(cascadeSource.additionalCatalogs).toEqual([...nativeSource.additionalCatalogs,expect.objectContaining({
+   scope:{functions:['guard_department_owner_edge'],tables:[],types:[],triggers:['department_edges_owner_guard']},
+  })])
+  expect(roster.inventory).toMatchObject({ledgerCount:845,ledgerHead:cascadeHead})
+  expect(classification.ledgerCount).toBe(845)
  })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()

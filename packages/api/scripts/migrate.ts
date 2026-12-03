@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import dotenv from 'dotenv'
 import pg from 'pg'
+import { installFreshBaseline, migrationLedgerSql } from './fresh-baseline.js'
 import { orderMigrationFiles } from './migration-order.js'
 import { findAppliedMigrationRenames } from '../src/migrations/renames.js'
 import { nativePageCompletionRecoverySql } from './migration-recovery.js'
@@ -12,7 +13,8 @@ import { atomicMigrationSql, isNewMigration, withoutOuterTransaction } from '../
 import { concurrentIndexMigration, readConcurrentIndex, verifyConcurrentIndex } from '../src/migrations/concurrent-index.js'
 import { projectHarnessCandidateBoundarySql } from '../src/migrations/project-harness-candidate-boundary.js'
 import { performance } from 'node:perf_hooks'
-import { MigrationDiagnostics } from './migration-diagnostics.js'
+import { setTimeout as delay } from 'node:timers/promises'
+import { MigrationDiagnostics, migrationLockKeySql } from './migration-diagnostics.js'
 
 export type MigrationOptions = {
   databaseUrl: string
@@ -42,17 +44,57 @@ export async function runMigrations({ databaseUrl, migrationDirs = [], beforeApp
     // Session-scoped: migration files commit independently. Serialize before
     // reading the ledger so another runner cannot retain a stale applied set.
     diagnostics.start('migration_lock')
-    await client.query("SELECT pg_advisory_lock(hashtextextended('use-brian:migrations', 0))")
+    // A blocking SELECT holds a snapshot while waiting. A concurrent index
+    // build by the lock holder would then need the waiter's snapshot to end.
+    // Autocommit each probe and wait outside PostgreSQL between attempts.
+    for (;;) {
+      const { rows } = await client.query<{ acquired: boolean }>(
+        `SELECT pg_catalog.pg_try_advisory_lock(${migrationLockKeySql}) AS acquired`,
+      )
+      if (rows[0].acquired) break
+      await delay(250)
+    }
     lockWaitMs = diagnostics.finish('acquired')
     diagnostics.start('ledger')
-    // Create migrations tracking table if it doesn't exist
     await client.query(projectHarnessCandidateBoundarySql)
-    await client.query(`
-      CREATE TABLE IF NOT EXISTS public._migrations (
-        name TEXT PRIMARY KEY,
-        applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
-      )
-    `)
+    diagnostics.finish()
+    diagnostics.start('prepare')
+    // Migration source dirs. The open submodule's own migrations dir is always
+    // included; the platform injects its closed overlay dir(s) via
+    // MIGRATION_DIRS. All dirs' files are merged into a single name-sorted
+    // sequence below — never applied dir-by-dir. Local/standalone boot leaves
+    // MIGRATION_DIRS unset → open-only. The open runner never imports a closed
+    // path; the overlay dir is supplied as config (oss-local-brain-wedge.md §10).
+    const openDir = join(import.meta.dirname, '..', 'migrations')
+    const extraDirs = migrationDirs.map((dir) => resolve(dir))
+    const dirs = [openDir, ...extraDirs]
+
+    // Edition signal for OSS-only migrations. The hosted tier injects its closed
+    // overlay dir(s) via MIGRATION_DIRS; OSS/standalone leaves it unset. A
+    // migration whose table is owned by the closed overlay in hosted but must be
+    // created for OSS guards its body on `current_setting('app.migration_edition')`
+    // — see 280_oss_connectors.sql. Session-level (is_local=false) so it persists
+    // across every file on this one migrate connection. Unset second arg → the
+    // migration treats it as not-oss and no-ops, which is the safe default.
+    const migrationEdition = extraDirs.length > 0 ? 'hosted' : 'oss'
+    await client.query(`SELECT set_config('app.migration_edition', $1, false)`, [migrationEdition])
+
+    // Merge every dir's files into ONE global name-sorted sequence before
+    // applying. Applying dir-by-dir breaks a fresh hosted bootstrap: an open
+    // post-baseline migration can ALTER a table the overlay baseline creates
+    // (e.g. 285 vs 000_overlay_v1). Filenames are globally unique across dirs
+    // by convention; orderMigrationFiles enforces that and sorts.
+    const migrationFiles = orderMigrationFiles(
+      await Promise.all(
+        dirs.map(async (dir) => ({ dir, files: await readdir(dir) })),
+      ),
+    )
+    diagnostics.finish()
+
+    diagnostics.start('ledger')
+    const covered = !beforeApply && migrationEdition === 'oss' ? await installFreshBaseline(client, migrationFiles) : 0
+    if (covered) console.log(`[migration] baseline through=${migrationFiles[covered - 1].file} covered=${covered}`)
+    else await client.query(migrationLedgerSql)
     diagnostics.finish()
 
     // Historical SQL may have committed before its separate ledger insertion.
@@ -80,42 +122,10 @@ export async function runMigrations({ databaseUrl, migrationDirs = [], beforeApp
       console.log(`  alias: ${previousName} -> ${currentName}`)
     }
     diagnostics.finish()
-    diagnostics.start('prepare')
 
-    // Migration source dirs. The open submodule's own migrations dir is always
-    // included; the platform injects its closed overlay dir(s) via
-    // MIGRATION_DIRS. All dirs' files are merged into a single name-sorted
-    // sequence below — never applied dir-by-dir. Local/standalone boot leaves
-    // MIGRATION_DIRS unset → open-only. The open runner never imports a closed
-    // path; the overlay dir is supplied as config (oss-local-brain-wedge.md §10).
-    const openDir = join(import.meta.dirname, '..', 'migrations')
-    const extraDirs = migrationDirs.map((dir) => resolve(dir))
-    const dirs = [openDir, ...extraDirs]
-
-    // Edition signal for OSS-only migrations. The hosted tier injects its closed
-    // overlay dir(s) via MIGRATION_DIRS; OSS/standalone leaves it unset. A
-    // migration whose table is owned by the closed overlay in hosted but must be
-    // created for OSS guards its body on `current_setting('app.migration_edition')`
-    // — see 280_oss_connectors.sql. Session-level (is_local=false) so it persists
-    // across every file on this one migrate connection. Unset second arg → the
-    // migration treats it as not-oss and no-ops, which is the safe default.
-    const migrationEdition = extraDirs.length > 0 ? 'hosted' : 'oss'
-    await client.query(`SELECT set_config('app.migration_edition', $1, false)`, [migrationEdition])
-
-    // Merge every dir's files into ONE global name-sorted sequence before
-    // applying. Applying dir-by-dir breaks a fresh hosted bootstrap: an open
-    // post-baseline migration can ALTER a table the overlay baseline creates
-    // (e.g. 285 vs 000_overlay_v1). Filenames are globally unique across dirs
-    // by convention; orderMigrationFiles enforces that and sorts.
-    const ordered = orderMigrationFiles(
-      await Promise.all(
-        dirs.map(async (dir) => ({ dir, files: await readdir(dir) })),
-      ),
-    )
-    diagnostics.finish()
-
-    let count = 0
+    let count = covered
     let skipped = 0
+    const ordered = migrationFiles.slice(covered)
     for (const { dir, file } of ordered) {
       if (appliedSet.has(file)) {
         skipped++

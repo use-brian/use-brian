@@ -14,7 +14,7 @@ describe('[COMP:ci/execution-topology] historical coverage selection', () => {
       'packages/api/src/context-scope/policy.ts', 'packages/api/src/application-platform/fixture.ts',
       'apps/api/src/__tests__/session-schema.integration.test.ts', 'scripts/crm/local-fixture.mjs',
       'scripts/testing/ci-scope.mjs', '.github/workflows/ci.yml', 'pnpm-lock.yaml', 'packages/core/package.json',
-      'tsconfig.json', 'apps/api/tsconfig.build.json']) {
+      'scripts/__tests__/fresh-baseline.integration.test.mjs', 'tsconfig.json', 'apps/api/tsconfig.build.json']) {
       assert.equal(needsHistoricalTests([path]), true, path)
     }
     assert.equal(needsHistoricalTests(['apps/app-web/src/editor.tsx', 'docs/example.md']), false)

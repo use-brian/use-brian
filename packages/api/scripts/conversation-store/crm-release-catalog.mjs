@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { tsImport } from 'tsx/esm/api'
 
 const crmMigrationPins = {
   '8319_crm_summary_policy_facts.sql': '921efbf857facc7957429d856e44accc096684142199399f58e7e337838f344f',
@@ -133,11 +134,16 @@ export async function authenticateCrmSuccessor(owner, source) {
       [Object.keys(crmMigrationPins)])).rows.map(row=>row.name)
     if (JSON.stringify(installed)!==JSON.stringify(Object.keys(crmMigrationPins)))
       throw Error('crm_installation_migration_tail_missing')
-    const preceding = await owner.query(source.sql)
+    // The historical snapshots aggregate some reviewed objects by local OID.
+    // Render those expected arrays in the destination's original aggregate
+    // order, including when a logical baseline allocated objects differently.
+    const { publicationCatalogVerificationSql } = await tsImport('../../src/migrations/publication-catalog-ordering-execution.js', import.meta.url)
+    const verification = publicationCatalogVerificationSql(source)
+    const preceding = await owner.query(verification.sql)
     const row = (Array.isArray(preceding) ? preceding.at(-1) : preceding)?.rows?.[0]
     if (!row?.witness_current || row.functions!==source.functions || !/^[a-f0-9]{64}$/.test(row.local_digest))
       throw Error('installation_authentication_receipt_malformed')
-    await owner.query(source.cleanup)
+    await owner.query(verification.cleanup)
     await owner.query('SET LOCAL search_path=pg_catalog,public')
     const actual = await readReviewedCrmCatalog(owner, source.crmScope)
     const { scopeSha256, ...expected } = source.crmInventory

@@ -8,6 +8,7 @@ import { compareChangedPaths } from './git-changes.mjs'
 // [COMP:ci/execution-topology] Unknown comparison inputs select more coverage.
 export function needsHistoricalTests(paths) {
   return paths.some(path => /^(packages\/api\/(migrations|scripts|src\/(db|migrations|context-scope|workspace-access|security|application-platform))\/|apps\/api\/|scripts\/(crm|testing|test-department-isolation)|packages\/shared\/src\/department-isolation|\.github\/workflows\/)/.test(path)
+    || path === 'scripts/__tests__/fresh-baseline.integration.test.mjs'
     || /(^|\/)(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|turbo\.json|tsconfig(?:\.[\w-]+)?\.json)$/.test(path))
 }
 

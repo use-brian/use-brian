@@ -493,6 +493,23 @@ if (process.argv.includes("--usebrian-bundled")) {
     else if (result.kind === "unauthenticated") cache = null;
     return result;
   };
+  // Older builds could persist a verified token pair without its nullable profile.
+  // Recover from the selected deployment without blocking offline startup.
+  let recoveringUser = false;
+  const recoverStoredUser = async () => {
+    if (recoveringUser || !cache?.refreshToken || cache.user?.id) return;
+    recoveringUser = true;
+    try {
+      const result = await bridge.refreshTokens();
+      if (result.kind === "ok" && result.tokens.user?.id) {
+        for (const callback of sessionRestoredListeners) callback();
+      }
+    } catch { /* Main retains saved credentials after transport failures. */ }
+    finally { recoveringUser = false; }
+  };
+  document.addEventListener("DOMContentLoaded", recoverStoredUser);
+  window.addEventListener("online", recoverStoredUser);
+  window.addEventListener("focus", recoverStoredUser);
   bridge.setTokens = (tokens) => {
     // Update the local cache first (so a subsequent sync getAccessToken sees the
     // rotated token immediately), then persist to safeStorage via main.

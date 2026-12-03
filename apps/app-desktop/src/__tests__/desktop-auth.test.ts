@@ -264,6 +264,24 @@ describe("[COMP:app-desktop/desktop-auth] exchangeCode", () => {
     expect(JSON.parse(init.body)).toEqual({ code: "code1", verifier: "verifier1" });
   });
 
+  it.each([
+    { id: "member", name: null, email: "member@example.test" },
+    { id: "member", name: "Member", email: null },
+    { id: "member", name: null, email: null },
+  ])("carries the admitted ID through PKCE exchange and refresh with optional profile fields", async (profile) => {
+    const response = { ...session, user: profile };
+    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => response });
+    const user = { ...profile, name: profile.name ?? "", email: profile.email ?? "" };
+    expect((await exchangeCode("https://api.example.test", "code", "verifier", fetch)).user).toEqual(user);
+    expect((await refreshSession("https://api.example.test", "refresh", fetch))?.user).toEqual(user);
+  });
+
+  it.each(["", "   ", 42])("rejects a present profile with an invalid ID %j", async id => {
+    const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ ...session, user: { id, name: null, email: null } }) });
+    await expect(exchangeCode("https://api.example.test", "code", "verifier", fetch)).rejects.toThrow();
+    await expect(refreshSession("https://api.example.test", "refresh", fetch)).rejects.toThrow();
+  });
+
   it("throws on a non-OK response", async () => {
     const fetchImpl = vi.fn().mockResolvedValue({ ok: false, status: 400, json: async () => ({}) });
     await expect(exchangeCode("https://api.usebrian.ai", "c", "v", fetchImpl)).rejects.toThrow(/400/);

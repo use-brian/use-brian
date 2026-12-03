@@ -14,6 +14,9 @@
  * Adding an official connector: add a case in ConnectorIcon() only.
  */
 
+import Image from "next/image";
+import googleCalendarIcon from "../../../public/connectors/google-calendar.svg";
+
 function TelegramIcon() {
   return (
     <svg
@@ -62,8 +65,7 @@ function GoogleCalendarIcon() {
   // Official artwork, bundled locally so consent UI never depends on a remote image.
   // Source: https://www.gstatic.com/images/branding/productlogos/calendar_2026/v2/web/192px.svg
   return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img src="/connectors/google-calendar.svg" alt="" width={18} height={18} />
+    <Image src={googleCalendarIcon} alt="" width={18} height={18} unoptimized />
   );
 }
 

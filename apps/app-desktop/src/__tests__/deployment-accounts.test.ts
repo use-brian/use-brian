@@ -16,14 +16,50 @@ const tokens = (id: string, refreshToken = "refresh"): StoredTokens => ({
     avatarUrl: "https://cdn.example/avatar.png",
   },
 });
-function setup(available = true) {
-  let disk: Buffer = Buffer.alloc(0);
+function setup(available = true, legacy?: unknown) {
+  let disk: Buffer = legacy === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(legacy)).reverse();
   const cipher = { isAvailable: () => available, encryptString: (text: string) => Buffer.from(text).reverse(), decryptString: (blob: Buffer) => Buffer.from(blob).reverse().toString() };
   const store = new DeploymentAccounts(cipher, () => disk, (blob) => { disk = blob; });
   return { store, bytes: () => disk, reopen: () => new DeploymentAccounts(cipher, () => disk, (blob) => { disk = blob; }) };
 }
 
 describe("[COMP:app-desktop/deployment-accounts] saved sessions", () => {
+  it("recovers a token-only row on verified rotation without duplicating or switching accounts", () => {
+    const { store, reopen } = setup();
+    const old = { ...tokens("member"), user: undefined };
+    const recovered = { ...tokens("member", "new"), user: { id: "member", name: "", email: "" } };
+    expect(store.put(local, old)).toBe(true);
+    expect(store.put(cloud, tokens("elsewhere"))).toBe(true);
+    expect(store.rotate(local, { ...old, refreshToken: "stale" }, recovered)).toBeNull();
+    expect(store.current(local)?.user).toBeUndefined();
+    expect(store.rotate(local, old, recovered)).toEqual(recovered);
+    expect(reopen().current(local)?.user).toEqual(recovered.user);
+    expect(reopen().rows(local).map(row => row.id)).toEqual(["elsewhere", "member"]);
+    expect(store.rotate(local, recovered, tokens("other"))).toBeNull();
+    expect(store.current(local)?.user).toEqual(recovered.user);
+  });
+
+  it("isolates blank legacy IDs until their own refresh supplies a verified ID", () => {
+    const unnamed = tokens("  ", "first");
+    const anonymous = { ...tokens("second", "second"), user: undefined };
+    const known = tokens("healthy", "third");
+    const targetKey = deploymentKey(local);
+    const oldKey = JSON.stringify([targetKey, "  "]);
+    const { store, reopen } = setup(true, { version: 1, entries: [unnamed, anonymous, known].map(tokens => ({ target: local, tokens })),
+      active: { [targetKey]: oldKey }, order: [oldKey] });
+    const old = store.current(local)!;
+    expect(old.user).toBeUndefined();
+    expect(store.rows(local).map(row => row.id)).toEqual(["", "", "healthy"]);
+    const pending = { ...anonymous, refreshToken: "still-unidentified" };
+    const rotated = store.rotate(local, old, pending)!;
+    expect(rotated.legacyDirectoryId).toBe("  ");
+    expect(reopen().rows(local)).toHaveLength(3);
+    expect(reopen().current(local)?.refreshToken).toBe("still-unidentified");
+    expect(store.rotate(local, rotated, tokens("recovered", "fourth"))?.user?.id).toBe("recovered");
+    expect(reopen().rows(local).map(row => row.id)).toEqual(["recovered", "", "healthy"]);
+    expect(store.find(deploymentAccountKey({ target: local, tokens: anonymous }))?.tokens.refreshToken).toBe("second");
+  });
+
   it("keeps matching user IDs on different deployments separate and never lists tokens", () => {
     const { store, bytes } = setup();
     expect(store.put(cloud, tokens("same", "cloud-secret"))).toBe(true);

@@ -256,18 +256,29 @@ export function parseLoopbackCallback(
 
 // ── Token exchange ─────────────────────────────────────────────
 
+// Server-issued identity is independent of optional account presentation fields.
+export const desktopUserSchema = z.object({
+  id: z.string().min(1).refine(id => id === id.trim()),
+  name: z.string().nullable().transform(value => value ?? ""),
+  email: z.string().nullable().transform(value => value ?? ""),
+  avatarUrl: z.string().nullable().optional(),
+  plan: z.string().optional(),
+});
+
+const desktopSessionSchema = z.object({
+  accessToken: z.string().min(1),
+  refreshToken: z.string().min(1),
+  accessTokenExpiresIn: z.number().finite(),
+  refreshTokenExpiresIn: z.number().finite(),
+  user: desktopUserSchema.optional(),
+});
+
 export interface DesktopSession {
   readonly accessToken: string;
   readonly refreshToken: string;
   readonly accessTokenExpiresIn: number;
   readonly refreshTokenExpiresIn: number;
-  readonly user?: {
-    id: string;
-    name: string;
-    email: string;
-    avatarUrl?: string | null;
-    plan?: string;
-  };
+  readonly user?: z.output<typeof desktopUserSchema>;
 }
 
 type FetchLike = (input: string, init: {
@@ -311,7 +322,7 @@ export async function exchangeCode(
   if (!res.ok) {
     throw new Error(`Desktop exchange failed (HTTP ${res.status})`);
   }
-  return (await res.json()) as DesktopSession;
+  return desktopSessionSchema.parse(await res.json());
 }
 
 /** Import only newly-issued cookies from the owner-authorized app response. */
@@ -327,21 +338,8 @@ function localCookieSession(response: LocalSessionResponse, requireUser: boolean
   const userValue = value("user");
   if (userValue) {
     try {
-      const parsed = JSON.parse(decodeURIComponent(userValue));
-      if (typeof parsed.id === "string" && parsed.id && typeof parsed.name === "string" &&
-          (typeof parsed.email === "string" || parsed.email === null)) {
-        user = {
-          id: parsed.id,
-          name: parsed.name,
-          email: parsed.email ?? "",
-          ...(
-            typeof parsed.avatarUrl === "string" || parsed.avatarUrl === null
-              ? { avatarUrl: parsed.avatarUrl }
-              : {}
-          ),
-        };
-      }
-    } catch { /* An incomplete mint must never adopt old jar data. */ }
+      user = desktopUserSchema.parse(JSON.parse(decodeURIComponent(userValue)));
+    } catch { throw new Error("Local desktop session issued an invalid owner identity"); }
   }
   if (requireUser && !user) throw new Error("Local desktop session did not issue an owner identity");
   return { accessToken, refreshToken, user,
@@ -473,7 +471,7 @@ export async function refreshSession(
   if (!res.ok) {
     throw new Error(`Session refresh failed (HTTP ${res.status})`);
   }
-  return (await res.json()) as DesktopSession;
+  return desktopSessionSchema.parse(await res.json());
 }
 
 // ── Cookie specs ───────────────────────────────────────────────
