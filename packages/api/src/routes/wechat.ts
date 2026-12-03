@@ -52,11 +52,6 @@ import type { IncomingMessage } from '@use-brian/channels'
 import { z } from 'zod'
 import { parseFileContent } from '@use-brian/core/files/parsers.js'
 import type { ContentBlock } from '@use-brian/agent-runtime/providers/types.js'
-import type { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
-import type { MemoryStore } from '@use-brian/core/memory/types.js'
-import type { UsageStore } from '@use-brian/agent-runtime/billing/cost-tracker.js'
-import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
-import type { LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { findAssistantById } from '../db/users.js'
 import { withChatLock } from '../db/chat-lock.js'
@@ -72,7 +67,7 @@ import {
 import { resolveRoutingForSurface, getChannelForWebhook } from '../db/channels-store.js'
 import type { ChannelIntegrationStore, ChannelIntegrationConfig, WechatCredentials } from '../db/channel-integrations.js'
 import { upsertWechatContextToken, getWechatContextToken } from '../db/wechat-context-tokens.js'
-import type { ConnectorStore } from '../db/connector-store.js'
+import { channelModelServices, channelStoreServices, type ChannelModelServices, type ChannelStoreServices } from './channel-turn-services.js'
 import { processChannelMessage } from './channel-pipeline.js'
 import { channelConfirmations, confirmationMessage, type ChannelInteractionScope } from './channel-interactions.js'
 import { channelUserErrorText } from './_channel-error-text.js'
@@ -85,7 +80,7 @@ import { query } from '../db/client.js'
 import { sanitize as sanitizeAnalytics } from '@use-brian/core/analytics/logger.js'
 import { sendRouteFailure } from './route-failure.js'
 
-export type WechatRouteOptions = {
+export type WechatRouteOptions = ChannelModelServices & ChannelStoreServices & {
   questionStore?: ChannelQuestionStore
   /** Servable background-lane model, resolved at boot; forwarded to the
    * channel pipeline so its background calls work without a Google key. */
@@ -93,16 +88,7 @@ export type WechatRouteOptions = {
   decisionRuntime?: import('@use-brian/core/decisions/hydra.js').DecisionExecutionPort
   /** Shared secret the connector presents on every call (WECHAT_CONNECTOR_SECRET). */
   connectorSecret: string
-  provider: LLMProvider
-  configuredProviders?: import('@use-brian/shared/model-registry').ProviderAvailability
-  resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
-  /** Live watch feed (live-work.md §5.2) — threaded by hand at every mount; see ChannelPipelineParams. */
-  publishSessionEvent?: import('../session-event-port.js').PublishSessionEvent
-  systemPrompt: string
   tools: Map<string, Tool>
-  memoryStore: MemoryStore
-  usageStore?: UsageStore
-  checkCreditBudget?: import('./route-helpers.js').CreditBudgetGate
   integrationStore: ChannelIntegrationStore
   /**
    * Canonical identity bindings (migration 743). Absent ⇒ no WeChat turn runs
@@ -111,32 +97,11 @@ export type WechatRouteOptions = {
   identityStore?: ChannelIdentityBindingStore
   /** Retained for mount compatibility; WeChat no longer creates shadow users. */
   channelUserStore?: ChannelUserStore
-  workerManager?: import('@use-brian/core/workers/worker.js').WorkerManager
-  connectorStore?: ConnectorStore
-  mcpSettingsStore?: McpSettingsStore
-  assistantConnectorStore?: import('../db/assistant-connector-store.js').AssistantConnectorStore
-  connectorGrantStore?: import('../db/connector-grant-store.js').ConnectorGrantStore
-  connectorInstanceStore?: import('../db/connector-instance-store.js').ConnectorInstanceStore
-  knowledgeStore?: import('@use-brian/core/knowledge/types.js').KnowledgeStoreInterface
-  knowledgeCaptureRuleStore?: import('../knowledge/capture-rules.js').KnowledgeCaptureRuleStore
-  gdriveFilesStore?: import('@use-brian/core/tools/base/gdrive-files.js').GDriveFilesStore
-  workspaceFilesStore?: import('@use-brian/core/workspace-files/types.js').WorkspaceFilesStore
   /** Transient upload cache (`file_cache`). When present, inbound images are
    *  cached so the turn carries a promotable `<attached_file id="…">` tag
    *  (save-on-request — see routes/channel-file-cache.ts). Absent ⇒ images
    *  ride content blocks with no reference, as before. */
   fileStore?: import('@use-brian/core/files/types.js').FileStore
-  artifactPromoter?: import('../files/artifact-promote.js').ArtifactPromoter | null
-  analytics?: AnalyticsLogger
-  skillStore?: import('../db/skill-store.js').SkillStore
-  workflowStore?: import('@use-brian/core/workflow/types.js').WorkflowStore
-  workspaceSkillStore?: import('../db/skill-store.js').WorkspaceSkillStore
-  workspaceSkillEnablementStore?: import('../db/workspace-skill-enablement-store.js').WorkspaceSkillEnablementStore
-  workspaceSkillFilesStore?: import('../db/workspace-skill-files-store.js').WorkspaceSkillFilesStore
-  episodicStore?: import('@use-brian/core/memory/episodic-types.js').EpisodicStore
-  sessionStateStore?: import('@use-brian/core/memory/session-state-types.js').SessionStateStore
-  crmEmailDraftStore?: import('@use-brian/core/crm/email-drafts.js').CrmEmailDraftStore
-  capabilityStore: import('@use-brian/core/authorization/types.js').CapabilityStore
   archiveMedia?: ChatArchiveLiveMedia
 }
 
@@ -864,36 +829,9 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
       modelAlias: routing.modelAlias,
       adaptiveResearchEnabled: true,
       abortController,
-      provider: options.provider,
-      configuredProviders: options.configuredProviders,
-      resolveWorkspaceCustomLlm: options.resolveWorkspaceCustomLlm,
-      publishSessionEvent: options.publishSessionEvent,
-      systemPrompt: options.systemPrompt,
+      ...channelModelServices(options),
       tools: options.tools,
-      memoryStore: options.memoryStore,
-      usageStore: options.usageStore,
-      checkCreditBudget: options.checkCreditBudget,
-      analytics: options.analytics,
-      connectorStore: options.connectorStore,
-      mcpSettingsStore: options.mcpSettingsStore,
-      assistantConnectorStore: options.assistantConnectorStore,
-      connectorGrantStore: options.connectorGrantStore,
-      connectorInstanceStore: options.connectorInstanceStore,
-      knowledgeStore: options.knowledgeStore,
-      knowledgeCaptureRuleStore: options.knowledgeCaptureRuleStore,
-      gdriveFilesStore: options.gdriveFilesStore,
-      workspaceFilesStore: options.workspaceFilesStore,
-      artifactPromoter: options.artifactPromoter ?? null,
-      skillStore: options.skillStore,
-      workflowStore: options.workflowStore,
-      workspaceSkillStore: options.workspaceSkillStore,
-      workspaceSkillEnablementStore: options.workspaceSkillEnablementStore,
-      workspaceSkillFilesStore: options.workspaceSkillFilesStore,
-      workerManager: options.workerManager,
-      episodicStore: options.episodicStore,
-      sessionStateStore: options.sessionStateStore,
-      crmEmailDraftStore: options.crmEmailDraftStore,
-      capabilityStore: options.capabilityStore,
+      ...channelStoreServices(options),
       hooks: {
         async onProcessingStart() {
           await refreshTyping()

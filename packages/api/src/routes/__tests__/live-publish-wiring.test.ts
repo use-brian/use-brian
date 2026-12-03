@@ -40,8 +40,12 @@ describe('[COMP:api/session-live-publisher] lane wiring', () => {
     for (const file of OPEN_CHANNEL_ROUTES) {
       const src = readFileSync(join(routesDir, file), 'utf8')
       expect(src, `${file} does not call processChannelMessage`).toContain('processChannelMessage(')
+      const pipeline = src.slice(src.indexOf('await processChannelMessage({'))
+      const projection = pipeline.includes('...channelModelServices(options),')
+        ? readFileSync(join(routesDir, 'channel-turn-services.ts'), 'utf8').split('export function channelModelServices(')[1].split('\n}')[0]
+        : pipeline
       expect(
-        /publishSessionEvent: (params|options)\.publishSessionEvent,/.test(src),
+        /publishSessionEvent: (params|options)\.publishSessionEvent,/.test(projection),
         `${file} calls processChannelMessage without forwarding publishSessionEvent — its turns are invisible to the Live watch pane`,
       ).toBe(true)
     }

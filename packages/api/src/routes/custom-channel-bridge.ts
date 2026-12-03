@@ -61,11 +61,6 @@ import {
 } from '@use-brian/core/media/preflight.js'
 import type { TokenUsage } from '@use-brian/agent-runtime/providers/types.js'
 import type { ContentBlock } from '@use-brian/agent-runtime/providers/types.js'
-import type { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
-import type { MemoryStore } from '@use-brian/core/memory/types.js'
-import type { UsageStore } from '@use-brian/agent-runtime/billing/cost-tracker.js'
-import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
-import type { LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { findAssistantById } from '../db/users.js'
 import { withChatLock } from '../db/chat-lock.js'
@@ -80,8 +75,8 @@ import type {
 import type { CustomChannelStore } from '../db/custom-channel-store.js'
 import type { DeferredConfirmationStore } from '../db/deferred-confirmation-store.js'
 import { bridgeTokenMatches } from '../db/custom-channel-token.js'
-import type { ConnectorStore } from '../db/connector-store.js'
 import { query } from '../db/client.js'
+import { channelModelServices, channelStoreServices, type ChannelModelServices, type ChannelStoreServices } from './channel-turn-services.js'
 import { processChannelMessage } from './channel-pipeline.js'
 import { channelConfirmations, confirmationMessage, type ChannelInteractionScope } from './channel-interactions.js'
 import { channelUserErrorText } from './_channel-error-text.js'
@@ -95,49 +90,19 @@ import {
   appendOutboundChatArchive,
 } from '../chat-archive/live-writer.js'
 
-export type CustomChannelBridgeRouteOptions = {
+export type CustomChannelBridgeRouteOptions = ChannelModelServices & ChannelStoreServices & {
   questionStore?: ChannelQuestionStore
   /** Servable background-lane model, resolved at boot; forwarded to the
    * channel pipeline so its background calls work without a Google key. */
   backgroundModel?: string
   decisionRuntime?: import('@use-brian/core/decisions/hydra.js').DecisionExecutionPort
-  provider: LLMProvider
-  configuredProviders?: import('@use-brian/shared/model-registry').ProviderAvailability
-  resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
-  /** Live watch feed (live-work.md §5.2) — threaded by hand at every mount; see ChannelPipelineParams. */
-  publishSessionEvent?: import('../session-event-port.js').PublishSessionEvent
-  systemPrompt: string
   tools: Map<string, Tool>
-  memoryStore: MemoryStore
-  usageStore?: UsageStore
-  checkCreditBudget?: import('./route-helpers.js').CreditBudgetGate
   integrationStore: ChannelIntegrationStore
   customChannelStore: CustomChannelStore
   deferredConfirmationStore?: DeferredConfirmationStore
   channelUserStore?: ChannelUserStore
-  workerManager?: import('@use-brian/core/workers/worker.js').WorkerManager
-  connectorStore?: ConnectorStore
-  mcpSettingsStore?: McpSettingsStore
-  assistantConnectorStore?: import('../db/assistant-connector-store.js').AssistantConnectorStore
-  connectorGrantStore?: import('../db/connector-grant-store.js').ConnectorGrantStore
-  connectorInstanceStore?: import('../db/connector-instance-store.js').ConnectorInstanceStore
-  knowledgeStore?: import('@use-brian/core/knowledge/types.js').KnowledgeStoreInterface
-  knowledgeCaptureRuleStore?: import('../knowledge/capture-rules.js').KnowledgeCaptureRuleStore
-  gdriveFilesStore?: import('@use-brian/core/tools/base/gdrive-files.js').GDriveFilesStore
-  workspaceFilesStore?: import('@use-brian/core/workspace-files/types.js').WorkspaceFilesStore
   /** Transient upload cache (`file_cache`) — see routes/channel-file-cache.ts. */
   fileStore?: import('@use-brian/core/files/types.js').FileStore
-  artifactPromoter?: import('../files/artifact-promote.js').ArtifactPromoter | null
-  analytics?: AnalyticsLogger
-  skillStore?: import('../db/skill-store.js').SkillStore
-  workflowStore?: import('@use-brian/core/workflow/types.js').WorkflowStore
-  workspaceSkillStore?: import('../db/skill-store.js').WorkspaceSkillStore
-  workspaceSkillEnablementStore?: import('../db/workspace-skill-enablement-store.js').WorkspaceSkillEnablementStore
-  workspaceSkillFilesStore?: import('../db/workspace-skill-files-store.js').WorkspaceSkillFilesStore
-  episodicStore?: import('@use-brian/core/memory/episodic-types.js').EpisodicStore
-  sessionStateStore?: import('@use-brian/core/memory/session-state-types.js').SessionStateStore
-  crmEmailDraftStore?: import('@use-brian/core/crm/email-drafts.js').CrmEmailDraftStore
-  capabilityStore: import('@use-brian/core/authorization/types.js').CapabilityStore
   archiveMedia?: ChatArchiveLiveMedia
   /** Same short-voice preflight used by Telegram/WhatsApp. */
   voiceTranscription?: {
@@ -1191,36 +1156,9 @@ export function customChannelBridgeRoutes(options: CustomChannelBridgeRouteOptio
       modelAlias: routing.modelAlias,
       adaptiveResearchEnabled: true,
       abortController,
-      provider: options.provider,
-      configuredProviders: options.configuredProviders,
-      resolveWorkspaceCustomLlm: options.resolveWorkspaceCustomLlm,
-      publishSessionEvent: options.publishSessionEvent,
-      systemPrompt: options.systemPrompt,
+      ...channelModelServices(options),
       tools: options.tools,
-      memoryStore: options.memoryStore,
-      usageStore: options.usageStore,
-      checkCreditBudget: options.checkCreditBudget,
-      analytics: options.analytics,
-      connectorStore: options.connectorStore,
-      mcpSettingsStore: options.mcpSettingsStore,
-      assistantConnectorStore: options.assistantConnectorStore,
-      connectorGrantStore: options.connectorGrantStore,
-      connectorInstanceStore: options.connectorInstanceStore,
-      knowledgeStore: options.knowledgeStore,
-      knowledgeCaptureRuleStore: options.knowledgeCaptureRuleStore,
-      gdriveFilesStore: options.gdriveFilesStore,
-      workspaceFilesStore: options.workspaceFilesStore,
-      artifactPromoter: options.artifactPromoter ?? null,
-      skillStore: options.skillStore,
-      workflowStore: options.workflowStore,
-      workspaceSkillStore: options.workspaceSkillStore,
-      workspaceSkillEnablementStore: options.workspaceSkillEnablementStore,
-      workspaceSkillFilesStore: options.workspaceSkillFilesStore,
-      workerManager: options.workerManager,
-      episodicStore: options.episodicStore,
-      sessionStateStore: options.sessionStateStore,
-      crmEmailDraftStore: options.crmEmailDraftStore,
-      capabilityStore: options.capabilityStore,
+      ...channelStoreServices(options),
       voiceTranscriptionUsage,
       hooks: {
         async onProcessingStart() {

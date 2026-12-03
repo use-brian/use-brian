@@ -37,8 +37,12 @@ describe('[COMP:api/channel-pipeline] shared store wiring', () => {
   it('forwards shared stores through every channel route', () => {
     for (const file of channelRoutes) {
       const source = readFileSync(join(routesDir, file), 'utf8')
+      const pipeline = source.slice(source.indexOf('await processChannelMessage({'))
+      const projection = pipeline.includes('...channelStoreServices(options),')
+        ? readFileSync(join(routesDir, 'channel-turn-services.ts'), 'utf8').split('export function channelStoreServices(')[1].split('\n}')[0]
+        : pipeline
       for (const storeName of storeNames) {
-        expect(source, `${file} does not forward ${storeName}`).toMatch(
+        expect(projection, `${file} does not forward ${storeName}`).toMatch(
           new RegExp(`${storeName}: (?:params|options)\\.${storeName}`),
         )
       }
