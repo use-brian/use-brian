@@ -81,6 +81,16 @@ async function persistRunEvidence(run: {id:string;workspaceId:string}) {
   await runs.updateRun(run.id,{vars:{__contextScopeEvidence:evidence}})
   return evidence
 }
+// Arm the edge after fixture setup. Both phases use the database's clock.
+async function armMemberEdgeExpiry(f: Awaited<ReturnType<typeof fixture>>) {
+  const result = await pool.query<{ expires_at: string }>(`
+    UPDATE department_edges SET expires_at = clock_timestamp() + interval '8 seconds'
+    WHERE workspace_id = $1 AND department_id = $2 AND user_id = $3
+    RETURNING expires_at::text AS expires_at`, [f.workspaceId, f.team.id, f.member])
+  expect(result.rowCount).toBe(1)
+  return result.rows[0].expires_at
+}
+
 describe('[COMP:api/workflow-input-evidence] canonical causal inputs',()=>{
   afterAll(async()=>{await getAppPool().end();await pool.end()})
   it('admits primitive source metadata at the department tier without an implicit Project membership gate',async()=>{
@@ -162,13 +172,13 @@ describe('[COMP:api/workflow-input-evidence] canonical causal inputs',()=>{
   })
   it('renews workflow authority on the caller transaction without owner-pool reads',async()=>{
     const f=await fixture(),run=await f.create(),params={userId:f.member,assistantId:f.assistantId,workspaceId:f.workspaceId,run}
-    await pool.query("UPDATE department_edges SET expires_at=clock_timestamp()+interval '2 seconds' WHERE workspace_id=$1 AND user_id=$2",[f.workspaceId,f.member])
     await resolveWorkflowRunScope(params)
     const evidence=await persistRunEvidence(run)
     const client=await getAppPool().connect()
     try{
       await client.query('BEGIN');await applyRLSGucs(client,f.member)
       await client.query("SELECT set_config('app.fixture_transaction_marker','retained',true)")
+      const expiresAt = await armMemberEdgeExpiry(f)
       const ownerRead=vi.spyOn(pool,'query').mockRejectedValue(new Error('Owner-pool escape'))
       try{
         expect(await readWorkflowInputEvidence(run.id,f.workspaceId,client)).toEqual(evidence)
@@ -179,7 +189,7 @@ describe('[COMP:api/workflow-input-evidence] canonical causal inputs',()=>{
         expect((await client.query("SELECT current_setting('app.fixture_transaction_marker',true) AS marker")).rows[0].marker).toBe('retained')
         const unknown=(await client.query("SELECT read_workflow_validation_source($1,$2,'memory',$3) AS source",[f.workspaceId,run.id,randomUUID()])).rows[0].source
         expect(unknown).toEqual({held:true})
-        await client.query('SELECT pg_sleep(2.1)')
+        await client.query('SELECT pg_sleep_until($1::timestamptz)', [expiresAt])
         await expect(scope.executeWithAuthority(async()=> 'withheld')).rejects.toMatchObject({reason:'authority_changed'})
       }finally{ownerRead.mockRestore()}
     }finally{await client.query('ROLLBACK');client.release()}
@@ -204,10 +214,10 @@ describe('[COMP:api/workflow-input-evidence] canonical causal inputs',()=>{
   it('renews workflow source permission at file commit after an edge expires',async()=>{
     const f=await fixture(),run=await f.create(),id=randomUUID()
     await persistRunEvidence(run)
-    await pool.query("UPDATE department_edges SET expires_at=clock_timestamp()+interval '2 seconds' WHERE workspace_id=$1 AND user_id=$2",[f.workspaceId,f.member])
     const client=await getAppPool().connect()
     try{
       await client.query('BEGIN');await applyRLSGucs(client,f.member)
+      const expiresAt = await armMemberEdgeExpiry(f)
       const source=(await client.query("SELECT read_entity_derivation_source($1,'workflow_run',$2) AS source",[f.workspaceId,run.id])).rows[0].source
       expect(source).not.toBeNull()
       const input={id,workspaceId:f.workspaceId,userId:source.userId,assistantId:source.assistantId,createdByUserId:f.member,
@@ -215,7 +225,7 @@ describe('[COMP:api/workflow-input-evidence] canonical causal inputs',()=>{
         path:`/${id}.txt`,parentPath:'/',name:'expiry.txt',mime:'text/plain',sizeBytes:1,
         storageUri:'fixture://workflow-expiry',tags:[],relatedIds:[],metadata:{}}
       await client.query('SELECT * FROM create_source_derived_file($1::jsonb,$2::jsonb)',[JSON.stringify(input),JSON.stringify({producer:'workflow-fixture',sources:[source,...source.requiredSources]})])
-      await client.query('SELECT pg_sleep(2.1)')
+      await client.query('SELECT pg_sleep_until($1::timestamptz)', [expiresAt])
       await expect(client.query('COMMIT')).rejects.toMatchObject({code:'42501',message:'scope_source_changed'})
     }finally{await client.query('ROLLBACK');client.release()}
     expect((await pool.query('SELECT id FROM workspace_files WHERE id=$1',[id])).rows).toEqual([])
