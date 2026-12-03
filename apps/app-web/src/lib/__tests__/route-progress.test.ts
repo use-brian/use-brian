@@ -50,6 +50,42 @@ describe("[COMP:app-web/route-progress] routeProgress store", () => {
     unsubscribe();
   });
 
+  it("visits listeners added mid-dispatch and skips listeners removed before their turn", () => {
+    const seen: string[] = [];
+    const late = () => { seen.push("late"); };
+    let removeLate = () => {};
+    const removeFirst = routeProgress.subscribe(() => {
+      seen.push("first");
+      removeSkipped();
+      removeLate = routeProgress.subscribe(late);
+    });
+    const removeSkipped = routeProgress.subscribe(() => { seen.push("skipped"); });
+    try {
+      routeProgress.start();
+      expect(seen).toEqual(["first", "late"]);
+    } finally {
+      removeFirst(); removeSkipped(); removeLate();
+    }
+  });
+
+  it("deduplicates by callback and propagates errors before visiting later listeners", () => {
+    const failure = new Error("listener failed");
+    const fail = () => { throw failure; };
+    const remove = routeProgress.subscribe(fail);
+    const duplicate = routeProgress.subscribe(fail);
+    const seen: boolean[] = [];
+    const removeLater = routeProgress.subscribe(() => seen.push(routeProgress.getSnapshot()));
+    try {
+      expect(() => routeProgress.start()).toThrow(failure);
+      expect(seen).toEqual([]);
+      duplicate();
+      routeProgress.done();
+      expect(seen).toEqual([false]);
+    } finally {
+      remove(); duplicate(); removeLater();
+    }
+  });
+
   it("stops notifying after unsubscribe", () => {
     let emissions = 0;
     const unsubscribe = routeProgress.subscribe(() => {

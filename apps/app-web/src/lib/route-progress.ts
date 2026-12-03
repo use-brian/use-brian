@@ -18,27 +18,23 @@
  * [COMP:app-web/route-progress]
  */
 
-type Listener = () => void;
+import { createChangeListeners } from "./change-listeners";
 
 let active = false;
-const listeners = new Set<Listener>();
-
-function emit(): void {
-  for (const listener of listeners) listener();
-}
+const { subscribe, notify } = createChangeListeners();
 
 export const routeProgress = {
   /** Mark a navigation as started (idempotent while already active). */
   start(): void {
     if (active) return;
     active = true;
-    emit();
+    notify();
   },
   /** Mark the in-flight navigation as finished (idempotent while idle). */
   done(): void {
     if (!active) return;
     active = false;
-    emit();
+    notify();
   },
   /** Current flag — the `useSyncExternalStore` snapshot. */
   getSnapshot(): boolean {
@@ -48,12 +44,7 @@ export const routeProgress = {
   getServerSnapshot(): boolean {
     return false;
   },
-  subscribe(listener: Listener): () => void {
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-    };
-  },
+  subscribe,
 };
 
 /**

@@ -2,18 +2,19 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { LiveWorkItem } from "@/lib/api/live";
 import { getUserInfo } from "@/lib/user";
+import { createChangeListeners } from "./change-listeners";
 
 type PendingSend = { token: symbol; sessionId: string | null };
 const pending = new Map<string, readonly PendingSend[]>();
 const empty: readonly PendingSend[] = [];
-const listeners = new Set<() => void>();
+const { subscribe, notify } = createChangeListeners();
 const recency = new Map<string, Map<string, { at: string; token: symbol }>>();
 const completed = new Map<string, Map<string, { at: number; turnId: string | null }>>();
 const completionKey = (sessionId: string, turnId?: string | null) => JSON.stringify([sessionId, turnId ?? null]);
 const completedAfterRead = (value: { at: number; turnId: string | null } | undefined, row: { turnId?: string | null; statusReadStartedAt?: number }) =>
   value !== undefined && value.turnId === (row.turnId ?? null) && value.at >= (row.statusReadStartedAt ?? 0);
 let revision = 0;
-function emit() { revision++; for (const listener of listeners) listener(); }
+function emit() { revision++; notify(); }
 function useRevision() { return useSyncExternalStore(subscribe, () => revision, () => 0); }
 function remember<T>(store: Map<string, Map<string, T>>, key: string, id: string, value: T) {
   const entries = store.get(key) ?? new Map<string, T>();
@@ -23,10 +24,6 @@ function remember<T>(store: Map<string, Map<string, T>>, key: string, id: string
   store.set(key, entries);
 }
 const scope = (workspaceId: string) => JSON.stringify([getUserInfo()?.id ?? null, workspaceId]);
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-};
 function publish(key: string, rows: readonly PendingSend[]) {
   if (rows.length) pending.set(key, rows);
   else pending.delete(key);

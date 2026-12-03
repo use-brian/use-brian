@@ -37,17 +37,14 @@ import {
   type OpenOptions,
   type PaneRef,
 } from "./chat-pane-tabs";
+import { createChangeListeners } from "./change-listeners";
 
 const FRESH = "fresh";
 const panes = new Map<string, ChatPaneState>();
-const listeners = new Set<() => void>();
+const { subscribe, notify } = createChangeListeners();
 
 function chatPaneKey(workspaceId: string, sessionId: string | null): string {
   return `${workspaceId}:${sessionId ?? FRESH}`;
-}
-
-function notify(): void {
-  for (const listener of listeners) listener();
 }
 
 /** The stored pane for a chat, or null when it has never been shown. */
@@ -111,11 +108,6 @@ export function resetFreshChatPane(workspaceId: string): void {
 export function resetChatPaneSession(): void {
   panes.clear();
   notify();
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
 }
 
 export type ChatPane = {

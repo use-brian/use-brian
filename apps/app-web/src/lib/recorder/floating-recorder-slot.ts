@@ -29,33 +29,23 @@
  */
 
 import { useEffect, useSyncExternalStore, type RefObject } from "react";
-
-type Listener = () => void;
+import { createChangeListeners } from "../change-listeners";
 
 let claims = 0;
 const clearances = new Set<HTMLElement>();
 let clearanceVersion = 0;
-const listeners = new Set<Listener>();
-
-function emit(): void {
-  for (const listener of listeners) listener();
-}
-
-function subscribe(listener: Listener): () => void {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-}
+const { subscribe, notify } = createChangeListeners();
 
 /** Take a hold meaning "this surface renders the floating recorder itself". */
 export function claimFloatingRecorder(): () => void {
   claims += 1;
-  emit();
+  notify();
   let released = false;
   return () => {
     if (released) return;
     released = true;
     claims -= 1;
-    emit();
+    notify();
   };
 }
 
@@ -70,11 +60,11 @@ export function useFloatingRecorderClaimed(): boolean {
 export function registerFloatingRecorderClearance(el: HTMLElement): () => void {
   clearances.add(el);
   clearanceVersion += 1;
-  emit();
+  notify();
   return () => {
     if (!clearances.delete(el)) return;
     clearanceVersion += 1;
-    emit();
+    notify();
   };
 }
 
@@ -152,5 +142,5 @@ export function resetFloatingRecorderSlotForTest(): void {
   claims = 0;
   clearances.clear();
   clearanceVersion = 0;
-  emit();
+  notify();
 }

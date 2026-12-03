@@ -24,15 +24,10 @@
  */
 
 import { useSyncExternalStore } from "react";
-
-type Listener = () => void;
+import { createChangeListeners } from "./change-listeners";
 
 let holders = 0;
-const listeners = new Set<Listener>();
-
-function emit(): void {
-  for (const listener of listeners) listener();
-}
+const { subscribe, notify } = createChangeListeners();
 
 export const chatDockSuppression = {
   /**
@@ -41,13 +36,13 @@ export const chatDockSuppression = {
    */
   suppress(): () => void {
     holders += 1;
-    if (holders === 1) emit();
+    if (holders === 1) notify();
     let released = false;
     return () => {
       if (released) return;
       released = true;
       holders = Math.max(0, holders - 1);
-      if (holders === 0) emit();
+      if (holders === 0) notify();
     };
   },
   /** Current flag — the `useSyncExternalStore` snapshot. */
@@ -58,12 +53,7 @@ export const chatDockSuppression = {
   getServerSnapshot(): boolean {
     return false;
   },
-  subscribe(listener: Listener): () => void {
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-    };
-  },
+  subscribe,
 };
 
 /** Whether the shared floating dock should currently stay unmounted. */

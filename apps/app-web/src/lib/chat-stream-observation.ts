@@ -1,10 +1,11 @@
 /** Transient stream ownership, never content or authority. [COMP:app-web/chat-stream-observation] */
 import { useSyncExternalStore } from "react";
+import { createChangeListeners } from "./change-listeners";
 
 const observers = new Map<string, Map<string, Set<symbol>>>();
 const snapshots = new Map<string, ReadonlySet<string>>();
 const empty: ReadonlySet<string> = new Set();
-const listeners = new Set<() => void>();
+const { subscribe, notify } = createChangeListeners();
 
 function update(workspaceId: string) {
   const sessions = observers.get(workspaceId);
@@ -13,7 +14,7 @@ function update(workspaceId: string) {
     observers.delete(workspaceId);
     snapshots.delete(workspaceId);
   }
-  for (const listener of listeners) listener();
+  notify();
 }
 
 /** A token belongs to one actual stream; closing it cannot release a successor. */
@@ -55,10 +56,6 @@ export function createChatStreamObserver(workspaceId: string) {
 export function readObservedChatSessions(workspaceId: string): ReadonlySet<string> {
   return snapshots.get(workspaceId) ?? empty;
 }
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  return () => { listeners.delete(listener); };
-};
 export function useObservedChatSessions(workspaceId: string): ReadonlySet<string> {
   return useSyncExternalStore(subscribe, () => readObservedChatSessions(workspaceId), () => empty);
 }

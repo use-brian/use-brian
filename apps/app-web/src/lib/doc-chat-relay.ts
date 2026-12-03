@@ -26,15 +26,10 @@
 
 import { useSyncExternalStore } from "react";
 import type { AssistantRunState } from "@use-brian/doc-model";
-
-type Listener = () => void;
+import { createChangeListeners } from "./change-listeners";
 
 let othersRun: AssistantRunState | null = null;
-const listeners = new Set<Listener>();
-
-function emit(): void {
-  for (const listener of listeners) listener();
-}
+const { subscribe, notify } = createChangeListeners();
 
 export const docChatRelay = {
   /**
@@ -45,14 +40,9 @@ export const docChatRelay = {
   setOthersRun(next: AssistantRunState | null): void {
     if (othersRun === next) return;
     othersRun = next;
-    emit();
+    notify();
   },
-  subscribe(listener: Listener): () => void {
-    listeners.add(listener);
-    return () => {
-      listeners.delete(listener);
-    };
-  },
+  subscribe,
   getSnapshot(): AssistantRunState | null {
     return othersRun;
   },
