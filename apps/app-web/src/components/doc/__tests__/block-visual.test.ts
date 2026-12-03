@@ -1,6 +1,5 @@
 /**
- * [COMP:app-web/block-visual] Static visual-block → A2UI widget mappers
- * (the app-web copy of `packages/core/src/views/block-widgets.ts`).
+ * [COMP:app-web/block-visual] Static visual-block → A2UI widget adapters.
  */
 
 import { describe, expect, it } from "vitest";
@@ -97,8 +96,8 @@ describe("[COMP:app-web/block-visual] diagramBlockToWidget", () => {
   });
 });
 
-describe("[COMP:app-web/block-visual] core/app-web parity", () => {
-  it("maps kpi inline value the same way the core copy does", () => {
+describe("[COMP:app-web/block-visual] chartWidgetFromData", () => {
+  it("maps an inline kpi value", () => {
     expect(chartWidgetFromData("kpi", { value: 9 }, "N")).toEqual({
       type: "kpi",
       label: "N",

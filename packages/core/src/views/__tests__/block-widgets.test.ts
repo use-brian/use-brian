@@ -2,9 +2,7 @@
  * [COMP:views/block-widgets] Static visual-block → A2UI widget mappers.
  *
  * Pure projections — a chart's inline `data` and a diagram's Mermaid `code`
- * become their A2UI widget with no store call. The collab-editor copy at
- * `apps/app-web/.../block-visual.ts` is asserted separately under
- * `[COMP:app-web/block-visual]`; these two must agree.
+ * become their A2UI widget with no store call.
  */
 
 import { describe, expect, it } from 'vitest'
@@ -85,8 +83,6 @@ describe('[COMP:views/block-widgets] diagramWidgetFromBlock', () => {
 })
 
 describe('[COMP:views/block-widgets] chartDataIsRenderable', () => {
-  // Must match the app-web copy in `block-visual.ts` (asserted under
-  // [COMP:app-web/block-visual]) — the placeholder gate for both render paths.
   it('bar/pie need ≥1 point; absent or empty → false', () => {
     expect(chartDataIsRenderable('bar', { points: [{ label: 'A', value: 1 }] })).toBe(true)
     expect(chartDataIsRenderable('bar', { points: [] })).toBe(false)

@@ -8,10 +8,7 @@
  *
  * Used by `page-render.ts` (the server payload path for `apps/web` / the
  * `GET /api/views/:id/payload` endpoint). The collaborative doc editor
- * holds its own byte-identical copy at
- * `apps/app-web/src/components/doc/block-visual.ts` (app-web does
- * not depend on `@use-brian/core`; the SDK types are duplicated there for the
- * same reason — see `apps/app-web/CLAUDE.md`). **Keep the two in sync.**
+ * consumes these same mappers via `@use-brian/views-renderer/block-widgets`.
  *
  * The *live* chart path (an `AggregateBinding` resolved against workspace
  * entities) is NOT here — that runs through `resolveAggregation`
@@ -39,7 +36,7 @@ import type { ChartData, ChartBlock, DiagramBlock } from './blocks.js'
  * (the editor's `EmptyDataStub`, the server's muted text widget) instead of a
  * bare axes-only plot that reads as broken — the 2026-06-10 "nothing here
  * except a heading" report, where a chart shell was authored before its points
- * landed. Pure; the app-web copy in `block-visual.ts` must match byte-for-byte.
+ * landed.
  */
 export function chartDataIsRenderable(
   chartType: ChartBlock['chartType'],

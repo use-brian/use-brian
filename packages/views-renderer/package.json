@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./block-widgets": {
+      "types": "./dist/block-widgets.d.ts",
+      "default": "./dist/block-widgets.js"
     }
   },
   "scripts": {
