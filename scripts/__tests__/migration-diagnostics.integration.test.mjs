@@ -32,7 +32,7 @@ test('[COMP:api/migration-diagnostics] actual migration lock, DDL blocker, timin
   let pending
   try {
     const holderPid = (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
-    await t.test('a waiting runner releases its snapshot for the owner's concurrent index build', async () => {
+    await t.test("a waiting runner releases its snapshot for the owner's concurrent index build", async () => {
       const file = '9997_diagnostic_probe.sql'
       await writeFile(join(directory, file), 'BEGIN; CREATE TABLE diagnostic_probe(id integer); COMMIT;')
       await holder.query('CREATE TABLE diagnostic_index_rows(id integer)')
