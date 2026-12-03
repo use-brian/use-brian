@@ -15,6 +15,7 @@
  */
 
 import { Router } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { query } from '../db/client.js'
 import { validateHandle, generateHandle } from '@use-brian/core/handles.js'
 import { sendRouteFailure } from './route-failure.js'
@@ -24,9 +25,7 @@ export function handleRoutes(): Router {
 
   // ── GET /me — get current user's handle ──────────────────────
 
-  router.get('/me', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/me', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     try {
       const result = await query<{ handle: string | null }>(
@@ -57,13 +56,11 @@ export function handleRoutes(): Router {
     } catch (err) {
       sendRouteFailure(res, '[handles] get failed:', err, 'Failed to get handle')
     }
-  })
+  }))
 
   // ── PATCH /me — change handle ────────────────────────────────
 
-  router.patch('/me', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.patch('/me', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const { handle } = req.body as { handle?: string }
     if (!handle || typeof handle !== 'string') {
@@ -94,7 +91,7 @@ export function handleRoutes(): Router {
       }
       sendRouteFailure(res, '[handles] update failed:', err, 'Failed to update handle')
     }
-  })
+  }))
 
   return router
 }

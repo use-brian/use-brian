@@ -26,6 +26,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { Router } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { z } from 'zod'
 import { CONNECTOR_AUTH_TYPES } from '@use-brian/shared'
 import type { ConnectorStore, ConnectorCredentials } from '../db/connector-store.js'
@@ -161,9 +162,7 @@ export function customConnectorRoutes({ connectorStore }: CustomConnectorRouteOp
   const router = Router()
 
   // ── POST /custom — add custom connector ──────────────────────
-  router.post('/custom', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/custom', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const parsed = customConnectorBody.safeParse(req.body ?? {})
     if (!parsed.success) { res.status(400).json({ error: 'Invalid request body' }); return }
@@ -201,12 +200,10 @@ export function customConnectorRoutes({ connectorStore }: CustomConnectorRouteOp
     } catch (err) {
       sendRouteFailure(res, '[connectors] add custom failed:', err, 'Failed to add connector')
     }
-  })
+  }))
 
   // ── PATCH /custom/:id — update custom connector ───────────────
-  router.patch('/custom/:id', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.patch('/custom/:id', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const parsed = customConnectorBody.safeParse(req.body ?? {})
     if (!parsed.success) { res.status(400).json({ error: 'Invalid request body' }); return }
@@ -259,7 +256,7 @@ export function customConnectorRoutes({ connectorStore }: CustomConnectorRouteOp
     } catch (err) {
       sendRouteFailure(res, '[connectors] update custom failed:', err, 'Failed to update connector')
     }
-  })
+  }))
 
   // ── POST /custom/:id/test — connection probe ──────────────────
   //
@@ -269,9 +266,7 @@ export function customConnectorRoutes({ connectorStore }: CustomConnectorRouteOp
   // probe ran; the result is data ({ ok, toolCount | error }). The
   // credential read deliberately skips the `connected = true` filter
   // (getAuthCredentials) so a never-connected connector can be probed.
-  router.post('/custom/:id/test', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/custom/:id/test', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const connectorId = req.params.id
     try {
@@ -311,12 +306,10 @@ export function customConnectorRoutes({ connectorStore }: CustomConnectorRouteOp
     } catch (err) {
       sendRouteFailure(res, '[connectors] connection probe failed:', err, 'Failed to test connector')
     }
-  })
+  }))
 
   // ── DELETE /custom/:id — remove custom connector ─────────────
-  router.delete('/custom/:id', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/custom/:id', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     try {
       const deleted = await connectorStore.delete(userId, req.params.id)
@@ -325,7 +318,7 @@ export function customConnectorRoutes({ connectorStore }: CustomConnectorRouteOp
     } catch (err) {
       sendRouteFailure(res, '[connectors] delete failed:', err, 'Failed to delete connector')
     }
-  })
+  }))
 
   return router
 }

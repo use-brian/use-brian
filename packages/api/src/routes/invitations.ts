@@ -19,6 +19,7 @@
  */
 
 import { Router } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { query } from '../db/client.js'
 import type { WorkspaceInvitationStore } from '../db/workspace-invitation-store.js'
 import type { WorkspaceStore } from '../db/workspace-store.js'
@@ -78,12 +79,7 @@ export function invitationRoutes({
   // Requires a signed-in account whose email matches the invited address.
   // The token is a bearer secret, so the email match is the second factor
   // that stops a forwarded link from landing the wrong person in the brain.
-  router.post('/accept', async (req, res) => {
-    const userId = req.userId
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
+  router.post('/accept', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const { token } = req.body as { token?: string }
     if (!token) {
       res.status(400).json({ error: 'token is required' })
@@ -151,7 +147,7 @@ export function invitationRoutes({
     } catch (err) {
       sendRouteFailure(res, '[invitations] accept failed:', err, 'Failed to accept invitation')
     }
-  })
+  }))
 
   return router
 }

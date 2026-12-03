@@ -1,4 +1,5 @@
 import { Router, type Request, type Response } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { createTokens, verifyRefreshTokenClaims } from '../auth/jwt.js'
 import { requireAuth } from '../auth/middleware.js'
 import { verifyTgLinkToken } from '../auth/tg-link-token.js'
@@ -670,12 +671,7 @@ export function authRoutes(
    * user with no linked Telegram (e.g., they opened `/manage` without
    * ever running /start in the bot).
    */
-  router.get('/telegram-link', requireAuth(jwtSecret, sessions), async (req, res) => {
-    const userId = req.userId
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
+  router.get('/telegram-link', requireAuth(jwtSecret, sessions), (req, res) => withRequiredUserId(req, res, async (userId) => {
     // Post-Stage-6: user_linked_accounts dropped. Compose the legacy
     // shape from linked_identities + channel_routes.
     const result = await query<{ assistantId: string | null }>(
@@ -688,7 +684,7 @@ export function authRoutes(
       [userId],
     )
     res.json({ assistantId: result.rows[0]?.assistantId ?? null })
-  })
+  }))
 
   /**
    * Update which assistant the authed user's linked Telegram routes to on the
@@ -713,12 +709,7 @@ export function authRoutes(
    * any member — provisioning the assistant is the admin-gated act, not this.
    * See docs/architecture/channels/telegram-mini-app.md.
    */
-  router.post('/telegram-link-update', requireAuth(jwtSecret, sessions), async (req, res) => {
-    const userId = req.userId
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
+  router.post('/telegram-link-update', requireAuth(jwtSecret, sessions), (req, res) => withRequiredUserId(req, res, async (userId) => {
     if (!linkedAccountStore) {
       res.status(503).json({ error: 'Telegram linking not configured' })
       return
@@ -768,7 +759,7 @@ export function authRoutes(
       ok: true,
       assistant: { id: assistant.id, name: assistant.name },
     })
-  })
+  }))
 
   /**
    * Logout uses the signed refresh token, not access-token admission: an expired

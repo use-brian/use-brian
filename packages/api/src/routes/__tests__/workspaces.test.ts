@@ -67,6 +67,7 @@ const workspaceStore = {
   delete: vi.fn(),
   countFreeOwned: vi.fn(),
   transferOwnership: vi.fn(),
+  updateMemberRole: vi.fn(),
 }
 
 const auditStore = { append: vi.fn(), list: vi.fn() }
@@ -309,6 +310,14 @@ describe('[COMP:api/workspaces-route] requireWorkspaceRole gate', () => {
     const res = await request(app('u-1')).patch('/api/workspaces/ws-1').send({ name: 'Renamed' })
     expect(res.status).toBe(403)
     expect(res.body.error).toContain('admin')
+  })
+
+  it('rejects an admin changing a member role before the store mutation', async () => {
+    workspaceStore.getRole.mockResolvedValueOnce('admin')
+    const res = await request(app('u-1')).patch('/api/workspaces/ws-1/members/u-2').send({ role: 'admin' })
+    expect(res.status).toBe(403)
+    expect(res.body.error).toContain('owner')
+    expect(workspaceStore.updateMemberRole).not.toHaveBeenCalled()
   })
 
   it('PATCH /:workspaceId updates name for an admin', async () => {

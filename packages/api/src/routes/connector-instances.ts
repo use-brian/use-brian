@@ -6,6 +6,7 @@ import { workspaceCredentialsBody, workspaceCredentials } from '../connectors/wo
  * Component tag: [COMP:api/connector-instances-route].
  */
 import { Router, type Response } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { z } from 'zod'
 import {
   type ConnectorInstance,
@@ -113,9 +114,7 @@ export function workspaceConnectorInstanceRoutes(opts: ConnectorInstanceRouteOpt
     return { userId, instance, ceiling }
   }
 
-  router.get('/', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const workspaceId = (req.params as Record<string, string>).workspaceId
     const role = await opts.workspaceStore.getRole(userId, workspaceId)
     if (!role) { res.status(403).json({ error: 'Not a workspace member' }); return }
@@ -133,7 +132,7 @@ export function workspaceConnectorInstanceRoutes(opts: ConnectorInstanceRouteOpt
         instance: grant.instance,
       })),
     })
-  })
+  }))
 
   router.patch('/:instanceId', async (req, res) => {
     const gate = await requireConnectorClearance(req, res)
@@ -315,9 +314,7 @@ export function memberConnectorInstanceRoutes(opts: ConnectorInstanceRouteOption
     policy: { directoryInstall: 'reuse_primary' },
   })
 
-  router.post('/:instanceId/grants', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:instanceId/grants', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const parsed = CreateGrantBody.safeParse(req.body)
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid body', details: parsed.error.flatten() })
@@ -347,18 +344,14 @@ export function memberConnectorInstanceRoutes(opts: ConnectorInstanceRouteOption
       }
       sendRouteFailure(res, '[connector-instance] grant failed:', error, 'Failed to create grant')
     }
-  })
+  }))
 
-  router.delete('/:instanceId/grants/:grantId', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/:instanceId/grants/:grantId', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const revoked = await opts.connectorGrantStore.revoke(userId, req.params.grantId)
     res.json({ revoked })
-  })
+  }))
 
-  router.post('/:instanceId/transfer', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:instanceId/transfer', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const parsed = TransferBody.safeParse(req.body)
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid body', details: parsed.error.flatten() })
@@ -391,16 +384,14 @@ export function memberConnectorInstanceRoutes(opts: ConnectorInstanceRouteOption
       details: { provider: instance.provider, label: instance.label, sensitivity },
     })
     res.json({ instance })
-  })
+  }))
 
   // Keep this after the parameterized routes: the path remains unambiguous and
   // matches the hosted API contract consumed by Studio.
-  router.get('/me/grants', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/me/grants', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const grants = await opts.connectorGrantStore.listByGrantor(userId)
     res.json({ grants })
-  })
+  }))
 
   return router
 }

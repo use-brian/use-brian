@@ -22,6 +22,7 @@
  */
 
 import { Router } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { randomUUID } from 'node:crypto'
 import multer from 'multer'
 import type { FilesApi, FilesContext } from '@use-brian/core/workspace-files/api.js'
@@ -78,12 +79,7 @@ export function docFilesRoutes(deps: DocFilesDeps): Router {
   const router = Router({ mergeParams: true })
 
   // ── POST /:workspaceId/upload ───────────────────────────────────
-  router.post('/:workspaceId/upload', upload.array('files', MAX_FILES_PER_REQUEST), async (req, res) => {
-    const userId = req.userId
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
+  router.post('/:workspaceId/upload', upload.array('files', MAX_FILES_PER_REQUEST), (req, res) => withRequiredUserId(req, res, async (userId) => {
     // The multer middleware overload widens `req.params` values to
     // `string | string[]`; a named route param is always a single string.
     const workspaceId = req.params.workspaceId as string
@@ -160,7 +156,7 @@ export function docFilesRoutes(deps: DocFilesDeps): Router {
     }
 
     res.json({ files: results })
-  })
+  }))
 
   // ── GET /:workspaceId/:id ───────────────────────────────────────
   // Every backend returns authenticated bytes through the canonical reader.

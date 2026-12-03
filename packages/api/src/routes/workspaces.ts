@@ -29,6 +29,7 @@ import { resolveWorkspaceViewpoint } from '../db/workspace-viewpoint.js'
  */
 
 import { Router } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { sendRouteFailure } from './route-failure.js'
 import { getWorkspaceTokenUsage } from '../db/oss-usage-store.js'
 import { seedBuiltinPrimitiveCapabilities } from '../db/capability-seed.js'
@@ -156,9 +157,7 @@ export function workspaceRoutes({
   // workspace gets Personal + 1 more. Owning any paid workspace lifts the
   // cap to unlimited. Only ownership counts — joined workspaces never do.
 
-  router.post('/', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const { name, purpose } = req.body as { name?: string; purpose?: string }
     if (!name || typeof name !== 'string' || name.trim().length === 0) {
@@ -208,13 +207,11 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] create failed:', err, 'Failed to create workspace')
     }
-  })
+  }))
 
   // ── GET / — list user's workspaces ───────────────────────────
 
-  router.get('/', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     try {
       const workspaces = await workspaceStore.list(userId)
@@ -225,16 +222,14 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] list failed:', err, 'Failed to list workspaces')
     }
-  })
+  }))
 
   // ── PATCH /:workspaceId/picker-preferences ────────────────
   //
   // A member manages only their own navigation row. This is deliberately not
   // admin-gated and has no workspace lifecycle side effects.
 
-  router.patch('/:workspaceId/picker-preferences', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.patch('/:workspaceId/picker-preferences', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const parsed = workspacePickerPreferencesSchema.safeParse(req.body)
     if (!parsed.success) {
@@ -258,7 +253,7 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] picker preferences update failed:', err, 'Failed to update picker preferences')
     }
-  })
+  }))
 
   // ── GET /:workspaceId — get workspace details + members ────────────────
 
@@ -293,9 +288,7 @@ export function workspaceRoutes({
     }
   })
 
-  router.get('/:workspaceId', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/:workspaceId', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'member')
     if (!role) return
@@ -345,7 +338,7 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] get failed:', err, 'Failed to get workspace')
     }
-  })
+  }))
 
   // ── GET /:workspaceId/audit — unified audit timeline (§6) ──────────────
   //
@@ -364,9 +357,7 @@ export function workspaceRoutes({
   // Pagination: cursor on `before` (a timestamp). Default limit 50, max 200.
   // Filters: ?type=... (repeatable), ?actor=<userId>.
 
-  router.get('/:workspaceId/audit', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/:workspaceId/audit', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'member')
     if (!role) return
@@ -515,7 +506,7 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] audit failed:', err, 'Failed to load audit feed')
     }
-  })
+  }))
 
   // ── PATCH /:workspaceId — update workspace name and/or purpose / default blueprint / transcription prefs ──
 
@@ -566,9 +557,7 @@ export function workspaceRoutes({
       .optional(),
   })
 
-  router.patch('/:workspaceId', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.patch('/:workspaceId', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'admin')
     if (!role) return
@@ -804,13 +793,11 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] update failed:', err, 'Failed to update workspace')
     }
-  })
+  }))
 
   // ── DELETE /:workspaceId — delete workspace ────────────────────────────
 
-  router.delete('/:workspaceId', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/:workspaceId', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'owner')
     if (!role) return
@@ -839,7 +826,7 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] delete failed:', err, 'Failed to delete workspace')
     }
-  })
+  }))
 
   // ── DELETE /:workspaceId/data — flush all workspace data ───────────────
   //
@@ -852,9 +839,7 @@ export function workspaceRoutes({
   // is its only full-reset path. Owner-only; the store re-checks ownership
   // inside the transaction. Spec: workspaces.md → "Workspace data flush".
 
-  router.delete('/:workspaceId/data', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/:workspaceId/data', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'owner')
     if (!role) return
@@ -881,7 +866,7 @@ export function workspaceRoutes({
       }
       sendRouteFailure(res, '[workspaces] data flush failed:', err, 'Failed to flush workspace data')
     }
-  })
+  }))
 
   // ── POST /:workspaceId/transfer-ownership — transfer to another member ──
   //
@@ -893,9 +878,7 @@ export function workspaceRoutes({
   // the new owner; an active subscription keeps charging the payment method
   // it was set up with until the new owner updates billing.
 
-  router.post('/:workspaceId/transfer-ownership', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:workspaceId/transfer-ownership', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'owner')
     if (!role) return
@@ -944,13 +927,11 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] transfer ownership failed:', err, 'Failed to transfer ownership')
     }
-  })
+  }))
 
   // ── POST /:workspaceId/members — add member by email ─────────────
 
-  router.post('/:workspaceId/members', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:workspaceId/members', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'admin')
     if (!role) return
@@ -996,7 +977,7 @@ export function workspaceRoutes({
       }
       sendRouteFailure(res, '[workspaces] add member failed:', err, 'Failed to add member')
     }
-  })
+  }))
 
   // ── DELETE /:workspaceId/members/:userId — remove member ──────────
 
@@ -1132,9 +1113,7 @@ export function workspaceRoutes({
   // `failed`, or `not_configured`): the row exists either way, so a refused
   // send must reach the admin as "share the link yourself", never as a
   // silent success. The link is returned per-email for exactly that.
-  router.post('/:workspaceId/invitations', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:workspaceId/invitations', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'admin')
     if (!role) return
@@ -1226,12 +1205,10 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] invite failed:', err, 'Failed to send invitations')
     }
-  })
+  }))
 
   // ── GET /:workspaceId/invitations — list pending invitations ──
-  router.get('/:workspaceId/invitations', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/:workspaceId/invitations', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'admin')
     if (!role) return
@@ -1243,12 +1220,10 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] list invitations failed:', err, 'Failed to list invitations')
     }
-  })
+  }))
 
   // ── DELETE /:workspaceId/invitations/:invitationId — revoke ──
-  router.delete('/:workspaceId/invitations/:invitationId', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/:workspaceId/invitations/:invitationId', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'admin')
     if (!role) return
@@ -1270,13 +1245,11 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] revoke invitation failed:', err, 'Failed to revoke invitation')
     }
-  })
+  }))
 
   // ── POST /:workspaceId/assistants — create team assistant ─────────
 
-  router.post('/:workspaceId/assistants', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:workspaceId/assistants', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'admin')
     if (!role) return
@@ -1470,7 +1443,7 @@ export function workspaceRoutes({
       }
       sendRouteFailure(res, '[workspaces] create assistant failed:', err, 'Failed to create assistant')
     }
-  })
+  }))
 
   // Preview is authoritative selection metadata only; it never certifies safety
   // or authorizes principal reassignment. Removal previews the actual destination.
@@ -1498,9 +1471,7 @@ export function workspaceRoutes({
 
   // ── POST /:workspaceId/assistants/:assistantId/adopt — move existing assistant into team ──
 
-  router.post('/:workspaceId/assistants/:assistantId/adopt', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:workspaceId/assistants/:assistantId/adopt', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'admin')
     if (!role) return
@@ -1530,15 +1501,13 @@ export function workspaceRoutes({
       if (err instanceof WorkspaceAccessError) { res.status(err.status).json({ error: err.code }); return }
       sendRouteFailure(res, '[workspaces] adopt assistant failed:', err, 'Failed to adopt assistant')
     }
-  })
+  }))
 
   // ── POST /:workspaceId/assistants/:assistantId/remove — detach assistant from team ──
   // No pre-admission cleanup. Force disposition requires a separate reviewed,
   // atomic content migration; failed detachment must never destroy memories.
 
-  router.post('/:workspaceId/assistants/:assistantId/remove', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:workspaceId/assistants/:assistantId/remove', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'admin')
     if (!role) return
@@ -1566,7 +1535,7 @@ export function workspaceRoutes({
       if (err instanceof WorkspaceAccessError) { res.status(err.status).json({ error: err.code }); return }
       sendRouteFailure(res, '[workspaces] remove assistant failed:', err, 'Failed to remove assistant')
     }
-  })
+  }))
 
   // ── GET /:workspaceId/memories/unverified ──────────────────────
   //
@@ -1642,9 +1611,7 @@ export function workspaceRoutes({
 
   // ── POST /:workspaceId/memories/transfer — transfer team memories between assistants ──
 
-  router.post('/:workspaceId/memories/transfer', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:workspaceId/memories/transfer', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'admin')
     if (!role) return
@@ -1680,13 +1647,11 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] transfer memories failed:', err, 'Failed to transfer memories')
     }
-  })
+  }))
 
   // ── POST /:workspaceId/regenerate-icon — new random pixel shield ──
 
-  router.post('/:workspaceId/regenerate-icon', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:workspaceId/regenerate-icon', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const role = await requireWorkspaceRole(req as any, res, 'admin')
     if (!role) return
@@ -1711,7 +1676,7 @@ export function workspaceRoutes({
     } catch (err) {
       sendRouteFailure(res, '[workspaces] regenerate-icon failed:', err, 'Failed to regenerate icon')
     }
-  })
+  }))
 
   // /:workspaceId/memory-sharing routes deleted in migration 111; the
   // assistant-modes system that replaced them was itself retired 2026-07-24

@@ -19,6 +19,7 @@
  */
 
 import { Router } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { z } from 'zod'
 import { findAssistantById, resolveAssistantAccess } from '../db/users.js'
 import type { ChatLinkStore } from '../db/chat-link-store.js'
@@ -57,9 +58,7 @@ export function chatLinkRoutes({ chatLinkStore }: ChatLinkRouteOptions): Router 
   // The assistantId param lives on the parent mount path.
   const router = Router({ mergeParams: true })
 
-  router.get('/', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const { assistantId } = req.params as { assistantId: string }
     if (!(await requireOwnerOrAdmin(userId, assistantId, res))) return
 
@@ -77,11 +76,9 @@ export function chatLinkRoutes({ chatLinkStore }: ChatLinkRouteOptions): Router 
     } catch (err) {
       sendRouteFailure(res, '[chat-links] list failed:', err, 'Failed to list chat links')
     }
-  })
+  }))
 
-  router.post('/', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const { assistantId } = req.params as { assistantId: string }
     if (!(await requireOwnerOrAdmin(userId, assistantId, res))) return
 
@@ -106,11 +103,9 @@ export function chatLinkRoutes({ chatLinkStore }: ChatLinkRouteOptions): Router 
       }
       sendRouteFailure(res, '[chat-links] create failed:', err, 'Failed to create chat link')
     }
-  })
+  }))
 
-  router.delete('/:linkId', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/:linkId', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const { assistantId, linkId } = req.params as { assistantId: string; linkId: string }
     if (!(await requireOwnerOrAdmin(userId, assistantId, res))) return
 
@@ -124,7 +119,7 @@ export function chatLinkRoutes({ chatLinkStore }: ChatLinkRouteOptions): Router 
     } catch (err) {
       sendRouteFailure(res, '[chat-links] revoke failed:', err, 'Failed to revoke chat link')
     }
-  })
+  }))
 
   return router
 }

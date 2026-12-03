@@ -8,6 +8,7 @@
  * [COMP:api/generate-route]
  */
 import { Router } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { z } from 'zod'
 
 import { getWorkspacePlan } from '../db/workspace-store.js'
@@ -51,12 +52,7 @@ const generateInputSchema = z.object({
 export function generateSynthesisRoutes(deps: GenerateSynthesisRouteDeps): Router {
   const router = Router({ mergeParams: true })
 
-  router.post('/:blueprintId/estimate', async (req, res) => {
-    const userId = req.userId
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
+  router.post('/:blueprintId/estimate', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const { workspaceId, blueprintId } = req.params as { workspaceId: string; blueprintId: string }
     if (!(await deps.getRole(userId, workspaceId))) {
@@ -81,14 +77,9 @@ export function generateSynthesisRoutes(deps: GenerateSynthesisRouteDeps): Route
       sectionCount,
       surchargeCredits: deps.billing?.quoteCredits(sectionCount) ?? 0,
     })
-  })
+  }))
 
-  router.post('/:blueprintId/generate', async (req, res) => {
-    const userId = req.userId
-    if (!userId) {
-      res.status(401).json({ error: 'Unauthorized' })
-      return
-    }
+  router.post('/:blueprintId/generate', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const parsed = generateInputSchema.safeParse(req.body)
     if (!parsed.success) {
@@ -173,7 +164,7 @@ export function generateSynthesisRoutes(deps: GenerateSynthesisRouteDeps): Route
     }
 
     res.json({ pageId: result.pageId, chargedCredits: credits })
-  })
+  }))
 
   return router
 }
