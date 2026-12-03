@@ -55,7 +55,7 @@
  * Component tag: [COMP:api/connectors-route].
  */
 
-import { Router } from 'express'
+import { Router, type Response } from 'express'
 import { sendRouteFailure } from './route-failure.js'
 import { connectorSetupRoutes } from '../connectors/setup-routes.js'
 import { shopifySetupRoutes } from '../connectors/shopify-setup-routes.js'
@@ -147,6 +147,22 @@ import {
   ConnectorLifecycleError,
   createConnectorLifecycleService,
 } from '../connectors/lifecycle-service.js'
+
+function sendCredentialStorageUnavailable(res: Response, err: unknown, logMessage?: string): boolean {
+  const message = err instanceof Error ? err.message : String(err)
+  if (!message.includes('CHANNEL_CREDENTIAL_KEY')) return false
+  if (logMessage) console.error(logMessage)
+  res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' })
+  return true
+}
+
+function sendLifecycleFailure(res: Response, err: unknown, notFoundMessage: string, logMessage: string, publicMessage: string): void {
+  if (err instanceof ConnectorLifecycleError && err.code === 'not_found') {
+    res.status(404).json({ error: notFoundMessage })
+    return
+  }
+  sendRouteFailure(res, logMessage, err, publicMessage)
+}
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -510,12 +526,8 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       })
       res.json({ ok: true, connectorInstanceId: created.id })
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg.includes('CHANNEL_CREDENTIAL_KEY')) {
-        res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' }); return
-      }
-      console.error('[connectors] gcs connect failed:', err)
-      res.status(500).json({ error: 'Failed to connect GCS storage' })
+      if (sendCredentialStorageUnavailable(res, err)) return
+      sendRouteFailure(res, '[connectors] gcs connect failed:', err, 'Failed to connect GCS storage')
     }
   })
 
@@ -631,12 +643,8 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       })
       res.json({ ok: true, connectorInstanceId: created.id })
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg.includes('CHANNEL_CREDENTIAL_KEY')) {
-        res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' }); return
-      }
-      console.error('[connectors] s3 connect failed:', err)
-      res.status(500).json({ error: 'Failed to connect S3 storage' })
+      if (sendCredentialStorageUnavailable(res, err)) return
+      sendRouteFailure(res, '[connectors] s3 connect failed:', err, 'Failed to connect S3 storage')
     }
   })
 
@@ -808,12 +816,8 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       })
       res.json({ ok: true, connectorInstanceId: created.id })
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg.includes('CHANNEL_CREDENTIAL_KEY')) {
-        res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' }); return
-      }
-      console.error('[connectors] local connect failed:', err)
-      res.status(500).json({ error: 'Failed to connect local storage' })
+      if (sendCredentialStorageUnavailable(res, err)) return
+      sendRouteFailure(res, '[connectors] local connect failed:', err, 'Failed to connect local storage')
     }
   })
 
@@ -932,9 +936,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (msg === 'probe-timeout') {
         res.status(400).json({ error: 'Binary does not speak MCP stdio: connection timed out' }); return
       }
-      if (msg.includes('CHANNEL_CREDENTIAL_KEY')) {
-        res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' }); return
-      }
+      if (sendCredentialStorageUnavailable(res, msg)) return
       res.status(400).json({ error: `Binary does not speak MCP stdio: ${msg.slice(0, 200)}` })
     }
   })
@@ -1199,13 +1201,8 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       kickSync(created.id)
       res.json({ ok: true, connectorInstanceId: created.id })
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg.includes('CHANNEL_CREDENTIAL_KEY')) {
-        res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' })
-        return
-      }
-      console.error('[connectors] imap connect failed:', err)
-      res.status(500).json({ error: 'Failed to connect the mailbox' })
+      if (sendCredentialStorageUnavailable(res, err)) return
+      sendRouteFailure(res, '[connectors] imap connect failed:', err, 'Failed to connect the mailbox')
     }
   })
 
@@ -1977,19 +1974,13 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     return { projectNumber, pickerApiKey }
   }
 
-  function mapAppCredentialError(err: unknown, res: import('express').Response): void {
+  function mapAppCredentialError(err: unknown, res: Response): void {
     if (err instanceof ConnectorAppCredentialAuthError) {
       res.status(403).json({ error: err.reason })
       return
     }
-    const msg = err instanceof Error ? err.message : String(err)
-    if (msg.includes('CHANNEL_CREDENTIAL_KEY')) {
-      console.error('[connectors] app-credentials: encryption key not configured')
-      res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' })
-      return
-    }
-    console.error('[connectors] app-credentials failed:', err)
-    res.status(500).json({ error: 'app_credentials_failed' })
+    if (sendCredentialStorageUnavailable(res, err, '[connectors] app-credentials: encryption key not configured')) return
+    sendRouteFailure(res, '[connectors] app-credentials failed:', err, 'app_credentials_failed')
   }
 
   // GET /:provider/app-credentials — which app a connect will actually use.
@@ -2176,11 +2167,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (!stored.ok) { res.status(stored.status).json({ error: stored.error }); return }
       res.json({ ok: true, connectorInstanceId: stored.connectorInstanceId })
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg.includes('CHANNEL_CREDENTIAL_KEY')) {
-        res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' })
-        return
-      }
+      if (sendCredentialStorageUnavailable(res, err)) return
       console.error('[connectors] gdrive BYO oauth-callback failed:', err)
       res.status(502).json({ error: 'token_exchange_failed' })
     }
@@ -2435,11 +2422,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
 
       res.json({ ok: true, connectorInstanceId: stored.connectorInstanceId })
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg.includes('CHANNEL_CREDENTIAL_KEY')) {
-        res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' })
-        return
-      }
+      if (sendCredentialStorageUnavailable(res, err)) return
       console.error('[connectors] msgraph oauth-callback failed:', err)
       res.status(502).json({ error: 'token_exchange_failed' })
     }
@@ -2714,14 +2697,8 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       // The store throws when CHANNEL_CREDENTIAL_KEY is unset — surface it as a
       // 503 so the launcher-misconfiguration case is distinguishable from a bug.
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg.includes('CHANNEL_CREDENTIAL_KEY')) {
-        console.error('[connectors] store-credentials: encryption key not configured')
-        res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' })
-        return
-      }
-      console.error('[connectors] store-credentials failed:', err)
-      res.status(500).json({ error: 'Failed to store credentials' })
+      if (sendCredentialStorageUnavailable(res, err, '[connectors] store-credentials: encryption key not configured')) return
+      sendRouteFailure(res, '[connectors] store-credentials failed:', err, 'Failed to store credentials')
     }
   })
 
@@ -2789,13 +2766,8 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (!result.ok) { res.status(result.status).json({ error: result.error }); return }
       res.json({ ok: true, connectorInstanceId: result.connectorInstanceId })
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
-      if (msg.includes('CHANNEL_CREDENTIAL_KEY')) {
-        res.status(503).json({ error: 'Connector credential storage is not configured (CHANNEL_CREDENTIAL_KEY)' })
-        return
-      }
-      console.error('[connectors] exchange-and-store store failed:', err)
-      res.status(500).json({ error: 'Failed to store credentials' })
+      if (sendCredentialStorageUnavailable(res, err)) return
+      sendRouteFailure(res, '[connectors] exchange-and-store store failed:', err, 'Failed to store credentials')
     }
   })
 
@@ -2809,11 +2781,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       const updated = await lifecycle.connect(userId, { kind: 'instance', instanceId: id })
       res.json({ ok: true, connectorInstanceId: updated.id })
     } catch (err) {
-      if (err instanceof ConnectorLifecycleError && err.code === 'not_found') {
-        res.status(404).json({ error: 'Connector instance not found' }); return
-      }
-      console.error('[connectors] instance connect failed:', err)
-      res.status(500).json({ error: 'Failed to connect' })
+      sendLifecycleFailure(res, err, 'Connector instance not found', '[connectors] instance connect failed:', 'Failed to connect')
     }
   })
 
@@ -2826,11 +2794,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       const updated = await lifecycle.disconnect(userId, { kind: 'instance', instanceId: id })
       res.json({ ok: true, connectorInstanceId: updated.id })
     } catch (err) {
-      if (err instanceof ConnectorLifecycleError && err.code === 'not_found') {
-        res.status(404).json({ error: 'Connector instance not found' }); return
-      }
-      console.error('[connectors] instance disconnect failed:', err)
-      res.status(500).json({ error: 'Failed to disconnect' })
+      sendLifecycleFailure(res, err, 'Connector instance not found', '[connectors] instance disconnect failed:', 'Failed to disconnect')
     }
   })
 
@@ -2844,11 +2808,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       await lifecycle.connect(userId, { kind: 'primary', provider: req.params.provider })
       res.json({ ok: true })
     } catch (err) {
-      if (err instanceof ConnectorLifecycleError && err.code === 'not_found') {
-        res.status(404).json({ error: 'Connector not found (connect it first)' }); return
-      }
-      console.error('[connectors] connect failed:', err)
-      res.status(500).json({ error: 'Failed to connect' })
+      sendLifecycleFailure(res, err, 'Connector not found (connect it first)', '[connectors] connect failed:', 'Failed to connect')
     }
   })
 
@@ -2860,11 +2820,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       await lifecycle.disconnect(userId, { kind: 'primary', provider: req.params.provider })
       res.json({ ok: true })
     } catch (err) {
-      if (err instanceof ConnectorLifecycleError && err.code === 'not_found') {
-        res.status(404).json({ error: 'Connector not found' }); return
-      }
-      console.error('[connectors] disconnect failed:', err)
-      res.status(500).json({ error: 'Failed to disconnect' })
+      sendLifecycleFailure(res, err, 'Connector not found', '[connectors] disconnect failed:', 'Failed to disconnect')
     }
   })
 
@@ -2880,11 +2836,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       const updated = await lifecycle.rename(userId, { kind: 'instance', instanceId: id }, { label })
       res.json({ ok: true, label: updated.label })
     } catch (err) {
-      if (err instanceof ConnectorLifecycleError && err.code === 'not_found') {
-        res.status(404).json({ error: 'Connector instance not found' }); return
-      }
-      console.error('[connectors] rename failed:', err)
-      res.status(500).json({ error: 'Failed to rename connector' })
+      sendLifecycleFailure(res, err, 'Connector instance not found', '[connectors] rename failed:', 'Failed to rename connector')
     }
   })
 
@@ -2898,11 +2850,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       await lifecycle.remove(userId, { kind: 'instance', instanceId: id })
       res.json({ ok: true })
     } catch (err) {
-      if (err instanceof ConnectorLifecycleError && err.code === 'not_found') {
-        res.status(404).json({ error: 'Connector instance not found' }); return
-      }
-      console.error('[connectors] delete instance failed:', err)
-      res.status(500).json({ error: 'Failed to delete connector' })
+      sendLifecycleFailure(res, err, 'Connector instance not found', '[connectors] delete instance failed:', 'Failed to delete connector')
     }
   })
 
@@ -2914,11 +2862,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       await lifecycle.remove(userId, { kind: 'primary', provider: req.params.provider })
       res.json({ ok: true })
     } catch (err) {
-      if (err instanceof ConnectorLifecycleError && err.code === 'not_found') {
-        res.status(404).json({ error: 'Connector not found' }); return
-      }
-      console.error('[connectors] delete failed:', err)
-      res.status(500).json({ error: 'Failed to delete connector' })
+      sendLifecycleFailure(res, err, 'Connector not found', '[connectors] delete failed:', 'Failed to delete connector')
     }
   })
 
