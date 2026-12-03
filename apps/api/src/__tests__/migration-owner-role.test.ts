@@ -34,7 +34,7 @@ const SKILL_ID = '00000000-0000-4000-8000-0000000000b1'
 const DEPARTMENT = 'team:00000000-0000-4000-8000-0000000000d1'
 
 /** A database provisioned the way the self-host recipe leaves it. */
-async function openAsOwner(options: { appUser?: boolean; varyOids?: boolean; legacyDefaults?: boolean; prepareRuntime?: boolean } = {}): Promise<PGlite> {
+async function openAsOwner(options: { appUser?: boolean; ownerFirst?: boolean; varyOids?: boolean; legacyDefaults?: boolean; prepareRuntime?: boolean } = {}): Promise<PGlite> {
   const db = new PGlite({ extensions: { vector, pg_trgm } })
   await db.waitReady
   if (options.varyOids) {
@@ -47,14 +47,16 @@ async function openAsOwner(options: { appUser?: boolean; varyOids?: boolean; leg
     assert.notDeepEqual((await db.query(`SELECT 'public'::regnamespace::oid AS namespace,
       (SELECT oid FROM pg_language WHERE lanname='plpgsql') AS language`)).rows, before)
   }
+  const createOwner = 'CREATE ROLE migration_owner NOSUPERUSER NOBYPASSRLS'
+  if (options.ownerFirst) await db.exec(createOwner)
   if (options.prepareRuntime) {
     await preparePgliteRuntimeRole(db)
   } else if (options.appUser) {
     await db.exec('CREATE ROLE app_user NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT')
   }
+  if (!options.ownerFirst) await db.exec(createOwner)
   await db.exec(`
     CREATE EXTENSION IF NOT EXISTS vector;
-    CREATE ROLE migration_owner NOSUPERUSER NOBYPASSRLS;
     UPDATE pg_extension
        SET extowner = (SELECT oid FROM pg_authid WHERE rolname = 'migration_owner')
      WHERE extname = 'vector';
@@ -367,8 +369,8 @@ describe('[COMP:api/migration-owner-role] Migrations run as an ordinary owner ro
     }
   })
 
-  it('resumes 8111 after the historical function default was retired before upgrade', async () => {
-    const db = await openAsOwner({ appUser: true, legacyDefaults: true, varyOids: true })
+  it('upgrades after the historical function default was retired between intake and task creation', async () => {
+    const db = await openAsOwner({ appUser: true, ownerFirst: true, legacyDefaults: true, varyOids: true })
     const visitor = '8111_native_memory_statement_visitor.sql'
     const helper = 'public.scope_review_state_held(text,uuid)'
     const explicitGrant = async () => (await db.query<{ granted: boolean }>(`
@@ -402,6 +404,20 @@ describe('[COMP:api/migration-owner-role] Migrations run as an ordinary owner ro
         has_function_privilege('app_user', $1::regprocedure, 'EXECUTE') AS public_access`, [helper])).rows,
       [{ valid: true, public_access: true }])
       assert.equal(await migratePglite(db, migrationsDir, { through: visitor }), 0)
+
+      const publication = '8296_configured_task_publication.sql'
+      await migratePglite(db, migrationsDir, { through: '8295_conversation_envelope_foundation.sql' })
+      const task = 'public.application_recheck_native_task_sources()'
+      const intake = 'public.check_programmatic_publication_commit()'
+      const grants = () => db.query(`SELECT has_function_privilege('app_user',$1::regprocedure,'EXECUTE') AS task,
+        has_function_privilege('app_user',$2::regprocedure,'EXECUTE') AS intake`, [task, intake])
+      assert.deepEqual((await grants()).rows, [{ task: false, intake: true }])
+      await db.exec('ALTER FUNCTION public.application_capture_native_task_revision() COST 101')
+      await assert.rejects(migratePglite(db, migrationsDir, { through: publication }), /configured_task_unverified_historical_source_acl/)
+      assert.deepEqual((await grants()).rows, [{ task: false, intake: true }])
+      await db.exec('ALTER FUNCTION public.application_capture_native_task_revision() COST 100')
+      assert.equal(await migratePglite(db, migrationsDir, { through: publication }), 1)
+      assert.deepEqual((await grants()).rows, [{ task: false, intake: false }])
     } finally {
       await db.close()
     }
