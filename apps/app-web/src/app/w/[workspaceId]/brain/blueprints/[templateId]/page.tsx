@@ -35,7 +35,6 @@ import { useRouter } from "next/navigation";
 import {
   ArrowDown,
   ArrowUp,
-  ExternalLink,
   Plus,
   Sparkles,
   Trash2,
@@ -58,10 +57,7 @@ import {
 import {
   deleteCustomPageTemplate,
   getCustomPageTemplate,
-  listBlueprintRecords,
-  openBlueprintRecordPage,
   updateCustomPageTemplate,
-  type BlueprintRecordSummary,
 } from "@/lib/api/views";
 import {
   applyHeadingChange,
@@ -78,7 +74,7 @@ import {
   type DraftIssue,
 } from "@/lib/blueprint-editor";
 import { requestBrainRefresh } from "@/lib/brain-events";
-import { docPagePath } from "@/lib/doc-page-url";
+import { BlueprintRecordsSection } from "@/components/brain/blueprint-records";
 import { useIsOffline } from "@/lib/offline/use-offline-sync";
 import { useCachedResource } from "@/lib/surface-cache";
 import { brainBlueprintCacheKey } from "@/lib/surface-prefetch";
@@ -494,7 +490,7 @@ function BlueprintEditor({
             ))}
           </div>
 
-          <RecordsSection workspaceId={workspaceId} blueprintId={template.id} />
+          <BlueprintRecordsSection workspaceId={workspaceId} blueprintId={template.id} />
 
           <PageActionsSection workspaceId={workspaceId} blueprintId={template.id} />
         </div>
@@ -853,133 +849,6 @@ function CaptureRow({
         </div>
       )}
     </div>
-  );
-}
-
-// ── Records — the blueprint's typed output rows (schema → rows) ────────
-
-function RecordsSection({
-  workspaceId,
-  blueprintId,
-}: {
-  workspaceId: string;
-  blueprintId: string;
-}) {
-  const t = useT();
-  const copy = t.brainPage.blueprints;
-  const router = useRouter();
-
-  const [records, setRecords] = useState<BlueprintRecordSummary[] | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [openingId, setOpeningId] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    listBlueprintRecords(workspaceId, blueprintId)
-      .then((rows) => {
-        if (!cancelled) setRecords(rows);
-      })
-      .catch(() => {
-        if (!cancelled) setFailed(true);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaceId, blueprintId]);
-
-  async function handleOpenPage(record: BlueprintRecordSummary) {
-    setOpeningId(record.id);
-    try {
-      const { pageId } = await openBlueprintRecordPage(workspaceId, record.id);
-      router.push(docPagePath(workspaceId, pageId));
-    } catch {
-      await confirmDialog({
-        title: copy.generateErrorTitle,
-        description: copy.recordOpenPageFailed,
-        confirmLabel: copy.generateErrorOk,
-      });
-    } finally {
-      setOpeningId(null);
-    }
-  }
-
-  const sourceLabel: Record<BlueprintRecordSummary["sourceKind"], string> = {
-    recording: copy.recordSourceRecording,
-    brain: copy.recordSourceBrain,
-    research: copy.recordSourceResearch,
-    chat: copy.recordSourceChat,
-    workflow: copy.recordSourceWorkflow,
-  };
-
-  return (
-    <>
-      <div className="mt-8 flex items-center gap-3">
-        <div className="h-px flex-1 bg-border/60" aria-hidden />
-        <span className="text-[10px] uppercase tracking-wide text-muted-foreground/50">
-          {copy.recordsTitle}
-        </span>
-      </div>
-      {failed ? (
-        <p className="mt-2 text-xs text-muted-foreground">{copy.recordsLoadFailed}</p>
-      ) : records === null ? (
-        <p className="mt-2 text-xs text-muted-foreground">…</p>
-      ) : records.length === 0 ? (
-        <p className="mt-2 text-xs text-muted-foreground">{copy.recordsEmpty}</p>
-      ) : (
-        <ul className="mt-2 flex flex-col gap-0.5">
-          {records.map((record) => (
-            <li
-              key={record.id}
-              className="group/record flex items-center gap-2 rounded px-1.5 py-1.5 hover:bg-muted/40"
-            >
-              <span className="min-w-0 flex-1 truncate text-sm text-foreground">
-                {record.subject}
-              </span>
-              <span
-                className={cn(
-                  "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium",
-                  record.status === "complete"
-                    ? "border-border bg-muted/40 text-muted-foreground"
-                    : "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
-                )}
-                title={
-                  record.status === "incomplete" && record.missing.length > 0
-                    ? format(copy.recordMissingHint, { keys: record.missing.join(", ") })
-                    : undefined
-                }
-              >
-                {record.status === "complete"
-                  ? copy.recordStatusComplete
-                  : copy.recordStatusIncomplete}
-              </span>
-              <span className="hidden shrink-0 text-[11px] text-muted-foreground sm:inline">
-                {sourceLabel[record.sourceKind]}
-              </span>
-              <span className="hidden shrink-0 text-[11px] tabular-nums text-muted-foreground md:inline">
-                {new Date(record.updatedAt).toLocaleDateString()}
-              </span>
-              <button
-                type="button"
-                aria-label={format(copy.recordOpenPageAria, { subject: record.subject })}
-                title={copy.recordOpenPage}
-                disabled={openingId === record.id}
-                onClick={() => void handleOpenPage(record)}
-                className={cn(
-                  // Visible at rest on touch (C 17): the only way a record
-                  // opens a page, and a phone had no way to know it existed.
-                  "inline-flex size-9 shrink-0 items-center justify-center rounded text-muted-foreground opacity-100 transition-opacity sm:size-6",
-                  "hover:bg-muted hover:text-foreground md:opacity-0 md:group-hover/record:opacity-100",
-                  "focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                  openingId === record.id && "opacity-60",
-                )}
-              >
-                <ExternalLink className="size-3.5" aria-hidden />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </>
   );
 }
 

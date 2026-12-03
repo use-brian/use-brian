@@ -7,14 +7,18 @@ import { I18nProvider } from "@/lib/i18n/client";
 import { en } from "@/lib/i18n/dictionaries/en";
 import { zh } from "@/lib/i18n/dictionaries/zh";
 
-const mocks = vi.hoisted(() => ({ create: vi.fn(), push: vi.fn(), refresh: vi.fn() }));
+const mocks = vi.hoisted(() => ({ list: vi.fn(), open: vi.fn(), dialog: vi.fn(), create: vi.fn(), push: vi.fn(), refresh: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
 vi.mock("@/lib/api/views", async (original) => ({
   ...await original<typeof import("@/lib/api/views")>(),
   createCustomPageTemplate: mocks.create,
+  listBlueprintRecords: mocks.list,
+  openBlueprintRecordPage: mocks.open,
 }));
 vi.mock("@/lib/brain-events", () => ({ requestBrainRefresh: mocks.refresh }));
 vi.mock("@/components/brain/use-generate-from-brain", () => ({ useGenerateFromBrain: () => vi.fn() }));
+vi.mock("@/components/ui/confirm-dialog", () => ({ confirmDialog: mocks.dialog }));
+import { BlueprintRecordsSection } from "../blueprint-records";
 import { BlueprintsLibrary } from "../blueprints-library";
 
 let root: Root;
@@ -136,4 +140,104 @@ describe("[COMP:web/blueprints-library] starter installation", () => {
     expect(mocks.push).not.toHaveBeenCalled();
     expect(installButton().disabled).toBe(false);
   });
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((ok, fail) => { resolve = ok; reject = fail; });
+  return { promise, resolve, reject };
+}
+
+const row = {
+  id: "r1", subject: "Interview", sourceKind: "chat", status: "incomplete",
+  missing: ["owner", "date"], updatedAt: "2026-01-14T12:00:00Z",
+};
+const rows = [row, { ...row, id: "r2", subject: "Review", status: "complete" }];
+const toggle = () => act(async () => container.querySelector<HTMLButtonElement>("[aria-expanded]")!.click());
+const full = (id = existing.id) => act(async () => root.render(
+  <I18nProvider locale="en" dict={en}>
+    <BlueprintRecordsSection workspaceId="workspace" blueprintId={id} />
+  </I18nProvider>,
+));
+
+describe.each(["compact", "full"] as const)("blueprint records: %s", (layout) => {
+  it("renders metadata, keeps the pending row busy, and opens only on success", async () => {
+    const load = deferred<typeof rows>();
+    mocks.list.mockReturnValue(load.promise);
+    if (layout === "compact") {
+      await mount({ blueprints: [existing] });
+      expect(mocks.list).not.toHaveBeenCalled();
+      await toggle();
+    } else await full();
+    expect(mocks.list).toHaveBeenCalledWith("workspace", existing.id);
+    expect(container.textContent).toContain("…");
+    await act(async () => load.resolve(rows));
+    const items = () => container.querySelectorAll<HTMLLIElement>('li[class~="group/record"]');
+    const button = (i: number) => items()[i].querySelector("button")!;
+    const [subject, status, source, date] = items()[0].children;
+    expect(subject.textContent).toBe(row.subject);
+    expect(subject.classList.contains(layout === "compact" ? "text-xs" : "text-sm")).toBe(true);
+    expect(items()[0].classList.contains(layout === "compact" ? "py-1" : "py-1.5")).toBe(true);
+    expect([status.textContent, status.getAttribute("title"), source.textContent, date.textContent]).toEqual([
+      copy.recordStatusIncomplete, "Missing: owner, date", copy.recordSourceChat, new Date(row.updatedAt).toLocaleDateString(),
+    ]);
+    expect(items()[1].children[1].textContent).toBe(copy.recordStatusComplete);
+    expect(items()[1].children[1].hasAttribute("title")).toBe(false);
+    expect(button(0).getAttribute("aria-label")).toBe("Open the record Interview as a page");
+    const open = deferred<{pageId: string}>();
+    mocks.open.mockReturnValueOnce(open.promise);
+    await act(async () => button(0).click());
+    expect(mocks.open).toHaveBeenCalledWith("workspace", "r1");
+    if (layout === "compact") {
+      await toggle();
+      expect(items()).toHaveLength(0);
+      await toggle();
+      expect(mocks.list).toHaveBeenCalledTimes(1);
+    } else {
+      const reload = deferred<typeof rows>();
+      mocks.list.mockReturnValueOnce(reload.promise);
+      await full("other");
+      expect(button(0).disabled).toBe(true); // previous rows retained during fetch
+      await act(async () => reload.resolve(rows));
+    }
+    expect([button(0).disabled, button(1).disabled]).toEqual([true, false]);
+    expect(mocks.push).not.toHaveBeenCalled();
+    await act(async () => open.resolve({pageId: "page"}));
+    expect(mocks.push).toHaveBeenCalledWith("/w/workspace/p/page");
+    expect(button(0).disabled).toBe(false);
+    const dismiss = deferred<boolean>();
+    mocks.dialog.mockReturnValueOnce(dismiss.promise);
+    mocks.open.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => button(1).click());
+    expect(mocks.dialog).toHaveBeenCalledWith({ title: copy.generateErrorTitle, description: copy.recordOpenPageFailed, confirmLabel: copy.generateErrorOk });
+    expect(button(1).disabled).toBe(true);
+    await act(async () => dismiss.resolve(true));
+    expect(button(1).disabled).toBe(false);
+    expect(mocks.push).toHaveBeenCalledTimes(1);
+  });
+});
+
+it("retries failed library record loads on expansion, then retains even an empty result", async () => {
+  mocks.list.mockRejectedValueOnce(new Error("offline")).mockResolvedValue([]);
+  await mount({ blueprints: [existing] });
+  await toggle();
+  expect(container.textContent).toContain(copy.recordsLoadFailed);
+  await toggle(); await toggle();
+  expect(container.textContent).toContain(copy.recordsEmpty);
+  await toggle(); await toggle();
+  expect(mocks.list).toHaveBeenCalledTimes(2);
+});
+
+it("ignores superseded editor loads and shows the current load failure inline", async () => {
+  const stale = deferred<typeof rows>();
+  mocks.list.mockReturnValueOnce(stale.promise).mockResolvedValueOnce([]);
+  await full("first");
+  await full("second");
+  await act(async () => stale.reject(new Error("stale")));
+  expect(container.querySelector("p")?.textContent).toBe(copy.recordsEmpty);
+  mocks.list.mockRejectedValueOnce(new Error("offline"));
+  await full("third");
+  expect(container.querySelector("p")?.textContent).toBe(copy.recordsLoadFailed);
+  expect(mocks.dialog).not.toHaveBeenCalled();
 });
