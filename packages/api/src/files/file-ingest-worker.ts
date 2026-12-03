@@ -17,6 +17,7 @@
 // text) short-circuit to markDone without chunking or decomposition — see
 // docs/architecture/brain/file-artifacts.md §"Explicitly NOT in v1".
 
+import { createPollingWorker } from '../workers/polling-worker.js'
 import type { FilesContext, FilesReadBytesResult, FilesResult } from '@use-brian/core/workspace-files/api.js'
 import type { WorkspaceFile } from '@use-brian/core/workspace-files/types.js'
 import { parseFileContent } from '@use-brian/core/files/parsers.js'
@@ -114,7 +115,6 @@ export function createFileIngestWorker(deps: FileIngestWorkerDeps): FileIngestWo
   const setIndexing = deps.setIndexing ?? setFileIndexing
   const stampSourceEpisode = deps.stampSourceEpisode ?? defaultStampSourceEpisode
 
-  let timer: ReturnType<typeof setInterval> | undefined
   let running = false
 
   async function processJob(job: FileIngestJob): Promise<void> {
@@ -276,17 +276,5 @@ export function createFileIngestWorker(deps: FileIngestWorkerDeps): FileIngestWo
     }
   }
 
-  return {
-    start() {
-      if (timer) return
-      timer = setInterval(() => void tick(), intervalMs)
-      void tick()
-    },
-    stop() {
-      if (timer) clearInterval(timer)
-      timer = undefined
-    },
-    tick,
-    isRunning: () => running,
-  }
+  return createPollingWorker(intervalMs, tick, () => running)
 }

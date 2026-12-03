@@ -8,6 +8,7 @@
  * [COMP:integrations/gdrive-enrichment]
  */
 
+import { createPollingWorker } from '../workers/polling-worker.js'
 import { createHash } from 'node:crypto'
 import { parseFileContent } from '@use-brian/core/files/parsers.js'
 import type { FilesApi, FilesContext } from '@use-brian/core/workspace-files/api.js'
@@ -169,7 +170,6 @@ export function createGDriveEnrichmentWorker(deps: GDriveEnrichmentWorkerDeps): 
     return { file: downloaded.file, content: parsed.text }
   })
 
-  let timer: ReturnType<typeof setInterval> | undefined
   let running = false
 
   async function processJob(job: GDriveEnrichmentJob): Promise<void> {
@@ -290,17 +290,5 @@ export function createGDriveEnrichmentWorker(deps: GDriveEnrichmentWorkerDeps): 
     }
   }
 
-  return {
-    start() {
-      if (timer) return
-      timer = setInterval(() => void tick(), intervalMs)
-      void tick()
-    },
-    stop() {
-      if (timer) clearInterval(timer)
-      timer = undefined
-    },
-    tick,
-    isRunning: () => running,
-  }
+  return createPollingWorker(intervalMs, tick, () => running)
 }

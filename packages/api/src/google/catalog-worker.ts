@@ -9,6 +9,7 @@
  * [COMP:integrations/gdrive-enrichment]
  */
 
+import { createPollingWorker } from '../workers/polling-worker.js'
 import { createHash } from 'node:crypto'
 import type { FilesApi, FilesContext } from '@use-brian/core/workspace-files/api.js'
 import type { ConnectorInstanceStore } from '../db/connector-instance-store.js'
@@ -171,7 +172,6 @@ export function createGDriveCatalogWorker(deps: GDriveCatalogWorkerDeps): GDrive
     })
   })
 
-  let timer: ReturnType<typeof setInterval> | undefined
   let running = false
 
   async function processJob(job: GDriveCatalogSyncJob): Promise<void> {
@@ -257,17 +257,5 @@ export function createGDriveCatalogWorker(deps: GDriveCatalogWorkerDeps): GDrive
     }
   }
 
-  return {
-    start() {
-      if (timer) return
-      timer = setInterval(() => void tick(), intervalMs)
-      void tick()
-    },
-    stop() {
-      if (timer) clearInterval(timer)
-      timer = undefined
-    },
-    tick,
-    isRunning: () => running,
-  }
+  return createPollingWorker(intervalMs, tick, () => running)
 }

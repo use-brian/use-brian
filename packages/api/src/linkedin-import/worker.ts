@@ -4,6 +4,7 @@
  * [COMP:brain/linkedin-import]
  */
 
+import { createPollingWorker } from '../workers/polling-worker.js'
 import type { FilesApi, FilesContext } from '@use-brian/core/workspace-files/api.js'
 
 import { findUserById } from '../db/users.js'
@@ -115,7 +116,6 @@ export function createLinkedInImportWorker(deps: LinkedInImportWorkerDeps): Link
   const indexArtifact = deps.indexArtifact ?? indexFileArtifact
   const resolveSelfEntity = deps.resolveSelfEntity ?? defaultResolveSelfEntity
   const intervalMs = deps.intervalMs ?? DEFAULT_INTERVAL_MS
-  let timer: ReturnType<typeof setInterval> | undefined
   let running = false
 
   async function processRun(run: LinkedInImportRun): Promise<void> {
@@ -242,17 +242,5 @@ export function createLinkedInImportWorker(deps: LinkedInImportWorkerDeps): Link
     }
   }
 
-  return {
-    start() {
-      if (timer) return
-      timer = setInterval(() => void tick(), intervalMs)
-      void tick()
-    },
-    stop() {
-      if (timer) clearInterval(timer)
-      timer = undefined
-    },
-    tick,
-    isRunning: () => running,
-  }
+  return createPollingWorker(intervalMs, tick, () => running)
 }
