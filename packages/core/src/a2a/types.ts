@@ -19,6 +19,7 @@
 
 import type { z } from 'zod'
 import type { ResearchDepthConfig } from '../engine/research-depth.js'
+import type { consultChainSchema, partSchema, taskStateSchema } from './schemas.js'
 import type { ErrorCode } from './limits.js'
 import type { WorkspaceCredentialDelegation } from '@use-brian/agent-runtime/security/workspace-delegation.js'
 
@@ -56,16 +57,7 @@ export type CallerIdentity = {
  * Discriminated union over content kinds. Building block of `A2AMessage` and
  * `Artifact`. Mirrors A2A spec's Part discriminator exactly.
  */
-export type Part =
-  | { kind: 'text'; text: string }
-  | {
-      kind: 'file'
-      mimeType: string
-      ref:
-        | { type: 'inline'; bytes: string }
-        | { type: 'url'; uri: string }
-    }
-  | { kind: 'data'; data: Record<string, unknown> }
+export type Part = z.infer<typeof partSchema>
 
 // ── Messages and Artifacts ──────────────────────────────────────────────
 // Spec rule: messages = conversation, artifacts = result. Conflating them
@@ -88,16 +80,12 @@ export type Artifact = {
 
 // ── Tasks ───────────────────────────────────────────────────────────────
 
-export type TaskState =
-  | 'submitted'
-  | 'working'
-  /** Destination is asking caller for more input (A2A spec state; unused by the in-process transport). */
-  | 'input_required'
-  /** External caller needs auth (deferred — external endpoints only). */
-  | 'auth_required'
-  | 'completed'
-  | 'failed'
-  | 'canceled'
+/**
+ * `input_required`: the destination asks the caller for more input (unused by
+ * the in-process transport). `auth_required`: the external caller needs auth
+ * (deferred to external endpoints).
+ */
+export type TaskState = z.infer<typeof taskStateSchema>
 
 export type TaskStatus = {
   state: TaskState
@@ -172,11 +160,7 @@ export type SpecialistCard = {
  *
  * See docs/architecture/integrations/a2a.md → "Loop prevention".
  */
-export type ConsultChain = {
-  path: string[]
-  depth: number
-  budget: number
-}
+export type ConsultChain = z.infer<typeof consultChainSchema>
 
 // ── The primitive ───────────────────────────────────────────────────────
 

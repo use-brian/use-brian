@@ -56,21 +56,14 @@ export type HeadingBlock = {
  * A horizontal-rule block. No data; renders as A2UI `DividerWidget`.
  * Notion editor binds `---` markdown shorthand.
  */
-export type DividerBlock = {
-  kind: 'divider'
-  id: string
-}
+export type DividerBlock = z.infer<typeof dividerBlockSchema>
 
 /**
  * A data block — wraps a `BindingConfig`. The page renderer resolves
  * this through the existing `buildPayload()` so a draft / saved page
  * reflects current data on every read.
  */
-export type DataBlock = {
-  kind: 'data'
-  id: string
-  binding: BindingConfig
-}
+export type DataBlock = z.infer<typeof dataBlockSchema>
 
 /**
  * Inline, model-authored chart data — the *static* chart source. The
@@ -155,13 +148,7 @@ export type DiagramBlock = {
  * paths; the renderer resolves via a signed-URL helper. `null` means the
  * block is in its empty/upload-zone state.
  */
-export type MediaRef = {
-  bucket: string
-  path: string
-  mimeType: string
-  sizeBytes: number
-  name: string
-}
+export type MediaRef = z.infer<typeof mediaRefSchema>
 
 /**
  * Image block — uploads through the existing files layer, renders as a
@@ -178,11 +165,7 @@ export type ImageBlock = {
 /**
  * Generic file attachment — renders as a download pill (no inline preview).
  */
-export type FileBlock = {
-  kind: 'file'
-  id: string
-  ref: MediaRef | null
-}
+export type FileBlock = z.infer<typeof fileBlockSchema>
 
 /**
  * Bookmark — paste a URL, server fetches OG tags via
@@ -240,11 +223,7 @@ export type AudioBlock = {
  * column (migration 210), NOT in the block payload — this block is just
  * the optional inline pointer.
  */
-export type ChildPageBlock = {
-  kind: 'child_page'
-  id: string
-  childPageId: string
-}
+export type ChildPageBlock = z.infer<typeof childPageBlockSchema>
 
 // ── Phase 2.5 rich text + structural blocks ───────────────────────────
 //
@@ -358,12 +337,7 @@ export type CalloutBlock = {
   children?: Block[]
 }
 
-export type CodeBlock = {
-  kind: 'code'
-  id: string
-  language: string
-  code: string
-}
+export type CodeBlock = z.infer<typeof codeBlockSchema>
 
 export type QuoteBlock = {
   kind: 'quote'
@@ -552,7 +526,7 @@ const headingBlockSchema = z.object({
   text: z.string().min(0).max(512),
 }) as unknown as z.ZodType<HeadingBlock>
 
-const dividerBlockSchema: z.ZodType<DividerBlock> = z.object({
+const dividerBlockSchema = z.object({
   kind: z.literal('divider'),
   id: blockId,
 })
@@ -576,7 +550,7 @@ const extractionSlotBlockSchema: z.ZodType<ExtractionSlotBlock> = z.object({
   required: z.boolean().optional(),
 })
 
-const dataBlockSchema: z.ZodType<DataBlock> = z.object({
+const dataBlockSchema = z.object({
   kind: z.literal('data'),
   id: blockId,
   binding: bindingConfigSchema,
@@ -728,7 +702,7 @@ const diagramBlockSchema: z.ZodType<DiagramBlock> = z.object({
   title: z.string().min(0).max(256).optional(),
 })
 
-const mediaRefSchema: z.ZodType<MediaRef> = z.object({
+const mediaRefSchema = z.object({
   bucket: z.string().min(1).max(256),
   path: z.string().min(1).max(2048),
   mimeType: z.string().min(1).max(256),
@@ -744,7 +718,7 @@ const imageBlockSchema: z.ZodType<ImageBlock> = z.object({
   caption: z.string().min(0).max(2048).optional(),
 })
 
-const fileBlockSchema: z.ZodType<FileBlock> = z.object({
+const fileBlockSchema = z.object({
   kind: z.literal('file'),
   id: blockId,
   ref: mediaRefSchema.nullable(),
@@ -807,7 +781,7 @@ const calloutBlockSchema: z.ZodType<CalloutBlock> = z.object({
   children: containerChildrenSchema,
 }) as unknown as z.ZodType<CalloutBlock>
 
-const codeBlockSchema: z.ZodType<CodeBlock> = z.object({
+const codeBlockSchema = z.object({
   kind: z.literal('code'),
   id: blockId,
   language: z.string().min(0).max(64),
@@ -910,7 +884,7 @@ function refineTableBlock(block: TableBlock, ctx: z.RefinementCtx): void {
   })
 }
 
-const childPageBlockSchema: z.ZodType<ChildPageBlock> = z.object({
+const childPageBlockSchema = z.object({
   kind: z.literal('child_page'),
   id: blockId,
   childPageId: z.string().min(1).max(128),
