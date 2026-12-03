@@ -31,7 +31,8 @@ describe("[COMP:app-web/connector-authorization] pending connector checkpoint", 
 
     expect(html).toContain("Connect Google Calendar");
     expect(html).toContain(en.chat.pendingQuestion.connectHelp.replace("{connector}", "Google Calendar"));
-    expect(html).toContain('src="/connectors/google-calendar.svg"');
+    // The bundled renderer must be able to display the artwork from a file URL.
+    expect(html).toMatch(/<img\b[^>]*\bsrc="data:image\/svg\+xml,/);
     expect(html).not.toContain("lucide-calendar-days");
     expect(html).toContain(en.chat.pendingQuestion.connectAction);
     expect(html).not.toContain(en.chat.pendingQuestion.heading);
