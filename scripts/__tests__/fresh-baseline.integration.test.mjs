@@ -100,6 +100,16 @@ test('[COMP:api/migration-order] fresh OSS baseline and full replay converge at 
         await app.query('INSERT INTO public.users(id,auth_provider_id) VALUES($1::uuid,$1::text)', [id])
         assert.equal((await app.query('SELECT id FROM public.users WHERE id=$1',[id])).rows[0].id, id)
         await app.query('COMMIT')
+        // pg_dump can create cascading foreign keys in a different order from replay.
+        const workspaceId = randomUUID()
+        await owner.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Cascade fixture',$2)", [workspaceId, id])
+        await owner.query("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'owner')", [workspaceId, id])
+        await owner.query(`INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key)
+          VALUES ($1,$2,'Research',$3,'team','research','team:' || $1::uuid::text)`, [randomUUID(), workspaceId, id])
+        await assert.rejects(owner.query('DELETE FROM department_edges WHERE workspace_id=$1 AND user_id=$2', [workspaceId, id]),
+          /department_owner_edge_required/)
+        assert.equal((await owner.query('DELETE FROM workspaces WHERE id=$1', [workspaceId])).rowCount, 1)
+        assert.equal((await owner.query('SELECT id FROM department_edges WHERE workspace_id=$1', [workspaceId])).rowCount, 0)
         assert.equal((await runMigrations({ databaseUrl: fixture.adminUrl })).appliedCount, 0)
         if (!replay) {
           // A catalog change in the installed database must still fail release verification.

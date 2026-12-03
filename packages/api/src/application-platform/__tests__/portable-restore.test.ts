@@ -273,12 +273,13 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   })])
   expect(roster.triggers[`workflows.${name}`]).toMatchObject({class:'suspended:derived-effect',events:['update']})
  })
- it('binds both recent dialogue releases and advances the current roster', { timeout: pairedProfileTimeout }, async()=>{
+ it('binds both recent dialogue releases and the department owner-edge successor', { timeout: pairedProfileTimeout }, async()=>{
   const {migration:predecessor}=await import(new URL('installation-authentication-8366.mjs',directory).href)
   const privateHead='8367_private_transcript_recent_window.sql',nativeHead='8368_recent_native_dialogue.sql'
   const releases=await import(new URL('installation-release.mjs',directory).href)
-  const [privateSource,nativeSource,roster,classification]=await Promise.all([
-   releases.currentReleaseSource(privateHead),releases.currentReleaseSource(nativeHead),
+  const cascadeHead='8369_department_owner_edge_cascade.sql'
+  const [privateSource,nativeSource,cascadeSource,roster,classification]=await Promise.all([
+   releases.currentReleaseSource(privateHead),releases.currentReleaseSource(nativeHead), releases.currentReleaseSource(cascadeHead),
    restore.loadPortableRoster(),builder.currentHeadClassification(),
   ])
   expect(privateSource.portableSuccessor.migrations.slice(-2)).toEqual([predecessor,privateHead])
@@ -289,8 +290,12 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    ['capture_private_transcript','read_private_legacy_history','read_private_session_display'],
    ['capture_recent_native_dialogue','recent_native_dialogue_content'],
   ].map(functions=>({scope:{functions,tables:[],types:[],triggers:[]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/)})))
-  expect(roster.inventory).toMatchObject({ledgerCount:844,ledgerHead:nativeHead})
-  expect(classification.ledgerCount).toBe(844)
+  expect(cascadeSource.portableSuccessor.migrations).toEqual([...nativeSource.portableSuccessor.migrations,cascadeHead])
+  expect(cascadeSource.additionalCatalogs).toEqual([...nativeSource.additionalCatalogs,expect.objectContaining({
+   scope:{functions:['guard_department_owner_edge'],tables:[],types:[],triggers:['department_edges_owner_guard']},
+  })])
+  expect(roster.inventory).toMatchObject({ledgerCount:845,ledgerHead:cascadeHead})
+  expect(classification.ledgerCount).toBe(845)
  })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
