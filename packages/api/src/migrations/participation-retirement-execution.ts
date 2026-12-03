@@ -1,5 +1,5 @@
 /** Exact historical ACL accommodation for 8290. [COMP:api/migration-execution-sql] */
-import { historicalFunctionExecuteAcl } from './historical-function-acl.js'
+import { historicalFunctionExecuteAcl, taskCreatedAfterLegacyDefault } from './historical-function-acl.js'
 
 const archivedProfile = [
   {
@@ -96,7 +96,9 @@ ${references}
   SELECT * INTO STRICT installed FROM pg_proc q WHERE q.oid=profile.target;
   SELECT * INTO STRICT reference FROM pg_proc q WHERE q.oid=profile.prototype;
   IF to_jsonb(installed)-identity_fields IS DISTINCT FROM to_jsonb(reference)-identity_fields
-   OR installed.proacl IS DISTINCT FROM (CASE WHEN profile.task THEN task_legacy ELSE ordinary_legacy END)
+   OR (installed.proacl IS DISTINCT FROM (CASE WHEN profile.task THEN task_legacy ELSE ordinary_legacy END)
+    AND NOT (profile.task AND installed.proacl IS NOT DISTINCT FROM ARRAY[owner_grant,app_grant]
+      AND ${taskCreatedAfterLegacyDefault}))
    OR EXISTS(SELECT 1 FROM public.native_retained_contract_helpers h WHERE h.signature=profile.signature)
    OR EXISTS(SELECT 1 FROM pg_depend d WHERE d.refclassid='pg_proc'::regclass AND d.refobjid=installed.oid)
   THEN RAISE EXCEPTION 'participation_retirement_unverified_historical_acl_profile: %',profile.target;END IF;

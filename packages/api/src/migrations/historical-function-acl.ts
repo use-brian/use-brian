@@ -6,6 +6,26 @@ export function historicalFunctionExecuteAcl(runtimeId: string, includePublic: b
     FROM unnest(ARRAY[${grantees}]) AS roles(grantee) ORDER BY grantee)`
 }
 
+/** Both 8051 task triggers were created together, after the 642 intake. The
+ * revision trigger's source and binding have never changed. Its pristine ACL
+ * distinguishes a retired creation default from separately edited grants.
+ * Call inside a verified migration block defining owner_id and owner_grant.
+ */
+export const taskCreatedAfterLegacyDefault = `EXISTS(
+  SELECT FROM pg_proc revision JOIN pg_trigger binding ON binding.tgfoid=revision.oid
+   JOIN pg_proc task_source ON task_source.oid=to_regprocedure('public.application_recheck_native_task_sources()')
+    WHERE revision.oid=to_regprocedure('public.application_capture_native_task_revision()')
+     AND (SELECT count(*) FROM public._migrations WHERE name IN (
+       '642_programmatic_intake_binding.sql','8051_application_native_operation_completion.sql'))=2
+     AND revision.proowner=owner_id AND revision.proacl=ARRAY[owner_grant]
+     AND encode(sha256(convert_to(revision.prosrc,'UTF8')),'hex')='60ff32a1b00f504f06979e54945011a4ba91ae030ea9f718d2bd85ab6d4f8f55'
+     AND to_jsonb(revision)-ARRAY['oid','proname','prosrc'] = to_jsonb(task_source)-ARRAY['oid','proname','prosrc']
+     AND binding.tgname='application_native_task_revision' AND binding.tgrelid='public.tasks'::regclass
+     AND binding.tgtype=17 AND binding.tgenabled='O' AND NOT binding.tgisinternal AND binding.tgparentid=0
+     AND binding.tgconstraint=0 AND binding.tgconstrrelid=0 AND binding.tgconstrindid=0
+     AND NOT binding.tgdeferrable AND NOT binding.tginitdeferred AND binding.tgnargs=0 AND binding.tgqual IS NULL
+     AND binding.tgattr::text='' AND octet_length(binding.tgargs)=0 AND binding.tgoldtable IS NULL AND binding.tgnewtable IS NULL)`
+
 /** The same eight-function roster is checked as a group and again against
  * each source definition before 82980 rebinds any policy. Keep both checks. */
 export function conversationTriggerPrivilegesExecutionSql(sql: string): string {

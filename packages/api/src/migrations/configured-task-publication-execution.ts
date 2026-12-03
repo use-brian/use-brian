@@ -1,5 +1,5 @@
 /** Historical predecessor compatibility for immutable 8296. [COMP:api/migration-execution-sql] */
-import { historicalFunctionExecuteAcl } from './historical-function-acl.js'
+import { historicalFunctionExecuteAcl, taskCreatedAfterLegacyDefault } from './historical-function-acl.js'
 
 export function configuredTaskPublicationExecutionSql(sql: string): string {
   const members = [
@@ -44,21 +44,7 @@ BEGIN
  IF task_before.proacl IS NOT DISTINCT FROM ARRAY[owner_grant] AND intake.proacl IS NULL THEN RETURN;END IF;
  IF current_user::regrole::oid<>owner_id OR runtime_id IS NULL OR runtime_id=owner_id
   OR (task_before.proacl IS DISTINCT FROM ${historicalFunctionExecuteAcl('runtime_id', false)}
-   -- 642's intake predates both trigger functions created by 8051. Its
-   -- legacy grant may survive when both 8051 functions were born private.
-   -- The revision trigger has never been replaced or reconciled since 8051.
-   AND NOT EXISTS(SELECT FROM pg_proc revision JOIN pg_trigger binding ON binding.tgfoid=revision.oid
-    WHERE revision.oid=to_regprocedure('public.application_capture_native_task_revision()')
-     AND (SELECT count(*) FROM public._migrations WHERE name IN (
-       '642_programmatic_intake_binding.sql','8051_application_native_operation_completion.sql'))=2
-     AND revision.proacl=ARRAY[owner_grant]
-     AND encode(sha256(convert_to(revision.prosrc,'UTF8')),'hex')='60ff32a1b00f504f06979e54945011a4ba91ae030ea9f718d2bd85ab6d4f8f55'
-     AND to_jsonb(revision)-ARRAY['oid','proname','prosrc'] = to_jsonb(task_before)-ARRAY['oid','proname','prosrc']
-     AND binding.tgname='application_native_task_revision' AND binding.tgrelid='public.tasks'::regclass
-     AND binding.tgtype=17 AND binding.tgenabled='O' AND NOT binding.tgisinternal AND binding.tgparentid=0
-     AND binding.tgconstraint=0 AND binding.tgconstrrelid=0 AND binding.tgconstrindid=0
-     AND NOT binding.tgdeferrable AND NOT binding.tginitdeferred AND binding.tgnargs=0 AND binding.tgqual IS NULL
-     AND binding.tgattr::text='' AND octet_length(binding.tgargs)=0 AND binding.tgoldtable IS NULL AND binding.tgnewtable IS NULL))
+   AND NOT ${taskCreatedAfterLegacyDefault})
   OR intake.proacl IS DISTINCT FROM ${historicalFunctionExecuteAcl('runtime_id', true)}
   OR NOT EXISTS(SELECT 1 FROM public._migrations WHERE name='81110_legacy_function_execute_privileges.sql')
   OR EXISTS(SELECT 1 FROM pg_default_acl WHERE defaclrole=owner_id AND defaclobjtype='f'

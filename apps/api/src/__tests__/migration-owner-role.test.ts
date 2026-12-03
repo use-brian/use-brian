@@ -447,6 +447,30 @@ describe('[COMP:api/migration-owner-role] Migrations run as an ordinary owner ro
     }
   })
 
+  it('keeps the explicit task grant when the older runtime role predates its owner', async () => {
+    const db = await openAsOwner({ appUser: true, legacyDefaults: true })
+    const task = 'public.application_patch_canonical_task(uuid,uuid,jsonb,text,jsonb)'
+    const grantState = async () => (await db.query(`SELECT oid,proacl::text AS acl FROM pg_proc WHERE oid=$1::regprocedure`, [task])).rows
+    try {
+      await migratePglite(db, migrationsDir, { through: '663_assistant_department_placement.sql' })
+      await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM app_user')
+      await migratePglite(db, migrationsDir, { through: '8289_fused_admission.sql' })
+      assert.deepEqual((await db.query("SELECT 'app_user'::regrole::oid < current_user::regrole::oid AS runtime_first")).rows,
+        [{ runtime_first: true }])
+      const before = await grantState()
+      assert.equal(before.length, 1)
+      const retirement = '8290_participation_read_retirement.sql'
+      await db.exec('ALTER FUNCTION public.application_capture_native_task_revision() COST 104')
+      await assert.rejects(migratePglite(db, migrationsDir, { through: retirement }), /participation_retirement_unverified_historical_acl_profile/)
+      assert.deepEqual(await grantState(), before)
+      await db.exec('ALTER FUNCTION public.application_capture_native_task_revision() COST 100')
+      assert.equal(await migratePglite(db, migrationsDir, { through: retirement }), 1)
+      assert.deepEqual(await grantState(), before)
+    } finally {
+      await db.close()
+    }
+  })
+
   it('repairs historical function defaults atomically and replays the complete upgrade', async (t) => {
     const db = await openAsOwner({ appUser: true, varyOids: true, legacyDefaults: true })
     const migration = '81110_legacy_function_execute_privileges.sql'
