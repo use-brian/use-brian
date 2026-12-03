@@ -83,6 +83,7 @@ import { archiveMediaRef } from '../chat-archive/live-media.js'
 import { resolveChatArchiveInstanceId, archiveUnroutedInbound } from '../chat-archive/live-writer.js'
 import { query } from '../db/client.js'
 import { sanitize as sanitizeAnalytics } from '@use-brian/core/analytics/logger.js'
+import { sendRouteFailure } from './route-failure.js'
 
 export type WechatRouteOptions = {
   questionStore?: ChannelQuestionStore
@@ -252,8 +253,7 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
         })),
       )
     } catch (err) {
-      console.error('[wechat] /channels failed:', err)
-      res.status(500).json({ error: 'internal_error' })
+      sendRouteFailure(res, '[wechat] /channels failed:', err, 'internal_error')
     }
   })
 
@@ -280,8 +280,7 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
       }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[wechat] /cursor failed:', err)
-      res.status(500).json({ error: 'internal_error' })
+      sendRouteFailure(res, '[wechat] /cursor failed:', err, 'internal_error')
     }
   })
 

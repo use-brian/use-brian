@@ -33,6 +33,7 @@ import {
   MAX_CHUNKED_UPLOAD_BYTES,
   type ChunkedFileUploadService,
 } from '../files/chunked-upload.js'
+import { sendRouteFailure } from './route-failure.js'
 
 /** Silent-path PDFs promote store-only above this (native inlineData stays the read path below). */
 const PDF_STORE_ONLY_MIN_BYTES = 2 * 1024 * 1024
@@ -397,8 +398,7 @@ export function fileRoutes(
         files: results,
       })
     } catch (err) {
-      console.error('File upload error:', err)
-      res.status(500).json({ error: 'Failed to upload files' })
+      sendRouteFailure(res, 'File upload error:', err, 'Failed to upload files')
     }
   })
 
@@ -974,8 +974,7 @@ export function fileRoutes(
           res.status(err.code==='timeout'?504:503).json({error:'PDF preview could not be generated',code:'pdf_unavailable'})
           return
         }
-        console.error('File preview error:',err)
-        res.status(500).json({error:'Failed to load preview'})
+        sendRouteFailure(res, 'File preview error:', err, 'Failed to load preview')
       }
     })
   }

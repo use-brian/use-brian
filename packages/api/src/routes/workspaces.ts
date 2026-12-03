@@ -879,8 +879,7 @@ export function workspaceRoutes({
         res.status(409).json({ error: err.code, message: err.message, details: err.details })
         return
       }
-      console.error('[workspaces] data flush failed:', err)
-      res.status(500).json({ error: 'Failed to flush workspace data' })
+      sendRouteFailure(res, '[workspaces] data flush failed:', err, 'Failed to flush workspace data')
     }
   })
 
@@ -995,8 +994,7 @@ export function workspaceRoutes({
         res.status(409).json({ error: 'User is already a member' })
         return
       }
-      console.error('[workspaces] add member failed:', err)
-      res.status(500).json({ error: 'Failed to add member' })
+      sendRouteFailure(res, '[workspaces] add member failed:', err, 'Failed to add member')
     }
   })
 
@@ -1470,8 +1468,7 @@ export function workspaceRoutes({
         res.status(403).json({ error: 'assistant_placement_unavailable', message: 'That department is no longer available for assistant placement. Refresh and choose again.' })
         return
       }
-      console.error('[workspaces] create assistant failed:', err)
-      res.status(500).json({ error: 'Failed to create assistant' })
+      sendRouteFailure(res, '[workspaces] create assistant failed:', err, 'Failed to create assistant')
     }
   })
 
@@ -1494,8 +1491,7 @@ export function workspaceRoutes({
         res.json(preview)
       } catch (err) {
         if (err instanceof WorkspaceAccessError) { res.status(err.status).json({ error: err.code }); return }
-        console.error('[workspaces] assistant transfer preview failed:', err)
-        res.status(500).json({ error: 'Failed to preview assistant transfer' })
+        sendRouteFailure(res, '[workspaces] assistant transfer preview failed:', err, 'Failed to preview assistant transfer')
       }
     })
   }
@@ -1532,8 +1528,7 @@ export function workspaceRoutes({
       res.json({ ok: true })
     } catch (err) {
       if (err instanceof WorkspaceAccessError) { res.status(err.status).json({ error: err.code }); return }
-      console.error('[workspaces] adopt assistant failed:', err)
-      res.status(500).json({ error: 'Failed to adopt assistant' })
+      sendRouteFailure(res, '[workspaces] adopt assistant failed:', err, 'Failed to adopt assistant')
     }
   })
 
@@ -1569,8 +1564,7 @@ export function workspaceRoutes({
       res.json({ ok: true })
     } catch (err) {
       if (err instanceof WorkspaceAccessError) { res.status(err.status).json({ error: err.code }); return }
-      console.error('[workspaces] remove assistant failed:', err)
-      res.status(500).json({ error: 'Failed to remove assistant' })
+      sendRouteFailure(res, '[workspaces] remove assistant failed:', err, 'Failed to remove assistant')
     }
   })
 

@@ -23,6 +23,7 @@ import type {
   WorkspaceLlmProviderSettingsStore,
   LlmProvider,
 } from '../db/workspace-llm-provider-settings.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type Options = {
   llmProviderSettingsStore: WorkspaceLlmProviderSettingsStore
@@ -96,8 +97,7 @@ export function workspaceLlmKeysRoutes(opts: Options): Router {
         last4: masked.last4,
       })
     } catch (err) {
-      console.error('[workspace-llm-keys] get failed:', err)
-      res.status(500).json({ error: 'Failed to read LLM provider key status' })
+      sendRouteFailure(res, '[workspace-llm-keys] get failed:', err, 'Failed to read LLM provider key status')
     }
   })
 
@@ -129,8 +129,7 @@ export function workspaceLlmKeysRoutes(opts: Options): Router {
         last4: masked.last4,
       })
     } catch (err) {
-      console.error('[workspace-llm-keys] set failed:', err)
-      res.status(500).json({ error: 'Failed to set LLM provider key' })
+      sendRouteFailure(res, '[workspace-llm-keys] set failed:', err, 'Failed to set LLM provider key')
     }
   }
   router.put('/', setHandler)
@@ -148,8 +147,7 @@ export function workspaceLlmKeysRoutes(opts: Options): Router {
       })
       res.status(204).end()
     } catch (err) {
-      console.error('[workspace-llm-keys] delete failed:', err)
-      res.status(500).json({ error: 'Failed to remove LLM provider key' })
+      sendRouteFailure(res, '[workspace-llm-keys] delete failed:', err, 'Failed to remove LLM provider key')
     }
   })
 

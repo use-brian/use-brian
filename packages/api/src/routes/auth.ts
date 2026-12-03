@@ -18,6 +18,7 @@ import {
   authSessionStore,
   type AuthSessionStore,
 } from '../db/auth-session-store.js'
+import { sendRouteFailure } from './route-failure.js'
 
 /**
  * Fire-and-forget hook invoked after a Telegram identity is successfully
@@ -264,8 +265,7 @@ export function authRoutes(
         ...tokens,
       })
     } catch (err) {
-      console.error('Google auth error:', err)
-      res.status(500).json({ error: 'Authentication failed' })
+      sendRouteFailure(res, 'Google auth error:', err, 'Authentication failed')
     }
   })
 
@@ -388,8 +388,7 @@ export function authRoutes(
         ...(await createSessionTokens(user.id, jwtSecret, req, sessions)),
       })
     } catch (err) {
-      console.error('[auth/oidc] session mint error:', err)
-      res.status(500).json({ error: 'Authentication failed' })
+      sendRouteFailure(res, '[auth/oidc] session mint error:', err, 'Authentication failed')
     }
   })
 
@@ -932,8 +931,7 @@ export function authRoutes(
       })
       res.json({ code, expiresAt: expiresAt.toISOString() })
     } catch (err) {
-      console.error('[auth] desktop code mint failed:', err)
-      res.status(500).json({ error: 'Failed to mint desktop code' })
+      sendRouteFailure(res, '[auth] desktop code mint failed:', err, 'Failed to mint desktop code')
     }
   })
 
@@ -984,8 +982,7 @@ export function authRoutes(
         }),
       })
     } catch (err) {
-      console.error('[auth] desktop exchange failed:', err)
-      res.status(500).json({ error: 'Exchange failed' })
+      sendRouteFailure(res, '[auth] desktop exchange failed:', err, 'Exchange failed')
     }
   })
 
@@ -1346,8 +1343,7 @@ async function respondWithEmailSession(
       ...tokens,
     })
   } catch (err) {
-    console.error('[auth/email] session mint error:', err)
-    res.status(500).json({ error: 'Authentication failed' })
+    sendRouteFailure(res, '[auth/email] session mint error:', err, 'Authentication failed')
   }
 }
 

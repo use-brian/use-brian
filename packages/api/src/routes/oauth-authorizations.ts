@@ -18,6 +18,7 @@ import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import type { OAuthAuthorizationStore } from '../db/oauth-authorization-store.js'
 import type { WorkspaceStore } from '../db/workspace-store.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type Options = {
   authorizationStore: OAuthAuthorizationStore
@@ -87,8 +88,7 @@ export function oauthAuthorizationsRoutes(opts: Options): Router {
         })),
       })
     } catch (err) {
-      console.error('[oauth-authorizations] list failed:', err)
-      res.status(500).json({ error: 'Failed to list connected apps' })
+      sendRouteFailure(res, '[oauth-authorizations] list failed:', err, 'Failed to list connected apps')
     }
   })
 
@@ -117,8 +117,7 @@ export function oauthAuthorizationsRoutes(opts: Options): Router {
       }
       res.status(204).end()
     } catch (err) {
-      console.error('[oauth-authorizations] capture binding update failed:', err)
-      res.status(500).json({ error: 'Failed to update capture binding' })
+      sendRouteFailure(res, '[oauth-authorizations] capture binding update failed:', err, 'Failed to update capture binding')
     }
   })
 
@@ -140,8 +139,7 @@ export function oauthAuthorizationsRoutes(opts: Options): Router {
       }
       res.status(204).end()
     } catch (err) {
-      console.error('[oauth-authorizations] revoke failed:', err)
-      res.status(500).json({ error: 'Failed to revoke authorization' })
+      sendRouteFailure(res, '[oauth-authorizations] revoke failed:', err, 'Failed to revoke authorization')
     }
   })
 

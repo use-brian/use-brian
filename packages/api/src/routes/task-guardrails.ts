@@ -50,6 +50,7 @@ import {
   setRuleStatus,
   tombstoneFromCandidate,
 } from '../db/task-admission-store.js'
+import { sendRouteFailure } from './route-failure.js'
 
 const predicateSchema = z.object({
   source_kinds: z.array(z.string().min(1).max(64)).max(10).optional(),
@@ -140,8 +141,7 @@ export function taskGuardrailRoutes({
       })
       res.json({ rules })
     } catch (err) {
-      console.error('[task-guardrails] list rules failed:', err)
-      res.status(500).json({ error: 'Failed to list task rules' })
+      sendRouteFailure(res, '[task-guardrails] list rules failed:', err, 'Failed to list task rules')
     }
   })
 
@@ -176,8 +176,7 @@ export function taskGuardrailRoutes({
       })
       res.status(201).json({ rule })
     } catch (err) {
-      console.error('[task-guardrails] create rule failed:', err)
-      res.status(500).json({ error: 'Failed to create task rule' })
+      sendRouteFailure(res, '[task-guardrails] create rule failed:', err, 'Failed to create task rule')
     }
   })
 
@@ -201,8 +200,7 @@ export function taskGuardrailRoutes({
       }
       res.json({ rule })
     } catch (err) {
-      console.error('[task-guardrails] patch rule failed:', err)
-      res.status(500).json({ error: 'Failed to update task rule' })
+      sendRouteFailure(res, '[task-guardrails] patch rule failed:', err, 'Failed to update task rule')
     }
   })
 
@@ -219,8 +217,7 @@ export function taskGuardrailRoutes({
       }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[task-guardrails] delete rule failed:', err)
-      res.status(500).json({ error: 'Failed to delete task rule' })
+      sendRouteFailure(res, '[task-guardrails] delete rule failed:', err, 'Failed to delete task rule')
     }
   })
 
@@ -237,8 +234,7 @@ export function taskGuardrailRoutes({
           : await listPendingCandidates(req.params.workspaceId)
       res.json({ candidates })
     } catch (err) {
-      console.error('[task-guardrails] list candidates failed:', err)
-      res.status(500).json({ error: 'Failed to list task suggestions' })
+      sendRouteFailure(res, '[task-guardrails] list candidates failed:', err, 'Failed to list task suggestions')
     }
   })
 
@@ -310,8 +306,7 @@ export function taskGuardrailRoutes({
 
       res.json({ ok: true, task, allowRuleId })
     } catch (err) {
-      console.error('[task-guardrails] accept candidate failed:', err)
-      res.status(500).json({ error: 'Failed to accept suggestion' })
+      sendRouteFailure(res, '[task-guardrails] accept candidate failed:', err, 'Failed to accept suggestion')
     }
   })
 
@@ -355,8 +350,7 @@ export function taskGuardrailRoutes({
       })
       res.json({ ok: true, tombstoned: Boolean(parsed.data.reason) })
     } catch (err) {
-      console.error('[task-guardrails] dismiss candidate failed:', err)
-      res.status(500).json({ error: 'Failed to dismiss suggestion' })
+      sendRouteFailure(res, '[task-guardrails] dismiss candidate failed:', err, 'Failed to dismiss suggestion')
     }
   })
 
@@ -368,8 +362,7 @@ export function taskGuardrailRoutes({
       const tombstones = await listTombstones(req.params.workspaceId)
       res.json({ tombstones })
     } catch (err) {
-      console.error('[task-guardrails] list tombstones failed:', err)
-      res.status(500).json({ error: 'Failed to list rejections' })
+      sendRouteFailure(res, '[task-guardrails] list tombstones failed:', err, 'Failed to list rejections')
     }
   })
 
@@ -383,8 +376,7 @@ export function taskGuardrailRoutes({
       }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[task-guardrails] delete tombstone failed:', err)
-      res.status(500).json({ error: 'Failed to delete rejection' })
+      sendRouteFailure(res, '[task-guardrails] delete tombstone failed:', err, 'Failed to delete rejection')
     }
   })
 

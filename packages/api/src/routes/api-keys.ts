@@ -7,6 +7,7 @@ import { withExternalKeyActor } from '../db/external-key-admission.js'
 import { Router } from 'express'
 import { z } from 'zod'
 import type { ApiKeyStore } from '../db/api-key-store.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type AssistantParams = { assistantId: string }
 
@@ -104,8 +105,7 @@ export function apiKeyRoutes(store: ApiKeyStore, workspaceProfile?: WorkspaceMcp
       if ((err as Error).message.startsWith('external_key_')) {
         res.status(409).json({ error: 'external_key_admission_required' }); return
       }
-      console.error('[api-keys] create failed:', err)
-      res.status(500).json({ error: 'Failed to create API key' })
+      sendRouteFailure(res, '[api-keys] create failed:', err, 'Failed to create API key')
     }
   })
 
@@ -115,8 +115,7 @@ export function apiKeyRoutes(store: ApiKeyStore, workspaceProfile?: WorkspaceMcp
     try {
       res.json({ keys: await store.listForUser(userId, req.params.assistantId) })
     } catch (err) {
-      console.error('[api-keys] list failed:', err)
-      res.status(500).json({ error: 'Failed to list API keys' })
+      sendRouteFailure(res, '[api-keys] list failed:', err, 'Failed to list API keys')
     }
   })
 
@@ -130,8 +129,7 @@ export function apiKeyRoutes(store: ApiKeyStore, workspaceProfile?: WorkspaceMcp
       }
       res.status(204).end()
     } catch (err) {
-      console.error('[api-keys] revoke failed:', err)
-      res.status(500).json({ error: 'Failed to revoke API key' })
+      sendRouteFailure(res, '[api-keys] revoke failed:', err, 'Failed to revoke API key')
     }
   })
 

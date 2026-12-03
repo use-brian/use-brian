@@ -25,6 +25,7 @@ import { Router } from 'express'
 import type { LinkedAccountStore } from '../db/linked-accounts.js'
 import type { LinkCodeStore } from '../db/link-codes.js'
 import { getUserAssistant } from '../db/users.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type TelegramLinkingRouteOptions = {
   linkedAccountStore: LinkedAccountStore
@@ -57,8 +58,7 @@ export function telegramLinkingRoutes(options: TelegramLinkingRouteOptions): Rou
       const code = await linkCodeStore.create({ userId, assistantId })
       res.json({ code: code.code, expiresAt: code.expiresAt })
     } catch (err) {
-      console.error('[telegram-linking] create code failed:', err)
-      res.status(500).json({ error: 'Failed to generate linking code' })
+      sendRouteFailure(res, '[telegram-linking] create code failed:', err, 'Failed to generate linking code')
     }
   })
 
@@ -104,8 +104,7 @@ export function telegramLinkingRoutes(options: TelegramLinkingRouteOptions): Rou
 
       res.json({ status: 'pending', expiresAt: code.expiresAt })
     } catch (err) {
-      console.error('[telegram-linking] status check failed:', err)
-      res.status(500).json({ error: 'Failed to check link status' })
+      sendRouteFailure(res, '[telegram-linking] status check failed:', err, 'Failed to check link status')
     }
   })
 

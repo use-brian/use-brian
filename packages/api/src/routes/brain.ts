@@ -48,6 +48,7 @@ import { FOCUS_ID_LIMIT, projectBrainGraphHierarchy } from '../brain-graph-hiera
 import { brainMemoryExportRoutes } from './brain-memory-export.js'
 import { brainMemoryContextRoutes } from './brain-memory-context.js'
 import type { MemoryExportEntitlement, MemoryExportObserver } from '../memory-bulk-export.js'
+import { sendRouteFailure } from './route-failure.js'
 
 const BLOCKED_KNOWLEDGE_URL_PROTOCOLS = new Set([
   'about:', 'blob:', 'chrome:', 'chrome-extension:', 'data:', 'devtools:',
@@ -860,8 +861,7 @@ export function brainRoutes(deps: {
         })),
       })
     } catch (err) {
-      console.error('[brain] tasks list failed:', err)
-      res.status(500).json({ error: 'Internal error' })
+      sendRouteFailure(res, '[brain] tasks list failed:', err, 'Internal error')
     }
   })
 
@@ -935,8 +935,7 @@ export function brainRoutes(deps: {
         })),
       })
     } catch (err) {
-      console.error('[brain] crm list failed:', err)
-      res.status(500).json({ error: 'Internal error' })
+      sendRouteFailure(res, '[brain] crm list failed:', err, 'Internal error')
     }
   })
 
@@ -1435,8 +1434,7 @@ export function brainRoutes(deps: {
         }),
       )
     } catch (err) {
-      console.error('[brain] graph fetch failed:', err)
-      res.status(500).json({ error: 'Internal error' })
+      sendRouteFailure(res, '[brain] graph fetch failed:', err, 'Internal error')
     }
   })
 

@@ -17,6 +17,7 @@
 import { Router } from 'express'
 import { query } from '../db/client.js'
 import { validateHandle, generateHandle } from '@use-brian/core/handles.js'
+import { sendRouteFailure } from './route-failure.js'
 
 export function handleRoutes(): Router {
   const router = Router()
@@ -54,8 +55,7 @@ export function handleRoutes(): Router {
 
       res.json({ handle })
     } catch (err) {
-      console.error('[handles] get failed:', err)
-      res.status(500).json({ error: 'Failed to get handle' })
+      sendRouteFailure(res, '[handles] get failed:', err, 'Failed to get handle')
     }
   })
 
@@ -92,8 +92,7 @@ export function handleRoutes(): Router {
         res.status(409).json({ error: 'Handle is already taken' })
         return
       }
-      console.error('[handles] update failed:', err)
-      res.status(500).json({ error: 'Failed to update handle' })
+      sendRouteFailure(res, '[handles] update failed:', err, 'Failed to update handle')
     }
   })
 

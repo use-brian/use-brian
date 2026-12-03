@@ -453,8 +453,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         res.json({id:assistantId,clearance:current.rows[0].clearance})
       }catch(error){
         if(error instanceof WorkspaceAccessError){res.status(error.status).json({error:error.code});return}
-        console.error('[assistants] reviewed clearance update failed:',error)
-        res.status(500).json({error:'Failed to update assistant'})
+        sendRouteFailure(res, '[assistants] reviewed clearance update failed:', error, 'Failed to update assistant')
       }
       return
     }
@@ -706,8 +705,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         })
         return
       }
-      console.error('[assistants] delete failed:', err)
-      res.status(500).json({ error: 'Failed to delete assistant' })
+      sendRouteFailure(res, '[assistants] delete failed:', err, 'Failed to delete assistant')
     }
   })
 

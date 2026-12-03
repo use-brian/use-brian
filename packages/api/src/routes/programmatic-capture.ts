@@ -15,6 +15,7 @@ import type {
   ProgrammaticCaptureStore,
 } from '../db/programmatic-capture-store.js'
 import type { WorkspaceStore } from '../db/workspace-store.js'
+import { sendRouteFailure } from './route-failure.js'
 
 const Uuid = z.string().uuid()
 
@@ -155,8 +156,7 @@ export function programmaticCaptureRoutes(opts: Options): Router {
       res.json({ profiles: await opts.store.listProfiles(req.userId!, workspaceId) })
     } catch (err) {
       if(admissionError(err,res))return
-      console.error('[programmatic-capture] list failed:', err)
-      res.status(500).json({ error: 'Failed to list capture profiles' })
+      sendRouteFailure(res, '[programmatic-capture] list failed:', err, 'Failed to list capture profiles')
     }
   })
 
@@ -175,8 +175,7 @@ export function programmaticCaptureRoutes(opts: Options): Router {
       res.status(201).json({ profile })
     } catch (err) {
       if(admissionError(err,res))return
-      console.error('[programmatic-capture] create failed:', err)
-      res.status(500).json({ error: 'Failed to create capture profile' })
+      sendRouteFailure(res, '[programmatic-capture] create failed:', err, 'Failed to create capture profile')
     }
   })
 
@@ -195,8 +194,7 @@ export function programmaticCaptureRoutes(opts: Options): Router {
       res.json({ profile })
     } catch (err) {
       if(admissionError(err,res))return
-      console.error('[programmatic-capture] update failed:', err)
-      res.status(500).json({ error: 'Failed to update capture profile' })
+      sendRouteFailure(res, '[programmatic-capture] update failed:', err, 'Failed to update capture profile')
     }
   })
 
@@ -235,8 +233,7 @@ export function programmaticCaptureRoutes(opts: Options): Router {
       if ((err as { code?: string }).code === '23505') {
         return void res.status(409).json({ error: 'Rule order is already in use' })
       }
-      console.error('[programmatic-capture] add rule failed:', err)
-      res.status(500).json({ error: 'Failed to add capture rule' })
+      sendRouteFailure(res, '[programmatic-capture] add rule failed:', err, 'Failed to add capture rule')
     }
   })
 
@@ -261,8 +258,7 @@ export function programmaticCaptureRoutes(opts: Options): Router {
       if ((err as { code?: string }).code === '23505') {
         return void res.status(409).json({ error: 'Rule order is already in use' })
       }
-      console.error('[programmatic-capture] update rule failed:', err)
-      res.status(500).json({ error: 'Failed to update capture rule' })
+      sendRouteFailure(res, '[programmatic-capture] update rule failed:', err, 'Failed to update capture rule')
     }
   })
 
@@ -299,8 +295,7 @@ export function programmaticCaptureRoutes(opts: Options): Router {
       res.status(204).end()
     } catch (err) {
       if (admissionError(err, res)) return
-      console.error('[programmatic-capture] assignment failed:', err)
-      res.status(500).json({ error: 'Failed to assign capture profile' })
+      sendRouteFailure(res, '[programmatic-capture] assignment failed:', err, 'Failed to assign capture profile')
     }
   })
 

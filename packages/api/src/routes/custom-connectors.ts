@@ -30,6 +30,7 @@ import { z } from 'zod'
 import { CONNECTOR_AUTH_TYPES } from '@use-brian/shared'
 import type { ConnectorStore, ConnectorCredentials } from '../db/connector-store.js'
 import { buildConnectorAuthHeaders, isValidHeaderName } from '../mcp/auth-headers.js'
+import { sendRouteFailure } from './route-failure.js'
 
 const noCrLf = (v: string) => !/[\r\n]/.test(v)
 
@@ -198,8 +199,7 @@ export function customConnectorRoutes({ connectorStore }: CustomConnectorRouteOp
       // the in-page connect flow never has to guess after a successful probe.
       res.json({ id: row.connectorId, connectorInstanceId: row.id, connector: row })
     } catch (err) {
-      console.error('[connectors] add custom failed:', err)
-      res.status(500).json({ error: 'Failed to add connector' })
+      sendRouteFailure(res, '[connectors] add custom failed:', err, 'Failed to add connector')
     }
   })
 
@@ -257,8 +257,7 @@ export function customConnectorRoutes({ connectorStore }: CustomConnectorRouteOp
       }
       res.json({ id: row.connectorId, connector: row })
     } catch (err) {
-      console.error('[connectors] update custom failed:', err)
-      res.status(500).json({ error: 'Failed to update connector' })
+      sendRouteFailure(res, '[connectors] update custom failed:', err, 'Failed to update connector')
     }
   })
 
@@ -310,8 +309,7 @@ export function customConnectorRoutes({ connectorStore }: CustomConnectorRouteOp
         res.json({ ok: false, error: probeErrorMessage(probeErr, TIMEOUT_MARKER), connected: false })
       }
     } catch (err) {
-      console.error('[connectors] connection probe failed:', err)
-      res.status(500).json({ error: 'Failed to test connector' })
+      sendRouteFailure(res, '[connectors] connection probe failed:', err, 'Failed to test connector')
     }
   })
 
@@ -325,8 +323,7 @@ export function customConnectorRoutes({ connectorStore }: CustomConnectorRouteOp
       if (!deleted) { res.status(404).json({ error: 'Connector not found' }); return }
       res.status(204).end()
     } catch (err) {
-      console.error('[connectors] delete failed:', err)
-      res.status(500).json({ error: 'Failed to delete connector' })
+      sendRouteFailure(res, '[connectors] delete failed:', err, 'Failed to delete connector')
     }
   })
 

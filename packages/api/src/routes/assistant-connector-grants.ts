@@ -12,6 +12,7 @@
 import { Router } from 'express'
 import { resolveAssistantAccess } from '../db/users.js'
 import type { AssistantConnectorGrantsStore } from '../db/assistant-connector-grants-store.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type Options = {
   store: AssistantConnectorGrantsStore
@@ -47,8 +48,7 @@ export function assistantConnectorGrantsRoutes(options: Options): Router {
       const grants = await options.store.listForAssistant(member.userId, req.params.assistantId)
       res.json({ grants })
     } catch (err) {
-      console.error('[assistant-connector-grants] list failed:', err)
-      res.status(500).json({ error: 'Failed to list grants' })
+      sendRouteFailure(res, '[assistant-connector-grants] list failed:', err, 'Failed to list grants')
     }
   })
 
@@ -80,8 +80,7 @@ export function assistantConnectorGrantsRoutes(options: Options): Router {
       })
       res.json({ grant })
     } catch (err) {
-      console.error('[assistant-connector-grants] upsert failed:', err)
-      res.status(500).json({ error: 'Failed to update grant' })
+      sendRouteFailure(res, '[assistant-connector-grants] upsert failed:', err, 'Failed to update grant')
     }
   })
 
@@ -93,8 +92,7 @@ export function assistantConnectorGrantsRoutes(options: Options): Router {
       const removed = await options.store.delete(member.userId, assistantId, connectorId)
       res.json({ ok: true, removed })
     } catch (err) {
-      console.error('[assistant-connector-grants] delete failed:', err)
-      res.status(500).json({ error: 'Failed to delete grant' })
+      sendRouteFailure(res, '[assistant-connector-grants] delete failed:', err, 'Failed to delete grant')
     }
   })
 

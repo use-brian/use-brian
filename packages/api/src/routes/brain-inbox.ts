@@ -72,6 +72,7 @@ import {
   type BrainEntryMutator,
 } from '../brain-entry-mutation.js'
 import { notifyBrainInboxChange } from '../brain-stream/notify.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type RouteOptions = {
   workspaceStore: WorkspaceStore
@@ -248,8 +249,7 @@ export function brainInboxRoutes({
       })
       res.json({ rows: result.rows, cursor: result.cursor })
     } catch (err) {
-      console.error('[brain-inbox] list failed:', err)
-      res.status(500).json({ error: 'Failed to list brain inbox' })
+      sendRouteFailure(res, '[brain-inbox] list failed:', err, 'Failed to list brain inbox')
     }
   })
 
@@ -300,8 +300,7 @@ export function brainInboxRoutes({
       )
       res.json(decision)
     } catch (err) {
-      console.error('[brain-inbox] classify failed:', err)
-      res.status(500).json({ error: 'Classification failed' })
+      sendRouteFailure(res, '[brain-inbox] classify failed:', err, 'Classification failed')
     }
   })
 
@@ -341,8 +340,7 @@ export function brainInboxRoutes({
       )
       res.json({ rows })
     } catch (err) {
-      console.error('[brain-inbox] pending-classifications list failed:', err)
-      res.status(500).json({ error: 'Failed to list pending classifications' })
+      sendRouteFailure(res, '[brain-inbox] pending-classifications list failed:', err, 'Failed to list pending classifications')
     }
   })
 
@@ -380,8 +378,7 @@ export function brainInboxRoutes({
       }
       res.json({ ok: true, row: resolved })
     } catch (err) {
-      console.error('[brain-inbox] pending-classifications resolve failed:', err)
-      res.status(500).json({ error: 'Failed to resolve pending classification' })
+      sendRouteFailure(res, '[brain-inbox] pending-classifications resolve failed:', err, 'Failed to resolve pending classification')
     }
   })
 
@@ -402,8 +399,7 @@ export function brainInboxRoutes({
       })
       res.json(counts)
     } catch (err) {
-      console.error('[brain-inbox] count failed:', err)
-      res.status(500).json({ error: 'Failed to count brain inbox' })
+      sendRouteFailure(res, '[brain-inbox] count failed:', err, 'Failed to count brain inbox')
     }
   })
 
@@ -556,8 +552,7 @@ export function brainInboxRoutes({
       res.setHeader('Content-Disposition', `inline; filename="${safeName}"`)
       res.send(bytes)
     } catch (err) {
-      console.error('[brain-inbox] file content failed:', err)
-      res.status(500).json({ error: 'Failed to load file content' })
+      sendRouteFailure(res, '[brain-inbox] file content failed:', err, 'Failed to load file content')
     }
   })
 
@@ -625,8 +620,7 @@ export function brainInboxRoutes({
 
       res.json({ ok: true, stamped: verified.stamped })
     } catch (err) {
-      console.error('[brain-inbox] verify failed:', err)
-      res.status(500).json({ error: 'Failed to verify row' })
+      sendRouteFailure(res, '[brain-inbox] verify failed:', err, 'Failed to verify row')
     }
   })
 
@@ -1045,8 +1039,7 @@ export function brainInboxRoutes({
         void notifyBrainInboxChange(workspaceId, 'task', taskIds[0], 'delete')
         res.json({ ok: results.every((row) => row.ok), results })
       } catch (err) {
-        console.error('[brain-inbox] tasks bulk delete failed:', err)
-        res.status(500).json({ error: 'Failed to delete tasks' })
+        sendRouteFailure(res, '[brain-inbox] tasks bulk delete failed:', err, 'Failed to delete tasks')
       }
       return
     }
@@ -1287,8 +1280,7 @@ export function brainInboxRoutes({
 
       res.json({ ok: true })
     } catch (err) {
-      console.error('[brain-inbox] delete failed:', err)
-      res.status(500).json({ error: 'Failed to delete row' })
+      sendRouteFailure(res, '[brain-inbox] delete failed:', err, 'Failed to delete row')
     }
   })
 
@@ -1612,8 +1604,7 @@ export function brainInboxRoutes({
         },
       })
     } catch (err) {
-      console.error('[brain-inbox] explain failed:', err)
-      res.status(500).json({ error: 'Failed to load explain context' })
+      sendRouteFailure(res, '[brain-inbox] explain failed:', err, 'Failed to load explain context')
     }
   })
 
@@ -1682,8 +1673,7 @@ export function brainInboxRoutes({
           },
         })
       } catch (err) {
-        console.error('[brain-inbox] edit-session failed:', err)
-        res.status(500).json({ error: 'Failed to create entry edit session' })
+        sendRouteFailure(res, '[brain-inbox] edit-session failed:', err, 'Failed to create entry edit session')
       }
     },
   )
@@ -1767,8 +1757,7 @@ export function brainInboxRoutes({
           },
         })
       } catch (err) {
-        console.error('[brain-inbox] inspection-session failed:', err)
-        res.status(500).json({ error: 'Failed to create inspection session' })
+        sendRouteFailure(res, '[brain-inbox] inspection-session failed:', err, 'Failed to create inspection session')
       }
     },
   )

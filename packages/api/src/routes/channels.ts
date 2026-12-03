@@ -94,6 +94,7 @@ import {
   buildWorkspaceNativeSlashCommands,
   syncChannelNativeSlashCommands,
 } from './native-slash-commands.js'
+import { sendRouteFailure } from './route-failure.js'
 
 // Per-integration behavior config accepted by `PATCH .../channels/:id/config`.
 // Mirrors the `ChannelIntegrationConfig` type (db/channel-integrations.ts).
@@ -939,8 +940,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
       const groups = await managedGroups.listByChannel(userId, channelId)
       res.json({ groups: groups.map(serializeWhatsAppCloudManagedGroup) })
     } catch (err) {
-      console.error('[channels] WhatsApp managed groups list failed:', err)
-      res.status(500).json({ error: 'Failed to list managed WhatsApp groups' })
+      sendRouteFailure(res, '[channels] WhatsApp managed groups list failed:', err, 'Failed to list managed WhatsApp groups')
     }
   })
 
@@ -997,8 +997,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
       const group = await managedGroups.attachRequestId(userId, pendingGroup.id, requestId)
       res.status(202).json({ group: serializeWhatsAppCloudManagedGroup(group) })
     } catch (err) {
-      console.error('[channels] WhatsApp managed group request persistence failed:', err)
-      res.status(500).json({ error: 'Meta accepted the group request but it could not be persisted' })
+      sendRouteFailure(res, '[channels] WhatsApp managed group request persistence failed:', err, 'Meta accepted the group request but it could not be persisted')
     }
   })
 
@@ -1264,8 +1263,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
       })
       res.json({ channel: serializeChannel(channel, updated) })
     } catch (err) {
-      console.error('[channels] config update failed:', err)
-      res.status(500).json({ error: 'Failed to update channel config' })
+      sendRouteFailure(res, '[channels] config update failed:', err, 'Failed to update channel config')
     }
   })
 
@@ -2582,8 +2580,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
       })
       res.json({ ok: true, revoked: revoked.revokedAccountIds.length })
     } catch (err) {
-      console.error('[channels] wechat binding revoke failed:', err)
-      res.status(500).json({ error: 'Failed to revoke the binding' })
+      sendRouteFailure(res, '[channels] wechat binding revoke failed:', err, 'Failed to revoke the binding')
     }
   })
 

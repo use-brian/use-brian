@@ -80,6 +80,7 @@ import {
 import { notifyBrainInboxChange } from '../brain-stream/notify.js'
 import { createCrmOperationsService } from '../crm-operations/service.js'
 import { createDbCrmOperationsStore } from '../db/crm-operations-store.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type RouteOptions = {
   workspaceStore: WorkspaceStore
@@ -505,8 +506,7 @@ export function crmRoutes({
       })
     } catch (err) {
       if (respondToScopeRefusal(err, res)) return
-      console.error('[crm] email drafts list failed:', err)
-      res.status(500).json({ error: 'Failed to load email drafts' })
+      sendRouteFailure(res, '[crm] email drafts list failed:', err, 'Failed to load email drafts')
     }
   })
 
@@ -581,8 +581,7 @@ export function crmRoutes({
         res.status(400).json({ error: err.message })
         return
       }
-      console.error('[crm] list failed:', err)
-      res.status(500).json({ error: 'Failed to load CRM records' })
+      sendRouteFailure(res, '[crm] list failed:', err, 'Failed to load CRM records')
     }
   })
 
@@ -601,8 +600,7 @@ export function crmRoutes({
       res.json(summary)
     } catch (err) {
       if (respondToScopeRefusal(err, res)) return
-      console.error('[crm] summary failed:', err)
-      res.status(500).json({ error: 'Failed to load CRM summary' })
+      sendRouteFailure(res, '[crm] summary failed:', err, 'Failed to load CRM summary')
     }
   })
 
@@ -629,8 +627,7 @@ export function crmRoutes({
       res.json({ items })
     } catch (err) {
       if (respondToScopeRefusal(err, res)) return
-      console.error('[crm] lookup failed:', err)
-      res.status(500).json({ error: 'Failed to load CRM lookup' })
+      sendRouteFailure(res, '[crm] lookup failed:', err, 'Failed to load CRM lookup')
     }
   })
 
@@ -666,8 +663,7 @@ export function crmRoutes({
       res.json(bundle)
     } catch (err) {
       if (respondToScopeRefusal(err, res)) return
-      console.error('[crm] record read failed:', err)
-      res.status(500).json({ error: 'Failed to load CRM record' })
+      sendRouteFailure(res, '[crm] record read failed:', err, 'Failed to load CRM record')
     }
   })
 

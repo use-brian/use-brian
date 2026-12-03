@@ -35,6 +35,7 @@ import { getPageRecordingPointerSystem } from '../db/saved-views-store.js'
 import { getRecordingSystem, type Recording } from '../db/recordings-store.js'
 import { readRecordingRangePublic } from '../db/retrieval-store.js'
 import type { GcsFilesClient } from '../files/gcs-client.js'
+import { sendRouteFailure } from './route-failure.js'
 
 /**
  * Playback-URL TTL — mirrors the authed route's reasoning (recordings.md →
@@ -160,8 +161,7 @@ export async function sendPublicRecordingMediaUrl(
       durationMs: rec.durationMs,
     })
   } catch (err) {
-    console.error('[public-recording] media-url failed:', err)
-    res.status(500).json({ error: 'Failed to load media' })
+    sendRouteFailure(res, '[public-recording] media-url failed:', err, 'Failed to load media')
   }
 }
 
@@ -209,7 +209,6 @@ export async function sendPublicRecordingTranscript(
       hasMore: segments.length === window.to - window.from + 1,
     })
   } catch (err) {
-    console.error('[public-recording] transcript failed:', err)
-    res.status(500).json({ error: 'Failed to load transcript' })
+    sendRouteFailure(res, '[public-recording] transcript failed:', err, 'Failed to load transcript')
   }
 }

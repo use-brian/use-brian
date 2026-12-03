@@ -867,8 +867,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       if (err instanceof ContextNotAvailableError) {
         res.status(404).json({ error: err.code }); return
       }
-      console.error('Workspace session create error:', err)
-      res.status(500).json({ error: 'Failed to start a workspace chat' })
+      sendRouteFailure(res, 'Workspace session create error:', err, 'Failed to start a workspace chat')
     }
   })
 
@@ -1086,8 +1085,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       } catch (error) {
         if (error instanceof z.ZodError) { res.status(400).json({ error: 'Invalid conversation settings' }); return }
         if (error instanceof ConversationVisibilityError) { res.status(error.status).json({ error: error.code, code: error.code }); return }
-        console.error('Conversation settings update failed:', error)
-        res.status(500).json({ error: 'Failed to update conversation settings' })
+        sendRouteFailure(res, 'Conversation settings update failed:', error, 'Failed to update conversation settings')
       }
     })
   }
@@ -1203,8 +1201,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       res.json({ ok: true, title: published.title, titleRevisionId: published.revisionId })
     } catch (err) {
       if(err instanceof DerivedScopeError||isAuthorityChangedError(err)){res.status(403).json({error:'Session title unavailable'});return}
-      console.error('Session rename error:', err)
-      res.status(500).json({ error: 'Failed to rename session' })
+      sendRouteFailure(res, 'Session rename error:', err, 'Failed to rename session')
     }
   })
 
@@ -1473,8 +1470,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         res.status(403).json({ error: 'Session history is unavailable with your current access', code: 'session_history_unavailable' })
         return
       }
-      console.error('Messages load error:', err)
-      res.status(500).json({ error: 'Failed to load messages' })
+      sendRouteFailure(res, 'Messages load error:', err, 'Failed to load messages')
     }
   })
 

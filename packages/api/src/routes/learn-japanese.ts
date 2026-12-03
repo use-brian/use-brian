@@ -19,6 +19,7 @@ import type { OAuthAuthorizationStore } from '../db/oauth-authorization-store.js
 import { query } from '../db/client.js'
 import type { WorkspaceStore } from '../db/workspace-store.js'
 import { notifyWorkspaceChange } from '../brain-stream/notify.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type AssistantRow = {
   id: string
@@ -141,8 +142,7 @@ export function learnJapaneseRoutes(opts: Options): Router {
         created,
       })
     } catch (err) {
-      console.error('[learn-japanese] install failed:', err)
-      res.status(500).json({ error: 'install_failed' })
+      sendRouteFailure(res, '[learn-japanese] install failed:', err, 'install_failed')
     }
   })
 
@@ -156,8 +156,7 @@ export function learnJapaneseRoutes(opts: Options): Router {
       await opts.authorizationStore.revoke(auth.actingUserId!, auth.keyId)
       res.status(204).end()
     } catch (err) {
-      console.error('[learn-japanese] disconnect failed:', err)
-      res.status(500).json({ error: 'disconnect_failed' })
+      sendRouteFailure(res, '[learn-japanese] disconnect failed:', err, 'disconnect_failed')
     }
   })
 

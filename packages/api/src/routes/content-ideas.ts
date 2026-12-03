@@ -29,6 +29,7 @@ import {
 } from '../db/content-planning-store.js'
 import type { PlanningAccessContext } from '../content-planning/access.js'
 import { createPlanningRouteGate } from './planning-route-gate.js'
+import { sendRouteFailure } from './route-failure.js'
 
 export interface ContentIdeasRouteOptions {
   store?: ContentIdeasStore
@@ -74,8 +75,7 @@ export function contentIdeasRoutes(
       })
       res.json({ ideas })
     } catch (error) {
-      console.error('[content-ideas] list failed:', error)
-      res.status(500).json({ error: 'Failed to load ideas' })
+      sendRouteFailure(res, '[content-ideas] list failed:', error, 'Failed to load ideas')
     }
   })
 
@@ -115,8 +115,7 @@ export function contentIdeasRoutes(
       })
       res.status(201).json({ idea })
     } catch (error) {
-      console.error('[content-ideas] create failed:', error)
-      res.status(500).json({ error: 'Failed to save the idea' })
+      sendRouteFailure(res, '[content-ideas] create failed:', error, 'Failed to save the idea')
     }
   })
 
@@ -195,8 +194,7 @@ export function contentIdeasRoutes(
         }
         res.json({ idea })
       } catch (error) {
-        console.error('[content-ideas] update failed:', error)
-        res.status(500).json({ error: 'Failed to update the idea' })
+        sendRouteFailure(res, '[content-ideas] update failed:', error, 'Failed to update the idea')
       }
     },
   )
@@ -284,8 +282,7 @@ export function contentIdeasRoutes(
           platform,
         })
       } catch (error) {
-        console.error('[content-ideas] draft from idea failed:', error)
-        res.status(500).json({ error: 'Failed to start drafting this idea' })
+        sendRouteFailure(res, '[content-ideas] draft from idea failed:', error, 'Failed to start drafting this idea')
       }
     },
   )
@@ -306,8 +303,7 @@ export function contentIdeasRoutes(
         }
         res.status(204).end()
       } catch (error) {
-        console.error('[content-ideas] delete failed:', error)
-        res.status(500).json({ error: 'Failed to delete the idea' })
+        sendRouteFailure(res, '[content-ideas] delete failed:', error, 'Failed to delete the idea')
       }
     },
   )

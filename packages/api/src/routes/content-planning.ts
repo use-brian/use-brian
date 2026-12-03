@@ -41,6 +41,7 @@ import {
   subscribeSessionEvents,
   type SessionEvent,
 } from '../session-event-bus.js'
+import { sendRouteFailure } from './route-failure.js'
 
 const VALID_SEED_KINDS: readonly ContentDraftSeedKind[] = [
   'inspiration-reply',
@@ -143,8 +144,7 @@ export function contentPlanningRoutes(
         })
         res.status(201).json({ session })
       } catch (error) {
-        console.error('[content-planning] create session failed:', error)
-        res.status(500).json({ error: 'Failed to create draft session' })
+        sendRouteFailure(res, '[content-planning] create session failed:', error, 'Failed to create draft session')
       }
     },
   )
@@ -167,8 +167,7 @@ export function contentPlanningRoutes(
           }),
         })
       } catch (error) {
-        console.error('[content-planning] list sessions failed:', error)
-        res.status(500).json({ error: 'Failed to list draft sessions' })
+        sendRouteFailure(res, '[content-planning] list sessions failed:', error, 'Failed to list draft sessions')
       }
     },
   )
@@ -197,8 +196,7 @@ export function contentPlanningRoutes(
         }
         res.json({ ok: true, title: storedTitle })
       } catch (error) {
-        console.error('[content-planning] rename session failed:', error)
-        res.status(500).json({ error: 'Failed to rename draft session' })
+        sendRouteFailure(res, '[content-planning] rename session failed:', error, 'Failed to rename draft session')
       }
     },
   )

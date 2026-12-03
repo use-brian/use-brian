@@ -862,8 +862,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
         res.status(500).json({ error: 'Failed to delete account', code: err.code })
         return
       }
-      console.error('Delete account error:', err)
-      res.status(500).json({ error: 'Failed to delete account' })
+      sendRouteFailure(res, 'Delete account error:', err, 'Failed to delete account')
     }
   })
 

@@ -1067,8 +1067,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (msg.includes('timed out') || msg.includes('MCP')) {
         res.status(400).json({ error: msg.slice(0, 200) }); return
       }
-      console.error('[connectors] cli update failed:', err)
-      res.status(500).json({ error: 'Failed to update CLI connector' })
+      sendRouteFailure(res, '[connectors] cli update failed:', err, 'Failed to update CLI connector')
     }
   })
 
@@ -2204,8 +2203,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (err instanceof GDriveEnrichmentImportAuthError) {
         res.status(403).json({ error: 'workspace_admin_required' }); return
       }
-      console.error('[connectors] Drive enrichment import failed:', err)
-      res.status(500).json({ error: 'enrichment_import_failed' })
+      sendRouteFailure(res, '[connectors] Drive enrichment import failed:', err, 'enrichment_import_failed')
     }
   })
 
@@ -2222,8 +2220,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (err instanceof GDriveEnrichmentImportAuthError) {
         res.status(403).json({ error: 'workspace_admin_required' }); return
       }
-      console.error('[connectors] Drive enrichment status failed:', err)
-      res.status(500).json({ error: 'enrichment_status_failed' })
+      sendRouteFailure(res, '[connectors] Drive enrichment status failed:', err, 'enrichment_status_failed')
     }
   })
 
@@ -2300,8 +2297,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (err instanceof GDriveEnrichmentImportAuthError) {
         res.status(403).json({ error: 'workspace_admin_required' }); return
       }
-      console.error('[connectors] Drive catalog configuration failed:', err)
-      res.status(500).json({ error: 'catalog_configuration_failed' })
+      sendRouteFailure(res, '[connectors] Drive catalog configuration failed:', err, 'catalog_configuration_failed')
     }
   })
 
@@ -2318,8 +2314,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (err instanceof GDriveEnrichmentImportAuthError) {
         res.status(403).json({ error: 'workspace_admin_required' }); return
       }
-      console.error('[connectors] Drive catalog status failed:', err)
-      res.status(500).json({ error: 'catalog_status_failed' })
+      sendRouteFailure(res, '[connectors] Drive catalog status failed:', err, 'catalog_status_failed')
     }
   })
 

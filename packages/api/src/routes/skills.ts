@@ -549,8 +549,7 @@ export function skillRoutes({
       if (err?.code === '23505') {
         res.status(409).json({ error: 'This skill is already installed in the workspace' }); return
       }
-      console.error('[skills] catalog install failed:', err)
-      res.status(500).json({ error: 'Failed to install the skill bundle' })
+      sendRouteFailure(res, '[skills] catalog install failed:', err, 'Failed to install the skill bundle')
     }
   })
 
@@ -886,8 +885,7 @@ export function skillRoutes({
       if (err?.code === '23505') {
         res.status(409).json({ error: 'A skill with this name already exists' }); return
       }
-      console.error('[skills] create failed:', err)
-      res.status(500).json({ error: 'Failed to create skill' })
+      sendRouteFailure(res, '[skills] create failed:', err, 'Failed to create skill')
     }
   })
 
@@ -982,8 +980,7 @@ export function skillRoutes({
         res.status(err.status).json({ error: err.message })
         return
       }
-      console.error('[skills] import failed:', err)
-      res.status(500).json({ error: 'Failed to import the skill' })
+      sendRouteFailure(res, '[skills] import failed:', err, 'Failed to import the skill')
     }
   })
 
@@ -1242,8 +1239,7 @@ export function skillRoutes({
       if (err instanceof SkillDraftError) {
         res.status(422).json({ error: err.message }); return
       }
-      console.error('[skills] draft failed:', err)
-      res.status(500).json({ error: 'Failed to draft skill' })
+      sendRouteFailure(res, '[skills] draft failed:', err, 'Failed to draft skill')
     }
   })
 

@@ -54,6 +54,7 @@ import {
 } from '../db/memory-verifications-store.js'
 import { listMemoriesByRecentOutcome } from '../db/memory-recall-events-store.js'
 import { notifyBrainInboxChange } from '../brain-stream/notify.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type AssistantParams = { assistantId: string }
 type MemoryParams = { assistantId: string; memoryId: string }
@@ -285,8 +286,7 @@ export function memoryRoutes(): Router {
         res.status(404).json({error:'Not found'});return
       }
       if(err instanceof SourceProtocolError){res.status(503).json({error:'Unavailable'});return}
-      console.error('[memories] list failed:', err)
-      res.status(500).json({ error: 'Failed to list memories' })
+      sendRouteFailure(res, '[memories] list failed:', err, 'Failed to list memories')
     }
   })
 
@@ -306,8 +306,7 @@ export function memoryRoutes(): Router {
       const stats = await getMemoryStats(ctx)
       res.json(stats)
     } catch (err) {
-      console.error('[memories] stats failed:', err)
-      res.status(500).json({ error: 'Failed to get memory stats' })
+      sendRouteFailure(res, '[memories] stats failed:', err, 'Failed to get memory stats')
     }
   })
 
@@ -324,8 +323,7 @@ export function memoryRoutes(): Router {
       const { content: soul } = await getSoulContext(ctx)
       res.json({ soul })
     } catch (err) {
-      console.error('[memories] soul failed:', err)
-      res.status(500).json({ error: 'Failed to get SOUL' })
+      sendRouteFailure(res, '[memories] soul failed:', err, 'Failed to get SOUL')
     }
   })
 
@@ -360,8 +358,7 @@ export function memoryRoutes(): Router {
         res.status(404).json({error:'Not found'});return
       }
       if(err instanceof SourceProtocolError){res.status(503).json({error:'Unavailable'});return}
-      console.error('[memories] search failed:', err)
-      res.status(500).json({ error: 'Failed to search memories' })
+      sendRouteFailure(res, '[memories] search failed:', err, 'Failed to search memories')
     }
   })
 
@@ -402,8 +399,7 @@ export function memoryRoutes(): Router {
         res.status(404).json({error:'Not found'});return
       }
       if(err instanceof SourceProtocolError){res.status(503).json({error:'Unavailable'});return}
-      console.error('[memories] team list failed:', err)
-      res.status(500).json({ error: 'Failed to list team memories' })
+      sendRouteFailure(res, '[memories] team list failed:', err, 'Failed to list team memories')
     }
   })
 
@@ -483,8 +479,7 @@ export function memoryRoutes(): Router {
       })
       res.status(201).json({ memory })
     } catch (err) {
-      console.error('[memories] team create failed:', err)
-      res.status(500).json({ error: 'Failed to create team memory' })
+      sendRouteFailure(res, '[memories] team create failed:', err, 'Failed to create team memory')
     }
   })
 
@@ -525,8 +520,7 @@ export function memoryRoutes(): Router {
         res.status(404).json({error:'Not found'});return
       }
       if(err instanceof SourceProtocolError){res.status(503).json({error:'Unavailable'});return}
-      console.error('[memories] team search failed:', err)
-      res.status(500).json({ error: 'Failed to search team memories' })
+      sendRouteFailure(res, '[memories] team search failed:', err, 'Failed to search team memories')
     }
   })
 
@@ -559,8 +553,7 @@ export function memoryRoutes(): Router {
         res.status(404).json({error:'Not found'});return
       }
       if(err instanceof SourceProtocolError){res.status(503).json({error:'Unavailable'});return}
-      console.error('[memories] get failed:', err)
-      res.status(500).json({ error: 'Failed to get memory' })
+      sendRouteFailure(res, '[memories] get failed:', err, 'Failed to get memory')
     }
   })
 
@@ -612,8 +605,7 @@ export function memoryRoutes(): Router {
       void notifyBrainInboxChange(memory.workspaceId, 'memory', memory.id, 'update')
       res.json({ memory })
     } catch (err) {
-      console.error('[memories] update failed:', err)
-      res.status(500).json({ error: 'Failed to update memory' })
+      sendRouteFailure(res, '[memories] update failed:', err, 'Failed to update memory')
     }
   })
 
@@ -695,8 +687,7 @@ export function memoryRoutes(): Router {
       void notifyBrainInboxChange(assistantTeamId, 'memory', updated.id, 'update')
       res.json({ memory: updated })
     } catch (err) {
-      console.error('[memories] scope change failed:', err)
-      res.status(500).json({ error: 'Failed to change memory scope' })
+      sendRouteFailure(res, '[memories] scope change failed:', err, 'Failed to change memory scope')
     }
   })
 
@@ -752,8 +743,7 @@ export function memoryRoutes(): Router {
       if (verified.stamped) void notifyBrainInboxChange(memory.workspaceId, 'memory', memoryId, 'update')
       res.json({ memory: stamped })
     } catch (err) {
-      console.error('[memories] verify failed:', err)
-      res.status(500).json({ error: 'Failed to verify memory' })
+      sendRouteFailure(res, '[memories] verify failed:', err, 'Failed to verify memory')
     }
   })
 
@@ -964,8 +954,7 @@ export function memoryRoutes(): Router {
       )
       res.json({ memory: stamped })
     } catch (err) {
-      console.error('[memories] adjust failed:', err)
-      res.status(500).json({ error: 'Failed to adjust memory' })
+      sendRouteFailure(res, '[memories] adjust failed:', err, 'Failed to adjust memory')
     }
   })
 
@@ -992,8 +981,7 @@ export function memoryRoutes(): Router {
       void notifyBrainInboxChange(workspaceId, 'memory', req.params.memoryId, 'delete')
       res.status(204).end()
     } catch (err) {
-      console.error('[memories] delete failed:', err)
-      res.status(500).json({ error: 'Failed to delete memory' })
+      sendRouteFailure(res, '[memories] delete failed:', err, 'Failed to delete memory')
     }
   })
 

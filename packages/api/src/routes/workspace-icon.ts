@@ -24,6 +24,7 @@ import type { GcsFilesClient } from '../files/gcs-client.js'
 import { buildStorageKey, buildStorageUri } from '../files/gcs-client.js'
 import type { FilesClientResolver } from '../files/files-api.js'
 import { notifyWorkspaceChange } from '../brain-stream/notify.js'
+import { sendRouteFailure } from './route-failure.js'
 
 export const MAX_WORKSPACE_ICON_BYTES = 5 * 1024 * 1024
 
@@ -171,8 +172,7 @@ export function workspaceIconRoutes(options: WorkspaceIconRouteOptions): Router 
       res.json({ iconUrl: replaced.iconUrl })
     } catch (err) {
       if (written) await written.client.deleteBlob(written.key).catch(() => {})
-      console.error('[workspace-icon] upload failed:', err)
-      res.status(500).json({ error: 'Failed to upload workspace icon' })
+      sendRouteFailure(res, '[workspace-icon] upload failed:', err, 'Failed to upload workspace icon')
     }
   })
 
@@ -218,8 +218,7 @@ export function workspaceIconRoutes(options: WorkspaceIconRouteOptions): Router 
       notifyWorkspaceChange(workspaceId, 'workspace_config', 'update')
       res.json({ iconUrl: null })
     } catch (err) {
-      console.error('[workspace-icon] remove failed:', err)
-      res.status(500).json({ error: 'Failed to remove workspace icon' })
+      sendRouteFailure(res, '[workspace-icon] remove failed:', err, 'Failed to remove workspace icon')
     }
   })
 
@@ -264,8 +263,7 @@ export function workspaceIconPublicRoutes(storage: WorkspaceIconStorageDeps): Ro
       res.setHeader('Cache-Control', 'public, max-age=3600')
       res.send(blob.bytes)
     } catch (err) {
-      console.error('[workspace-icon] proxy failed:', err)
-      res.status(500).json({ error: 'Failed to load workspace icon' })
+      sendRouteFailure(res, '[workspace-icon] proxy failed:', err, 'Failed to load workspace icon')
     }
   })
 

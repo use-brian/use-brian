@@ -32,6 +32,7 @@ import { listAffiliatedRepos } from '../github/client.js'
 import type { IngestApplicationService } from '../ingest/application-service.js'
 import { resolveIngestApplicationAccess } from '../ingest/default-application-service.js'
 import { createIngestApplicationRecoveryRoutes } from './ingest-application.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type Options = {
   connectorInstanceStore: ConnectorInstanceStore
@@ -285,8 +286,7 @@ export function ingestRoutes(opts: Options): Router {
         }))
       res.json({ sources, available, ownedDefault })
     } catch (err) {
-      console.error('[ingest] list sources failed:', err)
-      res.status(500).json({ error: 'Failed to load ingestion sources' })
+      sendRouteFailure(res, '[ingest] list sources failed:', err, 'Failed to load ingestion sources')
     }
   })
 
@@ -342,8 +342,7 @@ export function ingestRoutes(opts: Options): Router {
         ),
       })
     } catch (err) {
-      console.error('[ingest] enable failed:', err)
-      res.status(500).json({ error: 'Failed to enable ingestion' })
+      sendRouteFailure(res, '[ingest] enable failed:', err, 'Failed to enable ingestion')
     }
   })
 
@@ -383,8 +382,7 @@ export function ingestRoutes(opts: Options): Router {
         ),
       })
     } catch (err) {
-      console.error('[ingest] disable failed:', err)
-      res.status(500).json({ error: 'Failed to disable ingestion' })
+      sendRouteFailure(res, '[ingest] disable failed:', err, 'Failed to disable ingestion')
     }
   })
 
@@ -451,8 +449,7 @@ export function ingestRoutes(opts: Options): Router {
       })
       res.json({ selected: parsed.data.repos, selectedOrgs: orgs })
     } catch (err) {
-      console.error('[ingest] github repo save failed:', err)
-      res.status(500).json({ error: 'Failed to save repositories' })
+      sendRouteFailure(res, '[ingest] github repo save failed:', err, 'Failed to save repositories')
     }
   })
 
@@ -496,8 +493,7 @@ export function ingestRoutes(opts: Options): Router {
       }
       if (message.startsWith('addIngestRule:')) return void res.status(400).json({ error: message })
       if (message.startsWith('context_')) return void res.status(message === 'context_admin_required' ? 403 : 409).json({ error: message })
-      console.error('[ingest] add rule failed:', err)
-      res.status(500).json({ error: 'Failed to add rule' })
+      sendRouteFailure(res, '[ingest] add rule failed:', err, 'Failed to add rule')
     }
   })
 
@@ -531,8 +527,7 @@ export function ingestRoutes(opts: Options): Router {
       }
       if (message.startsWith('updateIngestRule:')) return void res.status(400).json({ error: message })
       if (message.startsWith('context_')) return void res.status(message === 'context_admin_required' ? 403 : 409).json({ error: message })
-      console.error('[ingest] patch rule failed:', err)
-      res.status(500).json({ error: 'Failed to update rule' })
+      sendRouteFailure(res, '[ingest] patch rule failed:', err, 'Failed to update rule')
     }
   })
 
@@ -548,8 +543,7 @@ export function ingestRoutes(opts: Options): Router {
       if ((err as Error).message.toLowerCase().includes('not visible')) {
         return void res.status(404).json({ error: 'Rule not found' })
       }
-      console.error('[ingest] delete rule failed:', err)
-      res.status(500).json({ error: 'Failed to delete rule' })
+      sendRouteFailure(res, '[ingest] delete rule failed:', err, 'Failed to delete rule')
     }
   })
 
@@ -565,8 +559,7 @@ export function ingestRoutes(opts: Options): Router {
       const sinks = await opts.ingestSinkStore.listByInstance(instance.id)
       res.json({ sinks: sinks.map(toSinkDto) })
     } catch (err) {
-      console.error('[ingest] list sinks failed:', err)
-      res.status(500).json({ error: 'Failed to list sinks' })
+      sendRouteFailure(res, '[ingest] list sinks failed:', err, 'Failed to list sinks')
     }
   })
 
@@ -594,8 +587,7 @@ export function ingestRoutes(opts: Options): Router {
       if ((err as Error).message.includes('CHANNEL_CREDENTIAL_KEY')) {
         return void res.status(503).json({ error: 'Sink secrets are unavailable: server credential key not configured' })
       }
-      console.error('[ingest] create sink failed:', err)
-      res.status(500).json({ error: 'Failed to create sink' })
+      sendRouteFailure(res, '[ingest] create sink failed:', err, 'Failed to create sink')
     }
   })
 
@@ -620,8 +612,7 @@ export function ingestRoutes(opts: Options): Router {
       if ((err as Error).message.includes('CHANNEL_CREDENTIAL_KEY')) {
         return void res.status(503).json({ error: 'Sink secrets are unavailable: server credential key not configured' })
       }
-      console.error('[ingest] patch sink failed:', err)
-      res.status(500).json({ error: 'Failed to update sink' })
+      sendRouteFailure(res, '[ingest] patch sink failed:', err, 'Failed to update sink')
     }
   })
 
@@ -639,8 +630,7 @@ export function ingestRoutes(opts: Options): Router {
       await opts.ingestSinkStore.remove(sinkId)
       res.status(204).end()
     } catch (err) {
-      console.error('[ingest] delete sink failed:', err)
-      res.status(500).json({ error: 'Failed to delete sink' })
+      sendRouteFailure(res, '[ingest] delete sink failed:', err, 'Failed to delete sink')
     }
   })
 

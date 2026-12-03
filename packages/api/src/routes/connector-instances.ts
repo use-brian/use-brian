@@ -23,6 +23,7 @@ import type { WorkspaceAuditStore } from '../db/workspace-audit-store.js'
 import type { WorkspaceToolPolicyStore } from '../db/workspace-tool-policy-store.js'
 import { buildConnectorAuthHeaders } from '../mcp/auth-headers.js'
 import { createConnectorLifecycleService } from '../connectors/lifecycle-service.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type Membership = Awaited<ReturnType<typeof getWorkspaceMembershipWithClearanceSystem>>
 
@@ -189,8 +190,7 @@ export function workspaceConnectorInstanceRoutes(opts: ConnectorInstanceRouteOpt
         res.status(503).json({ error: 'Credential encryption not configured on the server' })
         return
       }
-      console.error('[workspace-connector] credentials failed:', error)
-      res.status(500).json({ error: 'Failed to set credentials' })
+      sendRouteFailure(res, '[workspace-connector] credentials failed:', error, 'Failed to set credentials')
     }
   })
 
@@ -345,8 +345,7 @@ export function memberConnectorInstanceRoutes(opts: ConnectorInstanceRouteOption
         res.status(400).json({ error: message })
         return
       }
-      console.error('[connector-instance] grant failed:', error)
-      res.status(500).json({ error: 'Failed to create grant' })
+      sendRouteFailure(res, '[connector-instance] grant failed:', error, 'Failed to create grant')
     }
   })
 

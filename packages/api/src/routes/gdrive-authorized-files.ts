@@ -6,6 +6,7 @@ import type { ConnectorStore } from '../db/connector-store.js'
 import type { ConnectorInstanceStore } from '../db/connector-instance-store.js'
 import { getConnectorConfig } from '../connector-config.js'
 import { refreshGoogleAccessToken, unpackGoogleRefreshCredential } from '../google/client.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type AuthorizedFile = { id: string; name: string; mimeType: string; addedAt: string }
 
@@ -55,8 +56,7 @@ export function gdriveAuthorizedFilesRoutes(options: GDriveAuthorizedFilesRouteO
       const files = (await load(req.userId)).sort((a, b) => b.addedAt.localeCompare(a.addedAt))
       res.json({ files: files.slice(parsed.data.offset, parsed.data.offset + parsed.data.limit), total: files.length })
     } catch (err) {
-      console.error('[connectors] list authorized files failed:', err)
-      res.status(500).json({ error: 'Failed to list authorized files' })
+      sendRouteFailure(res, '[connectors] list authorized files failed:', err, 'Failed to list authorized files')
     }
   })
 
@@ -74,8 +74,7 @@ export function gdriveAuthorizedFilesRoutes(options: GDriveAuthorizedFilesRouteO
       await options.connectorStore.setConfig(req.userId, 'gdrive', { authorizedFiles })
       res.json({ added: parsed.data.files.length, total: authorizedFiles.length })
     } catch (err) {
-      console.error('[connectors] add authorized files failed:', err)
-      res.status(500).json({ error: 'Failed to add authorized files' })
+      sendRouteFailure(res, '[connectors] add authorized files failed:', err, 'Failed to add authorized files')
     }
   })
 
@@ -88,8 +87,7 @@ export function gdriveAuthorizedFilesRoutes(options: GDriveAuthorizedFilesRouteO
       await options.connectorStore.setConfig(req.userId, 'gdrive', { authorizedFiles })
       res.json({ removed: req.params.fileId, total: authorizedFiles.length })
     } catch (err) {
-      console.error('[connectors] remove authorized file failed:', err)
-      res.status(500).json({ error: 'Failed to remove authorized file' })
+      sendRouteFailure(res, '[connectors] remove authorized file failed:', err, 'Failed to remove authorized file')
     }
   })
 
@@ -123,8 +121,7 @@ export function gdriveAuthorizedFilesRoutes(options: GDriveAuthorizedFilesRouteO
         ...(grant.pickerAppId && grant.pickerApiKey ? { pickerAppId: grant.pickerAppId, pickerApiKey: grant.pickerApiKey } : {}),
       })
     } catch (err) {
-      console.error('[connectors] gdrive access-token failed:', err)
-      res.status(500).json({ error: 'Failed to mint access token' })
+      sendRouteFailure(res, '[connectors] gdrive access-token failed:', err, 'Failed to mint access token')
     }
   })
   return router

@@ -39,6 +39,7 @@ import { subscribeToPageShareChanges } from '../page-share-fanout.js'
 import { getLinkBreadcrumb } from '../db/page-grant-store.js'
 import { mountGuestCommentRoutes } from './_public-guest-comments.js'
 import { getPublicWorkspaceIcon } from '../db/workspace-icon.js'
+import { sendRouteFailure } from './route-failure.js'
 
 export type PublicSiteRouteOptions = PublicRenderDeps & {
   pageDomainStore: PageDomainStore
@@ -132,8 +133,7 @@ export function publicSiteRoutes(opts: PublicSiteRouteOptions): Router {
         workspaceIcon,
       })
     } catch (err) {
-      console.error('[public-sites] render failed:', err)
-      res.status(500).json({ error: 'Failed to render page' })
+      sendRouteFailure(res, '[public-sites] render failed:', err, 'Failed to render page')
     }
   })
 
@@ -172,8 +172,7 @@ export function publicSiteRoutes(opts: PublicSiteRouteOptions): Router {
       res.setHeader('Content-Length', String(blob.bytes.length))
       res.send(blob.bytes)
     } catch (err) {
-      console.error('[public-sites] media failed:', err)
-      res.status(500).json({ error: 'Failed to load media' })
+      sendRouteFailure(res, '[public-sites] media failed:', err, 'Failed to load media')
     }
   })
 

@@ -16,6 +16,7 @@
 import { Router } from 'express'
 import type { LinkedAccountStore } from '../db/linked-accounts.js'
 import type { LinkCodeStore } from '../db/link-codes.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type SlackLinkingRouteOptions = {
   linkedAccountStore: LinkedAccountStore
@@ -40,8 +41,7 @@ export function slackLinkingRoutes(options: SlackLinkingRouteOptions): Router {
       const code = await linkCodeStore.create({ userId, assistantId })
       res.json({ code: code.code, expiresAt: code.expiresAt })
     } catch (err) {
-      console.error('[slack-linking] create code failed:', err)
-      res.status(500).json({ error: 'Failed to generate linking code' })
+      sendRouteFailure(res, '[slack-linking] create code failed:', err, 'Failed to generate linking code')
     }
   })
 
@@ -79,8 +79,7 @@ export function slackLinkingRoutes(options: SlackLinkingRouteOptions): Router {
         expiresAt: code.expiresAt,
       })
     } catch (err) {
-      console.error('[slack-linking] status check failed:', err)
-      res.status(500).json({ error: 'Failed to check link status' })
+      sendRouteFailure(res, '[slack-linking] status check failed:', err, 'Failed to check link status')
     }
   })
 

@@ -22,6 +22,7 @@ import { Router } from 'express'
 import { z } from 'zod'
 import { findAssistantById, resolveAssistantAccess } from '../db/users.js'
 import type { ChatLinkStore } from '../db/chat-link-store.js'
+import { sendRouteFailure } from './route-failure.js'
 
 export type ChatLinkRouteOptions = {
   chatLinkStore: ChatLinkStore
@@ -74,8 +75,7 @@ export function chatLinkRoutes({ chatLinkStore }: ChatLinkRouteOptions): Router 
       ])
       res.json({ links, clearance: assistant?.clearance ?? null })
     } catch (err) {
-      console.error('[chat-links] list failed:', err)
-      res.status(500).json({ error: 'Failed to list chat links' })
+      sendRouteFailure(res, '[chat-links] list failed:', err, 'Failed to list chat links')
     }
   })
 
@@ -104,8 +104,7 @@ export function chatLinkRoutes({ chatLinkStore }: ChatLinkRouteOptions): Router 
         res.status(403).json({ error: 'department_assistant_requires_private_access', message: 'Department assistants are private to their members and cannot have public chat links.' })
         return
       }
-      console.error('[chat-links] create failed:', err)
-      res.status(500).json({ error: 'Failed to create chat link' })
+      sendRouteFailure(res, '[chat-links] create failed:', err, 'Failed to create chat link')
     }
   })
 
@@ -123,8 +122,7 @@ export function chatLinkRoutes({ chatLinkStore }: ChatLinkRouteOptions): Router 
       }
       res.json({ ok: true })
     } catch (err) {
-      console.error('[chat-links] revoke failed:', err)
-      res.status(500).json({ error: 'Failed to revoke chat link' })
+      sendRouteFailure(res, '[chat-links] revoke failed:', err, 'Failed to revoke chat link')
     }
   })
 

@@ -30,6 +30,7 @@ import {
   createDbContextScopeStore,
   type ContextScopeStore,
 } from '../db/context-scope-store.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type Options = {
   workspaceProfile?: WorkspaceMcpProfile
@@ -117,8 +118,7 @@ export function brainKeysRoutes(opts: Options): Router {
       const keys = await opts.brainKeyStore.listForWorkspace(req.userId!, workspaceId)
       res.json({ keys })
     } catch (err) {
-      console.error('[brain-keys] list failed:', err)
-      res.status(500).json({ error: 'Failed to list brain keys' })
+      sendRouteFailure(res, '[brain-keys] list failed:', err, 'Failed to list brain keys')
     }
   })
 
@@ -198,8 +198,7 @@ export function brainKeysRoutes(opts: Options): Router {
       if ((err as Error).message.startsWith('external_key_')) {
         res.status(409).json({ error: 'external_key_admission_required' }); return
       }
-      console.error('[brain-keys] create failed:', err)
-      res.status(500).json({ error: 'Failed to create brain key' })
+      sendRouteFailure(res, '[brain-keys] create failed:', err, 'Failed to create brain key')
     }
   })
 
@@ -220,8 +219,7 @@ export function brainKeysRoutes(opts: Options): Router {
       if ((err as Error).message.startsWith('external_key_')) {
         res.status(409).json({ error: 'external_key_admission_required' }); return
       }
-      console.error('[brain-keys] rotation failed:', err)
-      res.status(500).json({ error: 'Failed to rotate brain key' })
+      sendRouteFailure(res, '[brain-keys] rotation failed:', err, 'Failed to rotate brain key')
     }
   })
 
@@ -250,8 +248,7 @@ export function brainKeysRoutes(opts: Options): Router {
       }
       res.status(204).end()
     } catch (err) {
-      console.error('[brain-keys] capture binding update failed:', err)
-      res.status(500).json({ error: 'Failed to update capture binding' })
+      sendRouteFailure(res, '[brain-keys] capture binding update failed:', err, 'Failed to update capture binding')
     }
   })
 
@@ -284,8 +281,7 @@ export function brainKeysRoutes(opts: Options): Router {
       }
       res.status(204).end()
     } catch (err) {
-      console.error('[brain-keys] update failed:', err)
-      res.status(500).json({ error: 'Failed to update brain key' })
+      sendRouteFailure(res, '[brain-keys] update failed:', err, 'Failed to update brain key')
     }
   })
 
@@ -309,8 +305,7 @@ export function brainKeysRoutes(opts: Options): Router {
       }
       res.status(204).end()
     } catch (err) {
-      console.error('[brain-keys] revoke failed:', err)
-      res.status(500).json({ error: 'Failed to revoke brain key' })
+      sendRouteFailure(res, '[brain-keys] revoke failed:', err, 'Failed to revoke brain key')
     }
   })
 

@@ -471,8 +471,7 @@ async function createGithubKnowledgeSource(opts: {
       res.status(409).json({ error: 'This repo is already connected' })
       return
     }
-    console.error('[knowledge] create source failed:', err)
-    res.status(500).json({ error: 'Failed to connect source' })
+    sendRouteFailure(res, '[knowledge] create source failed:', err, 'Failed to connect source')
   }
 }
 
@@ -580,8 +579,7 @@ async function createLocalKnowledgeSource(opts: {
       res.status(409).json({ error: 'This path is already connected' })
       return
     }
-    console.error('[knowledge] create local source failed:', err)
-    res.status(500).json({ error: 'Failed to connect source' })
+    sendRouteFailure(res, '[knowledge] create local source failed:', err, 'Failed to connect source')
   }
 }
 
@@ -763,8 +761,7 @@ export function knowledgeRoutes({
         res.status(409).json({ error: 'An entry already exists at this path' })
         return
       }
-      console.error('[knowledge] create entry failed:', err)
-      res.status(500).json({ error: 'Failed to create entry' })
+      sendRouteFailure(res, '[knowledge] create entry failed:', err, 'Failed to create entry')
     }
   })
 

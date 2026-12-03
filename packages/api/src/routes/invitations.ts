@@ -23,6 +23,7 @@ import { query } from '../db/client.js'
 import type { WorkspaceInvitationStore } from '../db/workspace-invitation-store.js'
 import type { WorkspaceStore } from '../db/workspace-store.js'
 import type { WorkspaceAuditStore } from '../db/workspace-audit-store.js'
+import { sendRouteFailure } from './route-failure.js'
 
 type InvitationRouteOptions = {
   invitationStore: WorkspaceInvitationStore
@@ -69,8 +70,7 @@ export function invitationRoutes({
         status: statusOf(inv.expiresAt, inv.acceptedAt),
       })
     } catch (err) {
-      console.error('[invitations] preview failed:', err)
-      res.status(500).json({ error: 'Failed to load invitation' })
+      sendRouteFailure(res, '[invitations] preview failed:', err, 'Failed to load invitation')
     }
   })
 
@@ -149,8 +149,7 @@ export function invitationRoutes({
         workspaceName: inv.workspaceName,
       })
     } catch (err) {
-      console.error('[invitations] accept failed:', err)
-      res.status(500).json({ error: 'Failed to accept invitation' })
+      sendRouteFailure(res, '[invitations] accept failed:', err, 'Failed to accept invitation')
     }
   })
 

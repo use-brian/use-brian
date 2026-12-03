@@ -3,6 +3,7 @@ import type { Request, Response, NextFunction } from 'express'
 import { sanitize } from '@use-brian/core/analytics/logger.js'
 import type { AnalyticsStore } from '@use-brian/core/analytics/logger.js'
 import { isValidDateString } from './route-helpers.js'
+import { sendRouteFailure } from './route-failure.js'
 
 /**
  * Analytics API routes.
@@ -44,8 +45,7 @@ export function analyticsRoutes(analyticsStore: AnalyticsStore): Router {
       const report = await analyticsStore.getDailyReport(date)
       res.json(report)
     } catch (err) {
-      console.error('Analytics daily report error:', err)
-      res.status(500).json({ error: 'Failed to generate daily report' })
+      sendRouteFailure(res, 'Analytics daily report error:', err, 'Failed to generate daily report')
     }
   })
 
@@ -59,8 +59,7 @@ export function analyticsRoutes(analyticsStore: AnalyticsStore): Router {
       const report = await analyticsStore.getWeeklyReport(date)
       res.json(report)
     } catch (err) {
-      console.error('Analytics weekly report error:', err)
-      res.status(500).json({ error: 'Failed to generate weekly report' })
+      sendRouteFailure(res, 'Analytics weekly report error:', err, 'Failed to generate weekly report')
     }
   })
 
@@ -79,8 +78,7 @@ export function analyticsRoutes(analyticsStore: AnalyticsStore): Router {
       const errors = await analyticsStore.listErrors({ sinceHours, limit })
       res.json({ errors, count: errors.length, sinceHours })
     } catch (err) {
-      console.error('Analytics errors list error:', err)
-      res.status(500).json({ error: 'Failed to list errors' })
+      sendRouteFailure(res, 'Analytics errors list error:', err, 'Failed to list errors')
     }
   })
 
@@ -99,8 +97,7 @@ export function analyticsRoutes(analyticsStore: AnalyticsStore): Router {
       const totalErrors = summary.reduce((s, e) => s + e.count, 0)
       res.json({ summary, totalErrors, sinceHours })
     } catch (err) {
-      console.error('Analytics errors summary error:', err)
-      res.status(500).json({ error: 'Failed to summarize errors' })
+      sendRouteFailure(res, 'Analytics errors summary error:', err, 'Failed to summarize errors')
     }
   })
 
@@ -118,8 +115,7 @@ export function analyticsRoutes(analyticsStore: AnalyticsStore): Router {
       const deleted = await analyticsStore.pruneOldEvents(days)
       res.json({ deleted, retentionDays: days })
     } catch (err) {
-      console.error('Analytics prune error:', err)
-      res.status(500).json({ error: 'Failed to prune events' })
+      sendRouteFailure(res, 'Analytics prune error:', err, 'Failed to prune events')
     }
   })
 

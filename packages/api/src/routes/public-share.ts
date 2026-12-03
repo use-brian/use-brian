@@ -43,6 +43,7 @@ import { listPublicThreadsForPage } from '../db/comment-thread-store.js'
 import { subscribeToPageShareChanges } from '../page-share-fanout.js'
 import { getLinkBreadcrumb, getPublicBreadcrumb, type ResolvedLink } from '../db/page-grant-store.js'
 import { getPublicWorkspaceIcon } from '../db/workspace-icon.js'
+import { sendRouteFailure } from './route-failure.js'
 
 export type PublicShareRouteOptions = PublicRenderDeps & {
   pageGrantStore: PageGrantStore
@@ -126,8 +127,7 @@ export function publicShareRoutes(opts: PublicShareRouteOptions): Router {
         workspaceIcon,
       })
     } catch (err) {
-      console.error('[public-share] render failed:', err)
-      res.status(500).json({ error: 'Failed to render page' })
+      sendRouteFailure(res, '[public-share] render failed:', err, 'Failed to render page')
     }
   }
 
@@ -183,8 +183,7 @@ export function publicShareRoutes(opts: PublicShareRouteOptions): Router {
       res.setHeader('Content-Length', String(blob.bytes.length))
       res.send(blob.bytes)
     } catch (err) {
-      console.error('[public-share] media failed:', err)
-      res.status(500).json({ error: 'Failed to load media' })
+      sendRouteFailure(res, '[public-share] media failed:', err, 'Failed to load media')
     }
   })
 
@@ -322,8 +321,7 @@ export function publicShareRoutes(opts: PublicShareRouteOptions): Router {
       res.setHeader('Content-Length', String(blob.bytes.length))
       res.send(blob.bytes)
     } catch (err) {
-      console.error('[public-share] published media failed:', err)
-      res.status(500).json({ error: 'Failed to load media' })
+      sendRouteFailure(res, '[public-share] published media failed:', err, 'Failed to load media')
     }
   })
 

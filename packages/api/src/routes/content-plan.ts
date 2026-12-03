@@ -28,6 +28,7 @@ import {
 } from '../db/content-planning-store.js'
 import type { PlanningAccessContext } from '../content-planning/access.js'
 import { createPlanningRouteGate } from './planning-route-gate.js'
+import { sendRouteFailure } from './route-failure.js'
 
 export interface ContentPlanRouteOptions {
   store?: ContentPlanStore
@@ -107,8 +108,7 @@ export function contentPlanRoutes(
         })
         res.json({ slots })
       } catch (error) {
-        console.error('[content-plan] list slots failed:', error)
-        res.status(500).json({ error: 'Failed to load plan slots' })
+        sendRouteFailure(res, '[content-plan] list slots failed:', error, 'Failed to load plan slots')
       }
     },
   )
@@ -156,8 +156,7 @@ export function contentPlanRoutes(
         })
         res.status(201).json({ slot })
       } catch (error) {
-        console.error('[content-plan] create slot failed:', error)
-        res.status(500).json({ error: 'Failed to create plan slot' })
+        sendRouteFailure(res, '[content-plan] create slot failed:', error, 'Failed to create plan slot')
       }
     },
   )
@@ -226,8 +225,7 @@ export function contentPlanRoutes(
         }
         res.json({ slot })
       } catch (error) {
-        console.error('[content-plan] update slot failed:', error)
-        res.status(500).json({ error: 'Failed to update plan slot' })
+        sendRouteFailure(res, '[content-plan] update slot failed:', error, 'Failed to update plan slot')
       }
     },
   )
@@ -248,8 +246,7 @@ export function contentPlanRoutes(
         }
         res.status(204).end()
       } catch (error) {
-        console.error('[content-plan] delete slot failed:', error)
-        res.status(500).json({ error: 'Failed to delete plan slot' })
+        sendRouteFailure(res, '[content-plan] delete slot failed:', error, 'Failed to delete plan slot')
       }
     },
   )
@@ -289,8 +286,7 @@ export function contentPlanRoutes(
         })
         res.status(201).json({ slot: bound ?? slot, sessionId: session.id })
       } catch (error) {
-        console.error('[content-plan] draft from slot failed:', error)
-        res.status(500).json({ error: 'Failed to start drafting this slot' })
+        sendRouteFailure(res, '[content-plan] draft from slot failed:', error, 'Failed to start drafting this slot')
       }
     },
   )
@@ -313,8 +309,7 @@ export function contentPlanRoutes(
         })
         res.json({ sessionId, channelId: PLAN_CHANNEL_ID })
       } catch (error) {
-        console.error('[content-plan] ensure plan session failed:', error)
-        res.status(500).json({ error: 'Failed to open the plan conversation' })
+        sendRouteFailure(res, '[content-plan] ensure plan session failed:', error, 'Failed to open the plan conversation')
       }
     },
   )
@@ -344,8 +339,7 @@ export function contentPlanRoutes(
           },
         })
       } catch (error) {
-        console.error('[content-plan] get brief failed:', error)
-        res.status(500).json({ error: 'Failed to load the plan brief' })
+        sendRouteFailure(res, '[content-plan] get brief failed:', error, 'Failed to load the plan brief')
       }
     },
   )
@@ -382,8 +376,7 @@ export function contentPlanRoutes(
         })
         res.json({ brief })
       } catch (error) {
-        console.error('[content-plan] upsert brief failed:', error)
-        res.status(500).json({ error: 'Failed to save the plan brief' })
+        sendRouteFailure(res, '[content-plan] upsert brief failed:', error, 'Failed to save the plan brief')
       }
     },
   )
