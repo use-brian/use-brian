@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { memoryStatementVisitor, retiredFunctionDefaultExecutionSql } from './retired-function-default-execution.js'
 import { conversationTriggerPrivilegesExecutionSql } from './historical-function-acl.js'
 import { configuredTaskPublicationExecutionSql } from './configured-task-publication-execution.js'
 import { participationRetirementExecutionSql } from './participation-retirement-execution.js'
@@ -24,6 +25,7 @@ const configuredTaskPublication = '8296_configured_task_publication.sql'
 const crmSealedProjection = '8322_crm_summary_sealed_projection.sql'
 const reviewed: Readonly<Record<string, readonly [string, number]>> = {
   ...Object.fromEntries(Object.entries(publicationCatalogOrderingSuccessors).map(([file, [digest]]) => [file, [digest, 0] as const])),
+  [memoryStatementVisitor]: ['09815f46cc6240c245ffd03b3ae3f5ecfdc0b1849ceaa242456c983213280061', 0],
   [canonicalConversation]: ['d17106c521097797416a2a51ba53d07fce978ea1da587dae82d066da4575ec39', 0],
   [pageAuthorityPrivileges]: ['aec23511a8e0630a0b04a3aa5d9ac3e6405e0936e5eab580444da7747c40f42b', 0],
   [conversationTriggerPrivileges]: ['88b5922d0350f6c7dca79a8305ce428385d53a878d008797192a632ff436a7ed', 0],
@@ -149,6 +151,7 @@ export function toMigrationExecutionSql(sql: string, file: string): string {
   if (createHash('sha256').update(sql).digest('hex') !== expected[0]) {
     throw new Error(`${file}: historical migration content changed; refusing execution adapter`)
   }
+  if (file === memoryStatementVisitor) return retiredFunctionDefaultExecutionSql(sql)
   const catalogSuccessor = publicationCatalogOrderingSuccessors[file]
   if (catalogSuccessor) sql = publicationCatalogOrderingExecutionSql(sql, catalogSuccessor[1])
   if (file === crmSealedProjection) return crmSealedProjectionExecutionSql(sql)

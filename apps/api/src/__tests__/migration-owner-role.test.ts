@@ -367,6 +367,46 @@ describe('[COMP:api/migration-owner-role] Migrations run as an ordinary owner ro
     }
   })
 
+  it('resumes 8111 after the historical function default was retired before upgrade', async () => {
+    const db = await openAsOwner({ appUser: true, legacyDefaults: true, varyOids: true })
+    const visitor = '8111_native_memory_statement_visitor.sql'
+    const helper = 'public.scope_review_state_held(text,uuid)'
+    const explicitGrant = async () => (await db.query<{ granted: boolean }>(`
+      SELECT makeaclitem('app_user'::regrole,p.proowner,'EXECUTE',false)=ANY(p.proacl) AS granted
+      FROM pg_proc p WHERE p.oid=$1::regprocedure`, [helper])).rows[0].granted
+    const visitorRecorded = async () => (await db.query<{ applied: boolean }>(
+      'SELECT EXISTS(SELECT FROM _migrations WHERE name=$1) AS applied', [visitor])).rows[0].applied
+    try {
+      await migratePglite(db, migrationsDir, { through: '663_assistant_department_placement.sql' })
+      await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM app_user')
+      await migratePglite(db, migrationsDir, { through: '81110_legacy_function_execute_privileges.sql' })
+      assert.equal(await explicitGrant(), true)
+      assert.equal(await visitorRecorded(), false)
+      await db.exec('RESET ROLE; CREATE ROLE unexpected_exec; SET ROLE migration_owner')
+      // A different creation default must not qualify as a retired default.
+      await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO unexpected_exec')
+      await assert.rejects(migratePglite(db, migrationsDir, { through: visitor }), /Unrecognized function privilege predecessor/)
+      assert.equal(await explicitGrant(), true)
+      assert.equal(await visitorRecorded(), false)
+      await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM unexpected_exec')
+      // An unrecognized grant on a later prerequisite must roll back the entire recovery.
+      await db.exec('GRANT EXECUTE ON FUNCTION public.application_field_digest(jsonb) TO unexpected_exec')
+      await assert.rejects(migratePglite(db, migrationsDir, { through: visitor }), /Legacy function prerequisite changed/)
+      assert.equal(await explicitGrant(), true)
+      assert.equal(await visitorRecorded(), false)
+      await db.exec('REVOKE EXECUTE ON FUNCTION public.application_field_digest(jsonb) FROM unexpected_exec')
+      assert.equal(await migratePglite(db, migrationsDir, { through: visitor }), 1)
+      assert.equal(await explicitGrant(), false)
+      assert.equal(await visitorRecorded(), true)
+      assert.deepEqual((await db.query(`SELECT public.application_memory_statement_helpers_current() AS valid,
+        has_function_privilege('app_user', $1::regprocedure, 'EXECUTE') AS public_access`, [helper])).rows,
+      [{ valid: true, public_access: true }])
+      assert.equal(await migratePglite(db, migrationsDir, { through: visitor }), 0)
+    } finally {
+      await db.close()
+    }
+  })
+
   it('repairs historical function defaults atomically and replays the complete upgrade', async (t) => {
     const db = await openAsOwner({ appUser: true, varyOids: true, legacyDefaults: true })
     const migration = '81110_legacy_function_execute_privileges.sql'
