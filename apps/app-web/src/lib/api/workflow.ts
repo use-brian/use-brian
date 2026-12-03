@@ -28,91 +28,19 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { authFetch } from "@/lib/auth-fetch";
 import { DISPLAY_API_URL } from "@/lib/display-api-url";
 import { OFFICIAL_CONNECTOR_TOOLS } from "@use-brian/shared/builtin-connectors";
+import type { BuilderEventSourceRef, EventMatch, WorkflowModelAlias, WorkflowNodePosition } from "@use-brian/shared/workflow-authoring";
+import type { ScheduleSpec as ScheduleConfig } from "./views";
 import type { ConnectedToolSource, ToolCatalogItem } from "@/lib/workflow-tools";
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 
 // ── Trigger ───────────────────────────────────────────────────────────────
 
-export type ScheduleConfig =
-  | { type: "once"; datetime: string }
-  | { type: "daily"; time: string }
-  | { type: "weekly"; days: string[]; time: string }
-  | { type: "monthly"; dayOfMonth: number; time: string }
-  | { type: "cron"; expression: string };
-
-/**
- * One event source an `event`-trigger workflow listens on. Mirrors
- * `EventSourceRef` in `packages/core/src/workflow/types.ts`.
- */
-type EventSourceRef =
-  | {
-      type: "connector";
-      connectorInstanceId: string;
-      /** Denormalized provider slug — 'github' | 'fathom' | 'gmail' | … */
-      provider: string;
-    }
-  | {
-      type: "channel";
-      channelIntegrationId: string;
-      /** Denormalized channel type — 'slack' | 'telegram' | 'feishu' | 'whatsapp'. */
-      channel: string;
-    }
-  | {
-      type: "page";
-      /**
-       * The watched page (`saved_views.id`). Fires when a page is created or
-       * moved directly under it, or when it is itself updated. The lifecycle
-       * action (`created` | `updated` | `moved`) rides the `match.inChannels`
-       * sub-channel.
-       */
-      pageId: string;
-    }
-  | {
-      /**
-       * The workspace's task table — id-less: `match` does all the selection.
-       * Lifecycle actions (`created` | `completed` | `blocked` | `reopened` |
-       * `assigned` | `tagged` | `status_changed` | `updated`) ride
-       * `match.inChannels`; task tags ride the task-only `match.tags`.
-       */
-      type: "task";
-    }
-  | {
-      /** Committed CRM operations; event types and stable keys live in match. */
-      type: "crm";
-    };
-
-/**
- * Declarative selectivity on one event subscription. Every present
- * field is AND-combined; the list within a field is OR-combined; an
- * absent field is not a constraint. Mirrors `EventMatch` in
- * `packages/core/src/workflow/types.ts`.
- */
-export type EventMatch = {
-  /** Case-insensitive substring of the event text. Cap 64. */
-  keywords?: string[];
-  /** Event actor id ∈ list. Cap 128. */
-  fromActors?: string[];
-  /** Event sub-channel id ∈ list. Cap 128. */
-  inChannels?: string[];
-  /** Any entity the event mentions ∈ list. Cap 128. */
-  mentions?: string[];
-  /**
-   * Task-event tag filter (overlap). Full set on `created`, ADDED set on
-   * updates. Only task events carry tags. Cap 64.
-   */
-  tags?: string[];
-  /** Task's full live tag set at dispatch time. Task sources only. Cap 64. */
-  currentTags?: string[];
-  /** Task sources only. Matches the explicit post-write Project home, not visibility scope. */
-  taskProjectIds?: string[];
-  /** Allow bot-authored events. Default false (self-loop guard). */
-  fromBots?: boolean;
-};
+export type { EventMatch, WorkflowModelAlias, WorkflowNodePosition, ScheduleConfig };
 
 /** One `(source, match)` subscription on an event-trigger workflow. */
 export type EventSubscription = {
-  source: EventSourceRef;
+  source: BuilderEventSourceRef;
   match?: EventMatch;
 };
 
@@ -279,9 +207,6 @@ export type BranchStep = {
 
 export type WorkflowStep = AssistantCallStep | ToolCallStep | WaitStep | BranchStep;
 
-/** Canvas position of one node on the builder board (board-space px). */
-export type WorkflowNodePosition = { x: number; y: number };
-
 type ExternalClientWorkflowPrincipal = {
   kind: "api_external_client";
   apiKeyId: string;
@@ -357,9 +282,6 @@ export type WorkflowSummary = {
   updatedAt: string;
   lastRunAt?: string | null;
 };
-
-/** Workflow-level run settings — mirrors the server's `WorkflowModelAlias`. */
-export type WorkflowModelAlias = "standard" | "pro" | "max";
 
 /**
  * One ACTUAL scheduled-trigger row firing a workflow (any member's). The

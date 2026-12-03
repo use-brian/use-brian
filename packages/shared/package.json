@@ -6,6 +6,9 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
+    "./workflow-authoring": {
+      "types": "./dist/workflow-authoring.d.ts"
+    },
     "./drawing": {
       "types": "./dist/drawing.d.ts",
       "default": "./dist/drawing.js"
