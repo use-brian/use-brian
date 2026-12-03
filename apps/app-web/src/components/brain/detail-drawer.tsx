@@ -253,11 +253,13 @@ const TASK_DEDICATED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   "description",
 ]);
 
-const SENSITIVITY_DOT_CLASS: Record<string, string> = {
-  public: "bg-emerald-500",
-  internal: "bg-amber-500",
-  confidential: "bg-red-500",
-};
+function sensitivityChoices(review: ReturnType<typeof useT>["memoriesReview"]): SelectPropertyOption[] {
+  return [
+    { value: "public", label: review.sensitivityPublic, dotClassName: "bg-emerald-500" },
+    { value: "internal", label: review.sensitivityInternal, dotClassName: "bg-amber-500" },
+    { value: "confidential", label: review.sensitivityConfidential, dotClassName: "bg-red-500" },
+  ];
+}
 
 /** Big page icon per row kind — the Notion page-icon slot. */
 function pageKindIcon(kind: string): React.ReactNode {
@@ -1032,23 +1034,7 @@ function KnowledgeSection({ entry }: { entry: KnowledgeEntryDetail }) {
   const review = t.memoriesReview;
   const propLabels = labels.propertyLabels as Record<string, string>;
 
-  const sensitivityOptions: SelectPropertyOption[] = [
-    {
-      value: "public",
-      label: review.sensitivityPublic,
-      dotClassName: SENSITIVITY_DOT_CLASS.public,
-    },
-    {
-      value: "internal",
-      label: review.sensitivityInternal,
-      dotClassName: SENSITIVITY_DOT_CLASS.internal,
-    },
-    {
-      value: "confidential",
-      label: review.sensitivityConfidential,
-      dotClassName: SENSITIVITY_DOT_CLASS.confidential,
-    },
-  ];
+  const sensitivityOptions = sensitivityChoices(review);
 
   return (
     <>
@@ -1674,23 +1660,7 @@ function EntitySection({
   }
 
   const propLabels = labels.propertyLabels as Record<string, string>;
-  const sensitivityOptions: SelectPropertyOption[] = [
-    {
-      value: "public",
-      label: review.sensitivityPublic,
-      dotClassName: SENSITIVITY_DOT_CLASS.public,
-    },
-    {
-      value: "internal",
-      label: review.sensitivityInternal,
-      dotClassName: SENSITIVITY_DOT_CLASS.internal,
-    },
-    {
-      value: "confidential",
-      label: review.sensitivityConfidential,
-      dotClassName: SENSITIVITY_DOT_CLASS.confidential,
-    },
-  ];
+  const sensitivityOptions = sensitivityChoices(review);
 
   return (
     <>
@@ -2317,23 +2287,7 @@ function PrimitiveSection({
     label: taskPriorityLabels[p] ?? p,
     dotClassName: TASK_PRIORITY_DOT_CLASS[p],
   }));
-  const sensitivityOptions: SelectPropertyOption[] = [
-    {
-      value: "public",
-      label: review.sensitivityPublic,
-      dotClassName: SENSITIVITY_DOT_CLASS.public,
-    },
-    {
-      value: "internal",
-      label: review.sensitivityInternal,
-      dotClassName: SENSITIVITY_DOT_CLASS.internal,
-    },
-    {
-      value: "confidential",
-      label: review.sensitivityConfidential,
-      dotClassName: SENSITIVITY_DOT_CLASS.confidential,
-    },
-  ];
+  const sensitivityOptions = sensitivityChoices(review);
   const scopeOptions: SelectPropertyOption[] = [
     { value: "personal", label: review.scopePersonal },
     { value: "workspace_shared", label: review.scopeWorkspaceShared },
