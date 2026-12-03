@@ -2146,127 +2146,21 @@ function CustomValue({
   return <span className="truncate px-1.5 text-[12.5px] text-muted-foreground">{rendered || t.emptyValue}</span>;
 }
 
-function DealsTable({
-  rows,
-  columns,
-  fields,
-  ownerNames,
-  referenceNames,
-  companyNames,
-  contactNames,
-  today,
-  pipeline,
-  selected,
-  onToggle,
-  allSelected,
-  hasSelection,
-  onToggleAll,
-  commits,
-  onOpenRecord,
-  empty,
-}: {
-  rows: CrmDealRow[];
+type TableLayoutProps<Row> = {
+  rows: Row[];
   columns: readonly CrmColumnDefinition[];
   fields: readonly CrmFieldDefinition[];
-  ownerNames: Map<string, string>;
-  referenceNames: Map<string, string>;
-  companyNames: Map<string, string>;
-  contactNames: Map<string, string>;
-  today: string;
-  pipeline: CrmPipeline;
   selected: Set<string>;
   onToggle: (id: string) => void;
   allSelected: boolean;
   hasSelection: boolean;
   onToggleAll: () => void;
-  commits: RecordCommits;
-  onOpenRecord: (row: CrmDealRow) => void;
   empty: string;
-}) {
-  const t = useT().crmPage;
-  if (rows.length === 0)
-    return <div className="p-6 text-sm text-muted-foreground">{empty}</div>;
-  return (
-    <div className="min-w-max pb-2">
-      <TableHead columns={columns} fields={fields} />
-      {rows.map((row) => {
-        const overdue =
-          isOpenStage(row.stage) &&
-          row.closeDate !== null &&
-          row.closeDate < today;
-        return (
-          <div
-            key={row.id}
-            className={cn("group/crm grid items-center gap-1 px-4 py-1.5 transition-colors", selected.has(row.id) ? "bg-interaction/10" : "hover:bg-muted/40")}
-            style={crmGrid(columns)}
-          >
-            <RowCheckbox
-              checked={selected.has(row.id)}
-              name={row.name}
-              onToggle={() => onToggle(row.id)}
-            />
-            {columns.map((column) => {
-              if (column.source === "custom") return <CustomValue key={column.key} row={row} column={column} referenceNames={referenceNames} />;
-              if (column.key === "name") return <button key={column.key} type="button" onClick={() => onOpenRecord(row)} title={t.openRecord} className={cn("truncate py-1 text-left text-[13.5px] font-medium text-foreground hover:underline", STICKY_NAME_CELL)}>{row.name}</button>;
-              if (column.key === "stage") return <PipelineStageCell key={column.key} stageId={resolveDealPipelineStage(row, pipeline)?.id ?? null} stages={pipeline.stages} onCommit={commits.dealPipelineStage(row)} />;
-              if (column.key === "company") return <span key={column.key} className="truncate text-[12.5px] text-muted-foreground">{row.companyId ? companyNames.get(row.companyId) ?? "" : ""}</span>;
-              if (column.key === "contact") return <span key={column.key} className="truncate text-[12.5px] text-muted-foreground">{row.contactId ? contactNames.get(row.contactId) ?? "" : ""}</span>;
-              if (column.key === "amount") return <AmountCell key={column.key} value={row.amount} currencyCode={row.currencyCode} onCommit={commits.dealAmount(row)} />;
-              if (column.key === "close") return <CloseDateCell key={column.key} value={row.closeDate} overdue={overdue} onCommit={commits.dealClose(row)} />;
-              if (column.key === "owner") return <span key={column.key} className="truncate px-1.5 text-[12.5px] text-muted-foreground">{row.ownerId ? ownerNames.get(row.ownerId) ?? t.r2.memberUnavailable : t.r2.unassigned}</span>;
-              if (column.key === "source") return <span key={column.key} className="truncate px-1.5 text-[12.5px] text-muted-foreground">{row.source ?? t.noValue}</span>;
-              return <UpdatedCell key={column.key} iso={row.updatedAt} />;
-            })}
-          </div>
-        );
-      })}
-      <SelectAllFooter
-        allSelected={allSelected}
-        hasSelection={hasSelection}
-        count={rows.length}
-        onToggleAll={onToggleAll}
-      />
-    </div>
-  );
-}
+};
 
-function ContactsTable({
-  rows,
-  columns,
-  fields,
-  ownerNames,
-  referenceNames,
-  companies,
-  selected,
-  onToggle,
-  allSelected,
-  hasSelection,
-  onToggleAll,
-  commits,
-  duplicateNameKeys,
-  onReviewDuplicates,
-  onOpenRecord,
-  empty,
-}: {
-  rows: CrmContactRow[];
-  columns: readonly CrmColumnDefinition[];
-  fields: readonly CrmFieldDefinition[];
-  ownerNames: Map<string, string>;
-  referenceNames: Map<string, string>;
-  companies: readonly CrmCompanyRow[];
-  selected: Set<string>;
-  onToggle: (id: string) => void;
-  allSelected: boolean;
-  hasSelection: boolean;
-  onToggleAll: () => void;
-  commits: RecordCommits;
-  /** Normalized names held by more than one contact — see the list banner. */
-  duplicateNameKeys: ReadonlySet<string>;
-  onReviewDuplicates: () => void;
-  onOpenRecord: (row: CrmContactRow) => void;
-  empty: string;
-}) {
-  const t = useT().crmPage;
+function CrmTable<Row extends { id: string; name: string }>({
+  rows, columns, fields, selected, onToggle, allSelected, hasSelection, onToggleAll, empty, renderCell,
+}: TableLayoutProps<Row> & { renderCell: (row: Row, column: CrmColumnDefinition) => React.ReactNode }) {
   if (rows.length === 0)
     return <div className="p-6 text-sm text-muted-foreground">{empty}</div>;
   return (
@@ -2283,30 +2177,7 @@ function ContactsTable({
             name={row.name}
             onToggle={() => onToggle(row.id)}
           />
-          {columns.map((column) => {
-            if (column.source === "custom") return <CustomValue key={column.key} row={row} column={column} referenceNames={referenceNames} />;
-            if (column.key === "name") return (
-              <span key={column.key} className={cn("flex min-w-0 items-center gap-1.5", STICKY_NAME_CELL)}>
-                <button type="button" onClick={() => onOpenRecord(row)} title={t.openRecord} className="truncate py-1 text-left text-[13.5px] font-medium text-foreground hover:underline">{row.name}</button>
-                {isDuplicateContactName(row.name, duplicateNameKeys) && (
-                  <button
-                    type="button"
-                    onClick={onReviewDuplicates}
-                    title={t.r2.duplicateBadgeTitle}
-                    className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-px text-[10px] font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
-                  >
-                    {t.r2.duplicateBadge}
-                  </button>
-                )}
-              </span>
-            );
-            if (column.key === "email") return <TextFieldCell key={column.key} value={row.email} placeholder={t.noValue} ariaLabel={t.emailLabel} inputType="email" onCommit={commits.contactEmail(row)} />;
-            if (column.key === "phone") return <TextFieldCell key={column.key} value={row.phone} placeholder={t.noValue} ariaLabel={t.phoneLabel} inputType="tel" onCommit={commits.contactPhone(row)} />;
-            if (column.key === "company") return <CompanyCell key={column.key} companyId={row.companyId} companies={companies} onCommit={commits.contactCompany(row)} />;
-            if (column.key === "tags") return <TagsCell key={column.key} tags={row.tags} onCommit={commits.contactTags(row)} />;
-            if (column.key === "owner") return <span key={column.key} className="truncate px-1.5 text-[12.5px] text-muted-foreground">{row.ownerId ? ownerNames.get(row.ownerId) ?? t.r2.memberUnavailable : t.r2.unassigned}</span>;
-            return <UpdatedCell key={column.key} iso={row.updatedAt} />;
-          })}
+          {columns.map((column) => renderCell(row, column))}
         </div>
       ))}
       <SelectAllFooter
@@ -2319,70 +2190,105 @@ function ContactsTable({
   );
 }
 
-function CompaniesTable({
-  rows,
-  columns,
-  fields,
-  ownerNames,
-  referenceNames,
-  selected,
-  onToggle,
-  allSelected,
-  hasSelection,
-  onToggleAll,
-  commits,
-  onOpenRecord,
-  empty,
-}: {
-  rows: CrmCompanyRow[];
-  columns: readonly CrmColumnDefinition[];
-  fields: readonly CrmFieldDefinition[];
+type RecordTableProps<Row> = TableLayoutProps<Row> & {
   ownerNames: Map<string, string>;
   referenceNames: Map<string, string>;
-  selected: Set<string>;
-  onToggle: (id: string) => void;
-  allSelected: boolean;
-  hasSelection: boolean;
-  onToggleAll: () => void;
   commits: RecordCommits;
-  onOpenRecord: (row: CrmCompanyRow) => void;
-  empty: string;
+  onOpenRecord: (row: Row) => void;
+};
+
+function DealsTable({
+  ownerNames,
+  referenceNames,
+  companyNames,
+  contactNames,
+  today,
+  pipeline,
+  commits,
+  onOpenRecord,
+  ...table
+}: RecordTableProps<CrmDealRow> & {
+  companyNames: Map<string, string>;
+  contactNames: Map<string, string>;
+  today: string;
+  pipeline: CrmPipeline;
 }) {
   const t = useT().crmPage;
-  if (rows.length === 0)
-    return <div className="p-6 text-sm text-muted-foreground">{empty}</div>;
-  return (
-    <div className="min-w-max pb-2">
-      <TableHead columns={columns} fields={fields} />
-      {rows.map((row) => (
-          <div
-            key={row.id}
-            className={cn("group/crm grid items-center gap-1 px-4 py-1.5 transition-colors", selected.has(row.id) ? "bg-interaction/10" : "hover:bg-muted/40")}
-            style={crmGrid(columns)}
+  return <CrmTable {...table} renderCell={(row, column) => {
+    if (column.source === "custom") return <CustomValue key={column.key} row={row} column={column} referenceNames={referenceNames} />;
+    if (column.key === "name") return <button key={column.key} type="button" onClick={() => onOpenRecord(row)} title={t.openRecord} className={cn("truncate py-1 text-left text-[13.5px] font-medium text-foreground hover:underline", STICKY_NAME_CELL)}>{row.name}</button>;
+    if (column.key === "stage") return <PipelineStageCell key={column.key} stageId={resolveDealPipelineStage(row, pipeline)?.id ?? null} stages={pipeline.stages} onCommit={commits.dealPipelineStage(row)} />;
+    if (column.key === "company") return <span key={column.key} className="truncate text-[12.5px] text-muted-foreground">{row.companyId ? companyNames.get(row.companyId) ?? "" : ""}</span>;
+    if (column.key === "contact") return <span key={column.key} className="truncate text-[12.5px] text-muted-foreground">{row.contactId ? contactNames.get(row.contactId) ?? "" : ""}</span>;
+    if (column.key === "amount") return <AmountCell key={column.key} value={row.amount} currencyCode={row.currencyCode} onCommit={commits.dealAmount(row)} />;
+    if (column.key === "close") {
+      const overdue = isOpenStage(row.stage) && row.closeDate !== null && row.closeDate < today;
+      return <CloseDateCell key={column.key} value={row.closeDate} overdue={overdue} onCommit={commits.dealClose(row)} />;
+    }
+    if (column.key === "owner") return <span key={column.key} className="truncate px-1.5 text-[12.5px] text-muted-foreground">{row.ownerId ? ownerNames.get(row.ownerId) ?? t.r2.memberUnavailable : t.r2.unassigned}</span>;
+    if (column.key === "source") return <span key={column.key} className="truncate px-1.5 text-[12.5px] text-muted-foreground">{row.source ?? t.noValue}</span>;
+    return <UpdatedCell key={column.key} iso={row.updatedAt} />;
+  }} />;
+}
+
+function ContactsTable({
+  ownerNames,
+  referenceNames,
+  companies,
+  commits,
+  duplicateNameKeys,
+  onReviewDuplicates,
+  onOpenRecord,
+  ...table
+}: RecordTableProps<CrmContactRow> & {
+  companies: readonly CrmCompanyRow[];
+  /** Normalized names held by more than one contact — see the list banner. */
+  duplicateNameKeys: ReadonlySet<string>;
+  onReviewDuplicates: () => void;
+}) {
+  const t = useT().crmPage;
+  return <CrmTable {...table} renderCell={(row, column) => {
+    if (column.source === "custom") return <CustomValue key={column.key} row={row} column={column} referenceNames={referenceNames} />;
+    if (column.key === "name") return (
+      <span key={column.key} className={cn("flex min-w-0 items-center gap-1.5", STICKY_NAME_CELL)}>
+        <button type="button" onClick={() => onOpenRecord(row)} title={t.openRecord} className="truncate py-1 text-left text-[13.5px] font-medium text-foreground hover:underline">{row.name}</button>
+        {isDuplicateContactName(row.name, duplicateNameKeys) && (
+          <button
+            type="button"
+            onClick={onReviewDuplicates}
+            title={t.r2.duplicateBadgeTitle}
+            className="shrink-0 rounded-full border border-amber-500/40 bg-amber-500/10 px-1.5 py-px text-[10px] font-medium text-amber-700 hover:bg-amber-500/20 dark:text-amber-400"
           >
-            <RowCheckbox
-              checked={selected.has(row.id)}
-              name={row.name}
-              onToggle={() => onToggle(row.id)}
-            />
-            {columns.map((column) => {
-              if (column.source === "custom") return <CustomValue key={column.key} row={row} column={column} referenceNames={referenceNames} />;
-              if (column.key === "name") return <button key={column.key} type="button" onClick={() => onOpenRecord(row)} title={t.openRecord} className={cn("truncate py-1 text-left text-[13.5px] font-medium text-foreground hover:underline", STICKY_NAME_CELL)}>{row.name}</button>;
-              if (column.key === "domain") return <TextFieldCell key={column.key} value={row.domain} placeholder={t.noValue} ariaLabel={t.domainLabel} onCommit={commits.companyDomain(row)} />;
-              if (column.key === "tags") return <TagsCell key={column.key} tags={row.tags} onCommit={commits.companyTags(row)} />;
-              if (column.key === "owner") return <span key={column.key} className="truncate px-1.5 text-[12.5px] text-muted-foreground">{row.ownerId ? ownerNames.get(row.ownerId) ?? t.r2.memberUnavailable : t.r2.unassigned}</span>;
-              return <UpdatedCell key={column.key} iso={row.updatedAt} />;
-            })}
-          </div>
-      ))}
-      <SelectAllFooter
-        allSelected={allSelected}
-        hasSelection={hasSelection}
-        count={rows.length}
-        onToggleAll={onToggleAll}
-      />
-    </div>
-  );
+            {t.r2.duplicateBadge}
+          </button>
+        )}
+      </span>
+    );
+    if (column.key === "email") return <TextFieldCell key={column.key} value={row.email} placeholder={t.noValue} ariaLabel={t.emailLabel} inputType="email" onCommit={commits.contactEmail(row)} />;
+    if (column.key === "phone") return <TextFieldCell key={column.key} value={row.phone} placeholder={t.noValue} ariaLabel={t.phoneLabel} inputType="tel" onCommit={commits.contactPhone(row)} />;
+    if (column.key === "company") return <CompanyCell key={column.key} companyId={row.companyId} companies={companies} onCommit={commits.contactCompany(row)} />;
+    if (column.key === "tags") return <TagsCell key={column.key} tags={row.tags} onCommit={commits.contactTags(row)} />;
+    if (column.key === "owner") return <span key={column.key} className="truncate px-1.5 text-[12.5px] text-muted-foreground">{row.ownerId ? ownerNames.get(row.ownerId) ?? t.r2.memberUnavailable : t.r2.unassigned}</span>;
+    return <UpdatedCell key={column.key} iso={row.updatedAt} />;
+  }} />;
+}
+
+function CompaniesTable({
+  ownerNames,
+  referenceNames,
+  commits,
+  onOpenRecord,
+  ...table
+}: RecordTableProps<CrmCompanyRow>) {
+  const t = useT().crmPage;
+  return <CrmTable {...table} renderCell={(row, column) => {
+    if (column.source === "custom") return <CustomValue key={column.key} row={row} column={column} referenceNames={referenceNames} />;
+    if (column.key === "name") return <button key={column.key} type="button" onClick={() => onOpenRecord(row)} title={t.openRecord} className={cn("truncate py-1 text-left text-[13.5px] font-medium text-foreground hover:underline", STICKY_NAME_CELL)}>{row.name}</button>;
+    if (column.key === "domain") return <TextFieldCell key={column.key} value={row.domain} placeholder={t.noValue} ariaLabel={t.domainLabel} onCommit={commits.companyDomain(row)} />;
+    if (column.key === "tags") return <TagsCell key={column.key} tags={row.tags} onCommit={commits.companyTags(row)} />;
+    if (column.key === "owner") return <span key={column.key} className="truncate px-1.5 text-[12.5px] text-muted-foreground">{row.ownerId ? ownerNames.get(row.ownerId) ?? t.r2.memberUnavailable : t.r2.unassigned}</span>;
+    return <UpdatedCell key={column.key} iso={row.updatedAt} />;
+  }} />;
 }
 
 // ── Shared bits ─────────────────────────────────────────────────────────
