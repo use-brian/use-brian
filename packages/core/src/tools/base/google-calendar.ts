@@ -9,6 +9,7 @@ import {registerCanonicalCalendarRead,assertRoutineCalendarDispatch} from '../..
 
 import { z } from 'zod'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { googleToolBuilder } from './_google-tool.js'
 import { googleFailure } from './_google-error.js'
 import { type Json, str, asRows } from './_connector-result.js'
 
@@ -379,6 +380,8 @@ async function validateEventMark(
   }
 }
 
+const buildCalendarTool = googleToolBuilder('Calendar')
+
 export function createGoogleCalendarTools(api: GoogleCalendarApi, userTimezone?: string): Tool[] {
   const listCalendars = buildTool({
     name: 'googleCalendarListCalendars',
@@ -394,7 +397,7 @@ export function createGoogleCalendarTools(api: GoogleCalendarApi, userTimezone?:
     },
   })
 
-  const listEventColors = buildTool({
+  const listEventColors = buildCalendarTool({
     name: 'googleCalendarListEventColors',
     description:
       'List the exact named event labels and legacy event colours available for one Google calendar. ' +
@@ -405,11 +408,9 @@ export function createGoogleCalendarTools(api: GoogleCalendarApi, userTimezone?:
     isConcurrencySafe: true,
     isReadOnly: true,
     timeoutMs: 10_000,
-    async execute(input) {
-      try { return { data: await api.listEventColors(input.calendarId) } } catch (err) {
-        return googleFailure(err, { tool: 'googleCalendarListEventColors', product: 'Calendar', target: onCalendar(input.calendarId), discoveryTool: 'googleCalendarListCalendars' })
-      }
-    },
+    run: (input) => api.listEventColors(input.calendarId),
+    target: (input) => onCalendar(input.calendarId),
+    discoveryTool: 'googleCalendarListCalendars',
   })
 
   const listEvents = buildTool({
@@ -469,7 +470,7 @@ export function createGoogleCalendarTools(api: GoogleCalendarApi, userTimezone?:
 
   registerCanonicalCalendarRead(listEvents)
 
-  const getEvent = buildTool({
+  const getEvent = buildCalendarTool({
     name: 'googleCalendarGetEvent',
     description: 'Get full details of a Google Calendar event or recurring instance by ID.',
     inputSchema: z.object({
@@ -479,17 +480,13 @@ export function createGoogleCalendarTools(api: GoogleCalendarApi, userTimezone?:
     isConcurrencySafe: true,
     isReadOnly: true,
     timeoutMs: 10_000,
-    async execute(input) {
-      try {
-        const data = await api.getEvent(input.eventId, input.calendarId)
-        return { data: enrichEventWithLocalTime(data, userTimezone ?? 'UTC') }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleCalendarGetEvent', product: 'Calendar', target: `event \`${input.eventId}\` on ${onCalendar(input.calendarId)}`, discoveryTool: 'googleCalendarListEvents' })
-      }
-    },
+    run: (input) => api.getEvent(input.eventId, input.calendarId),
+    resultData: (data) => enrichEventWithLocalTime(data, userTimezone ?? 'UTC'),
+    target: (input) => `event \`${input.eventId}\` on ${onCalendar(input.calendarId)}`,
+    discoveryTool: 'googleCalendarListEvents',
   })
 
-  const queryFreeBusy = buildTool({
+  const queryFreeBusy = buildCalendarTool({
     name: 'googleCalendarQueryFreeBusy',
     description: 'Find common free time across calendars or attendee email addresses inside an explicit time window. Returns per-calendar busy blocks and common available blocks; it does not assume working hours outside the window.',
     inputSchema: z.object({
@@ -501,19 +498,15 @@ export function createGoogleCalendarTools(api: GoogleCalendarApi, userTimezone?:
     isConcurrencySafe: true,
     isReadOnly: true,
     timeoutMs: 10_000,
-    async execute(input) {
-      try {
-        return { data: await api.queryFreeBusy({
-          timeMin: input.timeMin,
-          timeMax: input.timeMax,
-          calendarIds: input.calendarIds ?? ['primary'],
-          timeZone: userTimezone,
-          durationMinutes: input.durationMinutes,
-        }) }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleCalendarQueryFreeBusy', product: 'Calendar', target: `calendars ${(input.calendarIds ?? ['primary']).map((c) => `\`${c}\``).join(', ')}`, discoveryTool: 'googleCalendarListCalendars' })
-      }
-    },
+    run: (input) => api.queryFreeBusy({
+      timeMin: input.timeMin,
+      timeMax: input.timeMax,
+      calendarIds: input.calendarIds ?? ['primary'],
+      timeZone: userTimezone,
+      durationMinutes: input.durationMinutes,
+    }),
+    target: (input) => `calendars ${(input.calendarIds ?? ['primary']).map((c) => `\`${c}\``).join(', ')}`,
+    discoveryTool: 'googleCalendarListCalendars',
   })
 
   const createEvent = buildTool({
@@ -633,7 +626,7 @@ export function createGoogleCalendarTools(api: GoogleCalendarApi, userTimezone?:
     },
   })
 
-  const deleteEvent = buildTool({
+  const deleteEvent = buildCalendarTool({
     name: 'googleCalendarDeleteEvent',
     description: 'Delete one event/occurrence, an entire recurring series, or this and all following occurrences. recurringScope defaults to instance; use broader scopes only when explicitly requested. Call directly; the UI handles Approve/Deny.',
     inputSchema: z.object({
@@ -649,14 +642,10 @@ export function createGoogleCalendarTools(api: GoogleCalendarApi, userTimezone?:
     isReadOnly: false,
     requiresConfirmation: true,
     timeoutMs: 15_000,
-    async execute(input) {
-      try {
-        await api.deleteEvent(input.eventId, input.calendarId, input.recurringScope)
-        return { data: `Event ${input.eventId} deleted successfully (${input.recurringScope ?? 'instance'} scope).` }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleCalendarDeleteEvent', product: 'Calendar', target: `event \`${input.eventId}\` on ${onCalendar(input.calendarId)}`, discoveryTool: 'googleCalendarListEvents' })
-      }
-    },
+    run: (input) => api.deleteEvent(input.eventId, input.calendarId, input.recurringScope),
+    resultData: (_, input) => `Event ${input.eventId} deleted successfully (${input.recurringScope ?? 'instance'} scope).`,
+    target: (input) => `event \`${input.eventId}\` on ${onCalendar(input.calendarId)}`,
+    discoveryTool: 'googleCalendarListEvents',
   })
 
   return [listCalendars, listEventColors, listEvents, getEvent, queryFreeBusy, createEvent, updateEvent, deleteEvent]

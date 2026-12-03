@@ -6,7 +6,7 @@ type GoogleToolInput<S extends z.ZodType, Result> = Omit<ToolInput<S>, 'execute'
   run: (input: z.infer<S>) => Promise<Result>
   resultData?: (result: Result, input: z.infer<S>) => unknown
   refusal?: (input: z.infer<S>) => string | undefined
-  target?: (input: z.infer<S>) => string
+  target?: (input: z.infer<S>) => string | undefined
   discoveryTool?: string
 }
 

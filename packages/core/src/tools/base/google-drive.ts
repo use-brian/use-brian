@@ -7,8 +7,8 @@
  */
 
 import { z } from 'zod'
-import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
-import { googleFailure } from './_google-error.js'
+import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { googleToolBuilder } from './_google-tool.js'
 
 /**
  * A file the user has explicitly picked via the Google Picker.
@@ -52,8 +52,10 @@ export type GoogleDriveApi = {
   }): Promise<unknown>
 }
 
+const buildDriveTool = googleToolBuilder('Drive')
+
 export function createGoogleDriveTools(api: GoogleDriveApi, authorizedFiles: AuthorizedFile[] = []): Tool[] {
-  const listFiles = buildTool({
+  const listFiles = buildDriveTool({
     name: 'googleDriveListFiles',
     description:
       'Search and list files in Google Drive. Selected-folder BYO connections search Brian\'s scoped ' +
@@ -68,21 +70,16 @@ export function createGoogleDriveTools(api: GoogleDriveApi, authorizedFiles: Aut
     isReadOnly: true,
     timeoutMs: 15_000,
 
-    async execute(input) {
-      try {
-        const data = await api.listFiles({
-          query: input.query,
-          maxResults: input.maxResults,
-          folderId: input.folderId,
-        })
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleDriveListFiles', product: 'Drive', target: input.folderId ? `folder \`${input.folderId}\`` : undefined, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.listFiles({
+      query: input.query,
+      maxResults: input.maxResults,
+      folderId: input.folderId,
+    }),
+    target: (input) => input.folderId ? `folder \`${input.folderId}\`` : undefined,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const getFile = buildTool({
+  const getFile = buildDriveTool({
     name: 'googleDriveGetFile',
     description: 'Get metadata for a Google Drive file by ID. Returns name, type, size, and link.',
     inputSchema: z.object({
@@ -92,17 +89,12 @@ export function createGoogleDriveTools(api: GoogleDriveApi, authorizedFiles: Aut
     isReadOnly: true,
     timeoutMs: 10_000,
 
-    async execute(input) {
-      try {
-        const data = await api.getFile(input.fileId)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleDriveGetFile', product: 'Drive', target: `file \`${input.fileId}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.getFile(input.fileId),
+    target: (input) => `file \`${input.fileId}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const getFileContent = buildTool({
+  const getFileContent = buildDriveTool({
     name: 'googleDriveGetFileContent',
     description:
       'Read the content of a Google Drive file. Google Docs are exported as plain text, ' +
@@ -115,17 +107,12 @@ export function createGoogleDriveTools(api: GoogleDriveApi, authorizedFiles: Aut
     isReadOnly: true,
     timeoutMs: 30_000,
 
-    async execute(input) {
-      try {
-        const data = await api.getFileContent(input.fileId, input.exportMimeType)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleDriveGetFileContent', product: 'Drive', target: `file \`${input.fileId}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.getFileContent(input.fileId, input.exportMimeType),
+    target: (input) => `file \`${input.fileId}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const createFile = buildTool({
+  const createFile = buildDriveTool({
     name: 'googleDriveCreateFile',
     description:
       'Create a new file in Google Drive. Provide a name, content, and optional MIME type. ' +
@@ -150,22 +137,17 @@ export function createGoogleDriveTools(api: GoogleDriveApi, authorizedFiles: Aut
       return true
     },
 
-    async execute(input) {
-      try {
-        const data = await api.createFile({
-          name: input.name,
-          content: input.content,
-          mimeType: input.mimeType,
-          folderId: input.folderId,
-        })
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleDriveCreateFile', product: 'Drive', target: input.folderId ? `folder \`${input.folderId}\`` : undefined, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.createFile({
+      name: input.name,
+      content: input.content,
+      mimeType: input.mimeType,
+      folderId: input.folderId,
+    }),
+    target: (input) => input.folderId ? `folder \`${input.folderId}\`` : undefined,
+    discoveryTool: 'googleDriveListFiles',
   })
 
-  const updateFile = buildTool({
+  const updateFile = buildDriveTool({
     name: 'googleDriveUpdateFile',
     description:
       'Update a file in Google Drive — rename it, replace its content, or both. ' +
@@ -185,17 +167,12 @@ export function createGoogleDriveTools(api: GoogleDriveApi, authorizedFiles: Aut
       return !isAuthorized(fileId, authorizedFiles)
     },
 
-    async execute(input) {
-      try {
-        const data = await api.updateFile(input.fileId, {
-          name: input.name,
-          content: input.content,
-        })
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'googleDriveUpdateFile', product: 'Drive', target: `file \`${input.fileId}\``, discoveryTool: 'googleDriveListFiles' })
-      }
-    },
+    run: (input) => api.updateFile(input.fileId, {
+      name: input.name,
+      content: input.content,
+    }),
+    target: (input) => `file \`${input.fileId}\``,
+    discoveryTool: 'googleDriveListFiles',
   })
 
   return [

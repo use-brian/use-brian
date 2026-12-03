@@ -23,6 +23,7 @@
 import { CrmOperationsStableKeySchema, CrmOperationsError } from '../../crm/operations-types.js'
 import { z } from 'zod'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { googleToolBuilder } from './_google-tool.js'
 import { googleFailure } from './_google-error.js'
 import { type Json, str } from './_connector-result.js'
 import type { FilesApi } from '../../workspace-files/api.js'
@@ -86,6 +87,8 @@ function formatRecipientField(value: unknown): string {
   return typeof value === 'string' ? value : ''
 }
 
+const buildGmailTool = googleToolBuilder('Gmail')
+
 export function createGmailTools(
   api: GmailApi,
   opts?: {
@@ -95,7 +98,7 @@ export function createGmailTools(
     senderEmail?: string
   },
 ): Tool[] {
-  const listMessages = buildTool({
+  const listMessages = buildGmailTool({
     name: 'gmailListMessages',
     description:
       'Search Gmail messages. Returns sender, subject, date, and a snippet for each result. ' +
@@ -108,20 +111,13 @@ export function createGmailTools(
     isReadOnly: true,
     timeoutMs: 15_000,
 
-    async execute(input) {
-      try {
-        const data = await api.listMessages({
-          query: input.query,
-          maxResults: input.maxResults,
-        })
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'gmailListMessages', product: 'Gmail' })
-      }
-    },
+    run: (input) => api.listMessages({
+      query: input.query,
+      maxResults: input.maxResults,
+    }),
   })
 
-  const getMessage = buildTool({
+  const getMessage = buildGmailTool({
     name: 'gmailGetMessage',
     description: 'Get the full content of a Gmail message by ID. Returns from, to, subject, date, and body text.',
     inputSchema: z.object({
@@ -131,14 +127,9 @@ export function createGmailTools(
     isReadOnly: true,
     timeoutMs: 10_000,
 
-    async execute(input) {
-      try {
-        const data = await api.getMessage(input.messageId)
-        return { data }
-      } catch (err) {
-        return googleFailure(err, { tool: 'gmailGetMessage', product: 'Gmail', target: `message \`${input.messageId}\``, discoveryTool: 'gmailListMessages' })
-      }
-    },
+    run: (input) => api.getMessage(input.messageId),
+    target: (input) => `message \`${input.messageId}\``,
+    discoveryTool: 'gmailListMessages',
   })
 
   const sendMessage = buildTool({
