@@ -37,6 +37,7 @@
  */
 
 import { Router } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { sendRouteFailure } from './route-failure.js'
 import { z } from 'zod'
 import { query } from '../db/client.js'
@@ -456,9 +457,7 @@ export function skillRoutes({
   // Catalog entries are immutable templates. Installation copies the entire
   // bundle into workspace-owned storage so runtime, graph, governance, and
   // later user edits all use the same path as a GitHub folder import.
-  router.post('/catalog/:slug/install', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/catalog/:slug/install', (req, res) => withRequiredUserId(req, res, async (userId) => {
     if (!workspaceSkillStore || !workspaceStore || !workspaceSkillFilesStore) {
       res.status(501).json({ error: 'Native skill bundle installation is not available' }); return
     }
@@ -551,13 +550,11 @@ export function skillRoutes({
       }
       sendRouteFailure(res, '[skills] catalog install failed:', err, 'Failed to install the skill bundle')
     }
-  })
+  }))
 
   // ── GET /mine — user's own skills ────────────────────────────
 
-  router.get('/mine', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/mine', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     try {
       const skills = await skillStore.listOwned(userId)
@@ -570,7 +567,7 @@ export function skillRoutes({
       // Table may not exist yet (migration not run) — return empty
       res.json({ skills: [] })
     }
-  })
+  }))
 
   // ── GET /workspace — governance-aware workspace skill list (Brain) ──
   //
@@ -580,9 +577,7 @@ export function skillRoutes({
   // governance fields (state, confidence, activation, induction source,
   // sensitivity, verifier). Workspace-membership gated.
 
-  router.get('/workspace', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/workspace', (req, res) => withRequiredUserId(req, res, async (userId) => {
     if (!workspaceSkillStore || !workspaceStore) {
       res.status(501).json({ error: 'Workspace skills are not available' }); return
     }
@@ -665,13 +660,11 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] workspace list failed:', err, 'Failed to list workspace skills')
     }
-  })
+  }))
 
   // ── POST / — create a skill ─────────────────────────────────
 
-  router.post('/', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const {
       name, description, whenToUse, content, category, requiresConnectors,
@@ -887,7 +880,7 @@ export function skillRoutes({
       }
       sendRouteFailure(res, '[skills] create failed:', err, 'Failed to create skill')
     }
-  })
+  }))
 
   // ── Skill import (GitHub / URL) ──────────────────────────────
   //
@@ -943,9 +936,7 @@ export function skillRoutes({
     return workspaceId
   }
 
-  router.post('/import', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/import', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const parsed = importBodySchema.safeParse(req.body)
     if (!parsed.success) {
@@ -982,11 +973,9 @@ export function skillRoutes({
       }
       sendRouteFailure(res, '[skills] import failed:', err, 'Failed to import the skill')
     }
-  })
+  }))
 
-  router.get('/import/github/instances', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/import/github/instances', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const workspaceId = await gateImportWorkspace(userId, req.query.workspaceId, res)
     if (!workspaceId) return
     try {
@@ -1003,11 +992,9 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] import instances failed:', err, 'Failed to list GitHub connectors')
     }
-  })
+  }))
 
-  router.get('/import/github/repos', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/import/github/repos', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const workspaceId = await gateImportWorkspace(userId, req.query.workspaceId, res)
     if (!workspaceId) return
     const resolved = await resolveWorkspaceGithubPat(
@@ -1032,11 +1019,9 @@ export function skillRoutes({
       console.error('[skills] import repos failed:', err)
       res.status(502).json({ error: 'Failed to list repositories from GitHub' })
     }
-  })
+  }))
 
-  router.get('/import/github/contents', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/import/github/contents', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const workspaceId = await gateImportWorkspace(userId, req.query.workspaceId, res)
     if (!workspaceId) return
     const owner = typeof req.query.owner === 'string' ? req.query.owner : ''
@@ -1067,7 +1052,7 @@ export function skillRoutes({
       console.error('[skills] import contents failed:', err)
       res.status(502).json({ error: 'Failed to read the repository from GitHub' })
     }
-  })
+  }))
 
   // ── POST /draft — one conversational draft turn ──────────────
   //
@@ -1081,9 +1066,7 @@ export function skillRoutes({
   // every turn. Model tier is plan-gated like /api/chat (silent downgrade);
   // `research: true` arms webSearch/urlReader grounding for the turn.
 
-  router.post('/draft', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/draft', (req, res) => withRequiredUserId(req, res, async (userId) => {
     if (!workspaceStore || !getDraftContext) {
       res.status(501).json({ error: 'Skill drafting is not available' }); return
     }
@@ -1241,7 +1224,7 @@ export function skillRoutes({
       }
       sendRouteFailure(res, '[skills] draft failed:', err, 'Failed to draft skill')
     }
-  })
+  }))
 
   /**
    * Resolve a skill's workspace from its ROW id, then gate on membership — the
@@ -1274,9 +1257,7 @@ export function skillRoutes({
 
   // ── PATCH /:id — update a skill ─────────────────────────────
 
-  router.patch('/:id', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.patch('/:id', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const { name, description, whenToUse, content, category, requiresConnectors, sensitivity } = req.body as {
       name?: string
@@ -1337,13 +1318,11 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] update failed:', err, 'Failed to update skill')
     }
-  })
+  }))
 
   // ── DELETE /:id — delete a skill ────────────────────────────
 
-  router.delete('/:id', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/:id', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     try {
       const scope = await resolveSkillMutationScope(userId, req.params.id)
@@ -1357,7 +1336,7 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] delete failed:', err, 'Failed to delete skill')
     }
-  })
+  }))
 
   // ── POST /:id/confirm — human-confirm a suggested skill (Brain) ──
   //
@@ -1368,9 +1347,7 @@ export function skillRoutes({
   // ROW UUID (`workspace_skills.id`), matching the `rowId` the /workspace list
   // projects. Workspace-membership gated; workspaceId comes from the body.
 
-  router.post('/:id/confirm', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:id/confirm', (req, res) => withRequiredUserId(req, res, async (userId) => {
     if (!workspaceSkillStore || !workspaceStore) {
       res.status(501).json({ error: 'Workspace skills are not available' }); return
     }
@@ -1395,7 +1372,7 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] confirm failed:', err, 'Failed to confirm skill')
     }
-  })
+  }))
 
   // ── GET/PUT /:id/access — skill-centric assistant access ────
   //
@@ -1423,9 +1400,7 @@ export function skillRoutes({
     return { ok: true, skill, assistants }
   }
 
-  router.get('/:id/access', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/:id/access', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     try {
       const ctx = await resolveAccessContext(userId, req.params.id)
@@ -1449,11 +1424,9 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] access list failed:', err, 'Failed to list skill access')
     }
-  })
+  }))
 
-  router.put('/:id/access', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.put('/:id/access', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const { enabledAssistantIds, allAssistants } = (req.body ?? {}) as {
       enabledAssistantIds?: string[]
@@ -1535,7 +1508,7 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] access update failed:', err, 'Failed to update skill access')
     }
-  })
+  }))
 
   // ── /categorize — suggest a library group for the unsorted skills ──
   //
@@ -1580,9 +1553,7 @@ export function skillRoutes({
       .max(500),
   })
 
-  router.post('/categorize', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/categorize', (req, res) => withRequiredUserId(req, res, async (userId) => {
     if (!workspaceSkillStore || !workspaceStore) {
       res.status(501).json({ error: 'Skill grouping is not available' }); return
     }
@@ -1646,11 +1617,9 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] categorize failed:', err, 'Failed to suggest groups')
     }
-  })
+  }))
 
-  router.post('/categorize/apply', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/categorize/apply', (req, res) => withRequiredUserId(req, res, async (userId) => {
     if (!workspaceSkillStore || !workspaceStore) {
       res.status(501).json({ error: 'Skill grouping is not available' }); return
     }
@@ -1682,7 +1651,7 @@ export function skillRoutes({
       }
     }
     res.json({ updated, failed })
-  })
+  }))
 
   // ── /:id/files — the skill's support-file bundle ────────────
   //
@@ -1746,9 +1715,7 @@ export function skillRoutes({
     name: z.string().trim().min(1).max(SUPPORT_FILE_NAME_MAX),
   })
 
-  router.get('/:id/files', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/:id/files', (req, res) => withRequiredUserId(req, res, async (userId) => {
     try {
       if (!(await passesSkillFilesGate(userId, req.params.id, res))) return
       const rows = await workspaceSkillFilesStore!.list(req.params.id, { actingUserId: userId })
@@ -1756,11 +1723,9 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] list support files failed:', err, 'Failed to list support files')
     }
-  })
+  }))
 
-  router.put('/:id/files', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.put('/:id/files', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const checked = validateSupportFile(req.body)
     if (!checked.ok) { res.status(400).json({ error: checked.error }); return }
@@ -1794,11 +1759,9 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] support file upsert failed:', err, 'Failed to save the support file')
     }
-  })
+  }))
 
-  router.delete('/:id/files', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/:id/files', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     // Identified by query rather than path: a file name may carry slashes (the
     // resolver allows them), so routing on it would need encoding rules the
@@ -1817,13 +1780,11 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] support file delete failed:', err, 'Failed to delete the support file')
     }
-  })
+  }))
 
   // ── POST /:id/publish — publish to community ────────────────
 
-  router.post('/:id/publish', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:id/publish', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     try {
       const scope = await resolveSkillMutationScope(userId, req.params.id)
@@ -1837,13 +1798,11 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] publish failed:', err, 'Failed to publish skill')
     }
-  })
+  }))
 
   // ── POST /:id/unpublish — unpublish ─────────────────────────
 
-  router.post('/:id/unpublish', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:id/unpublish', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     try {
       const scope = await resolveSkillMutationScope(userId, req.params.id)
@@ -1857,13 +1816,11 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] unpublish failed:', err, 'Failed to unpublish skill')
     }
-  })
+  }))
 
   // ── POST /:id/star — star (user-level, UX only) ─────────────
 
-  router.post('/:id/star', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:id/star', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     try {
       await skillStore.star(userId, req.params.id)
@@ -1871,13 +1828,11 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] star failed:', err, 'Failed to star skill')
     }
-  })
+  }))
 
   // ── POST /:id/unstar — unstar ───────────────────────────────
 
-  router.post('/:id/unstar', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:id/unstar', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     try {
       await skillStore.unstar(userId, req.params.id)
@@ -1885,7 +1840,7 @@ export function skillRoutes({
     } catch (err) {
       sendRouteFailure(res, '[skills] unstar failed:', err, 'Failed to unstar skill')
     }
-  })
+  }))
 
   return router
 }

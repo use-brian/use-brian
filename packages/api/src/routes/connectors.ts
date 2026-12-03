@@ -56,6 +56,7 @@
  */
 
 import { Router, type Response } from 'express'
+import { withRequiredUserId } from './with-required-user-id.js'
 import { sendRouteFailure } from './route-failure.js'
 import { connectorSetupRoutes } from '../connectors/setup-routes.js'
 import { shopifySetupRoutes } from '../connectors/shopify-setup-routes.js'
@@ -475,9 +476,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     return obj as GcsServiceAccountCredentials
   }
 
-  router.post('/gcs/connect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/gcs/connect', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const gcsByo = opts.gcsByo
     if (!gcsByo) { res.status(404).json({ error: 'GCS storage connector not available' }); return }
 
@@ -529,11 +528,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (sendCredentialStorageUnavailable(res, err)) return
       sendRouteFailure(res, '[connectors] gcs connect failed:', err, 'Failed to connect GCS storage')
     }
-  })
+  }))
 
-  router.post('/gcs/disconnect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/gcs/disconnect', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const gcsByo = opts.gcsByo
     if (!gcsByo) { res.status(404).json({ error: 'GCS storage connector not available' }); return }
 
@@ -560,7 +557,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] gcs disconnect failed:', err, 'Failed to disconnect GCS storage')
     }
-  })
+  }))
 
   // ── Bring-your-own S3-compatible storage (workspace-scoped) ────
   //
@@ -569,9 +566,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // pair against any S3-compatible bucket (AWS S3, MinIO, R2, B2, …).
   // See docs/plans/byo-s3-storage.md.
 
-  router.post('/s3/connect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/s3/connect', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const s3Byo = opts.s3Byo
     if (!s3Byo) { res.status(404).json({ error: 'S3 storage connector not available' }); return }
 
@@ -646,11 +641,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (sendCredentialStorageUnavailable(res, err)) return
       sendRouteFailure(res, '[connectors] s3 connect failed:', err, 'Failed to connect S3 storage')
     }
-  })
+  }))
 
-  router.post('/s3/disconnect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/s3/disconnect', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const s3Byo = opts.s3Byo
     if (!s3Byo) { res.status(404).json({ error: 'S3 storage connector not available' }); return }
 
@@ -677,13 +670,11 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] s3 disconnect failed:', err, 'Failed to disconnect S3 storage')
     }
-  })
+  }))
 
   // ── Local directory storage (workspace-scoped) ──────────────
 
-  router.post('/local/preflight', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/local/preflight', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const localStorage = opts.localStorage
     if (!localStorage) { res.status(404).json({ error: 'Local storage connector not available' }); return }
 
@@ -720,11 +711,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
           : 'Directory does not exist or cannot be scanned'
       res.status(400).json({ error: message })
     }
-  })
+  }))
 
-  router.post('/local/import', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/local/import', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const localStorage = opts.localStorage
     if (!localStorage) { res.status(404).json({ error: 'Local storage connector not available' }); return }
 
@@ -762,11 +751,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] local import failed:', err, 'Failed to import Local Directory files')
     }
-  })
+  }))
 
-  router.post('/local/connect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/local/connect', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const localStorage = opts.localStorage
     if (!localStorage) { res.status(404).json({ error: 'Local storage connector not available' }); return }
 
@@ -819,11 +806,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (sendCredentialStorageUnavailable(res, err)) return
       sendRouteFailure(res, '[connectors] local connect failed:', err, 'Failed to connect local storage')
     }
-  })
+  }))
 
-  router.post('/local/disconnect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/local/disconnect', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const localStorage = opts.localStorage
     if (!localStorage) { res.status(404).json({ error: 'Local storage connector not available' }); return }
 
@@ -843,7 +828,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] local disconnect failed:', err, 'Failed to disconnect local storage')
     }
-  })
+  }))
 
   // ── CLI connector (user-scoped, MCP stdio — OSS edition) ────────
   //
@@ -852,9 +837,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // connect creates a fresh instance keyed by label.
   // See docs/architecture/integrations/cli-connector.md.
 
-  router.post('/cli/connect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/cli/connect', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const body = (req.body ?? {}) as {
       label?: string
@@ -939,11 +922,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (sendCredentialStorageUnavailable(res, msg)) return
       res.status(400).json({ error: `Binary does not speak MCP stdio: ${msg.slice(0, 200)}` })
     }
-  })
+  }))
 
-  router.get('/cli/:id', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/cli/:id', (req, res) => withRequiredUserId(req, res, async (userId) => {
     try {
       const instance = await connectorInstanceStore.get(userId, req.params.id)
       if (!instance || instance.provider !== 'cli') {
@@ -968,11 +949,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] CLI config read failed:', err, 'Failed to load CLI connector')
     }
-  })
+  }))
 
-  router.patch('/cli/:id', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.patch('/cli/:id', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const instanceId = req.params.id
     const body = (req.body ?? {}) as {
@@ -1069,7 +1048,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       }
       sendRouteFailure(res, '[connectors] cli update failed:', err, 'Failed to update CLI connector')
     }
-  })
+  }))
 
   // ── Company mailbox (user-scoped `imap` connector) ─────────────
   //
@@ -1084,19 +1063,15 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // See docs/architecture/integrations/mailbox-imap.md.
 
   /** MX → preset resolution for the connect dialog's on-blur detection. */
-  router.post('/imap/resolve', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/imap/resolve', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const email = typeof (req.body ?? {}).email === 'string' ? (req.body as { email: string }).email.trim() : ''
     if (!email.includes('@')) { res.status(400).json({ error: 'Invalid email' }); return }
     const resolvePreset = opts.imapMailbox?.resolvePreset ?? resolveMailboxPreset
     const preset = await resolvePreset(email)
     res.json({ preset })
-  })
+  }))
 
-  router.post('/imap/connect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/imap/connect', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const body = (req.body ?? {}) as {
       email?: string
@@ -1203,7 +1178,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (sendCredentialStorageUnavailable(res, err)) return
       sendRouteFailure(res, '[connectors] imap connect failed:', err, 'Failed to connect the mailbox')
     }
-  })
+  }))
 
   /**
    * Resolve one of the caller's connected imap instances + decrypted settings.
@@ -1275,9 +1250,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
 
   // Connected-card status: archive counts + sync/backfill cursor state. No
   // IMAP round-trip — safe to poll.
-  router.get('/imap/sync-status', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/imap/sync-status', (req, res) => withRequiredUserId(req, res, async (userId) => {
     try {
       const resolved = await resolveImapInstance(userId, readInstanceId(req.query.instanceId))
       if (!resolved) { res.status(404).json({ error: 'No connected mailbox' }); return }
@@ -1301,7 +1274,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] imap sync-status failed:', err, 'Failed to read sync status')
     }
-  })
+  }))
 
   // D9 pre-flight: cheap per-folder STATUS counts (~1s), never the expensive
   // work. The consent dialog quotes these before any backfill is armed.
@@ -1309,9 +1282,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // mailbox may reply AS (`bd@` on a `contact@` account). Bare lowercased,
   // deduped, max 16, the account implicit; a single bad entry rejects the
   // whole write so a typo cannot silently vanish. Read back on sync-status.
-  router.patch('/imap/send-as', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.patch('/imap/send-as', (req, res) => withRequiredUserId(req, res, async (userId) => {
     try {
       const body = (req.body ?? {}) as { instanceId?: unknown; sendAsAliases?: unknown }
       const resolved = await resolveImapInstance(userId, readInstanceId(body.instanceId))
@@ -1326,11 +1297,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] imap send-as update failed:', err, 'Failed to update send-as aliases')
     }
-  })
+  }))
 
-  router.post('/imap/backfill/preflight', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/imap/backfill/preflight', (req, res) => withRequiredUserId(req, res, async (userId) => {
     try {
       const resolved = await resolveImapInstance(userId, readInstanceId((req.body ?? {}).instanceId))
       if (!resolved) { res.status(404).json({ error: 'No connected mailbox' }); return }
@@ -1339,15 +1308,13 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] imap backfill preflight failed:', err, 'Failed to probe the mailbox')
     }
-  })
+  }))
 
   // Arm the archive backfill AFTER the user confirmed a scope (D9). The sync
   // worker walks it newest-first, checkpointed per folder; historical mail
   // never reaches the brain (D6). Re-arming resets the per-folder
   // checkpoints (idempotent inserts make a re-walk safe).
-  router.post('/imap/backfill', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/imap/backfill', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const scope = (req.body ?? {}).scope as MailboxBackfillScope | undefined
     if (scope !== '12m' && scope !== '2y' && scope !== 'all') {
       res.status(400).json({ error: 'Invalid scope (12m | 2y | all)' })
@@ -1402,7 +1369,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] imap backfill arm failed:', err, 'Failed to start the backfill')
     }
-  })
+  }))
 
   /** Group the caller's PERSONAL instances by provider, each list oldest-first. */
   async function personalInstancesByProvider(userId: string): Promise<Map<string, ConnectorInstance[]>> {
@@ -1421,9 +1388,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   }
 
   // ── GET / — the unified connector list (placeholders + instances) ──
-  router.get('/', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : null
     if (workspaceId && !UUID_RE.test(workspaceId)) {
       res.status(400).json({ error: 'Invalid workspaceId' })
@@ -1471,28 +1436,24 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] list failed:', err, 'Failed to list connectors')
     }
-  })
+  }))
 
   // ── GET /directory — the "browse to add" catalog ─────────────
-  router.get('/directory', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/directory', (req, res) => withRequiredUserId(req, res, async (userId) => {
     try {
       const directory = await lifecycle.directory(userId)
       res.json({ directory })
     } catch (err) {
       sendRouteFailure(res, '[connectors] directory failed:', err, 'Failed to load directory')
     }
-  })
+  }))
 
   // ── POST /directory/:id/add — add an official connector ──────
   // Idempotent: surfaces the connector in the user's list by ensuring an
   // instance row exists (disconnected until the user completes OAuth / PAT).
   // Official built-ins already render as placeholders, so this is a no-op
   // success when an instance is already present.
-  router.post('/directory/:id/add', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/directory/:id/add', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const entry = OFFICIAL_BY_ID.get(req.params.id)
     if (!entry) { res.status(404).json({ error: `Unknown connector: ${req.params.id}` }); return }
     try {
@@ -1501,7 +1462,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] directory add failed:', err, 'Failed to add connector')
     }
-  })
+  }))
 
   // ── GET /workspace/:workspaceId — workspace-scoped connectors + health ──
   //
@@ -1513,9 +1474,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // workspace, with its liveness (`healthStatus`), so a dead connector can
   // never be one no member can find. RLS-gated: only workspace members get
   // rows. See docs/architecture/integrations/connector-health.md.
-  router.get('/workspace/:workspaceId', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/workspace/:workspaceId', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const { workspaceId } = req.params
     if (!UUID_RE.test(workspaceId)) { res.status(400).json({ error: 'Invalid workspace id' }); return }
     try {
@@ -1535,7 +1494,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] workspace connector list failed:', err, 'Failed to list workspace connectors')
     }
-  })
+  }))
 
   // ── GET /:provider/tools — the connector's tool catalog ──────
   // Built-in connectors expose a fixed tool set (OFFICIAL_CONNECTOR_TOOLS).
@@ -1544,9 +1503,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // runs — so the Studio "Tools" tab shows the same tools the probe counted
   // instead of "No tools found". Policy is the registry/classification default;
   // the per-assistant L2 override store is out of scope for the open route.
-  router.get('/:provider/tools', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/:provider/tools', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const provider = req.params.provider
 
     // Local WeChat archive instances are platform-managed connector rows, not
@@ -1630,12 +1587,10 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] custom tool discovery failed:', err, 'Failed to discover tools')
     }
-  })
+  }))
 
   // ── POST /:provider/tools/policy — update app-level policy ───
-  router.post('/:provider/tools/policy', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:provider/tools/policy', (req, res) => withRequiredUserId(req, res, async (userId) => {
     if (!mcpSettingsStore) { res.status(500).json({ error: 'MCP settings not configured' }); return }
 
     const { serverName, toolName, policy } = req.body as {
@@ -1657,24 +1612,20 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] policy update failed:', err, 'Failed to update policy')
     }
-  })
+  }))
 
   // ── GET /:provider/config — the connector's JSON config ──────
-  router.get('/:provider/config', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/:provider/config', (req, res) => withRequiredUserId(req, res, async (userId) => {
     try {
       const config = await lifecycle.getConfig(userId, { kind: 'primary', provider: req.params.provider })
       res.json({ config })
     } catch (err) {
       sendRouteFailure(res, '[connectors] get config failed:', err, 'Failed to load config')
     }
-  })
+  }))
 
   // ── PATCH /:provider/config — merge into the JSON config ─────
-  router.patch('/:provider/config', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.patch('/:provider/config', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const patch = (req.body ?? {}) as Record<string, unknown>
     try {
       const config = await lifecycle.configure(userId, { kind: 'primary', provider: req.params.provider }, patch)
@@ -1682,7 +1633,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] set config failed:', err, 'Failed to save config')
     }
-  })
+  }))
 
   // ── POST /shopify/resolve-domain — branded domain → myshopify host ──
   //
@@ -1693,9 +1644,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // redirect, SSRF-guarded. The connect dialog calls it on blur. Returns
   // { shopDomain, source: 'direct' | 'redirect' } or a typed error.
   // See docs/architecture/integrations/shopify.md → "Branded-domain resolution".
-  router.post('/shopify/resolve-domain', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/shopify/resolve-domain', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const input = typeof (req.body ?? {}).input === 'string' ? (req.body as { input: string }).input.trim() : ''
     if (!input) { res.status(400).json({ error: 'invalid_input' }); return }
     const resolve = opts.shopifyResolveDomain ?? resolveShopifyDomain
@@ -1713,7 +1662,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       res.status(status).json({ error: result.reason }); return
     }
     res.json({ shopDomain: result.shopDomain, source: result.source })
-  })
+  }))
 
   // ── Per-merchant Shopify app credentials ──────────────────────────
   //
@@ -1767,9 +1716,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // merchant's app pair BEFORE the authorize redirect, when no token exists
   // yet. The instance stays `connected: false` until the callback lands a
   // token, so nothing claims a working connection in between.
-  router.post('/shopify/app-credentials', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/shopify/app-credentials', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const body = (req.body ?? {}) as {
       shopDomain?: string
       clientId?: string
@@ -1819,7 +1766,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendRouteFailure(res, '[connectors] shopify app-credentials failed:', err, 'store_failed')
     }
-  })
+  }))
 
   // POST /shopify/oauth-callback — step 3 of the BYO connect.
   //
@@ -1831,9 +1778,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   //
   // `instanceId` is always present: the BYO flow stores app credentials first,
   // so the row exists before the merchant ever reaches Shopify's consent screen.
-  router.post('/shopify/oauth-callback', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/shopify/oauth-callback', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const body = (req.body ?? {}) as {
       params?: Record<string, string | string[] | undefined>
@@ -1912,7 +1857,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       console.error('[connectors] shopify oauth-callback failed:', err)
       res.status(502).json({ error: 'token_exchange_failed' })
     }
-  })
+  }))
 
   // ── Workspace-owned OAuth app credentials ──────────────────────
   //
@@ -1986,9 +1931,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // Answers for the workspace when it owns a registration, else for the
   // deployment. Never returns the secret; the client id is public (it rides in
   // the authorize URL) and the frontend needs it to build that URL.
-  router.get('/:provider/app-credentials', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/:provider/app-credentials', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const provider = configurableProvider(req)
     if (!provider) { res.status(404).json({ error: 'Connector does not support workspace app credentials' }); return }
     const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : ''
@@ -2005,16 +1948,14 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       mapAppCredentialError(err, res)
     }
-  })
+  }))
 
   // PUT /:provider/app-credentials — register (or replace) the workspace's app.
   //
   // Owner/admin only, enforced in the store next to the write rather than here:
   // both editions mount this route from their own file, and an authority check
   // that lives in the route is a check one of them can forget.
-  router.put('/:provider/app-credentials', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.put('/:provider/app-credentials', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const provider = configurableProvider(req)
     if (!provider) { res.status(404).json({ error: 'Connector does not support workspace app credentials' }); return }
     const store = opts.connectorAppCredentialStore
@@ -2059,15 +2000,13 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       mapAppCredentialError(err, res)
     }
-  })
+  }))
 
   // DELETE /:provider/app-credentials — drop the workspace's app and fall back
   // to deployment config. Existing connections keep working: their tokens can
   // only be rotated by the app that minted them, and that pair lives in the
   // instance envelope, not here.
-  router.delete('/:provider/app-credentials', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/:provider/app-credentials', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const provider = configurableProvider(req)
     if (!provider) { res.status(404).json({ error: 'Connector does not support workspace app credentials' }); return }
     const store = opts.connectorAppCredentialStore
@@ -2081,13 +2020,11 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       mapAppCredentialError(err, res)
     }
-  })
+  }))
 
   // POST /gdrive/oauth-callback — exchange a customer-owned Internal Google
   // OAuth grant server-side. The app secret never enters app-web.
-  router.post('/gdrive/oauth-callback', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/gdrive/oauth-callback', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const body = (req.body ?? {}) as {
       code?: string
@@ -2170,14 +2107,12 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       console.error('[connectors] gdrive BYO oauth-callback failed:', err)
       res.status(502).json({ error: 'token_exchange_failed' })
     }
-  })
+  }))
 
   // Premium/managed onboarding: import already-computed Drive enrichment into
   // the same version ledger used by first-read lazy enrichment. Strict JSON,
   // owner/admin only, and no model call on the offline path.
-  router.post('/gdrive/enrichment-import', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/gdrive/enrichment-import', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const body = (req.body ?? {}) as {
       workspaceId?: string
       connectorInstanceId?: string
@@ -2205,11 +2140,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       }
       sendRouteFailure(res, '[connectors] Drive enrichment import failed:', err, 'enrichment_import_failed')
     }
-  })
+  }))
 
-  router.get('/gdrive/enrichment-status', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/gdrive/enrichment-status', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : ''
     const connectorInstanceId = typeof req.query.connectorInstanceId === 'string' ? req.query.connectorInstanceId : ''
     if (!UUID_RE.test(workspaceId)) { res.status(400).json({ error: 'Invalid workspaceId' }); return }
@@ -2222,11 +2155,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       }
       sendRouteFailure(res, '[connectors] Drive enrichment status failed:', err, 'enrichment_status_failed')
     }
-  })
+  }))
 
-  router.post('/gdrive/catalog-estimate', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/gdrive/catalog-estimate', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const body = (req.body ?? {}) as Record<string, unknown>
     const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : ''
     const connectorInstanceId = typeof body.connectorInstanceId === 'string' ? body.connectorInstanceId : ''
@@ -2255,11 +2186,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       console.error('[connectors] Drive catalog estimate failed:', err)
       res.status(502).json({ error: 'catalog_estimate_failed' })
     }
-  })
+  }))
 
-  router.put('/gdrive/catalog-scope', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.put('/gdrive/catalog-scope', (req, res) => withRequiredUserId(req, res, async (userId) => {
     if (!opts.filesApi) { res.status(503).json({ error: 'Drive catalog storage is not configured' }); return }
     const body = (req.body ?? {}) as Record<string, unknown>
     const workspaceId = typeof body.workspaceId === 'string' ? body.workspaceId : ''
@@ -2299,11 +2228,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       }
       sendRouteFailure(res, '[connectors] Drive catalog configuration failed:', err, 'catalog_configuration_failed')
     }
-  })
+  }))
 
-  router.get('/gdrive/catalog-status', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.get('/gdrive/catalog-status', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : ''
     const connectorInstanceId = typeof req.query.connectorInstanceId === 'string' ? req.query.connectorInstanceId : ''
     if (!UUID_RE.test(workspaceId)) { res.status(400).json({ error: 'Invalid workspaceId' }); return }
@@ -2316,7 +2243,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       }
       sendRouteFailure(res, '[connectors] Drive catalog status failed:', err, 'catalog_status_failed')
     }
-  })
+  }))
 
   // POST /msgraph/oauth-callback — the code exchange, server-side.
   //
@@ -2324,9 +2251,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // keeps only the job that needs its cookie (the state-nonce CSRF gate) and
   // forwards the code here. The client secret — which for a workspace-owned
   // app is a customer's, not ours — never leaves this process.
-  router.post('/msgraph/oauth-callback', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/msgraph/oauth-callback', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const body = (req.body ?? {}) as {
       code?: string
@@ -2421,7 +2346,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       console.error('[connectors] msgraph oauth-callback failed:', err)
       res.status(502).json({ error: 'token_exchange_failed' })
     }
-  })
+  }))
 
   // ── POST /:provider/store-credentials — persist an OAuth/PAT grant ──
   //
@@ -2432,9 +2357,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   //   label?    — display nickname (defaults to the provider's display name)
   //   instanceId? — target an existing instance (re-auth / multi-account update)
   //   createNew?  — true: always create a NEW instance (multi-account "add another")
-  router.post('/:provider/store-credentials', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:provider/store-credentials', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const provider = req.params.provider
     const entry = credentialedConnector(provider)
@@ -2695,7 +2618,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (sendCredentialStorageUnavailable(res, err, '[connectors] store-credentials: encryption key not configured')) return
       sendRouteFailure(res, '[connectors] store-credentials failed:', err, 'Failed to store credentials')
     }
-  })
+  }))
 
   // ── POST /:provider/exchange-and-store — desktop OAuth: mint tokens from a code, then store ──
   //
@@ -2708,9 +2631,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
   // loopback URL), then stores via the same path as `store-credentials`. CSRF/cross-user
   // injection stays closed: the code only reaches the shell that minted the loopback
   // nonce, and the store is authorized by that acting user's token.
-  router.post('/:provider/exchange-and-store', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:provider/exchange-and-store', (req, res) => withRequiredUserId(req, res, async (userId) => {
 
     const provider = req.params.provider
     const entry = credentialedConnector(provider)
@@ -2764,12 +2685,10 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       if (sendCredentialStorageUnavailable(res, err)) return
       sendRouteFailure(res, '[connectors] exchange-and-store store failed:', err, 'Failed to store credentials')
     }
-  })
+  }))
 
   // ── POST /instances/:id/connect — mark a specific instance connected ──
-  router.post('/instances/:id/connect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/instances/:id/connect', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const { id } = req.params
     if (!UUID_RE.test(id)) { res.status(400).json({ error: 'Invalid instance id' }); return }
     try {
@@ -2778,11 +2697,9 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendLifecycleFailure(res, err, 'Connector instance not found', '[connectors] instance connect failed:', 'Failed to connect')
     }
-  })
+  }))
 
-  router.post('/instances/:id/disconnect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/instances/:id/disconnect', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const { id } = req.params
     if (!UUID_RE.test(id)) { res.status(400).json({ error: 'Invalid instance id' }); return }
     try {
@@ -2791,38 +2708,32 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendLifecycleFailure(res, err, 'Connector instance not found', '[connectors] instance disconnect failed:', 'Failed to disconnect')
     }
-  })
+  }))
 
   // ── POST /:provider/connect — mark the primary instance connected ──
   // For built-ins this is the non-OAuth/reconnect path; OAuth connectors go
   // through store-credentials after the client-side authorize redirect.
-  router.post('/:provider/connect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:provider/connect', (req, res) => withRequiredUserId(req, res, async (userId) => {
     try {
       await lifecycle.connect(userId, { kind: 'primary', provider: req.params.provider })
       res.json({ ok: true })
     } catch (err) {
       sendLifecycleFailure(res, err, 'Connector not found (connect it first)', '[connectors] connect failed:', 'Failed to connect')
     }
-  })
+  }))
 
   // ── POST /:provider/disconnect — flip the primary instance offline ──
-  router.post('/:provider/disconnect', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.post('/:provider/disconnect', (req, res) => withRequiredUserId(req, res, async (userId) => {
     try {
       await lifecycle.disconnect(userId, { kind: 'primary', provider: req.params.provider })
       res.json({ ok: true })
     } catch (err) {
       sendLifecycleFailure(res, err, 'Connector not found', '[connectors] disconnect failed:', 'Failed to disconnect')
     }
-  })
+  }))
 
   // ── PATCH /instances/:id — rename a connector instance ───────
-  router.patch('/instances/:id', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.patch('/instances/:id', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const { id } = req.params
     if (!UUID_RE.test(id)) { res.status(400).json({ error: 'Invalid instance id' }); return }
     const label = ((req.body ?? {}) as { label?: string }).label?.trim()
@@ -2833,12 +2744,10 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendLifecycleFailure(res, err, 'Connector instance not found', '[connectors] rename failed:', 'Failed to rename connector')
     }
-  })
+  }))
 
   // ── DELETE /instances/:id — delete a specific instance ───────
-  router.delete('/instances/:id', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/instances/:id', (req, res) => withRequiredUserId(req, res, async (userId) => {
     const { id } = req.params
     if (!UUID_RE.test(id)) { res.status(400).json({ error: 'Invalid instance id' }); return }
     try {
@@ -2847,19 +2756,17 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     } catch (err) {
       sendLifecycleFailure(res, err, 'Connector instance not found', '[connectors] delete instance failed:', 'Failed to delete connector')
     }
-  })
+  }))
 
   // ── DELETE /:provider — delete the primary instance (legacy shim) ──
-  router.delete('/:provider', async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
+  router.delete('/:provider', (req, res) => withRequiredUserId(req, res, async (userId) => {
     try {
       await lifecycle.remove(userId, { kind: 'primary', provider: req.params.provider })
       res.json({ ok: true })
     } catch (err) {
       sendLifecycleFailure(res, err, 'Connector not found', '[connectors] delete failed:', 'Failed to delete connector')
     }
-  })
+  }))
 
   return router
 }
