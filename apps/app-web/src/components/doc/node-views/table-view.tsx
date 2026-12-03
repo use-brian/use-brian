@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   NodeViewWrapper,
-  NodeViewContent,
   type NodeViewProps,
 } from "@tiptap/react";
 import {
@@ -13,6 +12,8 @@ import {
   ArrowUp,
   Copy,
   Eraser,
+  FoldHorizontal,
+  UnfoldHorizontal,
   GripHorizontal,
   GripVertical,
   Plus,
@@ -40,6 +41,9 @@ import {
   type TableCommand,
   type TableTarget,
 } from "../table-controls";
+import { ResizableTable, stepColumnWidth } from "./resizable-table";
+
+type AxisAction = TableCommand | "narrowColumn" | "widenColumn";
 
 type AxisHandle = {
   index: number;
@@ -78,7 +82,7 @@ export function caretInsideNode(
 type TableText = ReturnType<typeof useT>["docPage"]["table"];
 
 type AxisMenuAction = {
-  command: TableCommand;
+  command: AxisAction;
   label: string;
   icon: LucideIcon;
   group: number;
@@ -98,7 +102,7 @@ function AxisMenuContent({
   headerEnabled: boolean;
   query: string;
   onQueryChange: (query: string) => void;
-  onRun: (command: TableCommand) => void;
+  onRun: (command: AxisAction) => void;
   t: TableText;
 }) {
   const actions: AxisMenuAction[] =
@@ -162,6 +166,18 @@ function AxisMenuContent({
             label: t.insertColumnRight,
             icon: ArrowRight,
             group: 1,
+          },
+          {
+            command: "narrowColumn",
+            label: t.narrowColumn,
+            icon: FoldHorizontal,
+            group: 2,
+          },
+          {
+            command: "widenColumn",
+            label: t.widenColumn,
+            icon: UnfoldHorizontal,
+            group: 2,
           },
           {
             command: "duplicateColumn",
@@ -406,7 +422,11 @@ export function TableView(props: NodeViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handlesMounted, openMenu]);
 
-  const run = (command: TableCommand, target: TableTarget) => {
+  const run = (command: AxisAction, target: TableTarget) => {
+    if (command === "narrowColumn" || command === "widenColumn") {
+      stepColumnWidth(props, tableRef.current, target.index, command === "widenColumn" ? 1 : -1);
+      return;
+    }
     runTableCommand(props.editor, props.getPos, props.node, command, target);
   };
 
@@ -561,7 +581,7 @@ export function TableView(props: NodeViewProps) {
         onPointerCancel={(event) => finishPointerDrag(event, true)}
         onPointerLeave={closeHover}
       >
-        {columnHandle ? (
+        {editor.isEditable && columnHandle ? (
           <div
             className="doc-table-column-handle-slot"
             style={{ left: columnHandle.offset, width: columnHandle.size }}
@@ -644,7 +664,7 @@ export function TableView(props: NodeViewProps) {
           </div>
         ) : null}
 
-        {rowHandle ? (
+        {editor.isEditable && rowHandle ? (
           <div
             className="doc-table-row-handle-slot"
             style={{ top: rowHandle.offset, height: rowHandle.size }}
@@ -724,9 +744,7 @@ export function TableView(props: NodeViewProps) {
           </div>
         ) : null}
 
-        <table ref={tableRef} className="doc-table">
-          <NodeViewContent as="tbody" />
-        </table>
+        <ResizableTable view={props} tableRef={tableRef} label={t.resizeColumn} />
 
         {dropTarget && dropHandle ? (
           <div
@@ -744,6 +762,8 @@ export function TableView(props: NodeViewProps) {
         <button
           type="button"
           tabIndex={-1}
+          hidden={!editor.isEditable}
+          disabled={!editor.isEditable}
           className="doc-table-add-rail doc-table-add-column"
           contentEditable={false}
           aria-label={t.addColumn}
@@ -759,6 +779,8 @@ export function TableView(props: NodeViewProps) {
         <button
           type="button"
           tabIndex={-1}
+          hidden={!editor.isEditable}
+          disabled={!editor.isEditable}
           className="doc-table-add-rail doc-table-add-row"
           contentEditable={false}
           aria-label={t.addRow}

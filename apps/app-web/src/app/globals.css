@@ -1325,6 +1325,7 @@
     position: relative;
     width: fit-content;
     max-width: 100%;
+    overflow-x: auto;
     margin: 0.75rem 0;
   }
   .doc-collab-editor .ProseMirror .doc-table-frame {
@@ -1350,8 +1351,40 @@
       max-width: none;
     }
   }
+  .doc-collab-editor .ProseMirror .doc-table-frame:has(colgroup) {
+    max-width: none;
+  }
+  .doc-collab-editor .ProseMirror .doc-table-grid {
+    position: relative;
+  }
   .doc-collab-editor .ProseMirror .doc-table {
     margin: 0;
+  }
+  /* Let native columns lay out the rows through Tiptap's content wrapper. */
+  .doc-collab-editor .ProseMirror .doc-table > tbody > [data-node-view-content-react] {
+    display: contents;
+  }
+  .doc-collab-editor .ProseMirror .doc-table:has(colgroup) {
+    max-width: none;
+    overflow-wrap: anywhere;
+  }
+  .doc-table-divider {
+    position: absolute;
+    z-index: 2;
+    inset-block: 0;
+    width: 8px;
+    transform: translateX(-50%);
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+  }
+  .doc-table-divider:is(:hover, :focus-visible, [data-active])::after {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    left: calc(50% - 1px);
+    width: 2px;
+    background: var(--interaction);
   }
   .doc-collab-editor .ProseMirror .doc-table-column-handle-slot,
   .doc-collab-editor .ProseMirror .doc-table-row-handle-slot {
