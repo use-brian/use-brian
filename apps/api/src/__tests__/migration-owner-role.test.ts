@@ -54,9 +54,9 @@ async function openAsOwner(options: { appUser?: boolean; ownerFirst?: boolean; v
   } else if (options.appUser) {
     await db.exec('CREATE ROLE app_user NOLOGIN NOSUPERUSER NOBYPASSRLS NOINHERIT')
   }
-  if (!options.ownerFirst) await db.exec(createOwner)
   await db.exec(`
     CREATE EXTENSION IF NOT EXISTS vector;
+    ${options.ownerFirst ? '' : createOwner + ';'}
     UPDATE pg_extension
        SET extowner = (SELECT oid FROM pg_authid WHERE rolname = 'migration_owner')
      WHERE extname = 'vector';
@@ -418,6 +418,30 @@ describe('[COMP:api/migration-owner-role] Migrations run as an ordinary owner ro
       await db.exec('ALTER FUNCTION public.application_capture_native_task_revision() COST 100')
       assert.equal(await migratePglite(db, migrationsDir, { through: publication }), 1)
       assert.deepEqual((await grants()).rows, [{ task: false, intake: false }])
+
+      const triggerRepair = '82980_legacy_conversation_trigger_privileges.sql'
+      await migratePglite(db, migrationsDir, { through: '8297_conversation_record_admission.sql' })
+      const triggerGrants = async () => (await db.query(`SELECT proname, proacl IS NULL AS pristine,
+        coalesce(makeaclitem('app_user'::regrole,proowner,'EXECUTE',false)=ANY(proacl),false) AS explicit
+        FROM pg_proc WHERE oid IN ('public.prevent_locked_session_context_change()'::regprocedure,
+          'public.stamp_session_project_label()'::regprocedure,'public.validate_session_context_binding()'::regprocedure)
+        ORDER BY proname`)).rows
+      const initial = [
+        { proname: 'prevent_locked_session_context_change', pristine: false, explicit: true },
+        { proname: 'stamp_session_project_label', pristine: true, explicit: false },
+        { proname: 'validate_session_context_binding', pristine: false, explicit: true },
+      ]
+      assert.deepEqual(await triggerGrants(), initial)
+      const triggerSql = toPgliteMigrationSql(await readFile(`${migrationsDir}/${triggerRepair}`, 'utf8'), triggerRepair)
+      await assert.rejects(db.transaction(async tx => {
+        await tx.exec('GRANT EXECUTE ON FUNCTION public.stamp_session_project_label() TO app_user')
+        await tx.exec('REVOKE EXECUTE ON FUNCTION public.stamp_session_project_label() FROM app_user')
+        await tx.exec(triggerSql)
+      }), /conversation_trigger_acl_unverified_historical_profile/)
+      assert.deepEqual(await triggerGrants(), initial)
+      assert.equal(await migratePglite(db, migrationsDir, { through: triggerRepair }), 1)
+      assert.deepEqual(await triggerGrants(), initial.map(row => ({ ...row, explicit: false })))
+
     } finally {
       await db.close()
     }
