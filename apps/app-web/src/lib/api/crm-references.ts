@@ -227,6 +227,34 @@ export async function crmOperationsRequest<T>(path: string, init?: RequestInit):
   return body as T;
 }
 
+export function requireCrmArray<T>(value: T[] | undefined): T[] {
+  if (!Array.isArray(value)) throw new CrmReferenceRequestError("invalid_response", 502);
+  return value;
+}
+
+/** Every page of one list read, following continuation until `nextCursor` is null. */
+export async function readCrmOperationPages<T, K extends string>(
+  path: string, key: K, params: URLSearchParams | (() => Record<string, string>),
+): Promise<T[]> {
+  const rows: T[] = [];
+  const seen = new Set<string>();
+  let cursor: string | null = null;
+  do {
+    const page = new URLSearchParams(typeof params === "function" ? params() : params);
+    page.set("limit", "100");
+    if (cursor) page.set("cursor", cursor);
+    const body = await crmOperationsRequest<Record<K, T[] | undefined> & { nextCursor?: string | null }>(`${path}?${page}`);
+    rows.push(...requireCrmArray(body[key]));
+    const next = body.nextCursor ?? null;
+    if (next !== null && (typeof next !== "string" || !next || seen.has(next))) {
+      throw new CrmReferenceRequestError("invalid_response", 502);
+    }
+    cursor = next;
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return rows;
+}
+
 export async function listCrmReferenceDefinitions(
   workspaceId: string,
   includeArchived = false,
@@ -234,8 +262,7 @@ export async function listCrmReferenceDefinitions(
   const body = await crmOperationsRequest<{ definitions: CrmReferenceDefinition[] }>(
     `${base(workspaceId)}/reference-definitions?includeArchived=${includeArchived ? "true" : "false"}`,
   );
-  if (!Array.isArray(body.definitions)) throw new CrmReferenceRequestError("invalid_response", 502);
-  return body.definitions;
+  return requireCrmArray(body.definitions);
 }
 
 export function previewCrmReference(
@@ -254,24 +281,9 @@ export async function listCrmReferencesForTarget(
   workspaceId: string,
   targetId: string,
 ): Promise<CrmBusinessReference[]> {
-  const references: CrmBusinessReference[] = [];
-  const seen = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const params = new URLSearchParams({ targetId, includeFormer: "true", limit: "100" });
-    if (cursor) params.set("cursor", cursor);
-    const body: { references: CrmBusinessReference[]; nextCursor?: string | null } =
-      await crmOperationsRequest(`${base(workspaceId)}/references?${params}`);
-    if (!Array.isArray(body.references)) throw new CrmReferenceRequestError("invalid_response", 502);
-    references.push(...body.references);
-    const next = body.nextCursor ?? null;
-    if (next !== null && (typeof next !== "string" || !next || seen.has(next))) {
-      throw new CrmReferenceRequestError("invalid_response", 502);
-    }
-    cursor = next;
-    if (cursor) seen.add(cursor);
-  } while (cursor);
-  return references;
+  return readCrmOperationPages<CrmBusinessReference, "references">(
+    `${base(workspaceId)}/references`, "references", () => ({ targetId, includeFormer: "true" }),
+  );
 }
 
 export function findCrmReferences(

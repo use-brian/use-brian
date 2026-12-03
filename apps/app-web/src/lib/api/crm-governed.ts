@@ -14,7 +14,7 @@
  * [COMP:app-web/crm-commercial-operations]
  */
 
-import { CrmReferenceRequestError, crmOperationsRequest } from "@/lib/api/crm-references";
+import { crmOperationsRequest, readCrmOperationPages, requireCrmArray } from "@/lib/api/crm-references";
 
 export type CrmGovernanceSubject = "client_change" | "engagement_change" | "commercial_values" | "billing_request";
 export type CrmReviewMode = "direct" | "single_review" | "reviewer_then_finance";
@@ -255,32 +255,6 @@ export type CrmGovernedCommand =
 
 const base = (workspaceId: string) => `/api/crm/${encodeURIComponent(workspaceId)}/operations`;
 
-function requireArray<T>(value: T[] | undefined): T[] {
-  if (!Array.isArray(value)) throw new CrmReferenceRequestError("invalid_response", 502);
-  return value;
-}
-
-/** Every page of one list read, following continuation until `nextCursor` is null. */
-async function readAllPages<T, K extends string>(path: string, key: K, params: URLSearchParams): Promise<T[]> {
-  const rows: T[] = [];
-  const seen = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const page = new URLSearchParams(params);
-    page.set("limit", "100");
-    if (cursor) page.set("cursor", cursor);
-    const body = await crmOperationsRequest<Record<K, T[] | undefined> & { nextCursor?: string | null }>(`${path}?${page}`);
-    rows.push(...requireArray(body[key]));
-    const next = body.nextCursor ?? null;
-    if (next !== null && (typeof next !== "string" || !next || seen.has(next))) {
-      throw new CrmReferenceRequestError("invalid_response", 502);
-    }
-    cursor = next;
-    if (cursor) seen.add(cursor);
-  } while (cursor);
-  return rows;
-}
-
 export function listCrmChangeRequests(
   workspaceId: string,
   input: { state?: CrmChangeRequestState; targetId?: string; reviewable?: boolean },
@@ -289,7 +263,7 @@ export function listCrmChangeRequests(
   if (input.state) params.set("state", input.state);
   if (input.targetId) params.set("targetId", input.targetId);
   if (input.reviewable) params.set("reviewable", "true");
-  return readAllPages<CrmChangeRequest, "requests">(`${base(workspaceId)}/change-requests`, "requests", params);
+  return readCrmOperationPages<CrmChangeRequest, "requests">(`${base(workspaceId)}/change-requests`, "requests", params);
 }
 
 export function getCrmChangeRequest(workspaceId: string, requestId: string): Promise<CrmChangeRequestDetail> {
@@ -299,7 +273,7 @@ export function getCrmChangeRequest(workspaceId: string, requestId: string): Pro
 /** One deal's engagement (returned even before it has tracking), with the protected values this viewer may see. */
 export async function getCrmEngagement(workspaceId: string, dealId: string): Promise<CrmEngagement | null> {
   const params = new URLSearchParams({ dealId, includeCommercialValues: "true" });
-  const rows = await readAllPages<CrmEngagement, "engagements">(`${base(workspaceId)}/engagements`, "engagements", params);
+  const rows = await readCrmOperationPages<CrmEngagement, "engagements">(`${base(workspaceId)}/engagements`, "engagements", params);
   return rows[0] ?? null;
 }
 
@@ -310,7 +284,7 @@ export function listCrmBillingRequests(
   const params = new URLSearchParams();
   if (input.state) params.set("state", input.state);
   if (input.dealId) params.set("dealId", input.dealId);
-  return readAllPages<CrmBillingRequest, "requests">(`${base(workspaceId)}/billing-requests`, "requests", params);
+  return readCrmOperationPages<CrmBillingRequest, "requests">(`${base(workspaceId)}/billing-requests`, "requests", params);
 }
 
 export function getCrmBillingBalance(workspaceId: string, dealId: string): Promise<CrmBillingBalance> {
@@ -329,5 +303,5 @@ export function previewCrmRecurringSuccessors(
 
 export async function getCrmGovernance(workspaceId: string): Promise<CrmGovernance> {
   const body = await crmOperationsRequest<Partial<CrmGovernance>>(`${base(workspaceId)}/governance`);
-  return { catalogs: requireArray(body.catalogs), policies: requireArray(body.policies) };
+  return { catalogs: requireCrmArray(body.catalogs), policies: requireCrmArray(body.policies) };
 }

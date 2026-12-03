@@ -18,7 +18,7 @@
  */
 
 import { jsonRequest } from "./_json-request";
-import { CrmReferenceRequestError, crmOperationsRequest } from "@/lib/api/crm-references";
+import { crmOperationsRequest, readCrmOperationPages, requireCrmArray } from "@/lib/api/crm-references";
 import type { CrmErpCommand } from "@/lib/api/crm-erp";
 import type { CrmGovernedCommand } from "@/lib/api/crm-governed";
 
@@ -324,14 +324,9 @@ export type CrmCommercialCommandResult = {
 
 const base = (workspaceId: string) => `/api/crm/${encodeURIComponent(workspaceId)}/operations`;
 
-function requireArray<T>(value: T[] | undefined): T[] {
-  if (!Array.isArray(value)) throw new CrmReferenceRequestError("invalid_response", 502);
-  return value;
-}
-
 export async function listCrmSellers(workspaceId: string): Promise<CrmSellerProfile[]> {
   const body = await crmOperationsRequest<{ sellers?: CrmSellerProfile[] }>(`${base(workspaceId)}/sellers`);
-  return requireArray(body.sellers);
+  return requireCrmArray(body.sellers);
 }
 
 /** Every account of one company (current scope only), following continuation. */
@@ -339,27 +334,11 @@ export async function listCrmCustomerAccounts(
   workspaceId: string,
   input: { companyId: string; includeArchived?: boolean },
 ): Promise<CrmCustomerAccount[]> {
-  const accounts: CrmCustomerAccount[] = [];
-  const seen = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const params = new URLSearchParams({
-      companyId: input.companyId,
-      includeArchived: input.includeArchived ? "true" : "false",
-      limit: "100",
-    });
-    if (cursor) params.set("cursor", cursor);
-    const body: { accounts?: CrmCustomerAccount[]; nextCursor?: string | null } =
-      await crmOperationsRequest(`${base(workspaceId)}/accounts?${params}`);
-    accounts.push(...requireArray(body.accounts));
-    const next = body.nextCursor ?? null;
-    if (next !== null && (typeof next !== "string" || !next || seen.has(next))) {
-      throw new CrmReferenceRequestError("invalid_response", 502);
-    }
-    cursor = next;
-    if (cursor) seen.add(cursor);
-  } while (cursor);
-  return accounts;
+  return readCrmOperationPages<CrmCustomerAccount, "accounts">(
+    `${base(workspaceId)}/accounts`, "accounts", () => ({
+      companyId: input.companyId, includeArchived: input.includeArchived ? "true" : "false",
+    }),
+  );
 }
 
 export async function listCrmCommercialProfiles(
@@ -368,7 +347,7 @@ export async function listCrmCommercialProfiles(
 ): Promise<CrmCommercialProfile[]> {
   const params = new URLSearchParams("sellerKey" in owner ? { sellerKey: owner.sellerKey } : { accountId: owner.accountId });
   const body = await crmOperationsRequest<{ profiles?: CrmCommercialProfile[] }>(`${base(workspaceId)}/commercial-profiles?${params}`);
-  return requireArray(body.profiles);
+  return requireCrmArray(body.profiles);
 }
 
 /** Read-only resolution receipt. Never creates or reserves anything. */
@@ -384,7 +363,7 @@ export function resolveCrmCommercialFields(
 
 export async function listCrmOperationDefinitions(workspaceId: string): Promise<CrmOperationDefinition[]> {
   const body = await crmOperationsRequest<{ operations?: CrmOperationDefinition[] }>(`${base(workspaceId)}/operation-definitions`);
-  return requireArray(body.operations);
+  return requireCrmArray(body.operations);
 }
 
 export function executeCrmCommercialCommand(
@@ -401,21 +380,7 @@ export function getCrmPreparation(workspaceId: string, preparationId: string): P
 
 /** Every invoice of one account in the caller's scope, following continuation. */
 export async function listCrmInvoices(workspaceId: string, input: { accountId: string }): Promise<CrmInvoiceSummary[]> {
-  const invoices: CrmInvoiceSummary[] = [];
-  const seen = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const params = new URLSearchParams({ accountId: input.accountId, limit: "100" });
-    if (cursor) params.set("cursor", cursor);
-    const body: { invoices?: CrmInvoiceSummary[]; nextCursor?: string | null } =
-      await crmOperationsRequest(`${base(workspaceId)}/invoices?${params}`);
-    invoices.push(...requireArray(body.invoices));
-    const next = body.nextCursor ?? null;
-    if (next !== null && (typeof next !== "string" || !next || seen.has(next))) {
-      throw new CrmReferenceRequestError("invalid_response", 502);
-    }
-    cursor = next;
-    if (cursor) seen.add(cursor);
-  } while (cursor);
-  return invoices;
+  return readCrmOperationPages<CrmInvoiceSummary, "invoices">(
+    `${base(workspaceId)}/invoices`, "invoices", () => ({ accountId: input.accountId }),
+  );
 }
