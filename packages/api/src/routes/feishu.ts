@@ -61,6 +61,12 @@ import { findAssistantById, findUserById } from '../db/users.js'
 import { withChatLock } from '../db/chat-lock.js'
 import { buildThreadSessionChannelId } from '../db/sessions.js'
 import { billingPartyForAssistant } from '../billing-party.js'
+import {
+  channelModelServices,
+  channelConnectorServices,
+  channelKnowledgeServices,
+  channelExecutionServices,
+} from './channel-turn-services.js'
 import { processChannelMessage } from './channel-pipeline.js'
 import { channelUserErrorText } from './_channel-error-text.js'
 import { cacheInboundImageTag } from './channel-file-cache.js'
@@ -1241,39 +1247,14 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       modelAlias: routing.modelAlias,
       adaptiveResearchEnabled: true,
       abortController: new AbortController(),
-      provider: options.provider,
-      configuredProviders: options.configuredProviders,
-      resolveWorkspaceCustomLlm: options.resolveWorkspaceCustomLlm,
-      publishSessionEvent: options.publishSessionEvent,
-      systemPrompt: options.systemPrompt,
+      ...channelModelServices(options),
       tools: turnTools,
-      memoryStore: options.memoryStore,
-      usageStore: options.usageStore,
-      checkCreditBudget: options.checkCreditBudget,
-      analytics: options.analytics,
-      connectorStore: options.connectorStore,
-      mcpSettingsStore: options.mcpSettingsStore,
-      assistantConnectorStore: options.assistantConnectorStore,
-      connectorGrantStore: options.connectorGrantStore,
-      connectorInstanceStore: options.connectorInstanceStore,
+      ...channelConnectorServices(options),
       workspaceToolPolicyStore: options.workspaceToolPolicyStore,
-      knowledgeStore: options.knowledgeStore,
-      knowledgeCaptureRuleStore: options.knowledgeCaptureRuleStore,
-      gdriveFilesStore: options.gdriveFilesStore,
-      workspaceFilesStore: options.workspaceFilesStore,
+      ...channelKnowledgeServices(options),
       filesApi: options.filesApi,
       readCachedFile: options.readCachedFile,
-      artifactPromoter: options.artifactPromoter ?? null,
-      skillStore: options.skillStore,
-      workflowStore: options.workflowStore,
-      workspaceSkillStore: options.workspaceSkillStore,
-      workspaceSkillEnablementStore: options.workspaceSkillEnablementStore,
-      workspaceSkillFilesStore: options.workspaceSkillFilesStore,
-      workerManager: options.workerManager,
-      episodicStore: options.episodicStore,
-      sessionStateStore: options.sessionStateStore,
-      crmEmailDraftStore: options.crmEmailDraftStore,
-      capabilityStore: options.capabilityStore,
+      ...channelExecutionServices(options),
       hooks: {
         async onProcessingStart() {
           statusClosed = false

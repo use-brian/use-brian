@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { bootCompositionSource } from '../../boot/__tests__/composition-source.js'
+import { pipelineProperties, serviceSource } from './channel-pipeline-wiring.js'
+import { channelExecutionServices, channelStoreServices, type ChannelStoreServices } from '../channel-turn-services.js'
 
 const routesDir = join(dirname(fileURLToPath(import.meta.url)), '..')
 const skillStoreNames = [
@@ -35,16 +37,17 @@ describe('[COMP:api/channel-pipeline] shared store wiring', () => {
   })
 
   it('forwards shared stores through every channel route', () => {
+    // Distinct sentinels detect dropped or cross-wired ports; no store is invoked.
+    const options = Object.fromEntries(storeNames.map(key => [key, Symbol(key)])) as unknown as ChannelStoreServices
     for (const file of channelRoutes) {
-      const source = readFileSync(join(routesDir, file), 'utf8')
-      const pipeline = source.slice(source.indexOf('await processChannelMessage({'))
-      const projection = pipeline.includes('...channelStoreServices(options),')
-        ? readFileSync(join(routesDir, 'channel-turn-services.ts'), 'utf8').split('export function channelStoreServices(')[1].split('\n}')[0]
-        : pipeline
-      for (const storeName of storeNames) {
-        expect(projection, `${file} does not forward ${storeName}`).toMatch(
-          new RegExp(`${storeName}: (?:params|options)\\.${storeName}`),
-        )
+      const properties = pipelineProperties(file)
+      const receiver = serviceSource(file)
+      const composed = properties.includes(`...channelStoreServices(${receiver})`)
+      if (!composed) expect(properties, file).toContain(`...channelExecutionServices(${receiver})`)
+      const forwarded = composed ? channelStoreServices(options) : channelExecutionServices(options)
+      expect(forwarded, file).toMatchObject(options)
+      for (const key of storeNames) {
+        expect(properties.some(property => property === key || property.startsWith(`${key}:`)), file).toBe(false)
       }
     }
   })

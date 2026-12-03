@@ -70,21 +70,21 @@ import { sanitizeDeliveryText } from '@use-brian/shared'
 import { resolveChatModelSelection } from '../model-resolution.js'
 import { getWorkspacePlan } from '../db/workspace-store.js'
 import { checkUsageBudget } from './route-helpers.js'
-import type { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
-import type { KnowledgeStoreInterface } from '@use-brian/core/knowledge/types.js'
-import type { MemoryStore } from '@use-brian/core/memory/types.js'
-import type { GDriveFilesStore } from '@use-brian/core/tools/base/gdrive-files.js'
-import type { UsageStore } from '@use-brian/agent-runtime/billing/cost-tracker.js'
-import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
-import type { LLMProvider, TokenUsage } from '@use-brian/agent-runtime/providers/types.js'
+import type { TokenUsage } from '@use-brian/agent-runtime/providers/types.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { sanitize as sanitizeAnalytics } from '@use-brian/core/analytics/logger.js'
 import type { MediaBackend } from '@use-brian/core/media/backend.js'
 import { transcribeFirstAudio, describeTranscriptionFailure, composeVoiceTurnText, TRANSCRIPTION_DISABLED_REASON } from '@use-brian/core/media/preflight.js'
 import type { ChannelIntegrationStore, ChannelIntegrationConfig, DeliveryAudienceBinding, TelegramCredentials, SeenChat } from '../db/channel-integrations.js'
-import type { ConnectorStore } from '../db/connector-store.js'
-import type { AssistantConnectorStore } from '../db/assistant-connector-store.js'
 import { humanizeToolName, describeToolInput } from '@use-brian/shared'
+import {
+  channelModelServices,
+  channelConnectorServices,
+  channelKnowledgeServices,
+  channelExecutionServices,
+  type ChannelModelServices,
+  type ChannelStoreServices,
+} from './channel-turn-services.js'
 import { ChannelReplyWithheldError, processChannelMessage } from './channel-pipeline.js'
 import { PreActionConversationHistoryUnavailableError } from '../turn/kernel.js'
 import { admitChannelMessage } from './channel-message-admission.js'
@@ -146,7 +146,7 @@ const DECISION_LABELS: Record<string, string> = {
 type TelegramMediaDownload = Awaited<ReturnType<ReturnType<typeof createTelegramAdapter>['downloadMedia']>>
 type TelegramMediaDownloads = Map<string, Promise<TelegramMediaDownload>>
 
-type TelegramByoRouteOptions = {
+type TelegramByoRouteOptions = ChannelModelServices & ChannelStoreServices & {
   discussionStore?: TelegramDiscussionStore
   /** Original media is staged before provider-message archive capture, independently of reply routing. */
   archiveMedia?: ChatArchiveLiveMedia
@@ -155,16 +155,7 @@ type TelegramByoRouteOptions = {
    * channel pipeline so its background calls work without a Google key. */
   backgroundModel?: string
   decisionRuntime?: import('@use-brian/core/decisions/hydra.js').DecisionExecutionPort
-  provider: LLMProvider
-  configuredProviders?: import('@use-brian/shared/model-registry').ProviderAvailability
-  resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
-  /** Live watch feed (live-work.md §5.2) — threaded by hand at every mount; see ChannelPipelineParams. */
-  publishSessionEvent?: import('../session-event-port.js').PublishSessionEvent
-  systemPrompt: string
   tools: Map<string, Tool>
-  memoryStore: MemoryStore
-  usageStore?: UsageStore
-  checkCreditBudget?: import('./route-helpers.js').CreditBudgetGate
   /** Absolute base URL for the web app; used by the /connect Mini App button. */
   appUrl?: string
   /**
@@ -183,21 +174,8 @@ type TelegramByoRouteOptions = {
     linkCodeStore: LinkCodeStore
   }
   channelUserStore?: ChannelUserStore
-  workerManager?: import('@use-brian/core/workers/worker.js').WorkerManager
-  connectorStore?: ConnectorStore
-  mcpSettingsStore?: McpSettingsStore
-  assistantConnectorStore?: AssistantConnectorStore
-  /** Stage 4 of the team-connector promotion: enables team-exposure grant consumption. */
-  connectorGrantStore?: import('../db/connector-grant-store.js').ConnectorGrantStore
-  /** Stage 5: enables team-native connector_instance consumption. */
-  connectorInstanceStore?: import('../db/connector-instance-store.js').ConnectorInstanceStore
   /** Shared workspace tool policy (migration 312) — team-owned connector allow/ask/block. */
   workspaceToolPolicyStore?: import('../db/workspace-tool-policy-store.js').WorkspaceToolPolicyStore
-  knowledgeStore?: KnowledgeStoreInterface
-  knowledgeCaptureRuleStore?: import('../knowledge/capture-rules.js').KnowledgeCaptureRuleStore
-  gdriveFilesStore?: GDriveFilesStore
-  /** Workspace files store (Q3 §10). Optional. */
-  workspaceFilesStore?: import('@use-brian/core/workspace-files/types.js').WorkspaceFilesStore
   /** Files orchestration API. Enables outbound documents (`sendFile`). */
   filesApi?: import('@use-brian/core/workspace-files/api.js').FilesApi
   /** Transient upload cache (`file_cache`). When present, inbound photos are
@@ -205,20 +183,7 @@ type TelegramByoRouteOptions = {
    *  model a promotable reference (`saveFileToBrain` on request). See
    *  docs/architecture/engine/file-handling.md → "Save-on-request". */
   fileStore?: import('@use-brian/core/files/types.js').FileStore
-  /** Promotes an over-threshold text paste to a durable artifact
-   *  (large-content-artifacts §Phase 3.2). Absent ⇒ pastes pass through. */
-  artifactPromoter?: import('../files/artifact-promote.js').ArtifactPromoter | null
-  analytics?: AnalyticsLogger
-  skillStore?: import('../db/skill-store.js').SkillStore
-  workflowStore?: import('@use-brian/core/workflow/types.js').WorkflowStore
-  workspaceSkillStore?: import('../db/skill-store.js').WorkspaceSkillStore
-  workspaceSkillEnablementStore?: import('../db/workspace-skill-enablement-store.js').WorkspaceSkillEnablementStore
-  workspaceSkillFilesStore?: import('../db/workspace-skill-files-store.js').WorkspaceSkillFilesStore
   deferredConfirmationStore?: DeferredConfirmationStore
-  episodicStore?: import('@use-brian/core/memory/episodic-types.js').EpisodicStore
-  sessionStateStore?: import('@use-brian/core/memory/session-state-types.js').SessionStateStore
-  crmEmailDraftStore?: import('@use-brian/core/crm/email-drafts.js').CrmEmailDraftStore
-  capabilityStore: import('@use-brian/core/authorization/types.js').CapabilityStore
   /**
    * Voice-message transcription config. Mirrors the official Telegram route —
    * see docs/architecture/media/transcription.md.
@@ -1649,7 +1614,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
 
 // ── Per-message handler ─────────────────────────────────────────
 
-type ProcessMessageParams = {
+type ProcessMessageParams = ChannelModelServices & ChannelStoreServices & {
   recordingMembers?: IncomingMessage[]
   groupRoom?: boolean
   recordingIntake?: () => Promise<void>
@@ -1680,51 +1645,16 @@ type ProcessMessageParams = {
   archiveConnectorInstanceId?: string | null
   archiveInboundAlreadyPersisted?: boolean
   mediaDownloads?: TelegramMediaDownloads
-  provider: LLMProvider
-  configuredProviders?: import('@use-brian/shared/model-registry').ProviderAvailability
-  resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
-  /** Live watch feed (live-work.md §5.2) — threaded by hand at every mount; see ChannelPipelineParams. */
-  publishSessionEvent?: import('../session-event-port.js').PublishSessionEvent
-  systemPrompt: string
   tools: Map<string, Tool>
-  memoryStore: MemoryStore
-  usageStore?: UsageStore
-  checkCreditBudget?: import('./route-helpers.js').CreditBudgetGate
   linkedAccountStore?: LinkedAccountStore
   channelUserStore?: ChannelUserStore
-  workerManager?: import('@use-brian/core/workers/worker.js').WorkerManager
-  connectorStore?: ConnectorStore
-  mcpSettingsStore?: McpSettingsStore
-  assistantConnectorStore?: AssistantConnectorStore
-  /** Stage 4 of the team-connector promotion: enables team-exposure grant consumption. */
-  connectorGrantStore?: import('../db/connector-grant-store.js').ConnectorGrantStore
-  /** Stage 5: enables team-native connector_instance consumption. */
-  connectorInstanceStore?: import('../db/connector-instance-store.js').ConnectorInstanceStore
   /** Shared workspace tool policy (migration 312) — team-owned connector allow/ask/block. */
   workspaceToolPolicyStore?: import('../db/workspace-tool-policy-store.js').WorkspaceToolPolicyStore
-  knowledgeStore?: KnowledgeStoreInterface
-  knowledgeCaptureRuleStore?: import('../knowledge/capture-rules.js').KnowledgeCaptureRuleStore
-  gdriveFilesStore?: GDriveFilesStore
-  /** Workspace files store (Q3 §10). Optional. */
-  workspaceFilesStore?: import('@use-brian/core/workspace-files/types.js').WorkspaceFilesStore
   /** Files orchestration API. Enables outbound documents (`sendFile`). */
   filesApi?: import('@use-brian/core/workspace-files/api.js').FilesApi
   /** Transient upload cache (`file_cache`) — inbound photos cached for
    *  save-on-request promotion. See file-handling.md → "Save-on-request". */
   fileStore?: import('@use-brian/core/files/types.js').FileStore
-  /** Promotes an over-threshold text paste to a durable artifact
-   *  (large-content-artifacts §Phase 3.2). Absent ⇒ pastes pass through. */
-  artifactPromoter?: import('../files/artifact-promote.js').ArtifactPromoter | null
-  analytics?: AnalyticsLogger
-  skillStore?: import('../db/skill-store.js').SkillStore
-  workflowStore?: import('@use-brian/core/workflow/types.js').WorkflowStore
-  workspaceSkillStore?: import('../db/skill-store.js').WorkspaceSkillStore
-  workspaceSkillEnablementStore?: import('../db/workspace-skill-enablement-store.js').WorkspaceSkillEnablementStore
-  workspaceSkillFilesStore?: import('../db/workspace-skill-files-store.js').WorkspaceSkillFilesStore
-  episodicStore?: import('@use-brian/core/memory/episodic-types.js').EpisodicStore
-  sessionStateStore?: import('@use-brian/core/memory/session-state-types.js').SessionStateStore
-  crmEmailDraftStore?: import('@use-brian/core/crm/email-drafts.js').CrmEmailDraftStore
-  capabilityStore: import('@use-brian/core/authorization/types.js').CapabilityStore
   voiceTranscription?: {
     enabled: boolean
     apiKey: string
@@ -2416,39 +2346,14 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     modelAlias: assistant.defaultModelAlias,
     adaptiveResearchEnabled: true,
     abortController,
-    provider: params.provider,
-    configuredProviders: params.configuredProviders,
-    resolveWorkspaceCustomLlm: params.resolveWorkspaceCustomLlm,
-    publishSessionEvent: params.publishSessionEvent,
-    systemPrompt: params.systemPrompt,
+    ...channelModelServices(params),
     tools: params.tools,
-    memoryStore: params.memoryStore,
-    usageStore: params.usageStore,
-    checkCreditBudget: params.checkCreditBudget,
-    analytics: params.analytics,
-    connectorStore: params.connectorStore,
-    mcpSettingsStore: params.mcpSettingsStore,
-    assistantConnectorStore: params.assistantConnectorStore,
-    connectorGrantStore: params.connectorGrantStore,
-    connectorInstanceStore: params.connectorInstanceStore,
+    ...channelConnectorServices(params),
     workspaceToolPolicyStore: params.workspaceToolPolicyStore,
-    knowledgeStore: params.knowledgeStore,
-    knowledgeCaptureRuleStore: params.knowledgeCaptureRuleStore,
-    gdriveFilesStore: params.gdriveFilesStore,
-    workspaceFilesStore: params.workspaceFilesStore,
+    ...channelKnowledgeServices(params),
     filesApi: params.filesApi,
     readCachedFile: params.fileStore ? (id, ctx) => params.fileStore!.get(id, ctx) : undefined,
-    artifactPromoter: params.artifactPromoter ?? null,
-    skillStore: params.skillStore,
-    workflowStore: params.workflowStore,
-    workspaceSkillStore: params.workspaceSkillStore,
-    workspaceSkillEnablementStore: params.workspaceSkillEnablementStore,
-    workspaceSkillFilesStore: params.workspaceSkillFilesStore,
-    workerManager: params.workerManager,
-    episodicStore: params.episodicStore,
-    sessionStateStore: params.sessionStateStore,
-    crmEmailDraftStore: params.crmEmailDraftStore,
-    capabilityStore: params.capabilityStore,
+    ...channelExecutionServices(params),
     voiceTranscriptionUsage,
     hooks: {
       async onProcessingStart() {

@@ -12,12 +12,8 @@ import {
 } from '@use-brian/channels'
 import type { IncomingMessage } from '@use-brian/channels'
 import { parseFileContent } from '@use-brian/core/files/parsers.js'
-import type { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
-import type { MemoryStore } from '@use-brian/core/memory/types.js'
 import type { WorkflowEventDispatcher } from '@use-brian/core/workflow/event-trigger.js'
-import type { UsageStore } from '@use-brian/agent-runtime/billing/cost-tracker.js'
-import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
-import type { ContentBlock, LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
+import type { ContentBlock } from '@use-brian/agent-runtime/providers/types.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import type {
   ChannelIntegrationConfig,
@@ -30,6 +26,14 @@ import { findAssistantById } from '../db/users.js'
 import { withChatLock } from '../db/chat-lock.js'
 import { billingPartyForAssistant } from '../billing-party.js'
 import { cacheInboundImageTag } from './channel-file-cache.js'
+import {
+  channelModelServices,
+  channelConnectorServices,
+  channelKnowledgeServices,
+  channelExecutionServices,
+  type ChannelModelServices,
+  type ChannelStoreServices,
+} from './channel-turn-services.js'
 import { processChannelMessage } from './channel-pipeline.js'
 import { channelConfirmations, confirmationMessage, type ChannelInteractionScope } from './channel-interactions.js'
 import { channelUserErrorText } from './_channel-error-text.js'
@@ -47,53 +51,16 @@ export { whatsappCloudUserAllowed } from '../whatsapp/cloud-access.js'
 
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024
 
-export type WhatsAppCloudRouteOptions = {
+export type WhatsAppCloudRouteOptions = ChannelModelServices & ChannelStoreServices & {
   questionStore?: ChannelQuestionStore
   backgroundModel?: string
   decisionRuntime?: import('@use-brian/core/decisions/hydra.js').DecisionExecutionPort
-  provider: LLMProvider
-  /**
-   * Forwarded to the pipeline so `resolveChatModelSelection` can run its
-   * serving-model substitution (`ensureServableModel`). Omitting it does not
-   * error - the substitution is simply skipped and the turn can select a model
-   * this deployment has no credential for. Same silent-degrade shape as a
-   * missing `resolveWorkspaceCustomLlm`; graded by `channel-custom-llm-wiring`.
-   */
-  configuredProviders?: import('@use-brian/shared/model-registry').ProviderAvailability
-  resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
-  /** Live watch feed (live-work.md §5.2) — threaded by hand at every mount; see ChannelPipelineParams. */
-  publishSessionEvent?: import('../session-event-port.js').PublishSessionEvent
-  systemPrompt: string
   tools: Map<string, Tool>
-  memoryStore: MemoryStore
-  usageStore?: UsageStore
-  checkCreditBudget?: import('./route-helpers.js').CreditBudgetGate
   integrationStore: ChannelIntegrationStore
   channelUserStore?: ChannelUserStore
-  workerManager?: import('@use-brian/core/workers/worker.js').WorkerManager
-  connectorStore?: import('../db/connector-store.js').ConnectorStore
-  mcpSettingsStore?: McpSettingsStore
-  assistantConnectorStore?: import('../db/assistant-connector-store.js').AssistantConnectorStore
-  connectorGrantStore?: import('../db/connector-grant-store.js').ConnectorGrantStore
-  connectorInstanceStore?: import('../db/connector-instance-store.js').ConnectorInstanceStore
   workspaceToolPolicyStore?: import('../db/workspace-tool-policy-store.js').WorkspaceToolPolicyStore
-  knowledgeStore?: import('@use-brian/core/knowledge/types.js').KnowledgeStoreInterface
-  knowledgeCaptureRuleStore?: import('../knowledge/capture-rules.js').KnowledgeCaptureRuleStore
-  gdriveFilesStore?: import('@use-brian/core/tools/base/gdrive-files.js').GDriveFilesStore
-  workspaceFilesStore?: import('@use-brian/core/workspace-files/types.js').WorkspaceFilesStore
   filesApi?: import('@use-brian/core/workspace-files/api.js').FilesApi
   fileStore?: import('@use-brian/core/files/types.js').FileStore
-  artifactPromoter?: import('../files/artifact-promote.js').ArtifactPromoter | null
-  analytics?: AnalyticsLogger
-  skillStore?: import('../db/skill-store.js').SkillStore
-  workflowStore?: import('@use-brian/core/workflow/types.js').WorkflowStore
-  workspaceSkillStore?: import('../db/skill-store.js').WorkspaceSkillStore
-  workspaceSkillEnablementStore?: import('../db/workspace-skill-enablement-store.js').WorkspaceSkillEnablementStore
-  workspaceSkillFilesStore?: import('../db/workspace-skill-files-store.js').WorkspaceSkillFilesStore
-  episodicStore?: import('@use-brian/core/memory/episodic-types.js').EpisodicStore
-  sessionStateStore?: import('@use-brian/core/memory/session-state-types.js').SessionStateStore
-  crmEmailDraftStore?: import('@use-brian/core/crm/email-drafts.js').CrmEmailDraftStore
-  capabilityStore: import('@use-brian/core/authorization/types.js').CapabilityStore
   /** Best-effort producer for workflows triggered by this channel integration. */
   workflowEventDispatcher?: WorkflowEventDispatcher
   /** Injectable seam for managed-group lifecycle persistence. */
@@ -417,38 +384,13 @@ export function whatsappCloudRoutes(options: WhatsAppCloudRouteOptions): Router 
       modelAlias: routing.modelAlias,
       adaptiveResearchEnabled: true,
       abortController,
-      provider: options.provider,
-      configuredProviders: options.configuredProviders,
-      resolveWorkspaceCustomLlm: options.resolveWorkspaceCustomLlm,
-      publishSessionEvent: options.publishSessionEvent,
-      systemPrompt: options.systemPrompt,
+      ...channelModelServices(options),
       tools: options.tools,
-      memoryStore: options.memoryStore,
-      usageStore: options.usageStore,
-      checkCreditBudget: options.checkCreditBudget,
-      analytics: options.analytics,
-      connectorStore: options.connectorStore,
-      mcpSettingsStore: options.mcpSettingsStore,
-      assistantConnectorStore: options.assistantConnectorStore,
-      connectorGrantStore: options.connectorGrantStore,
-      connectorInstanceStore: options.connectorInstanceStore,
+      ...channelConnectorServices(options),
       workspaceToolPolicyStore: options.workspaceToolPolicyStore,
-      knowledgeStore: options.knowledgeStore,
-      knowledgeCaptureRuleStore: options.knowledgeCaptureRuleStore,
-      gdriveFilesStore: options.gdriveFilesStore,
-      workspaceFilesStore: options.workspaceFilesStore,
+      ...channelKnowledgeServices(options),
       filesApi: options.filesApi,
-      artifactPromoter: options.artifactPromoter ?? null,
-      skillStore: options.skillStore,
-      workflowStore: options.workflowStore,
-      workspaceSkillStore: options.workspaceSkillStore,
-      workspaceSkillEnablementStore: options.workspaceSkillEnablementStore,
-      workspaceSkillFilesStore: options.workspaceSkillFilesStore,
-      workerManager: options.workerManager,
-      episodicStore: options.episodicStore,
-      sessionStateStore: options.sessionStateStore,
-      crmEmailDraftStore: options.crmEmailDraftStore,
-      capabilityStore: options.capabilityStore,
+      ...channelExecutionServices(options),
       hooks: {
         async onGoalAccepted(message) {
           await adapter.sendMessage(incoming.channelId, { text: message })

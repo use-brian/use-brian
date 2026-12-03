@@ -19,7 +19,7 @@ export function channelModelServices(options: ChannelModelServices) {
   }
 }
 
-export type ChannelStoreServices = Pick<ChannelPipelineParams,
+type ChannelConnectorServices = Pick<ChannelPipelineParams,
   | 'memoryStore'
   | 'usageStore'
   | 'checkCreditBudget'
@@ -29,10 +29,39 @@ export type ChannelStoreServices = Pick<ChannelPipelineParams,
   | 'assistantConnectorStore'
   | 'connectorGrantStore'
   | 'connectorInstanceStore'
+>
+
+export function channelConnectorServices(options: ChannelConnectorServices) {
+  return {
+    memoryStore: options.memoryStore,
+    usageStore: options.usageStore,
+    checkCreditBudget: options.checkCreditBudget,
+    analytics: options.analytics,
+    connectorStore: options.connectorStore,
+    mcpSettingsStore: options.mcpSettingsStore,
+    assistantConnectorStore: options.assistantConnectorStore,
+    connectorGrantStore: options.connectorGrantStore,
+    connectorInstanceStore: options.connectorInstanceStore,
+  }
+}
+
+type ChannelKnowledgeServices = Pick<ChannelPipelineParams,
   | 'knowledgeStore'
   | 'knowledgeCaptureRuleStore'
   | 'gdriveFilesStore'
   | 'workspaceFilesStore'
+>
+
+export function channelKnowledgeServices(options: ChannelKnowledgeServices) {
+  return {
+    knowledgeStore: options.knowledgeStore,
+    knowledgeCaptureRuleStore: options.knowledgeCaptureRuleStore,
+    gdriveFilesStore: options.gdriveFilesStore,
+    workspaceFilesStore: options.workspaceFilesStore,
+  }
+}
+
+type ChannelExecutionServices = Pick<ChannelPipelineParams,
   | 'artifactPromoter'
   | 'skillStore'
   | 'workflowStore'
@@ -46,21 +75,8 @@ export type ChannelStoreServices = Pick<ChannelPipelineParams,
   | 'capabilityStore'
 >
 
-export function channelStoreServices(options: ChannelStoreServices) {
+export function channelExecutionServices(options: ChannelExecutionServices) {
   return {
-    memoryStore: options.memoryStore,
-    usageStore: options.usageStore,
-    checkCreditBudget: options.checkCreditBudget,
-    analytics: options.analytics,
-    connectorStore: options.connectorStore,
-    mcpSettingsStore: options.mcpSettingsStore,
-    assistantConnectorStore: options.assistantConnectorStore,
-    connectorGrantStore: options.connectorGrantStore,
-    connectorInstanceStore: options.connectorInstanceStore,
-    knowledgeStore: options.knowledgeStore,
-    knowledgeCaptureRuleStore: options.knowledgeCaptureRuleStore,
-    gdriveFilesStore: options.gdriveFilesStore,
-    workspaceFilesStore: options.workspaceFilesStore,
     artifactPromoter: options.artifactPromoter ?? null,
     skillStore: options.skillStore,
     workflowStore: options.workflowStore,
@@ -72,5 +88,15 @@ export function channelStoreServices(options: ChannelStoreServices) {
     sessionStateStore: options.sessionStateStore,
     crmEmailDraftStore: options.crmEmailDraftStore,
     capabilityStore: options.capabilityStore,
+  }
+}
+
+export type ChannelStoreServices = ChannelConnectorServices & ChannelKnowledgeServices & ChannelExecutionServices
+
+export function channelStoreServices(options: ChannelStoreServices) {
+  return {
+    ...channelConnectorServices(options),
+    ...channelKnowledgeServices(options),
+    ...channelExecutionServices(options),
   }
 }

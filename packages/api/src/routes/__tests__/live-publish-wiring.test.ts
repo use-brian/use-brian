@@ -20,6 +20,8 @@ import { publishTurnCompleted } from '../../session-live-publisher.js'
 import { readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { pipelineProperties, serviceSource } from './channel-pipeline-wiring.js'
+import { channelModelServices, type ChannelModelServices } from '../channel-turn-services.js'
 import { bootCompositionSource } from '../../boot/__tests__/composition-source.js'
 
 const routesDir = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -37,17 +39,12 @@ const OPEN_CHANNEL_ROUTES = [
 
 describe('[COMP:api/session-live-publisher] lane wiring', () => {
   it('every open channel route forwards publishSessionEvent into processChannelMessage', () => {
+    const options = { publishSessionEvent: vi.fn() } as unknown as ChannelModelServices
+    expect(channelModelServices(options).publishSessionEvent).toBe(options.publishSessionEvent)
     for (const file of OPEN_CHANNEL_ROUTES) {
-      const src = readFileSync(join(routesDir, file), 'utf8')
-      expect(src, `${file} does not call processChannelMessage`).toContain('processChannelMessage(')
-      const pipeline = src.slice(src.indexOf('await processChannelMessage({'))
-      const projection = pipeline.includes('...channelModelServices(options),')
-        ? readFileSync(join(routesDir, 'channel-turn-services.ts'), 'utf8').split('export function channelModelServices(')[1].split('\n}')[0]
-        : pipeline
-      expect(
-        /publishSessionEvent: (params|options)\.publishSessionEvent,/.test(projection),
-        `${file} calls processChannelMessage without forwarding publishSessionEvent — its turns are invisible to the Live watch pane`,
-      ).toBe(true)
+      const properties = pipelineProperties(file)
+      expect(properties, file).toContain(`...channelModelServices(${serviceSource(file)})`)
+      expect(properties.some(property => property === 'publishSessionEvent' || property.startsWith('publishSessionEvent:')), file).toBe(false)
     }
   })
 
