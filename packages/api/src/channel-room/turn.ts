@@ -1,4 +1,7 @@
-import type { AccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
+import { accessCeilingContains, type AccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
+import { maxSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
+import type { IncomingMessage } from '@use-brian/channels'
+import type { DeliveryAudienceEnvelopeDecision } from '../context-scope/delivery-authority.js'
 import { validateAudienceScopeEvidence } from '../context-scope/caller-evidence.js'
 // [COMP:api/channel-room] How a turn in a converged room differs from a
 // per-user group turn (unified-sessions §4.4, D1, D3). Pure, so every
@@ -67,4 +70,28 @@ export async function mayReadGroupContext(access: AccessCeiling, audience: Acces
   } catch {
     return false
   }
+}
+
+type GroupAudience = Extract<DeliveryAudienceEnvelopeDecision, { allowed: true }>
+export type TelegramInputClassification = { ceiling: AccessCeiling; approvedAt: number }
+
+/** Only exact authored bytes produced by the Telegram parser can receive the
+ * separately approved classification. Old deliveries and richer inputs keep
+ * at least the audience tier, including attachments and interactive answers. */
+export function telegramRoomInput(audience: GroupAudience, incoming?: IncomingMessage): {
+  ceiling: AccessCeiling; classification?: TelegramInputClassification
+} {
+  const { inputCeiling, inputApprovedAt } = audience
+  if (!inputCeiling || audience.source !== 'binding') return { ceiling: audience.ceiling }
+  if (incoming?.telegramAuthoredText && incoming.telegramAuthoredText === incoming.text
+    && incoming.isGroupChat && !incoming.isEdit && !incoming.mediaType && !incoming.mediaUrl && !incoming.files?.length
+    && inputApprovedAt !== undefined && incoming.timestamp >= inputApprovedAt) {
+    return { ceiling: inputCeiling, classification: { ceiling: inputCeiling, approvedAt: inputApprovedAt } }
+  }
+  return { ceiling: { ...audience.ceiling, clearance: maxSensitivity(audience.ceiling.clearance, inputCeiling.clearance) } }
+}
+
+export function telegramInputClassificationCurrent(original: TelegramInputClassification, current: DeliveryAudienceEnvelopeDecision): boolean {
+  return current.allowed && current.source === 'binding' && !!current.inputCeiling && original.approvedAt === current.inputApprovedAt
+    && accessCeilingContains(original.ceiling, current.inputCeiling) && accessCeilingContains(current.inputCeiling, original.ceiling)
 }

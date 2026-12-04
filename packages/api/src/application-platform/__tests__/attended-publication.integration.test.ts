@@ -40,7 +40,7 @@ describe.sequential('[COMP:api/application-persistence] [COMP:workflow/publicati
    credentials:{bot_token:'fictional-publication-transport',webhook_secret:'fictional-publication-secret'}})
   const group='-1005550200'
   const setAudienceClearance=(clearance:'internal'|'confidential')=>integrations.updateConfig({
-   id:integration.id,actingUserId:actor,config:{deliveryAudienceBindings:[{version:1,channelId:group,audienceType:'group',
+   id:integration.id,actingUserId:actor,replaceDeliveryAudienceBindings:true,config:{deliveryAudienceBindings:[{version:1,channelId:group,audienceType:'group',
     clearance,compartments:[],projectIds:[],recipientUserId:null,approvedByUserId:actor,approvedAt:new Date().toISOString(),expiresAt:null}]}})
   await setAudienceClearance(clearance)
   const workflows=createDbWorkflowStore(),runs=createDbWorkflowRunStore(),consents=createPublicationConsentStore()

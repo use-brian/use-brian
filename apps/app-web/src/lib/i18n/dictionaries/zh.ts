@@ -11772,6 +11772,11 @@ export const zh: Dictionary = {
     },
     channels: {
       deliveryAudience: {
+        replyClearance: "回覆的最高敏感等級",
+        inputClearance: "新訊息的敏感等級",
+        inheritReply: "沿用回覆上限",
+        inputClearanceHint: "適用於成員直接在群組中撰寫的新文字，包含提及他人的訊息。回覆、轉傳及附件沿用原有的保護規則。先前的訊息保留原有的敏感等級。",
+        inputOverLimit: "請選擇不超過回覆上限的訊息敏感等級，或提高回覆上限。",
         scopedLimits: "限制部門或專案（可選）",
         details: "詳細資料及批准記錄",
         advanced: "手動輸入聊天室 ID",

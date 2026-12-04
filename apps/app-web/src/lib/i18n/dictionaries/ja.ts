@@ -11834,6 +11834,11 @@ export const ja: Dictionary = {
     },
     channels: {
       deliveryAudience: {
+        replyClearance: "返信に含められる機密度の上限",
+        inputClearance: "新しいメッセージの機密度",
+        inheritReply: "返信の上限に合わせる",
+        inputClearanceHint: "グループで新しく書いたテキストに適用され、メンションも含まれます。返信、転送、添付ファイルには通常の保護が適用されます。過去のメッセージは元の機密度を保ちます。",
+        inputOverLimit: "メッセージの機密度を返信の上限以下にするか、返信の上限を引き上げてください。",
         scopedLimits: "部門やプロジェクトで制限（任意）",
         details: "詳細と承認履歴",
         advanced: "チャットIDを手動入力",

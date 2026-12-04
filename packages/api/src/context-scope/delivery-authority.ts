@@ -8,6 +8,7 @@ import {
   type AccessCeiling,
 } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import type { ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
+import { canRead, isSensitivity, maxSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { parseTopicChannelId } from '@use-brian/channels'
 import { getGroupAudienceBindingsSystem, type ChannelIntegrationStore, type DeliveryAudienceBinding } from '../db/channel-integrations.js'
 import { findSessionByChannel, readSessionById, type Session } from '../db/sessions.js'
@@ -102,6 +103,10 @@ export type DeliveryAudienceEnvelopeDecision =
   | {
       allowed: true
       ceiling: AccessCeiling
+      /** Shared scope for incoming Telegram text when its classification was set explicitly. */
+      inputCeiling?: AccessCeiling
+      /** Latest applicable approval, in milliseconds since the epoch. */
+      inputApprovedAt?: number
       source: 'member' | 'binding' | 'public'
     }
   | Denial
@@ -381,11 +386,28 @@ async function resolveEnvelope(
 }
 
 /** Shared with room admission: never derive the group audience from a bot. */
-export async function resolveGroupAudienceSystem(input: DeliveryAudienceInput, client?: PoolClient): Promise<DeliveryAudienceEnvelopeDecision> {
+export async function resolveGroupAudienceSystem(
+  input: DeliveryAudienceInput,
+  client?: Pick<PoolClient, 'query'>,
+  options?: { lockApproval: true },
+): Promise<DeliveryAudienceEnvelopeDecision> {
+  if (options?.lockApproval) {
+    // A single workspace epoch covers config changes, new installations and
+    // revocations, including approvals absent at the start of the transaction.
+    if (!client || input.channelType !== 'telegram') return envelopeDenied(undefined, 'verification_error')
+    const locked = await client.query(
+      'SELECT revision FROM public.telegram_recording_authority_epochs WHERE workspace_id=$1 FOR SHARE NOWAIT',
+      [input.workspaceId],
+    )
+    if (!locked.rows.length) return envelopeDenied(undefined, 'verification_error')
+  }
   const execute: typeof query | undefined = client ? (sql, values) => client.query(sql, values) : undefined
   const bindings = await getGroupAudienceBindingsSystem(input.workspaceId, input.channelType, input.channelId, execute)
   const deps = resolvedDependencies(client ? { getWorkspaceRole: async (userId, workspaceId) =>
-    (await client.query<{ role: 'owner' | 'admin' | 'member' }>('SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [workspaceId, userId])).rows[0]?.role ?? null } : {})
+    (await client.query<{ role: 'owner' | 'admin' | 'member' }>(
+      `SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2${options?.lockApproval ? ' FOR SHARE NOWAIT' : ''}`,
+      [workspaceId, userId],
+    )).rows[0]?.role ?? null } : {})
   return resolveApprovedBindings({ ...input, recipientType: 'group', groupSpeaker: false }, deps, bindings)
 }
 
@@ -412,6 +434,10 @@ async function resolveApprovedBindings(input: DeliveryAudienceInput, deps: Retur
   let ceiling: AccessCeiling | null = null
   for (const binding of bindings) {
     if (inferredType && binding.audienceType !== inferredType) return envelopeDenied(undefined, 'binding_audience_mismatch')
+    if (binding.inputClearance !== undefined && (
+      input.channelType !== 'telegram' || binding.audienceType !== 'group' || !binding.channelId.startsWith('-')
+      || !isSensitivity(binding.inputClearance) || !canRead(binding.clearance, binding.inputClearance)
+    )) return envelopeDenied(undefined, 'binding_audience_mismatch')
     if (binding.expiresAt) {
       const expiresAt = Date.parse(binding.expiresAt)
       if (!Number.isFinite(expiresAt) || expiresAt <= deps.now()) return envelopeDenied(undefined, 'binding_expired')
@@ -438,8 +464,17 @@ async function resolveApprovedBindings(input: DeliveryAudienceInput, deps: Retur
   }
   if (!ceiling) return envelopeDenied(undefined, 'no_binding_ceiling')
   if (inferredType === 'group' && !ceiling.userId) {
+    // Every bot sees the same provider message. A lower input tier on one
+    // approval cannot relax the sensitivity required by another approval.
+    let inputScope
+    if (bindings.some((binding) => binding.inputClearance !== undefined)) {
+      const inputApprovedAt = Math.max(...bindings.map((binding) => Date.parse(binding.approvedAt)))
+      if (!Number.isFinite(inputApprovedAt)) return envelopeDenied(undefined, 'binding_audience_mismatch')
+      const clearance = maxSensitivity(...bindings.map((binding) => binding.inputClearance ?? binding.clearance))
+      inputScope = { inputCeiling: { ...ceiling, clearance }, inputApprovedAt }
+    }
     const speaker = await groupSpeakerCeiling(input, ceiling, deps)
-    if (speaker) return { allowed: true, ceiling: speaker, source: 'binding' }
+    return { allowed: true, ceiling: speaker ?? ceiling, ...inputScope, source: 'binding' }
   }
   return { allowed: true, ceiling, source: 'binding' }
 }

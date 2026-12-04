@@ -28,6 +28,7 @@ import { admitChannelRoom } from '../workspace-access/session-create-admission.j
 import { getWorkspaceRoleSystem } from '../db/workspace-store.js'
 import { noopPublishSessionEvent, type PublishSessionEvent } from '../session-event-port.js'
 import { appendChannelRoomMessage, assertChannelConversationCurrent } from './messages.js'
+import type { TelegramInputClassification } from './turn.js'
 
 /** The workspace that owns a group's room, through its channel integration (D15). */
 export type ChannelRoomBinding = {
@@ -200,8 +201,8 @@ async function insertRoom(client: PoolClient, params: ChannelRoomBinding & {
 }
 
 /**
- * The input envelope of a room message: the ROOM's audience, whoever sent it.
- * A guest's message and a member's message are read by the same people.
+ * Group content has shared ownership. Its labels come from the admitted
+ * classification for this write, or the stored room floor for a receipt.
  */
 export function roomInputScope(room: Session, workspaceId: string, audience?: AccessCeiling): ResourceScope {
   return {
@@ -241,6 +242,7 @@ export async function admitRoomInputScope(room: Session, scope: ResourceScope): 
 export async function postToChannelRoom(params: {
   room: Session
   inputScope?: ResourceScope
+  inputClassification?: TelegramInputClassification
   workspaceId: string
   senderUserId: string
   senderName: string | null
@@ -259,6 +261,7 @@ export async function postToChannelRoom(params: {
     channelMessageId: params.channelMessageId ?? null,
     senderUserId: params.senderUserId,
     scope: params.inputScope ?? roomInputScope(params.room, params.workspaceId),
+    inputClassification: params.inputClassification,
     ...(params.room.providerContextIdentity && params.room.providerContextGeneration != null
       ? { providerContext: { identity: params.room.providerContextIdentity, generation: params.room.providerContextGeneration } } : {}),
   })

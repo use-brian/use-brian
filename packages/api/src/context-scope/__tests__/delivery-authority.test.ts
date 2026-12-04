@@ -3,7 +3,7 @@ import type { AccessCeiling } from '@use-brian/agent-runtime/security/access-cei
 import { ContextScopeAccumulator, createdRowEvidence, scopeEvidenceFromRows, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { bindScopeSource } from '@use-brian/agent-runtime/security/source-evidence.js'
-import type { ChannelIntegrationStore } from '../../db/channel-integrations.js'
+import type { ChannelIntegrationStore, DeliveryAudienceBinding } from '../../db/channel-integrations.js'
 import type { Session } from '../../db/sessions.js'
 import {
   admitCurrentDeliveryEvidence,
@@ -881,6 +881,58 @@ describe('[COMP:api/delivery-authority] WeChat recipient binding (staff identity
 
 
 describe('[COMP:api/delivery-authority] one audience across group bots', () => {
+  const parent = {
+    version: 1 as const, channelId: '-100123', audienceType: 'group' as const,
+    clearance: 'confidential' as const, compartments: ['finance'], projectIds: [PROJECT],
+    recipientUserId: null, expiresAt: null, approvedByUserId: APPROVER, approvedAt: '2026-10-17T00:00:00Z',
+  }
+  const topic = { ...parent, channelId: '-100123:topic:7', clearance: 'internal' as const, compartments: [] }
+  async function resolveGroup(bindings: DeliveryAudienceBinding[], role: 'admin' | 'member' = 'admin') {
+    const resolve = createDeliveryAudienceEnvelopeResolver({
+      integrationStore: {
+        getCredentialsForAssistantIntegrationSystem: async () => ({ config: {} }),
+        getGroupAudienceBindingsSystem: async () => bindings,
+      } as unknown as ChannelIntegrationStore,
+      getWorkspaceRole: async () => role,
+    })
+    return resolve({ workspaceId: WS, assistantId: ASSISTANT, userId: USER, channelType: 'telegram',
+      channelId: topic.channelId, channelIntegrationId: 'installation', recipientType: 'group' })
+  }
+
+  it('classifies incoming text independently from the maximum permitted reply', async () => {
+    const result = await resolveGroup([{ ...parent, inputClearance: 'internal' }])
+    expect(result).toMatchObject({
+      allowed: true, ceiling: { clearance: 'confidential' },
+      inputCeiling: { clearance: 'internal', userId: '', compartments: ['finance'], projectIds: [PROJECT] },
+      inputApprovedAt: Date.parse(parent.approvedAt),
+    })
+    expect(await resolveGroup([parent, topic])).not.toHaveProperty('inputCeiling')
+    expect(await resolveGroup([])).toMatchObject({ allowed: true, source: 'public', ceiling: { clearance: 'public' } })
+  })
+
+  it('requires every active approval to permit a lower classification, irrespective of order', async () => {
+    const lowerTopic = { ...topic, inputClearance: 'public' as const, approvedAt: '2026-10-18T00:00:00Z' }
+    for (const bindings of [[parent, lowerTopic], [lowerTopic, parent]]) {
+      expect(await resolveGroup(bindings)).toMatchObject({
+        allowed: true, ceiling: { clearance: 'internal', compartments: [] },
+        inputCeiling: { clearance: 'confidential', compartments: [] },
+        inputApprovedAt: Date.parse(lowerTopic.approvedAt),
+      })
+    }
+  })
+
+  it('refuses expired, demoted or invalid approval of lower-tier text', async () => {
+    const approved = { ...parent, inputClearance: 'internal' as const }
+    expect(await resolveGroup([{ ...approved, expiresAt: '2000-01-01T00:00:00Z' }]))
+      .toMatchObject({ allowed: false, diagnostic: 'binding_expired' })
+    expect(await resolveGroup([approved], 'member'))
+      .toMatchObject({ allowed: false, diagnostic: 'binding_approver_not_admin' })
+    expect(await resolveGroup([{ ...topic, inputClearance: 'confidential' }]))
+      .toMatchObject({ allowed: false, diagnostic: 'binding_audience_mismatch' })
+    expect(await resolveGroup([{ ...approved, approvedAt: 'invalid' }]))
+      .toMatchObject({ allowed: false, diagnostic: 'binding_audience_mismatch' })
+  })
+
   it('uses the same restrictive group approval whichever installed bot receives it', async () => {
     const binding = (clearance: 'internal' | 'confidential') => ({
       version: 1 as const, channelId: '-100123', audienceType: 'group' as const,

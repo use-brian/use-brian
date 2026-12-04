@@ -12081,6 +12081,11 @@ export const en = {
     },
     channels: {
       deliveryAudience: {
+        replyClearance: "Maximum reply sensitivity",
+        inputClearance: "New message sensitivity",
+        inheritReply: "Use reply limit",
+        inputClearanceHint: "Applies to new text people write in this group, including @mentions. Replies, forwards and attachments keep their usual protections. Earlier messages keep their sensitivity.",
+        inputOverLimit: "Choose a message sensitivity at or below the reply limit, or raise the reply limit.",
         scopedLimits: "Limit to departments or projects (optional)",
         details: "Details & approval history",
         advanced: "Enter a chat ID manually",

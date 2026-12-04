@@ -31,6 +31,9 @@ export type IncomingMessage = {
   channelId: string
   messageId?: string
   text: string
+  /** Exact normalized text from a directly authored Telegram group post.
+   * Absent for forwards, quotes, interactive answers and media. */
+  telegramAuthoredText?: string
   mediaUrl?: string
   mediaType?: 'photo' | 'document' | 'voice' | 'audio' | 'video'
   /** Mime hint when known from the webhook payload (e.g. Telegram document.mime_type). */

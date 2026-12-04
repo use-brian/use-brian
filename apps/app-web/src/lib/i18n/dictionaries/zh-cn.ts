@@ -11896,6 +11896,11 @@ export const zhCN: Dictionary = {
     },
     channels: {
       deliveryAudience: {
+        replyClearance: "回复的最高敏感级别",
+        inputClearance: "新消息的敏感级别",
+        inheritReply: "使用回复上限",
+        inputClearanceHint: "适用于成员直接在群组中撰写的新文本，包括提及他人的消息。回复、转发和附件沿用原有的保护规则。之前的消息保留原有的敏感级别。",
+        inputOverLimit: "请选择不超过回复上限的消息敏感级别，或提高回复上限。",
         scopedLimits: "限制部门或项目（可选）",
         details: "详情及批准记录",
         advanced: "手动输入聊天 ID",
