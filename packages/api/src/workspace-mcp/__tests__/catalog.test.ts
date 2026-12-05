@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
@@ -9,6 +11,8 @@ import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime
 import { createAuthorityLease } from '../../context-scope/authority-lease.js'
 import { currentAgentAccess } from '../../db/agent-access-context.js'
 import { buildWorkspaceMcpCatalog } from '../catalog.js'
+
+vi.mock('@modelcontextprotocol/sdk/server/zod-json-schema-compat.js', { spy: true })
 
 function fixture(tools: Tool[]) {
   let active = true
@@ -223,6 +227,28 @@ describe('[COMP:api/workspace-mcp] compact operation discovery', () => {
     expect(await f.helper('searchWorkspaceOperations').handler({ query: 'other', cursor: data.nextCursor })).toMatchObject({ isError: true })
     f.admission.operationNames.delete('task00')
     expect(await f.helper('searchWorkspaceOperations').handler({ query: 'task', cursor: data.nextCursor })).toMatchObject({ isError: true })
+  })
+
+  it('reuses search projections across pages, preserves prior cursors and isolates returned schemas', async () => {
+    const operations = Array.from({ length: 60 }, (_, i) => operation({ name: `op${String(i).padStart(2, '0')}` }))
+    const f = await compact(operations)
+    vi.mocked(toJsonSchemaCompat).mockClear()
+    const search = f.helper('searchWorkspaceOperations')
+    const first = await search.handler({ query: 'op', limit: 50 })
+    expect(toJsonSchemaCompat).toHaveBeenCalledTimes(60)
+    const cursor = (first.structuredContent!.data as { nextCursor: string }).nextCursor
+    const entries = await Promise.all(operations.map(tool => f.schema(tool.name)))
+    const oldRevision = createHash('sha256').update(JSON.stringify({ query: 'op', entries })).digest('hex')
+    expect(cursor).toBe(oldRevision + ':50')
+    const detail = entries[0]!
+    Object.assign(detail.inputSchema as object, { properties: {} })
+    expect((await f.schema('op00')).inputSchema).toMatchObject({ properties: { title: { type: 'string' } } })
+    const next = await search.handler({ query: 'op', limit: 50, cursor })
+    expect((next.structuredContent!.data as { operations: unknown[] }).operations).toHaveLength(10)
+    expect(toJsonSchemaCompat).toHaveBeenCalledTimes(60)
+    const last = f.admission.tools.get('op59')!
+    f.admission.tools.set(last.name, { ...last, description: 'Revised operation.' })
+    expect(await search.handler({ query: 'op', limit: 50, cursor })).toMatchObject({ isError: true })
   })
 
   it('preserves native Ask and does not interpret the dispatcher as approval', async () => {

@@ -194,8 +194,21 @@ export const ja: Dictionary = {
     "edit": "設定を編集"
 },
 
-  workspaceConsent: {"title": "ワークスペースへのアクセスを確認", "explanation": "現在のワークスペース権限で、このアプリを Brian または選択したアシスタントに接続します。", "noWorkspaces": "利用可能なワークスペースがありません", "memoryOnly": "このプランでは、アプリにワークスペースのメモリへのアクセスを許可できます。"},
+  workspaceConsent: {
+    title: "ワークスペースへのアクセスを確認",
+    explanation: "このアプリが Brian ワークスペースで実行できる操作を選択してください。",
+    noWorkspaces: "利用可能なワークスペースがありません",
+    memoryOnly: "このプランでは、アプリにワークスペースのメモリへのアクセスを許可できます。",
+    requestTitle: "{app} がアクセスをリクエストしています",
+    assistantExplanation: "このアプリが選択した Brian アシスタントを通じて実行できる操作を選択してください。",
+    operations: "選択したアクセス権とコンテキストの範囲内で、アシスタントが利用できるツールを使用します。",
+    sharedOnly: "共有データのみ",
+    expires: "30 日後に有効期限切れ",
+  },
   applicationConsent: {
+    emailConsent: "確認済みのメールアドレスを共有",
+    verifyAccount: "ログインしてメールアドレスを確認",
+    shareMailbox: "{email} としてログインしたことを {app} が確認するのを許可しますか？",
     "title": "アプリのアクセス権を確認",
     "connectTo": "{app} に接続",
     "signingInAs": "ログインに使用するアカウント",
@@ -2095,6 +2108,7 @@ export const ja: Dictionary = {
     },
     toolNarration: {
       generic: "{name} を実行中",
+      loadAvailableTools: "利用可能なツールを読み込み中",
       readChatHistory: "チャット履歴を確認中",
       working: "処理中…",
       renderView: "ビューを下書き中",
@@ -2909,6 +2923,9 @@ export const ja: Dictionary = {
       addRow: "行を追加",
       addColumn: "列を追加",
       rowOptions: "行のオプション",
+      resizeColumn: "{column} 列目の幅を変更",
+      narrowColumn: "列の幅を狭くする",
+      widenColumn: "列の幅を広くする",
       columnOptions: "列のオプション",
       moveRow: "ドラッグして行を移動",
       moveColumn: "ドラッグして列を移動",
@@ -3972,6 +3989,7 @@ export const ja: Dictionary = {
         backBtn: "戻る",
         connectBtn: "保存して接続",
         connectingBtn: "保存中...",
+        errDesktopCallback: "この環境の HTTPS アプリ URL で Brian を開いてから接続してください。",
         errManagedUnavailable: "この環境では Brian OAuth が設定されていません。",
         errNotAdmin: "会社の OAuth アプリを保存できるのはワークスペースのオーナーまたは管理者だけです。",
         errSave: "OAuth アプリを保存できませんでした。値を確認してもう一度お試しください。",
@@ -11830,6 +11848,11 @@ export const ja: Dictionary = {
     },
     channels: {
       deliveryAudience: {
+        replyClearance: "返信に含められる機密度の上限",
+        inputClearance: "新しいメッセージの機密度",
+        inheritReply: "返信の上限に合わせる",
+        inputClearanceHint: "グループで新しく書いたテキストに適用され、メンションも含まれます。返信、転送、添付ファイルには通常の保護が適用されます。過去のメッセージは元の機密度を保ちます。",
+        inputOverLimit: "メッセージの機密度を返信の上限以下にするか、返信の上限を引き上げてください。",
         scopedLimits: "部門やプロジェクトで制限（任意）",
         details: "詳細と承認履歴",
         advanced: "チャットIDを手動入力",

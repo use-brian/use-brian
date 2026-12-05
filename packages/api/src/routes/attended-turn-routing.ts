@@ -69,6 +69,8 @@ export type AttendedRoutingNative = {
 
 /** A legacy transcript turn: routing reads its pre-turn history and resolved reply. */
 export type AttendedRoutingLegacy = {
+  /** Revalidate a selectively readable provider transcript before each model lane. */
+  assertCurrent?: () => Promise<void>
   history: ReadonlyArray<Pick<SessionMessage, 'role' | 'content' | 'topicLabel'>>
   replyToText: string | null
   /** Text the legacy topic classifier always assessed (web: the stored user text). */
@@ -507,6 +509,7 @@ export async function prepareAttendedSplitMessage(input:ClassificationInput&{
 /** Route one turn through the kernel preparation port. */
 export async function routeAttendedTurn(input: AttendedTurnRoutingInput): Promise<AttendedTurnRoute> {
   const { native, legacy, provider, model, decisionRuntime, signal } = input
+  const legacyAdmission = !native && legacy?.assertCurrent ? { assertInputAuthority: legacy.assertCurrent } : {}
   const measure: Measure = input.measure ?? ((_counter, run) => run())
   const nativeCapture = native ? await measure('classification_capture', () => captureAttendedSessionClassification({
     authority: native.authority, session: native.session, message: native.message,
@@ -533,7 +536,7 @@ export async function routeAttendedTurn(input: AttendedTurnRoutingInput): Promis
   // consumer admits freshly.
   const proved = new Set<TurnRoutingLane>()
   const proveLane = (lane: TurnRoutingLane) => async () => {
-    if (!forks[lane]) return
+    if (!forks[lane]) return legacyAdmission.assertInputAuthority?.()
     if (proved.delete(lane)) return
     await admitModelInput(context(lane))
   }
@@ -552,8 +555,8 @@ export async function routeAttendedTurn(input: AttendedTurnRoutingInput): Promis
   const unboundSplit = (phase: 'concurrent' | 'late', laneSignal: AbortSignal) =>
     phase === 'late' && input.split.late === 'coordinator'
       ? classifySplit({ provider, message: input.message, model, decisionRuntime, workspaceId: input.workspaceId,
-        runId: `research-split-${input.runId}`, signal: laneSignal })
-      : classifySplit({ provider, message: input.message, signal: laneSignal })
+        runId: `research-split-${input.runId}`, signal: laneSignal, ...legacyAdmission })
+      : classifySplit({ provider, message: input.message, signal: laneSignal, ...legacyAdmission })
 
   let routeError: unknown
   try {
@@ -586,7 +589,7 @@ export async function routeAttendedTurn(input: AttendedTurnRoutingInput): Promis
           }
           if (!legacy || legacy.research === 'refuse') throw unavailable()
           try {
-            return await classifyResearchIntent({ provider, message: request.input.message, model,
+            return await classifyResearchIntent({ provider, message: request.input.message, model, ...legacyAdmission,
               recentConversation: request.input.recentConversation.map(turn => ({ ...turn })), decisionRuntime, workspaceId: input.workspaceId })
           } catch (error) {
             if (isInputAuthorityError(error)) throw error
@@ -605,7 +608,7 @@ export async function routeAttendedTurn(input: AttendedTurnRoutingInput): Promis
           }
           try {
             const topic = request.input.topic
-            return await classifyTopic({ provider, model, signal: request.signal,
+            return await classifyTopic({ provider, model, signal: request.signal, ...legacyAdmission,
               recentUserTurns: topic.recentUserTurns.map(turn => ({ ...turn })), replyToText: topic.replyToText,
               currentMessage: legacy?.topicText ?? request.input.message,
               knownTopicsThisSession: [...topic.knownTopicsThisSession],

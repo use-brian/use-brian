@@ -15,6 +15,7 @@
  */
 export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   discoverAvailableTools: 'Check available tools',
+  loadAvailableTools: 'Load available tools',
   readChatHistory: 'Check chat history',
   requestConversationContext: 'Check chat history',
 
@@ -319,6 +320,7 @@ export function getToolDisplayName(toolName: string): string {
  */
 const TOOL_STATUS_NAMES: Record<string, string> = {
   discoverAvailableTools: 'Checking available tools',
+  loadAvailableTools: 'Loading available tools',
   readChatHistory: 'Checking chat history',
   requestConversationContext: 'Checking chat history',
   saveMemory: 'Saving to memory',
@@ -362,6 +364,13 @@ const TOOL_STATUS_NAMES: Record<string, string> = {
   runBrowserSkill: 'Running a browser task',
   saveBrowserSkill: 'Saving a browser skill',
   browserExplore: 'Exploring the web',
+}
+
+/** Curated activity label for a user-facing recap. Unknown tool names stay private. */
+export function knownToolActivity(name: string): string | undefined {
+  if (Object.hasOwn(TOOL_STATUS_NAMES, name)) return TOOL_STATUS_NAMES[name]
+  if (Object.hasOwn(TOOL_DISPLAY_NAMES, name)) return TOOL_DISPLAY_NAMES[name]
+  return undefined
 }
 
 /**

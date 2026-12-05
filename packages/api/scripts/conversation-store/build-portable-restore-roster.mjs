@@ -20,7 +20,7 @@ import {parseArgs} from 'node:util'
 import {createHash} from 'node:crypto'
 import {portableLegacyConversionTables,portableOwnerPolicies,restoreStrippedFields} from './portable-restore-seals.mjs'
 import {harnessTables,harnessTriggerReview,harnessClassificationFrom8334} from './portable-harness-review.mjs'
-import {departmentOwnerEdgeClassification,migration as departmentOwnerEdgeMigration} from './installation-authentication-8369.mjs'
+import {mailboxClassification,migration as mailboxMigration} from './installation-authentication-8371.mjs'
 
 import {
  crmSummaryAuthorityEpochs,crmSummaryCredentialRule,crmSummaryDerivedRules,crmSummaryOriginStamps,
@@ -45,6 +45,7 @@ export const rosterRules=Object.freeze({
  'D5-display-fingerprints':'Historical display fingerprint owner. Target rows come from the shipped installer; archived rows are original proof only; signatures must match, fingerprints are never blanket repinned.',
  'D6-enrollment-maintenance':'Conversion enrollment queue. Maintenance state the shipped enrollment trigger re-derives while restored units are imported; archived keys must be a subset of the re-derived keys and the generation counter is installation-local. Re-enrolled units are reconverted idempotently.',
  'D-import-csv-index':'Rebuildable CSV record offsets and private chunk staging. The target recreates these from the authorized source on next use.',
+ 'D-mailbox-oauth':'Short-lived mailbox verification grants expire at the issuing deployment. The target starts with an empty grant table.',
  'D-teams-subscription':'Microsoft Graph callbacks, client-state verifiers and maintenance leases belong to the installation that registered the callback. The target reconciles its own subscriptions from the restored selections.',
  'D9-envelope-scan':'Derived historical envelope scan cursor. The target restarts its bounded inventory scan after restoring durable envelopes.',
  [crmSummaryProjectionRule]:'CRM summary projection. Rebuild atomically from exact restored facts and verify current leaves against archived history.',
@@ -215,6 +216,7 @@ const contractRoots=['native_turn_helpers_current()','native_retained_helpers_cu
 // validators read the current source row, so they import after every table.
 const polymorphicLate=['scope_resource_states','scope_derivations','scope_derivation_sources']
 const derivedRule={...crmSummaryDerivedRules,
+ verified_email_oauth_grants:'D-mailbox-oauth',
  msgraph_archive_subscriptions:'D-teams-subscription',
  crm_import_csv_indexes:'D-import-csv-index',crm_import_csv_index_chunks:'D-import-csv-index',_migrations:'D1-ledger',crm_erasure_journal_targets:'D2-capture-targets',native_retained_contract_helpers:'D3-retained-fingerprints',
  native_turn_contract_helpers:'D4-canonical-registry',private_session_display_contract:'D5-display-fingerprints',native_turn_contract_witness:'D7-contract-witness',
@@ -524,7 +526,7 @@ export function renderRosterMarkdown(roster){
 // Reviewed finite classification, composed from immutable release inputs. Never
 // infer membership from the target catalog or simply adopt its ledger length.
 export async function currentHeadClassification(){
- return departmentOwnerEdgeClassification(harnessClassificationFrom8334(
+ return mailboxClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8')))
 }
 
@@ -549,7 +551,7 @@ async function main(){
   const target=values.cohort===undefined?rosterPath:here+cohortRosters[values.cohort]
   const inventory=values['current-head']?await currentHeadClassification():JSON.parse(await readFile(values.inventory,'utf8'))
   const roster=await buildRoster(client,inventory)
-  if(values['current-head']&&roster.inventory.ledgerHead!==departmentOwnerEdgeMigration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
+  if(values['current-head']&&roster.inventory.ledgerHead!==mailboxMigration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
   if(values.cohort!==undefined&&roster.inventory.ledgerHead!==values.cohort)throw Error('portable_roster_cohort_head_mismatch: '+roster.inventory.ledgerHead)
   const text=JSON.stringify(roster,null,values.cohort ? 1 : 2)+'\n'
   if(values.check){if(await readFile(target,'utf8')!==text)throw Error('portable_roster_stale');console.log('portable restore roster is current: '+target.slice(here.length))}

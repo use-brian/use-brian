@@ -1,3 +1,4 @@
+import {verifiedEmailRoutes} from '../external-services/verified-email.js'
 /** Native-managed, independently deployed workspace services. [COMP:api/external-services] */
 import express,{Router,type Request,type Response,type NextFunction} from 'express'
 import {z} from 'zod'
@@ -17,6 +18,7 @@ const redirect=z.string().url().refine(raw=>{const u=new URL(raw);return !u.user
 const registration=z.object({name:z.string().trim().min(1).max(200),redirectUris:z.array(redirect).min(1).max(10)}).strict()
 export function externalServicesRoutes(options:Options):Router {
  const router=Router();router.use(express.json({limit:'64kb'}));router.use((_req,res,next)=>{res.set('Cache-Control','no-store');res.set('Pragma','no-cache');next()})
+ router.use('/verified-email/oauth',verifiedEmailRoutes(options))
  router.use('/workspaces/:workspaceId',(req,res,next)=>{
   if(req.headers.origin&&!options.origins.includes(req.headers.origin)){res.status(403).json({error:'access_unavailable'});return}next()
  },options.requireAuth)

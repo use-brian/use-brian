@@ -1,11 +1,11 @@
 import { findTelegramConversationContext, assertTelegramConversationCurrent } from '../telegram-conversation-context.js'
-import { postToChannelRoom, roomInputScope } from '../channel-room/room.js'
+import { admitRoomInputScope, postToChannelRoom, roomInputScope } from '../channel-room/room.js'
 import { telegramRecordingEnabled, admitTelegramRecording } from '../channel-recording.js'
 import { hasTelegramWorkspaceConversationBinding, telegramConfiguredConversation } from '../telegram-conversation-admission.js'
 import { runChannelMediaReceipt, type ChannelMediaReceiptStore } from '../ingest/channel-media-receipt.js'
 import { createDeliveryAudienceEnvelopeResolver } from '../context-scope/delivery-authority.js'
 import { resolveLiveAccessCeilingSystem } from '../context-scope/resolve-turn-scope.js'
-import { mayReadGroupContext } from '../channel-room/turn.js'
+import { mayReadGroupContext, telegramInputClassificationCurrent, telegramRoomInput } from '../channel-room/turn.js'
 import type { ChannelMediaScope } from '../ingest/channel-media-intake.js'
 import { dispatchIncomingMessageEvent } from '../message-events.js'
 import { channelConfirmations, confirmationMessage, roomInteractionScope, type ChannelInteractionScope } from './channel-interactions.js'
@@ -90,7 +90,7 @@ import { PreActionConversationHistoryUnavailableError } from '../turn/kernel.js'
 import { admitChannelMessage } from './channel-message-admission.js'
 import { CHANNEL_INCOMPLETE_TURN_NOTICE, channelUserErrorText } from './_channel-error-text.js'
 import { isDeliveryAudienceUnverifiedError } from '../context-scope/delivery-authority.js'
-import { isAuthorityChangedError } from '../context-scope/authority-lease.js'
+import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { deliveryAudienceFailureKind, deliveryFailureAnalytics } from '../context-scope/delivery-failure.js'
 import { cacheInboundImage } from './channel-file-cache.js'
 import { mediaByteLimit, type ChatArchiveLiveMedia } from '../chat-archive/live-media.js'
@@ -1739,19 +1739,59 @@ type ProcessMessageParams = {
   appUrl?: string
 }
 
+function resolveTelegramGroupAudience(params: ProcessMessageParams, workspaceId: string) {
+  return createDeliveryAudienceEnvelopeResolver({ integrationStore: params.integrationStore })({
+    workspaceId, assistantId: params.assistant.id, userId: params.channelUserId,
+    channelType: 'telegram', channelId: params.incoming.channelId, channelIntegrationId: params.integrationId,
+    recipientType: 'group', groupSpeaker: false,
+  })
+}
+
+const unreadableGroupContext = 'This assistant cannot read this group context.'
+
+/** Current-only turns have no native session lease to pin their provider
+ * route. Renew the original bot epoch and exact topic assignment before use. */
+async function telegramInputRouteCurrent(params: ProcessMessageParams): Promise<boolean> {
+  const { providerIdentity, assistant, incoming, integrationId, interactionScope } = params
+  if (providerIdentity && providerIdentity.integrationId !== integrationId) return false
+  const active = await query(`SELECT 1 FROM channel_integrations ci JOIN channels c ON c.id=ci.channel_id
+    WHERE ci.id=$1 AND c.workspace_id=$2 AND c.id=$3 AND ci.channel_type='telegram' AND c.channel_type='telegram'
+      AND ci.status='active' AND c.status='active' AND 'chat'=ANY(c.enabled_capabilities)
+      AND ($4::text IS NULL OR ci.bot_user_id=$4 AND ci.identity_generation=$5)`,
+  [integrationId, assistant.workspaceId, interactionScope.integrationId, providerIdentity?.botId ?? null, providerIdentity?.generation ?? null])
+  return !!active.rows.length
+    && (await resolveTelegramRoutingForSurface(interactionScope.integrationId, incoming.channelId))?.assistantId === assistant.id
+}
+
 /** A paused recorder does not mute an addressed group. Only this verified
  * provider request enters this stateless, tool-free turn; no transcript,
  * archive, event, file, memory or session-state write occurs. */
 async function replyWithoutRecording(params: ProcessMessageParams): Promise<void> {
   const { assistant,incoming,adapter } = params
   if (!assistant.workspaceId) return
-  const current = async () => {
-    const active = await query(`SELECT 1 FROM channel_integrations ci JOIN channels c ON c.id=ci.channel_id
-      JOIN channel_assistants ca ON ca.channel_id=c.id WHERE ci.id=$1 AND ci.status='active'
-      AND c.status='active' AND c.workspace_id=$2 AND ca.assistant_id=$3`, [params.integrationId,assistant.workspaceId,assistant.id])
-    if (!active.rows.length) throw new Error('channel_unavailable')
+  const workspaceId = assistant.workspaceId
+  const resolveAudience = () => resolveTelegramGroupAudience(params, workspaceId)
+  const audience = await resolveAudience()
+  const authoredInput = params.conversationalAnswer || params.workflowCallback ? undefined : incoming
+  const input = audience.allowed ? telegramRoomInput(audience, authoredInput) : null
+  const readable = async (current: typeof audience) => {
+    if (!audience.allowed || !current.allowed || !input || current.source !== audience.source) return false
+    if (input.classification && (!params.providerIdentity || !telegramInputClassificationCurrent(input.classification, current))) return false
+    if (current.source === 'public') return true
+    const live = await findAssistantById(assistant.id)
+    if (!live || live.workspaceId !== assistant.workspaceId) return false
+    const access = await resolveLiveAccessCeilingSystem({ userId: params.channelUserId, assistant: live,
+      workspaceId: live.workspaceId, memberMode: 'assistant', ignoreSessionBinding: true })
+    return await mayReadGroupContext(access, telegramRoomInput(current, authoredInput).ceiling)
+      && await mayReadGroupContext(access, input.ceiling) && await mayReadGroupContext(current.ceiling, input.ceiling)
   }
-  await current()
+  if (!await readable(audience)) {
+    await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
+    return
+  }
+  const current = async () => {
+    if (!await telegramInputRouteCurrent(params) || !await readable(await resolveAudience())) throw new AuthorityChangedError()
+  }
   const plan = await getWorkspacePlan(assistant.workspaceId)
   const budget = await checkUsageBudget(assistant.workspaceId,plan,params.checkCreditBudget)
   if (budget.status === 'blocked') {
@@ -1761,12 +1801,13 @@ async function replyWithoutRecording(params: ProcessMessageParams): Promise<void
   const custom = await params.resolveWorkspaceCustomLlm?.({ workspaceId: assistant.workspaceId,requestedTier: selected.logicalTier,allowDefault: true })
   const provider = custom?.provider ?? params.provider
   let model = custom?.selector ?? selected.servingModel
-  let text = '', toolUse = false
+  let reply = '', toolUse = false
   let usage: TokenUsage | undefined
+  await current()
   for await (const chunk of provider.stream({ model, systemPrompt: 'You are a helpful assistant replying to a group message. Use only the current message and general knowledge. You have no tools, stored history, private memories or connected account access. Group recording is paused.',
     messages: [{ role: 'user',content: incoming.text || 'The message contains an attachment whose contents are unavailable.' }],
     maxTokens: 2048,signal: AbortSignal.timeout(60_000) })) {
-    if (chunk.type === 'text_delta') text += chunk.text
+    if (chunk.type === 'text_delta') reply += chunk.text
     if (chunk.type === 'tool_use_start' || chunk.type === 'message_end' && chunk.stopReason === 'tool_use') toolUse = true
     if (chunk.type === 'message_start') model = chunk.model
     if (chunk.type === 'message_end') usage = chunk.usage
@@ -1778,7 +1819,8 @@ async function replyWithoutRecording(params: ProcessMessageParams): Promise<void
       providerKeySource: custom?.providerKeySource ?? 'platform',actualCostUsd: custom?.providerKeySource === 'user' ? 0 : calculateCost(model,usage) })
   }
   await current()
-  await adapter.sendMessage(incoming.channelId,{ text: !toolUse && text.trim() ? sanitizeDeliveryText(text) : 'I could not produce a reply. Please try again.', format: 'markdown' })
+  await adapter.sendMessage(incoming.channelId,{ text: !toolUse && reply.trim() ? sanitizeDeliveryText(reply) : 'I could not produce a reply. Please try again.', format: 'markdown',
+    telegramDispatch: { assertCurrent: current } })
 }
 
 async function processMessage(params: ProcessMessageParams): Promise<void> {
@@ -1814,17 +1856,44 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     }
   }
   if (incoming.isGroupChat && !recording && !conversationContext) return
+  const groupAudience = (params.groupRoom || conversationContext || recording) && incoming.isGroupChat && assistant.workspaceId
+    ? await resolveTelegramGroupAudience(params, assistant.workspaceId) : null
+  if (groupAudience && !groupAudience.allowed) throw new Error('context_not_available')
+  const groupInput = groupAudience?.allowed
+    ? telegramRoomInput(groupAudience, (conversationContext || recording?.policy.destination === 'personal')
+      && !params.workflowCallback && !params.conversationalAnswer ? incoming : undefined)
+    : undefined
+  if (groupInput && groupAudience?.allowed && !await mayReadGroupContext(groupAudience.ceiling, groupInput.ceiling)) {
+    if (!incoming.captureOnly) await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
+    return
+  }
   if (conversationContext && incoming.captureOnly) {
     await assertTelegramConversationCurrent(conversationContext)
+    if (groupInput?.classification && groupAudience?.allowed) {
+      await admitRoomInputScope(conversationContext, roomInputScope(conversationContext, assistant.workspaceId!, groupAudience.ceiling))
+    }
     await postToChannelRoom({ room: conversationContext, workspaceId: assistant.workspaceId!, senderUserId: channelUserId,
       senderName: incoming.senderDisplay ?? null, text: incoming.text ?? (incoming.mediaType ? `[${incoming.mediaType}]` : ''),
-      channelMessageId: incoming.messageId ?? null, inputScope: roomInputScope(conversationContext,assistant.workspaceId!) })
+      channelMessageId: incoming.messageId ?? null, inputScope: roomInputScope(conversationContext,assistant.workspaceId!, groupInput?.ceiling),
+      inputClassification: groupInput?.classification })
     return
   }
   if (recording) {
     if (incoming.captureOnly) return
     // Addressed attachments can be read for this turn. Their bytes must not
     // enter the legacy workspace-wide intake or file cache below.
+  }
+
+  let groupScope: ChannelMediaScope | undefined
+  if (groupInput && assistant.workspaceId) {
+    const access = await resolveLiveAccessCeilingSystem({ userId: channelUserId, assistant: { ...assistant, compartments: assistant.compartments ?? null },
+      workspaceId: assistant.workspaceId, memberMode: 'assistant', ignoreSessionBinding: true })
+    if (!(await mayReadGroupContext(access, groupInput.ceiling))) {
+      if (!incoming.captureOnly) await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
+      return
+    }
+    groupScope = { sensitivity: groupInput.ceiling.clearance,
+      compartments: groupInput.ceiling.compartments ?? [], projectIds: groupInput.ceiling.projectIds ?? [] }
   }
 
   // Admission must precede brain-intake media side effects, including the hosted audio
@@ -1853,23 +1922,6 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     },
   })
   if (admission?.kind === 'handled' || abortController.signal.aborted) return
-  let groupScope: ChannelMediaScope | undefined
-  if (params.groupRoom && incoming.isGroupChat && assistant.workspaceId) {
-    const audience = await createDeliveryAudienceEnvelopeResolver({ integrationStore: params.integrationStore })({
-      workspaceId: assistant.workspaceId, assistantId: assistant.id, userId: channelUserId,
-      channelType: 'telegram', channelId: incoming.channelId, channelIntegrationId: params.integrationId,
-      recipientType: 'group', groupSpeaker: false,
-    })
-    if (!audience.allowed) throw new Error('context_not_available')
-    const access = await resolveLiveAccessCeilingSystem({ userId: channelUserId, assistant: { ...assistant, compartments: assistant.compartments ?? null },
-      workspaceId: assistant.workspaceId, memberMode: 'assistant', ignoreSessionBinding: true })
-    if (!(await mayReadGroupContext(access, audience.ceiling))) {
-      if (!incoming.captureOnly) await adapter.sendMessage(incoming.channelId, { text: 'This assistant cannot read this group context.' })
-      return
-    }
-    groupScope = { sensitivity: audience.ceiling.clearance,
-      compartments: audience.ceiling.compartments ?? [], projectIds: audience.ceiling.projectIds ?? [] }
-  }
   if (params.recordingIntake && !recording && !conversationContext) {
     await params.recordingIntake()
     return
@@ -2393,6 +2445,15 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     channelIntegrationId: params.integrationId,
     channelIntegrationStore: params.integrationStore,
     telegramProviderIdentity: params.providerIdentity,
+    credentialCurrent: !conversationContext && recording?.policy.destination === 'personal' && groupInput?.classification
+      ? async () => {
+        if (!params.providerIdentity || !await telegramInputRouteCurrent(params)) return false
+        const live = await findAssistantById(assistant.id)
+        if (!live || live.workspaceId !== assistant.workspaceId) return false
+        const access = await resolveLiveAccessCeilingSystem({ userId: channelUserId, assistant: live,
+          workspaceId: live.workspaceId, memberMode: 'assistant', ignoreSessionBinding: true })
+        return mayReadGroupContext(access, groupInput.ceiling)
+      } : undefined,
     initialChatArchiveRecipientCurrent: directRecipientCurrent,
     telegramHistoryRecipientCurrent: directRecipientCurrent,
     groupSpeakerLinkCurrent: incoming.isGroupChat ? speakerLinkCurrent : undefined,

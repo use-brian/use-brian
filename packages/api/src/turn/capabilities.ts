@@ -128,7 +128,7 @@ export function captureCapabilityDiscovery(
       retainInitialReadEvidence(execution, `catalog-grants:${grants}`, async () => {
         if (JSON.stringify([...(await roster.currentCapabilities())].sort()) !== grants) throw new AuthorityChangedError()
       })
-      return { ...result, data: {
+      return { ...result, meta: { ...result.meta, recoveryPreparationOnly: true }, data: {
         matches: result.data,
         ...(roster.archiveAudience ? { audience: roster.archiveAudience } : {}),
         ...(roster.unavailable.length || search && !canSearchIndex ? { coverage: 'Results include the operations listed here. Other operations may be outside the current permissions.' } : {}),

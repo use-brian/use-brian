@@ -299,6 +299,7 @@ function credentialedConnector(provider: string): ConnectorEntry | null {
  * 409 "not connected" at the Picker while working everywhere else.
  */
 const GOOGLE_CONNECTORS = new Set(['gcal', 'gmail', 'gdrive'])
+const MANAGED_DRIVE_CONFIG = { scopeVersion: 2, driveAccessMode: 'picked_files' } as const
 
 function credentialsFor(secret: string, provider: string): ConnectorCredentials {
   return {
@@ -2709,7 +2710,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
       }
       credentials = credentialsFor(secret, provider)
       if (provider === 'gdrive') {
-        configPatch = { scopeVersion: 2, driveAccessMode: 'picked_files' }
+        configPatch = MANAGED_DRIVE_CONFIG
       }
     }
 
@@ -2799,7 +2800,7 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
         // A fresh account's default nickname (createNew only) — the connected
         // email (Google) or workspace name (Notion). Reconnect/primary keep theirs.
         label: body.createNew ? minted.defaultLabel : undefined,
-        configPatch: null,
+        configPatch: provider === 'gdrive' ? MANAGED_DRIVE_CONFIG : null,
         createNew: body.createNew,
         instanceId: body.instanceId,
       })

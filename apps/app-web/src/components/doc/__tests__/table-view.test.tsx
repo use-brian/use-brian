@@ -8,7 +8,7 @@
  * with an editable paragraph.
  */
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
@@ -71,13 +71,14 @@ async function settle() {
 /** The editor behind the most recent `mountTable`, for selection-driven tests. */
 let lastEditor: Editor | null = null;
 
-async function mountTable(): Promise<HTMLElement> {
+async function mountTable(editable = true): Promise<HTMLElement> {
   const host = document.createElement("div");
   document.body.appendChild(host);
 
   function Test() {
     const editor = useEditor({
       immediatelyRender: false,
+      editable,
       extensions: [
         ...browserDocExtensions(),
         createTableTrailingParagraphExtension(),
@@ -113,6 +114,64 @@ async function mountTable(): Promise<HTMLElement> {
 }
 
 describe("[COMP:app-web/doc-table] TableView interaction frame", () => {
+  it("previews a single column and commits its width once across every row", async () => {
+    const host = await mountTable();
+    const editor = lastEditor!;
+    const divider = host.querySelectorAll<HTMLElement>(".doc-table-divider")[1]!;
+    const widths = [100, 160, 120];
+    host.querySelector("tr")!.querySelectorAll("td, th").forEach((cell, column) => {
+      cell.getBoundingClientRect = () => ({ width: widths[column] } as DOMRect);
+    });
+    const original = editor.state.doc;
+    const selection = editor.state.selection;
+
+    await act(async () => {
+      divider.dispatchEvent(pointerEvent("pointerdown", { clientX: 260 }));
+      divider.dispatchEvent(pointerEvent("pointermove", { clientX: 300 }));
+    });
+    expect(editor.state.doc).toBe(original);
+    expect(Array.from(host.querySelectorAll("col"), col => col.style.width))
+      .toEqual(["100px", "200px", "120px"]);
+
+    await act(async () => {
+      divider.dispatchEvent(pointerEvent("pointercancel"));
+    });
+    expect(editor.state.doc).toBe(original);
+    expect(host.querySelector("colgroup")).toBeNull();
+
+    await act(async () => {
+      divider.dispatchEvent(pointerEvent("pointerdown", { clientX: 260 }));
+      divider.dispatchEvent(pointerEvent("pointerup", { clientX: 300 }));
+    });
+    editor.state.doc.firstChild!.forEach(row => {
+      expect(row.content.content.map(cell => cell.attrs.colwidth)).toEqual([[100], [200], [120]]);
+    });
+    expect(editor.state.selection.eq(selection)).toBe(true);
+    expect(editor.state.doc.textContent).toBe(original.textContent);
+  });
+
+  it("leaves a concurrently edited table intact when a stale drag ends", async () => {
+    const host = await mountTable();
+    const editor = lastEditor!;
+    const divider = host.querySelector<HTMLElement>(".doc-table-divider")!;
+    await act(async () => {
+      divider.dispatchEvent(pointerEvent("pointerdown", { clientX: 80 }));
+      editor.commands.insertContentAt(3, "Updated ");
+    });
+    const updated = editor.state.doc;
+    await act(async () => {
+      divider.dispatchEvent(pointerEvent("pointerup", { clientX: 180 }));
+    });
+    expect(editor.state.doc).toBe(updated);
+    expect(host.querySelector("colgroup")).toBeNull();
+  });
+
+  it("offers no resize dividers in a read-only editor", async () => {
+    const host = await mountTable(false);
+    expect(host.querySelector("table")).not.toBeNull();
+    expect(host.querySelector(".doc-table-divider")).toBeNull();
+  });
+
   it("renders edge controls and an editable paragraph after a final table", async () => {
     const host = await mountTable();
     const frame = host.querySelector(".doc-table-frame");
@@ -172,6 +231,32 @@ describe("[COMP:app-web/doc-table] TableView interaction frame", () => {
     expect(document.body.textContent).toContain(en.docPage.table.insertColumnLeft);
   });
 
+  it("follows direct gutter entry across columns and rows without changing the selection", async () => {
+    const host = await mountTable();
+    const frame = host.querySelector(".doc-table-frame")!;
+    const table = frame.querySelector("table")!;
+    const selection = lastEditor!.state.selection;
+    vi.spyOn(table, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 20, 300, 90));
+    for (const [r, row] of Array.from(table.querySelectorAll("tr")).entries()) {
+      vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 20 + r * 30, 300, 30));
+      for (const [c, cell] of Array.from(row.cells).entries()) {
+        vi.spyOn(cell, "getBoundingClientRect").mockReturnValue(new DOMRect(20 + c * 100, 20 + r * 30, 100, 30));
+      }
+    }
+    for (const [axis, x, y, index] of [
+      ["column", 70, 18, 0], ["column", 120, 18, 1],
+      ["row", 18, 35, 0], ["row", 18, 80, 2],
+    ] as const) {
+      await act(async () => {
+        frame.dispatchEvent(pointerEvent("pointermove", { clientX: x, clientY: y }));
+      });
+      const handle = frame.querySelector<HTMLElement>(`[data-table-axis="${axis}"]`);
+      expect(handle?.dataset.tableIndex).toBe(String(index));
+      expect(handle?.closest('[data-active="true"]')).toBeTruthy();
+      expect(lastEditor!.state.selection.eq(selection)).toBe(true);
+    }
+  });
+
   it("executes the row and column append rails", async () => {
     const host = await mountTable();
     const frame = host.querySelector(".doc-table-frame")!;
@@ -223,6 +308,7 @@ describe("[COMP:app-web/doc-table] TableView interaction frame", () => {
         rowHandle.dispatchEvent(pointerEvent("pointerdown"));
         rowSlot.dispatchEvent(pointerEvent("pointermove", { clientY: 12 }));
         rowSlot.dispatchEvent(pointerEvent("pointerup", { clientY: 12 }));
+        rowHandle.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
       });
       await settle();
 
@@ -243,6 +329,11 @@ describe("[COMP:app-web/doc-table] TableView interaction frame", () => {
       await act(async () => {
         columnHandle.dispatchEvent(pointerEvent("pointerdown"));
         columnHandle.dispatchEvent(pointerEvent("pointerup"));
+      });
+      await settle();
+      expect(document.body.querySelector(".doc-table-action-menu")).toBeNull();
+      await act(async () => {
+        columnHandle.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
       });
       await settle();
       expect(document.body.querySelector(`[aria-label="${en.docPage.table.searchActions}"]`))

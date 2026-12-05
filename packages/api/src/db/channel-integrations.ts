@@ -235,6 +235,8 @@ export type DeliveryAudienceBinding = {
   channelId: string
   audienceType: 'individual' | 'group'
   clearance: Sensitivity
+  /** Optional classification for newly received Telegram group text. */
+  inputClearance?: Sensitivity
   compartments: string[]
   projectIds: string[]
   /**
@@ -526,6 +528,8 @@ export type ChannelIntegrationStore = {
     actingUserId: string
     id: string
     config: ChannelIntegrationConfig
+    /** Set by the workspace audience approval operation. Ordinary saves preserve live bindings. */
+    replaceDeliveryAudienceBindings?: true
   }): Promise<ChannelIntegration>
 
   /**
@@ -1138,7 +1142,7 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
         && current.role !== 'admin'
         && (
           trustedGuestAuthorityChanged(current.config ?? {}, params.config)
-          || deliveryAudienceAuthorityChanged(current.config ?? {}, params.config)
+          || params.replaceDeliveryAudienceBindings === true
         )
       ) {
         throw new Error('not authorized: channel authority changes require owner or admin')
@@ -1162,11 +1166,17 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
 
       const result = await queryWithRLS<CiRow>(
         params.actingUserId,
-        `UPDATE channel_integrations
-         SET config = $2, updated_at = now()
-         WHERE id = $1
+        `UPDATE channel_integrations ci
+         SET config = CASE
+           WHEN $3::boolean THEN $2::jsonb
+           WHEN ci.config ? 'deliveryAudienceBindings' THEN
+             jsonb_set($2::jsonb, '{deliveryAudienceBindings}', ci.config->'deliveryAudienceBindings')
+           ELSE $2::jsonb - 'deliveryAudienceBindings' END, updated_at = now()
+         WHERE ci.id = $1 AND (NOT $3::boolean OR EXISTS (
+           SELECT 1 FROM channels c JOIN workspace_members wm ON wm.workspace_id=c.workspace_id
+            WHERE c.id=ci.channel_id AND wm.user_id=$4 AND wm.role IN ('owner','admin')))
          RETURNING ${CI_PUBLIC_COLS}`,
-        [params.id, JSON.stringify(params.config)],
+        [params.id, JSON.stringify(params.config), params.replaceDeliveryAudienceBindings === true, params.actingUserId],
       )
       if (result.rows.length === 0) {
         throw new Error('Integration not found or not authorized')

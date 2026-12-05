@@ -1,5 +1,5 @@
 /** Historical predecessor compatibility for immutable 8296. [COMP:api/migration-execution-sql] */
-import { historicalFunctionExecuteAcl } from './historical-function-acl.js'
+import { historicalFunctionExecuteAcl, taskCreatedAfterLegacyDefault } from './historical-function-acl.js'
 
 export function configuredTaskPublicationExecutionSql(sql: string): string {
   const members = [
@@ -43,7 +43,8 @@ BEGIN
   WHERE oid='public.check_programmatic_publication_commit()'::regprocedure;
  IF task_before.proacl IS NOT DISTINCT FROM ARRAY[owner_grant] AND intake.proacl IS NULL THEN RETURN;END IF;
  IF current_user::regrole::oid<>owner_id OR runtime_id IS NULL OR runtime_id=owner_id
-  OR task_before.proacl IS DISTINCT FROM ${historicalFunctionExecuteAcl('runtime_id', false)}
+  OR (task_before.proacl IS DISTINCT FROM ${historicalFunctionExecuteAcl('runtime_id', false)}
+   AND NOT ${taskCreatedAfterLegacyDefault})
   OR intake.proacl IS DISTINCT FROM ${historicalFunctionExecuteAcl('runtime_id', true)}
   OR NOT EXISTS(SELECT 1 FROM public._migrations WHERE name='81110_legacy_function_execute_privileges.sql')
   OR EXISTS(SELECT 1 FROM pg_default_acl WHERE defaclrole=owner_id AND defaclobjtype='f'
@@ -65,7 +66,9 @@ BEGIN
           OR (t.tgfoid=intake.oid AND t.tgrelid='public.pending_ingest_batches'::regclass
               AND t.tgname='programmatic_batch_commit' AND t.tgtype=17)))<>3
  THEN RAISE EXCEPTION 'configured_task_unverified_historical_source_dependencies';END IF;
- REVOKE EXECUTE ON FUNCTION public.application_recheck_native_task_sources() FROM app_user;
+ IF task_before.proacl IS DISTINCT FROM ARRAY[owner_grant] THEN
+  REVOKE EXECUTE ON FUNCTION public.application_recheck_native_task_sources() FROM app_user;
+ END IF;
  SELECT * INTO STRICT task_after FROM pg_proc WHERE oid=task_before.oid;
  IF to_jsonb(task_before)-'proacl' IS DISTINCT FROM to_jsonb(task_after)-'proacl'
   OR task_after.proacl IS DISTINCT FROM ARRAY[owner_grant]

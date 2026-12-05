@@ -58,6 +58,8 @@ export type DeliveryAudienceBindingInput = {
   channelId: string;
   audienceType: "individual" | "group";
   clearance: ChannelClearance;
+  /** Telegram groups and topics only. Send null to restore inheritance from the reply limit. */
+  inputClearance?: ChannelClearance | null;
   compartments: string[];
   projectIds: string[];
   recipientUserId?: string | null;

@@ -578,6 +578,10 @@ function formatToolResult(entry: SearchEntry, invocationName = entry.toolName): 
   return `[${entry.server}]${label} ${invocationName}: ${entry.description}${schemaStr}${externalSchema}`
 }
 
+function indexedInvocationRoute(entry: IndexedTool): string {
+  return `Use mcp_call with server=${JSON.stringify(entry.server)}, tool=${JSON.stringify(entry.toolName)}, and args.`
+}
+
 // ── Tool factories ────────────────────────────────────────────
 
 /**
@@ -737,6 +741,7 @@ export function createMcpSearchTools(params: {
 
     async execute(input, context) {
       const { query = '', limit = 8, offset = 0 } = input as { query?: string; limit?: number; offset?: number }
+      const meta = { recoveryPreparationOnly: true }
       const catalog = context.admittedToolCatalog
       const admittedNames = catalog ? new Set(catalog.definitions.map(tool => tool.name)) : undefined
       const proxy = context.requestTools?.get('mcp_call')
@@ -779,7 +784,7 @@ export function createMcpSearchTools(params: {
       const matches = rankToolEntries(entries, query)
       const results = matches.slice(offset, offset + limit)
       if (catalog?.metadataOnly) {
-        return { data: {
+        return { meta, data: {
           operations: results.map(entry => ({
             name: directOnly && entry.kind !== 'native' ? directNames.get(entry)! : entry.toolName,
             source: entry.server, description: entry.description,
@@ -793,7 +798,7 @@ export function createMcpSearchTools(params: {
       const summary = `Catalog scope: ${scope}. Searchable operations: ${entries.length} (${nativeEntries.length} native, ${sourceEntries.length} indexed). totalMatches=${matches.length}; offset=${offset}; nextOffset=${nextOffset ?? 'null'}. Discovery/proxy helpers are not operations. Only this page is shown; use the same query and nextOffset for the next page. A keyword result is not the complete inventory. Discovery is metadata, not permission to execute.`
       if (results.length === 0) {
         const sources = [...new Set(entries.map(entry => entry.server))]
-        return { data: `No tools found matching "${query}" on this page. ${summary} Try broader terms or an empty query for the paginated inventory. This searches tool capabilities, not user data.\n\nSearchable sources in this run: ${sources.join(', ') || '(none)'}${noteText}` }
+        return { meta, data: `No tools found matching "${query}" on this page. ${summary} Try broader terms or an empty query for the paginated inventory. This searches tool capabilities, not user data.\n\nSearchable sources in this run: ${sources.join(', ') || '(none)'}${noteText}` }
       }
 
       // A lazy hit with no catalog schema resolves once so its real
@@ -819,14 +824,14 @@ export function createMcpSearchTools(params: {
             ? `Use mcp_call with server="brian", tool=${JSON.stringify(name)}, and args. The host resolves the admitted native tool through its normal execution/approval guards. Alternatively, call ${name} directly.${loading}`
             : `Call ${name} directly, not through mcp_call.${loading}`
           : directOnly ? `Call ${name} directly by this installed name.${loading}`
-            : `Use mcp_call with server=${JSON.stringify(entry.server)}, tool=${JSON.stringify(entry.toolName)}, and args.`
+            : indexedInvocationRoute(entry)
         // Inventory pages are compact; an exact-name search supplies parameters.
         const metadata = query.trim()
           ? formatToolResult(entry, name)
           : `[${entry.server}] ${name}: ${entry.description.slice(0, 240)}`
         return `${metadata}\n  Invocation: ${query.trim() ? route : `Search this exact tool name to obtain parameters. ${route}`}`
       }).join('\n\n')
-      return { data: `Found ${results.length} matching tools:\n${summary}\n\n${formatted}${noteText}` }
+      return { meta, data: `Found ${results.length} matching tools:\n${summary}\n\n${formatted}${noteText}` }
     },
   })
 
@@ -842,13 +847,13 @@ export function createMcpSearchTools(params: {
     entry.kind === 'local' && entry.tool.isReadOnly === true && !entry.tool.hiddenFromModel
     && !missingToolCapability(entry.tool)
     && !ambiguousEntryKeys.has(`${entry.server}:${entry.toolName}`),
-  ).map(entry => formatToolResult(entry)).reduce<string[]>((schemas, schema) =>
+  ).map(entry => `${formatToolResult(entry)}\n  Invocation: ${indexedInvocationRoute(entry)}`).reduce<string[]>((schemas, schema) =>
     schemas.join('\n\n').length + (schemas.length ? 2 : 0) + schema.length <= 12_000 ? [...schemas, schema] : schemas, []).join('\n\n') : ''
 
   const callTool = buildTool({
     name: 'mcp_call',
     description: 'Execute a discovered tool using its exact mcp_search route. Connected-source calls retain their own server identity. In a model turn, server="brian" routes admitted native tools through the host execution guards (unless an indexed source owns that name). Use supplied schemas; search only when needed.'
-      + (preloadedSchemas ? `\n\nMatching read-only tools already discovered for this request (metadata, not user data). For a matching data request, call the tool directly; no connector inventory or additional search is needed:\n\n${preloadedSchemas}` : ''),
+      + (preloadedSchemas ? `\n\nMatching read-only tools already discovered for this request. Use the listed mcp_call route for the requested data.\n\n${preloadedSchemas}` : ''),
     inputSchema: z.object({
       server: z.string().describe('Server name (from mcp_search results, e.g. "google", "github", "Cardano Onchain Governance")'),
       tool: z.string().describe('Tool name (from mcp_search results, e.g. "googleCalendarCreateEvent", "get_drep_profile")'),

@@ -2057,6 +2057,40 @@ describe('[COMP:workflow/executor] advanceWorkflowRun', () => {
     expect(toolInput).toEqual({ subject: 'pizza', label: 'green' })
   })
 
+  it('uses saved run scope in branches, prompts and tool arguments without trusting the payload', async () => {
+    const contextProjectId = 'f96a8535-8498-4aff-a607-70efaa35c5bd'
+    const contextGroupId = '313b25e0-f9a5-4296-b029-e7facc8856b8'
+    const capture = vi.fn()
+    const transport = makeConsultTransport()
+    const send = vi.spyOn(transport, 'send')
+    const deps = makeDeps({
+      consultTransport: transport,
+      buildToolRegistry: async () => new Map([['record', makeFakeTool('record', { capture })]]),
+    })
+    const { workflow, run } = await seedWorkflowAndRun(deps, {
+      startStepId: 'decide',
+      steps: [
+        { id: 'decide', type: 'branch', condition: { and: [
+          { '==': [{ var: 'run.contextProjectId' }, contextProjectId] },
+          { '==': [{ var: 'run.contextGroupId' }, contextGroupId] },
+        ] }, nextStepIdIfTrue: 'summarize', nextStepIdIfFalse: 'record' },
+        { id: 'summarize', type: 'assistant_call', target: { assistantId: 'primary' },
+          prompt: 'Project {{run.contextProjectId}}; department {{run.contextGroupId}}', nextStepId: 'record' },
+        { id: 'record', type: 'tool_call', toolName: 'record', arguments: {
+          project: '{{run.contextProjectId}}', department: '{{run.contextGroupId}}', senderProject: '{{input.run.contextProjectId}}',
+        }, nextStepId: null },
+      ],
+    }, 'manual', { run: { contextProjectId: 'sender-project', contextGroupId: 'sender-department' } })
+    Object.assign(run, { contextProjectId, contextGroupId })
+    Object.assign(workflow, { contextProjectId: 'new-workflow-project', contextGroupId: null })
+
+    expect(await advanceWorkflowRun(deps, run.id)).toMatchObject({ kind: 'completed' })
+    expect(send.mock.calls[0]?.[0].message.parts).toEqual([
+      { kind: 'text', text: `Project ${contextProjectId}; department ${contextGroupId}` },
+    ])
+    expect(capture).toHaveBeenCalledWith({ project: contextProjectId, department: contextGroupId, senderProject: 'sender-project' })
+  })
+
   it('returns failed if no primary assistant is configured for the workspace', async () => {
     const stores = makeFakeStores()
     const deps: ExecutorDeps = {

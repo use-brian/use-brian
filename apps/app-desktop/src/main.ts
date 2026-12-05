@@ -195,7 +195,6 @@ import {
   buildConnectorConnectedPageUrl,
   buildConnectorsReturnPath,
   exchangeAndStore,
-  type ConnectorConnectRequest,
 } from "./desktop-connector-oauth.js";
 import {
   parseAccountStore,
@@ -397,6 +396,7 @@ let authServer: Server | null = null;
 let authServerTimer: ReturnType<typeof setTimeout> | null = null;
 /** The ephemeral `127.0.0.1` server receiving an in-flight connector-connect code. */
 let connectorServer: Server | null = null;
+let connectorAttempt = 0;
 /** Auto-teardown for an abandoned connector-connect loopback server. */
 let connectorServerTimer: ReturnType<typeof setTimeout> | null = null;
 /** A deep link / auth callback delivered before the window exists (macOS cold-start). */
@@ -1069,7 +1069,7 @@ function messageBrian(opts: { forceOpen?: boolean; useBrian?: boolean } = {}): v
  * True when the window already shows `route`. A fragment-only `loadFile`
  * navigates within the document, yet Electron rejects it with ERR_FAILED.
  */
-function desktopChatShowsRoute(win: BrowserWindow, route: string): boolean {
+function windowShowsRoute(win: BrowserWindow, route: string): boolean {
   try {
     const current = new URL(win.webContents.getURL());
     return current.hash.slice(1) === route || current.pathname + current.search === route;
@@ -1083,9 +1083,9 @@ function desktopChatShowsRoute(win: BrowserWindow, route: string): boolean {
  * load before the in-page navigation commits, so a rejected reload waits briefly
  * for that navigation before it counts as failed.
  */
-function desktopChatLands(win: BrowserWindow, route: string, timeoutMs = 1000): Promise<boolean> {
+function windowLandsOnRoute(win: BrowserWindow, route: string, timeoutMs = 1000): Promise<boolean> {
   if (win.isDestroyed()) return Promise.resolve(false);
-  if (desktopChatShowsRoute(win, route)) return Promise.resolve(true);
+  if (windowShowsRoute(win, route)) return Promise.resolve(true);
   const contents = win.webContents;
   return new Promise<boolean>((resolve) => {
     const done = (landed: boolean) => {
@@ -1094,8 +1094,8 @@ function desktopChatLands(win: BrowserWindow, route: string, timeoutMs = 1000): 
       contents.removeListener("did-navigate", check);
       resolve(landed);
     };
-    const check = () => { if (!win.isDestroyed() && desktopChatShowsRoute(win, route)) done(true); };
-    const timer = setTimeout(() => done(!win.isDestroyed() && desktopChatShowsRoute(win, route)), timeoutMs);
+    const check = () => { if (!win.isDestroyed() && windowShowsRoute(win, route)) done(true); };
+    const timer = setTimeout(() => done(!win.isDestroyed() && windowShowsRoute(win, route)), timeoutMs);
     contents.on("did-navigate-in-page", check);
     contents.on("did-navigate", check);
   });
@@ -1128,7 +1128,7 @@ function loadDesktopChat(win: BrowserWindow, route: string, after?: () => void):
     // A rejected reload may still land in place; the load stays in flight
     // (later updates keep deferring) until that is known.
     if (!ok && state.loaded && !win.isDestroyed() && desktopChatLoad === state) {
-      void desktopChatLands(win, requested).then((landed) => finish(landed, error));
+      void windowLandsOnRoute(win, requested).then((landed) => finish(landed, error));
       return;
     }
     finish(ok, error);
@@ -1240,6 +1240,8 @@ async function retireDesktopChatForIdentityChange(transition: ChatWindowIdentity
  * next context; a failed switch keeps the current one.
  */
 function forgetCompanionContext(): void {
+  ++connectorAttempt;
+  closeConnectorServer();
   lastWorkspaceId = null;
   lastAssistantId = null;
   pendingUseBrianPrompt = null;
@@ -3358,112 +3360,107 @@ async function completeSignInImpl(code: string): Promise<void> {
 // API with our OWN session, then navigate the app window to the connectors page.
 // Spec: docs/architecture/features/app-desktop.md → "Connector OAuth".
 
-/**
- * The shell's current access token for API calls: the cookie-jar session in the
- * thin remote shell, or the safeStorage Bearer in bundled mode. Connector OAuth
- * (Google/Notion) is a cloud feature, so in practice this is the jar cookie.
- */
-async function currentConnectorAccessToken(): Promise<string | null> {
-  return targetOperations.run(async () => {
-    const jar = await readJarCookie("access_token");
-    if (jar) return jar;
-    return cfg.bundled ? (readStoredTokens()?.accessToken ?? null) : null;
-
-  });
+/** Use the same identity source that serves the initiating renderer. */
+async function currentConnectorSession() {
+  if (cfg.bundled) {
+    const tokens = readStoredTokens();
+    return { accessToken: tokens?.accessToken, userId: tokens?.user?.id };
+  }
+  const [accessToken, user] = await Promise.all([readJarCookie("access_token"), readJarCookie("user")]);
+  return { accessToken, userId: parseUserCookieValue(user)?.id };
 }
 
-/** Navigate the app window to the connectors page (success or error query). */
 async function navigateToConnectors(
   workspaceId: string,
   opts: { connector?: string; instanceId?: string; error?: string },
 ): Promise<void> {
-  return targetOperations.run(async () => {
-    const win = ensureWindow();
-    await win.webContents.loadURL(`${cfg.appUrl}${buildConnectorsReturnPath(workspaceId, opts)}`);
-    focusWindow(win);
-
-  });
+  const win = ensureWindow();
+  const route = buildConnectorsReturnPath(workspaceId, opts);
+  try {
+    await loadApp(win, { route });
+  } catch (error) {
+    if (!bundledAvailable() || !(await windowLandsOnRoute(win, route))) throw error;
+  }
+  focusWindow(win);
 }
 
-function startConnectorConnect(raw: unknown): void {
-  const req = parseConnectRequest(raw);
+async function startConnectorConnect(raw: unknown): Promise<void> {
+  const target = cfg;
+  const req = parseConnectRequest(raw, target.appOrigin);
   if (!req) {
-    console.warn("[connector-oauth] ignoring malformed connect request");
+    dialog.showErrorBox("Connection failed", "The connector's callback address does not match this deployment.");
     return;
   }
 
   closeConnectorServer();
+  const attempt = ++connectorAttempt;
+  const credential = credentialGeneration;
+  const current = () => attempt === connectorAttempt && target === cfg && credential === credentialGeneration &&
+    !changingTarget && !browserIdentityChanging && !selectingAccount;
+  const initiating = await currentConnectorSession();
+  if (!current()) return;
+  if (!initiating.accessToken) {
+    dialog.showErrorBox("Connection failed", "Please sign in first, then reconnect.");
+    return;
+  }
+
   const nonce = generateConnectorNonce();
-  const server = createServer((r, res) => {
-    // The loopback nonce is the CSRF guard: a stray/forged /cb whose `state`
-    // doesn't match parses to null → 404, server stays open.
+  const server = createServer(async (r, res) => {
     const cb = r.url ? parseLoopbackCallback(r.url, nonce) : null;
-    if (!cb) {
+    if (!cb || server !== connectorServer) {
       res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" });
       res.end("Not found");
       return;
     }
-    res.writeHead(302, {
-      Location: buildConnectorConnectedPageUrl(cfg.appUrl, { error: cb.kind !== "code" }),
-      "Cache-Control": "no-store",
-    });
-    res.end();
+    // Consume the nonce before any asynchronous exchange or store.
     closeConnectorServer();
-    if (cb.kind === "code") void completeConnectorConnect(req, cb.code);
-    else {
-      dialog.showErrorBox("Connection failed", `Connecting ${req.connector} didn't complete (${cb.error}).`);
-      void navigateToConnectors(req.workspaceId, { error: cb.error });
+    const finishBrowser = (error: boolean) => {
+      res.writeHead(302, {
+        Location: buildConnectorConnectedPageUrl(target.appUrl, { error }),
+        "Cache-Control": "no-store",
+      });
+      res.end();
+    };
+    try {
+      await targetOperations.run(async () => {
+        const active = await currentConnectorSession();
+        const sameUser = initiating.userId ? initiating.userId === active.userId : initiating.accessToken === active.accessToken;
+        if (!current() || !active.accessToken || !sameUser) {
+          finishBrowser(true);
+          return;
+        }
+        if (cb.kind !== "code") {
+          finishBrowser(true);
+          dialog.showErrorBox("Connection failed", `Connecting didn't complete (${cb.error}).`);
+          await navigateToConnectors(req.workspaceId, { error: cb.error });
+          return;
+        }
+        const instanceId = await exchangeAndStore(target.apiUrl, active.accessToken, { ...req, code: cb.code }, authenticatedSessionFetch);
+        finishBrowser(false);
+        if (current()) await navigateToConnectors(req.workspaceId, { connector: req.connector, instanceId });
+      });
+    } catch (err) {
+      if (!res.writableEnded) finishBrowser(true);
+      if (current()) dialog.showErrorBox("Connection failed", err instanceof Error ? err.message : String(err));
     }
   });
-  server.on("error", (err) => {
-    // Unlike sign-in, connector OAuth has no `usebrian://` scheme fallback: the
-    // return carries a `code` the scheme handler doesn't route. A bind failure is
-    // rare (ephemeral port); surface it rather than silently fall back to the
-    // broken web-redirect behaviour.
-    console.warn("[connector-oauth] loopback server failed:", err);
+  const failedToStart = () => {
+    if (server !== connectorServer) return;
     closeConnectorServer();
-    dialog.showErrorBox("Connection failed", "Could not start the connection. Please try again.");
-  });
+    if (current()) dialog.showErrorBox("Connection failed", "Could not start the connection. Please try again.");
+  };
+  server.on("error", failedToStart);
   connectorServer = server;
   connectorServerTimer = setTimeout(closeConnectorServer, LOOPBACK_SERVER_TTL_MS);
   server.listen(0, "127.0.0.1", () => {
+    if (server !== connectorServer) return;
     const port = (server.address() as AddressInfo).port;
     const state = buildDesktopConnectorState({
-      connector: req.connector,
-      workspaceId: req.workspaceId,
+      ...req,
       nonce,
       loopback: buildLoopbackRedirectUri(port),
-      createNew: req.createNew,
-      instanceId: req.instanceId,
     });
-    void shell.openExternal(buildConnectorAuthorizeUrl(req.authorizeUrl, state));
-  });
-}
-
-async function completeConnectorConnect(req: ConnectorConnectRequest, code: string): Promise<void> {
-  return targetOperations.run(async () => {
-    closeConnectorServer(); // idempotent — the loopback path already closed it
-    try {
-      const accessToken = await currentConnectorAccessToken();
-      if (!accessToken) {
-        dialog.showErrorBox("Connection failed", "Please sign in first, then reconnect.");
-        return;
-      }
-      const instanceId = await exchangeAndStore(cfg.apiUrl, accessToken, {
-        connector: req.connector,
-        code,
-        redirectUri: req.redirectUri,
-        createNew: req.createNew,
-        instanceId: req.instanceId,
-      });
-      await navigateToConnectors(req.workspaceId, { connector: req.connector, instanceId });
-    } catch (err) {
-      dialog.showErrorBox("Connection failed", err instanceof Error ? err.message : String(err));
-      // Land the user back on the connectors page (clears the row spinner) with the
-      // error surfaced, matching the web callback's error redirect.
-      await navigateToConnectors(req.workspaceId, { error: "store_failed" });
-    }
-
+    void shell.openExternal(buildConnectorAuthorizeUrl(req.authorizeUrl, state)).catch(failedToStart);
   });
 }
 
@@ -4672,7 +4669,12 @@ if (!gotLock) {
   });
   // Connector OAuth (Google / Notion): the connectors page hands us the provider
   // authorize URL; we drive the loopback flow (see startConnectorConnect).
-  ipcMain.on("Use Brian:connect-connector", (_event, req: unknown) => startConnectorConnect(req));
+  ipcMain.on("Use Brian:connect-connector", (event, req: unknown) => {
+    if (changingTarget || browserIdentityChanging || selectingAccount || !trustedTokenSender(event)) return;
+    void targetOperations.run(() => startConnectorConnect(req)).catch(() => {
+      dialog.showErrorBox("Connection failed", "Could not start the connection. Please try again.");
+    });
+  });
   ipcMain.handle("Use Brian:switch-account", (event, accountId: unknown): Promise<SwitchResult> =>
     !changingTarget && isCurrentAccountSender(event.sender.id) && typeof accountId === "string"
       ? switchAccount(accountId)

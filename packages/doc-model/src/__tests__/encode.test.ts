@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import * as Y from 'yjs'
 import { LEGACY_SEED_CLIENT_ID, pageToYDoc, pageToYDocUpdate, snapshotFromUpdate, yDocToSnapshot } from '../encode.js'
-import { canonicalizePage } from '../block-mapping.js'
+import { blocksToPMDoc, canonicalizePage, pmDocToBlocks } from '../block-mapping.js'
 import { ALL_KINDS_PAGE } from './fixtures.js'
 
 describe('[COMP:doc-model/encode] Page ↔ Y.Doc round-trip', () => {
@@ -34,6 +34,19 @@ describe('[COMP:doc-model/encode] Page ↔ Y.Doc round-trip', () => {
     expect(snap.page.blocks.map((b) => b.id)).toEqual(
       ALL_KINDS_PAGE.blocks.map((b) => b.id),
     )
+  })
+
+  it('persists cell widths from the editor through snapshot, CRDT reload and reseed', () => {
+    const doc = blocksToPMDoc(ALL_KINDS_PAGE.blocks.filter((block) => block.kind === 'table'))
+    const table = doc.content[0]!
+    for (const row of table.content!) row.content![1].attrs = { colwidth: [336] }
+    const page = { blocks: pmDocToBlocks(doc) }
+    const restored = snapshotFromUpdate(pageToYDocUpdate(page, 'Sized table')).page
+    expect(restored.blocks[0]).toMatchObject({ columnWidths: [null, 336] })
+    for (const row of blocksToPMDoc(restored.blocks).content[0]!.content!) {
+      expect(row.content![0].attrs?.colwidth).toBeUndefined()
+      expect(row.content![1].attrs?.colwidth).toEqual([336])
+    }
   })
 
   it('round-trips an empty page without throwing', () => {

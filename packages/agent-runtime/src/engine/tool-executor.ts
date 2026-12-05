@@ -287,6 +287,7 @@ export function createToolExecutor(options: ToolExecutorOptions) {
   const deniedTools = options.deniedTools ?? new Set<string>()
   let siblingAbort = new AbortController()
   let hasErrored = false
+  let rejectedUnknownTool = false
   let fatalError: unknown
   let nudgeDetected = false
   // Multi-waiter wake — every state change releases every waiter so each
@@ -332,6 +333,7 @@ export function createToolExecutor(options: ToolExecutorOptions) {
   async function executeTool(t: TrackedTool) {
     const toolDef = options.tools.get(t.name)
     if (!toolDef) {
+      rejectedUnknownTool ||= !toolInputTextProblem(t.input)
       t.result = { type: 'tool_result', toolUseId: t.id, name: t.name, content: `Unknown tool: ${t.name}`, isError: true }
       t.status = 'completed'
       wake()
@@ -1219,6 +1221,11 @@ export function createToolExecutor(options: ToolExecutorOptions) {
      */
     get hadNudge(): boolean {
       return nudgeDetected
+    },
+
+    /** The registry rejected a call before an implementation was selected. */
+    get rejectedUnknownTool(): boolean {
+      return rejectedUnknownTool
     },
 
     get hasError(): boolean {

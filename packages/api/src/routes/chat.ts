@@ -7548,6 +7548,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           candidateTools: !programmatic && !hasExplicitTarget && !reuseGroupInput && !researchMode && classifySession(session).surface === 'chat'
             ? options.tools : new Map(),
           trustedContributions: initialContributions,
+          loadAvailableTools: !programmatic && classifySession(session).surface === 'chat'
+            && !!options.connectorStore && !!options.mcpSettingsStore,
           initialMailboxCapabilities: !programmatic && options.connectorStore && options.mcpSettingsStore
             ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
             : undefined,

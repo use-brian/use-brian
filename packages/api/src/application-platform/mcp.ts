@@ -28,10 +28,10 @@ export async function buildHomeApplicationMcpProfile(req: Request, secret: strin
   return {
     homeAppId: home.homeAppId,
     workspaceId: home.workspaceId,
-    async buildTools() {
+    async authorizeCatalog() {
       const signal = new AbortController(); req.once('aborted', () => signal.abort())
       const execution = await resolveApplicationExecutionContext({ home }, { abortSignal: signal.signal })
-      return buildApplicationMcpTools(service, execution)
+      return () => buildApplicationMcpTools(service, execution)
     },
   }
 }

@@ -19,6 +19,7 @@
  */
 
 import { z } from 'zod'
+import { TABLE_MIN_COLUMN_WIDTH, TABLE_MAX_COLUMN_WIDTH } from '@use-brian/shared'
 import { drawingBlockSchema, type DrawingBlock } from '@use-brian/shared/drawing'
 import { aggregateBindingSchema, type AggregateBinding } from './aggregations.js'
 import { bindingConfigSchema } from './schemas.js'
@@ -434,6 +435,8 @@ export type TableBlock = {
   rows: RichTextContent[][]
   hasHeaderRow?: boolean
   hasHeaderColumn?: boolean
+  /** One CSS pixel width per column; null keeps the column unsized. */
+  columnWidths?: (number | null)[]
 }
 
 export type Block =
@@ -893,12 +896,21 @@ const tableBlockSchema: z.ZodType<TableBlock> = z.object({
     .max(TABLE_MAX_ROWS),
   hasHeaderRow: z.boolean().optional(),
   hasHeaderColumn: z.boolean().optional(),
+  columnWidths: z.array(z.number().int().min(TABLE_MIN_COLUMN_WIDTH).max(TABLE_MAX_COLUMN_WIDTH).nullable())
+    .max(TABLE_MAX_COLS).optional(),
 })
 
 /** Reject a ragged grid (rows of unequal column count). Runs in the union-
  *  level superRefine so `tableBlockSchema` can stay a plain object. */
 function refineTableBlock(block: TableBlock, ctx: z.RefinementCtx): void {
   const width = block.rows[0]?.length ?? 0
+  if (block.columnWidths && block.columnWidths.length !== width) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'columnWidths must have one entry per column',
+      path: ['columnWidths'],
+    })
+  }
   block.rows.forEach((row, r) => {
     if (row.length !== width) {
       ctx.addIssue({

@@ -1,46 +1,52 @@
 /** Shared transport, schema validation and lifecycle for authenticated MCP profiles. [COMP:api/brain-mcp] */
-import { createHash } from 'node:crypto'
 import type { Request, Response } from 'express'
 import { z } from 'zod'
 import { Server } from '@modelcontextprotocol/sdk/server/index.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import { toJsonSchemaCompat } from '@modelcontextprotocol/sdk/server/zod-json-schema-compat.js'
-import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js'
+import { CallToolRequestSchema, ListToolsRequestSchema, McpError, ErrorCode, type ListToolsResult } from '@modelcontextprotocol/sdk/types.js'
+import { catalogRevision, projectMcpTool } from './catalog-projection.js'
 import type { BrainTool } from './tools.js'
 import { actionableInputSchema } from './actionable-input-schema.js'
 
-/** The exact input contract shared by ordinary and compact discovery. */
-export function mcpToolInputSchema(tool: Pick<BrainTool, 'inputSchema'>): Record<string, unknown> {
-    const nativeSchema = tool.inputSchema instanceof z.ZodType ? tool.inputSchema : z.object(tool.inputSchema)
-    // The SDK converter supports nested unions/effects, while McpServer's
-    // discovery silently replaces non-object root schemas with {}. Convert
-    // through an object property so all native constraints survive discovery.
-    const envelope = toJsonSchemaCompat(z.object({ arguments: nativeSchema }), { strictUnions: true, pipeStrategy: 'input' })
-    const nestedSchema = (envelope.properties as Record<string, Record<string, unknown>>).arguments!
-    // Rebase references emitted for reused/recursive native fields when
-    // unwrapping the temporary object. Values and descriptions stay untouched.
-    const inputSchema = JSON.parse(JSON.stringify(nestedSchema, (key, value: unknown) =>
-      key === '$ref' && typeof value === 'string' && value.startsWith('#/properties/arguments')
-        ? `#${value.slice('#/properties/arguments'.length)}` : value,
-    )) as Record<string, unknown>
-    return inputSchema
+export { mcpToolInputSchema } from './catalog-projection.js'
+
+function catalogUnavailable(error: unknown): never {
+  console.error('[brain-mcp] catalog resolution failed:', error)
+  throw new McpError(ErrorCode.InternalError, 'The current tool catalog is unavailable.', { retrySafe: false })
 }
 
 /** Authentication and current operation authority belong to the supplied profile. */
-export async function serveStatelessMcp(req: Request, res: Response, tools: readonly BrainTool[], name = 'use-brian-brain', compactOperationNames?: readonly string[]): Promise<void> {
+export async function serveStatelessMcp(req: Request, res: Response, tools: readonly BrainTool[] | (() => Promise<readonly BrainTool[]>), name = 'use-brian-brain', compactOperationNames?: readonly string[]): Promise<void> {
   const server = new Server({ name, version: '1.0.0' }, { capabilities: { tools: {} } })
-  const catalog = new Map(tools.map(tool => {
-    const nativeSchema = tool.inputSchema instanceof z.ZodType ? tool.inputSchema : z.object(tool.inputSchema)
-    return [tool.name, { tool, validator: actionableInputSchema(nativeSchema, tool.name), inputSchema: mcpToolInputSchema(tool) }] as const
-  }))
-  if (catalog.size !== tools.length) throw new Error('Duplicate MCP operation registration')
-  const compact = req.query.catalog === 'compact' && compactOperationNames?.every(name => catalog.has(name))
-  const advertised = [...catalog.values()].filter(({ tool }) => !compact || compactOperationNames!.includes(tool.name)).sort((a, b) => a.tool.name.localeCompare(b.tool.name)).map(({ tool, inputSchema }) => ({
-    name: tool.name, description: tool.description, inputSchema: { ...inputSchema, type: 'object' as const },
-  }))
-  const revision = createHash('sha256').update(JSON.stringify(advertised)).digest('hex')
+  async function currentCatalog() {
+    try {
+      const current = typeof tools === 'function' ? await tools() : tools
+      const catalog = new Map(current.map(tool => [tool.name, tool]))
+      if (catalog.size !== current.length) throw new Error('Duplicate MCP operation registration')
+      return catalog
+    } catch (error) {
+      return catalogUnavailable(error)
+    }
+  }
   const pageSize = 100
   server.setRequestHandler(ListToolsRequestSchema, async request => {
+    const catalog = await currentCatalog()
+    let advertised: ListToolsResult['tools']
+    let revision: string | undefined
+    try {
+      const compact = req.query.catalog === 'compact' && compactOperationNames?.every(name => catalog.has(name))
+        ? compactOperationNames : undefined
+      const displayed = [...catalog.values()].filter(tool => !compact || compact.includes(tool.name))
+      const fingerprints: string[][] = []
+      advertised = displayed.sort((a, b) => a.name.localeCompare(b.name)).map(tool => {
+        const { inputSchema, digest } = projectMcpTool(tool)
+        fingerprints.push([tool.name, tool.description, digest])
+        return { name: tool.name, description: tool.description, inputSchema }
+      })
+      revision = advertised.length > pageSize ? catalogRevision(['tools/list', fingerprints], advertised) : undefined
+    } catch (error) {
+      return catalogUnavailable(error)
+    }
     const cursor = request.params?.cursor
     const match = cursor?.match(/^([a-f0-9]{64}):([1-9][0-9]*)$/)
     const offset = match ? Number(match[2]) : 0
@@ -52,10 +58,10 @@ export async function serveStatelessMcp(req: Request, res: Response, tools: read
       ...(offset + pageSize < advertised.length ? { nextCursor: `${revision}:${offset + pageSize}` } : {}) }
   })
   server.setRequestHandler(CallToolRequestSchema, async request => {
-    const operation = catalog.get(request.params.name)
+    const operation = (await currentCatalog()).get(request.params.name)
     if (!operation) return { isError: true, content: [{ type: 'text', text: 'This operation is not available to this connection.' }] }
     const args = request.params.arguments ?? {}
-    const validation = await operation.validator.safeParseAsync(args)
+    const validation = await actionableInputSchema(operation.inputSchema, operation.name).safeParseAsync(args)
     if (!validation.success) return { isError: true, content: [{ type: 'text', text: validation.error.message }] }
     // Native execution owns transforms/defaults. Passing the parsed value
     // would apply transforms twice and could silently change the effect.
@@ -63,7 +69,7 @@ export async function serveStatelessMcp(req: Request, res: Response, tools: read
     if (operationId !== undefined && !z.string().uuid().safeParse(operationId).success) {
       return { isError: true, content: [{ type: 'text', text: 'usebrian.ai/operation-id must be a UUID.' }] }
     }
-    return operation.tool.handler(args, operationId === undefined ? undefined : { operationId: operationId as string })
+    return operation.handler(args, operationId === undefined ? undefined : { operationId: operationId as string })
   })
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
   res.once('close', () => { void transport.close(); void server.close() })

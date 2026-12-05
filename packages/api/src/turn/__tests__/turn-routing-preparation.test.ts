@@ -22,6 +22,7 @@ import type {
 } from '@use-brian/core/workers/turn-routing.js'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { routePreparedTurn, routingCapabilities } from '../capabilities.js'
+import { routeAttendedTurn } from '../../routes/attended-turn-routing.js'
 
 const USAGE = { inputTokens: 10, outputTokens: 2 }
 const LONG = 'Compare pricing of three project tools for a ten person team in detail'
@@ -79,6 +80,28 @@ const FIXED: Array<{ turn: string; facts: WebRoutingFacts | ChannelRoutingFacts;
 ]
 
 describe('[COMP:api/turn-kernel] turn routing over the prepared roster', () => {
+  it.each([
+    { isolatedAudience: true, lanes: ['topic_classify'] },
+    { isolatedAudience: false, lanes: ['research_classify', 'topic_classify', 'split_classify'] },
+  ])('blocks changed projected history before classifier I/O (isolated=$isolatedAudience)', async ({ isolatedAudience, lanes }) => {
+    const stream = vi.fn(async function* () { throw new Error('The classifier received withheld history') })
+    const createSession = vi.fn(() => { throw new Error('A provider session opened for withheld history') })
+    const attempted: string[] = []
+    const assertCurrent = vi.fn(async () => { throw new Error('Projected history was held') })
+    await expect(routeAttendedTurn({
+      facts: channel({ isolatedAudience }), message: LONG,
+      legacy: { history: [{ role: 'user', content: [{ type: 'text', text: 'Earlier group message' }], topicLabel: null }],
+        assertCurrent, topicText: LONG, replyToText: null, research: 'classify' },
+      provider: { name: 'fixture', models: ['fixture'], stream, createSession }, model: 'fixture', runId: 'projected-room',
+      split: { concurrent: 'preflight', late: 'preflight' }, signal: new AbortController().signal,
+      attribution: { modelTier: 'standard' }, recordUsage: async () => {},
+      measure: async (counter, run) => { attempted.push(counter); return run() },
+    })).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(attempted.sort()).toEqual([...lanes].sort())
+    expect(assertCurrent).toHaveBeenCalled()
+    expect(stream).not.toHaveBeenCalled()
+    expect(createSession).not.toHaveBeenCalled()
+  })
   it.each(FIXED)('$turn: $before classifier call(s) before, $after after', async ({ facts, message, verdict, before, after, split }) => {
     const { result, invoked, records } = await route(facts, message, verdict)
     expect(result.modelCalls).toBe(after)

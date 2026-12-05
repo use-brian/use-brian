@@ -51,6 +51,7 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 
 import { useState, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Check, Download, FolderOpen, Pencil, Upload, X } from "lucide-react";
 import { authFetch } from "@/lib/auth-fetch";
 import { BrowseDirectory } from "./browse-directory";
@@ -96,6 +97,7 @@ import { resolveAutoExpose, type AutoExposeArm } from "@/lib/connector-auto-expo
 import { buildConnectorState, parseConnectorAuthorizationContinuation } from "@/lib/connector-oauth-state";
 import { armConnectorOauthState } from "@/lib/oauth-state-cookie";
 import { desktopBridge } from "@/lib/desktop-auth-source";
+import { docPublicUrl } from "@/lib/doc-public-url";
 import {
   buildMsGraphAuthorizeUrl,
   shouldCollectWorkspaceMsGraphApp,
@@ -146,7 +148,17 @@ const OAUTH_SCOPES_WITH_EMAIL: Record<string, string[]> = Object.fromEntries(
  * are wired; Fathom is intentionally absent (its store path is unwired), so on
  * desktop it falls through to the normal web redirect like the web app.
  */
-const DESKTOP_OAUTH_CONNECTORS = new Set(["gcal", "gmail", "gdrive", "notion"]);
+const DESKTOP_OAUTH_CONNECTORS = new Set(["gcal", "gmail", "gdrive", "gdrive-byo", "notion"]);
+
+/** Use the same public callback for registration, provider consent, and exchange. */
+function connectorRedirectUri(callback: "google-connector" | "notion"): string | null {
+  if (typeof window === "undefined") return null;
+  const uri = docPublicUrl(`/api/auth/callback/${callback}`);
+  const hasDesktopHandoff = !!desktopBridge()?.connectConnector;
+  if (window.location.protocol === "file:" && !hasDesktopHandoff) return null;
+  if (hasDesktopHandoff && !uri?.startsWith("https://")) return null;
+  return uri;
+}
 
 /**
  * First-party workspace primitives (Workspace Files / Office / Computer Use).
@@ -1088,10 +1100,11 @@ function ConnectorsList() {
   const tc = t.settings.connectors;
   const { activeId, active } = useWorkspaces();
   const workspaceId = activeId ?? "";
-  const currentSetupContinuation = () =>
-    typeof window === "undefined"
-      ? undefined
-      : parseConnectorAuthorizationContinuation(window.location.search);
+  const pathname = usePathname();
+  const router = useRouter();
+  const search = useSearchParams().toString();
+  const currentSetupContinuation = () => parseConnectorAuthorizationContinuation(search);
+  const googleRedirectUri = connectorRedirectUri("google-connector");
   // The list paints from the surface cache (instant-navigation contract):
   // a revisit renders last-known rows on the first frame and revalidates
   // behind them; `loading` is true only when nothing is cached.
@@ -1301,6 +1314,7 @@ function ConnectorsList() {
   const [gdriveProjectNumber, setGdriveProjectNumber] = useState("");
   const [gdrivePickerApiKey, setGdrivePickerApiKey] = useState("");
   const [gdriveConnectError, setGdriveConnectError] = useState<string | null>(null);
+  const gdriveSetupError = googleRedirectUri ? gdriveConnectError : tc.gdriveConnect.errDesktopCallback;
   const [gdriveConnectOpts, setGdriveConnectOpts] = useState<{ addAnother?: boolean; instanceId?: string } | null>(null);
 
   // "Add another account" state — provider slug whose add-another form is open,
@@ -1531,7 +1545,7 @@ function ConnectorsList() {
   const [autoTriggered, setAutoTriggered] = useState(false);
   useEffect(() => {
     if (loading || autoTriggered || connectors.length === 0) return;
-    const sp = new URLSearchParams(window.location.search);
+    const sp = new URLSearchParams(search);
     const target = sp.get("connect");
     if (!target) return;
     const c = connectors.find((x) => x.id === target);
@@ -1545,12 +1559,11 @@ function ConnectorsList() {
     setDetailOpen(true);
     if (!c.connected && !isBuiltinPrimitive(c)) handleConnect(c);
     setAutoTriggered(true);
-    const url = new URL(window.location.href);
-    url.searchParams.delete("connect");
-    window.history.replaceState({}, "", url.toString());
+    sp.delete("connect");
+    router.replace(sp.size ? `${pathname}?${sp}` : pathname, { scroll: false });
     // handleConnect identity is stable enough for this one-shot effect.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loading, connectors, autoTriggered]);
+  }, [loading, connectors, autoTriggered, pathname, router, search]);
 
   // ── Arm the post-connect nudge from `?connected=<slug>` ─────────
   //
@@ -1561,18 +1574,18 @@ function ConnectorsList() {
   // instance, expand its row, and strip the params so a refresh / bfcache
   // restore can't re-fire it.
   useEffect(() => {
-    const sp = new URLSearchParams(window.location.search);
+    const sp = new URLSearchParams(search);
     const connectedSlug = sp.get("connected");
     if (!connectedSlug) return;
+    void refreshConnectors();
     const instanceId = sp.get("instance") ?? undefined;
     setJustConnected({ slug: connectedSlug, instanceId });
     setSelected(instanceId ?? connectedSlug);
     setDetailOpen(true);
-    const url = new URL(window.location.href);
-    url.searchParams.delete("connected");
-    url.searchParams.delete("instance");
-    window.history.replaceState({}, "", url.toString());
-  }, []);
+    sp.delete("connected");
+    sp.delete("instance");
+    router.replace(sp.size ? `${pathname}?${sp}` : pathname, { scroll: false });
+  }, [pathname, refreshConnectors, router, search]);
 
   // ── Auto-expose a just-connected connector to the active workspace ──
   useEffect(() => {
@@ -1676,6 +1689,7 @@ function ConnectorsList() {
       createNew: !!args.opts?.addAnother,
       instanceId: args.opts?.instanceId,
     });
+    setConnecting(null);
     return true;
   }
 
@@ -1685,9 +1699,13 @@ function ConnectorsList() {
     clientId: string;
     scopes: string[];
     opts?: { addAnother?: boolean; instanceId?: string } | null;
-    desktop?: boolean;
   }) {
-    const redirectUri = `${window.location.origin}/api/auth/callback/google-connector`;
+    const redirectUri = googleRedirectUri;
+    if (!redirectUri) {
+      setGdriveError(tc.gdriveConnect.errDesktopCallback);
+      setConnecting(null);
+      return;
+    }
     const sp = new URLSearchParams({
       client_id: input.clientId,
       redirect_uri: redirectUri,
@@ -1697,9 +1715,8 @@ function ConnectorsList() {
       prompt: "consent",
     });
     if (
-      input.desktop &&
       startConnectorOAuthOnDesktop({
-        connector: input.connector,
+        connector: input.stateConnector ?? input.connector,
         authorizeBase: "https://accounts.google.com/o/oauth2/v2/auth",
         params: sp,
         redirectUri,
@@ -1814,7 +1831,12 @@ function ConnectorsList() {
     // redirect back to this workspace-scoped route. `armConnectorOauthState`
     // mints a CSRF nonce into `state` + a companion cookie the callback checks.
     if (id === "notion") {
-      const redirectUri = `${window.location.origin}/api/auth/callback/notion`;
+      const redirectUri = connectorRedirectUri("notion");
+      if (!redirectUri) {
+        setGdriveError(tc.gdriveConnect.errDesktopCallback);
+        setConnecting(null);
+        return;
+      }
       const sp = new URLSearchParams({
         client_id: NOTION_CLIENT_ID,
         redirect_uri: redirectUri,
@@ -1927,7 +1949,6 @@ function ConnectorsList() {
         clientId: GOOGLE_CLIENT_ID,
         scopes,
         opts,
-        desktop: true,
       });
       return;
     }
@@ -2159,7 +2180,6 @@ function ConnectorsList() {
       clientId: GOOGLE_CLIENT_ID,
       scopes: OAUTH_SCOPES_WITH_EMAIL.gdrive ?? [],
       opts: gdriveConnectOpts,
-      desktop: true,
     });
   }
 
@@ -2168,7 +2188,7 @@ function ConnectorsList() {
     const clientSecret = gdriveAppSecret.trim();
     const projectNumber = gdriveProjectNumber.trim();
     const pickerApiKey = gdrivePickerApiKey.trim();
-    if (!clientId || !clientSecret || !projectNumber || !pickerApiKey) return;
+    if (!googleRedirectUri || !clientId || !clientSecret || !projectNumber || !pickerApiKey) return;
     const rid = rowId(c);
     setConnecting(rid);
     setGdriveConnectError(null);
@@ -4671,6 +4691,7 @@ function ConnectorsList() {
                         <div className="grid gap-2 sm:grid-cols-2">
                           <button
                             type="button"
+                            disabled={!googleRedirectUri}
                             onClick={startManagedGDriveConnect}
                             className="rounded-lg border border-border bg-background px-3 py-3 text-left transition-colors hover:border-primary/40 hover:bg-muted/50"
                           >
@@ -4686,7 +4707,7 @@ function ConnectorsList() {
                             <span className="mt-1 block text-[11px] leading-relaxed text-muted-foreground">{tc.gdriveConnect.byoDesc}</span>
                           </button>
                         </div>
-                        {gdriveConnectError && <p className="text-xs text-destructive">{gdriveConnectError}</p>}
+                        {gdriveSetupError && <p role="alert" className="text-xs text-destructive">{gdriveSetupError}</p>}
                         <button
                           type="button"
                           onClick={closeGDriveConnect}
@@ -4715,7 +4736,7 @@ function ConnectorsList() {
                           <li>
                             {tc.gdriveConnect.stepRedirect}{" "}
                             <code className="break-all rounded bg-muted px-1 py-0.5 text-foreground">
-                              {typeof window === "undefined" ? "" : `${window.location.origin}/api/auth/callback/google-connector`}
+                              {googleRedirectUri}
                             </code>
                           </li>
                           <li>{tc.gdriveConnect.stepPickerKey}</li>
@@ -4759,7 +4780,7 @@ function ConnectorsList() {
                           autoComplete="off"
                           className="w-full rounded-lg border border-border bg-background px-3 py-2 text-[16px] md:text-sm focus:outline-none focus:ring-2 focus:ring-primary/30"
                         />
-                        {gdriveConnectError && <p className="text-xs text-destructive">{gdriveConnectError}</p>}
+                        {gdriveSetupError && <p role="alert" className="text-xs text-destructive">{gdriveSetupError}</p>}
                         <div className="flex flex-wrap gap-2">
                           <button
                             type="button"
@@ -4772,6 +4793,7 @@ function ConnectorsList() {
                             type="button"
                             onClick={() => void saveGDriveByoApp(sel)}
                             disabled={
+                              !googleRedirectUri ||
                               !gdriveAppId.trim() ||
                               !gdriveAppSecret.trim() ||
                               !gdriveProjectNumber.trim() ||

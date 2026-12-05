@@ -62,6 +62,14 @@ describe('[COMP:views/blocks] Phase 2.5 rich block kinds', () => {
       expect(blockSchema.parse(validTable)).toEqual(validTable)
     })
 
+    it('accepts one bounded pixel width or null per column', () => {
+      const sized = { ...validTable, columnWidths: [null, 256] }
+      expect(blockSchema.parse(sized)).toEqual(sized)
+      for (const columnWidths of [[80], [256, 79], [256, 2001], [256, 120.5], [256, '80']]) {
+        expect(blockSchema.safeParse({ ...validTable, columnWidths }).success).toBe(false)
+      }
+    })
+
     it('rejects a ragged table (unequal column counts)', () => {
       expect(
         blockSchema.safeParse({

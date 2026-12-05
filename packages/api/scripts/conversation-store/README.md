@@ -275,11 +275,16 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (845 entries, `8369_department_owner_edge_cascade.sql`).
+head (847 entries, `8371_verified_login_mailbox.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8369 classification successor; it never adopts
+roster through the registered 8371 classification successor; it never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
+
+Migration 8371 excludes transient OAuth grants and verified mailbox evidence from transfer.
+
+Migration 8370 authenticates the participant-addition signal and all five bindings
+of the admission authority trigger function.
 
 Migration 8369 authenticates the owner-edge guard and its trigger binding.
 The guard permits a workspace deletion to cascade in either foreign-key order.

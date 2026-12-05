@@ -396,6 +396,64 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     expect(scripted.captured[0].sends).toHaveLength(1)
   })
 
+  it.each(['action interrupted', 'availability answered'] as const)(
+    'keeps catalog metadata available for the ordinary answer and out of recovery: %s',
+    async outcome => {
+      const interrupted = outcome === 'action interrupted'
+      const catalog = 'discoverAvailableTools'
+      const scripted = capturingProvider(
+        interrupted ? [catalog, 'readChatHistory'] : [catalog],
+        undefined, 'tool_use',
+        ['{"query":"calendar"}', '{"need":"missing_tool","target":"Update a calendar event"}'],
+      )
+      const recovery = vi.fn(async function* (): AsyncGenerator<StreamChunk> {
+        yield { type: 'text_delta', text: 'The fictional event was updated.' }
+        yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }
+      })
+      scripted.provider.stream = recovery
+      const f = await fixture({ lane: 'channel', provider: scripted.provider })
+      await f.owner.prepareBackgroundModel({ configuredDefault: true })
+      const update = buildTool({
+        name: 'updateCalendarEvent', description: 'Update a calendar event',
+        inputSchema: z.object({}), isReadOnly: false, execute: vi.fn(async () => ({ data: 'Updated' })),
+      })
+      const failure = new Error('Fictional history capture timed out.')
+      const discover = vi.fn(async () => { throw failure })
+      const userText = interrupted ? 'Update the calendar event from earlier.' : 'Can you update calendar events?'
+      await f.owner.prepareRun({
+        systemPrompt: 'Initial', messages: [{ role: 'user', content: userText }],
+        candidateTools: new Map(), contextDiscovery: discover,
+        capabilityDiscovery: async () => ({
+          tools: new Map([[update.name, update]]), activeCapabilities: new Set(), unavailable: [],
+          currentCapabilities: async () => [],
+        }),
+        telegramHistory: { source: { kind: 'unavailable' }, window: { beforeSequence: 1, includeUnaddressedDialogue: true }, bindSelection() {} },
+      })
+      const pendingAssistantTurns: Array<{ content: ContentBlock[]; toolResults: ContentBlock[] }> = []
+      const run = f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter', onEvent(event) {
+        if (event.type === 'assistant_turn') pendingAssistantTurns.push({ content: event.response.content, toolResults: event.toolResults })
+      } } })
+      if (interrupted) {
+        await expect(run).rejects.toBe(failure)
+        const recordUsage = vi.fn(async () => {})
+        await expect(f.owner.recoverInteractiveReply({
+          reason: 'failed', pendingAssistantTurns, userText, channelType: 'telegram',
+          authorizeDestination: async () => {}, recordUsage,
+        })).resolves.toBeNull()
+        expect(discover).toHaveBeenCalledOnce()
+        expect(recordUsage).not.toHaveBeenCalled()
+      } else {
+        await expect(run).resolves.toMatchObject({ selection: { kind: 'text' } })
+        expect(discover).not.toHaveBeenCalled()
+      }
+      expect(pendingAssistantTurns[0]?.toolResults).toContainEqual(expect.objectContaining({
+        name: catalog, content: expect.stringContaining(update.name),
+      }))
+      expect(update.execute).not.toHaveBeenCalled()
+      expect(recovery).not.toHaveBeenCalled()
+    },
+  )
+
   it.each([
     { need: 'missing_tool' },
     { need: 'attachment', target: ' ' },
@@ -709,6 +767,54 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
     expect(toolNames(scripted.captured[1])).toEqual(['delegateRead'])
     expect(seen).toHaveBeenCalledExactlyOnceWith(['workerRead'])
+  })
+
+  it.each(['loadAvailableTools', 'listExhibits'])('prepares the web tool catalog once after %s, without replaying the operation', async name => {
+    const scripted = capturingProvider([name], undefined, 'end_turn')
+    const f = await fixture({ provider: scripted.provider })
+    const messages: Message[] = [{ role: 'user', content: 'How many exhibits are still open?' }]
+    const execute = vi.fn()
+    const operation = buildTool({ ...readToolDefinition('listExhibits', 'exhibits'), execute })
+    const discover = vi.fn(async () => ({ systemPrompt: 'Permitted tools', messages,
+      candidateTools: new Map([[operation.name, operation]]) }))
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages, candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: discover })
+    const result = await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
+    expect(result.finalText).toBe('Fictional prepared answer.')
+    expect(discover).toHaveBeenCalledOnce()
+    expect(execute).not.toHaveBeenCalled()
+    expect(toolNames(scripted.captured[0])).toContain('loadAvailableTools')
+    expect(toolNames(scripted.captured[1])).toEqual(['listExhibits'])
+    expect(sent(scripted.captured[1])).toMatchObject([messages[0],
+      { role: 'assistant', content: [{ type: 'tool_use', id: 'fixture-call', name }] },
+      { role: 'user', content: [{ type: 'tool_result', toolUseId: 'fixture-call', name,
+        ...(name === 'listExhibits' ? { isError: true } : {}) }] }])
+  })
+
+  it.each([
+    { reason: 'malformed arguments', args: '{', maxToolCalls: 8, maxTurns: 3 },
+    { reason: 'exhausted tool budget', args: '{}', maxToolCalls: 1, maxTurns: 3 },
+    { reason: 'last model round', args: '{}', maxToolCalls: 8, maxTurns: 1 },
+  ])('does not prepare after a missing operation with $reason', async ({ args, maxToolCalls, maxTurns }) => {
+    const scripted = capturingProvider(['listExhibits'], undefined, 'tool_use', [args])
+    const f = await fixture({ provider: scripted.provider })
+    const discover = vi.fn()
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'Count the exhibits.' }],
+      candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: discover })
+    await f.owner.run({ loop: { ...owned(f.context), maxToolCalls, maxTurns }, sink: { kind: 'sse' } })
+    expect(discover).not.toHaveBeenCalled()
+  })
+
+  it('keeps an installed tool failure in the original frame even if its result says unknown tool', async () => {
+    const scripted = capturingProvider(['publicFixtureRead'])
+    const f = await fixture({ provider: scripted.provider })
+    const read = buildPublicCurrentTurnRead({ ...readToolDefinition('publicFixtureRead', 'reader'),
+      execute: async () => ({ isError: true, data: 'Unknown tool: fictionalOperation' }) })
+    const discover = vi.fn()
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'Read the public index.' }],
+      candidateTools: new Map([[read.name, read]]), loadAvailableTools: true, contextDiscovery: discover })
+    await f.owner.run({ loop: owned(f.context), sink: { kind: 'sse' } })
+    expect(discover).not.toHaveBeenCalled()
+    expect(scripted.captured).toHaveLength(1)
   })
 
   it('preserves the previous error receipt if the model requests context on a later round', async () => {

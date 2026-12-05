@@ -24,6 +24,7 @@
  */
 
 import { normalizeRichTextNodes } from '@use-brian/core/views/blocks.js'
+import { tableColumnWidth } from '@use-brian/shared'
 import type {
   Block,
   Page,
@@ -270,6 +271,7 @@ function deriveHeaderFlags(grid: boolean[][]): {
  *  (`prosemirror-tables` rejects ragged tables). */
 function tableToNode(block: TableBlock): PMNode {
   const width = block.rows.reduce((m, row) => Math.max(m, row.length), 0)
+  const columnWidths = block.columnWidths?.map(tableColumnWidth)
   return {
     type: 'table',
     attrs: { blockId: block.id },
@@ -280,14 +282,14 @@ function tableToNode(block: TableBlock): PMNode {
           (block.hasHeaderRow && r === 0) || (block.hasHeaderColumn && c === 0)
             ? 'tableHeader'
             : 'tableCell',
+        ...(columnWidths?.[c] ? { attrs: { colwidth: [columnWidths[c]] } } : {}),
         content: richTextToContent(row[c]),
       })),
     })),
   }
 }
 
-/** `table` PM node → `TableBlock`, recovering the header flags from the cell
- *  node types. */
+/** Recover header flags from cell types and saved widths from native cell attrs. */
 function tableNodeToBlock(node: PMNode, id: string): Block {
   const rowNodes = node.content ?? []
   const grid = rowNodes.map((rowNode) =>
@@ -296,7 +298,18 @@ function tableNodeToBlock(node: PMNode, id: string): Block {
   const rows = rowNodes.map((rowNode) =>
     (rowNode.content ?? []).map((cell) => contentToRichText(cell.content)),
   )
-  return { kind: 'table', id, rows, ...deriveHeaderFlags(grid) } as Block
+  const columnWidths = (rowNodes[0]?.content ?? []).map((_cell, column) => {
+    for (const row of rowNodes) {
+      const widths = row.content?.[column]?.attrs?.colwidth
+      const width = Array.isArray(widths) ? tableColumnWidth(widths[0]) : null
+      if (width !== null) return width
+    }
+    return null
+  })
+  return {
+    kind: 'table', id, rows, ...deriveHeaderFlags(grid),
+    ...(columnWidths.some((width) => width !== null) ? { columnWidths } : {}),
+  }
 }
 
 /** Map a single non-list block to its ProseMirror node. */
@@ -675,31 +688,8 @@ export function canonicalizeBlock(block: Block): Block {
       if (typeof indent === 'number' && indent > 0) o.indent = Math.floor(indent)
       return o as Block
     }
-    case 'table': {
-      // Pad to a rectangular grid, normalize each cell's rich text, and
-      // re-derive the header flags from the SAME grid `tableToNode` builds —
-      // so `pmDocToBlocks(blocksToPMDoc(b))` equals this by construction.
-      const width = block.rows.reduce((m, row) => Math.max(m, row.length), 0)
-      const grid = block.rows.map((row, r) =>
-        Array.from(
-          { length: width },
-          (_unused, c) =>
-            (!!block.hasHeaderRow && r === 0) ||
-            (!!block.hasHeaderColumn && c === 0),
-        ),
-      )
-      const rows = block.rows.map((row) =>
-        Array.from({ length: width }, (_unused, c) =>
-          contentToRichText(richTextToContent(row[c])),
-        ),
-      )
-      return {
-        kind: 'table',
-        id: block.id,
-        rows,
-        ...deriveHeaderFlags(grid),
-      } as Block
-    }
+    case 'table':
+      return tableNodeToBlock(tableToNode(block), block.id)
     default:
       // embeds: lossless, JSON round-trip clone.
       return JSON.parse(JSON.stringify(block)) as Block

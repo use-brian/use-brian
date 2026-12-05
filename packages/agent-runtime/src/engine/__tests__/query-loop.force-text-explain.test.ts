@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest'
+import { createTurnOutputCollector } from '../turn-output.js'
 import { NOOP_TURN_LEDGER } from '../turn-ledger.js'
 import { z } from 'zod'
 import type {
@@ -15,7 +16,6 @@ import {
   queryLoop,
   FALLBACK_REPLY,
   MAX_TURNS_FALLBACK_REPLY,
-  TOOL_BUDGET_FALLBACK_REPLY,
   TOOL_FAILURE_FALLBACK_REPLY,
   type QueryEvent,
 } from '../query-loop.js'
@@ -133,6 +133,11 @@ const textChunks = (text: string): StreamChunk[] => [
 const envelope = (message: string): StreamChunk[] => textChunks(JSON.stringify({ message }))
 const EXPLANATION =
   'I checked the Example Foundry records but could not verify a specific account manager from the available sources.'
+const PARTIAL = {
+  progress: 'The records list two possible contacts.',
+  remaining: 'This is still a work in progress. I need to verify which contact owns the account.',
+}
+const PARTIAL_REPLY = [PARTIAL.progress, PARTIAL.remaining].join('\n\n')
 const PRIVATE_SYSTEM_MARKER = 'PRIVATE_RUNTIME_CONTEXT_DO_NOT_EXPOSE'
 
 async function runLoop(provider: LLMProvider, stateless = false, workflowRunId?: string): Promise<QueryEvent[]> {
@@ -152,7 +157,7 @@ async function runLoop(provider: LLMProvider, stateless = false, workflowRunId?:
     model: 'mock-model',
     systemPrompt: PRIVATE_SYSTEM_MARKER,
     messages: conversation,
-    tools: new Map([['echo', echoTool]]),
+    tools: new Map([['echo', echoTool], ['notionSearch', { ...echoTool, name: 'notionSearch' }]]),
     context: { ...baseContext, workflowRunId },
     maxTurns: 10,
     maxToolCalls: 2,
@@ -183,13 +188,13 @@ describe('[COMP:engine/query-loop] Isolated terminal finalization', () => {
   it('ends the main session and finalizes from bounded evidence in one fresh no-tools request', async () => {
     const { provider, sessionCalls, streamCalls } = scriptedProvider({
       sessionScripts: [toolUseChunks('t1'), toolUseChunks('t2')],
-      finalizerScript: envelope(EXPLANATION),
+      finalizerScript: textChunks(JSON.stringify(PARTIAL)),
     })
 
     const events = await runLoop(provider)
 
-    expect(finalText(events)).toBe(EXPLANATION)
-    expect(streamedText(events)).toBe(EXPLANATION)
+    expect(finalText(events)).toBe(PARTIAL_REPLY)
+    expect(streamedText(events)).toBe(PARTIAL_REPLY)
     expect(sessionCalls).toHaveLength(2)
     expect(streamCalls).toHaveLength(1)
     // The abnormal exit is stamped on the event, not only inside the
@@ -198,7 +203,7 @@ describe('[COMP:engine/query-loop] Isolated terminal finalization', () => {
     const complete = events.find((event) => event.type === 'turn_complete')
     expect(complete?.type === 'turn_complete' && complete.terminalStop).toEqual({ code: 'tool_budget_exhausted' })
     // And the finalizer is told what the code means: it must not claim completion.
-    expect(streamCalls[0].systemPrompt).toContain('did NOT finish')
+    expect(streamCalls[0].systemPrompt).toContain('still a work in progress')
 
     const request = streamCalls[0]
     expect(request.tools).toBeUndefined()
@@ -209,8 +214,8 @@ describe('[COMP:engine/query-loop] Isolated terminal finalization', () => {
     expect(request.responseFormat).toBe('json')
     expect(request.responseSchema).toEqual({
       type: 'object',
-      properties: { message: { type: 'string' } },
-      required: ['message'],
+      properties: { progress: { type: 'string' }, remaining: { type: 'string' } },
+      required: ['progress', 'remaining'],
       additionalProperties: false,
     })
 
@@ -251,13 +256,13 @@ describe('[COMP:engine/query-loop] Isolated terminal finalization', () => {
     ].join('\n')
     const { provider, sessionCalls, streamCalls } = scriptedProvider({
       sessionScripts: [toolUseChunks('t1'), toolUseChunks('t2')],
-      finalizerScript: envelope(leaked),
+      finalizerScript: textChunks(JSON.stringify({ ...PARTIAL, remaining: leaked })),
     })
 
     const events = await runLoop(provider)
 
-    expect(finalText(events)).toBe(TOOL_BUDGET_FALLBACK_REPLY)
-    expect(streamedText(events)).toBe(TOOL_BUDGET_FALLBACK_REPLY)
+    expect(finalText(events)).toContain('Work in progress. I received partial results')
+    expect(streamedText(events)).toBe(finalText(events))
     expect(streamedText(events)).not.toContain('[User Context]')
     expect(streamedText(events)).not.toContain('[Response]')
     expect(sessionCalls).toHaveLength(2)
@@ -268,12 +273,12 @@ describe('[COMP:engine/query-loop] Isolated terminal finalization', () => {
     const { provider, sessionCalls, streamCalls } = scriptedProvider({
       sessionScripts: [],
       statelessScripts: [toolUseChunks('t1'), toolUseChunks('t2')],
-      finalizerScript: envelope(EXPLANATION),
+      finalizerScript: textChunks(JSON.stringify(PARTIAL)),
     })
 
     const events = await runLoop(provider, true)
 
-    expect(finalText(events)).toBe(EXPLANATION)
+    expect(finalText(events)).toBe(PARTIAL_REPLY)
     expect(sessionCalls).toHaveLength(0)
     expect(streamCalls).toHaveLength(3)
     expect(streamCalls.slice(0, 2).every((request) => (request.tools?.length ?? 0) > 0)).toBe(true)
@@ -446,26 +451,41 @@ describe('[COMP:engine/query-loop] Isolated terminal finalization', () => {
     expect(finalText(events)).toBe(EXPLANATION)
   })
 
-  it('fails closed when the JSON envelope has extra fields', async () => {
+  it.each([
+    { ...PARTIAL, debug: 'private' },
+    { progress: PARTIAL.progress },
+    { ...PARTIAL, remaining: '\u200b' },
+  ])('requires two visible progress paragraphs before delivery', async candidate => {
     const { provider } = scriptedProvider({
       sessionScripts: [toolUseChunks('t1'), toolUseChunks('t2')],
-      finalizerScript: textChunks(JSON.stringify({ message: EXPLANATION, debug: 'private' })),
+      finalizerScript: textChunks(JSON.stringify(candidate)),
     })
 
     const events = await runLoop(provider)
 
-    expect(finalText(events)).toBe(TOOL_BUDGET_FALLBACK_REPLY)
-    expect(streamedText(events)).toBe(TOOL_BUDGET_FALLBACK_REPLY)
+    expect(finalText(events)).toContain('Work in progress. I received partial results')
+    expect(streamedText(events)).toBe(finalText(events))
   })
 
-  it.each([undefined, 'workflow-run'])('gives workflow settings advice only to an originating workflow (%s)', async (workflowRunId) => {
+  it.each([undefined, 'workflow-run'])('delivers the confirmed activity when synthesis fails (%s)', async (workflowRunId) => {
     const { provider } = scriptedProvider({
-      sessionScripts: [toolUseChunks('t1'), toolUseChunks('t2')],
+      sessionScripts: [
+        toolUseChunks('t1', 'PRIVATE_RESULT').map(chunk =>
+          chunk.type === 'tool_use_start' ? { ...chunk, name: 'notionSearch' } : chunk),
+        toolUseChunks('t2'),
+      ],
       finalizerError: new Error('unavailable'),
     })
-    const reply = finalText(await runLoop(provider, false, workflowRunId))
-    expect(reply).toContain('tool-call limit')
-    expect(reply.includes('maxToolCalls')).toBe(Boolean(workflowRunId))
+    const events = await runLoop(provider, false, workflowRunId)
+    const reply = finalText(events)
+    expect(reply).toContain('Work in progress')
+    expect(reply).toContain('Searching Notion')
+    expect(reply).toContain('still need to verify')
+    expect(reply).not.toMatch(/PRIVATE_RESULT|echo|maxToolCalls|Research mode/)
+    const collector = createTurnOutputCollector({ format: 'channel' })
+    for (const event of events) collector.observe(event)
+    expect(collector.select()).toEqual({ kind: 'text', text: reply })
+    expect(streamedText(events)).toBe(reply)
   })
 
   it('fails closed when the fresh provider request throws', async () => {
@@ -476,8 +496,8 @@ describe('[COMP:engine/query-loop] Isolated terminal finalization', () => {
 
     const events = await runLoop(provider)
 
-    expect(finalText(events)).toBe(TOOL_BUDGET_FALLBACK_REPLY)
-    expect(streamedText(events)).toBe(TOOL_BUDGET_FALLBACK_REPLY)
+    expect(finalText(events)).toContain('Work in progress. I received partial results')
+    expect(streamedText(events)).toBe(finalText(events))
     expect(sessionCalls).toHaveLength(2)
     expect(streamCalls).toHaveLength(1)
   })

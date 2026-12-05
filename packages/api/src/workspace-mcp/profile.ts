@@ -70,42 +70,38 @@ export function createWorkspaceMcpProfile(deps: {
   }
   const runs = deps.runNativeTurn ? createWorkspaceMcpRuns({ run: deps.runNativeTurn, restore, approvalsStore: deps.approvalsStore,
     prepareApproval: approvals?.prepareRun }) : undefined
-  const profile = {
-    runWorker: runs,
-    respondToApproval: approvals?.respond,
-    executeOperation: (invocation: Parameters<typeof executeWorkspaceMcpOperation>[0]) => workspaceContextControlNames.has(invocation.name) || runs && workspaceRunControlNames.has(invocation.name)
-      ? invocation.execute() : executeWorkspaceMcpOperation({ ...invocation,
-      prepare: approvals ? (contextId, operationId) => approvals.prepare(invocation.context, contextId, operationId) : undefined }),
-    async prepareContext(base: ToolContext, consent: WorkspaceMcpConsent, handle?: unknown): Promise<ToolContext> {
-      const original = base.executionContext
-      if (!original || original.identity.kind !== 'programmatic' || !['brain_key', 'assistant_key', 'oauth_token'].includes(original.identity.principal.kind) || !base.workspaceId) throw new Error('workspace_mcp_authority_required')
-      await original.security.authority.assertCurrent()
-      const assistant = await findAssistantById(base.assistantId)
-      if (!assistant || assistant.id !== consent.assistantId || assistant.workspaceId !== base.workspaceId) throw new Error('workspace_mcp_assistant_unavailable')
-      const selection = handle === undefined ? undefined : await readWorkspaceMcpSelection(base, handle)
-      if (selection && (consent.contextGroupId && selection.context_group_id !== consent.contextGroupId
-        || consent.contextProjectId && selection.context_project_id !== consent.contextProjectId)) throw new Error('workspace_mcp_context_unavailable')
-      let selectedScope = { activeGroupId: base.activeGroupId ?? null, activeProjectId: base.activeProjectId ?? null,
-        writeCompartments: original.security.writeDefaults.compartments, clearance: original.security.access.clearance }
-      if (selection) {
-        const selected = await resolveExecutionContextSystem({ userId: base.userId, workspaceId: base.workspaceId, assistant,
-          key: { contextGroupId: selection.context_group_id, contextProjectId: selection.context_project_id },
-          identity: original.identity, ownership: original.ownership, attribution: original.attribution,
-          lifecycle: { ...original.lifecycle, sessionPersisted: false }, maximumAccess: original.security.ceiling,
-          sharedAudience: true, credentialCurrent: async () => { try { await original.security.authority.assertCurrent(); return true } catch { return false } },
-        })
-        selectedScope = { ...selected.turnScope, clearance: selected.executionContext.security.access.clearance }
-        if ((selectedScope.activeGroupId ?? null) !== selection.context_group_id || (selectedScope.activeProjectId ?? null) !== selection.context_project_id) throw new Error('workspace_mcp_context_unavailable')
-      }
+  async function authorizeContext(base: ToolContext, consent: WorkspaceMcpConsent, handle?: unknown) {
+    const original = base.executionContext
+    if (!original || original.identity.kind !== 'programmatic' || !['brain_key', 'assistant_key', 'oauth_token'].includes(original.identity.principal.kind) || !base.workspaceId) throw new Error('workspace_mcp_authority_required')
+    await original.security.authority.assertCurrent()
+    const assistant = await findAssistantById(base.assistantId)
+    if (!assistant || assistant.id !== consent.assistantId || assistant.workspaceId !== base.workspaceId) throw new Error('workspace_mcp_assistant_unavailable')
+    const selection = handle === undefined ? undefined : await readWorkspaceMcpSelection(base, handle)
+    if (selection && (consent.contextGroupId && selection.context_group_id !== consent.contextGroupId
+      || consent.contextProjectId && selection.context_project_id !== consent.contextProjectId)) throw new Error('workspace_mcp_context_unavailable')
+    let selectedScope = { activeGroupId: base.activeGroupId ?? null, activeProjectId: base.activeProjectId ?? null,
+      writeCompartments: original.security.writeDefaults.compartments, clearance: original.security.access.clearance }
+    if (selection) {
+      const selected = await resolveExecutionContextSystem({ userId: base.userId, workspaceId: base.workspaceId, assistant,
+        key: { contextGroupId: selection.context_group_id, contextProjectId: selection.context_project_id },
+        identity: original.identity, ownership: original.ownership, attribution: original.attribution,
+        lifecycle: { ...original.lifecycle, sessionPersisted: false }, maximumAccess: original.security.ceiling,
+        sharedAudience: true, credentialCurrent: async () => { try { await original.security.authority.assertCurrent(); return true } catch { return false } },
+      })
+      selectedScope = { ...selected.turnScope, clearance: selected.executionContext.security.access.clearance }
+      if ((selectedScope.activeGroupId ?? null) !== selection.context_group_id || (selectedScope.activeProjectId ?? null) !== selection.context_project_id) throw new Error('workspace_mcp_context_unavailable')
+    }
+    const principal = original.identity.principal
+    const workspaceId = base.workspaceId
+    return async (purpose: 'discovery' | 'invocation' = 'invocation'): Promise<ToolContext> => {
       const session = await findOrCreateWorkspaceMcpSession({ assistantId: assistant.id, userId: base.userId,
-        workspaceId: base.workspaceId, channelType: base.channelType,
-        channelId: `workspace-mcp:${original.identity.principal.kind}:${original.identity.principal.credentialId}${selection ? `:${selection.selection_id}` : ''}`,
-        visibility: 'workspace', effectiveClearance: selectedScope.clearance,
+        workspaceId, channelType: base.channelType,
+        effectiveClearance: selectedScope.clearance,
         contextGroupId: selectedScope.activeGroupId ?? null, contextProjectId: selectedScope.activeProjectId ?? null,
         contextCompartments: selectedScope.writeCompartments,
-      }, { kind: original.identity.principal.kind as 'brain_key' | 'assistant_key' | 'oauth_token', id: original.identity.principal.credentialId, selectionId: selection?.selection_id })
+      }, { kind: principal.kind as 'brain_key' | 'assistant_key' | 'oauth_token', id: principal.credentialId, selectionId: selection?.selection_id }, purpose)
       const { executionContext, turnScope } = await resolveExecutionContextSystem({
-        userId: base.userId, workspaceId: base.workspaceId, assistant, session, sessionAuthority: session,
+        userId: base.userId, workspaceId, assistant, session, sessionAuthority: session,
         identity: original.identity, ownership: original.ownership, attribution: original.attribution,
         lifecycle: { ...original.lifecycle, sessionId: session.id, sessionPersisted: true,
           channelId: session.channelId, channelType: session.channelType },
@@ -119,6 +115,18 @@ export function createWorkspaceMcpProfile(deps: {
         sessionId: session.id, sessionPersisted: true, activeGroupId: turnScope.activeGroupId, activeProjectId: turnScope.activeProjectId }
       bindWorkspaceCredentialDelegation(executionContext, await captureWorkspaceMcpDelegation(prepared))
       return prepared
+    }
+  }
+  const profile = {
+    runWorker: runs,
+    respondToApproval: approvals?.respond,
+    executeOperation: (invocation: Parameters<typeof executeWorkspaceMcpOperation>[0]) => workspaceContextControlNames.has(invocation.name) || runs && workspaceRunControlNames.has(invocation.name)
+      ? invocation.execute() : executeWorkspaceMcpOperation({ ...invocation,
+      prepare: approvals ? (contextId, operationId) => approvals.prepare(invocation.context, contextId, operationId) : undefined }),
+    authorizeContext,
+    async prepareContext(base: ToolContext, consent: WorkspaceMcpConsent, handle?: unknown, purpose: 'discovery' | 'invocation' = 'invocation') {
+      const prepare = await authorizeContext(base, consent, handle)
+      return prepare(purpose)
     },
     toolsFor: async (context: ToolContext, consent?: WorkspaceMcpConsent) => (await compose(context, consent)).tools,
     async issue(input: IssueInput): Promise<WorkspaceMcpConsent> {

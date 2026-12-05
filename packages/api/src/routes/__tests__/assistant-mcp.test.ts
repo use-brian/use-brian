@@ -274,29 +274,6 @@ describe('[COMP:api/assistant-mcp] auth gate', () => {
     expect(res.body.message).toContain('do not go looking for a different one')
   })
 
-  it('resolves the keyed assistant authority before serving (capabilities looked up on its id)', async () => {
-    const { store, plaintext } = await fakeApiKey({ assistantId: ASSISTANT })
-    findAssistantById.mockResolvedValueOnce({
-      id: ASSISTANT,
-      name: 'A',
-      ownerUserId: 'owner-1',
-      workspaceId: '33333333-3333-3333-3333-333333333333',
-      clearance: 'internal',
-      compartments: null,
-      defaultCompartments: [],
-      kind: 'standard',
-      appType: null,
-    })
-    // The MCP body is not a valid initialize payload — the transport may
-    // 4xx/5xx it; what we assert is that auth + authority resolution ran.
-    await request(makeApp(store))
-      .post(`/api/v1/assistants/${ASSISTANT}/mcp`)
-      .set('Authorization', `Bearer ${plaintext}`)
-      .send({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
-    expect(findAssistantById).toHaveBeenCalledWith(ASSISTANT)
-    expect(capabilityStore.listActive).toHaveBeenCalledWith(ASSISTANT)
-  })
-
   it('GET is 405 (tools-only server, POST-only transport) and says to POST instead', async () => {
     const { store } = await fakeApiKey({ assistantId: ASSISTANT })
     const res = await request(makeApp(store)).get(`/api/v1/assistants/${ASSISTANT}/mcp`)

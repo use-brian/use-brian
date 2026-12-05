@@ -74,7 +74,7 @@ describe('[COMP:api/auth-sessions] auth session store', () => {
       { deviceLabel: 'Browser', userAgent: null, ipAddress: null },
     )).resolves.toBeNull()
     expect(query.mock.calls[1]?.[0]).toContain('auth_version = $5')
-    expect(query.mock.calls[1]?.[1]).toEqual([USER_ID, 'Browser', null, null, 0])
+    expect(query.mock.calls[1]?.[1]).toEqual([USER_ID, 'Browser', null, null, 0, null])
   })
 
   it('revokes one session only inside its owning account', async () => {

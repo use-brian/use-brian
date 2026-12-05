@@ -5,6 +5,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 // @ts-expect-error The disposable fixture is a repository-local JS utility.
 import { assertLocalFixture } from '../../../../../scripts/crm/local-fixture.mjs'
 import { connectActingAs, createOwnedScratchDatabase } from '../../__tests__/fixtures/bootstrap-role.js'
+import { createDbContextScopeStore } from '../context-scope-store.js'
 
 /** Applies the open migration files in runner order (one name-sorted sequence,
  * as `scripts/migration-order.ts`) up to and including `last`. */
@@ -151,6 +152,46 @@ describe('workspace access modes M1 PostgreSQL foundation', () => {
     }
     await denied(`INSERT INTO workspace_group_compartment_grants(group_id,compartment_key) VALUES($1,$2)`,[local,`team:${other}`],/access_mode_default_package_widened/)
     await denied(`DELETE FROM workspace_access_policies WHERE workspace_id=$1`,[a.w],/access_policy_delete_forbidden/)
+  })
+
+  it('[COMP:api/context-scope-store] signals a new Project participant without downgrading role changes or removals', async () => {
+    const { w, owner } = await workspace()
+    const member = await user()
+    await query("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'member')", [w, member])
+    const { id: project } = await row(`INSERT INTO workspace_projects(workspace_id,name,normalized_name,created_by)
+      VALUES($1,'Signal test','signal test',$2) RETURNING id`, [w, owner])
+    await query('COMMIT')
+    const listener = new pg.Client({ connectionString: process.env.DATABASE_URL })
+    const events: unknown[] = []
+    listener.on('notification', ({ payload }) => {
+      if (!payload) return
+      const event = JSON.parse(payload)
+      if (event.workspaceId === w && event.primitive === 'workspace_config') events.push(event)
+    })
+    const revision = async () => Number((await row('SELECT revision FROM workspace_access_policies WHERE workspace_id=$1', [w])).revision)
+    const initialRevision = await revision()
+    const generic = { workspaceId: w, primitive: 'workspace_config', action: 'update' }
+    const store = createDbContextScopeStore()
+    await listener.connect()
+    try {
+      await listener.query('LISTEN brain_events')
+      await store.setProjectMember(owner, project, member, 'member')
+      await expect.poll(() => [...events]).toEqual([{ ...generic, change: 'project_member_added' }])
+      expect(await revision()).toBe(initialRevision + 1)
+      events.length = 0
+      await store.setProjectMember(owner, project, member, 'lead')
+      await expect.poll(() => [...events]).toEqual([generic])
+      expect(await revision()).toBe(initialRevision + 3) // BEFORE INSERT and BEFORE UPDATE.
+      events.length = 0
+      await store.setProjectMember(owner, project, member, null)
+      await expect.poll(() => [...events]).toEqual([generic])
+      expect(await revision()).toBe(initialRevision + 4)
+    } finally {
+      await listener.end()
+      await query('DELETE FROM workspaces WHERE id=$1', [w])
+      await query('DELETE FROM users WHERE id=ANY($1::uuid[])', [[owner, member]])
+      await query('BEGIN')
+    }
   })
 
   it('audits and notifies a mode change while revision-only membership writes emit no mode audit', async () => {
