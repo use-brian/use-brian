@@ -396,6 +396,64 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     expect(scripted.captured[0].sends).toHaveLength(1)
   })
 
+  it.each(['action interrupted', 'availability answered'] as const)(
+    'keeps catalog metadata available for the ordinary answer and out of recovery: %s',
+    async outcome => {
+      const interrupted = outcome === 'action interrupted'
+      const catalog = 'discoverAvailableTools'
+      const scripted = capturingProvider(
+        interrupted ? [catalog, 'readChatHistory'] : [catalog],
+        undefined, 'tool_use',
+        ['{"query":"calendar"}', '{"need":"missing_tool","target":"Update a calendar event"}'],
+      )
+      const recovery = vi.fn(async function* (): AsyncGenerator<StreamChunk> {
+        yield { type: 'text_delta', text: 'The fictional event was updated.' }
+        yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }
+      })
+      scripted.provider.stream = recovery
+      const f = await fixture({ lane: 'channel', provider: scripted.provider })
+      await f.owner.prepareBackgroundModel({ configuredDefault: true })
+      const update = buildTool({
+        name: 'updateCalendarEvent', description: 'Update a calendar event',
+        inputSchema: z.object({}), isReadOnly: false, execute: vi.fn(async () => ({ data: 'Updated' })),
+      })
+      const failure = new Error('Fictional history capture timed out.')
+      const discover = vi.fn(async () => { throw failure })
+      const userText = interrupted ? 'Update the calendar event from earlier.' : 'Can you update calendar events?'
+      await f.owner.prepareRun({
+        systemPrompt: 'Initial', messages: [{ role: 'user', content: userText }],
+        candidateTools: new Map(), contextDiscovery: discover,
+        capabilityDiscovery: async () => ({
+          tools: new Map([[update.name, update]]), activeCapabilities: new Set(), unavailable: [],
+          currentCapabilities: async () => [],
+        }),
+        telegramHistory: { source: { kind: 'unavailable' }, window: { beforeSequence: 1, includeUnaddressedDialogue: true }, bindSelection() {} },
+      })
+      const pendingAssistantTurns: Array<{ content: ContentBlock[]; toolResults: ContentBlock[] }> = []
+      const run = f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter', onEvent(event) {
+        if (event.type === 'assistant_turn') pendingAssistantTurns.push({ content: event.response.content, toolResults: event.toolResults })
+      } } })
+      if (interrupted) {
+        await expect(run).rejects.toBe(failure)
+        const recordUsage = vi.fn(async () => {})
+        await expect(f.owner.recoverInteractiveReply({
+          reason: 'failed', pendingAssistantTurns, userText, channelType: 'telegram',
+          authorizeDestination: async () => {}, recordUsage,
+        })).resolves.toBeNull()
+        expect(discover).toHaveBeenCalledOnce()
+        expect(recordUsage).not.toHaveBeenCalled()
+      } else {
+        await expect(run).resolves.toMatchObject({ selection: { kind: 'text' } })
+        expect(discover).not.toHaveBeenCalled()
+      }
+      expect(pendingAssistantTurns[0]?.toolResults).toContainEqual(expect.objectContaining({
+        name: catalog, content: expect.stringContaining(update.name),
+      }))
+      expect(update.execute).not.toHaveBeenCalled()
+      expect(recovery).not.toHaveBeenCalled()
+    },
+  )
+
   it.each([
     { need: 'missing_tool' },
     { need: 'attachment', target: ' ' },

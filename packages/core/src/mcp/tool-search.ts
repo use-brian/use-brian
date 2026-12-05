@@ -741,6 +741,7 @@ export function createMcpSearchTools(params: {
 
     async execute(input, context) {
       const { query = '', limit = 8, offset = 0 } = input as { query?: string; limit?: number; offset?: number }
+      const meta = { recoveryPreparationOnly: true }
       const catalog = context.admittedToolCatalog
       const admittedNames = catalog ? new Set(catalog.definitions.map(tool => tool.name)) : undefined
       const proxy = context.requestTools?.get('mcp_call')
@@ -783,7 +784,7 @@ export function createMcpSearchTools(params: {
       const matches = rankToolEntries(entries, query)
       const results = matches.slice(offset, offset + limit)
       if (catalog?.metadataOnly) {
-        return { data: {
+        return { meta, data: {
           operations: results.map(entry => ({
             name: directOnly && entry.kind !== 'native' ? directNames.get(entry)! : entry.toolName,
             source: entry.server, description: entry.description,
@@ -797,7 +798,7 @@ export function createMcpSearchTools(params: {
       const summary = `Catalog scope: ${scope}. Searchable operations: ${entries.length} (${nativeEntries.length} native, ${sourceEntries.length} indexed). totalMatches=${matches.length}; offset=${offset}; nextOffset=${nextOffset ?? 'null'}. Discovery/proxy helpers are not operations. Only this page is shown; use the same query and nextOffset for the next page. A keyword result is not the complete inventory. Discovery is metadata, not permission to execute.`
       if (results.length === 0) {
         const sources = [...new Set(entries.map(entry => entry.server))]
-        return { data: `No tools found matching "${query}" on this page. ${summary} Try broader terms or an empty query for the paginated inventory. This searches tool capabilities, not user data.\n\nSearchable sources in this run: ${sources.join(', ') || '(none)'}${noteText}` }
+        return { meta, data: `No tools found matching "${query}" on this page. ${summary} Try broader terms or an empty query for the paginated inventory. This searches tool capabilities, not user data.\n\nSearchable sources in this run: ${sources.join(', ') || '(none)'}${noteText}` }
       }
 
       // A lazy hit with no catalog schema resolves once so its real
@@ -830,7 +831,7 @@ export function createMcpSearchTools(params: {
           : `[${entry.server}] ${name}: ${entry.description.slice(0, 240)}`
         return `${metadata}\n  Invocation: ${query.trim() ? route : `Search this exact tool name to obtain parameters. ${route}`}`
       }).join('\n\n')
-      return { data: `Found ${results.length} matching tools:\n${summary}\n\n${formatted}${noteText}` }
+      return { meta, data: `Found ${results.length} matching tools:\n${summary}\n\n${formatted}${noteText}` }
     },
   })
 
