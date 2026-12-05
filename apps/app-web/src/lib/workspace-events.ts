@@ -124,6 +124,7 @@ type WorkspacePrimitive =
 export type WorkspaceChangePayload = {
   workspaceId: string;
   primitive: WorkspacePrimitive;
+  change?: WorkspaceIdentityRefreshDetail["change"];
   rowId?: string;
   action: "create" | "update" | "delete";
 };
@@ -248,6 +249,7 @@ export function routeWorkspaceChange(
           event: WORKSPACE_IDENTITY_REFRESH_EVENT,
           detail: {
             workspaceId: payload.workspaceId,
+            ...(payload.action === "update" && payload.change === "project_member_added" && { change: payload.change }),
           } satisfies WorkspaceIdentityRefreshDetail,
         },
       ];
@@ -350,7 +352,12 @@ export function createRefreshFolder(opts: {
         // A real change folded into the window must not be downgraded to a
         // catch-up by a later catch-up: listeners purge only on the former.
         const keepReal = slot.pending !== null && slot.pending.detail.catchUp !== true && dispatch.detail.catchUp === true;
-        if (!keepReal) {
+        // A participant addition cannot narrow a pending general access change.
+        const keepGeneral = dispatch.event === WORKSPACE_IDENTITY_REFRESH_EVENT
+          && dispatch.detail.change === "project_member_added"
+          && slot.pending !== null && slot.pending.detail.catchUp !== true
+          && slot.pending.detail.change !== "project_member_added";
+        if (!keepReal && !keepGeneral) {
           // A later unrelated update must not hide a source/access-affecting
           // primitive in the same folded burst. Mixed signals stay conservative.
           const mixedBrain = dispatch.event === BRAIN_REFRESH_EVENT && slot.pending !== null

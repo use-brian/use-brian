@@ -350,21 +350,40 @@ export function TableView(props: NodeViewProps) {
       return;
     }
     if (openMenu || dragRef.current) return;
-    const cell = cellFromEvent(event);
+    let cell = cellFromEvent(event);
+    let gutter: TableAxis | null = null;
     if (!cell) {
-      const target = event.target instanceof Element ? event.target : null;
-      if (!target?.closest(".doc-table-column-handle-slot, .doc-table-row-handle-slot")) {
-        setHotAxis(null);
+      // The exposed frame padding receives direct entry and travel between
+      // slots. Read the grid geometry so resize controls cannot mask a cell.
+      if (event.target !== frameRef.current || isCoarsePointer()) return;
+      const table = tableRef.current;
+      if (!table) return;
+      const rect = table.getBoundingClientRect();
+      const { clientX: x, clientY: y } = event;
+      if (y < rect.top && x >= rect.left && x < rect.right) {
+        gutter = "column";
+        cell = Array.from(table.querySelector("tr")?.cells ?? []).find((candidate) => {
+          const { left, right } = candidate.getBoundingClientRect();
+          return x >= left && x < right;
+        }) ?? null;
+      } else if (x < rect.left && y >= rect.top && y < rect.bottom) {
+        gutter = "row";
+        const row = Array.from(table.querySelectorAll("tr")).find((candidate) => {
+          const { top, bottom } = candidate.getBoundingClientRect();
+          return y >= top && y < bottom;
+        });
+        cell = row?.cells[0] ?? null;
       }
-      return;
+      if (!cell) {
+        setHotAxis(null);
+        return;
+      }
     }
     const handles = targetFromCell(cell);
     if (!handles) return;
-    setRowHandle(handles.row);
-    setColumnHandle(handles.column);
-    // Cell hover paints only the restrained boundary cue. The actual grip is
-    // promoted when the pointer enters that cue's slot.
-    setHotAxis(null);
+    setRowHandle(gutter === "column" ? null : handles.row);
+    setColumnHandle(gutter === "row" ? null : handles.column);
+    setHotAxis(gutter);
   };
 
   const dismissHandles = () => {
@@ -431,12 +450,12 @@ export function TableView(props: NodeViewProps) {
   };
 
   const setMenu = (axis: TableAxis, open: boolean, index: number) => {
-    if (suppressClickRef.current) return;
     setOpenMenu(open ? axis : null);
     if (open) {
       setHotAxis(axis);
       selectTableAxis(props.editor, props.getPos, { axis, index });
     } else {
+      setHotAxis(null);
       setMenuQuery("");
     }
   };
@@ -453,6 +472,7 @@ export function TableView(props: NodeViewProps) {
     event: React.PointerEvent<Element>,
   ) => {
     if (event.button !== 0) return;
+    suppressClickRef.current = false;
     pointerDragRef.current = {
       source: { axis, index },
       pointerId: event.pointerId,
@@ -507,11 +527,6 @@ export function TableView(props: NodeViewProps) {
   ) => {
     const pending = pointerDragRef.current;
     if (!pending || pending.pointerId !== event.pointerId) return;
-    try {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    } catch {
-      // See the capture fallback above.
-    }
     if (pending.dragging) {
       event.preventDefault();
       event.stopPropagation();
@@ -525,22 +540,10 @@ export function TableView(props: NodeViewProps) {
           target.index,
         );
       }
-    } else if (!cancelled) {
-      // Base UI normally opens on mousedown, which is too early to distinguish
-      // a click from a drag. Open the controlled menu only after a true click.
-      setMenu(
-        pending.source.axis,
-        openMenu !== pending.source.axis,
-        pending.source.index,
-      );
     }
-    // Swallow the browser's synthetic click after pointerup. For a drag this
-    // keeps the menu closed; for a click it prevents the just-opened menu from
-    // being toggled closed again by the trigger.
-    suppressClickRef.current = true;
-    window.setTimeout(() => {
-      suppressClickRef.current = false;
-    }, 0);
+    // Activate on click, after the complete pointer gesture. Touch browsers
+    // can deliver their click well after pointerup.
+    suppressClickRef.current = pending.dragging || cancelled;
     pointerDragRef.current = null;
     dragRef.current = null;
     setCurrentDropTarget(null, null);
@@ -554,7 +557,7 @@ export function TableView(props: NodeViewProps) {
   ) => {
     event.preventDefault();
     event.stopPropagation();
-    if (suppressClickRef.current) return;
+    if (event.detail > 0 && suppressClickRef.current) return;
     setMenu(axis, openMenu !== axis, index);
   };
 
@@ -595,12 +598,6 @@ export function TableView(props: NodeViewProps) {
             onPointerLeave={() => {
               if (!openMenu && !dragRef.current) setHotAxis(null);
             }}
-            onPointerDownCapture={(event) => {
-              const target = event.target instanceof Element ? event.target : null;
-              if (target?.closest('[data-table-axis="column"]')) {
-                beginPointerDrag("column", columnHandle.index, event);
-              }
-            }}
             onPointerMove={movePointerDrag}
             onPointerUp={(event) => finishPointerDrag(event)}
             onPointerCancel={(event) => finishPointerDrag(event, true)}
@@ -628,6 +625,7 @@ export function TableView(props: NodeViewProps) {
                 render={
                   <button
                     type="button"
+                    onPointerDownCapture={(event) => beginPointerDrag("column", columnHandle.index, event)}
                     data-table-axis="column"
                     data-table-index={columnHandle.index}
                     data-drop-target={
@@ -678,12 +676,6 @@ export function TableView(props: NodeViewProps) {
             onPointerLeave={() => {
               if (!openMenu && !dragRef.current) setHotAxis(null);
             }}
-            onPointerDownCapture={(event) => {
-              const target = event.target instanceof Element ? event.target : null;
-              if (target?.closest('[data-table-axis="row"]')) {
-                beginPointerDrag("row", rowHandle.index, event);
-              }
-            }}
             onPointerMove={movePointerDrag}
             onPointerUp={(event) => finishPointerDrag(event)}
             onPointerCancel={(event) => finishPointerDrag(event, true)}
@@ -709,6 +701,7 @@ export function TableView(props: NodeViewProps) {
                 render={
                   <button
                     type="button"
+                    onPointerDownCapture={(event) => beginPointerDrag("row", rowHandle.index, event)}
                     data-table-axis="row"
                     data-table-index={rowHandle.index}
                     data-drop-target={

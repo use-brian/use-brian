@@ -1,6 +1,7 @@
 // [COMP:api/portable-restore] Transaction proofs and worker progress belong
 // to their originating installation. Restore reconstructs them locally.
 export const restoreStrippedFields=Object.freeze({
+ auth_sessions:Object.freeze({verified_mailbox:'text'}),
  msgraph_archive_chats:Object.freeze({
   lease_id:'uuid',lease_until:'timestamp with time zone',next_link:'text',scan_started_at:'timestamp with time zone',
   last_sync_at:'timestamp with time zone',last_error:'text',

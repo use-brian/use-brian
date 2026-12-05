@@ -194,8 +194,21 @@ export const zh: Dictionary = {
     "edit": "編輯設定"
 },
 
-  workspaceConsent: {"title": "確認工作區存取權限", "explanation": "以您目前的工作區權限，將此應用程式連接至 Brian 或選取的助理。", "noWorkspaces": "沒有可用的工作區", "memoryOnly": "此方案允許應用程式存取工作區的記憶"},
+  workspaceConsent: {
+    title: "確認工作區存取權限",
+    explanation: "選擇此應用程式可在您的 Brian 工作區執行哪些操作。",
+    noWorkspaces: "沒有可用的工作區",
+    memoryOnly: "此方案允許應用程式存取工作區的記憶",
+    requestTitle: "{app} 正在要求存取權限",
+    assistantExplanation: "選擇此應用程式可透過所選的 Brian 助理執行哪些操作。",
+    operations: "允許在所選權限與情境範圍內使用助理目前可用的工具。",
+    sharedOnly: "僅限共享資料",
+    expires: "30 天後到期",
+  },
   applicationConsent: {
+    emailConsent: "分享已驗證的電子郵件地址",
+    verifyAccount: "登入以驗證電子郵件地址",
+    shareMailbox: "允許 {app} 確認您以 {email} 登入嗎？",
     "title": "審閱應用程式存取權",
     "connectTo": "連接至{app}",
     "signingInAs": "登入帳戶",

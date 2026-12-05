@@ -414,7 +414,7 @@
     button, a[href], summary, [tabindex], [role="button"], [role="tab"],
     [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="option"],
     [role="checkbox"], [role="radio"], [role="switch"], [role="slider"]
-  ):not(:is(input, textarea, select, [contenteditable], [role="combobox"], [role="separator"])):focus-visible {
+  ):not(:is(input, textarea, select, [contenteditable], [role="combobox"], [role="separator"], [role="menu"])):focus-visible {
     background-image: linear-gradient(
       color-mix(in srgb, oklch(from currentColor l 0 h) 16%, transparent),
       color-mix(in srgb, oklch(from currentColor l 0 h) 16%, transparent)
@@ -1332,7 +1332,8 @@
     position: relative;
     display: inline-block;
     max-width: 100%;
-    padding: 22px 18px 18px 22px;
+    --table-grip-gutter: 22px;
+    padding: var(--table-grip-gutter) 18px 18px var(--table-grip-gutter);
   }
   /* Phone (responsive contract M5, report B row 33): a 4th column ran past
      the right edge with nothing to scroll it, because the frame capped itself
@@ -1393,15 +1394,14 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    cursor: pointer;
   }
   .doc-collab-editor .ProseMirror .doc-table-column-handle-slot {
     top: 0;
-    height: 22px;
+    height: var(--table-grip-gutter);
   }
   .doc-collab-editor .ProseMirror .doc-table-row-handle-slot {
     left: 0;
-    width: 22px;
+    width: var(--table-grip-gutter);
   }
   .doc-collab-editor .ProseMirror .doc-table-axis-cue {
     position: absolute;
@@ -1434,37 +1434,33 @@
     border: 0;
     touch-action: none;
     user-select: none;
-    border-radius: 6px;
-    background: var(--interaction);
-    color: var(--background);
-    box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 18%, transparent);
+    padding: 0;
+    background: transparent;
+    color: var(--muted-foreground);
     cursor: grab;
     opacity: 0;
     pointer-events: none;
-    transform: scale(0.88);
-    transition: opacity 0.1s ease, transform 0.1s ease, box-shadow 0.1s ease;
+    transition: opacity 0.1s ease;
   }
   .doc-collab-editor .ProseMirror .doc-table-column-handle {
-    bottom: -11px;
+    bottom: 0;
+    align-items: flex-end;
     width: 44px;
-    height: 22px;
+    height: var(--table-grip-gutter);
   }
   .doc-collab-editor .ProseMirror .doc-table-row-handle {
-    right: -11px;
-    width: 22px;
+    right: 0;
+    justify-content: flex-end;
+    width: var(--table-grip-gutter);
     height: 44px;
   }
+  .doc-collab-editor .ProseMirror .doc-table-axis-handle:focus-visible,
   .doc-collab-editor .ProseMirror .doc-table-column-handle-slot:hover .doc-table-axis-handle,
   .doc-collab-editor .ProseMirror .doc-table-row-handle-slot:hover .doc-table-axis-handle,
   .doc-collab-editor .ProseMirror .doc-table-column-handle-slot[data-active="true"] .doc-table-axis-handle,
   .doc-collab-editor .ProseMirror .doc-table-row-handle-slot[data-active="true"] .doc-table-axis-handle {
     opacity: 1;
     pointer-events: auto;
-    transform: scale(1);
-  }
-  .doc-collab-editor .ProseMirror .doc-table-axis-handle:hover,
-  .doc-collab-editor .ProseMirror .doc-table-axis-handle[aria-expanded="true"] {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--interaction) 18%, transparent);
   }
   .doc-collab-editor .ProseMirror .doc-table-axis-handle:active {
     cursor: grabbing;
@@ -1479,15 +1475,24 @@
     .doc-collab-editor .ProseMirror .doc-table-axis-handle {
       opacity: 1;
       pointer-events: auto;
-      transform: scale(1);
     }
     .doc-collab-editor .ProseMirror .doc-table-axis-cue {
       opacity: 0;
     }
   }
   .doc-collab-editor .ProseMirror .doc-table-axis-handle svg {
-    width: 15px;
-    height: 15px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--muted);
+    color: var(--foreground);
+  }
+  .doc-collab-editor .ProseMirror .doc-table-column-handle svg {
+    width: 28px;
+    height: 16px;
+  }
+  .doc-collab-editor .ProseMirror .doc-table-row-handle svg {
+    width: 16px;
+    height: 28px;
   }
   .doc-collab-editor .ProseMirror .doc-table-drop-indicator {
     position: absolute;
@@ -1499,10 +1504,10 @@
   }
   .doc-collab-editor .ProseMirror .doc-table-drop-indicator-row {
     right: 18px;
-    left: 22px;
+    left: var(--table-grip-gutter);
   }
   .doc-collab-editor .ProseMirror .doc-table-drop-indicator-column {
-    top: 22px;
+    top: var(--table-grip-gutter);
     bottom: 18px;
   }
   .doc-collab-editor .ProseMirror .doc-table-frame[data-selected-axis="row"] tr:has(.selectedCell) > .selectedCell {
@@ -1593,7 +1598,7 @@
     color: var(--foreground);
   }
   .doc-collab-editor .ProseMirror .doc-table-add-column {
-    top: 22px;
+    top: var(--table-grip-gutter);
     right: 0;
     bottom: 18px;
     width: 16px;
@@ -1601,7 +1606,7 @@
   .doc-collab-editor .ProseMirror .doc-table-add-row {
     right: 18px;
     bottom: 0;
-    left: 22px;
+    left: var(--table-grip-gutter);
     height: 16px;
   }
   .doc-collab-editor .ProseMirror .doc-table-add-rail svg {
@@ -1613,6 +1618,7 @@
      the last column or row. The drop indicators track the same gutters. */
   @media (hover: none) {
     .doc-collab-editor .ProseMirror .doc-table-frame {
+      --table-grip-gutter: 44px;
       padding-right: 44px;
       padding-bottom: 44px;
     }

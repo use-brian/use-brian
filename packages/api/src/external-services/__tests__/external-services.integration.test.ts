@@ -68,6 +68,41 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   const ownerReview=await consent(service,ownerToken)
   expect(ownerReview.review.body.account).toEqual({id:owner,name:'Example Owner',email:`owner-${owner}@example.com`,avatarUrl:'https://profile.example/owner.png'})
  })
+ it('verifies a nonmember mailbox through explicit consent and single-use PKCE without a workspace selector',async()=>{
+  const base='/api/external-services/verified-email/oauth',client='https://flow.example',uri=client+'/auth/callback'
+  const email=`external-${outsider}@example.com`, verifier=randomBytes(32).toString('base64url')
+  const params={client_id:client,redirect_uri:uri,response_type:'code',scope:'email',state:'fixture',
+    code_challenge_method:'S256',code_challenge:createHash('sha256').update(verifier).digest('base64url')}
+  const previous=process.env.BRIAN_VERIFIED_EMAIL_REDIRECT_URIS
+  try {
+   expect((await request(app).get(base+'/authorize').query(params)).status).toBe(400)
+   process.env.BRIAN_VERIFIED_EMAIL_REDIRECT_URIS=uri
+   await pool.query('UPDATE users SET email=$2 WHERE id=$1',[outsider,email])
+   const login=await request(app).get(base+'/authorize').query(params)
+   expect(login.status).toBe(302)
+   const req=new URL(login.headers.location).searchParams.get('req')!
+   expect((await request(app).get(base+'/consent').query({req}).set('Authorization','Bearer '+outsiderToken)).status).toBe(403)
+   const session=await authSessionStore.create(outsider,{deviceLabel:'Fixture',userAgent:null,ipAddress:null,verifiedMailbox:email.toUpperCase()})
+   const token=createTokens(outsider,secret,session!).accessToken
+   const consent=await request(app).get(base+'/consent').query({req}).set('Authorization','Bearer '+token)
+   expect(consent.body).toEqual({client,email})
+   const allow=await request(app).post(base+'/consent').set('Authorization','Bearer '+token).send({req,decision:'allow',email})
+   expect(allow.status,JSON.stringify(allow.body)).toBe(200)
+   const code=new URL(allow.body.redirectUrl).searchParams.get('code')
+   const form={client_id:client,redirect_uri:uri,grant_type:'authorization_code',code,code_verifier:verifier}
+   const exchange=(body:object)=>request(app).post(base+'/token').type('form').send(body)
+   expect((await exchange({...form,code_verifier:'x'.repeat(43)})).status).toBe(400)
+   const granted=await exchange(form)
+   expect(granted.status).toBe(200)
+   expect((await exchange(form)).status).toBe(400)
+   const identity=()=>request(app).get(base+'/verified-email').set('Authorization','Bearer '+granted.body.access_token)
+   expect((await identity()).body).toEqual({sub:outsider,email,email_verified:true})
+   expect((await identity()).status).toBe(401)
+  } finally {
+   if(previous===undefined)delete process.env.BRIAN_VERIFIED_EMAIL_REDIRECT_URIS
+   else process.env.BRIAN_VERIFIED_EMAIL_REDIRECT_URIS=previous
+  }
+ })
  it('only includes the authenticated human display name on opt-in without changing the access revision', async () => {
   const service = await register()
   const ownerGrant = await connect(service, 'read_write', ownerToken)

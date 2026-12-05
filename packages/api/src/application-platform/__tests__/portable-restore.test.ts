@@ -278,9 +278,8 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   const privateHead='8367_private_transcript_recent_window.sql',nativeHead='8368_recent_native_dialogue.sql'
   const releases=await import(new URL('installation-release.mjs',directory).href)
   const cascadeHead='8369_department_owner_edge_cascade.sql'
-  const [privateSource,nativeSource,cascadeSource,roster,classification]=await Promise.all([
+  const [privateSource,nativeSource,cascadeSource]=await Promise.all([
    releases.currentReleaseSource(privateHead),releases.currentReleaseSource(nativeHead), releases.currentReleaseSource(cascadeHead),
-   restore.loadPortableRoster(),builder.currentHeadClassification(),
   ])
   expect(privateSource.portableSuccessor.migrations.slice(-2)).toEqual([predecessor,privateHead])
   expect(nativeSource.portableSuccessor.migrations).toEqual([...privateSource.portableSuccessor.migrations,nativeHead])
@@ -294,21 +293,35 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(cascadeSource.additionalCatalogs).toEqual([...nativeSource.additionalCatalogs,expect.objectContaining({
    scope:{functions:['guard_department_owner_edge'],tables:[],types:[],triggers:['department_edges_owner_guard']},
   })])
-  expect(roster.inventory).toMatchObject({ledgerCount:845,ledgerHead:cascadeHead})
-  expect(classification.ledgerCount).toBe(845)
+ })
+ it('binds the participant addition signal and advances the reviewed roster', { timeout: pairedProfileTimeout }, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const head='8370_project_member_added_signal.sql'
+  const [previous,current,roster,classification]=await Promise.all([
+   releases.currentReleaseSource('8369_department_owner_edge_cascade.sql'),releases.currentReleaseSource(head),
+   restore.loadPortableRoster(),builder.currentHeadClassification(),
+  ])
+  expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
+  expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,expect.objectContaining({
+   scope:{functions:['advance_admission_authority_policy'],tables:[],types:[],triggers:['department_assistant_audience_changed','workspace_admission_authority']},
+  })])
+  expect(roster.inventory).toMatchObject({ledgerCount:847,ledgerHead:'8371_verified_login_mailbox.sql'})
+  expect(roster.tables.verified_email_oauth_grants.rule).toBe('D-mailbox-oauth')
+  expect(roster.tables.auth_sessions.stripOnTransfer).toContain('verified_mailbox')
+  expect(classification.ledgerCount).toBe(847)
  })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]
-  expect(entries).toHaveLength(611)
-  expect(roster.counts).toMatchObject({tables:611,derived:23,rederived:1,rebound:2,durable:585,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
+  expect(entries).toHaveLength(612)
+  expect(roster.counts).toMatchObject({tables:612,derived:24,rederived:1,rebound:2,durable:585,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
   expect(roster.tables.workspace_mcp_dispatch).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.triggers['workspace_mcp_runs.workspace_mcp_dispatch_sync']).toMatchObject({class:'suspended:derived-effect'})
   for(const [,entry] of entries)expect(Object.keys(roster.rules)).toContain(entry.rule)
   expect(entries.filter(([,entry])=>entry.class==='derived').map(([name])=>name).sort()).toEqual(
    ['_migrations','conversation_envelope_backfill_checkpoint','conversation_settings_transitions','crm_erasure_journal_targets',
     'crm_import_csv_index_chunks','crm_import_csv_indexes','native_memory_query_write_intents','native_retained_contract_helpers','native_turn_contract_helpers','native_turn_contract_witness','private_session_display_contract',
-    'msgraph_archive_subscriptions',...crmSummaryProjections,crmSummaryCredentials].sort())
+    'verified_email_oauth_grants','msgraph_archive_subscriptions',...crmSummaryProjections,crmSummaryCredentials].sort())
   for(const name of crmSummaryProjections)expect(roster.tables[name]).toEqual({class:'derived',rule:'D10-crm-summary-projection'})
   for(const name of crmSummaryDurableFacts)expect(roster.tables[name]).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.tables[crmSummaryCredentials]).toEqual({class:'derived',rule:'D11-crm-summary-credential'})
@@ -334,9 +347,9 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    'crm_import_csv_index_chunks','crm_import_csv_indexes',...crmSummaryProjections,...crmSummaryDurableFacts,...crmSummaryEpochs,crmSummaryCredentials,
    'project_harness_products','project_harness_components','project_harness_revisions','project_harness_approvals',
    'project_harness_runs','project_harness_evidence','project_harness_execution_audit','telegram_recording_authority_epochs',
-   'msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions','msgraph_archive_subscriptions'].sort())
+   'msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions','msgraph_archive_subscriptions','verified_email_oauth_grants'].sort())
   const forcedAtCohortOnly=['page_link_aliases','realtime_thread_targets','task_candidates','task_rules','task_tombstones','workspace_brand_versions','workspace_brands','workspace_link_aliases']
-  const changed=[...forcedAtCohortOnly,...Object.keys(portableOwnerPolicies),'episode_extraction_items',...portableLegacyConversionTables].sort()
+  const changed=['auth_sessions',...forcedAtCohortOnly,...Object.keys(portableOwnerPolicies),'episode_extraction_items',...portableLegacyConversionTables].sort()
   expect(Object.keys(cohort.tables).filter(name=>JSON.stringify(cohort.tables[name])!==JSON.stringify(head.tables[name])).sort()).toEqual(changed)
   for(const name of forcedAtCohortOnly){
    expect(cohort.tables[name].forceRls).toMatchObject({access:'system'});expect(head.tables[name].forceRls).toBeUndefined()

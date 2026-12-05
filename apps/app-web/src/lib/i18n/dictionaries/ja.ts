@@ -194,8 +194,21 @@ export const ja: Dictionary = {
     "edit": "設定を編集"
 },
 
-  workspaceConsent: {"title": "ワークスペースへのアクセスを確認", "explanation": "現在のワークスペース権限で、このアプリを Brian または選択したアシスタントに接続します。", "noWorkspaces": "利用可能なワークスペースがありません", "memoryOnly": "このプランでは、アプリにワークスペースのメモリへのアクセスを許可できます。"},
+  workspaceConsent: {
+    title: "ワークスペースへのアクセスを確認",
+    explanation: "このアプリが Brian ワークスペースで実行できる操作を選択してください。",
+    noWorkspaces: "利用可能なワークスペースがありません",
+    memoryOnly: "このプランでは、アプリにワークスペースのメモリへのアクセスを許可できます。",
+    requestTitle: "{app} がアクセスをリクエストしています",
+    assistantExplanation: "このアプリが選択した Brian アシスタントを通じて実行できる操作を選択してください。",
+    operations: "選択したアクセス権とコンテキストの範囲内で、アシスタントが利用できるツールを使用します。",
+    sharedOnly: "共有データのみ",
+    expires: "30 日後に有効期限切れ",
+  },
   applicationConsent: {
+    emailConsent: "確認済みのメールアドレスを共有",
+    verifyAccount: "ログインしてメールアドレスを確認",
+    shareMailbox: "{email} としてログインしたことを {app} が確認するのを許可しますか？",
     "title": "アプリのアクセス権を確認",
     "connectTo": "{app} に接続",
     "signingInAs": "ログインに使用するアカウント",

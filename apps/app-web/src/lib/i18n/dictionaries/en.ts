@@ -207,8 +207,21 @@ export const en = {
     "edit": "Edit setup"
 },
 
-  workspaceConsent: {"title": "Review workspace access", "explanation": "Connect this application to Brian or the selected assistant with your current workspace permissions.", "noWorkspaces": "No eligible workspaces", "memoryOnly": "This plan gives the app access to the workspace’s memories."},
+  workspaceConsent: {
+    title: "Review workspace access",
+    explanation: "Choose what this app can do in your Brian workspace.",
+    noWorkspaces: "No eligible workspaces",
+    memoryOnly: "This plan gives the app access to the workspace’s memories.",
+    requestTitle: "{app} is requesting access",
+    assistantExplanation: "Choose what this app can do through your selected Brian assistant.",
+    operations: "Use the assistant’s available tools within the selected access level and context.",
+    sharedOnly: "Shared data only",
+    expires: "Expires after 30 days",
+  },
   applicationConsent: {
+    emailConsent: "Share your verified email",
+    verifyAccount: "Sign in to verify your email",
+    shareMailbox: "Allow {app} to verify that you signed in as {email}?",
     "title": "Review application access",
     "connectTo": "Connect to {app}",
     "signingInAs": "Signing in as",

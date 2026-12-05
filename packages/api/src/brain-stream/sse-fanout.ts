@@ -161,6 +161,8 @@ export type BrainChangeAction = 'create' | 'update' | 'delete'
 export type BrainChangePayload = {
   workspaceId: string
   primitive: BrainPrimitive
+  /** Identifies an additive legacy roster write without broadcasting either identity. */
+  change?: 'project_member_added'
   rowId?: string
   action: BrainChangeAction
 }

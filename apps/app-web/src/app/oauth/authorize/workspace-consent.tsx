@@ -2,12 +2,17 @@
 /** Brian and Assistant workspace consent. [COMP:app-web/workspace-consent] */
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
+import { AppWindow, ArrowRight, Building2, Clock3, Database, KeyRound, Link2, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { useT } from '@/lib/i18n/client';
 import { fetchWorkspaceConsent, decideWorkspaceConsent, workspaceConsentSignInUrl, type WorkspaceConsentReview } from '@/lib/api/workspace-consent';
-type State = { kind: 'loading' | 'error' } | { kind: 'ready' | 'submitting'; review: WorkspaceConsentReview };
+type Decision = 'allow' | 'deny';
+type State =
+  | { kind: 'loading' | 'error' }
+  | { kind: 'ready'; review: WorkspaceConsentReview }
+  | { kind: 'submitting'; review: WorkspaceConsentReview; decision: Decision };
 export function WorkspaceConsent() {
   const dictionary = useT(), t = dictionary.applicationConsent, copy = dictionary.workspaceConsent;
   const params = useSearchParams(), req = params?.get('req') ?? '', assistantId = params?.get('assistant') ?? undefined;
@@ -39,32 +44,106 @@ export function WorkspaceConsent() {
     load(); document.addEventListener('visibilitychange', visibility);
     return () => { generation.current++; controller?.abort(); document.removeEventListener('visibilitychange', visibility); };
   }, [req, assistantId]);
-  async function decide(decision: 'allow' | 'deny') {
+  async function decide(decision: Decision) {
     if (state.kind !== 'ready') return;
-    const version = generation.current, review = state.review; setState({ kind: 'submitting', review });
+    const version = generation.current, review = state.review; setState({ kind: 'submitting', review, decision });
     try {
       const redirect = await decideWorkspaceConsent(req, assistantId, review, { workspaceId, decision, grantedScope: scope, workspaceAccess: workspaceAccess && !memoryOnly });
       if (version === generation.current) window.location.assign(redirect);
     } catch { if (version === generation.current) setState({ kind: 'error' }); }
   }
-  return <main className="min-h-dvh flex items-center justify-center bg-background px-4 py-8"><section className="w-full max-w-lg min-w-0 rounded-xl border border-border bg-card p-6 space-y-5">
-    <h1 className="text-lg font-semibold">{copy.title}</h1>
-    {state.kind === 'loading' && <p role="status">{t.loading}</p>}
-    {state.kind === 'error' && <p role="alert">{t.unavailable}</p>}
-    {'review' in state && <>
-      <p className="break-all font-medium">{state.review.clientName ?? t.unnamed}</p>
-      <p>{copy.explanation}</p>
-      <label className="block space-y-2"><span>{t.workspace}</span><Select value={workspaceId} onValueChange={value => setWorkspaceId(value ?? '')} disabled={state.kind === 'submitting'}>
-        <SelectTrigger className="max-sm:min-h-11 w-full text-base"><SelectValue>{selectedWorkspace?.name ?? copy.noWorkspaces}</SelectValue></SelectTrigger>
-        <SelectContent>{state.review.workspaces.map(w => <SelectItem key={w.id} value={w.id}>{w.name}</SelectItem>)}</SelectContent>
-      </Select></label>
-      <label className="block space-y-2"><span>{t.scope}</span><Select value={scope} onValueChange={value => setScope(value === 'read_write' ? 'read_write' : 'read')} disabled={state.kind === 'submitting'}>
-        <SelectTrigger className="max-sm:min-h-11 w-full text-base"><SelectValue>{scope === 'read' ? t.read : t.readWrite}</SelectValue></SelectTrigger>
-        <SelectContent><SelectItem value="read">{t.read}</SelectItem>{state.review.scope === 'read_write' && <SelectItem value="read_write">{t.readWrite}</SelectItem>}</SelectContent>
-      </Select></label>
-      {state.review.workspaceAccessAvailable && <label className="flex max-sm:min-h-11 items-start gap-3 py-2"><Checkbox checked={workspaceAccess && !memoryOnly} onCheckedChange={setWorkspaceAccess} disabled={state.kind === 'submitting' || state.review.workspaceAccessRequired || memoryOnly} /><span><span className="block font-medium">{dictionary.apiKeys.workspaceAccessLabel}</span><span>{memoryOnly ? copy.memoryOnly : dictionary.apiKeys.workspaceAccessDescription}</span></span></label>}
-      {memoryOnly && !state.review.workspaceAccessAvailable && <p>{copy.memoryOnly}</p>}
-      <div className="flex gap-3"><Button className="max-sm:min-h-11 flex-1" disabled={state.kind === 'submitting' || !workspaceId} onClick={() => void decide('allow')}>{state.kind === 'submitting' ? t.submitting : t.allow}</Button><Button className="max-sm:min-h-11 flex-1" variant="outline" disabled={state.kind === 'submitting' || !workspaceId} onClick={() => void decide('deny')}>{t.deny}</Button></div>
-    </>}
-  </section></main>;
+  const review = 'review' in state ? state.review : undefined;
+  const submitting = state.kind === 'submitting';
+
+  return (
+    <main className="flex min-h-dvh items-center justify-center bg-muted/40 px-4 py-6 text-foreground sm:py-12">
+      <section aria-labelledby="consent-title" className="w-full min-w-0 max-w-md overflow-hidden rounded-2xl border border-border bg-card text-card-foreground shadow-sm">
+        <header className="border-b border-border px-5 py-6 text-center sm:px-8 sm:py-7">
+          <div aria-hidden="true" className="mb-4 flex items-center justify-center">
+            <span className="grid size-14 place-items-center rounded-2xl bg-[#080d15] shadow-sm">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/icon-192.png" alt="" width="40" height="40" className="size-10" />
+            </span>
+            {review && <>
+              <span className="flex items-center text-muted-foreground">
+                <span className="w-3 border-t border-border" />
+                <Link2 className="mx-1 size-4" />
+                <span className="w-3 border-t border-border" />
+              </span>
+              <span className="grid size-14 place-items-center rounded-2xl border border-border bg-muted/40">
+                <AppWindow className="size-6" />
+              </span>
+            </>}
+          </div>
+          <h1 id="consent-title" className="text-balance text-2xl leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]">
+            {review ? copy.requestTitle.replace('{app}', () => review.clientName?.trim() || t.unnamed) : copy.title}
+          </h1>
+          {review && <p className="mt-2 text-pretty text-sm leading-relaxed text-muted-foreground">
+            {review.assistantId ? copy.assistantExplanation : copy.explanation}
+          </p>}
+        </header>
+
+        {state.kind === 'loading' && <p role="status" className="flex items-center justify-center gap-2 px-5 py-6 text-sm text-muted-foreground">
+          <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />{t.loading}
+        </p>}
+        {state.kind === 'error' && <p role="alert" className="px-5 py-6 text-center text-sm sm:px-8">{t.unavailable}</p>}
+
+        {review && <>
+          <div className="space-y-4 px-5 py-5 sm:px-8">
+            <div className="space-y-1.5">
+              <label htmlFor="consent-workspace" className="block text-sm font-medium">{t.workspace}</label>
+              <Select value={workspaceId} onValueChange={value => setWorkspaceId(value ?? '')} disabled={submitting || !review.workspaces.length}>
+                <SelectTrigger id="consent-workspace" className="w-full gap-2.5 px-3 data-[size=default]:h-9">
+                  <Building2 aria-hidden="true" className="size-4 text-muted-foreground" />
+                  <SelectValue className="min-w-0"><span className="truncate">{selectedWorkspace?.name ?? copy.noWorkspaces}</span></SelectValue>
+                </SelectTrigger>
+                <SelectContent>{review.workspaces.map(w => <SelectItem key={w.id} value={w.id}><span className="truncate">{w.name}</span></SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="consent-scope" className="block text-sm font-medium">{t.scope}</label>
+              <Select value={scope} onValueChange={value => setScope(value === 'read_write' ? 'read_write' : 'read')} disabled={submitting}>
+                <SelectTrigger id="consent-scope" className="w-full gap-2.5 px-3 data-[size=default]:h-9">
+                  <KeyRound aria-hidden="true" className="size-4 text-muted-foreground" />
+                  <SelectValue>{scope === 'read' ? t.read : t.readWrite}</SelectValue>
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="read">{t.read}</SelectItem>
+                  {review.scope === 'read_write' && <SelectItem value="read_write">{t.readWrite}</SelectItem>}
+                </SelectContent>
+              </Select>
+            </div>
+
+            {review.workspaceAccessAvailable && (
+              <label className="flex items-start justify-between gap-2 rounded-xl border border-border bg-muted/35 p-3.5">
+                <span className="min-w-0 space-y-1">
+                  <span id="workspace-permission" className="block text-sm font-semibold">{dictionary.apiKeys.workspaceAccessLabel}</span>
+                  <span id="workspace-permission-details" className="block text-sm leading-relaxed text-muted-foreground">
+                    {memoryOnly ? copy.memoryOnly : copy.operations}
+                    {!memoryOnly && <span className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1.5 text-xs">
+                      <span className="inline-flex items-center gap-1"><Database aria-hidden="true" className="size-3.5" />{copy.sharedOnly}</span>
+                      <span className="inline-flex items-center gap-1"><Clock3 aria-hidden="true" className="size-3.5" />{copy.expires}</span>
+                    </span>}
+                  </span>
+                </span>
+                <Checkbox className="mt-0.5" aria-labelledby="workspace-permission" aria-describedby="workspace-permission-details"
+                  checked={workspaceAccess && !memoryOnly} onCheckedChange={setWorkspaceAccess} disabled={submitting || review.workspaceAccessRequired || memoryOnly} />
+              </label>
+            )}
+            {memoryOnly && !review.workspaceAccessAvailable && <p className="text-sm text-muted-foreground">{copy.memoryOnly}</p>}
+          </div>
+
+          <footer className="grid grid-cols-2 gap-3 border-t border-border px-5 py-4 sm:px-8">
+            <Button variant="outline" size="lg" disabled={submitting || !workspaceId} onClick={() => void decide('deny')}>
+              {state.kind === 'submitting' && state.decision === 'deny' ? t.submitting : t.deny}
+            </Button>
+            <Button size="lg" disabled={submitting || !workspaceId} onClick={() => void decide('allow')}>
+              {state.kind === 'submitting' && state.decision === 'allow' ? t.submitting : t.allow}
+              <ArrowRight aria-hidden="true" className="size-4" />
+            </Button>
+          </footer>
+        </>}
+      </section>
+    </main>
+  );
 }

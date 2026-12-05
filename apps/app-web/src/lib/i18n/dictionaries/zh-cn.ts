@@ -205,8 +205,21 @@ export const zhCN: Dictionary = {
     "edit": "编辑设置"
 },
 
-  workspaceConsent: {"title": "确认工作区访问权限", "explanation": "使用您当前的工作区权限，将此应用连接至 Brian 或所选助手。", "noWorkspaces": "没有可用的工作区", "memoryOnly": "此方案允许应用访问工作区的记忆。"},
+  workspaceConsent: {
+    title: "确认工作区访问权限",
+    explanation: "选择此应用可在您的 Brian 工作区中执行哪些操作。",
+    noWorkspaces: "没有可用的工作区",
+    memoryOnly: "此方案允许应用访问工作区的记忆。",
+    requestTitle: "{app} 正在请求访问权限",
+    assistantExplanation: "选择此应用可通过所选的 Brian 助手执行哪些操作。",
+    operations: "允许在所选权限与上下文范围内使用助手当前可用的工具。",
+    sharedOnly: "仅限共享数据",
+    expires: "30 天后到期",
+  },
   applicationConsent: {
+    emailConsent: "共享已验证的电子邮件地址",
+    verifyAccount: "登录以验证电子邮件地址",
+    shareMailbox: "允许 {app} 确认您以 {email} 登录吗？",
     "title": "审核应用访问权限",
     "connectTo": "连接到{app}",
     "signingInAs": "登录账号",
