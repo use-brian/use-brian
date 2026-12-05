@@ -50,6 +50,7 @@ async function fixture(options: { issuer?: string | null; ask?: boolean; onExecu
     keyHash: await hashSecret(minted.secret), createdAt: new Date(), lastUsedAt: null,
   }
   const capabilities = new Set(['tasks', 'home_app:tasks:read', 'configure'])
+  const listActive = vi.fn(async (_assistantId: string) => [...capabilities])
   const contexts: ToolContext[] = []
   const inputs: unknown[] = []
   const execute = vi.fn(async (_input: unknown, ctx: ToolContext) => {
@@ -82,7 +83,7 @@ async function fixture(options: { issuer?: string | null; ask?: boolean; onExecu
       workspaceProfile: {} as never,
     } : {}),
     apiKeyStore: { getByIdSystem: async () => key } as unknown as ApiKeyStore,
-    capabilityStore: { listActive: async () => [...capabilities] } as never,
+    capabilityStore: { listActive } as never,
     agentTools: { reads: new Map([[read.name, read]]), writes: new Map([[write.name, write]]) },
   }))
   async function call(method = 'tools/call', params: unknown = { name: 'readExample', arguments: {} }) {
@@ -94,7 +95,7 @@ async function fixture(options: { issuer?: string | null; ask?: boolean; onExecu
     const body = data ? JSON.parse(data.slice(6)) : response.body
     return { response, body }
   }
-  return { key, capabilities, execute, contexts, inputs, call }
+  return { key, capabilities, listActive, execute, contexts, inputs, call }
 }
 
 beforeEach(() => { state.member = true; state.contextInputs = [] })
@@ -109,6 +110,18 @@ describe('[COMP:api/assistant-mcp] admitted HTTP execution', () => {
     expect(contextOnly).toHaveBeenCalledExactlyOnceWith(WORKSPACE)
     expect(state.contextInputs).toHaveLength(0)
     expect(f.execute).not.toHaveBeenCalled()
+  })
+
+  it('checks the keyed assistant on startup and looks up its capabilities when listing tools', async () => {
+    const f = await fixture()
+    const init = await f.call('initialize', { protocolVersion: '2025-03-26', capabilities: {},
+      clientInfo: { name: 'fictional-client', version: '1' } })
+    expect(init.body.result.capabilities).toHaveProperty('tools')
+    expect(state.contextInputs[0]).toMatchObject({ assistant: { id: ASSISTANT } })
+    expect(f.listActive).not.toHaveBeenCalled()
+    const listed = await f.call('tools/list', {})
+    expect(listed.body.result.tools.map((tool: { name: string }) => tool.name)).toContain('readExample')
+    expect(f.listActive).toHaveBeenCalledExactlyOnceWith(ASSISTANT)
   })
 
   it('executes as the actual issuer through the native policy boundary', async () => {

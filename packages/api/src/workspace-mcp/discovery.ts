@@ -1,12 +1,10 @@
 /** Bounded transport aliases over the admitted native catalog. [COMP:api/workspace-mcp] */
-import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { formatToolError } from '@use-brian/agent-runtime/engine/tool-executor.js'
 import type { BrainTool } from '../brain-mcp/tools.js'
-import { mcpToolInputSchema } from '../brain-mcp/stateless.js'
+import { catalogRevision, projectWorkspaceOperation } from '../brain-mcp/catalog-projection.js'
 
 export const workspaceDiscoveryNames = ['searchWorkspaceOperations', 'getWorkspaceOperationSchema', 'callWorkspaceOperation'] as const
-const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const fail = (code: string, message: string) => ({ isError: true, content: [{ type: 'text' as const, text: message }], structuredContent: { status: 'failed', code, message, retrySafe: false } })
 const result = (data: Record<string, unknown>) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: { status: 'succeeded', data }, isError: false })
 const searchSchema = z.object({ query: z.string().trim().max(200).default(''), limit: z.number().int().min(1).max(50).default(20), cursor: z.string().max(100).optional() }).strict()
@@ -14,8 +12,7 @@ const detailSchema = z.object({ name: z.string().min(1).max(200) }).strict()
 const callSchema = detailSchema.extend({ schemaRevision: z.string().regex(/^[a-f0-9]{64}$/), arguments: z.record(z.unknown()).default({}) }).strict()
 const reserved = new Set<string>(workspaceDiscoveryNames)
 export function describeWorkspaceOperation(tool: Pick<BrainTool, 'name' | 'description' | 'inputSchema'>) {
-  const operation = { name: tool.name, description: tool.description, inputSchema: mcpToolInputSchema(tool) }
-  return { ...operation, schemaRevision: digest(operation) }
+  return structuredClone(projectWorkspaceOperation(tool))
 }
 export function createWorkspaceDiscoveryTools(resolve: () => Promise<BrainTool[]>): BrainTool[] {
   const current = async () => (await resolve()).filter(tool => !reserved.has(tool.name)).sort((a,b) => a.name.localeCompare(b.name))
@@ -23,8 +20,8 @@ export function createWorkspaceDiscoveryTools(resolve: () => Promise<BrainTool[]
     handler: async raw => {
       const parsed = searchSchema.safeParse(raw); if (!parsed.success) return fail('invalid_input', formatToolError(parsed.error))
       const { query, limit, cursor } = parsed.data
-      const entries = (await current()).map(describeWorkspaceOperation)
-      const revision = digest({ query, entries })
+      const entries = (await current()).map(projectWorkspaceOperation)
+      const revision = catalogRevision(['searchWorkspaceOperations', query, entries.map(entry => entry.schemaRevision)], { query, entries })
       const match = cursor?.match(/^([a-f0-9]{64}):([1-9][0-9]*)$/)
       const offset = match ? Number(match[2]) : 0
       const terms = query.toLowerCase().split(/\s+/).filter(Boolean)

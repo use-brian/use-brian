@@ -241,10 +241,11 @@ async function issue(surface: 'brain' | 'assistant', readOnly = false, scope: { 
   expect(result.status, result.text).toBe(200)
   return result.body as { id: string; key: string; workspaceMcpConsent: { operationNames: string[] } }
 }
-async function call(surface: 'brain' | 'assistant', key: string, method: string, params: object) {
+async function call(surface: 'brain' | 'assistant', key: string, method: string, params: object, deadline?: number) {
   const path = surface === 'brain' ? '/brain' : `/assistant/assistants/${assistant}/mcp`
-  const response = await request(app).post(path).auth(key, { type: 'bearer' }).set('Accept', 'application/json, text/event-stream')
-    .send({ jsonrpc: '2.0', id: 1, method, params })
+  const req = request(app).post(path).auth(key, { type: 'bearer' }).set('Accept', 'application/json, text/event-stream')
+  if (deadline) req.timeout({ deadline })
+  const response = await req.send({ jsonrpc: '2.0', id: 1, method, params })
   const data = response.text.split('\n').find(line => line.startsWith('data: '))
   return { response, body: data ? JSON.parse(data.slice(6)) : response.body }
 }
@@ -274,6 +275,26 @@ async function issueOAuth(surface: 'brain' | 'assistant', scope: 'read' | 'read_
   return {clientId,key:token.body.access_token as string,refresh:token.body.refresh_token as string,id:parseOAuthBearerToken(token.body.access_token,'oat')!.id}
 }
 describe('[COMP:api/workspace-mcp] explicit native workspace profiles', () => {
+  it.each([['brain', false], ['assistant', false], ['brain', true], ['assistant', true]] as const)(
+    '%s authenticates protocol startup without opening a machine session and preserves activity across discovery (OAuth: %s)', async (surface, oauth) => {
+      const key = oauth ? await issueOAuth(surface) : await issue(surface)
+      const channelId = `workspace-mcp:${oauth ? 'oauth_token' : surface === 'brain' ? 'brain_key' : 'assistant_key'}:${key.id}`
+      const sessionActivity = async () => (await pool.query('SELECT last_active_at FROM sessions WHERE workspace_id=$1 AND channel_id=$2', [workspace, channelId])).rows
+      const init = { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'fictional-client', version: '1' } }
+      expect((await call(surface, key.key, 'initialize', init)).body.result.capabilities).toHaveProperty('tools')
+      expect(await sessionActivity()).toEqual([])
+      const listed = await call(surface, key.key, 'tools/list', {})
+      expect(listed.body.result.tools.length).toBeGreaterThan(0)
+      const activity = await sessionActivity()
+      expect(activity).toHaveLength(1)
+      const repeated = await call(surface, key.key, 'tools/list', listed.body.result.nextCursor ? { cursor: listed.body.result.nextCursor } : {})
+      expect(repeated.body.result.tools.length).toBeGreaterThan(0)
+      expect(await sessionActivity()).toEqual(activity)
+      if (oauth) await (surface === 'brain' ? oauthStore : assistantOAuthStore).revoke(actor, key.id)
+      else if (surface === 'brain') await brainStore.revoke(actor, key.id)
+      else await apiStore.revokeForUser(actor, key.id)
+      expect((await call(surface, key.key, 'initialize', init)).response.status).toBeGreaterThanOrEqual(400)
+    })
   it.each([['brain', false], ['assistant', false], ['brain', true], ['assistant', true]] as const)('%s supports a reference MCP SDK client through initialize, discovery, calls and revocation (compact: %s)', async (surface, compact) => {
     const key = await issue(surface)
     const server = await new Promise<import('node:http').Server>(resolve => {
@@ -1266,10 +1287,41 @@ describe('[COMP:api/workspace-mcp] explicit native workspace profiles', () => {
     expect((await call('brain', key.key, 'tools/call', write)).body.result.structuredContent.code).toBe('context_unavailable')
 
   })
+  it.each(['brain', 'assistant'] as const)('%s parallel catalog discovery shares one admitted session without touching activity', async surface => {
+    const key = await issue(surface)
+    const channelId = `workspace-mcp:${surface === 'brain' ? 'brain_key' : 'assistant_key'}:${key.id}`
+    const sessions = async () => (await pool.query<{
+      id: string; untouched: boolean; version: string
+    }>(`SELECT id,created_at=last_active_at AS untouched,xmin::text AS version
+          FROM sessions WHERE workspace_id=$1 AND channel_id=$2`, [workspace, channelId])).rows
+    expect(await sessions()).toHaveLength(0)
+    const first = await Promise.all([call(surface, key.key, 'tools/list', {}), call(surface, key.key, 'tools/list', {})])
+    for (const response of first) expect(response.body.result.tools.length).toBeGreaterThan(0)
+    const admitted = await sessions()
+    expect(admitted).toHaveLength(1)
+    expect(admitted[0].untouched).toBe(true)
+
+    const lock = await pool.connect()
+    try {
+      await lock.query('BEGIN')
+      await lock.query('SELECT id FROM workspaces WHERE id=$1 FOR UPDATE', [workspace])
+      await lock.query('SELECT id FROM sessions WHERE id=$1 FOR UPDATE', [admitted[0].id])
+      const listed = await call(surface, key.key, 'tools/list', {}, 5_000)
+      expect(listed.body.result.tools.length).toBeGreaterThan(0)
+    } finally {
+      await lock.query('ROLLBACK')
+      lock.release()
+    }
+    expect(await sessions()).toEqual(admitted)
+    const invoked = await call(surface, key.key, 'tools/call', { name: 'getWorkspaceContext', arguments: {} })
+    expect(invoked.body.result.isError).toBeFalsy()
+    expect(await sessions()).toEqual([{ id: admitted[0].id, untouched: false, version: expect.any(String) }])
+  })
+
   it('cannot turn a machine key receipt into an authenticated human Chat session', async () => {
     const key = await issue('brain')
     await expect(findOrCreateWorkspaceMcpSession({ assistantId: assistant, userId: actor, workspaceId: workspace,
-      channelType: 'web', channelId: randomUUID(), appOrigin: 'chat', visibility: 'workspace',
+      channelType: 'web', appOrigin: 'chat',
       effectiveClearance: 'internal', contextCompartments: [] }, { kind: 'brain_key', id: key.id }))
       .rejects.toThrow('workspace_mcp_session_unavailable')
   })

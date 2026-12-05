@@ -80,7 +80,8 @@ describe('[COMP:api/brain-mcp] Home-app consult authority', () => {
         tool('getMemory', memoryHandler), tool('saveMemory', memoryHandler), tool('ingestToBrain'), tool('askAssistant'),
       ])
       const workspaceId = auth.workspaceId
-      const application = { homeAppId: auth.keyId, workspaceId, buildTools: vi.fn(async () => [tool('applicationCommand')]) }
+      const buildTools = vi.fn(async () => [tool('applicationCommand')])
+      const application = { homeAppId: auth.keyId, workspaceId, authorizeCatalog: vi.fn(async () => buildTools) }
       const applicationProfile = vi.fn(async () => application)
       const consumeBudget = vi.fn(async () => ({ allowed: true }))
       const policy = { contextOnly: vi.fn(async () => restricted), consume: vi.fn(async () => 'allowed' as const), recordRead: vi.fn() }
@@ -94,7 +95,7 @@ describe('[COMP:api/brain-mcp] Home-app consult authority', () => {
         const data = response.text.split('\n').find(line => line.startsWith('data: '))
         return (data ? JSON.parse(data.slice(6)) : response.body).result
       }
-      return { rpc, result, application, applicationProfile, consumeBudget, policy, memoryHandler, inferenceHandler }
+      return { rpc, result, application, buildTools, applicationProfile, consumeBudget, policy, memoryHandler, inferenceHandler }
     }
 
     const assistantId = '6b6b28ab-0508-4121-8aef-37e6c8c11f93'
@@ -113,9 +114,20 @@ describe('[COMP:api/brain-mcp] Home-app consult authority', () => {
       expect(denied.body.error).toBe('memory_connection_required')
       expect(f.policy.contextOnly).toHaveBeenLastCalledWith(auth.workspaceId)
       expect(state.buildTools).not.toHaveBeenCalled()
-      expect(f.application.buildTools).not.toHaveBeenCalled()
+      expect(f.application.authorizeCatalog).not.toHaveBeenCalled()
       expect(f.consumeBudget).not.toHaveBeenCalled()
       expect(f.inferenceHandler).not.toHaveBeenCalled()
+    })
+
+    it.each([true, false])('negotiates an admitted Home profile before loading its tools (application only: %s)', async applicationOnly => {
+      if (applicationOnly) state.authenticate.mockResolvedValue(null)
+      const f = fixture(false)
+      const response = await f.rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {},
+        clientInfo: { name: 'fictional-client', version: '1' } }).expect(200)
+      expect(f.result(response).capabilities).toHaveProperty('tools')
+      expect(f.application.authorizeCatalog).toHaveBeenCalledOnce()
+      expect(f.consumeBudget).toHaveBeenCalledExactlyOnceWith(auth.keyId)
+      expect(f.buildTools).not.toHaveBeenCalled()
     })
 
     it('uses the signed application workspace and preserves application-only access on an eligible workspace', async () => {
@@ -124,7 +136,7 @@ describe('[COMP:api/brain-mcp] Home-app consult authority', () => {
       const denied = await f.rpc('tools/call', { name: 'applicationCommand', arguments: {} }).expect(403)
       expect(denied.body.error).toBe('memory_connection_required')
       expect(f.policy.contextOnly).toHaveBeenCalledExactlyOnceWith(auth.workspaceId)
-      expect(f.application.buildTools).not.toHaveBeenCalled()
+      expect(f.application.authorizeCatalog).not.toHaveBeenCalled()
       expect(f.consumeBudget).not.toHaveBeenCalled()
       f.policy.contextOnly.mockResolvedValue(false)
       const allowed = await f.rpc('tools/call', { name: 'applicationCommand', arguments: {} }).expect(200)

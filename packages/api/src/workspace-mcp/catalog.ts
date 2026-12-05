@@ -1,4 +1,6 @@
 /** Canonical native tool projection for explicitly admitted MCP work. [COMP:api/workspace-mcp] */
+import type { WorkspaceMcpConsent } from './consent.js'
+import type { WorkspaceMcpProfile } from './profile.js'
 import type { executeWorkspaceMcpOperation } from './operations.js'
 import { randomUUID } from 'node:crypto'
 import { createLoopDetector } from '@use-brian/agent-runtime/engine/loop-detector.js'
@@ -23,7 +25,7 @@ type WorkspaceMcpAdmission = {
   executeOperation?: typeof executeWorkspaceMcpOperation
 }
 
-type ResolveAdmission = () => Promise<WorkspaceMcpAdmission>
+type ResolveAdmission = (purpose: 'discovery' | 'invocation') => Promise<WorkspaceMcpAdmission>
 const MAX_STRUCTURED_RESULT_CHARS = 64_000
 
 function admittedTools(admission: WorkspaceMcpAdmission): Map<string, Tool> {
@@ -40,12 +42,29 @@ function failure(code: string, message: string) {
   }
 }
 
+/** Validate the request's binding before opening the SDK transport. Tool composition is lazy. */
+export async function workspaceMcpCatalogForRequest(
+  profile: WorkspaceMcpProfile, resolveBase: () => Promise<ToolContext>, consent: WorkspaceMcpConsent,
+  handle: unknown, readOnly: boolean,
+) {
+  const base = await resolveBase()
+  let first: Awaited<ReturnType<typeof profile.authorizeContext>> | undefined = await profile.authorizeContext(base, consent, handle)
+  return () => buildWorkspaceMcpCatalog(async purpose => {
+    const prepare = first
+    first = undefined
+    const context = prepare ? await prepare(purpose)
+      : await profile.prepareContext(await resolveBase(), consent, handle, purpose)
+    return { context, tools: await profile.toolsFor(context, consent), executeOperation: profile.executeOperation,
+      operationNames: new Set(consent.operationNames), readOnly }
+  })
+}
+
 /**
  * Discovery is a projection of native registration, not another tool whitelist.
  * Invocation re-resolves admission; a discovery snapshot never grants execution.
  */
 export async function buildWorkspaceMcpCatalog(resolveAdmission: ResolveAdmission, includeDiscovery = true): Promise<BrainTool[]> {
-  const admission = await resolveAdmission()
+  const admission = await resolveAdmission('discovery')
   const authority = admission.context.executionContext?.security.authority
   if (!authority) throw new Error('Workspace MCP requires canonical execution authority.')
   await authority.assertCurrent()
@@ -58,7 +77,7 @@ export async function buildWorkspaceMcpCatalog(resolveAdmission: ResolveAdmissio
       inputSchema: tool.inputSchema,
       handler: async (input, invocation) => {
         try {
-          const current = await resolveAdmission()
+          const current = await resolveAdmission('invocation')
           const security = current.context.executionContext?.security
           if (!security || current.context.authority !== security.authority) {
             return failure('authority_unavailable', 'This operation has no current workspace authority.')

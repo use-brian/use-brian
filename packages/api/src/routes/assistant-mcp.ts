@@ -40,7 +40,7 @@ import { findAssistantById } from '../db/users.js'
 import { query } from '../db/client.js'
 import { getWorkspaceRoleSystem } from '../db/workspace-store.js'
 import { resolveExecutionContextSystem } from '../context-scope/execution-context.js'
-import { buildWorkspaceMcpCatalog } from '../workspace-mcp/catalog.js'
+import { buildWorkspaceMcpCatalog, workspaceMcpCatalogForRequest } from '../workspace-mcp/catalog.js'
 import { workspaceDiscoveryNames } from '../workspace-mcp/discovery.js'
 import {
   ContextNotAvailableError,
@@ -138,13 +138,12 @@ export function assistantMcpRoutes(opts: Options): Router {
           lifecycle: { abortSignal: new AbortController().signal,sessionId: randomUUID(),sessionPersisted: false,channelType: 'assistant_mcp',channelId: auth.keyId },
           attribution: { credentialOwnerUserId: ownerUserId,billingUserId: ownerUserId },
         })
-        const base: ToolContext = { ...executionToolContext(executionContext,{ appId: assistant.id }),
-          activeCapabilities: new Set(await opts.capabilityStore.listActive(assistant.id)),activeGroupId: turnScope.activeGroupId,activeProjectId: turnScope.activeProjectId,
-          scopeAccumulator: new ContextScopeAccumulator({ compartments: turnScope.writeCompartments,projectIds: turnScope.writeProjectIds }) }
-        const tools = await buildWorkspaceMcpCatalog(async () => {
-          const context = await opts.workspaceProfile!.prepareContext(base,consent,req.body?.params?._meta?.['usebrian.ai/context-id'])
-          return { context,executeOperation: opts.workspaceProfile!.executeOperation,tools: await opts.workspaceProfile!.toolsFor(context,consent),operationNames: new Set(consent.operationNames),readOnly: auth.scope==='read' }
-        })
+        const tools = await workspaceMcpCatalogForRequest(opts.workspaceProfile, async () => ({
+          ...executionToolContext(executionContext, { appId: assistant.id }),
+          activeCapabilities: new Set(await opts.capabilityStore.listActive(assistant.id)),
+          activeGroupId: turnScope.activeGroupId, activeProjectId: turnScope.activeProjectId,
+          scopeAccumulator: new ContextScopeAccumulator({ compartments: turnScope.writeCompartments, projectIds: turnScope.writeProjectIds }),
+        }), consent, req.body?.params?._meta?.['usebrian.ai/context-id'], auth.scope === 'read')
         await serveStatelessMcp(req,res,tools,'use-brian-assistant',workspaceDiscoveryNames)
       } catch (error) {
         console.error('[assistant-mcp] OAuth request failed:',error)
@@ -258,7 +257,6 @@ export function assistantMcpRoutes(opts: Options): Router {
       return
     }
     if (await rejectContextOnly(assistant.workspaceId, res)) return
-    const activeCapabilities = new Set(await opts.capabilityStore.listActive(assistant.id))
     let resolved
     try {
       resolved = await resolveExecutionContextSystem({
@@ -292,7 +290,6 @@ export function assistantMcpRoutes(opts: Options): Router {
     sensitivity.note(turnScope.access.clearance)
     const ctx: ToolContext = {
       ...executionToolContext(executionContext, { appId: assistant.id }),
-      activeCapabilities,
       activeGroupId: turnScope.activeGroupId,
       activeProjectId: turnScope.activeProjectId,
       sensitivity,
@@ -304,21 +301,24 @@ export function assistantMcpRoutes(opts: Options): Router {
     // New workspace grants can supply a broader finite operationNames set to
     // the same adapter without changing what an already-issued key can do.
     try {
-      const guardedTools = await buildWorkspaceMcpCatalog(async () => {
+      if (workspaceConsent) {
+        if (!opts.workspaceProfile) throw new Error('workspace_mcp_profile_unavailable')
+        const tools = await workspaceMcpCatalogForRequest(opts.workspaceProfile, async () => ({
+          ...ctx, activeCapabilities: new Set(await opts.capabilityStore.listActive(assistant.id)),
+        }), workspaceConsent, req.body?.params?._meta?.['usebrian.ai/context-id'], false)
+        await serveStatelessMcp(req, res, tools, 'use-brian-assistant', workspaceDiscoveryNames)
+        return
+      }
+      await executionContext.security.authority.assertCurrent()
+      const guardedTools = () => buildWorkspaceMcpCatalog(async () => {
         ctx.activeCapabilities = new Set(await opts.capabilityStore.listActive(assistant.id))
-        if (workspaceConsent) {
-          if (!opts.workspaceProfile) throw new Error('workspace_mcp_profile_unavailable')
-          const context = await opts.workspaceProfile.prepareContext(ctx, workspaceConsent, req.body?.params?._meta?.['usebrian.ai/context-id'])
-          return { context, executeOperation: opts.workspaceProfile.executeOperation, tools: await opts.workspaceProfile.toolsFor(context, workspaceConsent),
-            operationNames: new Set(workspaceConsent.operationNames), readOnly: false }
-        }
         const tools = new Map(opts.agentTools.reads)
         if (ctx.activeCapabilities.has(CONFIGURE_CAPABILITY)) {
           for (const [name, tool] of opts.agentTools.writes) tools.set(name, tool)
         }
         return { context: ctx, tools, operationNames: new Set(tools.keys()), readOnly: false }
       })
-      await serveStatelessMcp(req, res, guardedTools, 'use-brian-assistant', workspaceConsent ? workspaceDiscoveryNames : undefined)
+      await serveStatelessMcp(req, res, guardedTools, 'use-brian-assistant')
     } catch (err) {
       console.error('[assistant-mcp] request failed:', err)
       if (!res.headersSent) {
