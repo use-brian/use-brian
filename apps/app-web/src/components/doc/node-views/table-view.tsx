@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   NodeViewWrapper,
-  NodeViewContent,
   type NodeViewProps,
 } from "@tiptap/react";
 import {
@@ -13,6 +12,8 @@ import {
   ArrowUp,
   Copy,
   Eraser,
+  FoldHorizontal,
+  UnfoldHorizontal,
   GripHorizontal,
   GripVertical,
   Plus,
@@ -40,6 +41,9 @@ import {
   type TableCommand,
   type TableTarget,
 } from "../table-controls";
+import { ResizableTable, stepColumnWidth } from "./resizable-table";
+
+type AxisAction = TableCommand | "narrowColumn" | "widenColumn";
 
 type AxisHandle = {
   index: number;
@@ -78,7 +82,7 @@ export function caretInsideNode(
 type TableText = ReturnType<typeof useT>["docPage"]["table"];
 
 type AxisMenuAction = {
-  command: TableCommand;
+  command: AxisAction;
   label: string;
   icon: LucideIcon;
   group: number;
@@ -98,7 +102,7 @@ function AxisMenuContent({
   headerEnabled: boolean;
   query: string;
   onQueryChange: (query: string) => void;
-  onRun: (command: TableCommand) => void;
+  onRun: (command: AxisAction) => void;
   t: TableText;
 }) {
   const actions: AxisMenuAction[] =
@@ -162,6 +166,18 @@ function AxisMenuContent({
             label: t.insertColumnRight,
             icon: ArrowRight,
             group: 1,
+          },
+          {
+            command: "narrowColumn",
+            label: t.narrowColumn,
+            icon: FoldHorizontal,
+            group: 2,
+          },
+          {
+            command: "widenColumn",
+            label: t.widenColumn,
+            icon: UnfoldHorizontal,
+            group: 2,
           },
           {
             command: "duplicateColumn",
@@ -334,21 +350,40 @@ export function TableView(props: NodeViewProps) {
       return;
     }
     if (openMenu || dragRef.current) return;
-    const cell = cellFromEvent(event);
+    let cell = cellFromEvent(event);
+    let gutter: TableAxis | null = null;
     if (!cell) {
-      const target = event.target instanceof Element ? event.target : null;
-      if (!target?.closest(".doc-table-column-handle-slot, .doc-table-row-handle-slot")) {
-        setHotAxis(null);
+      // The exposed frame padding receives direct entry and travel between
+      // slots. Read the grid geometry so resize controls cannot mask a cell.
+      if (event.target !== frameRef.current || isCoarsePointer()) return;
+      const table = tableRef.current;
+      if (!table) return;
+      const rect = table.getBoundingClientRect();
+      const { clientX: x, clientY: y } = event;
+      if (y < rect.top && x >= rect.left && x < rect.right) {
+        gutter = "column";
+        cell = Array.from(table.querySelector("tr")?.cells ?? []).find((candidate) => {
+          const { left, right } = candidate.getBoundingClientRect();
+          return x >= left && x < right;
+        }) ?? null;
+      } else if (x < rect.left && y >= rect.top && y < rect.bottom) {
+        gutter = "row";
+        const row = Array.from(table.querySelectorAll("tr")).find((candidate) => {
+          const { top, bottom } = candidate.getBoundingClientRect();
+          return y >= top && y < bottom;
+        });
+        cell = row?.cells[0] ?? null;
       }
-      return;
+      if (!cell) {
+        setHotAxis(null);
+        return;
+      }
     }
     const handles = targetFromCell(cell);
     if (!handles) return;
-    setRowHandle(handles.row);
-    setColumnHandle(handles.column);
-    // Cell hover paints only the restrained boundary cue. The actual grip is
-    // promoted when the pointer enters that cue's slot.
-    setHotAxis(null);
+    setRowHandle(gutter === "column" ? null : handles.row);
+    setColumnHandle(gutter === "row" ? null : handles.column);
+    setHotAxis(gutter);
   };
 
   const dismissHandles = () => {
@@ -406,17 +441,21 @@ export function TableView(props: NodeViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [handlesMounted, openMenu]);
 
-  const run = (command: TableCommand, target: TableTarget) => {
+  const run = (command: AxisAction, target: TableTarget) => {
+    if (command === "narrowColumn" || command === "widenColumn") {
+      stepColumnWidth(props, tableRef.current, target.index, command === "widenColumn" ? 1 : -1);
+      return;
+    }
     runTableCommand(props.editor, props.getPos, props.node, command, target);
   };
 
   const setMenu = (axis: TableAxis, open: boolean, index: number) => {
-    if (suppressClickRef.current) return;
     setOpenMenu(open ? axis : null);
     if (open) {
       setHotAxis(axis);
       selectTableAxis(props.editor, props.getPos, { axis, index });
     } else {
+      setHotAxis(null);
       setMenuQuery("");
     }
   };
@@ -433,6 +472,7 @@ export function TableView(props: NodeViewProps) {
     event: React.PointerEvent<Element>,
   ) => {
     if (event.button !== 0) return;
+    suppressClickRef.current = false;
     pointerDragRef.current = {
       source: { axis, index },
       pointerId: event.pointerId,
@@ -487,11 +527,6 @@ export function TableView(props: NodeViewProps) {
   ) => {
     const pending = pointerDragRef.current;
     if (!pending || pending.pointerId !== event.pointerId) return;
-    try {
-      event.currentTarget.releasePointerCapture(event.pointerId);
-    } catch {
-      // See the capture fallback above.
-    }
     if (pending.dragging) {
       event.preventDefault();
       event.stopPropagation();
@@ -505,22 +540,10 @@ export function TableView(props: NodeViewProps) {
           target.index,
         );
       }
-    } else if (!cancelled) {
-      // Base UI normally opens on mousedown, which is too early to distinguish
-      // a click from a drag. Open the controlled menu only after a true click.
-      setMenu(
-        pending.source.axis,
-        openMenu !== pending.source.axis,
-        pending.source.index,
-      );
     }
-    // Swallow the browser's synthetic click after pointerup. For a drag this
-    // keeps the menu closed; for a click it prevents the just-opened menu from
-    // being toggled closed again by the trigger.
-    suppressClickRef.current = true;
-    window.setTimeout(() => {
-      suppressClickRef.current = false;
-    }, 0);
+    // Activate on click, after the complete pointer gesture. Touch browsers
+    // can deliver their click well after pointerup.
+    suppressClickRef.current = pending.dragging || cancelled;
     pointerDragRef.current = null;
     dragRef.current = null;
     setCurrentDropTarget(null, null);
@@ -534,7 +557,7 @@ export function TableView(props: NodeViewProps) {
   ) => {
     event.preventDefault();
     event.stopPropagation();
-    if (suppressClickRef.current) return;
+    if (event.detail > 0 && suppressClickRef.current) return;
     setMenu(axis, openMenu !== axis, index);
   };
 
@@ -561,7 +584,7 @@ export function TableView(props: NodeViewProps) {
         onPointerCancel={(event) => finishPointerDrag(event, true)}
         onPointerLeave={closeHover}
       >
-        {columnHandle ? (
+        {editor.isEditable && columnHandle ? (
           <div
             className="doc-table-column-handle-slot"
             style={{ left: columnHandle.offset, width: columnHandle.size }}
@@ -574,12 +597,6 @@ export function TableView(props: NodeViewProps) {
             onPointerEnter={() => setHotAxis("column")}
             onPointerLeave={() => {
               if (!openMenu && !dragRef.current) setHotAxis(null);
-            }}
-            onPointerDownCapture={(event) => {
-              const target = event.target instanceof Element ? event.target : null;
-              if (target?.closest('[data-table-axis="column"]')) {
-                beginPointerDrag("column", columnHandle.index, event);
-              }
             }}
             onPointerMove={movePointerDrag}
             onPointerUp={(event) => finishPointerDrag(event)}
@@ -608,6 +625,7 @@ export function TableView(props: NodeViewProps) {
                 render={
                   <button
                     type="button"
+                    onPointerDownCapture={(event) => beginPointerDrag("column", columnHandle.index, event)}
                     data-table-axis="column"
                     data-table-index={columnHandle.index}
                     data-drop-target={
@@ -644,7 +662,7 @@ export function TableView(props: NodeViewProps) {
           </div>
         ) : null}
 
-        {rowHandle ? (
+        {editor.isEditable && rowHandle ? (
           <div
             className="doc-table-row-handle-slot"
             style={{ top: rowHandle.offset, height: rowHandle.size }}
@@ -657,12 +675,6 @@ export function TableView(props: NodeViewProps) {
             onPointerEnter={() => setHotAxis("row")}
             onPointerLeave={() => {
               if (!openMenu && !dragRef.current) setHotAxis(null);
-            }}
-            onPointerDownCapture={(event) => {
-              const target = event.target instanceof Element ? event.target : null;
-              if (target?.closest('[data-table-axis="row"]')) {
-                beginPointerDrag("row", rowHandle.index, event);
-              }
             }}
             onPointerMove={movePointerDrag}
             onPointerUp={(event) => finishPointerDrag(event)}
@@ -689,6 +701,7 @@ export function TableView(props: NodeViewProps) {
                 render={
                   <button
                     type="button"
+                    onPointerDownCapture={(event) => beginPointerDrag("row", rowHandle.index, event)}
                     data-table-axis="row"
                     data-table-index={rowHandle.index}
                     data-drop-target={
@@ -724,9 +737,7 @@ export function TableView(props: NodeViewProps) {
           </div>
         ) : null}
 
-        <table ref={tableRef} className="doc-table">
-          <NodeViewContent as="tbody" />
-        </table>
+        <ResizableTable view={props} tableRef={tableRef} label={t.resizeColumn} />
 
         {dropTarget && dropHandle ? (
           <div
@@ -744,6 +755,8 @@ export function TableView(props: NodeViewProps) {
         <button
           type="button"
           tabIndex={-1}
+          hidden={!editor.isEditable}
+          disabled={!editor.isEditable}
           className="doc-table-add-rail doc-table-add-column"
           contentEditable={false}
           aria-label={t.addColumn}
@@ -759,6 +772,8 @@ export function TableView(props: NodeViewProps) {
         <button
           type="button"
           tabIndex={-1}
+          hidden={!editor.isEditable}
+          disabled={!editor.isEditable}
           className="doc-table-add-rail doc-table-add-row"
           contentEditable={false}
           aria-label={t.addRow}

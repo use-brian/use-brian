@@ -74,3 +74,9 @@ workspaces as members. The mapping value is versioned JSON; see
 For Cloudflare, create an Access for SaaS application using OIDC and register
 `$AUTH_PORTAL_URL/api/auth/oidc/callback`. A self-hosted Access application's
 `Cf-Access-Jwt-Assertion` is a different integration and is not accepted here.
+
+### Verified email for an external application
+
+Configure `BRIAN_VERIFIED_EMAIL_REDIRECT_URIS` on the Brian API with the application's exact HTTPS callback. Separate multiple callbacks with commas. The Brian API serves the authorization, consent, token and verified-email endpoints under `/api/external-services/verified-email/oauth/`. The Brian web app serves the consent screen. Set the normal web app, API and primary sign-in URLs so a browser can travel between them.
+
+A signed-in account with a verified mailbox can approve this request without a workspace membership. Google, email-code, magic-link and OIDC sign-ins record evidence only when the proven address matches the Brian account email. Each code uses S256 PKCE and expires in two minutes. The resulting token can disclose the verified mailbox once within sixty seconds. It carries no workspace or application permissions. Remove a callback to stop future exchanges and disclosures.

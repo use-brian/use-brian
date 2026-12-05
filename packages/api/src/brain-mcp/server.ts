@@ -1,7 +1,7 @@
 import { connectedWorkspaceTool } from './connected-workspace.js'
 import { privateOAuthMemoryTool } from './private-memory-tools.js'
 import type { WorkspaceMcpProfile } from '../workspace-mcp/profile.js'
-import { buildWorkspaceMcpCatalog } from '../workspace-mcp/catalog.js'
+import { workspaceMcpCatalogForRequest } from '../workspace-mcp/catalog.js'
 import { workspaceDiscoveryNames } from '../workspace-mcp/discovery.js'
 import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import type { CaptureConfiguration,EngineeringHistoryCommand } from '@use-brian/shared'
@@ -58,7 +58,7 @@ import {
 type HomeApplicationProfile = {
   homeAppId: string
   workspaceId: string
-  buildTools: () => Promise<BrainTool[]>
+  authorizeCatalog: () => Promise<() => Promise<BrainTool[]>>
 }
 
 type Options = {
@@ -223,9 +223,9 @@ export function brainMcpRoutes(opts: Options): Router {
       return
     }
 
-    let applicationTools: BrainTool[] | undefined
+    let applicationTools: (() => Promise<BrainTool[]>) | undefined
     if (application) {
-      try { applicationTools = await application.buildTools() } catch { /* No app capability from an unavailable catalog. */ }
+      try { applicationTools = await application.authorizeCatalog() } catch { /* Only an admitted application context can contribute tools. */ }
     }
     if (!auth && application && applicationTools && opts.homeApps?.consumeBudget) {
       if (!(await opts.homeApps.consumeBudget(application.homeAppId)).allowed) { res.status(429).json({ error: 'This app has used its daily budget.' }); return }
@@ -256,18 +256,6 @@ export function brainMcpRoutes(opts: Options): Router {
       return
     }
 
-    // One SDK Server per request, stateless. The tool list is scope-gated:
-    // a `read` key never sees `ingestToBrain` in `tools/list`, and the
-    // agent write tools appear only when the bound primary assistant holds
-    // the `configure` capability (resolved fresh per request so a revoked
-    // grant takes effect immediately).
-    // All native bridges carry capability metadata, including tasks and files
-    // in compositions that omit the control-plane/CRM toolsets.
-    const agentActiveCapabilities = await resolveAgentCapabilities(auth.workspaceId)
-    const agentWritesEnabled =
-      opts.agentTools && auth.scope === 'read_write'
-        ? agentActiveCapabilities.has('configure')
-        : false
     // Every Home app bridge call spends one unit of its daily budget — this
     // is a data path, and leaving it free would make it the one unbounded
     // way into the workspace.
@@ -279,106 +267,127 @@ export function brainMcpRoutes(opts: Options): Router {
       }
     }
 
-    // Store tools reach a live merchant store, so they are resolved ONLY for a
-    // Home app that was granted a tier. No other principal kind gets them:
-    // an API key or OAuth token addresses the brain, and widening those to a
-    // storefront is a decision nobody has made.
-    let storeTools: Tool[] = []
-    if (opts.storeTools && auth.authKind === 'home_app' && auth.storeScope !== 'none') {
-      try {
-        storeTools = await opts.storeTools({
-          workspaceId: auth.workspaceId,
-          storeScope: auth.storeScope,
-          actingUserId: auth.actingUserId,
-        })
-      } catch (err) {
-        // A connector that cannot be reached must not take the whole brain
-        // surface down with it — the app's other tools still work, and the
-        // missing store tools surface as "not available" rather than a 500.
-        console.error('[brain-mcp] store tool resolution failed:', err)
-      }
-    }
-
-    // An assistant turn costs model time, not one cheap query — so it is
-    // exposed only on an explicit `agent` grant, and charged accordingly at
-    // the call site rather than riding the flat per-call unit.
-    const agentTask =
-      opts.agentTask && auth.authKind === 'home_app' && auth.agentScope === 'ask' && auth.actingUserId
-        ? opts.agentTask
-        : undefined
-
-    let tools = auth.workspaceMcpConsent ? [] : buildBrainTools({
-      workspaceId: auth.workspaceId,
-      scope: auth.scope,
-      keyId: auth.keyId,
-      authKind: auth.authKind,
-      credentialCurrent: getAuthenticatedBrainCredentialCurrent(auth),
-      crmCredentialParent: getAuthenticatedCrmCredentialParent(auth),
-      credentialTools: opts.credentialTools,
-      actingUserId: auth.actingUserId,
-      maxClearance: auth.maxClearance,
-      memoryTools: contextOnly
-        ? { ...opts.memoryTools,
-            saveMemory: privateOAuthMemoryTool('saveMemory', opts.memoryTools.saveMemory, auth),
-            getMemory: privateOAuthMemoryTool('getMemory', opts.memoryTools.getMemory, auth),
-          }
-        : opts.memoryTools,
-      taskTools: opts.taskTools,
-      crmTools: opts.crmTools,
-      retrievalTools: opts.retrievalTools,
-      fileTools: opts.fileTools,
-      brandTools: opts.brandTools,
-      docTools: opts.docTools,
-      ingest: opts.ingest,
-      ...(opts.programmaticCapture
-        ? { routeCapture: (input) => opts.programmaticCapture!(auth, input) }
-        : {}),
-      ...(opts.captureConfiguration?{captureConfiguration:()=>opts.captureConfiguration!(auth)}:{}),
-      ...(opts.engineeringHistory?{engineeringHistory:(input:EngineeringHistoryCommand,ctx:ToolContext)=>opts.engineeringHistory!(auth,input,ctx)}:{}),
-      agentTools: opts.agentTools,
-      agentActiveCapabilities,
-      agentWritesEnabled,
-      embedder: opts.embedder,
-      browserSkills: opts.browserSkills,
-      taskExecutionTools: opts.taskExecutionTools,
-      researchTools: opts.researchTools,
-      approvalReviewTools: opts.approvalReviewTools,
-      storeTools,
-      ...(agentTask
-        ? {
-            agentTask: (task: string) =>
-              agentTask({
-                workspaceId: auth.workspaceId,
-                storeScope: auth.storeScope,
-                appId: auth.keyId,
-                actingUserId: auth.actingUserId,
-                maxClearance: auth.maxClearance,
-                task,
-              }),
-          }
-        : {}),
-    })
     try {
       if (auth.workspaceMcpConsent) {
-        const consent = auth.workspaceMcpConsent
         if (!opts.workspaceProfile) throw new Error('workspace_mcp_profile_unavailable')
         const resolveContext = makeBrainContextResolver(auth.workspaceId, auth.keyId, auth.maxClearance,
           'programmatic', { kind: auth.authKind === 'oauth_token' ? 'oauth_token' : 'brain_key', credentialId: auth.keyId, userId: auth.actingUserId },
           getAuthenticatedBrainCredentialCurrent(auth), getAuthenticatedCrmCredentialParent(auth))
-        tools = await buildWorkspaceMcpCatalog(async () => {
+        const tools = await workspaceMcpCatalogForRequest(opts.workspaceProfile, async () => {
           const base = await resolveContext()
           if ('error' in base) throw new Error(base.error)
-          const context = await opts.workspaceProfile!.prepareContext(base, consent, req.body?.params?._meta?.['usebrian.ai/context-id'])
-          return { context, executeOperation: opts.workspaceProfile!.executeOperation, tools: await opts.workspaceProfile!.toolsFor(context, consent),
-            operationNames: new Set(consent.operationNames), readOnly: auth.scope === 'read' }
+          return base
+        }, auth.workspaceMcpConsent, req.body?.params?._meta?.['usebrian.ai/context-id'], auth.scope === 'read')
+        await serveStatelessMcp(req, res, tools, 'use-brian-brain', workspaceDiscoveryNames)
+        return
+      }
+      const legacyTools = async () => {
+        // One SDK Server per request, stateless. The tool list is scope-gated:
+        // a `read` key never sees `ingestToBrain` in `tools/list`, and the
+        // agent write tools appear only when the bound primary assistant holds
+        // the `configure` capability (resolved fresh per request so a revoked
+        // grant takes effect immediately).
+        // All native bridges carry capability metadata, including tasks and files
+        // in compositions that omit the control-plane/CRM toolsets.
+        const agentActiveCapabilities = await resolveAgentCapabilities(auth.workspaceId)
+        const agentWritesEnabled =
+          opts.agentTools && auth.scope === 'read_write'
+            ? agentActiveCapabilities.has('configure')
+            : false
+        // Store tools reach a live merchant store, so they are resolved ONLY for a
+        // Home app that was granted a tier. No other principal kind gets them:
+        // an API key or OAuth token addresses the brain, and widening those to a
+        // storefront is a decision nobody has made.
+        let storeTools: Tool[] = []
+        if (opts.storeTools && auth.authKind === 'home_app' && auth.storeScope !== 'none') {
+          try {
+            storeTools = await opts.storeTools({
+              workspaceId: auth.workspaceId,
+              storeScope: auth.storeScope,
+              actingUserId: auth.actingUserId,
+            })
+          } catch (err) {
+            // A connector that cannot be reached must not take the whole brain
+            // surface down with it — the app's other tools still work, and the
+            // missing store tools surface as "not available" rather than a 500.
+            console.error('[brain-mcp] store tool resolution failed:', err)
+          }
+        }
+
+        // An assistant turn costs model time, not one cheap query — so it is
+        // exposed only on an explicit `agent` grant, and charged accordingly at
+        // the call site rather than riding the flat per-call unit.
+        const agentTask =
+          opts.agentTask && auth.authKind === 'home_app' && auth.agentScope === 'ask' && auth.actingUserId
+            ? opts.agentTask
+            : undefined
+
+        let tools = buildBrainTools({
+          workspaceId: auth.workspaceId,
+          scope: auth.scope,
+          keyId: auth.keyId,
+          authKind: auth.authKind,
+          credentialCurrent: getAuthenticatedBrainCredentialCurrent(auth),
+          crmCredentialParent: getAuthenticatedCrmCredentialParent(auth),
+          credentialTools: opts.credentialTools,
+          actingUserId: auth.actingUserId,
+          maxClearance: auth.maxClearance,
+          memoryTools: contextOnly
+            ? { ...opts.memoryTools,
+                saveMemory: privateOAuthMemoryTool('saveMemory', opts.memoryTools.saveMemory, auth),
+                getMemory: privateOAuthMemoryTool('getMemory', opts.memoryTools.getMemory, auth),
+              }
+            : opts.memoryTools,
+          taskTools: opts.taskTools,
+          crmTools: opts.crmTools,
+          retrievalTools: opts.retrievalTools,
+          fileTools: opts.fileTools,
+          brandTools: opts.brandTools,
+          docTools: opts.docTools,
+          ingest: opts.ingest,
+          ...(opts.programmaticCapture
+            ? { routeCapture: (input) => opts.programmaticCapture!(auth, input) }
+            : {}),
+          ...(opts.captureConfiguration?{captureConfiguration:()=>opts.captureConfiguration!(auth)}:{}),
+          ...(opts.engineeringHistory?{engineeringHistory:(input:EngineeringHistoryCommand,ctx:ToolContext)=>opts.engineeringHistory!(auth,input,ctx)}:{}),
+          agentTools: opts.agentTools,
+          agentActiveCapabilities,
+          agentWritesEnabled,
+          embedder: opts.embedder,
+          browserSkills: opts.browserSkills,
+          taskExecutionTools: opts.taskExecutionTools,
+          researchTools: opts.researchTools,
+          approvalReviewTools: opts.approvalReviewTools,
+          storeTools,
+          ...(agentTask
+            ? {
+                agentTask: (task: string) =>
+                  agentTask({
+                    workspaceId: auth.workspaceId,
+                    storeScope: auth.storeScope,
+                    appId: auth.keyId,
+                    actingUserId: auth.actingUserId,
+                    maxClearance: auth.maxClearance,
+                    task,
+                  }),
+              }
+            : {}),
         })
+        if (opts.memoryAllowance && auth.authKind === 'oauth_token' && auth.actingUserId) {
+          tools = applyMemoryAllowance(tools, opts.memoryAllowance, auth.workspaceId, auth.actingUserId, contextOnly)
+        }
+        if (auth.authKind === 'oauth_token') tools.push(connectedWorkspaceTool(auth))
+        const exportTool = opts.bulkMemoryExport ? createMemoryExportTool(auth, opts.bulkMemoryExport) : undefined
+        if (exportTool) tools.push(exportTool)
+        if (applicationTools) {
+          // An optional application profile can fail independently of the Home grant.
+          try { tools.push(...await applicationTools()) } catch (error) {
+            console.error('[brain-mcp] Home application catalog unavailable:', error)
+          }
+        }
+        return tools
       }
-      if (opts.memoryAllowance && auth.authKind === 'oauth_token' && auth.actingUserId && !auth.workspaceMcpConsent) {
-        tools = applyMemoryAllowance(tools, opts.memoryAllowance, auth.workspaceId, auth.actingUserId, contextOnly)
-      }
-      if (auth.authKind === 'oauth_token' && !auth.workspaceMcpConsent) tools.push(connectedWorkspaceTool(auth))
-      const exportTool = opts.bulkMemoryExport ? createMemoryExportTool(auth, opts.bulkMemoryExport) : undefined
-      await serveStatelessMcp(req, res, [...tools, ...(exportTool ? [exportTool] : []), ...(applicationTools ?? [])], 'use-brian-brain', auth.workspaceMcpConsent ? workspaceDiscoveryNames : undefined)
+      await serveStatelessMcp(req, res, legacyTools)
     } catch (err) {
       console.error('[brain-mcp] request failed:', err)
       if (!res.headersSent) {

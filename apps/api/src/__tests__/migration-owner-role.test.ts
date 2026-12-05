@@ -34,7 +34,7 @@ const SKILL_ID = '00000000-0000-4000-8000-0000000000b1'
 const DEPARTMENT = 'team:00000000-0000-4000-8000-0000000000d1'
 
 /** A database provisioned the way the self-host recipe leaves it. */
-async function openAsOwner(options: { appUser?: boolean; varyOids?: boolean; legacyDefaults?: boolean; prepareRuntime?: boolean } = {}): Promise<PGlite> {
+async function openAsOwner(options: { appUser?: boolean; ownerFirst?: boolean; varyOids?: boolean; legacyDefaults?: boolean; prepareRuntime?: boolean } = {}): Promise<PGlite> {
   const db = new PGlite({ extensions: { vector, pg_trgm } })
   await db.waitReady
   if (options.varyOids) {
@@ -47,6 +47,8 @@ async function openAsOwner(options: { appUser?: boolean; varyOids?: boolean; leg
     assert.notDeepEqual((await db.query(`SELECT 'public'::regnamespace::oid AS namespace,
       (SELECT oid FROM pg_language WHERE lanname='plpgsql') AS language`)).rows, before)
   }
+  const createOwner = 'CREATE ROLE migration_owner NOSUPERUSER NOBYPASSRLS'
+  if (options.ownerFirst) await db.exec(createOwner)
   if (options.prepareRuntime) {
     await preparePgliteRuntimeRole(db)
   } else if (options.appUser) {
@@ -54,7 +56,7 @@ async function openAsOwner(options: { appUser?: boolean; varyOids?: boolean; leg
   }
   await db.exec(`
     CREATE EXTENSION IF NOT EXISTS vector;
-    CREATE ROLE migration_owner NOSUPERUSER NOBYPASSRLS;
+    ${options.ownerFirst ? '' : createOwner + ';'}
     UPDATE pg_extension
        SET extowner = (SELECT oid FROM pg_authid WHERE rolname = 'migration_owner')
      WHERE extname = 'vector';
@@ -362,6 +364,108 @@ describe('[COMP:api/migration-owner-role] Migrations run as an ordinary owner ro
       await assertMigrationSecurity(db, false)
       assert.deepEqual((await db.query('SELECT id FROM workspace_skill_scope_revisions ORDER BY id')).rows,
         [{ id: 1 }, { id: 2 }, { id: 3 }])
+    } finally {
+      await db.close()
+    }
+  })
+
+  it('upgrades after the historical function default was retired between intake and task creation', async () => {
+    const db = await openAsOwner({ appUser: true, ownerFirst: true, legacyDefaults: true, varyOids: true })
+    const visitor = '8111_native_memory_statement_visitor.sql'
+    const helper = 'public.scope_review_state_held(text,uuid)'
+    const explicitGrant = async () => (await db.query<{ granted: boolean }>(`
+      SELECT makeaclitem('app_user'::regrole,p.proowner,'EXECUTE',false)=ANY(p.proacl) AS granted
+      FROM pg_proc p WHERE p.oid=$1::regprocedure`, [helper])).rows[0].granted
+    const visitorRecorded = async () => (await db.query<{ applied: boolean }>(
+      'SELECT EXISTS(SELECT FROM _migrations WHERE name=$1) AS applied', [visitor])).rows[0].applied
+    try {
+      await migratePglite(db, migrationsDir, { through: '663_assistant_department_placement.sql' })
+      await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM app_user')
+      await migratePglite(db, migrationsDir, { through: '81110_legacy_function_execute_privileges.sql' })
+      assert.equal(await explicitGrant(), true)
+      assert.equal(await visitorRecorded(), false)
+      await db.exec('RESET ROLE; CREATE ROLE unexpected_exec; SET ROLE migration_owner')
+      // A different creation default must not qualify as a retired default.
+      await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO unexpected_exec')
+      await assert.rejects(migratePglite(db, migrationsDir, { through: visitor }), /Unrecognized function privilege predecessor/)
+      assert.equal(await explicitGrant(), true)
+      assert.equal(await visitorRecorded(), false)
+      await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM unexpected_exec')
+      // An unrecognized grant on a later prerequisite must roll back the entire recovery.
+      await db.exec('GRANT EXECUTE ON FUNCTION public.application_field_digest(jsonb) TO unexpected_exec')
+      await assert.rejects(migratePglite(db, migrationsDir, { through: visitor }), /Legacy function prerequisite changed/)
+      assert.equal(await explicitGrant(), true)
+      assert.equal(await visitorRecorded(), false)
+      await db.exec('REVOKE EXECUTE ON FUNCTION public.application_field_digest(jsonb) FROM unexpected_exec')
+      assert.equal(await migratePglite(db, migrationsDir, { through: visitor }), 1)
+      assert.equal(await explicitGrant(), false)
+      assert.equal(await visitorRecorded(), true)
+      assert.deepEqual((await db.query(`SELECT public.application_memory_statement_helpers_current() AS valid,
+        has_function_privilege('app_user', $1::regprocedure, 'EXECUTE') AS public_access`, [helper])).rows,
+      [{ valid: true, public_access: true }])
+      assert.equal(await migratePglite(db, migrationsDir, { through: visitor }), 0)
+
+      const publication = '8296_configured_task_publication.sql'
+      await migratePglite(db, migrationsDir, { through: '8295_conversation_envelope_foundation.sql' })
+      const task = 'public.application_recheck_native_task_sources()'
+      const intake = 'public.check_programmatic_publication_commit()'
+      const grants = () => db.query(`SELECT has_function_privilege('app_user',$1::regprocedure,'EXECUTE') AS task,
+        has_function_privilege('app_user',$2::regprocedure,'EXECUTE') AS intake`, [task, intake])
+      assert.deepEqual((await grants()).rows, [{ task: false, intake: true }])
+      await db.exec('ALTER FUNCTION public.application_capture_native_task_revision() COST 101')
+      await assert.rejects(migratePglite(db, migrationsDir, { through: publication }), /configured_task_unverified_historical_source_acl/)
+      assert.deepEqual((await grants()).rows, [{ task: false, intake: true }])
+      await db.exec('ALTER FUNCTION public.application_capture_native_task_revision() COST 100')
+      assert.equal(await migratePglite(db, migrationsDir, { through: publication }), 1)
+      assert.deepEqual((await grants()).rows, [{ task: false, intake: false }])
+
+      const triggerRepair = '82980_legacy_conversation_trigger_privileges.sql'
+      await migratePglite(db, migrationsDir, { through: '8297_conversation_record_admission.sql' })
+      const triggerGrants = async () => (await db.query(`SELECT proname, proacl IS NULL AS pristine,
+        coalesce(makeaclitem('app_user'::regrole,proowner,'EXECUTE',false)=ANY(proacl),false) AS explicit
+        FROM pg_proc WHERE oid IN ('public.prevent_locked_session_context_change()'::regprocedure,
+          'public.stamp_session_project_label()'::regprocedure,'public.validate_session_context_binding()'::regprocedure)
+        ORDER BY proname`)).rows
+      const initial = [
+        { proname: 'prevent_locked_session_context_change', pristine: false, explicit: true },
+        { proname: 'stamp_session_project_label', pristine: true, explicit: false },
+        { proname: 'validate_session_context_binding', pristine: false, explicit: true },
+      ]
+      assert.deepEqual(await triggerGrants(), initial)
+      const triggerSql = toPgliteMigrationSql(await readFile(`${migrationsDir}/${triggerRepair}`, 'utf8'), triggerRepair)
+      await assert.rejects(db.transaction(async tx => {
+        await tx.exec('GRANT EXECUTE ON FUNCTION public.stamp_session_project_label() TO app_user')
+        await tx.exec('REVOKE EXECUTE ON FUNCTION public.stamp_session_project_label() FROM app_user')
+        await tx.exec(triggerSql)
+      }), /conversation_trigger_acl_unverified_historical_profile/)
+      assert.deepEqual(await triggerGrants(), initial)
+      assert.equal(await migratePglite(db, migrationsDir, { through: triggerRepair }), 1)
+      assert.deepEqual(await triggerGrants(), initial.map(row => ({ ...row, explicit: false })))
+
+    } finally {
+      await db.close()
+    }
+  })
+
+  it('keeps the explicit task grant when the older runtime role predates its owner', async () => {
+    const db = await openAsOwner({ appUser: true, legacyDefaults: true })
+    const task = 'public.application_patch_canonical_task(uuid,uuid,jsonb,text,jsonb)'
+    const grantState = async () => (await db.query(`SELECT oid,proacl::text AS acl FROM pg_proc WHERE oid=$1::regprocedure`, [task])).rows
+    try {
+      await migratePglite(db, migrationsDir, { through: '663_assistant_department_placement.sql' })
+      await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM app_user')
+      await migratePglite(db, migrationsDir, { through: '8289_fused_admission.sql' })
+      assert.deepEqual((await db.query("SELECT 'app_user'::regrole::oid < current_user::regrole::oid AS runtime_first")).rows,
+        [{ runtime_first: true }])
+      const before = await grantState()
+      assert.equal(before.length, 1)
+      const retirement = '8290_participation_read_retirement.sql'
+      await db.exec('ALTER FUNCTION public.application_capture_native_task_revision() COST 104')
+      await assert.rejects(migratePglite(db, migrationsDir, { through: retirement }), /participation_retirement_unverified_historical_acl_profile/)
+      assert.deepEqual(await grantState(), before)
+      await db.exec('ALTER FUNCTION public.application_capture_native_task_revision() COST 100')
+      assert.equal(await migratePglite(db, migrationsDir, { through: retirement }), 1)
+      assert.deepEqual(await grantState(), before)
     } finally {
       await db.close()
     }

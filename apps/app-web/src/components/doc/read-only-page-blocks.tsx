@@ -24,7 +24,7 @@ import { Fragment, useEffect, useState, type MouseEvent, type ReactNode } from "
 import { FileText } from "lucide-react";
 import { renderWidget } from "@use-brian/views-renderer";
 import type { A2UIWidget, ViewPayload } from "@use-brian/views-renderer";
-import { scanStamps } from "@use-brian/shared";
+import { scanStamps, TABLE_MIN_COLUMN_WIDTH, tableColumnWidth } from "@use-brian/shared";
 import { drawingBlockSchema } from '@use-brian/shared/drawing';
 import { BlockDrawing } from './block-drawing';
 import type { PublicBlock, PublicComment } from "@/lib/api/public-share";
@@ -617,6 +617,11 @@ function BlockView({
       if (rows.length === 0) return null;
       const hasHeaderRow = block.hasHeaderRow === true;
       const hasHeaderColumn = block.hasHeaderColumn === true;
+      const widths = Array.isArray(block.columnWidths) && block.columnWidths.length === rows[0]?.length
+        ? block.columnWidths.map(tableColumnWidth)
+        : [];
+      const sized = widths.some((width) => width !== null);
+      const columnWidths = sized ? widths.map((width) => width ?? TABLE_MIN_COLUMN_WIDTH) : [];
       // Anchor threads cell by cell in reading order: a thread placed (or
       // already marked) in an earlier cell is not re-tried in later ones; what
       // no cell can place tints the whole table.
@@ -632,7 +637,20 @@ function BlockView({
       const rp = rootProps(block, pending);
       return (
         <div {...rp} className={cx("doc-public-table-wrap overflow-x-auto", rp.className)}>
-          <table className="doc-public-table">
+          <table
+            className="doc-public-table"
+            style={sized ? {
+              tableLayout: "fixed",
+              maxWidth: "none",
+              overflowWrap: "anywhere",
+              width: columnWidths.reduce((total, width) => total + width, 0),
+            } : undefined}
+          >
+            {sized && (
+              <colgroup>
+                {columnWidths.map((width, index) => <col key={index} style={{ width }} />)}
+              </colgroup>
+            )}
             <tbody>
               {cells.map((row, r) => (
                 <tr key={r}>

@@ -249,7 +249,7 @@ export function authRoutes(
       }
 
       // Issue tokens
-      const tokens = await createSessionTokens(user.id, jwtSecret, req, sessions)
+      const tokens = await createSessionTokens(user.id, jwtSecret, req, sessions, emailVerified ? googleData.email : undefined)
 
       res.json({
         user: {
@@ -385,7 +385,7 @@ export function authRoutes(
           avatarUrl: user.avatarUrl,
         },
         isNew,
-        ...(await createSessionTokens(user.id, jwtSecret, req, sessions)),
+        ...(await createSessionTokens(user.id, jwtSecret, req, sessions, identity.emailVerified ? identity.email : undefined)),
       })
     } catch (err) {
       console.error('[auth/oidc] session mint error:', err)
@@ -1276,8 +1276,9 @@ async function createSessionTokens(
   jwtSecret: string,
   req: Request,
   sessions: AuthSessionStore,
+  verifiedMailbox?: string,
 ) {
-  const session = await sessions.create(userId, authSessionClientInfo(req))
+  const session = await sessions.create(userId, { ...authSessionClientInfo(req), ...(verifiedMailbox ? { verifiedMailbox } : {}) })
   if (!session) throw new Error('auth_session_user_missing')
   return createTokens(userId, jwtSecret, session)
 }
@@ -1331,7 +1332,7 @@ async function respondWithEmailSession(
       )
     }
 
-    const tokens = await createSessionTokens(user.id, jwtSecret, req, sessions)
+    const tokens = await createSessionTokens(user.id, jwtSecret, req, sessions, consumed.email)
     res.json({
       user: {
         id: user.id,

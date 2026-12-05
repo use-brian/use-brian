@@ -368,19 +368,34 @@ type CreateSessionParams = {
 }
 
 /** Explicit machine admission; the database verifies the finite parent key. */
-export async function findOrCreateWorkspaceMcpSession(params: CreateSessionParams,
-  credential: { kind: 'brain_key' | 'assistant_key' | 'oauth_token'; id: string; selectionId?: string }): Promise<Session> {
+export async function findOrCreateWorkspaceMcpSession(scope: Omit<CreateSessionParams, 'channelId' | 'visibility'>,
+  credential: { kind: 'brain_key' | 'assistant_key' | 'oauth_token'; id: string; selectionId?: string },
+  purpose: 'discovery' | 'invocation' = 'invocation'): Promise<Session> {
+  const params: CreateSessionParams = { ...scope, visibility: 'workspace',
+    channelId: `workspace-mcp:${credential.kind}:${credential.id}${credential.selectionId ? `:${credential.selectionId}` : ''}` }
   // Like shared native session creation, metadata uses the canonical session writer.
   // The database trigger still validates the machine receipt and live key.
   const client = await getPool().connect()
   try {
     await client.query('BEGIN')
     await applyRLSGucs(client, params.userId)
-    await client.query('SELECT id FROM workspaces WHERE id=$1 FOR UPDATE', [params.workspaceId])
-    await client.query("SELECT set_config('app.session_creation_admission',$1,true)", [JSON.stringify({
-      protocol: '1', provenance: 'workspace_mcp', keyKind: credential.kind, keyId: credential.id, selectionId: credential.selectionId,
-    })])
-    const session = await insertSession(params, (sql, values) => client.query(sql, values), true)
+    const lookup = async () => (await client.query<Session>(
+      `SELECT ${SESSION_CREATE_PROJECTION} FROM sessions
+        WHERE ${SESSION_IDENTITY_PREDICATE} AND workspace_id=$7`,
+      [...sessionIdentity(params), params.workspaceId],
+    )).rows[0]
+    let session = purpose === 'discovery' ? await lookup() : undefined
+    if (!session) {
+      await client.query('SELECT id FROM workspaces WHERE id=$1 FOR UPDATE', [params.workspaceId])
+      // Another discoverer may have created this identity while we waited.
+      if (purpose === 'discovery') session = await lookup()
+      if (!session) {
+        await client.query("SELECT set_config('app.session_creation_admission',$1,true)", [JSON.stringify({
+          protocol: '1', provenance: 'workspace_mcp', keyKind: credential.kind, keyId: credential.id, selectionId: credential.selectionId,
+        })])
+        session = await insertSession(params, (sql, values) => client.query(sql, values), purpose === 'invocation')
+      }
+    }
     await client.query('COMMIT')
     return session
   } catch (error) { await client.query('ROLLBACK'); throw error }
@@ -458,6 +473,12 @@ const SESSION_CREATE_PROJECTION = `id, assistant_id as "assistantId", user_id as
  context_project_id as "contextProjectId", context_compartments as "contextCompartments", context_locked_at as "contextLockedAt",
  created_at as "createdAt", last_active_at as "lastActiveAt"`
 
+const SESSION_IDENTITY_PREDICATE = 'assistant_id=$1 AND user_id=$2 AND channel_type=$3 AND channel_id=$4 AND app_id=$5 AND visibility=$6'
+
+function sessionIdentity(params: CreateSessionParams) {
+  return [params.assistantId, params.userId, params.channelType, params.channelId, params.appId ?? 'Use Brian', params.visibility ?? 'personal']
+}
+
 async function insertSession(params: CreateSessionParams, execute: typeof query, resumeFirst = false, readAfterInsert = false): Promise<Session> {
   const appId = params.appId ?? 'Use Brian'
   const appOrigin = params.appOrigin ?? null
@@ -470,11 +491,10 @@ async function insertSession(params: CreateSessionParams, execute: typeof query,
   const contextProjectId = params.contextProjectId ?? null
   const contextCompartments = params.contextCompartments ?? null
 
-  const identity = [params.assistantId, params.userId, params.channelType, params.channelId, appId, visibility]
-  const identityPredicate='assistant_id=$1 AND user_id=$2 AND channel_type=$3 AND channel_id=$4 AND app_id=$5 AND visibility=$6'
+  const identity = sessionIdentity(params)
   const resume = async () => (await execute<Session>(
       `UPDATE sessions SET last_active_at=now()
-       WHERE ${identityPredicate}
+       WHERE ${SESSION_IDENTITY_PREDICATE}
        RETURNING ${SESSION_CREATE_PROJECTION}`, identity)).rows[0]
 
   // The existing row resumes before proposing a fresh creation receipt.
@@ -533,7 +553,7 @@ async function insertSession(params: CreateSessionParams, execute: typeof query,
   // The INSERT and its envelope initializer settle before the app role reads
   // the row through its SELECT policy. The caller owns this same transaction.
   const session=result.rowCount===1
-    ? (await execute<Session>(`SELECT ${SESSION_CREATE_PROJECTION} FROM sessions WHERE ${identityPredicate}`,identity)).rows[0]
+    ? (await execute<Session>(`SELECT ${SESSION_CREATE_PROJECTION} FROM sessions WHERE ${SESSION_IDENTITY_PREDICATE}`,identity)).rows[0]
     : await resume()
   if (!session) throw new DerivedScopeError('scope_source_changed')
   return session

@@ -282,7 +282,7 @@ export function openTurnSqlScope(): TurnSqlScope {
 }
 
 /** Values only the original owner's `prepareRun` supplies to its run. */
-const PREPARED_RUN_KEYS = ['systemPrompt', 'runtimeSystemContext', 'messages', 'tools', 'maxTokens', 'inputTokenLimit', 'takeDiscoveredContext'] as const
+const PREPARED_RUN_KEYS = ['systemPrompt', 'runtimeSystemContext', 'messages', 'tools', 'maxTokens', 'inputTokenLimit', 'takeDiscoveredContext', 'initialToolLoader'] as const
 
 /** The original tool attempted only the first-round history discovery. */
 export class PreActionConversationHistoryUnavailableError extends Error {
@@ -520,6 +520,7 @@ class AssistantTurnOwner {
     return (this.runPreparationStarted || this.ran) && !this.discovering
   }
   private takeDiscoveredContext: QueryLoopOptions['takeDiscoveredContext']
+  private initialToolLoader?: Tool
   private runPreparationStarted = false
   private preparedRun: PreparedTurnRun | undefined
   /** Final assembly under the original invocation and prepared main model. The
@@ -532,6 +533,8 @@ class AssistantTurnOwner {
     this.runPreparationStarted = true
     const preparation = this.modelPreparation
     const discover = input.contextDiscovery
+    const loadAvailableTools = input.loadAvailableTools === true
+    if (loadAvailableTools && (!discover || preparation.lane !== 'web')) throw capabilityProfileChanged()
     const capabilityDiscovery = input.capabilityDiscovery
     if (capabilityDiscovery && (!discover || preparation.lane !== 'channel')) throw capabilityProfileChanged()
     const telegramHistory = input.telegramHistory && {
@@ -556,6 +559,7 @@ class AssistantTurnOwner {
     let initial = input
     const deferredReadNames: string[] = []
     let referencedRun: PreparedTurnRun | undefined
+    let initialToolLoader: Tool | undefined
     if (discover) {
       if (input.messages.length !== 1 || input.messages[0]?.role !== 'user') {
         throw new Error('The initial context-discovery frame requires one current user message.')
@@ -789,7 +793,12 @@ class AssistantTurnOwner {
         try { return await capabilityDiscovery() }
         finally { this.inspectingCapabilities = undefined }
       }, preparation.assertCurrent, preparation.tools)
+      if (loadAvailableTools) {
+        initialToolLoader = { ...discoveryTool, name: 'loadAvailableTools',
+          description: 'Load the tools this user and assistant can use for this request. Use this when data or actions in a connected service require an operation missing from the current tool list. Then search the available tools and use the exact invocation route returned.' }
+      }
       const ownerTools = [discoveryTool,
+        ...(initialToolLoader ? [initialToolLoader] : []),
         ...(capabilityTool ? [capabilityTool] : []),
         ...(chatArchive && !input.conversationReference && lane === 'channel' ? captureInitialChatArchiveTools(input.candidateTools, preparation.assertCurrent, chatArchive) : []),
         ...(mailbox ? captureInitialMailboxTools(lane, mailbox, preparation.assertCurrent) : []),
@@ -821,12 +830,14 @@ class AssistantTurnOwner {
             paged ? CONTINUE_TELEGRAM_TEXT : '',
             referenceHint,
             browserDiscoveryHint,
+            initialToolLoader ? `When a request needs connected records and the relevant tool is missing, call ${initialToolLoader.name}. Earlier dialogue may identify a source or operation. Check the current turn’s access and use the invocation route supplied by tool search.` : '',
             capabilityTool ? `When the user asks whether you can see, read, or search a source, explain any explicit audience limit that applies to that request. Otherwise check this chat's access with ${capabilityTool.name} using the source and requested operation, unless the operation is already available to use. Your initial tool list is partial. Describe the access you verified. Read the source itself when the user asks for its contents.` : '',
           ].filter(Boolean).join(' ') }] }
     }
     const assemble = preparation.captureRun(initial, model, this.retainedPreparationAccumulator, Boolean(discover),
       workspaceArchive && !input.conversationReference ? () => initialWorkspaceChatArchiveTools(workspaceArchive) : undefined, recentConversation)
     const prepared = this.frame('preparation', () => Promise.resolve().then(assemble).then((run): PreparedTurnRunView => {
+      if (initialToolLoader) this.initialToolLoader = run.tools.get(initialToolLoader.name)
       if (deferredReadNames.length) {
         referencedRun = run
         const tools = new Map(run.tools)
@@ -909,7 +920,7 @@ class AssistantTurnOwner {
       return next
     })
     const routine = !take ? adoptedRoutine(supplied.routineCalendarRead, prepared) : undefined
-    const loop: KernelLoop = { ...supplied, routineCalendarRead: routine, toolSelection: take ? undefined : supplied.toolSelection, takeDiscoveredContext, systemPrompt: prepared.systemPrompt, runtimeSystemContext: prepared.runtimeSystemContext,
+    const loop: KernelLoop = { ...supplied, routineCalendarRead: routine, toolSelection: take ? undefined : supplied.toolSelection, takeDiscoveredContext, initialToolLoader: this.initialToolLoader, systemPrompt: prepared.systemPrompt, runtimeSystemContext: prepared.runtimeSystemContext,
       messages: inheritScopeSources([...prepared.messages], prepared.messages), tools: new Map(prepared.tools),
       ...(prepared.maxTokens !== undefined ? { maxTokens: prepared.maxTokens } : {}),
       ...(prepared.inputTokenLimit !== undefined ? { inputTokenLimit: prepared.inputTokenLimit } : {}) }

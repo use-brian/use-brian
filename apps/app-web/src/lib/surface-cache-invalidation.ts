@@ -233,7 +233,7 @@ export const SURFACE_CACHE_SPINE_EVENTS: readonly string[] = [
  */
 export function applySpineEventToSurfaceCache(
   event: string,
-  detail: { workspaceId?: string | null; catchUp?: unknown; primitive?: unknown } | null | undefined,
+  detail: { workspaceId?: string | null; catchUp?: unknown; primitive?: unknown; change?: unknown } | null | undefined,
   workspaceId: string,
 ): void {
   if (detail?.workspaceId && detail.workspaceId !== workspaceId) return;
@@ -278,9 +278,12 @@ export function applySpineEventToSurfaceCache(
     drop(`work:${workspaceId}`);
     drop(`task-execution:${workspaceId}`);
     drop(`live:${workspaceId}:`);
-    drop(`projects:${workspaceId}`);
-    drop(`project:${workspaceId}:`);
-    drop(`assistants:${workspaceId}`);
+    // Adding a legacy participant cannot revoke the viewer's Project or assistant access.
+    const refreshProject = event === WORKSPACE_IDENTITY_REFRESH_EVENT && detail?.change === "project_member_added"
+      ? markSurfaceCacheStale : drop;
+    refreshProject(`projects:${workspaceId}`);
+    refreshProject(`project:${workspaceId}:`);
+    refreshProject(`assistants:${workspaceId}`);
     drop(`chat-roster:${workspaceId}`);
     drop(`organization:${workspaceId}:`);
     drop(`workspace-access:${workspaceId}:`);

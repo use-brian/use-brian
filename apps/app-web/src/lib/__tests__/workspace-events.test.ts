@@ -248,6 +248,24 @@ describe("[COMP:app-web/workspace-events] createRefreshFolder", () => {
     expect(emitted).toHaveLength(2);
   });
 
+  it.each([
+    ["addition", "addition", "addition"],
+    ["addition", "general", "general"],
+    ["general", "addition", "general"],
+    ["catch-up", "addition", "addition"],
+  ] as const)("folds pending %s then %s as %s", (first, last, expected) => {
+    const { folder, emitted, fireTimers } = harness();
+    const identity = (kind: string) => {
+      if (kind === "catch-up") return { event: WORKSPACE_IDENTITY_REFRESH_EVENT, detail: { workspaceId: "ws-1", catchUp: true } };
+      return routeWorkspaceChange(payload("workspace_config", kind === "addition" ? { change: "project_member_added" } : {}))[1];
+    };
+    folder.fold(identity("catch-up")); // Open the folding window.
+    folder.fold(identity(first));
+    folder.fold(identity(last));
+    fireTimers();
+    expect(emitted[1]).toEqual(identity(expected));
+  });
+
   it("a quiet window re-opens the leading edge", () => {
     const { folder, emitted, fireTimers } = harness();
     folder.fold(dispatch("a", 1));

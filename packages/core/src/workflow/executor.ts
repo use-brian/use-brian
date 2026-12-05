@@ -855,6 +855,10 @@ export async function advanceWorkflowRun(
       return null
     })
   const lastRun: Record<string, unknown> | undefined = priorOutcome ?? undefined
+  const runContext = {
+    contextProjectId: run.contextProjectId ?? null,
+    contextGroupId: run.contextGroupId ?? null,
+  }
 
   let runtimeScope: Awaited<ReturnType<NonNullable<ExecutorDeps['resolveRunScope']>>> | undefined
   if (deps.resolveRunScope) {
@@ -1029,7 +1033,7 @@ export async function advanceWorkflowRun(
       [WORKFLOW_SCOPE_EVIDENCE_VAR]: _scopeEvidence,
       ...interpolatableVars
     } = vars
-    const interp: InterpolationScope = { vars: interpolatableVars, input, lastRun }
+    const interp: InterpolationScope = { vars: interpolatableVars, input, lastRun, run: runContext }
 
     // Pre-flight: wait step in Phase A fails before dispatch. The step-run
     // row is still recorded so getWorkflowRun shows what blew up.
@@ -2304,10 +2308,9 @@ function askPolicyOutcome(
 }
 
 function dispatchBranch(step: BranchStep, ctx: DispatchContext): StepDispatchResult {
-  // `prev` for branch = the most recent non-branch output. We pass vars
-  // explicitly so conditions can reference variables set by storeOutputAs,
-  // and `lastRun` so a branch can route on the prior run's outcome.
-  const data = { vars: ctx.scope.vars, input: ctx.scope.input, lastRun: ctx.scope.lastRun }
+  // Use the same saved scope IDs as template fields, not the full run record.
+  const { vars, input, lastRun, run } = ctx.scope
+  const data = { vars, input, lastRun, run }
   let result: boolean
   try {
     result = evaluateBoolean(step.condition, data)

@@ -61,7 +61,7 @@ describe("[COMP:app-web/focus-treatment] source contract", () => {
     expect(GLOBALS_CSS).toMatch(
       /:focus:not\(\s*:is\(\s*\[role="menu"\],\s*\[role="listbox"\],\s*\[data-slot="dropdown-menu-content"\],\s*\[data-slot="select-content"\],\s*\[data-slot="popover-content"\],\s*\[data-slot="emoji-picker"\]\s*\)\s*\)\s*\{\s*box-shadow: none !important;/,
     );
-    expect(GLOBALS_CSS).toMatch(/:not\(:is\([^{}]+\)\):focus-visible\s*\{\s*background-image: linear-gradient\([\s\S]*?oklch\(from currentColor l 0 h\) 16%, transparent[\s\S]*?\) !important;/);
+    expect(GLOBALS_CSS).toMatch(/:not\(:is\([^{}]*\[role="menu"\][^{}]*\)\):focus-visible\s*\{\s*background-image: linear-gradient\([\s\S]*?oklch\(from currentColor l 0 h\) 16%, transparent[\s\S]*?\) !important;/);
     expect(GLOBALS_CSS).not.toContain("0 0 0 2px var(--background), 0 0 0 4px");
     expect(GLOBALS_CSS).not.toMatch(/:focus-visible[^{}]*\{[^{}]*border-radius: inherit/);
   });

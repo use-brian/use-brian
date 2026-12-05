@@ -12,6 +12,7 @@
  * docs/architecture/context-engine/session-messages.md "Turn history
  * acquisition belongs to the turn owner". [COMP:api/turn-kernel]
  */
+import { createHash } from 'node:crypto'
 import type { Message } from '@use-brian/agent-runtime/providers/types.js'
 import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import type { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
@@ -138,6 +139,43 @@ export function captureTurnHistory(sessionId: string, input: TurnHistoryRequest)
     if (request.evidence) noteAutomaticScopeEvidence(request.evidence, messages)
     return Object.freeze({ messages, source: 'stored' as const })
   }
+}
+
+/**
+ * A verified provider room can authorize individual text receipts below its
+ * transcript floor. Capture just the visible text under the turn owner. A
+ * fresh projection proves the exact bytes and labels before reuse, including
+ * background classification. Annotations and file metadata have other owners.
+ */
+export async function captureProjectedGroupText(
+  source: StoredTelegramHistorySource, throughSequence: number,
+  prepareHistory: (request: TurnHistoryRequest) => Promise<CapturedTurnHistory>,
+) {
+  const projectStored = async (rows: SessionMessage[]) => {
+    const text = rows.filter(row => row.channelMessageId && (row.role === 'user' || row.role === 'assistant')
+      && Array.isArray(row.content) && row.content.every(block => block?.type === 'text' && typeof block.text === 'string'))
+    return (await source.project(text)).flatMap(row => {
+      const body = privateHistoryText(row.content, row.role === 'assistant' ? 'assistant' : 'user')
+      if (!body) return []
+      const message = { ...row, attachments: [], replyToText: null, topicLabel: null, topicConfidence: null,
+        content: [{ type: 'text', text: body }] }
+      return [bindScopeSources(message, boundScopeSources(row))]
+    })
+  }
+  const window = { fromSequence: Math.max(1, throughSequence - recentDialogueScanLimit), throughSequence }
+  const { messages } = await prepareHistory({ native: null, ...window, projectStored })
+  const digest = (rows: SessionMessage[]) => createHash('sha256')
+    .update(JSON.stringify(rows.map(row => [row,boundScopeSources(row)]))).digest('hex')
+  const original = digest(messages)
+  // Match the paged Telegram reader. The original group's delivered receipts
+  // stay bound to the live selection below. Only independent sources belong
+  // in the native source accumulator for tools and publication.
+  const dialogue = messages.map(row => bindScopeSources({ ...row }, source.sources([row])))
+  return { messages: dialogue, async assertCurrent() {
+    await source.assertCurrent()
+    const rows = await readers.stored(source.sessionId, window)
+    if (digest(await projectStored(rows)) !== original) throw new DerivedScopeError('scope_source_changed')
+  } }
 }
 
 type RecentTurnMessage = SessionMessage & { role: 'user' | 'assistant'; content: { type: 'text'; text: string }[] }

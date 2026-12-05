@@ -63,7 +63,10 @@ export function createToolDiscovery(all: ToolDefinition[], initialNames: readonl
     async execute({ query, limit }) {
       const matches = search(query, limit)
       loadSchemas(matches.map(match => match.name))
-      return { data: matches.length ? { tools: matches } : { tools: [], message: 'No matching tools. Try an available tool name or different keywords.' } }
+      return {
+        data: matches.length ? { tools: matches } : { tools: [], message: 'No matching tools. Try an available tool name or different keywords.' },
+        meta: { recoveryPreparationOnly: true },
+      }
     },
   })
   return { definitions, tool, loadSchemas }

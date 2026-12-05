@@ -906,6 +906,52 @@ describe('[COMP:api/channels-route] channel config', () => {
     expect(updateConfig).not.toHaveBeenCalled()
   })
 
+  it('persists, preserves and explicitly resets the Telegram input tier through the workspace config route', async () => {
+    vi.mocked(getChannelForUser).mockResolvedValue(makeChannel({ channelType: 'telegram' }))
+    const input = { channelId: '-100123', audienceType: 'group', clearance: 'confidential', compartments: [], projectIds: [] }
+    const other = { ...input, channelId: '-100456', inputClearance: 'internal', version: 1, recipientUserId: null,
+      expiresAt: null, approvedByUserId: 'former-admin', approvedAt: '2026-01-01T00:00:00.000Z' }
+    let config = { deliveryAudienceBindings: [other] }
+    const integration = makeIntegration({ channelType: 'telegram' })
+    const updateConfig = vi.fn(async (params) => {
+      config = params.config
+      return { ...integration, config }
+    })
+    const integrationStore = {
+      listForWorkspace: async () => [{ ...integration, config }], updateConfig,
+    } as unknown as ChannelIntegrationStore
+    const app = buildApp({ integrationStore, role: 'owner' })
+    function save(fields: Record<string, unknown>) {
+      return request(app).patch('/api/workspaces/ws-1/channels/chan-1/config')
+        .send({ deliveryAudienceBindings: [{ ...input, ...fields }, { ...input, channelId: other.channelId }] })
+    }
+    expect((await save({ inputClearance: 'internal' })).status).toBe(200)
+    expect(config.deliveryAudienceBindings[0]).toMatchObject({ inputClearance: 'internal', approvedByUserId: 'user-1' })
+    expect((await save({ compartments: ['finance'] })).status).toBe(200)
+    expect(config.deliveryAudienceBindings[0]).toMatchObject({ inputClearance: 'internal', compartments: ['finance'] })
+    expect((await save({ clearance: 'public' })).status).toBe(400)
+    expect((await save({ inputClearance: null })).status).toBe(200)
+    expect(config.deliveryAudienceBindings[0]).not.toHaveProperty('inputClearance')
+    expect(config.deliveryAudienceBindings[1]).toEqual(other)
+  })
+
+  it.each([
+    ['slack', 'C123', 'group', 'internal'],
+    ['telegram', '123', 'individual', 'internal'],
+    ['telegram', '123', 'group', 'internal'],
+    ['telegram', '-100123', 'group', 'confidential'],
+  ])('rejects an inapplicable input tier on %s %s %s %s', async (channelType, channelId, audienceType, inputClearance) => {
+    vi.mocked(getChannelForUser).mockResolvedValue(makeChannel())
+    const updateConfig = vi.fn()
+    const integrationStore = {
+      listForWorkspace: vi.fn().mockResolvedValue([makeIntegration({ channelType })]), updateConfig,
+    } as unknown as ChannelIntegrationStore
+    const res = await request(buildApp({ integrationStore, role: 'admin' })).patch('/api/workspaces/ws-1/channels/chan-1/config')
+      .send({ deliveryAudienceBindings: [{ channelId, audienceType, inputClearance, clearance: 'internal', compartments: [], projectIds: [] }] })
+    expect(res.status).toBe(400)
+    expect(updateConfig).not.toHaveBeenCalled()
+  })
+
   it('PATCH config normalizes WhatsApp Cloud allowlist phone numbers', async () => {
     vi.mocked(getChannelForUser).mockResolvedValue(makeChannel({ channelType: 'whatsapp' }))
     const integration = makeIntegration({

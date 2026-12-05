@@ -207,8 +207,21 @@ export const en = {
     "edit": "Edit setup"
 },
 
-  workspaceConsent: {"title": "Review workspace access", "explanation": "Connect this application to Brian or the selected assistant with your current workspace permissions.", "noWorkspaces": "No eligible workspaces", "memoryOnly": "This plan gives the app access to the workspace’s memories."},
+  workspaceConsent: {
+    title: "Review workspace access",
+    explanation: "Choose what this app can do in your Brian workspace.",
+    noWorkspaces: "No eligible workspaces",
+    memoryOnly: "This plan gives the app access to the workspace’s memories.",
+    requestTitle: "{app} is requesting access",
+    assistantExplanation: "Choose what this app can do through your selected Brian assistant.",
+    operations: "Use the assistant’s available tools within the selected access level and context.",
+    sharedOnly: "Shared data only",
+    expires: "Expires after 30 days",
+  },
   applicationConsent: {
+    emailConsent: "Share your verified email",
+    verifyAccount: "Sign in to verify your email",
+    shareMailbox: "Allow {app} to verify that you signed in as {email}?",
     "title": "Review application access",
     "connectTo": "Connect to {app}",
     "signingInAs": "Signing in as",
@@ -2147,6 +2160,7 @@ export const en = {
     // human-readable activity description instead of "Running <tool>".
     toolNarration: {
       generic: "Running {name}",
+      loadAvailableTools: "Loading available tools",
       readChatHistory: "Checking chat history",
       // Shown between tool calls during streaming when no tool is
       // currently running — keeps the panel from reading as "all done"
@@ -3039,6 +3053,9 @@ export const en = {
       addRow: "Add row",
       addColumn: "Add column",
       rowOptions: "Row options",
+      resizeColumn: "Resize column {column}",
+      narrowColumn: "Narrow column",
+      widenColumn: "Widen column",
       columnOptions: "Column options",
       moveRow: "Drag to move row",
       moveColumn: "Drag to move column",
@@ -4174,6 +4191,7 @@ export const en = {
         backBtn: "Back",
         connectBtn: "Save and connect",
         connectingBtn: "Saving...",
+        errDesktopCallback: "Open this deployment using its HTTPS app address to connect.",
         errManagedUnavailable: "Brian OAuth is not configured on this deployment.",
         errNotAdmin: "Only a workspace owner or admin can save the company's OAuth app.",
         errSave: "Could not save the OAuth app. Check the values and try again.",
@@ -12077,6 +12095,11 @@ export const en = {
     },
     channels: {
       deliveryAudience: {
+        replyClearance: "Maximum reply sensitivity",
+        inputClearance: "New message sensitivity",
+        inheritReply: "Use reply limit",
+        inputClearanceHint: "Applies to new text people write in this group, including @mentions. Replies, forwards and attachments keep their usual protections. Earlier messages keep their sensitivity.",
+        inputOverLimit: "Choose a message sensitivity at or below the reply limit, or raise the reply limit.",
         scopedLimits: "Limit to departments or projects (optional)",
         details: "Details & approval history",
         advanced: "Enter a chat ID manually",

@@ -178,6 +178,48 @@ describe('[COMP:engine/query-loop] Terminal-turn rescue — stopReason says term
     expect(turns).toHaveLength(1)
     expect(assembleDeliverable(events)).toBe('All set - cursor saved.')
   })
+
+  it.each([
+    { name: 'echo', input: '{"msg":"hello"}', stopReason: 'end_turn' },
+    { name: 'askQuestion', input: '{"question":"Which copy should I use?"}', stopReason: 'tool_use' },
+  ] as const)('delivers a capped $name call as unfinished work even with $stopReason', async ({ name, input, stopReason }) => {
+    const provider = scriptedProvider([[
+      { type: 'message_start', model: 'mock-model' },
+      { type: 'tool_use_start', id: 'blocked', name },
+      { type: 'tool_use_delta', id: 'blocked', input },
+      { type: 'tool_use_end', id: 'blocked' },
+      { type: 'message_end', stopReason, usage: { inputTokens: 5, outputTokens: 3 } },
+    ], textChunks('invalid finalizer output')])
+    const finalizer = vi.spyOn(provider, 'stream')
+    const execute = vi.fn(async () => ({ data: 'done' }))
+    const tool = buildTool({ name, description: 'Test tool', inputSchema: z.object({}), execute })
+    const createPendingQuestion = vi.fn()
+    const events: QueryEvent[] = []
+    const collector = createTurnOutputCollector({ format: 'channel' })
+    for await (const event of queryLoop({
+      provider, model: 'mock-model', systemPrompt: 'sys', ledger: NOOP_TURN_LEDGER,
+      messages: [{ role: 'user', content: 'Review my notes.' }],
+      tools: new Map([[name, tool]]), context: { ...baseContext, createPendingQuestion },
+      maxToolCalls: 1, questionResumeEnabled: true,
+    })) {
+      events.push(event)
+      collector.observe(event)
+    }
+
+    expect(execute).not.toHaveBeenCalled()
+    expect(createPendingQuestion).not.toHaveBeenCalled()
+    expect(events.some(event => event.type === 'question' || event.type === 'awaiting_approval')).toBe(false)
+    expect(finalizer).toHaveBeenCalledOnce()
+    const request = finalizer.mock.calls[0][0]
+    expect(request.tools).toBeUndefined()
+    expect(JSON.parse(String(request.messages[0].content)).stopReason).toEqual({ code: 'tool_budget_exhausted' })
+    const reply = assembleDeliverable(events)
+    expect(reply).toBe(TOOL_BUDGET_FALLBACK_REPLY)
+    expect(reply).not.toContain('Which copy')
+    expect(events.filter(event => event.type === 'text_delta')).toEqual([{ type: 'text_delta', text: reply }])
+    expect(collector.select()).toEqual({ kind: 'text', text: reply })
+    expect(events.at(-1)).toMatchObject({ type: 'turn_complete', terminalStop: { code: 'tool_budget_exhausted' } })
+  })
 })
 
 const invocationResourceTurn: StreamChunk[] = [
@@ -233,7 +275,7 @@ describe('[COMP:engine/query-loop] Discovery correction limits', () => {
     expect(run.finalizer).not.toHaveBeenCalled()
     expect(JSON.stringify(run.events)).not.toContain(inventedCompletion)
     expect(run.events.at(-1)).toMatchObject({ type: 'turn_complete', terminalStop: { code: 'tool_budget_exhausted' },
-      response: { content: [{ type: 'text', text: TOOL_BUDGET_FALLBACK_REPLY }] } })
+      response: { content: [{ type: 'text', text: expect.stringContaining('before I could load the context') }] } })
   })
 
   it('keeps duplicate arguments in the normal loop until the call budget stops it', async () => {
@@ -297,7 +339,7 @@ describe('[COMP:engine/query-loop] Discovery correction limits', () => {
   it('keeps evidence-based finalization after real discovery work with an empty result', async () => {
     const execute = vi.fn(async () => ({ data: '' }))
     const run = discoveryRun([round(['admitted', '{}']), round(['invalid', invalid]), round(['at-limit', '{}']),
-      textChunks('{"message":"I stopped before finishing the request."}')], 3, execute)
+      textChunks('{"progress":"I could not verify the earlier discussion.","remaining":"This is a work in progress. The earlier decision still needs checking."}')], 3, execute)
     await run.outcome
 
     expect(execute).toHaveBeenCalledOnce()

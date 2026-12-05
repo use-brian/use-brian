@@ -450,13 +450,15 @@ async function toolNotificationFixture() {
   const workflow = await stores.workflowStore.create({ userId: USER_ID, workspaceId: WORKSPACE_ID,
     name: 'Notify staff', definition: { startStepId: 'read', steps: [{ id: 'read', type: 'tool_call',
       toolName: tool.name, arguments: {}, deliver: { channelType: 'slack', channelId: 'C_REVIEWED' },
-      deliveryText: '{{input.site}}: {{vars.label}} / {{prev.reference}}', nextStepId: null }] } })
+      deliveryText: '{{input.site}}: {{vars.label}} / {{prev.reference}} ({{run.contextGroupId}})', nextStepId: null }] } })
   const run = await stores.runStore.createRun({ workflowId: workflow.id, workspaceId: WORKSPACE_ID,
     triggeredBy: USER_ID, triggerKind: 'manual', input: { site: 'Website' } })
+  const departmentId = '9ee17414-c7f3-450b-a400-234759c19fc8'
+  stores.runs.get(run.id)!.contextGroupId = departmentId
   await stores.runStore.updateRun(run.id, { vars: { label: 'Enquiry', [WORKFLOW_SCOPE_EVIDENCE_VAR]: savedEvidence } })
   expect((await advanceWorkflowRun(executorDeps, run.id)).kind).toBe('paused')
   expect(execute).not.toHaveBeenCalled()
-  return { ...stores, deps, approvals, audit, workflow, run, execute, inputEvidence, savedEvidence, resultEvidence }
+  return { ...stores, deps, approvals, audit, workflow, run, execute, inputEvidence, savedEvidence, resultEvidence, departmentId }
 }
 
 describe('[COMP:workflow/approval] deterministic tool notifications', () => {
@@ -483,7 +485,7 @@ describe('[COMP:workflow/approval] deterministic tool notifications', () => {
     expect(f.execute).toHaveBeenCalledOnce()
     expect(delivery).toHaveBeenCalledOnce()
     expect(f.runs.get(f.run.id)?.vars.__deliveryMsg_read).toBe('123.456')
-    expect(delivery.mock.calls[0][0]).toMatchObject({ channelId: 'C_REVIEWED', text: 'Website: Enquiry / saved-enquiry',
+    expect(delivery.mock.calls[0][0]).toMatchObject({ channelId: 'C_REVIEWED', text: `Website: Enquiry / saved-enquiry (${f.departmentId})`,
       publication: { runId: f.run.id, stepId: 'read' }, scopeEvidence: { sensitivity: 'confidential', compartments: ['finance', 'legal', 'product'], sources: expect.arrayContaining([
         ...f.inputEvidence.sources!, ...f.savedEvidence.sources!, ...f.resultEvidence.sources!,
       ]) } })

@@ -909,6 +909,63 @@ describe("[COMP:app-desktop/main] main app account entry", () => {
 });
 
 
+describe("[COMP:app-desktop/connector-oauth] packaged Drive consent", () => {
+  const target = { ...local, appUrl: "https://studio.example.org", apiUrl: "https://api.example.org" };
+  const workspaceId = "22222222-2222-2222-2222-222222222222";
+  const instanceId = "11111111-1111-1111-1111-111111111111";
+  const begin = async (connector: string) => {
+    await setup("pkce", true, true, { "target.json": serializePersistedTarget("local", target.appUrl, target.apiUrl, "pkce") });
+    store.put(target, tokens("current"));
+    const redirectUri = `${target.appUrl}/api/auth/callback/google-connector`;
+    const authorizeUrl = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+    authorizeUrl.searchParams.set("redirect_uri", redirectUri);
+    state.openExternal.mockResolvedValue(undefined);
+    state.handlers.get("Use Brian:connect-connector")!(sender(), { connector, workspaceId, redirectUri, authorizeUrl: authorizeUrl.href });
+    await vi.waitFor(() => expect(state.openExternal).toHaveBeenCalledOnce());
+    const opened = new URL(state.openExternal.mock.calls[0][0]);
+    const encoded = opened.searchParams.get("state")!.slice("d1.".length);
+    const oauth = JSON.parse(Buffer.from(encoded, "base64url").toString());
+    expect(oauth).toMatchObject({ c: connector, w: workspaceId });
+    return async () => {
+      const response = { writeHead: vi.fn(), end: vi.fn() };
+      await state.servers.at(-1).handler({ url: `/cb?code=code&state=${oauth.n}` }, response);
+      return response;
+    };
+  };
+
+  it.each([["gdrive", "gdrive/exchange-and-store"], ["gdrive-byo", "gdrive/oauth-callback"]])(
+    "uses the workspace/account that started %s and refocuses its bundled Drive instance", async (connector, endpoint) => {
+      const finish = await begin(connector);
+      const jar = targetJar(target);
+      // A previous thin-shell login may still have left a different cookie.
+      await jar.cookies.set({ url: target.appUrl, name: "access_token", value: "old-user-access" });
+      jar.fetch.mockResolvedValueOnce(Response.json({ connectorInstanceId: instanceId }));
+      state.fragmentLoadsReject = true;
+      const response = await finish();
+      const [url, request] = jar.fetch.mock.calls.at(-1)!;
+      expect(url).toBe(`${target.apiUrl}/api/connectors/${endpoint}?workspaceId=${workspaceId}`);
+      expect(request.headers.get("Authorization")).toBe("Bearer current-access");
+      expect(sender().sender.getURL()).toMatch(/^file:/);
+      expect(new URL(sender().sender.getURL()).hash).toBe(`#/w/${workspaceId}/studio/connectors?connected=gdrive&instance=${instanceId}`);
+      expect(response.writeHead).toHaveBeenCalledWith(302, expect.objectContaining({ Location: `${target.appUrl}/desktop/connector-connected` }));
+      expect((await import("electron")).dialog.showErrorBox).not.toHaveBeenCalled();
+      expect((await finish()).writeHead).toHaveBeenCalledWith(404, expect.anything());
+    },
+  );
+
+  it("discards a grant if a different account is active when Google returns", async () => {
+    const finish = await begin("gdrive-byo");
+    const replacement = tokens("new");
+    replacement.user = { ...replacement.user!, id: "other-user" };
+    store.put(target, replacement);
+    const exchange = targetJar(target).fetch;
+    exchange.mockClear();
+    const response = await finish();
+    expect(exchange).not.toHaveBeenCalled();
+    expect(response.writeHead).toHaveBeenCalledWith(302, expect.objectContaining({ Location: `${target.appUrl}/desktop/connector-connected?status=error` }));
+  });
+});
+
 describe("[COMP:app-desktop/main] sign-in lifecycle and return intent", () => {
   const start = (options?: { userId?: string }) => state.handlers.get("Use Brian:sign-in")!(sender(), options);
   const phase = () => state.handlers.get("Use Brian:get-sign-in-state")!(sender()).phase;

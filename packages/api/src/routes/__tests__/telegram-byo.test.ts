@@ -42,6 +42,8 @@ import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import request from 'supertest'
 import { createTestApp } from './helpers.js'
 import { TelegramApiError } from '@use-brian/channels'
+import { createDeliveryAudienceEnvelopeResolver } from '../../context-scope/delivery-authority.js'
+import { resolveLiveAccessCeilingSystem } from '../../context-scope/resolve-turn-scope.js'
 import { CUSTOM_MODEL_IMAGE_REJECTION } from '../_channel-error-text.js'
 import { channelUserErrorText } from '../_channel-error-text.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
@@ -503,6 +505,10 @@ function flushMicrotasks(): Promise<void> {
 }
 
 beforeEach(() => {
+  const ceiling = { workspaceId: 'ws_1', userId: '', clearance: 'public' as const, compartments: [],
+    mutationCompartments: [], projectIds: [], visibilityAssistantIds: null }
+  vi.mocked(createDeliveryAudienceEnvelopeResolver).mockReturnValue(async () => ({ allowed: true, source: 'public', ceiling }))
+  vi.mocked(resolveLiveAccessCeilingSystem).mockResolvedValue({ ...ceiling, userId: 'owner_1' })
   vi.mocked(findTelegramConversationContext).mockReset().mockResolvedValue(null)
   vi.mocked(admitTelegramRecording).mockClear()
   vi.mocked(telegramRecordingEnabled).mockClear()
@@ -3672,6 +3678,7 @@ describe('[COMP:api/telegram-byo-route] group upload recording boundary', () => 
     const update = { update_id: 9901, message: { message_id: 9901, date: 1700000000,
       from: { id: 42, first_name: 'Example' }, chat: { id: -100123, type: 'supergroup' },
       document: { file_id: 'bot-one-id', file_name: 'report.pdf', mime_type: 'application/pdf', file_size: 42 } } }
+    const originalRoute = await mockResolveTelegramRouting('channel_1', null)
     try {
       await postUpdate(app, update)
       await vi.waitFor(() => expect(admitTelegramRecording).toHaveBeenCalledOnce())
@@ -3713,6 +3720,7 @@ describe('[COMP:api/telegram-byo-route] group upload recording boundary', () => 
       expect(mediaResolveCalls).toHaveLength(resolvedBeforeRefusal)
       expect(ingest).not.toHaveBeenCalled()
     } finally {
+      mockResolveTelegramRouting.mockResolvedValue(originalRoute)
       vi.mocked(resolveRoomBinding).mockResolvedValue(null)
       vi.mocked(findAssistantById).mockResolvedValue({ id: 'assistant_1', name: 'Test Assistant', ownerUserId: 'owner_1', workspaceId: null, defaultModelAlias: 'gemini-flash', systemPrompt: null } as never)
     }
@@ -3991,6 +3999,53 @@ describe('[COMP:api/telegram-byo-route] original media archive', () => {
 })
 
 describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
+  it.each(['shared', 'paused', 'personal'])('admits approved new text and refuses forwarded text before inference (%s)', async mode => {
+    const { findAssistantById } = await import('../../db/users.js')
+    const previous = await findAssistantById('assistant_1')
+    vi.mocked(findAssistantById).mockResolvedValue({ ...previous, workspaceId: 'ws_1', clearance: 'internal' } as never)
+    vi.mocked(telegramRecordingEnabled).mockResolvedValue(mode === 'personal')
+    if (mode === 'shared') vi.mocked(findTelegramConversationContext).mockResolvedValue({ id: 'topic', workspaceId: 'ws_1' } as never)
+    const inputCeiling = { workspaceId: 'ws_1', userId: '', clearance: 'internal' as const, compartments: [],
+      mutationCompartments: [], projectIds: [], visibilityAssistantIds: null }
+    let approvalActive = true
+    vi.mocked(createDeliveryAudienceEnvelopeResolver).mockReturnValue(async () => ({
+      allowed: true, source: 'binding', ceiling: { ...inputCeiling, clearance: 'confidential' },
+      ...(approvalActive ? { inputCeiling, inputApprovedAt: 1000 } : {}),
+    }))
+    vi.mocked(resolveLiveAccessCeilingSystem).mockResolvedValue({ ...inputCeiling, userId: 'owner_1' })
+    let revokeDuringInference = false
+    const stream = vi.fn(async function* () {
+      if (revokeDuringInference) approvalActive = false
+      yield { type: 'text_delta', text: revokeDuringInference ? 'Withheld after revocation' : 'Answered safely.' }
+    })
+    const instance = createTestApp('/webhook/telegram-byo', telegramByoRoutes({ provider: { stream } as never,
+      systemPrompt: '', tools: new Map(), memoryStore: {} as never, capabilityStore: {} as never,
+      integrationStore: makeIntegrationStore({ requireMention: false }) as never, apiUrl: 'http://test' }))
+    try {
+      await postUpdate(instance, { message: message({ date: 2, text: 'Please summarize' }) })
+      await vi.waitFor(() => expect(mode === 'paused' ? stream.mock.calls.length : pipelineCalls.length).toBe(1))
+      if (mode === 'personal') {
+        expect(pipelineCalls[0]?.recording).toMatchObject({ policy: { destination: 'personal' } })
+        expect(pipelineCalls[0]?.conversationContext).toBeUndefined()
+      }
+      await postUpdate(instance, { message: message({ date: 3, message_id: 6601, text: 'Forwarded contents', forward_date: 1 }) })
+      await vi.waitFor(() => expect(adapterSendCalls.some(c => c.text === 'This assistant cannot read this group context.')).toBe(true))
+      expect(mode === 'paused' ? stream.mock.calls : pipelineCalls).toHaveLength(1)
+      expect(mediaDownloadCalls).toHaveLength(0)
+      if (mode === 'paused') {
+        revokeDuringInference = true
+        const before = adapterSendCalls.length
+        await postUpdate(instance, { message: message({ date: 4, message_id: 6602, text: 'Check again' }) })
+        await vi.waitFor(() => expect(adapterSendCalls.length).toBeGreaterThan(before))
+        expect(stream).toHaveBeenCalledTimes(2)
+        expect(adapterSendCalls.some(c => c.text === 'Withheld after revocation')).toBe(false)
+      }
+    } finally {
+      vi.mocked(findAssistantById).mockResolvedValue(previous)
+      vi.mocked(telegramRecordingEnabled).mockResolvedValue(true)
+    }
+  })
+
   it.each(['document','album'] as const)('interprets a context-only %s without automatic file or Brain intake',async(kind)=>{
     const { findAssistantById }=await import('../../db/users.js')
     const previous=await findAssistantById('assistant_1')

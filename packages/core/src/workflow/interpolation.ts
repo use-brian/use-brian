@@ -1,8 +1,9 @@
 /**
- * `{{vars.X}}`, `{{input.X}}` and `{{lastRun.X}}` substitution for
- * assistant_call.prompt and tool_call.arguments.
+ * Placeholder substitution for assistant prompts, tool arguments, and other
+ * template-enabled step fields.
  *
  * `vars` / `input` are this run's accumulated state + trigger payload;
+ * `run` exposes only the persisted Project and department IDs;
  * `lastRun` is the distilled outcome of the workflow's most recent terminal
  * run (`{{lastRun.summary}}` / `.todo` / `.blockers` / `.state.X` / `.logs` /
  * `.status` / `.output.<key>` — the prior run's blueprint-record fields, plus
@@ -30,6 +31,11 @@ export type InterpolationScope = {
   prev?: unknown
   vars: Record<string, unknown>
   input: Record<string, unknown>
+  /** Saved run scope, independent of any fields the trigger payload supplies. */
+  run?: Readonly<{
+    contextProjectId: string | null
+    contextGroupId: string | null
+  }>
   /**
    * Distilled outcome of the prior terminal run (the `WorkflowRunOutcome`
    * shape from `types.ts`). Undefined on the first run / when no prior
@@ -75,6 +81,8 @@ export function interpolateValue<T>(value: T, scope: InterpolationScope): T {
 }
 
 function resolvePath(scope: InterpolationScope, path: string): unknown {
+  if (path === 'run.contextProjectId') return scope.run?.contextProjectId
+  if (path === 'run.contextGroupId') return scope.run?.contextGroupId
   const segments = path.split('.')
   const head = segments[0]
   if (head !== 'vars' && head !== 'input' && head !== 'lastRun' && head !== 'prev') return undefined

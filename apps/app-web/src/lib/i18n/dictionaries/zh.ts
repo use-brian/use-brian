@@ -194,8 +194,21 @@ export const zh: Dictionary = {
     "edit": "編輯設定"
 },
 
-  workspaceConsent: {"title": "確認工作區存取權限", "explanation": "以您目前的工作區權限，將此應用程式連接至 Brian 或選取的助理。", "noWorkspaces": "沒有可用的工作區", "memoryOnly": "此方案允許應用程式存取工作區的記憶"},
+  workspaceConsent: {
+    title: "確認工作區存取權限",
+    explanation: "選擇此應用程式可在您的 Brian 工作區執行哪些操作。",
+    noWorkspaces: "沒有可用的工作區",
+    memoryOnly: "此方案允許應用程式存取工作區的記憶",
+    requestTitle: "{app} 正在要求存取權限",
+    assistantExplanation: "選擇此應用程式可透過所選的 Brian 助理執行哪些操作。",
+    operations: "允許在所選權限與情境範圍內使用助理目前可用的工具。",
+    sharedOnly: "僅限共享資料",
+    expires: "30 天後到期",
+  },
   applicationConsent: {
+    emailConsent: "分享已驗證的電子郵件地址",
+    verifyAccount: "登入以驗證電子郵件地址",
+    shareMailbox: "允許 {app} 確認您以 {email} 登入嗎？",
     "title": "審閱應用程式存取權",
     "connectTo": "連接至{app}",
     "signingInAs": "登入帳戶",
@@ -2089,6 +2102,7 @@ export const zh: Dictionary = {
     },
     toolNarration: {
       generic: "正在執行 {name}",
+      loadAvailableTools: "正在載入可用工具",
       readChatHistory: "正在查看聊天記錄",
       working: "處理中…",
       renderView: "正在起草檢視",
@@ -2897,6 +2911,9 @@ export const zh: Dictionary = {
       addRow: "新增列",
       addColumn: "新增欄",
       rowOptions: "列選項",
+      resizeColumn: "調整第 {column} 欄的寬度",
+      narrowColumn: "縮小欄寬",
+      widenColumn: "加大欄寬",
       columnOptions: "欄選項",
       moveRow: "拖曳移動列",
       moveColumn: "拖曳移動欄",
@@ -3958,6 +3975,7 @@ export const zh: Dictionary = {
         backBtn: "返回",
         connectBtn: "儲存並連接",
         connectingBtn: "儲存中...",
+        errDesktopCallback: "請使用此部署的 HTTPS 應用程式網址開啟 Brian，然後再連接。",
         errManagedUnavailable: "此部署未設定 Brian OAuth。",
         errNotAdmin: "只有工作空間擁有者或管理員可以儲存公司的 OAuth 應用程式。",
         errSave: "無法儲存 OAuth 應用程式。請檢查資料後再試一次。",
@@ -11768,6 +11786,11 @@ export const zh: Dictionary = {
     },
     channels: {
       deliveryAudience: {
+        replyClearance: "回覆的最高敏感等級",
+        inputClearance: "新訊息的敏感等級",
+        inheritReply: "沿用回覆上限",
+        inputClearanceHint: "適用於成員直接在群組中撰寫的新文字，包含提及他人的訊息。回覆、轉傳及附件沿用原有的保護規則。先前的訊息保留原有的敏感等級。",
+        inputOverLimit: "請選擇不超過回覆上限的訊息敏感等級，或提高回覆上限。",
         scopedLimits: "限制部門或專案（可選）",
         details: "詳細資料及批准記錄",
         advanced: "手動輸入聊天室 ID",

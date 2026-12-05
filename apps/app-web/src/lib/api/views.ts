@@ -300,6 +300,7 @@ type TableBlock = {
   rows: RichTextContent[][];
   hasHeaderRow?: boolean;
   hasHeaderColumn?: boolean;
+  columnWidths?: (number | null)[];
 };
 
 export type ImageBlock = {

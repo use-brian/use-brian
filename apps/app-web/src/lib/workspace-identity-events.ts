@@ -12,6 +12,7 @@ export const WORKSPACE_IDENTITY_REFRESH_EVENT =
 
 export type WorkspaceIdentityRefreshDetail = {
   workspaceId: string;
+  change?: "project_member_added";
   /** Set on the spine's reconnect / tab-visible catch-up burst, never on a
    * server-sent change. See `isCatchUpRefresh`. */
   catchUp?: true;

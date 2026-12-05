@@ -69,6 +69,19 @@ describe("[COMP:app-web/share-dialog] ReadOnlyPageBlocks table", () => {
     // Cell text (already scrubbed server-side) renders.
     expect(html).toContain("Name");
     expect(html).toContain("Ana");
+    expect(html).not.toContain("<colgroup");
+  });
+
+  it("renders saved widths in the scrollable public table", () => {
+    const block = { kind: "table", id: "sized", columnWidths: [null, 320], rows: [[cell("A"), cell("B")]] };
+    const html = renderToString(
+      <ReadOnlyPageBlocks blocks={[block]} payload={emptyPayload} source={source} />,
+    );
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const table = doc.querySelector("table")!;
+    expect(table.parentElement?.classList.contains("overflow-x-auto")).toBe(true);
+    expect(table.style.width).toBe("400px");
+    expect(Array.from(table.querySelectorAll("col"), (col) => col.style.width)).toEqual(["80px", "320px"]);
   });
 
   it("renders nothing for a table with no rows", () => {

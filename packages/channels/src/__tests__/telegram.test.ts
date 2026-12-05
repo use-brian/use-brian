@@ -334,6 +334,19 @@ describe('[COMP:channels/telegram] createTelegramAdapter', () => {
     onMessage,
   })
 
+  it('attests only directly authored group text, including a forum topic marker', () => {
+    const base = { message_id: 7, date: 1700000000, from: { id: 42 }, chat: { id: -100, type: 'supergroup', is_forum: true },
+      text: '@testbot status', entities: [{ type: 'mention', offset: 0, length: 8 }], message_thread_id: 3, is_topic_message: true }
+    const parse = (extra: object) => adapter.parseIncoming({ message: { ...base, ...extra } })
+    expect(parse({})?.telegramAuthoredText).toBe('status')
+    expect(parse({ reply_to_message: { message_id: 3, forum_topic_created: { name: 'Topic' } } })?.telegramAuthoredText).toBe('status')
+    for (const extra of [{ forward_origin: { type: 'user' } }, { forward_date: 1 }, { sender_chat: { id: -100 } },
+      { reply_to_message: { message_id: 3, text: 'Earlier post' } }, { quote: { text: 'Earlier post' } },
+      { external_reply: {} }, { document: { file_id: 'file' } }, { via_bot: { id: 12 } }, { new_provider_content: {} }]) {
+      expect(parse(extra)?.telegramAuthoredText).toBeUndefined()
+    }
+  })
+
   it('parses a DM text message', () => {
     const update = {
       update_id: 1,

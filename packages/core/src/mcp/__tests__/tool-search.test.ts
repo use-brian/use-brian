@@ -112,6 +112,30 @@ describe('[COMP:mcp/tool-search] createMcpSearchTools', () => {
     expect(execute).toHaveBeenCalledOnce()
   })
 
+  it('preloads the exact proxy routes for read operations with the same name on different sources', async () => {
+    const executeNorth = vi.fn(async () => ({ data: 7 }))
+    const executeSouth = vi.fn(async () => ({ data: 13 }))
+    const read = buildTool({ name: 'listActiveRuns', description: 'List active runs', inputSchema: z.object({ season: z.string() }),
+      isReadOnly: true, requiresConfirmation: false, execute: executeNorth })
+    const tools = createMcpSearchTools({ index: buildToolIndex([
+      { kind: 'local', serverName: 'north', tools: [read] },
+      { kind: 'local', serverName: 'south', tools: [{ ...read, execute: executeSouth }] },
+    ]), settingsStore: makeFakeSettingsStore(), assistantId: 'a1', userId: 'u1',
+      exposeLocalReadTools: true, discoveryQuery: 'How many active runs are there?' })
+    const [search, call] = tools
+    expect(tools.map(tool => tool.name)).not.toContain(read.name)
+    const found = await search.execute({ query: read.name }, ctx)
+    for (const [server, count] of [['north', 7], ['south', 13]] as const) {
+      const route = `Use mcp_call with server="${server}", tool="listActiveRuns", and args.`
+      expect(found.data).toContain(route)
+      expect(call.description).toContain(route)
+      expect(await call.execute({ server, tool: read.name, args: {} }, ctx)).toMatchObject({ isError: true })
+      expect(await call.execute({ server, tool: read.name, args: { season: 'winter' } }, ctx)).toMatchObject({ data: count })
+    }
+    expect(executeNorth).toHaveBeenCalledOnce()
+    expect(executeSouth).toHaveBeenCalledOnce()
+  })
+
   it('keeps empty, unrelated, oversized and ambiguous preloads bounded', () => {
     const read = buildTool({ name: 'calendarRead', description: 'Read calendar events',
       inputSchema: z.object({}), isReadOnly: true, requiresConfirmation: false,

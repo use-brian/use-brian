@@ -48,6 +48,13 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     return {f,channelId,integrationId,botId,conversationId,key,binding,input}
   }
 
+  async function enableInternalText(s: Awaited<ReturnType<typeof setup>>) {
+    const binding = {...s.binding,inputClearance:'internal',approvedAt:new Date(Date.now()-60_000).toISOString()}
+    await s.f.pool.query("UPDATE channel_integrations SET config=jsonb_set(config,'{deliveryAudienceBindings}',$2::jsonb) WHERE id=$1",
+      [s.integrationId,JSON.stringify([binding])])
+    await s.f.pool.query("UPDATE assistants SET clearance='internal' WHERE id=$1",[s.f.assistantId])
+  }
+
   async function linkedSender(f: Awaited<ReturnType<typeof persistentContextFixture>>, userId: string) {
     const store = createDbLinkedAccountStore()
     const actorChannelId = userId === f.ownerId ? '91000082731' : '91000082732'
@@ -116,9 +123,17 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     await expect(readVerifiedChannelRecordIds(address, version, [])).resolves.toBeNull()
   })
 
-  it('sends previous visible turns and current image to the real provider boundary after reconstruction',async()=>{
+  it.each(['legacy', 'split'] as const)('sends only readable topic messages to the provider and delivers the reply after reconstruction (%s)',async(policy)=>{
     const s=await setup(), room=await findTelegramConversationContext(s.input)
     expect(room).not.toBeNull()
+    if (policy === 'split') {
+      await appendChannelRoomMessage({
+        sessionId: room!.id, role: 'user', content: [{type:'text',text:'Restricted earlier budget discussion'}],
+        channelMessageId:'41', senderUserId:s.f.ownerId, scope:roomInputScope(room!,s.f.workspaceId),
+        providerContext:{identity:room!.providerContextIdentity!,generation:room!.providerContextGeneration!},
+      })
+      await enableInternalText(s)
+    }
     const sibling=(await findTelegramConversationContext({...s.input,conversationId:'-1000000019:topic:8'}))!
     const siblingRow=await appendChannelRoomMessage({
       sessionId:sibling.id,role:'user',content:[{type:'text',text:'Do not include this sibling topic'}],
@@ -142,7 +157,7 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
       async *stream(){throw new Error('A bounded text read must not start enrichment')},
       createSession(options){return {send(turn){return (async function*(){
         requests.push(JSON.stringify({options,turn}))
-      if(!checkedSibling){
+      if(!checkedSibling && policy === 'legacy'){
         const bounds=(await s.f.pool.query(`SELECT t.turn_lease_token token,e.version::text version,m.channel_message_id incoming
           FROM sessions t JOIN conversation_envelopes e ON e.session_id=t.id
           JOIN session_messages m ON m.session_id=t.id AND m.role='user' AND m.sender_user_id=$2
@@ -171,11 +186,15 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     const turn=async(text:string,userId=s.f.ownerId,image=false)=>{
       const context=await findTelegramConversationContext({...s.input,userId})
       if(!context)throw Error('Expected approved topic context')
-      const adapter=createTelegramAdapter({token:s.botId+':fictional',botUsername:'fictional_bot',deliveryOrigin:{integrationId:s.integrationId,generation:context.providerContextGeneration!}})
+      const adapter=createTelegramAdapter({token:s.botId+':fictional',botUsername:'fictional_bot',config:{requireMention:false},deliveryOrigin:{integrationId:s.integrationId,generation:context.providerContextGeneration!}})
       const linked=await linkedSender(s.f,userId)
       const providerMessageId=String(messageId++)
-      await processChannelMessage({...linked,ownerId:s.f.ownerId,assistant,conversationContext:context,
-        incomingMessage:{userId:linked.actorChannelId,channelId:s.conversationId,messageId:providerMessageId,text,isGroupChat:true,timestamp:Date.now(),raw:{} },
+      const message = {message_id:Number(providerMessageId),date:Math.floor(Date.now()/1000),
+        chat:{id:-1000000019,type:'supergroup',is_forum:true},from:{id:Number(linked.actorChannelId),is_bot:false},
+        message_thread_id:7,is_topic_message:true,text}
+      const incomingMessage = adapter.parseIncoming({update_id:Number(providerMessageId),message})!
+      expect(incomingMessage.channelId).toBe(s.conversationId)
+      await processChannelMessage({...linked,ownerId:s.f.ownerId,assistant,conversationContext:context,incomingMessage,
         channelType:'telegram',channelId:s.conversationId,channelIntegrationId:s.integrationId,
         telegramProviderIdentity:context.providerContextIdentity!,
         channelIntegrationStore:createDbChannelIntegrationStore(s.key),isGroupChat:true,incomingChannelMessageId:providerMessageId,
@@ -203,27 +222,33 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     })
     expect(reopened.status,reopened.stderr).toBe(0)
     const restored=JSON.parse(reopened.stdout.split('REOPEN_RESULT ')[1].trim())
-    expect(restored).toEqual({id:room!.id,roles:['user','assistant']})
+    expect(restored).toEqual({id:room!.id,roles:policy === 'split' ? ['user','user','assistant'] : ['user','assistant']})
     await s.f.pool.query('UPDATE channel_integrations SET identity_generation=identity_generation+1 WHERE id=$1',[s.integrationId])
     reply='Yes, that schedule makes sense.'
-    await turn('Does this make sense?',s.f.secondId,true)
+    await turn('Does this make sense?',s.f.secondId,policy === 'legacy')
     expect(errors).toEqual([])
     expect(requests).toHaveLength(2)
     expect(requests[1]).toContain('Does this make sense?')
-    expect(requests[1]).toContain('RklDVElPTkFMX0lNQUdF')
+    if (policy === 'legacy') expect(requests[1]).toContain('RklDVElPTkFMX0lNQUdF')
+    expect(requests.join(' ')).not.toContain('Restricted earlier budget discussion')
     expect(requests[1]).toContain('I run four times a week')
-    expect(requests[1]).toContain('Four sessions leave about one rest day')
+    if (policy === 'legacy') expect(requests[1]).toContain('Four sessions leave about one rest day')
     expect(requests[1]).not.toContain('Private fixture fact')
     expect(requests[1]).not.toContain('Private fixture instructions')
     expect(deliveries).toHaveLength(2)
-    expect(checkedSibling).toBe(true)
+    if (policy === 'legacy') expect(checkedSibling).toBe(true)
     expect(requests[1]).not.toContain('Do not include this sibling topic')
     expect(capture).not.toHaveBeenCalled()
     expect((await s.f.pool.query(`SELECT id FROM sessions s WHERE s.id=$1 AND ${sessionKindSql.surfacesBeyondAnchor('s')}`,[room!.id])).rows).toHaveLength(0)
     const messages=await getSessionMessages(room!.id,{excludeHeld:true})
-    expect(messages.map(m=>m.role)).toEqual(['user','assistant','user','assistant'])
-    expect(messages[2].senderUserId).toBe(s.f.secondId)
-    expect(JSON.stringify(messages[2].content)).not.toContain('RklDVElPTkFMX0lNQUdF')
+    const turns = policy === 'split' ? messages.slice(1) : messages
+    expect(turns.map(m=>m.role)).toEqual(['user','assistant','user','assistant'])
+    expect(turns[2].senderUserId).toBe(s.f.secondId)
+    expect(JSON.stringify(turns[2].content)).not.toContain('RklDVElPTkFMX0lNQUdF')
+    if (policy === 'split') {
+      const rows = await s.f.pool.query("SELECT sensitivity FROM session_messages WHERE session_id=$1 AND role='user' ORDER BY sequence_num",[room!.id])
+      expect(rows.rows.map(row=>row.sensitivity)).toEqual(['confidential','internal','internal'])
+    }
     expect((await s.f.pool.query("SELECT 1 FROM memories WHERE workspace_id=$1 AND summary<>'Private fixture fact must never reach the group'",[s.f.workspaceId])).rows).toHaveLength(0)
   },90_000)
 
@@ -234,18 +259,35 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     expect((await s.f.pool.query('SELECT xmin::text,last_active_at FROM sessions WHERE id=$1',[room.id])).rows[0]).toEqual(before)
   })
 
-  it('withholds full history and the reply when topic consent stops during classification',async()=>{
+  it.each(['stop recording','hold projected row','keep projected row'] as const)('checks the classified history again before using it in the reply (%s)',async(change)=>{
     const s=await setup(),room=(await findTelegramConversationContext(s.input))!
     const retainedText = 'The earlier calibration schedule used a five-minute interval.'
-    await appendChannelRoomMessage({
-      sessionId: room.id, role: 'user', content: [{type:'text', text:retainedText}],
-      channelMessageId: '719530', senderUserId: s.f.ownerId, scope: roomInputScope(room, s.f.workspaceId),
-      providerContext: {identity: room.providerContextIdentity!, generation: room.providerContextGeneration!},
+    const providerContext = {identity: room.providerContextIdentity!, generation: room.providerContextGeneration!}
+    const roomScope = roomInputScope(room, s.f.workspaceId)
+    if (change !== 'stop recording') {
+      await appendChannelRoomMessage({ sessionId:room.id,role:'user',content:[{type:'text',text:'Restricted instrument calibration notes'}],
+        channelMessageId:'719529',senderUserId:s.f.ownerId,scope:roomScope,providerContext })
+      await enableInternalText(s)
+    }
+    const {message: prior} = await appendChannelRoomMessage({
+      sessionId: room.id, role: 'user', content: [{type:'text', text:change === 'stop recording' ? retainedText
+        : retainedText+'\n<attached_file name="sample.txt">Private file bytes</attached_file>'}],
+      channelMessageId:'719530',senderUserId:s.f.ownerId,
+      scope:change === 'stop recording' ? roomScope : {...roomScope,sensitivity:'internal'},providerContext,
     })
-    await confirmChannelRecordingOwner(s.integrationId,s.f.ownerId)
-    const recording=(await admitTelegramRecording({integrationId:s.integrationId,conversationId:s.conversationId,
-      assistantId:s.f.assistantId,senderUserId:s.f.ownerId,providerMessageId:'future-consent-seed',text:'Future recording mirror'}))!
-    let stop: ReturnType<typeof changeChannelRecording> | undefined
+    const changeDuringClassification = async () => {
+      if (change === 'keep projected row') return
+      if (change === 'hold projected row') {
+        await s.f.pool.query('UPDATE session_messages SET scope_held=true WHERE id=$1',[prior.id])
+        return
+      }
+      await confirmChannelRecordingOwner(s.integrationId,s.f.ownerId)
+      const recording=(await admitTelegramRecording({integrationId:s.integrationId,conversationId:s.conversationId,
+        assistantId:s.f.assistantId,senderUserId:s.f.ownerId,providerMessageId:'future-consent-seed',text:'Future recording mirror'}))!
+      await changeChannelRecording({integrationId:s.integrationId,actorId:s.f.ownerId,id:recording.policy.id,
+        revision:recording.policy.revision,destination:'personal',projectId:null,enabled:false})
+    }
+    let stop: Promise<void> | undefined
     const requests: string[] = []
     const classifierRequests: string[] = []
     const deliver = vi.fn()
@@ -254,8 +296,7 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     const provider:LLMProvider={name:'fictional-context-stop',models:['fixture'],async *stream(request){
       expect(requests).toHaveLength(1)
       classifierRequests.push(JSON.stringify(request.messages))
-      stop ??= changeChannelRecording({integrationId:s.integrationId,actorId:s.f.ownerId,id:recording.policy.id,
-        revision:recording.policy.revision,destination:'personal',projectId:null,enabled:false})
+      stop ??= changeDuringClassification()
       await stop
       yield {type:'message_start',model:'fixture'}
       yield {type:'text_delta',text:'{"topic_label":"Fixture","state":"continue","confidence":0.9}'}
@@ -278,8 +319,11 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     })()}}}}
     const linked=await linkedSender(s.f,s.f.ownerId)
     const messageText = 'Summarize how we decided on the calibration schedule across the whole conversation.'
-    try{await processChannelMessage({...linked,ownerId:s.f.ownerId,assistant:(await findAssistantById(s.f.assistantId))!,
-      incomingMessage:{userId:linked.actorChannelId,channelId:s.conversationId,messageId:'719531',text:messageText,isGroupChat:true,timestamp:Date.now(),raw:{} },
+    const adapter = createTelegramAdapter({token:s.botId+':fictional',config:{requireMention:false}})
+    const incomingMessage = adapter.parseIncoming({message:{message_id:719531,date:Math.floor(Date.now()/1000),
+      chat:{id:-1000000019,type:'supergroup',is_forum:true},from:{id:Number(linked.actorChannelId),is_bot:false},
+      message_thread_id:7,is_topic_message:true,text:messageText}})!
+    try{await processChannelMessage({...linked,ownerId:s.f.ownerId,assistant:(await findAssistantById(s.f.assistantId))!,incomingMessage,
       conversationContext:room,channelType:'telegram',channelId:s.conversationId,channelIntegrationId:s.integrationId,
       telegramProviderIdentity:room.providerContextIdentity!,
       channelIntegrationStore:createDbChannelIntegrationStore(s.key),isGroupChat:true,incomingChannelMessageId:'719531',
@@ -290,8 +334,17 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     }catch(error){errors.push(error)}
     expect(stop).toBeDefined()
     await stop
-    await expect(assertTelegramConversationCurrent(room)).rejects.toThrow('provider_context_unavailable')
+    if (change === 'stop recording') await expect(assertTelegramConversationCurrent(room)).rejects.toThrow('provider_context_unavailable')
+    const allModelInput = [...requests,...classifierRequests].join(' ')
+    expect(allModelInput).not.toContain('Restricted instrument calibration notes')
+    expect(allModelInput).not.toContain('Private file bytes')
     expect(classifierRequests).toContainEqual(expect.stringContaining(retainedText))
+    if (change === 'keep projected row') {
+      expect(errors).toEqual([])
+      expect(requests.slice(1).join(' ')).toContain(retainedText)
+      expect(deliver.mock.calls.map(call=>call[0])).toContain('The calibration interval was five minutes.')
+      return
+    }
     expect(requests).toHaveLength(1)
     expect(requests[0]).toContain(messageText)
     expect(requests[0]).toContain(retainedText) // Consent was current for this first request.

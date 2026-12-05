@@ -20,12 +20,13 @@ const api = vi.hoisted(() => ({
   getProject: vi.fn(),
   authFetch: vi.fn(),
   listAssistants: vi.fn(),
+  setMember: vi.fn(),
 }));
 
 vi.mock("@/lib/api/context-scopes", () => ({
   getContextProject: (...args: unknown[]) => api.getProject(...args),
   updateContextProject: vi.fn(),
-  setContextProjectMember: vi.fn(),
+  setContextProjectMember: api.setMember,
   setContextProjectAssistant: vi.fn(),
   // Legacy Projects in a workspace without shared spaces: the access panel renders nothing.
   getProjectSharedCapability: async () => ({ enabled: false, canConfigure: false }),
@@ -41,13 +42,12 @@ vi.mock("@/lib/i18n/client", () => ({
   useT: () => ({ contextScope: new Proxy({}, { get: (_target, key) => String(key) }) }),
 }));
 vi.mock("@/components/ui/back-button", () => ({ BackButton: () => <div data-testid="back" /> }));
-vi.mock("@/components/ui/checkbox", () => ({
-  Checkbox: ({ checked }: { checked?: boolean }) => <span data-checked={checked ? "true" : "false"} />,
-}));
 
 import ProjectDetailPage from "../page";
 import { assistantsCacheKey, projectDetailCacheKey } from "@/lib/surface-prefetch";
 import { loadSurfaceCache, markSurfaceCacheStale, resetSurfaceCache } from "@/lib/surface-cache";
+import { useSurfaceCacheInvalidation } from "@/lib/surface-cache-invalidation";
+import { routeWorkspaceChange } from "@/lib/workspace-events";
 
 const PROJECT = {
   id: "project-1",
@@ -73,12 +73,17 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 const params = Promise.resolve({ workspaceId: "workspace-1", projectId: "project-1" });
 
+function ProjectWithWorkspaceEvents() {
+  useSurfaceCacheInvalidation(PROJECT.workspaceId);
+  return <ProjectDetailPage params={params} />;
+}
+
 async function mount() {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => {
-    root?.render(<ProjectDetailPage params={params} />);
+    root?.render(<ProjectWithWorkspaceEvents />);
     await settle();
   });
 }
@@ -101,6 +106,45 @@ afterEach(() => {
 });
 
 describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache", () => {
+  it("keeps the participant checkbox and open settings mounted while a new member is confirmed", async () => {
+    const member = { userId: "user-2", userName: "Jules" };
+    const members = [...BUNDLE.members, member];
+    await loadSurfaceCache(KEY, async () => ({ project: PROJECT, members }));
+    await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => ASSISTANTS);
+    api.authFetch.mockImplementation(async () => Response.json({ members }));
+    const assigned = { ...PROJECT, members: [...PROJECT.members, { userId: member.userId, name: member.userName, email: null, role: "member" as const }] };
+    let finishRead!: (project: typeof assigned) => void;
+    api.getProject.mockImplementationOnce(() => new Promise<typeof assigned>(resolve => { finishRead = resolve; }));
+    await mount();
+
+    const checkbox = Array.from(container!.querySelectorAll<HTMLElement>('[role="checkbox"]'))
+      .find(control => control.closest("label")?.textContent?.includes(member.userName))!;
+    const settings = container!.querySelector("details")!;
+    settings.open = true;
+    const dispatch = (change?: "project_member_added") => {
+      const payload = { workspaceId: PROJECT.workspaceId, primitive: "workspace_config" as const, action: "update" as const, change };
+      for (const { event, detail } of routeWorkspaceChange(payload)) {
+        window.dispatchEvent(new CustomEvent(event, { detail }));
+      }
+    };
+    expect(checkbox.getAttribute("aria-checked")).toBe("false");
+    await act(async () => checkbox.click());
+    expect(api.setMember).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, member.userId, true);
+    await act(async () => dispatch("project_member_added"));
+    expect(skeleton()).toBeNull();
+    expect(checkbox.isConnected).toBe(true);
+    expect(settings.isConnected && settings.open).toBe(true);
+
+    await act(async () => finishRead(assigned));
+    expect(checkbox.getAttribute("aria-checked")).toBe("true");
+    expect(checkbox.closest("label")?.textContent).toContain("member");
+
+    // A configuration change of unknown scope could revoke access during the next read.
+    await act(async () => dispatch());
+    expect(skeleton()).not.toBeNull();
+    expect(container!.textContent).not.toContain(member.userName);
+  });
+
   it("paints a cold entry as the page skeleton, never the loading sentence", async () => {
     await mount();
     expect(skeleton()).not.toBeNull();

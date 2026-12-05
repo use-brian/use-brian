@@ -16,6 +16,8 @@ export type AuthTokenClaims = {
 }
 
 export type AuthSessionClientInfo = {
+  /** Set only by a login handler that has verified this mailbox. */
+  verifiedMailbox?: string
   deviceLabel: string
   userAgent: string | null
   ipAddress: string | null
@@ -110,12 +112,12 @@ export function createAuthSessionStore(
     expectedAuthVersion?: number,
   ): Promise<{ id: string; authVersion: number } | null> => {
     const result = await db.query<{ id: string; authVersion: number }>(
-      `INSERT INTO auth_sessions (user_id, auth_version, device_label, user_agent, last_ip)
-       SELECT id, auth_version, $2, $3, $4
+      `INSERT INTO auth_sessions (user_id, auth_version, device_label, user_agent, last_ip, verified_mailbox)
+       SELECT id, auth_version, $2, $3, $4, CASE WHEN lower(email)=lower($6) THEN lower(email) END
          FROM users
         WHERE id = $1 AND ($5::integer IS NULL OR auth_version = $5)
        RETURNING id, auth_version AS "authVersion"`,
-      [userId, client.deviceLabel, client.userAgent, client.ipAddress, expectedAuthVersion ?? null],
+      [userId, client.deviceLabel, client.userAgent, client.ipAddress, expectedAuthVersion ?? null, client.verifiedMailbox ?? null],
     )
     return result.rows[0] ?? null
   }

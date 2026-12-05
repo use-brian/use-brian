@@ -21,7 +21,8 @@ type Draft = {
   baseline: string;
   channelId: string;
   audienceType: "group" | "individual";
-  clearance: "public" | "internal" | "confidential";
+  clearance: DeliveryAudienceBindingInput["clearance"];
+  inputClearance: DeliveryAudienceBindingInput["clearance"] | "inherit";
   /** Department keys (`team:<id>`): the only labels the v2 read honours. */
   compartments: string[];
   /** Group only: replaces the department and project lists with no cap. */
@@ -31,6 +32,7 @@ type Draft = {
   expires: string;
 };
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const clearanceLevels = ["public", "internal", "confidential"] as const;
 const list = (value: string) => [...new Set(value.split(",").map((v) => v.trim()).filter(Boolean))];
 const buttonClass = "min-h-8 max-sm:min-h-11 rounded-md border border-border px-3 text-sm disabled:opacity-50";
 const inputClass = "min-h-8 max-sm:min-h-11 w-full min-w-0 rounded-md border border-input bg-background px-3 text-base md:text-sm";
@@ -40,6 +42,7 @@ function toInput(binding: DeliveryAudienceBindingInput): DeliveryAudienceBinding
   return {
     channelId: binding.channelId, audienceType: binding.audienceType,
     clearance: binding.clearance, compartments: binding.compartments,
+    ...(binding.inputClearance && { inputClearance: binding.inputClearance }),
     projectIds: binding.projectIds, recipientUserId: binding.recipientUserId ?? null,
     expiresAt: binding.expiresAt ?? null,
     ...(binding.companyWide ? { companyWide: true } : {}),
@@ -121,6 +124,7 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
     const binding = index === null ? null : bindings[index];
     setDraft({ identity, session: ++session.current, index, baseline: fingerprint, channelId: binding?.channelId ?? channelId,
       audienceType: binding?.audienceType ?? "group", clearance: binding?.clearance ?? "public",
+      inputClearance: binding?.inputClearance ?? "inherit",
       // Only department keys are honoured since the v2 cutover; any other
       // label on an older approval is dropped when it is next saved.
       compartments: (binding?.compartments ?? []).filter((value) => value.startsWith("team:")), projects: binding?.projectIds.join(", ") ?? "",
@@ -160,7 +164,7 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
         setError(failure.status === 401 ? "signInError" : failure.status === 403 ? "permissionError"
           : failure.status === 404 ? "missingIntegration" : failure.status === 400 ? "invalid" : "saveError");
         const labels: Record<string, string> = { channelId: copy.destination, audienceType: copy.audienceType,
-          clearance: copy.clearance, compartments: copy.compartments, projectIds: copy.projects,
+          clearance: copy.clearance, inputClearance: copy.inputClearance, compartments: copy.compartments, projectIds: copy.projects,
           recipientUserId: copy.recipient, expiresAt: copy.expires };
         setInvalidFields(failure.fields.flatMap((key) => labels[key] ? [labels[key]] : []));
       } else setError("saveError");
@@ -170,8 +174,11 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
     }
   }
 
+  const telegramGroup = channel.channelType === "telegram" && draft?.audienceType === "group";
+  const inputClearance = telegramGroup && draft.inputClearance !== "inherit" ? draft.inputClearance : undefined;
+  const invalidInput = draft !== null && inputClearance !== undefined && clearanceLevels.indexOf(inputClearance) > clearanceLevels.indexOf(draft.clearance);
   function save() {
-    if (!draft) return;
+    if (!draft || invalidInput) return;
     const channelId = draft.channelId.trim();
     const companyWide = draft.companyWide && draft.audienceType === "group";
     const compartments = companyWide ? [] : [...new Set(draft.compartments)];
@@ -209,6 +216,7 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
     }
     const binding: DeliveryAudienceBindingInput = { channelId, audienceType: draft.audienceType,
       clearance: draft.clearance, compartments, projectIds, recipientUserId,
+      ...(inputClearance ? { inputClearance } : telegramGroup && draft.index !== null && bindings[draft.index]?.inputClearance ? { inputClearance: null } : {}),
       expiresAt: expiry === null ? null : new Date(expiry).toISOString(),
       ...(companyWide ? { companyWide: true } : {}) };
     const next = bindings.map(toInput);
@@ -263,16 +271,31 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
           </Select>
         </div>
         <div className="space-y-1">
-          <label id={`${id}-clearance`} className="text-sm font-medium">{copy.clearance}</label>
+          <label id={`${id}-clearance`} className="text-sm font-medium">{telegramGroup ? copy.replyClearance : copy.clearance}</label>
           <Select value={draft.clearance} disabled={busy || stale} onValueChange={(value) => {
             if (value === "public" || value === "internal" || value === "confidential") setDraft({ ...draft, clearance: value });
           }}>
             <SelectTrigger aria-labelledby={`${id}-clearance`} className="max-sm:min-h-11 w-full"><SelectValue>{t.studioPage.channels.clearance[draft.clearance]}</SelectValue></SelectTrigger>
-            <SelectContent>{(["public", "internal", "confidential"] as const).map((value) => <SelectItem key={value} value={value}>{t.studioPage.channels.clearance[value]}</SelectItem>)}</SelectContent>
+            <SelectContent>{clearanceLevels.map((value) => <SelectItem key={value} value={value}>{t.studioPage.channels.clearance[value]}</SelectItem>)}</SelectContent>
           </Select>
         </div>
       </div>
       <p className="text-sm text-muted-foreground">{copy.sensitivityHelp}</p>
+      {telegramGroup && <div className="space-y-1">
+        <label id={`${id}-input-clearance`} className="text-sm font-medium">{copy.inputClearance}</label>
+        <Select value={draft.inputClearance} disabled={busy || stale} onValueChange={(value) => {
+          if (value !== null) setDraft({ ...draft, inputClearance: value });
+        }}>
+          <SelectTrigger aria-labelledby={`${id}-input-clearance`} aria-describedby={`${id}-input-hint`} aria-invalid={invalidInput}
+            className="w-full"><SelectValue>{inputClearance ? t.studioPage.channels.clearance[inputClearance] : copy.inheritReply}</SelectValue></SelectTrigger>
+          <SelectContent><SelectItem value="inherit">{copy.inheritReply}</SelectItem>
+            {clearanceLevels.map((value, index) => <SelectItem key={value} value={value} disabled={index > clearanceLevels.indexOf(draft.clearance)}>{t.studioPage.channels.clearance[value]}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <p id={`${id}-input-hint`} className={invalidInput ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+          {invalidInput ? copy.inputOverLimit : copy.inputClearanceHint}
+        </p>
+      </div>}
       {draft.audienceType === "group" && <div className="flex items-start gap-3">
         <Switch id={`${id}-company-wide`} aria-describedby={`${id}-company-wide-hint`} checked={draft.companyWide}
           disabled={busy || stale} className="mt-0.5"
@@ -317,7 +340,7 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
         {field("expires", copy.expires, copy.expiresHint)}
       </details>
       <div className="flex flex-wrap gap-2">
-        <button type="submit" className={buttonClass} disabled={busy || stale}>{busy ? copy.saving : copy.save}</button>
+        <button type="submit" className={buttonClass} disabled={busy || stale || invalidInput}>{busy ? copy.saving : copy.save}</button>
         <button type="button" className={buttonClass} disabled={busy} onClick={() => { setDraft(null); setError(null); }}>{copy.cancel}</button>
       </div>
     </form> : null;
@@ -333,6 +356,7 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
     <ul className="grid gap-3">
       {bindings.map((binding, index) => {
         const expired = Boolean(binding.expiresAt && Date.parse(binding.expiresAt) <= Date.now());
+        const groupPolicy = channel.channelType === "telegram" && binding.audienceType === "group";
         const name = destinations.get(binding.channelId)?.label ?? binding.channelId;
         return <li key={`${binding.channelId}-${index}`} className="min-w-0 space-y-3 rounded-lg border border-border p-4">
           <div className="flex flex-wrap items-start gap-3">
@@ -341,10 +365,14 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
               {duplicateNames.has(name) && <p className="break-all text-xs text-muted-foreground">{binding.channelId}</p>}
               <p className="mt-1 text-xs text-muted-foreground">{binding.companyWide ? copy.wholeCompany : binding.compartments.some((value) => value.startsWith("team:")) ? binding.compartments.filter((value) => value.startsWith("team:")).map(departmentName).join(", ") : copy.generalOnly}</p>
             </div>
-            <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${expired ? "bg-amber-500/10 text-amber-700 dark:text-amber-300" : "bg-muted text-foreground"}`}>
+            {(expired || !groupPolicy) && <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${expired ? "bg-amber-500/10 text-amber-700 dark:text-amber-300" : "bg-muted text-foreground"}`}>
               {expired ? copy.expired : t.studioPage.channels.clearance[binding.clearance]}
-            </span>
+            </span>}
           </div>
+          {groupPolicy && <dl className="grid gap-2 text-sm sm:grid-cols-2">
+            <div><dt className="text-muted-foreground">{copy.replyClearance}</dt><dd>{t.studioPage.channels.clearance[binding.clearance]}</dd></div>
+            <div><dt className="text-muted-foreground">{copy.inputClearance}</dt><dd>{binding.inputClearance ? t.studioPage.channels.clearance[binding.inputClearance] : copy.inheritReply}</dd></div>
+          </dl>}
           <p className="text-sm text-muted-foreground">{expired ? copy.expiredHelp : binding.audienceType === "individual" ? copy.individualHelp : binding.companyWide ? copy.connectedAvailable : copy.searchAvailable}</p>
           {canManage && <div className="flex flex-wrap gap-2">
             <button type="button" className={buttonClass} disabled={busy || draft !== null} onClick={() => open(index)}>{copy.edit}</button>

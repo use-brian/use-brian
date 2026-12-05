@@ -25,6 +25,14 @@ import {
 } from '../model-registry.js'
 
 describe('[COMP:providers/model-registry] registry integrity', () => {
+  it.each(['standard', 'pro', 'max', 'research'] as const)('orders Codex %s candidates newest generation first', tier => {
+    const cls = tier === 'standard' || tier === 'pro' ? 'standard-pro' : tier
+    const generations = menuForClass(cls)
+      .filter(row => row.provider === 'openai-codex' && row.tier === tier)
+      .map(row => row.apiModelId.split('-')[1]!)
+    expect(generations).toEqual([...generations].sort((a, b) => b.localeCompare(a, 'en', { numeric: true })))
+  })
+
   it('pins native Codex deferred tools to the reviewed wire models', () => {
     const reviewed = MODEL_REGISTRY.filter(row => row.codexNativeDeferredTools === true)
     expect(reviewed.map(row => row.alias).sort()).toEqual([
@@ -274,20 +282,20 @@ describe('[COMP:providers/model-registry] provider derivations', () => {
     expect(gemini).not.toContain('gemini-3.5-flash') // legacy
     expect(providerModelIds('anthropic')).toEqual(['claude-haiku-4-5'])
     expect(providerModelIds('openai-codex')).toEqual([
-      'gpt-5.6-luna',
       'gpt-6-luna',
-      'gpt-6.1-terra',
+      'gpt-5.6-luna',
       'gpt-6.2-sol-pro',
+      'gpt-6.1-terra',
       'gpt-6.1-sol-pro',
+      'gpt-6-sol',
       'gpt-5.6-terra',
       'gpt-6.2-sol',
-      'gpt-6.2-astra',
+      'gpt-6.1-sol',
       'gpt-5.6-sol',
+      'gpt-6.2-astra',
+      'gpt-6-astra',
       'gpt-5.5',
       'gpt-5.2',
-      'gpt-6-sol',
-      'gpt-6.1-sol',
-      'gpt-6-astra',
     ])
   })
 
@@ -330,26 +338,26 @@ describe('[COMP:providers/model-registry] wave-1 slate + menus (plan §5.1)', ()
     expect(menuForClass('standard-pro').map((r) => r.alias)).toEqual([
       'gemini-3.8-flash-standard',
       'gemini-4-hydrogen-pro',
-      'gpt-5.6-luna',
       'gpt-6-luna',
-      'gpt-6.1-terra',
+      'gpt-5.6-luna',
       'gpt-6.2-sol-pro',
+      'gpt-6.1-terra',
       'gpt-6.1-sol-pro',
-      'gpt-5.6-terra',
       'gpt-6-sol',
+      'gpt-5.6-terra',
     ])
     expect(menuForClass('max').map((r) => r.alias)).toEqual([
       'gemini-4-hydrogen',
       'gpt-6.2-sol',
-      'gpt-5.6-sol',
       'gpt-6.1-sol',
+      'gpt-5.6-sol',
     ])
     expect(menuForClass('research').map((r) => r.alias)).toEqual([
       'gemini-4-argon-research',
       'gpt-6.2-astra',
+      'gpt-6-astra',
       'gpt-5.5',
       'gpt-5.2',
-      'gpt-6-astra',
     ])
     expect(menuForClass('metered').map((r) => r.alias).sort()).toEqual(
       ['qwen3.7-plus', 'deepseek-v4-flash', 'qwen3.7-max', 'deepseek-v4-pro'].sort(),

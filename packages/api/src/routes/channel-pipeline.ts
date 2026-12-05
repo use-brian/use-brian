@@ -12,7 +12,7 @@ import { bindTelegramKnowledgeGroup, telegramKnowledgeGroup, telegramKnowledgeUs
 import { bindScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { resourceScopeKey } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { TurnCapabilityRequest } from '../turn/capabilities.js'
-import { readAutomaticChannelDialogue, readRecentChannelText, readRecentTurnHistory, recentChannelTextSelectionsCurrent, type RecentChannelTextWitness, type TelegramHistorySource } from '../turn/history.js'
+import { captureProjectedGroupText, readAutomaticChannelDialogue, readRecentChannelText, readRecentTurnHistory, recentChannelTextSelectionsCurrent, type RecentChannelTextWitness, type TelegramHistorySource } from '../turn/history.js'
 import type { BoundTelegramHistorySelection, TurnRunPreparationInput } from '../turn/prepare.js'
 import { channelConnectorDisplayName } from '../db/channel-connector-provider.js'
 import { CapabilityCatalogUnavailableError } from '../mcp/discovery-diagnostics.js'
@@ -23,7 +23,7 @@ import { withTurnInference } from '../turn/runtime.js'
 import { PER_TURN_FILES_INDEX_CAP, PER_TURN_INDEX_CAP } from '../turn/index-caps.js'
 import { hasWorkspaceConversationAudience, policyFor } from '../session-kind.js'
 import { narrowConnectorTurnScope, resolveConnectorNativeTurnScopeSystem } from '../context-scope/connector-exposure.js'
-import { mayReadGroupContext, roomTurnShape } from '../channel-room/turn.js'
+import { mayReadGroupContext, roomTurnShape, telegramInputClassificationCurrent, telegramRoomInput } from '../channel-room/turn.js'
 import { appendChannelRoomMessage, claimChannelRoomTurn } from '../channel-room/messages.js'
 import { admitRoomInputScope, captureChannelRoomInput, claimRoomHydration, findOrCreateChannelRoom, resolveRoomBinding, roomInputScope, roomSpeakerLabel } from '../channel-room/room.js'
 import { waitForTurnSlot } from '../turn/lease.js'
@@ -1395,11 +1395,20 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   if (audienceEnvelope && !audienceEnvelope.allowed) {
     throw new DeliveryAudienceUnverifiedError(audienceEnvelope.detail, audienceEnvelope.diagnostic, audienceEnvelope)
   }
+  // Only the unchanged authored bytes of this provider delivery have independent
+  // input authority. A resolved question, attachment or thread context has its
+  // own provenance and cannot inherit the plain-text label.
+  const authoredTelegramText = channelType === 'telegram' && (params.conversationContext || privateRecording) && questionAnswer === undefined
+    && !params.workflowCallback && !params.conversationalAnswer && !params.providerVisibleContext && !params.realtimeThreadTarget
+    && incoming?.text === messageText && userContentBlocks.length === 1 && userContentBlocks[0]?.type === 'text'
+    && userContentBlocks[0].text === messageText ? incoming : undefined
+  const groupInput = audienceEnvelope?.allowed ? telegramRoomInput(audienceEnvelope, authoredTelegramText) : undefined
   const publicAudienceTurn = Boolean(params.conversationContext) || privateRecording || audienceEnvelope?.allowed === true
     && audienceEnvelope.source === 'public'
   const currentAudienceMaximum = audienceEnvelope?.allowed
     ? async (): Promise<AccessCeiling | null> => {
         const current = await resolveDeliveryAudienceEnvelope(audienceInput)
+        if (groupInput?.classification && !telegramInputClassificationCurrent(groupInput.classification, current)) return null
         return current.allowed ? { ...current.ceiling, userId } : null
       }
     : undefined
@@ -1480,7 +1489,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     if (!(err instanceof ContextNotAvailableError)) throw err
     return refuseUnavailableContext(err)
   }
-  if (room && audienceEnvelope?.allowed && !(await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), audienceEnvelope.ceiling))) {
+  if (room && groupInput && !(await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), groupInput.ceiling))) {
     return refuseUnavailableContext('room_audience_mismatch')
   }
   const providerInputId = incomingChannelMessageId ?? params.incomingMessage?.messageId
@@ -1497,7 +1506,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     projectIds: dataTurnScope.writeProjectIds,
   })
   const authoredScope = params.recording ? recordingInputScope(params.recording) : room && assistant.workspaceId
-    ? roomInputScope(room, assistant.workspaceId, audienceEnvelope?.allowed ? audienceEnvelope.ceiling : undefined)
+    ? roomInputScope(room, assistant.workspaceId, groupInput?.ceiling)
     : sessionMessageInputScope({
         scope: dataTurnScope,
         workspaceId: assistant.workspaceId,
@@ -1506,7 +1515,9 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       })
   const inputMessageScope = recordAddress && !recordAddress.member && !room && authoredScope
     ? {...authoredScope,userId:null,sensitivity:'public' as const,compartments:[],projectIds:[]} : authoredScope
-  if (room && !params.recording && inputMessageScope) await admitRoomInputScope(room, inputMessageScope)
+  const outputMessageScope = room && !params.recording && assistant.workspaceId && audienceEnvelope?.allowed
+    ? roomInputScope(room, assistant.workspaceId, audienceEnvelope.ceiling) : inputMessageScope
+  if (room && !params.recording && outputMessageScope) await admitRoomInputScope(room, outputMessageScope)
   // Native history/parent admission keys on sessions.workspace_id. A projected
   // null (legacy personal resume before backfill) must not take that path.
   // Readers that omit the field keep the ownership-only gate.
@@ -1515,8 +1526,18 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     && executionContext.identity.principal.kind === 'workspace_member'
     && (session.workspaceId === undefined || session.workspaceId === executionContext.ownership.workspaceId)
     ? { execution: executionContext, accumulator: scopeAccumulator } : undefined
+  // The native transcript credential admits the entire room. A turn admitted
+  // only to separately classified text must select provider-visible messages
+  // through the verified record and the per-row reader/audience projection.
+  const roomHistoryCeiling = room && audienceEnvelope?.allowed ? {
+    ...audienceEnvelope.ceiling, clearance: (room.effectiveClearance ?? 'internal') as AccessCeiling['clearance'],
+    compartments: room.contextCompartments, projectIds: room.contextProjectId ? [room.contextProjectId] : [],
+  } : undefined
+  const textOnlyHistory = !!(roomHistoryCeiling && groupInput?.classification
+    && !await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), roomHistoryCeiling))
+  const historyAuthority = textOnlyHistory ? undefined : nativeTranscriptAuthority
   // The owner's publication takes the native authority separately from the write.
-  const publicationWrite = () => turnOutputWrite({ producer: `turn:${channelType}`, accumulator: scopeAccumulator, envelope: inputMessageScope })
+  const publicationWrite = () => turnOutputWrite({ producer: `turn:${channelType}`, accumulator: scopeAccumulator, envelope: outputMessageScope })
   if (nativeTranscriptAuthority) {
     if (recordAddress && recordEnvelope) bindVerifiedChannelSelection(executionContext,{address:recordAddress,version:recordEnvelope.version})
     if (channelType === 'telegram' && room && isGroupChat && isIdentified && params.senderLinkedIdentity
@@ -1648,6 +1669,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     ...(room && audienceEnvelope?.allowed ? { readerCeiling: { ...pinAccessCeiling(dataTurnScope.access), userId: '',
       ...(dataTurnScope.access.departmentRead ? { departmentRead: { ...dataTurnScope.access.departmentRead, userId: '' } } : {}) } } : {}),
   })
+
+  const storedTelegramHistory: Extract<TelegramHistorySource, {kind:'stored'}> = {
+    kind: 'stored', sessionId: session.id,
+    assertCurrent: () => authority.assertCurrent(),
+    project: rows => filterHistoryForAudience(rows, true),
+    sources: rows => rows.filter(row => countsAsGroupAudienceEvidence(row, isGroupChat)).flatMap(boundScopeSources),
+  }
 
   // Expose session ID to channel hooks (e.g., WhatsApp confirmation store)
   if (params.sessionRef) params.sessionRef.id = session.id
@@ -1801,6 +1829,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         ? String(room ? providerInputId : incomingChannelMessageId) : null,
       senderUserId: roomShape.attributeSenders ? userId : senderUserId ?? null,
       scope: inputMessageScope,
+      inputClassification: params.conversationContext ? groupInput?.classification : undefined,
       ...(params.conversationContext?.providerContextIdentity && params.conversationContext.providerContextGeneration != null
         ? { providerContext: { identity: params.conversationContext.providerContextIdentity, generation: params.conversationContext.providerContextGeneration } } : {}),
     }
@@ -2580,10 +2609,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   const discoverContext = () => timing.time('context_discovery', async () => {
     const { backgroundLlmRuntime, backgroundProvider, backgroundLaneModel, backgroundUsageAttribution } = await getBackground()
     // D16: a room is hydrated once from what the provider still shows.
-    const roomHistory = !params.recording && room && audienceEnvelope?.allowed
-      && await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), { ...audienceEnvelope.ceiling,
-        clearance: (room.effectiveClearance ?? 'internal') as AccessCeiling['clearance'],
-        compartments: room.contextCompartments, projectIds: room.contextProjectId ? [room.contextProjectId] : [] })
+    const roomHistory = !params.recording && room && roomHistoryCeiling && !textOnlyHistory
+      && await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), roomHistoryCeiling)
       && params.readProviderHistory && await claimRoomHydration(room.id)
       ? await params.readProviderHistory().catch((err: unknown) => {
           console.warn(`[${channelType}] room hydration failed; continuing without history:`, err)
@@ -2598,10 +2625,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     // an adaptive verdict upgrades the alias to `research` (paid plans only; the
     // downstream `resolveModel` still honors plan gating).
     if(params.conversationContext)await assertTelegramConversationCurrent(params.conversationContext)
-    const legacyHistory = nativeTranscriptAuthority ? undefined
-      : privateRecording ? [] : await filterHistoryForAudience(
+    const projected = textOnlyHistory ? await captureProjectedGroupText(storedTelegramHistory, userMessageRow.sequenceNum,
+      request => turnOwner.prepareHistory(request)) : undefined
+    if (projected) retainInitialReadEvidence(executionContext, 'telegram:projected-room-text', projected.assertCurrent)
+    const legacyHistory = historyAuthority ? undefined : projected?.messages.filter(row => row.sequenceNum < userMessageRow.sequenceNum)
+      ?? (privateRecording ? [] : await filterHistoryForAudience(
         (await getSessionMessages(session.id, { excludeHeld: true })).filter(row => row.sequenceNum < userMessageRow.sequenceNum),
-      )
+      ))
     const legacyReply = legacyHistory ? (privateRecording ? null : await resolveReplyText({
       channelType,
       replyToMessageId: replyToMessageId ?? null,
@@ -2616,11 +2646,11 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       facts: { profile: 'channel', adaptiveResearchEnabled: !!adaptiveResearchEnabled, workspaceId: assistant.workspaceId ?? null,
         plan: workspacePlan, budgetStatus, isolatedAudience },
       message: messageText,
-      ...(nativeTranscriptAuthority ? { native: {
-        authority: nativeTranscriptAuthority, session, message: userMessageRow,
+      ...(historyAuthority ? { native: {
+        authority: historyAuthority, session, message: userMessageRow,
         reply: { channelType, replyToMessageId: replyToMessageId ?? null },
       } } : {}),
-      ...(legacyHistory ? { legacy: { history: legacyHistory, replyToText: legacyReply?.text ?? null, topicText: messageText, research: 'classify' as const } } : {}),
+      ...(legacyHistory ? { legacy: { assertCurrent: projected?.assertCurrent, history: legacyHistory, replyToText: legacyReply?.text ?? null, topicText: messageText, research: 'classify' as const } } : {}),
       provider: backgroundProvider, model: backgroundLaneModel, decisionRuntime: params.decisionRuntime,
       workspaceId: assistant.workspaceId ?? undefined, runId: userMessageRow.id,
       // Channel preflight keeps its historical unbound splitter call shape.
@@ -2648,7 +2678,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           workspaceId: assistant.workspaceId, sessionId: session.id, requestMessageId: userMessageRow.id,
           actorUserId: userId, assistantId: assistant.id, projectId: session.contextProjectId ?? null,
           entry: 'adaptive', runtime: { surface: channelType, assistantKind: assistant.kind },
-          sensitivity: inputMessageScope?.sensitivity ?? null, compartments: inputMessageScope?.compartments ?? null,
+          sensitivity: outputMessageScope?.sensitivity ?? null, compartments: outputMessageScope?.compartments ?? null,
         })
         researchObserver = createResearchTurnObserver()
       } catch (error) {
@@ -2661,7 +2691,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     if(params.conversationContext)await assertTelegramConversationCurrent(params.conversationContext)
     // The original turn owner selects and performs the main-turn history read;
     // the channel declares only its stored-history audience projection.
-    let dbMessages = privateRecording ? [] : (await timing.time('context_history', () => turnOwner.prepareHistory({ native: nativeTranscriptAuthority ?? null, classified: nativeClassification,
+    let dbMessages = privateRecording ? [] : projected?.messages ?? (await timing.time('context_history', () => turnOwner.prepareHistory({ native: historyAuthority ?? null, classified: nativeClassification,
       // A public audience cannot trust the durable summary because it has no
       // per-source audience evidence. Rebuild from filtered provider history.
       fromSequence: isolatedAudience || room ? null : session.compactBoundarySequence,
@@ -3311,16 +3341,11 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     let historySource: TelegramHistorySource
     if (privateRecording) {
       historySource = { kind: 'unavailable' }
-    } else if (nativeTranscriptAuthority) {
-      historySource = { kind: 'native', authority: nativeTranscriptAuthority, speakerLabels,
+    } else if (historyAuthority) {
+      historySource = { kind: 'native', authority: historyAuthority, speakerLabels,
         groupCredential: telegramKnowledgeGroup(executionContext) }
     } else {
-      historySource = {
-        kind: 'stored', sessionId: session.id, speakerLabels,
-        assertCurrent: () => authority.assertCurrent(),
-        project: rows => filterHistoryForAudience(rows, true),
-        sources: rows => rows.filter(row => countsAsGroupAudienceEvidence(row, isGroupChat)).flatMap(boundScopeSources),
-      }
+      historySource = { ...storedTelegramHistory, speakerLabels }
     }
     let telegramHistory: TurnRunPreparationInput['telegramHistory']
     if (channelType === 'telegram') {

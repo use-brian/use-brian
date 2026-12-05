@@ -80,8 +80,10 @@ async function fill(key: string, value: string) {
 }
 // Exercise the actual Base UI Select, including its portalled options.
 async function select(index: number, text: string) {
-  await act(async () => (host.querySelectorAll<HTMLButtonElement>('[role="combobox"][aria-labelledby]')[index]).click());
-  const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((node) => node.textContent?.trim() === text);
+  const trigger = host.querySelectorAll<HTMLButtonElement>('[role="combobox"][aria-labelledby]')[index];
+  await act(async () => trigger.click());
+  const popup = document.getElementById(trigger.getAttribute("aria-controls")!);
+  const option = [...popup!.querySelectorAll<HTMLElement>('[role="option"]')].find((node) => node.textContent?.trim() === text);
   expect(option, `option ${text}`).toBeDefined();
   await act(async () => { option!.focus(); });
   await act(async () => option!.click());
@@ -143,6 +145,40 @@ describe("[COMP:app-web/channel-delivery-audiences] Delivery audience", () => {
     await select(1, en.studioPage.channels.clearance.confidential);
     await click(copy.save);
     expectWrite([{ ...input(first), clearance: "confidential", compartments: ["team:dept-finance", "team:dept-ops"] }, input(second)]);
+  });
+  it("saves a topic input level independently of its reply limit and keeps sibling policies", async () => {
+    const sibling = { ...first, inputClearance: "public" as const };
+    await render(channel([sibling, second])); await add(); await fill("channelId", "-100333:topic:7");
+    expect(host.querySelector("form")?.textContent).toContain(copy.inheritReply);
+    await select(1, en.studioPage.channels.clearance.confidential);
+    await select(2, en.studioPage.channels.clearance.internal);
+    await click(copy.save);
+    expectWrite([input(sibling), input(second), { channelId: "-100333:topic:7", audienceType: "group", clearance: "confidential",
+      inputClearance: "internal", compartments: [], projectIds: [], recipientUserId: null, expiresAt: null }]);
+  });
+  it("keeps the selected input level when lowering the reply limit and permits an explicit reset", async () => {
+    const group = { ...first, clearance: "confidential" as const, inputClearance: "internal" as const };
+    await render(channel([group])); await click(copy.edit);
+    await select(1, en.studioPage.channels.clearance.public);
+    expect(button(copy.save).disabled).toBe(true);
+    expect(host.querySelector('[aria-invalid="true"]')?.textContent).toContain(en.studioPage.channels.clearance.internal);
+    expect(host.textContent).toContain(copy.inputOverLimit);
+    expect(confirmDialog).not.toHaveBeenCalled();
+    await select(2, copy.inheritReply); await click(copy.save);
+    expectWrite([{ ...input(group), clearance: "public", inputClearance: null }]);
+  });
+  it("shows both group levels to a member and limits the input control to Telegram groups", async () => {
+    const group = { ...first, inputClearance: "public" as const };
+    await render(channel([group]), false);
+    const limits = host.querySelector("dl")!;
+    expect(limits.children[0].textContent).toBe(copy.replyClearance + en.studioPage.channels.clearance.internal);
+    expect(limits.children[1].textContent).toBe(copy.inputClearance + en.studioPage.channels.clearance.public);
+    expect(host.querySelector("button")).toBeNull();
+    await render(channel([second])); await click(copy.edit);
+    expect(host.textContent).not.toContain(copy.inputClearance);
+    await click(copy.cancel);
+    await render({ ...channel([{ ...first, channelId: "C111" }]), channelType: "slack" }); await click(copy.edit);
+    expect(host.textContent).not.toContain(copy.inputClearance);
   });
   it("removes only the targeted binding with removal-specific confirmation", async () => {
     await render(); await click(copy.remove, host.querySelectorAll("li")[1]);
