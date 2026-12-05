@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { interpolateString, interpolateValue } from '../interpolation.js'
+import { interpolateBoundValue, interpolateString, interpolateValue } from '../interpolation.js'
 
 const SCOPE = {
   vars: { name: 'Alex', count: 3, info: { city: 'HK' } },
@@ -38,7 +38,7 @@ describe('[COMP:workflow/interpolation] {{vars.X}} substitution', () => {
     expect(interpolateString('{{vars.info}}', SCOPE)).toBe('{"city":"HK"}')
   })
 
-  it('does not interpolate paths outside vars/input', () => {
+  it('does not interpolate an unknown root', () => {
     expect(interpolateString('{{nope.x}}', SCOPE)).toBe('')
   })
 
@@ -62,6 +62,26 @@ describe('[COMP:workflow/interpolation] {{vars.X}} substitution', () => {
 
   it('tolerates whitespace inside the braces', () => {
     expect(interpolateString('{{  vars.name  }}', SCOPE)).toBe('Alex')
+  })
+})
+
+describe('[COMP:workflow/interpolation] saved run context', () => {
+  const scope = {
+    ...SCOPE,
+    run: { contextProjectId: 'project', contextGroupId: 'department', id: 'internal-run-id' },
+  }
+
+  it('resolves only the two supported fields, including in exact bindings', () => {
+    expect(interpolateString('{{run.contextProjectId}} / {{ run.contextGroupId }}', scope)).toBe('project / department')
+    expect(interpolateBoundValue('{{run.contextGroupId}}', scope)).toBe('department')
+    expect(interpolateString('{{run}}|{{run.id}}|{{run.contextProjectId.length}}', scope)).toBe('||')
+  })
+
+  it('treats absent IDs like any other missing value', () => {
+    const unscoped = { ...SCOPE, run: { contextProjectId: null, contextGroupId: null } }
+    expect(interpolateString('{{run.contextProjectId}}|{{run.contextGroupId}}', unscoped)).toBe('|')
+    expect(interpolateString('{{run.contextGroupId}}', SCOPE)).toBe('')
+    expect(() => interpolateBoundValue('{{run.contextProjectId}}', unscoped)).toThrow('Question binding placeholder is missing')
   })
 })
 
