@@ -3976,6 +3976,7 @@ export const ja: Dictionary = {
         backBtn: "戻る",
         connectBtn: "保存して接続",
         connectingBtn: "保存中...",
+        errDesktopCallback: "この環境の HTTPS アプリ URL で Brian を開いてから接続してください。",
         errManagedUnavailable: "この環境では Brian OAuth が設定されていません。",
         errNotAdmin: "会社の OAuth アプリを保存できるのはワークスペースのオーナーまたは管理者だけです。",
         errSave: "OAuth アプリを保存できませんでした。値を確認してもう一度お試しください。",

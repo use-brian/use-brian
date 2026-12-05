@@ -25,10 +25,8 @@ import { randomBytes } from "node:crypto";
 /** Marks the `state` as the desktop (loopback) shape, v1. Matches app-web. */
 export const DESKTOP_CONNECTOR_STATE_PREFIX = "d1.";
 
-/** Provider authorize hosts the shell will open for a connector connect. */
-const ALLOWED_AUTHORIZE_HOSTS = ["accounts.google.com", "api.notion.com"];
-
-const CONNECTOR_RE = /^[a-z0-9_-]{1,40}$/;
+/** Only the providers wired to the desktop exchange can start a handoff. */
+const GOOGLE_CONNECTORS = new Set(["gdrive", "gdrive-byo", "gcal", "gmail"]);
 const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 
 /** A validated connector-connect request from the (untrusted) renderer. */
@@ -44,31 +42,29 @@ export interface ConnectorConnectRequest {
 }
 
 /**
- * Validate the renderer's connect payload. Returns null (caller ignores) for
+ * Validate the renderer's connect payload. Returns null for
  * anything malformed or pointing the browser at a non-provider host — the shell
  * must never `openExternal` an arbitrary URL on the renderer's say-so.
  */
-export function parseConnectRequest(raw: unknown): ConnectorConnectRequest | null {
+export function parseConnectRequest(raw: unknown, appOrigin: string): ConnectorConnectRequest | null {
   if (!raw || typeof raw !== "object") return null;
   const r = raw as Record<string, unknown>;
   const connector = typeof r.connector === "string" ? r.connector : "";
   const authorizeUrl = typeof r.authorizeUrl === "string" ? r.authorizeUrl : "";
   const redirectUri = typeof r.redirectUri === "string" ? r.redirectUri : "";
   const workspaceId = typeof r.workspaceId === "string" ? r.workspaceId : "";
-  if (!CONNECTOR_RE.test(connector) || !authorizeUrl || !redirectUri || !workspaceId) return null;
+  const notion = connector === "notion";
+  if ((!notion && !GOOGLE_CONNECTORS.has(connector)) || !UUID_RE.test(workspaceId)) return null;
 
-  let authHost: string;
+  // Bind both copies of the provider redirect to this deployment. In
+  // particular, a packaged renderer's file origin is never a callback.
   try {
-    authHost = new URL(authorizeUrl).hostname;
-  } catch {
-    return null;
-  }
-  if (!ALLOWED_AUTHORIZE_HOSTS.includes(authHost)) return null;
-
-  // The redirect_uri must be an https app-origin callback (the shell reuses it
-  // verbatim for the exchange) — never a loopback or a foreign scheme.
-  try {
-    if (new URL(redirectUri).protocol !== "https:") return null;
+    const authorize = new URL(authorizeUrl);
+    const callback = new URL(notion ? "/api/auth/callback/notion" : "/api/auth/callback/google-connector", appOrigin);
+    const providerOrigin = notion ? "https://api.notion.com" : "https://accounts.google.com";
+    if (authorize.origin !== providerOrigin || authorize.username || authorize.password ||
+        callback.protocol !== "https:" || callback.href !== redirectUri ||
+        authorize.searchParams.get("redirect_uri") !== redirectUri) return null;
   } catch {
     return null;
   }
@@ -133,7 +129,7 @@ export function buildConnectorsReturnPath(
   if (opts.error) {
     sp.set("error", opts.error);
   } else {
-    if (opts.connector) sp.set("connected", opts.connector);
+    if (opts.connector) sp.set("connected", opts.connector === "gdrive-byo" ? "gdrive" : opts.connector);
     if (opts.instanceId) sp.set("instance", opts.instanceId);
   }
   const qs = sp.toString();
@@ -142,7 +138,7 @@ export function buildConnectorsReturnPath(
 
 type FetchLike = (
   input: string,
-  init: { method: string; headers: Record<string, string>; body: string },
+  init: { method: string; headers: Record<string, string>; body: string; signal: AbortSignal },
 ) => Promise<{ ok: boolean; status: number; json: () => Promise<unknown> }>;
 
 /**
@@ -154,15 +150,21 @@ type FetchLike = (
 export async function exchangeAndStore(
   apiUrl: string,
   accessToken: string,
-  req: { connector: string; code: string; redirectUri: string; createNew?: boolean; instanceId?: string },
+  req: Pick<ConnectorConnectRequest, "connector" | "redirectUri" | "workspaceId" | "instanceId" | "createNew"> & { code: string },
   fetchImpl: FetchLike = fetch as unknown as FetchLike,
 ): Promise<string | undefined> {
-  const res = await fetchImpl(`${apiUrl}/api/connectors/${req.connector}/exchange-and-store`, {
+  const byo = req.connector === "gdrive-byo";
+  const path = byo ? "gdrive/oauth-callback" : `${req.connector}/exchange-and-store`;
+  const url = new URL(`${apiUrl}/api/connectors/${path}`);
+  url.searchParams.set("workspaceId", req.workspaceId);
+  const res = await fetchImpl(url.href, {
     method: "POST",
+    signal: AbortSignal.timeout(60_000),
     headers: { "Content-Type": "application/json", Authorization: `Bearer ${accessToken}` },
     body: JSON.stringify({
       code: req.code,
       redirectUri: req.redirectUri,
+      ...(byo ? { workspaceId: req.workspaceId } : {}),
       ...(req.instanceId ? { instanceId: req.instanceId } : req.createNew ? { createNew: true } : {}),
     }),
   });

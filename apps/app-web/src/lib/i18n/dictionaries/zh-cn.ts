@@ -3933,6 +3933,7 @@ export const zhCN: Dictionary = {
         backBtn: "返回",
         connectBtn: "保存并连接",
         connectingBtn: "保存中...",
+        errDesktopCallback: "请使用此部署的 HTTPS 应用地址打开 Brian，然后再连接。",
         errManagedUnavailable: "此部署未设置 Brian OAuth。",
         errNotAdmin: "只有工作空间拥有者或管理员可以保存公司的 OAuth 应用程序。",
         errSave: "无法保存 OAuth 应用程序。请检查数据后再试一次。",

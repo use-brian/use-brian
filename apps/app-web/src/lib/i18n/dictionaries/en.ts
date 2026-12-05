@@ -4178,6 +4178,7 @@ export const en = {
         backBtn: "Back",
         connectBtn: "Save and connect",
         connectingBtn: "Saving...",
+        errDesktopCallback: "Open this deployment using its HTTPS app address to connect.",
         errManagedUnavailable: "Brian OAuth is not configured on this deployment.",
         errNotAdmin: "Only a workspace owner or admin can save the company's OAuth app.",
         errSave: "Could not save the OAuth app. Check the values and try again.",

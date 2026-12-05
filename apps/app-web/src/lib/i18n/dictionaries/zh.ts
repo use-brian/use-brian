@@ -3962,6 +3962,7 @@ export const zh: Dictionary = {
         backBtn: "返回",
         connectBtn: "儲存並連接",
         connectingBtn: "儲存中...",
+        errDesktopCallback: "請使用此部署的 HTTPS 應用程式網址開啟 Brian，然後再連接。",
         errManagedUnavailable: "此部署未設定 Brian OAuth。",
         errNotAdmin: "只有工作空間擁有者或管理員可以儲存公司的 OAuth 應用程式。",
         errSave: "無法儲存 OAuth 應用程式。請檢查資料後再試一次。",

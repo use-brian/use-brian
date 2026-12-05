@@ -592,6 +592,7 @@ describe('[COMP:api/connectors-route] /api/connectors', () => {
     expect(createUserInstance).toHaveBeenCalledWith(expect.objectContaining({
       provider: 'gdrive', connected: true, connectedEmail: 'user@example.com',
       credentials: { type: 'oauth', client_id: 'google_refresh', client_secret: 'rt-123' },
+      config: { scopeVersion: 2, driveAccessMode: 'picked_files' },
     }))
   })
 

@@ -12,53 +12,64 @@ import {
 } from "../desktop-connector-oauth.js";
 
 const IID = "11111111-1111-1111-1111-111111111111";
-const GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth?client_id=x&redirect_uri=y";
-const REDIRECT = "https://app.usebrian.ai/api/auth/callback/google-connector";
+const WORKSPACE = "22222222-2222-2222-2222-222222222222";
+const APP = "https://studio.example.org";
+const REDIRECT = `${APP}/api/auth/callback/google-connector`;
+const GOOGLE_AUTH = `https://accounts.google.com/o/oauth2/v2/auth?client_id=x&redirect_uri=${encodeURIComponent(REDIRECT)}`;
 
 const validReq = () => ({
   connector: "gdrive",
   authorizeUrl: GOOGLE_AUTH,
   redirectUri: REDIRECT,
-  workspaceId: "ws-1",
+  workspaceId: WORKSPACE,
 });
 
 describe("[COMP:app-desktop/connector-oauth] parseConnectRequest", () => {
   it("accepts a well-formed Google connect request", () => {
-    expect(parseConnectRequest(validReq())).toEqual({
+    expect(parseConnectRequest(validReq(), APP)).toEqual({
       connector: "gdrive",
       authorizeUrl: GOOGLE_AUTH,
       redirectUri: REDIRECT,
-      workspaceId: "ws-1",
+      workspaceId: WORKSPACE,
       createNew: false,
       instanceId: undefined,
     });
   });
 
   it("accepts a Notion authorize host", () => {
-    const req = { ...validReq(), connector: "notion", authorizeUrl: "https://api.notion.com/v1/oauth/authorize?client_id=x" };
-    expect(parseConnectRequest(req)?.connector).toBe("notion");
+    const redirectUri = `${APP}/api/auth/callback/notion`;
+    const req = { ...validReq(), connector: "notion", redirectUri, authorizeUrl: `https://api.notion.com/v1/oauth/authorize?redirect_uri=${encodeURIComponent(redirectUri)}` };
+    expect(parseConnectRequest(req, APP)?.connector).toBe("notion");
+  });
+
+  it("accepts BYO on the selected deployment and rejects a file, foreign or inconsistent Google callback", () => {
+    const req = { ...validReq(), connector: "gdrive-byo" };
+    expect(parseConnectRequest(req, APP)?.connector).toBe("gdrive-byo");
+    expect(parseConnectRequest(req, "https://other.example.org")).toBeNull();
+    expect(parseConnectRequest({ ...req, redirectUri: "file:///api/auth/callback/google-connector" }, APP)).toBeNull();
+    expect(parseConnectRequest({ ...req, authorizeUrl: GOOGLE_AUTH.replace(encodeURIComponent(REDIRECT), "elsewhere") }, APP)).toBeNull();
   });
 
   it("carries createNew and a valid instanceId", () => {
-    expect(parseConnectRequest({ ...validReq(), createNew: true, instanceId: IID })).toMatchObject({
+    expect(parseConnectRequest({ ...validReq(), createNew: true, instanceId: IID }, APP)).toMatchObject({
       createNew: true,
       instanceId: IID,
     });
   });
 
   it("rejects a non-provider authorize host (never openExternal an arbitrary URL)", () => {
-    expect(parseConnectRequest({ ...validReq(), authorizeUrl: "https://evil.example/o/oauth2/v2/auth" })).toBeNull();
+    expect(parseConnectRequest({ ...validReq(), authorizeUrl: "https://evil.example/o/oauth2/v2/auth" }, APP)).toBeNull();
   });
 
   it("rejects a non-https redirect_uri and a missing field", () => {
-    expect(parseConnectRequest({ ...validReq(), redirectUri: "http://app.usebrian.ai/cb" })).toBeNull();
-    expect(parseConnectRequest({ ...validReq(), workspaceId: "" })).toBeNull();
-    expect(parseConnectRequest(null)).toBeNull();
-    expect(parseConnectRequest({ connector: "../etc" })).toBeNull();
+    expect(parseConnectRequest({ ...validReq(), redirectUri: "http://app.usebrian.ai/cb" }, APP)).toBeNull();
+    expect(parseConnectRequest({ ...validReq(), workspaceId: "" }, APP)).toBeNull();
+    expect(parseConnectRequest(null, APP)).toBeNull();
+    expect(parseConnectRequest({ connector: "../etc" }, APP)).toBeNull();
   });
 
   it("drops a malformed instanceId rather than trusting it", () => {
-    expect(parseConnectRequest({ ...validReq(), instanceId: "not-a-uuid" })?.instanceId).toBeUndefined();
+    expect(parseConnectRequest({ ...validReq(), instanceId: "not-a-uuid" }, APP)?.instanceId).toBeUndefined();
   });
 });
 
@@ -100,22 +111,34 @@ describe("[COMP:app-desktop/connector-oauth] state + url builders", () => {
 describe("[COMP:app-desktop/connector-oauth] exchangeAndStore", () => {
   it("posts the code to the API with the bearer and returns the instance id", async () => {
     const fetchImpl = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ connectorInstanceId: IID }) });
-    const id = await exchangeAndStore("https://api.usebrian.ai", "tok", { connector: "gdrive", code: "c", redirectUri: REDIRECT }, fetchImpl);
+    const id = await exchangeAndStore("https://api.example.org", "tok", { ...validReq(), code: "c", createNew: false }, fetchImpl);
     expect(id).toBe(IID);
     const [url, init] = fetchImpl.mock.calls[0];
-    expect(url).toBe("https://api.usebrian.ai/api/connectors/gdrive/exchange-and-store");
+    expect(url).toBe(`https://api.example.org/api/connectors/gdrive/exchange-and-store?workspaceId=${WORKSPACE}`);
     expect(init.headers.Authorization).toBe("Bearer tok");
     expect(JSON.parse(init.body)).toEqual({ code: "c", redirectUri: REDIRECT });
   });
 
+  it("exchanges BYO with the originating workspace's customer app and returns the Drive instance", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ connectorInstanceId: IID }) });
+    const req = { ...validReq(), connector: "gdrive-byo", code: "c", createNew: true };
+    const instanceId = await exchangeAndStore("https://api.example.org", "actor-token", req, fetchImpl);
+    const [url, init] = fetchImpl.mock.calls[0];
+    expect(url).toBe(`https://api.example.org/api/connectors/gdrive/oauth-callback?workspaceId=${WORKSPACE}`);
+    expect(init.headers.Authorization).toBe("Bearer actor-token");
+    expect(JSON.parse(init.body)).toEqual({ code: "c", redirectUri: REDIRECT, workspaceId: WORKSPACE, createNew: true });
+    expect(buildConnectorsReturnPath(WORKSPACE, { connector: req.connector, instanceId }))
+      .toBe(`/w/${WORKSPACE}/studio/connectors?connected=gdrive&instance=${IID}`);
+  });
+
   it("passes createNew / instanceId through (mutually exclusive, instanceId wins)", async () => {
     const fetchImpl = vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ connectorInstanceId: IID }) });
-    await exchangeAndStore("https://api", "t", { connector: "gcal", code: "c", redirectUri: REDIRECT, instanceId: IID, createNew: true }, fetchImpl);
+    await exchangeAndStore("https://api", "t", { ...validReq(), connector: "gcal", code: "c", instanceId: IID, createNew: true }, fetchImpl);
     expect(JSON.parse(fetchImpl.mock.calls[0][1].body)).toEqual({ code: "c", redirectUri: REDIRECT, instanceId: IID });
   });
 
   it("throws on a non-OK response", async () => {
     const fetchImpl = vi.fn().mockResolvedValue({ ok: false, status: 502, json: async () => ({}) });
-    await expect(exchangeAndStore("https://api", "t", { connector: "gdrive", code: "c", redirectUri: REDIRECT }, fetchImpl)).rejects.toThrow(/502/);
+    await expect(exchangeAndStore("https://api", "t", { ...validReq(), code: "c", createNew: false }, fetchImpl)).rejects.toThrow(/502/);
   });
 });
