@@ -327,12 +327,13 @@ describe('[COMP:api/model-resolution] ensureServableModel — default falls to a
     expect(ensureServableModel('gemini-4-argon-research', codex)).toBe('gpt-5.5')
   })
 
-  it('serves every current Codex tier when only current models are entitled', () => {
+  it('prefers the newest entitled Codex generation per tier, including background recovery', () => {
     const codex = new MutableProviderAvailability()
-    const models = ['gpt-6-luna', 'gpt-6-sol', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.2-sol', 'gpt-6.2-astra']
+    const models = ['gpt-5.6-luna', 'gpt-5.6-terra', 'gpt-5.6-sol', 'gpt-5.5', 'gpt-6-luna',
+      'gpt-6-sol', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6.2-sol', 'gpt-6.2-astra']
     codex.setModelCatalog('openai-codex', new Set(models))
     expect(ensureServableModel('gemini-3.8-flash-standard', codex)).toBe('gpt-6-luna')
-    expect(ensureServableModel('gemini-4-hydrogen-pro', codex)).toBe('gpt-6.1-terra')
+    expect(ensureServableModel('gemini-4-hydrogen-pro', codex)).toBe('gpt-6.2-sol-pro')
     expect(ensureServableModel('gemini-4-hydrogen', codex)).toBe('gpt-6.2-sol')
     expect(ensureServableModel('gemini-4-argon-research', codex)).toBe('gpt-6.2-astra')
     codex.setPreferredProvider('openai-codex')
@@ -341,6 +342,12 @@ describe('[COMP:api/model-resolution] ensureServableModel — default falls to a
     for (const model of models) {
       expect(ensureServableModel(model, codex)).toBe(model)
     }
+    codex.setModelCatalog('openai-codex', new Set(models.filter(model =>
+      !['gpt-6-luna', 'gpt-6.2-sol', 'gpt-6.2-astra'].includes(model))))
+    expect(backgroundModelFor(codex)).toBe('gpt-5.6-luna')
+    expect(ensureServableModel('gemini-4-hydrogen-pro', codex)).toBe('gpt-6.1-terra')
+    expect(ensureServableModel('gemini-4-hydrogen', codex)).toBe('gpt-6.1-sol')
+    expect(ensureServableModel('gemini-4-argon-research', codex)).toBe('gpt-6-astra')
   })
 
   it('prefers GPT-6.1 Terra for Pro Auto while preserving exact older picks and catalog gating', () => {

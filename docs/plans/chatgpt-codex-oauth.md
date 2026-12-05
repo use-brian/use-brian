@@ -273,9 +273,10 @@ supplied tools are exposed. The separate image surface permits only its
 image generation tool.
 A real inference capture covers every active reviewed model and
 checks the selected wire model as well as the tool surface. Among the picker-visible models, GPT-6.2 Sol is available
-in Pro and Max, and GPT-6.2 Astra in Research. The Codex Pro order starts
-with GPT-6.1 Terra, then GPT-6.2 Sol, then GPT-6.1 Sol. Max and Research
-prefer the new Sol and Astra respectively when the account advertises them.
+in Pro and Max, and GPT-6.2 Astra in Research. Auto selects the newest entitled
+generation within each Codex tier. Standard prefers GPT-6 Luna, including for
+background recovery when Codex is the preferred provider and no custom endpoint
+handles recovery. Pro prefers GPT-6.2 Sol, with Terra first among the 6.1 models.
 Each Pro Sol selector (for example, `gpt-6.2-sol-pro`) sends the canonical
 wire ID (`gpt-6.2-sol`) and records its Pro alias. The canonical selector
 records Max usage. Older exact selections retain their identity. These models

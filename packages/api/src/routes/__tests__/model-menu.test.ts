@@ -95,8 +95,8 @@ describe('[COMP:api/model-menu] GET /models/menu', () => {
     const menu = await request(app)
       .get('/api/models/menu?workspaceId=00000000-0000-0000-0000-000000000001').expect(200)
     expect(menu.body.classes['standard-pro']).toEqual([
-      expect.objectContaining({ alias: 'gpt-6.1-terra', displayName: 'GPT-6.1 Terra', tier: 'pro' }),
       expect.objectContaining({ alias: 'gpt-6.2-sol-pro', apiModelId: 'gpt-6.2-sol', displayName: 'GPT-6.2 Sol', tier: 'pro' }),
+      expect.objectContaining({ alias: 'gpt-6.1-terra', displayName: 'GPT-6.1 Terra', tier: 'pro' }),
       expect.objectContaining({ alias: 'gpt-6.1-sol-pro', apiModelId: 'gpt-6.1-sol', displayName: 'GPT-6.1 Sol', tier: 'pro' }),
     ])
     expect(menu.body.classes.max).toEqual([
@@ -339,6 +339,11 @@ describe('[COMP:api/model-menu] workspace tier routes', () => {
       scenario: 'disconnected account',
       entitled: [],
       expected: { standard: 'gpt-5.6-luna', pro: 'gpt-6.1-terra', max: 'gpt-5.6-sol', research: 'gpt-5.5' },
+    },
+    {
+      scenario: 'mixed generations',
+      entitled: ['gpt-5.6-luna', 'gpt-6-luna', 'gpt-6.1-terra', 'gpt-6.2-sol', 'gpt-5.5', 'gpt-6-astra'],
+      expected: { standard: 'gpt-6-luna', pro: 'gpt-6.2-sol-pro', max: 'gpt-6.2-sol', research: 'gpt-6-astra' },
     },
     {
       scenario: 'partially entitled account',
