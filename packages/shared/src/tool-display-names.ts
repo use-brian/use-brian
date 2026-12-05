@@ -366,6 +366,13 @@ const TOOL_STATUS_NAMES: Record<string, string> = {
   browserExplore: 'Exploring the web',
 }
 
+/** Curated activity label for a user-facing recap. Unknown tool names stay private. */
+export function knownToolActivity(name: string): string | undefined {
+  if (Object.hasOwn(TOOL_STATUS_NAMES, name)) return TOOL_STATUS_NAMES[name]
+  if (Object.hasOwn(TOOL_DISPLAY_NAMES, name)) return TOOL_DISPLAY_NAMES[name]
+  return undefined
+}
+
 /**
  * Get a human-readable status message for a tool (present participle form).
  * Used in Telegram/Slack tool timeline UIs. Falls back to title-casing the name.
