@@ -1555,7 +1555,10 @@ describe('[COMP:engine/tool-executor] liveness: per-tool timer vs abandonment', 
       loopDetector: createLoopDetector(),
     })
     executor.addTool('call_1', 'untimed', {})
+    await vi.waitFor(() => expect(executor.holdsProgressBoundBatch('call_1')).toBe(true), { interval: 5 })
+    expect(executor.holdsProgressBoundBatch('other')).toBe(false)
     await drainResults(executor)
+    expect(executor.holdsProgressBoundBatch('call_1')).toBe(false)
     expect(aborted).toBe(false)
   })
 

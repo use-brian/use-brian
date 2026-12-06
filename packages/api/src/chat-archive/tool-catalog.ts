@@ -3,7 +3,7 @@ export const CHAT_ARCHIVE_SEARCH_TOOL = {
   name: 'searchChatHistory',
   description:
     "Hybrid meaning and keyword search over the user's locally archived WeChat and WhatsApp history. " +
-    'Use this first for questions about a named person, how the user knows them, their relationship, ' +
+    'This returns ranked matches. Use reviewChatHistory when available and asked to check all archived messages or find every event in a period. Use this first for questions about a named person, how the user knows them, their relationship, ' +
     'what they discussed, past decisions, promises, or anything that may come from personal chats. ' +
     'For a personal identity question such as "Who is X?", search the exact name before using public ' +
     'web search or CRM/contact tools; chat evidence is personal context, not a public biography. ' +
@@ -36,3 +36,12 @@ export const CHAT_ARCHIVE_CHANNELS_TOOL = {
   classification: 'read',
   defaultPolicy: 'allow',
 } as const
+
+export const CHAT_ARCHIVE_REVIEW_TOOL = {
+  name: 'reviewChatHistory',
+  description: 'Review every archived message from the requested source and send-time range across chats, including available attachment text. Use this for all chats, a complete review, or finding every event or commitment. Put the dates of the events you seek in the question. The since/until filters select when messages were sent. Use the reported coverage and media gaps in your answer.',
+  classification: 'read',
+  defaultPolicy: 'allow',
+} as const
+
+export const CHAT_ARCHIVE_TOOLS = [CHAT_ARCHIVE_SEARCH_TOOL, CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_REVIEW_TOOL] as const

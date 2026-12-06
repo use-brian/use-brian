@@ -48,7 +48,7 @@ export const TELEGRAM_DISPATCH_ACCEPTANCE = {
     'history-workload-research', 'history-workload-archive', 'history-workload-mailbox',
     'discover-create-calendar', 'discover-denied-calendar', 'discover-calendar-missing-time', 'discover-calendar-prepared-revoked',
     'discover-revoked-calendar', 'discover-calendar-delivery', 'discover-private-unlink', 'discover-group-archive',
-    'workspace-archive-search', 'workspace-archive-channels', 'workspace-archive-revoke', 'workspace-archive-retry',
+    'workspace-archive-search', 'workspace-archive-channels', 'workspace-archive-review', 'workspace-archive-revoke', 'workspace-archive-retry',
     'discover-personal-recording', 'discover-private-inspection-unlink', 'discover-full-archive-unlink', 'archive-delivery-retry-unlink', 'knowledge-unbound',
   ],
 } as const

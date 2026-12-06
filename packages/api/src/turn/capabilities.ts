@@ -36,7 +36,7 @@ import { mailboxGetMessageInput, mailboxSearchInput } from '@use-brian/core/tool
 import { knowledgeSearchInput } from '@use-brian/core/tools/base/knowledge.js'
 import { ownsPublicCurrentTurnRead } from '@use-brian/core/tools/base/public-current-turn-read.js'
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
-import { CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_SEARCH_TOOL } from '../chat-archive/tool-catalog.js'
+import { CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_REVIEW_TOOL, CHAT_ARCHIVE_SEARCH_TOOL, CHAT_ARCHIVE_TOOLS } from '../chat-archive/tool-catalog.js'
 import { retainInitialReadEvidence } from './initial-read-authority.js'
 import type { ApplyMcpInjectionParams } from '../routes/route-helpers.js'
 import type { SurfaceCapabilities, SurfaceCapabilityOptions } from '../mcp/surface.js'
@@ -155,7 +155,7 @@ export function captureCapabilityDiscovery(
   }
 }
 
-const INITIAL_CHAT_ARCHIVE_TOOLS = [CHAT_ARCHIVE_CHANNELS_TOOL.name, CHAT_ARCHIVE_SEARCH_TOOL.name]
+const INITIAL_CHAT_ARCHIVE_TOOLS = CHAT_ARCHIVE_TOOLS.map(tool => tool.name)
 
 function allowsInitialDirectRead(tool: Tool): boolean {
   return tool.isReadOnly && !tool.hiddenFromModel && !tool.deferredSchemaOnly
@@ -197,9 +197,11 @@ export async function initialWorkspaceChatArchiveTools(read: () => Promise<Tool[
     .map(tool => [tool.name, tool]))
   const search = tools.get(CHAT_ARCHIVE_SEARCH_TOOL.name)?.workspaceChatArchiveSources ?? []
   const list = tools.get(CHAT_ARCHIVE_CHANNELS_TOOL.name)?.workspaceChatArchiveSources ?? []
-  const sources = [...new Set([...search, ...list])].sort()
+  const review = tools.get(CHAT_ARCHIVE_REVIEW_TOOL.name)?.workspaceChatArchiveSources ?? []
+  const sources = [...new Set([...search, ...list, ...review])].sort()
   const facts = sources.map(source => {
     const operations = [search.includes(source) && 'search archived messages',
+      review.includes(source) && 'review every archived message in a send-date range',
       list.includes(source) && 'list recent conversations and see their latest message previews'].filter(Boolean).join(' and ')
     return `You have access to archived ${source} messages in this chat through the workspace connector. You can ${operations}. If asked whether you can see ${source} messages, answer yes for the workspace’s archived messages.`
   })

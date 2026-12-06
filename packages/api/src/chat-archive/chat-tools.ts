@@ -17,11 +17,15 @@ import { z } from 'zod'
 import { rawArchiveProviderMessageId } from './normalize.js'
 import { toolFailure } from '@use-brian/agent-runtime/tools/tool-failure.js'
 import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
-import { CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_SEARCH_TOOL } from './tool-catalog.js'
-import type { MessageStoreClient } from './message-store-client.js'
+import { isInputAuthorityError } from '@use-brian/agent-runtime/providers/input-authority.js'
+import { NO_TOOL_TIMEOUT } from '@use-brian/agent-runtime/engine/tool-executor.js'
+import { reviewArchive } from './review.js'
+import { CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_SEARCH_TOOL, CHAT_ARCHIVE_REVIEW_TOOL } from './tool-catalog.js'
+import { archiveInstant, type MessageStoreClient } from './message-store-client.js'
 
 export type ChatArchiveToolDeps = {
   client: MessageStoreClient
+  assertReviewBudget?: (context: ToolContext) => Promise<void>
 }
 
 function archiveAudience(context: ToolContext) {
@@ -54,6 +58,23 @@ const isoDateOrDateTime = z
     },
   )
 
+/** First actual instant of this civil date, including zones that skip midnight. */
+function messageTimeBound(value: string, timeZone = 'UTC'): string {
+  if (value.includes('T')) return value
+  const midnight = Date.parse(value + 'T00:00:00Z')
+  if (!Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0, 10) !== value) throw new Error('Invalid message date.')
+  const date = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+  let low = midnight - 86400000
+  let high = midnight + 86400000
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2)
+    if (date.format(middle) < value) low = middle + 1
+    else high = middle
+  }
+  if (date.format(low) !== value) throw new Error('This calendar date does not exist in the selected time zone.')
+  return new Date(low).toISOString()
+}
+
 const channelFilter = z
   .string()
   .min(3)
@@ -67,7 +88,7 @@ export function createChatArchiveTools(deps: ChatArchiveToolDeps): Tool[] {
   const searchTool = buildTool({
     name: CHAT_ARCHIVE_SEARCH_TOOL.name,
     requiresPersonalAudience: true,
-    workspaceChatArchiveDescription: 'Search the message archive for workspace chat connectors available in this conversation. Use a channel handle from listChatChannels to narrow the search to one conversation, or filter by date. Returns matching message text and attachment descriptions.',
+    workspaceChatArchiveDescription: 'Search the message archive for workspace chat connectors available in this conversation. Use a channel handle from listChatChannels to narrow the search to one conversation, or filter by date. Returns ranked matches. Use reviewChatHistory for a complete review when that operation is available here.',
     description: CHAT_ARCHIVE_SEARCH_TOOL.description,
     inputSchema: z.object({
       query: z.string().min(1).describe('What to find in chat history, in natural language.'),
@@ -107,7 +128,8 @@ export function createChatArchiveTools(deps: ChatArchiveToolDeps): Tool[] {
               // accidentally pair a conversation id with the wrong account.
               channel: `${hit.instance_id}:${hit.conversation_id}`,
             })),
-            embeddingCoverage: result.embedding_coverage?.note ?? 'complete for the selected filters',
+            resultCoverage: 'Ranked matching segments only. This search does not establish that every message was reviewed.',
+            embeddingCoverage: result.embedding_coverage?.note ?? 'Indexing coverage was not reported by the message store.',
           },
         }
       } catch (err) {
@@ -159,5 +181,43 @@ export function createChatArchiveTools(deps: ChatArchiveToolDeps): Tool[] {
     },
   })
 
-  return [searchTool, channelsTool]
+  const reviewTool = buildTool({
+    name: CHAT_ARCHIVE_REVIEW_TOOL.name,
+    description: CHAT_ARCHIVE_REVIEW_TOOL.description,
+    requiresPersonalAudience: true,
+    workspaceChatArchiveDescription: CHAT_ARCHIVE_REVIEW_TOOL.description + ' Only granted workspace connector instances are reviewed.',
+    inputSchema: z.object({
+      source: z.string().trim().min(1).describe('Archived source, for example whatsapp.'),
+      since: isoDateOrDateTime.describe('Inclusive start of message send times. A bare date starts in the user’s timezone, or UTC when unavailable.'),
+      until: isoDateOrDateTime.describe('Exclusive end of message send times. A bare date starts in the user’s timezone, or UTC when unavailable.'),
+      channel: channelFilter,
+      question: z.string().trim().min(1).max(4000).describe('What to look for, including event dates and timezone when relevant.'),
+    }),
+    isReadOnly: true,
+    isConcurrencySafe: false,
+    requiresConfirmation: false,
+    timeoutMs: NO_TOOL_TIMEOUT,
+    async execute(input, context) {
+      try {
+        const audience = archiveAudience(context)
+        const source = input.source.trim().toLowerCase()
+        if (!source) throw new Error('An archive source is required.')
+        const scope = audience.workspaceChatArchive
+        if (scope && !scope.instances.some(instance => instance.source === source
+          && (!input.channel || input.channel.startsWith(instance.instanceId + ':')))) {
+          throw new Error('The requested source or chat is outside the workspace connector grant.')
+        }
+        const since = messageTimeBound(input.since, context.userTimezone)
+        const until = messageTimeBound(input.until, context.userTimezone)
+        if (archiveInstant(since) >= archiveInstant(until)) throw new Error('The message send-time window must have a start before its end.')
+        const data = await reviewArchive(deps.client, { ...audience, since, until, source,
+          channel: input.channel, question: input.question }, context, deps.assertReviewBudget)
+        return { data, ...(data.coverage.issue && !data.coverage.reviewedMessages ? { isError: true as const } : {}) }
+      } catch (error) {
+        if (isInputAuthorityError(error) || context.abortSignal?.aborted) throw error
+        return toolFailure(error, { tool: CHAT_ARCHIVE_REVIEW_TOOL.name, next: 'Report the review as incomplete.' })
+      }
+    },
+  })
+  return [searchTool, channelsTool, reviewTool]
 }

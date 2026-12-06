@@ -140,7 +140,7 @@ import { normalizeSendAsAliases, readSendAsAliases } from '../mailbox/send-as.js
 import { readMailboxIdleStatus } from '../mailbox/idle-watcher.js'
 import { countEmailArchiveMessages } from '../db/email-archive-store.js'
 import type { MailboxAccountSettings } from '../mailbox/types.js'
-import { CHAT_ARCHIVE_SEARCH_TOOL } from '../chat-archive/tool-catalog.js'
+import { CHAT_ARCHIVE_TOOLS } from '../chat-archive/tool-catalog.js'
 import { autoExposeOnConnectMiddleware } from '../connectors/auto-expose.js'
 import {
   ConnectorLifecycleError,
@@ -1567,17 +1567,13 @@ export function connectorRoutes(opts: ConnectorRouteOptions): Router {
     const provider = req.params.provider
 
     // Local WeChat archive instances are platform-managed connector rows, not
-    // remote MCP servers. Their whole interactive surface is one owner-bound
-    // native search tool; ingestion, coverage, and enrichment stay internal.
+    // remote MCP servers. Their reads come from the shared archive catalog.
     if (provider === 'wechat') {
       res.json({
         serverName: 'WeChat chat archive',
-        tools: [{
-          name: CHAT_ARCHIVE_SEARCH_TOOL.name,
-          description: CHAT_ARCHIVE_SEARCH_TOOL.description,
-          classification: CHAT_ARCHIVE_SEARCH_TOOL.classification,
-          policy: CHAT_ARCHIVE_SEARCH_TOOL.defaultPolicy,
-        }],
+        tools: CHAT_ARCHIVE_TOOLS.map(({ name, description, classification, defaultPolicy }) => ({
+          name, description, classification, policy: defaultPolicy,
+        })),
       })
       return
     }

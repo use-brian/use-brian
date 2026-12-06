@@ -779,6 +779,27 @@ describe('[COMP:providers/codex-app-server] Codex app-server provider bridge', (
       harness.peer.close()
     })
 
+    it('waits for a surfaced batch while the turn watchdog owns the work', async () => {
+      const harness = createHarness()
+      const provider = createCodexAppServerProvider({ transport: { rpc: harness.peer, cwd: '/tmp/brian-codex-test' },
+        models: [MODEL], toolBatchQuietMs: 1, toolResultTimeoutMs: 30 })
+      const isToolResultBatchActive = vi.fn((id: string) => id === 'call-1')
+      const session = provider.createSession({ model: MODEL, systemPrompt: 'You are Brian.', tools: [ECHO_TOOL], isToolResultBatchActive })
+      const first = collect(session.send([{ role: 'user', content: 'Read the full archive.' }]))
+      respondToThreadStart(harness, await waitForMethod(harness, 'thread/start'))
+      respondToTurnStart(harness, await waitForMethod(harness, 'turn/start'))
+      await new Promise<void>(resolve => setImmediate(resolve))
+      toolCall(harness, 'tool-request-1', 'call-1')
+      await first
+      await vi.waitFor(() => expect(isToolResultBatchActive.mock.calls.length).toBeGreaterThanOrEqual(2))
+      const resumed = collect(session.send(resultFor('call-1')))
+      expect((await waitForResponse(harness, 'tool-request-1')).result).toMatchObject({ success: true,
+        contentItems: [{ type: 'inputText', text: 'echoed call-1' }] })
+      complete(harness, 'thread-1', 'turn-1')
+      expect((await resumed).at(-1)).toMatchObject({ stopReason: 'end_turn' })
+      harness.peer.close()
+    })
+
     it('drops a gap call the result timeout answered before Brian ever saw it', async () => {
       const harness = createHarness()
       const provider = createCodexAppServerProvider({ transport: { rpc: harness.peer, cwd: '/tmp/brian-codex-test' }, models: [MODEL], toolBatchQuietMs: 1, toolResultTimeoutMs: 40 })

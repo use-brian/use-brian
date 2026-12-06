@@ -2407,6 +2407,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { title: 'private archive lookup after full context promotion and unlink', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'direct', id: 'discover-full-archive-unlink', incomingId: 5479, revoke: 'unlink', expandFirst: true },
     { title: 'personal-only WhatsApp history from a recorded group', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'workspace', id: 'discover-group-archive', incomingId: 5475, inspectOnly: true },
     { title: 'a member searching the recorded topic’s workspace WhatsApp connector', source: 'WhatsApp', tool: 'searchChatHistory', destination: 'workspace', id: 'workspace-archive-search', incomingId: 5480 },
+    { title: 'checking every archived workspace message across pages', source: 'WhatsApp', tool: 'reviewChatHistory', destination: 'workspace', id: 'workspace-archive-review', incomingId: 26_120 },
     { title: 'recent conversations from the recorded topic’s workspace WhatsApp connector', source: 'list recent WhatsApp conversations', tool: 'listChatChannels', destination: 'workspace', id: 'workspace-archive-channels', incomingId: 5481 },
     { title: 'workspace WhatsApp access revoked during Telegram delivery retry', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'workspace', id: 'workspace-archive-retry', incomingId: 5483, revoke: 'archive-retry' },
     { title: 'workspace WhatsApp access revoked during archive search', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'workspace', id: 'workspace-archive-revoke', incomingId: 5482, revoke: 'archive-read' },
@@ -2431,12 +2432,15 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const booking = missingTime ? `Booking: ${event.summary} on March 12; the start time is still to be agreed.` : `Booking: ${event.summary}, from ${event.start} until ${event.end}.`
     if (createEvent) await admitTelegramRecording({ integrationId, conversationId, assistantId: recording.assistantId, senderUserId: ownerId,
       providerMessageId: String(incomingId * 100), text: booking })
-    const request = createEvent ? `Add the booking above to my ${calendarAccount} calendar.` : capabilityOnly ? question : `Find the latest ${query} update in ${source}.`
+    const review = tool === 'reviewChatHistory'
+    const reviewRequest = 'Check every archived WhatsApp message sent this week for upcoming calibration sessions.'
+    const reviewInput = { source: 'whatsapp', since: '2031-03-10T00:00:00Z', until: '2031-03-17T00:00:00Z', question: reviewRequest }
+    const request = review ? reviewRequest : createEvent ? `Add the booking above to my ${calendarAccount} calendar.` : capabilityOnly ? question : `Find the latest ${query} update in ${source}.`
     const available = isCalendar ? 'I can list events from the connected calendar.' : 'I can search the connected message store.'
     const instances = createConnectorInstanceStore(key)
-    const workspaceArchive = destination === 'workspace' && ['searchChatHistory', 'listChatChannels'].includes(tool)
+    const workspaceArchive = destination === 'workspace' && ['searchChatHistory', 'listChatChannels', 'reviewChatHistory'].includes(tool)
     const archiveOnFirstFrame = workspaceArchive && !inspectOnly
-    const useInitialListing = archiveOnFirstFrame && tool === 'listChatChannels'
+    const initialArchiveCall = archiveOnFirstFrame && (tool === 'listChatChannels' || review)
     const checkArchiveFollowup = archiveOnFirstFrame && tool === 'searchChatHistory' && !revoke
     const followup = 'What did your previous answer say about the calibration delivery?'
     async function provisionWhatsApp(sourceWorkspaceId: string) {
@@ -2504,6 +2508,17 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       if (workspaceArchive) {
         expect(archiveConnection).toBeDefined()
         expect(new Headers(init?.headers).has('X-UB-Signature')).toBe(true)
+        if (review) {
+          const body = JSON.parse(String(init?.body))
+          expect(url.pathname).toBe('/workspace/messages')
+          expect(body).toMatchObject({ contract: 'ub.chat.workspace-messages.v1', workspace_id: workspaceId,
+            owner_user_id: ownerId, source: 'whatsapp', instances: [{ instance_id: archiveConnection!.id, source: 'whatsapp' }] })
+          if (body.cursor) expect(body.cursor).toBe('fixture-next-page')
+          const archived = { message_id: body.cursor ? 'second' : 'first', provider_message_id: body.cursor ? '2' : '1',
+            instance_id: archiveConnection!.id, source: 'whatsapp', conversation_id: 'observatory', direction: 'inbound',
+            sender_id: 'observer', kind: 'text', sent_at: '2031-03-11T08:00:00Z', body_text: body.cursor ? hit : 'Supplies delivered.' }
+          return Response.json({ messages: [archived], next_cursor: body.cursor ? null : 'fixture-next-page' })
+        }
         if (tool === 'listChatChannels') {
           expect(url.pathname).toBe('/workspace/channels')
           expect(url.searchParams.get('workspace_id')).toBe(workspaceId)
@@ -2543,7 +2558,11 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     app.post('/model/:model', async (req, res) => {
       const body = req.body as ModelRequest
       let parts: unknown[] = [{ text: '{}' }]
-      if (req.params.model === standardGemini.apiModelId && body.generationConfig?.responseMimeType !== 'application/json') {
+      if (review && JSON.stringify(body.systemInstruction ?? '').includes('Review an archived chat')) {
+        expect(JSON.stringify(body.contents)).toContain('Supplies delivered.')
+        expect(JSON.stringify(body.contents)).toContain(hit)
+        parts = [{ text: JSON.stringify({ findings: [{ messageIds: ['second'], detail: hit }] }) }]
+      } else if (req.params.model === standardGemini.apiModelId && body.generationConfig?.responseMimeType !== 'application/json') {
         const round = calls.push(body)
         lookupsBeforeDispatch.push(searchArchive.mock.calls.length + listDrive.mock.calls.length + createCalendarEvent.mock.calls.length)
         const offered = body.tools?.flatMap(group => group.functionDeclarations?.map(declaration => declaration.name) ?? []) ?? []
@@ -2554,8 +2573,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         if (checkArchiveFollowup && body.contents?.at(-1)?.parts.some(part => part.text === followup)) {
           const priorAnswer = body.contents.slice(0, -1).find(message => message.role === 'model' && message.parts.some(part => part.text === hit))
           parts = [{ text: priorAnswer ? `I previously said: ${hit}` : 'The earlier answer is unavailable.' }]
-        } else if (useInitialListing && round === 1 && offered.includes(tool)) {
-          parts = [{ functionCall: { id: 'lookup', name: tool, args: {} }, thoughtSignature: 'fictional-initial-workspace-archive' }]
+        } else if (initialArchiveCall && round === 1 && offered.includes(tool)) {
+          parts = [{ functionCall: { id: 'lookup', name: tool, args: review ? reviewInput : {} }, thoughtSignature: 'fictional-initial-workspace-archive' }]
         } else if (expandFirst && round === 1) {
           parts = [contextCall('first-expand', { need: 'missing_tool', target: request })]
         } else if (expandFirst && round === 2 && offered.includes(tool)) {
@@ -2726,20 +2745,20 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         const original = calls[0].contents ?? []
         expect(calls[1].contents?.slice(0, original.length)).toEqual(original)
         const result = calls[1].contents?.at(-1)?.parts.find(part => part.functionResponse)?.functionResponse
-        expect(result?.name).toBe(createEvent ? 'loadAvailableTools' : useInitialListing ? tool : 'discoverAvailableTools')
+        expect(result?.name).toBe(createEvent ? 'loadAvailableTools' : initialArchiveCall ? tool : 'discoverAvailableTools')
         expect(JSON.stringify(result)).not.toContain('Fictional observatory log entry')
-        if (!useInitialListing && !createEvent) expect(JSON.stringify(calls[1].contents)).not.toContain(hit)
+        if (!initialArchiveCall && !createEvent) expect(JSON.stringify(calls[1].contents)).not.toContain(hit)
       }
       if (revoke === 'unlink' || revoke === 'archive-read') {
         expect(lookupsBeforeDispatch.slice(0, 2)).toEqual([0, 0])
         expect(calls.some(call => JSON.stringify(call.contents).includes(hit))).toBe(false)
-      } else expect(lookupsBeforeDispatch).toEqual(createEvent ? [0, 0, denyCalendar ? 0 : 1] : guest ? [0] : useInitialListing ? [0, 1] : capabilityOnly ? [0, 0] : direct ? [0, 0, 1] : [0, 0, 0, 1])
+      } else expect(lookupsBeforeDispatch).toEqual(createEvent ? [0, 0, denyCalendar ? 0 : 1] : guest ? [0] : initialArchiveCall ? [0, review ? 2 : 1] : capabilityOnly ? [0, 0] : direct ? [0, 0, 1] : [0, 0, 0, 1])
       if (capabilityOnly) {
         expect(capture).not.toHaveBeenCalled()
         expect(credentials).not.toHaveBeenCalled()
         expect(systemCredentials).not.toHaveBeenCalled()
       }
-      expect(searchArchive).toHaveBeenCalledTimes(!guest && !capabilityOnly && (tool === 'searchChatHistory' || tool === 'listChatChannels') ? 1 : 0)
+      expect(searchArchive).toHaveBeenCalledTimes(review ? 2 : !guest && !capabilityOnly && (tool === 'searchChatHistory' || tool === 'listChatChannels') ? 1 : 0)
       expect(listDrive).toHaveBeenCalledTimes(isDrive ? 1 : 0)
       if (createEvent) {
         const toolCalls = calls.at(-1)?.contents?.flatMap(message => message.parts.flatMap(part => part.functionCall?.name ?? []))

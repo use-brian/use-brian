@@ -70,7 +70,7 @@ import {
 } from './descriptors.js'
 import { CHANNEL_CONNECTOR_ACCOUNT_IDENTIFIED_SQL, CHANNEL_CONNECTOR_PROVIDERS, isChannelConnectorProvider } from '../db/channel-connector-provider.js'
 import { getConnectorConfig } from '../connector-config.js'
-import { CHAT_ARCHIVE_CHANNELS_TOOL, CHAT_ARCHIVE_SEARCH_TOOL } from '../chat-archive/tool-catalog.js'
+import { CHAT_ARCHIVE_REVIEW_TOOL, CHAT_ARCHIVE_SEARCH_TOOL, CHAT_ARCHIVE_TOOLS } from '../chat-archive/tool-catalog.js'
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { CapabilityCatalogUnavailableError, CONNECTOR_SCOPE_RESTRICTION } from './discovery-diagnostics.js'
 import type { ProviderFamily, ProviderModule, ToolDescriptor } from './providers/types.js'
@@ -697,12 +697,16 @@ async function readWorkspaceArchiveGrants(input: PrepareCapabilityCatalogInput, 
   const paired = new Map(bindings.rows.map(row => [row.instance_id, row]))
   const operations = new Map<string, Omit<WorkspaceChatArchiveGrant, 'key' | 'assertCurrent'>>()
   const proofs: unknown[] = []
-  for (const { name, defaultPolicy: fallback } of [CHAT_ARCHIVE_SEARCH_TOOL, CHAT_ARCHIVE_CHANNELS_TOOL]) {
+  for (const { name, defaultPolicy: fallback } of CHAT_ARCHIVE_TOOLS) {
     const evidence = new ContextScopeAccumulator()
     const sources = candidates.flatMap(({ row, labels, fingerprint }) => {
       const pair = paired.get(row.instanceId)
-      if (!pair || policyFor({ kind: 'workspace' }, { appServer: row.provider, assistantServer: `${row.provider}:${row.instanceId}`,
-        assistantFallback: row.provider, toolName: name, fallback }) !== 'allow') return []
+      const allowed = (toolName: string) => policyFor({ kind: 'workspace' }, {
+        appServer: row.provider, assistantServer: `${row.provider}:${row.instanceId}`,
+        assistantFallback: row.provider, toolName, fallback,
+      }) === 'allow'
+      // Existing restrictions on reading message text also apply to a full range review.
+      if (!pair || !allowed(name) || (name === CHAT_ARCHIVE_REVIEW_TOOL.name && !allowed(CHAT_ARCHIVE_SEARCH_TOOL.name))) return []
       evidence.note(labels)
       return [{ instance: { instanceId: row.instanceId, source: row.provider }, fingerprint, pair }]
     }).sort((a, b) => a.instance.instanceId.localeCompare(b.instance.instanceId))

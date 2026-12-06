@@ -17,7 +17,7 @@ describe('[COMP:tools/chat-archive] chat archive tools', () => {
     const names = createChatArchiveTools({ client: fakeClient() }).map((tool) => tool.name)
     // Without a resolver a model can only narrow a search using a handle lifted
     // from an earlier result, which it has no way to obtain first.
-    expect(names).toEqual(['searchChatHistory', 'listChatChannels'])
+    expect(names).toEqual(['searchChatHistory', 'listChatChannels', 'reviewChatHistory'])
   })
 
   it('binds the owner from tool context, never from model input', async () => {

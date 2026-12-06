@@ -330,18 +330,15 @@ describe('[COMP:api/connectors-route] /api/connectors', () => {
     }))
   })
 
-  it('GET /wechat/tools exposes only the native archive search tool', async () => {
+  it('GET /wechat/tools exposes the native archive reads', async () => {
     const { app } = makeApp('u1')
     const res = await request(app).get('/api/connectors/wechat/tools')
     expect(res.status).toBe(200)
     expect(res.body.serverName).toBe('WeChat chat archive')
-    expect(res.body.tools).toEqual([
-      expect.objectContaining({
-        name: 'searchChatHistory',
-        classification: 'read',
-        policy: 'allow',
-      }),
+    expect(res.body.tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
+      'listChatChannels', 'reviewChatHistory', 'searchChatHistory',
     ])
+    for (const tool of res.body.tools) expect(tool).toMatchObject({ classification: 'read', policy: 'allow' })
   })
 
   it('GET /:provider/tools live-discovers a custom connector\'s tools', async () => {

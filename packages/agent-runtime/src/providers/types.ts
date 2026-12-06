@@ -133,6 +133,8 @@ export type ToolSchemaRegistration = {
 }
 
 export type SessionOptions = {
+  /** Host-only witness for a tool result batch still owned by the turn's stall watchdog. */
+  isToolResultBatchActive?: (callId: string) => boolean
   /** Host-only current input admission; never serialized to a provider. */
   assertInputAuthority?: () => Promise<void>
   model: string

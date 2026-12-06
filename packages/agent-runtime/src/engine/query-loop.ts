@@ -15,7 +15,7 @@ import type { AwaitingApprovalEvent, ConfirmationResolver, ToolConfirmationReque
 import { createAccumulator } from '../providers/accumulator.js'
 import { bufferProviderStream } from '../providers/stream-backpressure.js'
 import { createStallWatchdog, withStallSignal, type StallWatchdog } from './stall-watchdog.js'
-import { createToolExecutor } from './tool-executor.js'
+import { createToolExecutor, type ToolExecutor } from './tool-executor.js'
 import {toolInputTextProblem,rejectedToolInputText,isRejectedToolInputText,isRejectedToolInputPreview} from './rejected-tool-input.js'
 import { safeTrace, type TurnLedger, type TurnTrace } from './turn-ledger.js'
 import { createLoopDetector, DEFAULT_HARD_LIMIT } from './loop-detector.js'
@@ -35,7 +35,7 @@ import {
   type TurnInboxPort,
 } from './turn-inbox.js'
 import { compactConversation } from '../compaction/compact.js'
-import { isContextOverflowError } from '../providers/context-budget.js'
+import { isContextOverflowError, resolveInputTokenLimit } from '../providers/context-budget.js'
 import { calculateCost } from '../billing/cost-tracker.js'
 import { inheritScopeSources } from '../security/source-evidence.js'
 import { sanitizeUnicode } from '../security/sanitize.js'
@@ -904,6 +904,44 @@ async function* queryLoopCore(
     try { options.observeUsage?.(structuredClone({ model: responseModel, totalUsage })) }
     catch { console.warn('[query-loop] usage observer failed') }
   }
+  const readLifetime = new AbortController()
+  context.registerInvocationFinalizer?.('tool-model-read', () => readLifetime.abort())
+  context.modelRead = {
+    get inputTokenLimit() { return options.inputTokenLimit ?? resolveInputTokenLimit(model) },
+    async run(prompt, data, responseSchema, signal) {
+      const messages: Message[] = [{ role: 'user', content: data }]
+      const readSignal = AbortSignal.any([context.abortSignal, signal, readLifetime.signal])
+      const assertCurrent = async () => {
+        await assertModelInputAuthority(context)
+        readSignal.throwIfAborted()
+      }
+      await assertCurrent()
+      let trace: TurnTrace | undefined
+      try { trace = options.ledger.startTrace({ actor: 'assistant_turn', model, systemPrompt: prompt, messages }) }
+      catch { console.warn('[turn-ledger] unable to record model read') }
+      if (trace) safeTrace(trace, recorder => recorder.request({ turn: 0, messages, full: true }))
+      const accumulator = createAccumulator()
+      let ended = false
+      const stream = provider.stream({
+        model, messages, systemPrompt: prompt, responseFormat: 'json', responseSchema,
+        maxTokens: options.maxTokens, inputTokenLimit: options.inputTokenLimit,
+        signal: readSignal, assertInputAuthority: assertCurrent, progress,
+      })
+      for await (const chunk of observeProviderUsage(stream, model, recordUsage)) {
+        readSignal.throwIfAborted()
+        progress?.touch('model read')
+        accumulator.push(chunk)
+        if (chunk.type === 'message_end') ended = true
+      }
+      const response = accumulator.finish()
+      await assertCurrent()
+      if (trace) safeTrace(trace, recorder => recorder.turn({ turn: 0, response, toolResults: [] }))
+      if (!ended || response.stopReason !== 'end_turn') {
+        throw Object.assign(new Error('The model did not finish reading the batch.'), { reason: ended ? response.stopReason : 'incomplete' })
+      }
+      return response.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('')
+    },
+  }
   // WU-6.3 — monotonic position in this loop's tool-call sequence. Stamped
   // onto each `awaiting_approval` event so the resume worker can re-enter
   // the loop at the right step. Bumped each time a tool_use_end is seen.
@@ -951,7 +989,12 @@ async function* queryLoopCore(
   // Stateful drivers can park native tool calls between sends. End the initial
   // session when its immutable prompt/catalog is replaced.
   let initialSession = options.takeDiscoveredContext ? new AbortController() : undefined
+  let activeExecutor: ToolExecutor | undefined
+  context.registerInvocationFinalizer?.('tool-result-batch', () => { activeExecutor = undefined })
   const createPreparedSession = () => provider.createSession({
+    isToolResultBatchActive: options.stallWatchdog
+      ? callId => !context.abortSignal.aborted && Boolean(activeExecutor?.holdsProgressBoundBatch(callId))
+      : undefined,
     assertInputAuthority,
     model,
     systemPrompt,
@@ -1213,6 +1256,8 @@ async function* queryLoopCore(
         })
       },
     })
+
+    activeExecutor = toolExecutor
 
     const toolInputBuffers = new Map<string, string>()
 
