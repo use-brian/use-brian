@@ -82,7 +82,7 @@ export function warmDepartmentsSection(workspaceId: string, userId: string) {
  * authority signal so a changed role never repaints the previous answer. The
  * stream's reconnect catch-up (every ~5 minutes) is not one: it revalidates
  * behind the paint, or the section blinks to a skeleton on that cadence. */
-function useDepartmentSignals(workspaceId: string, userId: string, refresh: () => Promise<unknown>) {
+export function useDepartmentSignals(workspaceId: string, userId: string, refresh: () => Promise<unknown>) {
   const refreshRef = useRef(refresh); refreshRef.current = refresh;
   useEffect(() => {
     const onChange = (event: Event) => { if ((event as CustomEvent<{ workspaceId: string }>).detail?.workspaceId === workspaceId) void refreshRef.current(); };

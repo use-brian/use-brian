@@ -1041,6 +1041,10 @@ export function departmentDirectoryCacheKey(workspaceId:string,userId:string):st
   return `departments:${workspaceId}:${userId}:directory`;
 }
 
+export function personHomeDepartmentCacheKey(workspaceId: string, viewerId: string, personId: string): string {
+  return `departments:${workspaceId}:${viewerId}:person-home:${personId}`;
+}
+
 /** One department's reader edges; shares the department family prefix. */
 export function departmentEdgesCacheKey(workspaceId:string,userId:string,departmentId:string):string {
   return `departments:${workspaceId}:${userId}:edges:${departmentId}`;

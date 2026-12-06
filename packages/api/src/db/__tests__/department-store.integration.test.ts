@@ -346,6 +346,56 @@ describeIf('[COMP:access/department-store] After the cutover: edges, home depart
     expect(await store.listEdges(f.ava, board.id)).toEqual([])
   })
 
+  it('gets a person’s saved home and live department choices only for their workspace owner', async () => {
+    const f = await flagged()
+    const target = await member(f.w, 'member')
+    const outsider = await user()
+    const board = await team(f.w, f.priya, 'Board')
+    const archive = await team(f.w, f.priya, 'Archive')
+    const expired = await team(f.w, f.priya, 'Expired')
+    const principal = { kind: 'user' as const, id: target }
+
+    expect(await store.personHome(f.ava, f.w, target)).toEqual({ departmentId: null, departmentName: null, departments: [] })
+    for (const department of [board, archive, expired]) {
+      await store.setEdge(f.priya, department.id, principal, 'internal', null)
+    }
+    await store.setHome(f.ava, f.w, principal, archive.id)
+    await q("UPDATE workspace_groups SET status='archived' WHERE id=$1", [archive.id])
+    await q("UPDATE department_edges SET expires_at=clock_timestamp()-interval '1 second' WHERE department_id=$1 AND user_id=$2", [expired.id, target])
+
+    expect(await store.personHome(f.ava, f.w, target)).toEqual({
+      departmentId: archive.id, departmentName: 'Archive', departments: [{ departmentId: board.id, name: 'Board' }],
+    })
+    expect(await store.listEdges(f.ava, board.id)).toEqual([])
+    for (const actor of [f.jun, f.priya, outsider]) {
+      expect(await store.personHome(actor, f.w, target)).toBeNull()
+    }
+    expect(await store.personHome(f.ava, f.w, outsider)).toBeNull()
+    await q('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [f.w, target])
+    expect(await store.personHome(f.ava, f.w, target)).toBeNull()
+  })
+
+  it('rejects a foreign home even when the target holds a live edge in both workspaces', async () => {
+    const f = await flagged()
+    const foreign = await flagged()
+    const target = await member(f.w, 'member')
+    const principal = { kind: 'user' as const, id: target }
+    await q("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'member')", [foreign.w, target])
+    await store.setEdge(f.jun, f.platform.id, principal, 'internal', null)
+    await store.setEdge(foreign.jun, foreign.platform.id, principal, 'internal', null)
+    await store.setHome(f.ava, f.w, principal, f.platform.id)
+
+    await expect(store.setHome(f.ava, f.w, principal, foreign.platform.id)).rejects.toMatchObject({
+      code: 'department_home_requires_edge', status: 409,
+    })
+    expect(await store.personHome(f.ava, f.w, target)).toEqual({
+      departmentId: f.platform.id, departmentName: 'Platform', departments: [{ departmentId: f.platform.id, name: 'Platform' }],
+    })
+    expect(await store.personHome(f.ava, foreign.w, target)).toBeNull()
+    await store.setHome(f.ava, f.w, principal, null)
+    expect(await store.personHome(f.ava, f.w, target)).toMatchObject({ departmentId: null, departmentName: null })
+  })
+
   it('D26: one roster: the panel and Team membership move together, and a removal sticks', async () => {
     const f = await flagged()
     const isMember = async (d: string, u: string) => (await q('SELECT 1 FROM workspace_group_members WHERE group_id=$1 AND user_id=$2', [d, u])).rows.length === 1

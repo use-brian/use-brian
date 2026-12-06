@@ -129,11 +129,42 @@ export function createDepartmentStore() {
                  is_owner AS "isOwner", owner_ids AS "ownerIds" FROM public.department_directory($1)`, [workspaceId])).rows
         .map(r => ({ ...r, revision: Number(r.revision) })))
     },
+    /** Workspace-owner projection for one current person's home and eligible choices. */
+    async personHome(actor: string, workspaceId: string, userId: string): Promise<PersonDepartmentHome | null> {
+      // The ordinary app role can read only its own workspace_members row.
+      // Bind both memberships and the candidate edges to the same workspace in this statement.
+      const result = await query<PersonDepartmentHome>(
+        `SELECT target.home_department_id AS "departmentId", saved.name AS "departmentName",
+                coalesce((
+                  SELECT jsonb_agg(jsonb_build_object('departmentId', g.id, 'name', g.name) ORDER BY g.name, g.id)
+                    FROM department_edges e
+                    JOIN workspace_groups g ON g.workspace_id = e.workspace_id AND g.id = e.department_id
+                   WHERE e.workspace_id = target.workspace_id AND e.user_id = target.user_id
+                     AND (e.expires_at IS NULL OR e.expires_at > clock_timestamp())
+                     AND g.kind = 'team' AND g.status = 'active'
+                ), '[]'::jsonb) AS departments
+           FROM workspace_members actor
+           JOIN workspace_members target ON target.workspace_id = actor.workspace_id AND target.user_id = $3
+           LEFT JOIN workspace_groups saved ON saved.workspace_id = target.workspace_id
+             AND saved.id = target.home_department_id AND saved.kind = 'team'
+          WHERE actor.workspace_id = $2 AND actor.user_id = $1 AND actor.role = 'owner'`,
+        [actor, workspaceId, userId],
+      )
+      return result.rows[0] ?? null
+    },
     /** D24: set or clear (null) a person's or assistant's home department. */
     async setHome(actor: string, workspaceId: string, principal: DepartmentPrincipal, departmentId: string | null): Promise<void> {
-      await asActor(actor, async (client) => {
-        await client.query('SELECT public.department_set_home($1,$2,$3,$4)', [workspaceId, principal.kind, principal.id, departmentId])
-      })
+      try {
+        await asActor(actor, async (client) => {
+          await client.query('SELECT public.department_set_home($1,$2,$3,$4)', [workspaceId, principal.kind, principal.id, departmentId])
+        })
+      } catch (error) {
+        const failure = error as { code?: string; constraint?: string }
+        if (failure.code === '23503' && failure.constraint === 'workspace_members_home_department_fkey') {
+          throw new WorkspaceAccessError('department_home_requires_edge', ERRORS.department_home_requires_edge)
+        }
+        throw error
+      }
     },
     /** The caller's and their workspace assistants' homes (only principals the caller may see). */
     async homes(actor: string, workspaceId: string): Promise<{ principal: DepartmentPrincipal; departmentId: string | null }[]> {
@@ -165,6 +196,12 @@ export function createDepartmentStore() {
 }
 
 export type DepartmentStore = ReturnType<typeof createDepartmentStore>
+
+export type PersonDepartmentHome = {
+  departmentId: string | null
+  departmentName: string | null
+  departments: { departmentId: string; name: string }[]
+}
 
 export type DepartmentDirectoryEntry = {
   departmentId: string

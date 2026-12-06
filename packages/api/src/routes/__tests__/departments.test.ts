@@ -22,6 +22,7 @@ function mount(overrides: Partial<DepartmentStore> = {}) {
     removeOwner: vi.fn().mockResolvedValue(4),
     breakGlass: vi.fn().mockResolvedValue(4),
     setHome: vi.fn().mockResolvedValue(undefined),
+    personHome: vi.fn().mockResolvedValue(null),
     ...overrides,
   } as unknown as DepartmentStore
   const app = express()
@@ -76,5 +77,25 @@ describe('[COMP:api/departments-route] Department management routes', () => {
     expect((await request(app).put(`/api/workspaces/${W}/departments/home`).send({ principal: { kind: 'user', id: U }, departmentId: null })).status).toBe(200)
     expect(store.setHome).toHaveBeenNthCalledWith(1, U, W, { kind: 'user', id: U }, D)
     expect(store.setHome).toHaveBeenNthCalledWith(2, U, W, { kind: 'user', id: U }, null)
+  })
+
+  it('loads one person’s home and eligible departments as the authenticated actor', async () => {
+    const person = '00000000-0000-4000-8000-000000000a04'
+    const home = { departmentId: D, departmentName: 'Platform', departments: [{ departmentId: D, name: 'Platform' }] }
+    const { app, store } = mount({ personHome: vi.fn().mockResolvedValue(home) })
+    const res = await request(app).get(`/api/workspaces/${W}/departments/home/people/${person}`)
+    expect(res.status).toBe(200)
+    expect(res.body).toEqual(home)
+    expect(res.headers['cache-control']).toBe('no-store')
+    expect(store.personHome).toHaveBeenCalledWith(U, W, person)
+  })
+
+  it('returns the same refusal for an unavailable person or an invalid person ID', async () => {
+    const { app, store } = mount()
+    for (const person of [U, 'invalid']) {
+      const res = await request(app).get(`/api/workspaces/${W}/departments/home/people/${person}`)
+      expect(res).toMatchObject({ status: 404, body: { error: 'not_found' } })
+    }
+    expect(store.personHome).toHaveBeenCalledTimes(1)
   })
 })
