@@ -508,11 +508,11 @@ describe('[COMP:engine/tool-executor] loop detector integration', () => {
     const loopDetector = createLoopDetector({ hardLimit: 3 })
     const executor = createToolExecutor({ tools, context: ctx, loopDetector })
 
-    // 3 distinct inputs — none repeats — so any block must be the
-    // hard-stop branch, not the per-input block branch.
+    // All four distinct calls arrive in one parallel batch.
     executor.addTool('call_1', 'ping', { i: 1 })
     executor.addTool('call_2', 'ping', { i: 2 })
     executor.addTool('call_3', 'ping', { i: 3 })
+    executor.addTool('call_4', 'ping', { i: 4 })
     const results = await drainResults(executor)
     const hardStopped = results.filter(
       (r): r is ContentBlock & { type: 'tool_result' } =>
@@ -521,6 +521,8 @@ describe('[COMP:engine/tool-executor] loop detector integration', () => {
         String(r.content).includes('tool_budget_exhausted'),
     )
     expect(hardStopped.length).toBe(1)
+    expect(hardStopped[0]?.toolUseId).toBe('call_4')
+    expect(results.filter(result => result.type === 'tool_result' && !result.isError)).toHaveLength(3)
     expect(JSON.parse(String(hardStopped[0].content))).toEqual({
       code: 'tool_budget_exhausted',
       retryable: false,

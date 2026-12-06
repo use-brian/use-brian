@@ -37,7 +37,14 @@ import {privateHistoryText} from '../db/session-legacy-history.js'
 import {privateTranscriptText, readPrivateTranscript} from '../db/private-transcript.js'
 import {previousRecentTextBoundary,recentTextSlots,recentTextDigest,selectVerifiedChannelRecentText,selectVerifiedChannelRecentTextWindows,type TelegramTextWindow} from '../db/verified-channel-record.js'
 import {assertScopeEvidenceFitsCeiling,scopeEvidenceFailureOf} from '../context-scope/caller-evidence.js'
-import {isAudienceScopeRestriction} from '../context-scope/delivery-failure.js'
+import { ContextVerificationUnavailableError, isAudienceScopeRestriction } from '../context-scope/delivery-failure.js'
+
+/** The initial routing read failed before classifiers or preflight could run. */
+export class InitialHistoryCaptureInterruptedError extends ContextVerificationUnavailableError {
+  constructor(cause: ContextVerificationUnavailableError) {
+    super(cause.verificationFailure, cause, 'conversation_history_capture')
+  }
+}
 
 /** The swappable readers underneath the owner port. */
 export type TurnHistoryReaders = {

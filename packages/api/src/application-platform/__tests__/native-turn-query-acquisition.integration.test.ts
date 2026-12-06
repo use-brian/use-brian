@@ -55,10 +55,21 @@ describe.sequential('[COMP:api/native-turn-frame] canonical conversation query a
     expect(await annotate(messageIds[2], 'Fictional final topic')).not.toBeNull()
     await f.pool.query(`CREATE FUNCTION ${helper}(action text) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER
       SET search_path=pg_catalog,public,pg_temp AS $fixture$
+      DECLARE selectors jsonb; complete jsonb; projected jsonb;
       BEGIN
         IF action='trace' THEN PERFORM set_config('track_functions','all',true);
         ELSIF action='stats' THEN RETURN coalesce((SELECT jsonb_object_agg(p.oid::regprocedure::text,s.calls)
           FROM pg_stat_xact_user_functions s JOIN pg_proc p ON p.oid=s.funcid),'{}'::jsonb);
+        ELSIF action='compare_selector_receipts' THEN
+          selectors:=jsonb_build_array(
+            jsonb_build_object('type','session_message','through',3,'sessionId','${f.session.id}'),
+            jsonb_build_object('type','session_message_annotation','through',3,'sessionId','${f.session.id}'));
+          -- Both calls seed the same selector graph and zero explicit roots. A SQL
+          -- NULL selects the unprojected evaluator so the test has a reference.
+          complete:=conversation_dag('${f.workspaceId}',NULL,selectors);
+          projected:=conversation_dag('${f.workspaceId}','[]',selectors);
+          RETURN jsonb_build_object('hasEnvelope',(complete->'envelopes') <> '{}'::jsonb,
+            'same',projected=jsonb_build_object('validUntil',complete->'validUntil','envelopes',complete->'envelopes'));
         ELSIF action='hidden' THEN UPDATE session_messages SET sensitivity='confidential' WHERE id='${messageIds[0]}'::uuid;
         ELSIF action='drift' THEN ALTER FUNCTION native_turn_build_query_capture(uuid,uuid,text,integer,text[],jsonb,jsonb,jsonb,jsonb) COST 101;
         ELSE RAISE EXCEPTION 'Unknown fixture action';END IF;
@@ -80,6 +91,11 @@ describe.sequential('[COMP:api/native-turn-frame] canonical conversation query a
     const proof=await sourceProof(client,conversationCaptureSources(actual as any,f.workspaceId))
     expect(proof?.admitted).toBe(true)
   }), 60_000)
+
+  it('returns the same point envelopes, versions, sources and expiry as the complete graph evaluator', async () => frame(async client => {
+    const { rows } = await client.query(`SELECT ${helper}('compare_selector_receipts') AS result`)
+    expect(rows[0].result).toEqual({ hasEnvelope: true, same: true })
+  }))
 
   it('uses one query operation and does not invoke a retired query reader', async () => frame(async client => {
     await client.query(`SELECT ${helper}('trace')`)

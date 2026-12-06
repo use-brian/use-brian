@@ -200,7 +200,7 @@ describe('[COMP:engine/query-loop] Terminal-turn rescue — stopReason says term
       provider, model: 'mock-model', systemPrompt: 'sys', ledger: NOOP_TURN_LEDGER,
       messages: [{ role: 'user', content: 'Review my notes.' }],
       tools: new Map([[name, tool]]), context: { ...baseContext, createPendingQuestion },
-      maxToolCalls: 1, questionResumeEnabled: true,
+      maxToolCalls: 0, questionResumeEnabled: true,
     })) {
       events.push(event)
       collector.observe(event)
@@ -219,6 +219,28 @@ describe('[COMP:engine/query-loop] Terminal-turn rescue — stopReason says term
     expect(events.filter(event => event.type === 'text_delta')).toEqual([{ type: 'text_delta', text: reply }])
     expect(collector.select()).toEqual({ kind: 'text', text: reply })
     expect(events.at(-1)).toMatchObject({ type: 'turn_complete', terminalStop: { code: 'tool_budget_exhausted' } })
+  })
+
+  it('delivers a permitted question on the final tool slot', async () => {
+    const question = 'Which observatory do you mean?'
+    const provider = scriptedProvider([[
+      { type: 'message_start', model: 'mock-model' },
+      { type: 'tool_use_start', id: 'permitted', name: 'askQuestion' },
+      { type: 'tool_use_delta', id: 'permitted', input: JSON.stringify({ question }) },
+      { type: 'tool_use_end', id: 'permitted' },
+      { type: 'message_end', stopReason: 'tool_use', usage: { inputTokens: 1, outputTokens: 1 } },
+    ]])
+    const execute = vi.fn(async () => ({ data: question }))
+    const ask = buildTool({ name: 'askQuestion', description: 'Ask a question', inputSchema: z.object({ question: z.string() }), execute })
+    const events: QueryEvent[] = []
+    for await (const event of queryLoop({ provider, model: 'mock-model', systemPrompt: 'Reservation assistant', ledger: NOOP_TURN_LEDGER,
+      messages: [{ role: 'user', content: 'Book the observatory.' }], tools: new Map([[ask.name, ask]]), context: baseContext, maxToolCalls: 1 })) {
+      events.push(event)
+    }
+    expect(execute).toHaveBeenCalledOnce()
+    expect(events).toContainEqual(expect.objectContaining({ type: 'question', question }))
+    expect(events.at(-1)).toMatchObject({ type: 'turn_complete' })
+    expect(events.at(-1)).not.toHaveProperty('terminalStop')
   })
 })
 
@@ -267,8 +289,8 @@ describe('[COMP:engine/query-loop] Discovery correction limits', () => {
 
   it('delivers a bounded stop when a correction hits the tool budget', async () => {
     const inventedCompletion = 'I read the earlier discussion and finished.'
-    const run = discoveryRun([round(['invalid', invalid]), round(['at-limit', '{}']),
-      textChunks(JSON.stringify({ message: inventedCompletion }))], 2)
+    const run = discoveryRun([round(['invalid', invalid], ['over-limit', '{}']),
+      textChunks(JSON.stringify({ message: inventedCompletion }))], 1)
     await run.outcome
 
     expect(run.execute).not.toHaveBeenCalled()
@@ -342,7 +364,7 @@ describe('[COMP:engine/query-loop] Discovery correction limits', () => {
       textChunks('{"progress":"I could not verify the earlier discussion.","remaining":"This is a work in progress. The earlier decision still needs checking."}')], 3, execute)
     await run.outcome
 
-    expect(execute).toHaveBeenCalledOnce()
+    expect(execute).toHaveBeenCalledTimes(2)
     expect(run.finalizer).toHaveBeenCalledOnce()
     expect(JSON.parse(String(run.finalizer.mock.calls[0][0].messages[0].content))).toMatchObject({
       toolEvidence: [], stopReason: { code: 'tool_budget_exhausted' },

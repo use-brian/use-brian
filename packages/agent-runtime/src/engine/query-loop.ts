@@ -314,6 +314,8 @@ export type DiscoveredQueryContext = Pick<QueryLoopOptions,
   'routineCalendarRead' | 'toolSelection' | 'workerDrainPrompt' | 'planNudgeCap' | 'groundingGate'> & {
     /** The host advanced only the initial tool roster. Full discovery remains available. */
     keepDiscovery?: true
+    /** A paired optional history failure permits only a closing, tool-free response. */
+    answerAfterHistoryInterruption?: true
     context?: Pick<ToolContext, 'activeCapabilities' | 'preferredChannel' | 'workflowProposalReceipt' | 'workerRuntime' | 'researchMode' | 'requestTools'>
   }
 
@@ -321,9 +323,9 @@ export type QueryLoopOptions = {
   /** Original host-bound tools whose execution only prepares this turn. */
   initialPreparationTools?: ReadonlySet<Tool>
   /** Host-only frame handoff. Neither the model nor nested tools can install a frame. */
-  takeDiscoveredContext?: (proof: { failedDuringPreparationOnly: boolean }) => DiscoveredQueryContext | undefined
-  /** Owner-bound, parameterless preparation tool offered on this initial frame.
-   * A missing registry entry may request the same preparation without replaying the rejected call. */
+  takeDiscoveredContext?: (proof: { failedDuringPreparationOnly: boolean; failedHistoryAfterReads: boolean }) => DiscoveredQueryContext | undefined
+  /** Owner-bound preparation tool offered on the initial frame. A missing registry
+   * entry can load the roster with empty arguments without replaying the rejected call. */
   initialToolLoader?: Tool
   /** Complete host output operation, including admission and physical handoff.
    * When supplied, events go to this operation instead of being yielded.
@@ -1007,6 +1009,7 @@ async function* queryLoopCore(
   const terminalEvidence: TerminalEvidenceItem[] = []
   let startedToolCalls = 0
   let preparationOnly = !options.resumeContext
+  let pairedReadsOnly = !options.resumeContext
   let submittedToolCalls = 0
   let refusedDiscoveryCalls = 0
 
@@ -1713,9 +1716,10 @@ async function* queryLoopCore(
     // A call blocked at the cap still has a paired result. Keep that pair
     // for the transcript and let the tool-limit exit deliver the handoff.
     const toolBudgetStoppedTurn = allToolResults.length > 0 && loopDetector.totalToolCalls >= maxToolCalls
-    const askQuestionCalledThisTurn = askQuestionIsSoleTool && !workersStillActive && !toolBudgetStoppedTurn
+    const questionBlockedAtCap = toolBudgetStoppedTurn && toolResultBlocks.some(result => result.isError)
+    const askQuestionCalledThisTurn = askQuestionIsSoleTool && !workersStillActive && !questionBlockedAtCap
     const askQuestionMisusedAsStatus =
-      (askQuestionIsSoleTool && workersStillActive && !toolBudgetStoppedTurn)
+      (askQuestionIsSoleTool && workersStillActive && !questionBlockedAtCap)
       || (
         toolResultBlocks.some((r) => r.name === 'askQuestion')
         && toolResultBlocks.some((r) => r.name !== 'askQuestion')
@@ -2079,14 +2083,26 @@ async function* queryLoopCore(
       }
       context.abortSignal.throwIfAborted()
     }
+    if (options.takeDiscoveredContext && pairedReadsOnly) {
+      const calls = response.content.filter(call => call.type === 'tool_use')
+      const receipts = allToolResults.filter(result => result.type === 'tool_result')
+      pairedReadsOnly = transientToolUseIds.size === 0 && calls.length === toolNames.size && receipts.length === calls.length
+        && rejectedToolInputs.size === 0 && calls.every(call => {
+          const effectiveName = resolvedToolCalls.get(call.id)?.name ?? call.name
+          const result = receipts.find(receipt => receipt.toolUseId === call.id && receipt.name === call.name)
+          return tools.get(effectiveName)?.isReadOnly === true && result !== undefined
+        })
+    }
+    const pairedCalls = startedToolCalls > 0 && startedToolCalls === submittedToolCalls && submittedToolCalls === loopStepIndex
     const discovery = discoveryReceipts?.length ? options.takeDiscoveredContext?.({
-      failedDuringPreparationOnly: preparationOnly && startedToolCalls > 0
-        && startedToolCalls === submittedToolCalls && submittedToolCalls === loopStepIndex
-        && discoveryReceipts.some(receipt => receipt.isError),
+      failedDuringPreparationOnly: preparationOnly && pairedCalls && discoveryReceipts.some(receipt => receipt.isError),
+      failedHistoryAfterReads: pairedReadsOnly && pairedCalls && discoveryReceipts.length === 1
+        && discoveryReceipts[0]!.name === CONVERSATION_CONTEXT_TOOL && discoveryReceipts[0]!.isError === true
+        && !toolExecutor.isPreExecutionFeedback(discoveryReceipts[0]!),
     }) : undefined
     // Invalid and loop-blocked calls never entered discovery. Let the loop
     // deliver correction feedback or finalize an exhausted budget normally.
-    if (discoveryReceipts?.some(receipt => receipt.isError && !toolExecutor.isPreExecutionFeedback(receipt))) {
+    if (!discovery?.answerAfterHistoryInterruption && discoveryReceipts?.some(receipt => receipt.isError && !toolExecutor.isPreExecutionFeedback(receipt))) {
       throw new Error('Conversation context discovery failed.')
     }
     // A provider can likewise stop with end_turn after an independent initial
@@ -2464,10 +2480,10 @@ async function* queryLoopCore(
     if (discovery) {
       context.abortSignal.throwIfAborted()
       initialSession?.abort()
-      const { context: enrichment, keepDiscovery, ...frame } = discovery
+      const { context: enrichment, keepDiscovery, answerAfterHistoryInterruption, ...frame } = discovery
       initialSession = keepDiscovery ? new AbortController() : undefined
       Object.assign(context, enrichment)
-      maxTurns = frame.maxTurns ?? maxTurns
+      maxTurns = answerAfterHistoryInterruption ? turn + 2 : frame.maxTurns ?? maxTurns
       maxToolCalls = frame.maxToolCalls ?? maxToolCalls
       options.outputOwner.setTurnLimit(maxTurns)
       suppressText = frame.suppressIntermediateText ?? suppressText
@@ -2523,6 +2539,9 @@ async function* queryLoopCore(
     }
 
     const failureStopTool = loopDetector.failureStopTool()
+    // A paired, interrupted lookup can consume slot N. Its already admitted
+    // closing frame is tool-free, so allow that single response at the cap.
+    if (discovery?.answerAfterHistoryInterruption && failureStopTool === null) continue
     if (loopDetector.totalToolCalls >= maxToolCalls || failureStopTool !== null) {
       yield {
         type: 'status',

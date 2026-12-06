@@ -88,6 +88,15 @@ function searchPair(sources: LocalSource[], options: Partial<Parameters<typeof c
 }
 
 describe('[COMP:core/tool-search-lazy] descriptor-only local entries', () => {
+  it('withholds an invocation route when search cannot verify the operation schema', async () => {
+    const { search } = searchPair([lazySource(async () => ({ status: 'unavailable' }), {
+      descriptors: [{ name: 'calendarCreateEvent', description: 'Create an event' }],
+    })])
+    const result = await search.execute({ query: 'calendarCreateEvent' }, context())
+    expect(result.data).toContain('could not be verified')
+    expect(result.data).not.toContain('Use mcp_call')
+  })
+
   it('indexes descriptors, builds summaries from them and resolves nothing until a call', async () => {
     const resolve = vi.fn(async () => null)
     const { index, search } = searchPair([lazySource(resolve)])

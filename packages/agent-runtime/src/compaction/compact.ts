@@ -250,6 +250,8 @@ export type CompactionOptions = {
    * so the output becomes episodic-memory rows.
    */
   profile?: CompactionProfile
+  /** A host with durable session and episodic storage can use an index in the boundary. */
+  useEpisodicTopicIndex?: boolean
   /**
    * Channel class for analytics / downstream decisions. Not used by
    * compactConversation itself today but surfaced on the options type so
@@ -260,8 +262,8 @@ export type CompactionOptions = {
 
 /**
  * Compact a conversation. When `profile === 'multi-topic'`, the output
- * is parsed into `episodes` and the boundary message becomes a terse
- * pointer to the episodic store.
+ * is parsed into `episodes`. The boundary includes the sections unless
+ * the host requests an episodic index.
  */
 export async function compactConversation(options: CompactionOptions): Promise<CompactionResult> {
   const sources = [...boundScopeSources(options), ...boundScopeSources(options.messages), ...options.messages.flatMap((message) => [
@@ -269,7 +271,7 @@ export async function compactConversation(options: CompactionOptions): Promise<C
   ])]
   // Pin both the host partition and its exact input/dispatch before any await.
   const stream = options.provider.stream.bind(options.provider)
-  const { model, systemPrompt, assertInputAuthority: check } = options
+  const { model, systemPrompt, useEpisodicTopicIndex, assertInputAuthority: check } = options
   const messages = options.messages.map(message => {
     const copy = bindScopeSources(structuredClone(message), boundScopeSources(message))
     if (Array.isArray(message.content) && Array.isArray(copy.content)) {
@@ -317,12 +319,17 @@ export async function compactConversation(options: CompactionOptions): Promise<C
     episodes = groups ? canonical?.episodes ?? [] : parseMultiTopicOutput(summary)
     if (episodes.length > 0) {
       const displayLabel = (e: EpisodeSection, i: number) => groups ? `Topic ${i + 1}` : e.topicLabel
-      const topics = episodes.map(displayLabel).join(', ')
-      const activeIndex = episodes.findIndex(e => e.active)
-      const activeLabel = activeIndex >= 0 ? displayLabel(episodes[activeIndex], activeIndex) : undefined
-      boundaryText =
-        `[Conversation compacted at ${new Date().toISOString()}. ${tokensBefore} tokens summarized into ` +
-        `${episodes.length} topic(s) in episodic memory: ${topics}.${activeLabel ? ` Active topic: ${activeLabel}.` : ''}]`
+      const header = `[Conversation compacted at ${new Date().toISOString()}. ${tokensBefore} tokens summarized`
+      if (useEpisodicTopicIndex) {
+        const topics = episodes.map(displayLabel).join(', ')
+        const activeIndex = episodes.findIndex(e => e.active)
+        const activeLabel = activeIndex >= 0 ? displayLabel(episodes[activeIndex], activeIndex) : undefined
+        boundaryText = `${header} into ${episodes.length} topic(s) in episodic memory: ${topics}.${activeLabel ? ` Active topic: ${activeLabel}.` : ''}]`
+      } else {
+        const sections = episodes.map((episode, index) =>
+          `## TOPIC: ${displayLabel(episode, index)}${episode.active ? ' [ACTIVE]' : ''}\n${episode.summary}`)
+        boundaryText = `${header}.]\n\n${sections.join('\n\n')}`
+      }
       if (canonical?.unassigned) boundaryText += `\n\n## TOPIC: unassigned\n${canonical.unassigned}`
     } else {
       // Parse failure — fall back to stuffing the raw text in so nothing is lost.

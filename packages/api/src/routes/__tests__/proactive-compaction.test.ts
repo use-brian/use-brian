@@ -388,6 +388,8 @@ describe('[COMP:api/proactive-compaction] canonical native assembly boundaries',
     expect(prompt).toContain('"token":"t0","messageIndexes":[1,2]')
     expect(prompt).toContain('"token":"unassigned","messageIndexes":[0]')
     expect(result.messages[0].content).toContain('Earlier context retained.')
+    expect(result.messages[0].content).toContain('Trip planning.')
+    expect(result.messages[0].content).not.toContain(key)
   })
   it('keeps the lease and source tags without repeating the full proof for pure assembly', async () => {
     const c = native(), result = await runProactiveCompaction(c.params)
@@ -632,11 +634,14 @@ describe('[COMP:api/proactive-compaction] runProactiveCompaction — persistence
       episodicStore,
       workspaceId: 'ws_1',
       chatEpisodeIngestor,
+      profile: 'multi-topic',
+      provider: mockProviderWithSummary('## TOPIC: calibration [ACTIVE]\nThe original instrument was a prism.\nMESSAGE_SPAN: from=100 to=101 turns=1'),
       persistLongTermContext: false,
       persistSessionSummary: audience !== 'shared room',
     })
 
     expect(result.compacted).toBe(true)
+    expect(result.messages[0]).toMatchObject({ role: 'system', content: expect.stringContaining('The original instrument was a prism.') })
     expect(result.episodes).toEqual([])
     expect(memoryStore.getIndexSystem).not.toHaveBeenCalled()
     expect(memoryStore.create).not.toHaveBeenCalled()
@@ -996,6 +1001,8 @@ describe('stable-topic proactive compaction membership', () => {
       ],
     }))
     expect(result.episodes.map(episode => episode.topicLabel)).toEqual([key, legacyKey])
+    expect(result.messages[0].content).toContain('Acorn facts.')
+    expect(result.messages[0].content).toContain('Birch facts.')
   })
 
   it.each(['multi-topic', 'linear'] as const)('keeps legacy behavior without compacted opaque keys (%s)', async profile => {

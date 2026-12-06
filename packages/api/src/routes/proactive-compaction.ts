@@ -705,6 +705,7 @@ export async function runProactiveCompaction(
       compactResult = await guarded(async () => {
         const result = await compactConversation({
           provider, model: compactionModel, messages: compactableForLLM, topicGroups,
+          useEpisodicTopicIndex: persistSessionSummary && persistLongTermContext && !!episodicStore,
           systemPrompt: modelContext?.scopeAccumulator.evidence.sources?.some(source => source.resourceKind === 'private_transcript')
             ? systemPrompt + '\n' + PRIVATE_TRANSCRIPT_INSTRUCTION : systemPrompt,
           profile, channelClass, assertInputAuthority: assertModelInput,

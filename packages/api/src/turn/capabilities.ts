@@ -76,6 +76,21 @@ export type CapabilityDiscoveryRoster = {
   currentCapabilities: () => Promise<readonly string[]>
 }
 
+type RosterAdmission = Pick<CapabilityDiscoveryRoster, 'activeCapabilities' | 'currentCapabilities' | 'discoveryEvidence'>
+
+function retainCatalogAdmission(context: ToolContext, roster: RosterAdmission) {
+  const execution = context.executionContext
+  if (!execution) throw new AuthorityChangedError()
+  if (roster.discoveryEvidence) {
+    const { key, assertCurrent } = roster.discoveryEvidence.capture()
+    retainInitialReadEvidence(execution, `catalog:${key}`, assertCurrent)
+  }
+  const grants = JSON.stringify([...roster.activeCapabilities].sort())
+  retainInitialReadEvidence(execution, `catalog-grants:${grants}`, async () => {
+    if (JSON.stringify([...(await roster.currentCapabilities())].sort()) !== grants) throw new AuthorityChangedError()
+  })
+}
+
 /** Discover metadata while retaining the initial transcript and execution roster.
  * The executable roster and each invocation retain their ordinary admission checks. */
 export function captureCapabilityDiscovery(
@@ -122,18 +137,10 @@ export function captureCapabilityDiscovery(
       context.abortSignal.throwIfAborted()
       await assertCurrent()
       if (result.isError) return result
-      const execution = context.executionContext
-      if (!execution) throw new AuthorityChangedError()
-      if (roster.discoveryEvidence) {
-        const { key, assertCurrent: check } = roster.discoveryEvidence
-        retainInitialReadEvidence(execution, `catalog:${key}`, check)
-      }
-      const grants = JSON.stringify([...roster.activeCapabilities].sort())
-      retainInitialReadEvidence(execution, `catalog-grants:${grants}`, async () => {
-        if (JSON.stringify([...(await roster.currentCapabilities())].sort()) !== grants) throw new AuthorityChangedError()
-      })
-      const loadTools = context.executionContext?.lifecycle.channelType === 'telegram' ? `${CONVERSATION_CONTEXT_TOOL} using need missing_tool and a specific target`
-        : context.requestTools?.has('loadAvailableTools') ? 'loadAvailableTools' : CONVERSATION_CONTEXT_TOOL
+      retainCatalogAdmission(context, roster)
+      const loadTools = context.requestTools?.has('loadAvailableTools') ? 'loadAvailableTools'
+        : context.executionContext?.lifecycle.channelType === 'telegram' ? `${CONVERSATION_CONTEXT_TOOL} using need missing_tool and a specific target`
+          : CONVERSATION_CONTEXT_TOOL
       const status = result.meta?.exactConnectorSearchStatus
       const scope = status === 'connector_unavailable' ? 'Explain that this connector is unavailable for instance-specific lookup in this chat.'
         : status === 'connector_discovery_required' ? `Load the permitted tools once with ${loadTools}, then look up the same connector’s operations.`
@@ -154,6 +161,23 @@ function allowsInitialDirectRead(tool: Tool): boolean {
   return tool.isReadOnly && !tool.hiddenFromModel && !tool.deferredSchemaOnly
     && !missingToolCapability(tool) && !tool.requiresConfirmation
     && !tool.resolveConfirmation && !tool.resolveToolCall
+}
+
+/** Search only through the index the connector composition installed and the
+ * owner adopted. Use the same filtered definitions the next eager frame sees. */
+export function prepareConnectorSearch(expected: Tool | undefined, candidates: ReadonlyMap<string, Tool>, roster: RosterAdmission) {
+  const { activeCapabilities } = roster
+  const tools = filterToolsByCapabilities(new Map(candidates), activeCapabilities)
+  const search = tools.get('mcp_search')
+  if (!search || search !== expected || !search.acceptsToolCatalog || !allowsInitialDirectRead(search) || search.confirmationMode) return undefined
+  return async (query: string, context: ToolContext) => {
+    const result = await search.execute({ query }, {
+      ...context, requestTools: tools, activeCapabilities,
+      admittedToolCatalog: { definitions: admittedToolDefinitions(tools, false), mode: 'eager', loadSchemas() {} },
+    })
+    retainCatalogAdmission(context, roster)
+    return result
+  }
 }
 
 function initialDirectReads(candidates: ReadonlyMap<string, Tool>, names: readonly string[]): Tool[] {

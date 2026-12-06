@@ -203,6 +203,27 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
+  it('identifies three admitted Calendar accounts alongside their distinct callable routes', async () => {
+    const f = fixture()
+    f.instances.find(row => row.id === 'ci-gcal')!.connectedEmail = 'north@example.invalid'
+    f.instances.push(instance({ id: 'other-calendar', provider: 'gcal', label: 'Observatory', connectedEmail: 'south@example.invalid', createdAt: at(3) }))
+    f.instances.push(instance({ id: 'third-calendar', provider: 'gcal', label: 'Planetarium', connectedEmail: 'east@example.invalid', createdAt: at(4) }))
+    const activator: CatalogActivator = async (_plan, selection) => (selection.toolNames ?? []).map(name =>
+      buildTool({ name, description: 'List calendar events.', inputSchema: z.object({ timeMin: z.string() }),
+        isReadOnly: true, execute: async () => ({ data: name }) }))
+    const catalog = await prepareCapabilityCatalog(catalogInput(f, { activator }))
+    const { search } = searchPair(catalog)
+    for (const [id, address] of [['ci-gcal', 'north@example.invalid'], ['other-calendar', 'south@example.invalid'], ['third-calendar', 'east@example.invalid']]) {
+      const descriptor = catalog.descriptors.find(tool => tool.instanceId === id && tool.canonicalName === 'googleCalendarListEvents')!
+      const result = await search.execute({ query: `connector:${id} googleCalendarListEvents`, limit: 1 }, context())
+      expect(result.data).toContain(address)
+      expect(result.data).toContain(`tool="${descriptor.name}"`)
+      expect(result.data).toContain('timeMin')
+      const selected = await search.execute({ query: `googleCalendarListEvents ${address}`, limit: 1 }, context())
+      expect(selected.data).toContain(`tool="${descriptor.name}"`)
+    }
+  })
+
   it('omits archive-only Teams accounts from agent tools after a transfer or a personal grant', async () => {
     const f = fixture()
     const archive = { provider: 'msgraph', config: { msGraphChatOnly: true } }
@@ -280,6 +301,29 @@ describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
       settingsStore: {} as never, policyReader: f.policyReader,
     })).rejects.toBeInstanceOf(CapabilityCatalogUnavailableError)
     expect(f.policyReader).toHaveBeenCalledOnce()
+  })
+
+  it('keeps a searched account current through a health refresh and refuses an account replacement or policy change', async () => {
+    const f = fixture()
+    const row = f.instances.find(item => item.id === 'ci-gcal')!
+    row.connectedEmail = 'north@example.invalid'
+    row.healthStatus = 'unknown'
+    const surface = await composeSurfaceCapabilities('web', {
+      userId: OWNER, assistantId: ASSISTANT, assistantTeamId: WORKSPACE, tools: new Map(),
+      connectorStore: f.stores.connectorStore, assistantConnectorStore: f.stores.assistantConnectorStore as never,
+      connectorInstanceStore: f.stores.connectorInstanceStore as never, connectorGrantStore: f.stores.connectorGrantStore as never,
+      contextScope: { effectiveCompartments: [], effectiveProjectIds: [] }, settingsStore: {} as never,
+      policyReader: f.policyReader, descriptorLifecycle: f.lifecycle,
+    })
+    const witness = surface.discoveryEvidence!.capture()
+    row.updatedAt = at(5)
+    row.healthStatus = 'ok'
+    await expect(witness.assertCurrent()).resolves.toBeUndefined()
+    row.connectedEmail = 'south@example.invalid'
+    await expect(witness.assertCurrent()).rejects.toBeInstanceOf(AuthorityChangedError)
+    row.connectedEmail = 'north@example.invalid'
+    f.policyReader.mockResolvedValue([])
+    await expect(witness.assertCurrent()).rejects.toBeInstanceOf(AuthorityChangedError)
   })
 
   it('activates only the admitted primary mailbox binding and never falls forward to a sibling', async () => {

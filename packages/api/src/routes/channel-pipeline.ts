@@ -3511,7 +3511,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       loadAvailableTools: Boolean(canDiscoverTools && !telegramHistory && !conversationReference),
       loadToolRoster: canDiscoverTools && createConnectorCapabilityRequest && conversationReference !== 'context' ? async () => {
         const roster = await channelToolRoster('execute')
-        return { tools: roster.connectorTools, activeCapabilities: roster.activeCapabilities,
+        return { tools: roster.connectorTools, discoveryEvidence: roster.discoveryEvidence, activeCapabilities: roster.activeCapabilities,
+          currentCapabilities: () => capabilityStore.listActive(assistant.id),
           guidance: [roster.archiveAudience, roster.knowledgeCapturePrompt,
             buildUnavailableCapabilitiesPrompt(roster.unavailableCapabilities, roster.connectorTools, roster.searchableSources)].filter(Boolean).join('\n') }
       } : undefined,

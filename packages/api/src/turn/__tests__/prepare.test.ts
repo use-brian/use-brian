@@ -53,6 +53,12 @@ import { createWorkspaceCustomLlmResolver, type ResolvedWorkspaceCustomLlm, type
 import type { WorkspaceCustomLlmEndpointStore } from '../../db/workspace-custom-llm-endpoints.js'
 import { createWorkerManager } from '@use-brian/core/workers/worker.js'
 import { buildPublicCurrentTurnRead } from '@use-brian/core/tools/base/public-current-turn-read.js'
+import { captureAttendedSessionClassification } from '../../routes/attended-turn-routing.js'
+import { ContextVerificationUnavailableError } from '../../context-scope/delivery-failure.js'
+import * as records from '../../context-scope/conversation-record-admission.js'
+import * as conversations from '../../db/conversation-store.js'
+import type { Session, SessionMessage } from '../../db/sessions.js'
+import { retainInitialReadEvidence } from '../initial-read-authority.js'
 
 const identity = { workspace: '00000000-0000-4000-8000-000000000040', assistant: 'fixture-assistant', user: 'fixture-user', session: 'fixture-run-session' }
 const owners: AssistantTurn[] = [], pending: (() => void)[] = []
@@ -795,6 +801,59 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
         ...(name === 'listExhibits' ? { isError: true } : {}) }] }])
   })
 
+  it('loads and searches the exact admitted connector index in the same model call', async () => {
+    const scripted = capturingProvider(['loadAvailableTools'], undefined, 'tool_use', ['{"query":"list exhibitions"}'])
+    const f = await fixture({ provider: scripted.provider })
+    const execute = vi.fn(async () => ({ data: 'Use the exhibition account with args { date }.' }))
+    const search = buildTool({ ...readToolDefinition('mcp_search', 'search'), acceptsToolCatalog: true, execute })
+    const discover = vi.fn()
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'List the exhibitions.' }],
+      candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: discover,
+      loadToolRoster: async () => ({ tools: new Map([[search.name, search]]), activeCapabilities: new Set<string>(),
+        discoveryEvidence: { search, capture: () => ({ key: 'exhibit', assertCurrent: async () => {} }) }, currentCapabilities: async () => [] }) })
+    await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
+    expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query: 'list exhibitions' }),
+      expect.objectContaining({ admittedToolCatalog: expect.objectContaining({ mode: 'eager' }) }))
+    expect(JSON.stringify(sent(scripted.captured[1]))).toContain('Use the exhibition account with args')
+    expect(discover).not.toHaveBeenCalled()
+  })
+
+  it.each(['account', 'capability'] as const)('refuses the next provider dispatch if the searched %s changes', async change => {
+    const scripted = capturingProvider(['loadAvailableTools', 'writeThing'], undefined, 'tool_use', ['{"query":"list exhibitions"}'])
+    const f = await fixture({ provider: scripted.provider })
+    let current = true
+    const search = buildTool({ ...readToolDefinition('mcp_search', 'catalog'), acceptsToolCatalog: true,
+      async execute() { current = false; return { data: 'Exhibit account data' } } })
+    const execute = vi.fn()
+    const write = buildTool({ ...writeTool(), execute })
+    const capture = () => ({ key: 'fixture-exhibit', assertCurrent: async () => {
+      if (!current && change === 'account') throw new Error('The account was disconnected.')
+    } })
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'Use the exhibition account.' }],
+      candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: vi.fn(),
+      loadToolRoster: async () => ({ tools: new Map<string, Tool>([[search.name, search], [write.name, write]]), activeCapabilities: new Set(['exhibits']),
+        discoveryEvidence: { search, capture }, currentCapabilities: async () => !current && change === 'capability' ? [] : ['exhibits'] }) })
+    await expect(f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })).rejects.toThrow()
+    expect(execute).not.toHaveBeenCalled()
+    expect(JSON.stringify(scripted.captured.flatMap(call => call.sends))).not.toContain('Exhibit account data')
+  })
+
+  it.each(['replaced', 'approval-required'] as const)('does not execute a %s search inside connector preparation', async restriction => {
+    const scripted = capturingProvider(['loadAvailableTools'], undefined, 'tool_use', ['{"query":"list exhibitions"}'])
+    const f = await fixture({ provider: scripted.provider })
+    const execute = vi.fn()
+    const search = buildTool({ ...readToolDefinition('mcp_search', 'catalog'), acceptsToolCatalog: true, execute,
+      requiresConfirmation: restriction === 'approval-required' })
+    const installed = restriction === 'replaced' ? { ...search } : search
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'List the exhibitions.' }],
+      candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: vi.fn(),
+      loadToolRoster: async () => ({ tools: new Map([[installed.name, installed]]), activeCapabilities: new Set<string>(),
+        discoveryEvidence: { search, capture: () => ({ key: 'exhibit', assertCurrent: async () => {} }) }, currentCapabilities: async () => [] }) })
+    await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
+    expect(execute).not.toHaveBeenCalled()
+    expect(JSON.stringify(sent(scripted.captured[1]))).toContain('No authorized connector search')
+  })
+
   it.each(['web', 'channel'] as const)('keeps a later full history request available after a %s connector load', async lane => {
     const scripted = capturingProvider(['loadAvailableTools', 'readChatHistory'])
     const f = await fixture({ lane, provider: scripted.provider })
@@ -845,7 +904,7 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
 
   it.each([
     { reason: 'malformed arguments', args: '{', maxToolCalls: 8, maxTurns: 3 },
-    { reason: 'exhausted tool budget', args: '{}', maxToolCalls: 1, maxTurns: 3 },
+    { reason: 'exhausted tool budget', args: '{}', maxToolCalls: 0, maxTurns: 3 },
     { reason: 'last model round', args: '{}', maxToolCalls: 8, maxTurns: 1 },
   ])('does not prepare after a missing operation with $reason', async ({ args, maxToolCalls, maxTurns }) => {
     const scripted = capturingProvider(['listExhibits'], undefined, 'tool_use', [args])
@@ -1305,4 +1364,79 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     expect(serialized).not.toContain('"sent":true')
     await f.owner.finish('failed'); expect(releaseTurn).toHaveBeenCalledOnce()
   })
+
+  it.each(['optional', 'last-slot', 'after-read', 'read-error', 'after-write', 'required', 'quote', 'project', 'changed-evidence', 'revoked', 'revoked-source', 'stopped', 'unknown-call', 'later-read'] as const)(
+    'continues only an optional interrupted history acquisition with current evidence (%s)', async scenario => {
+      const prior = scenario === 'after-read' || scenario === 'read-error' ? ['publicFixtureReader'] : scenario === 'unknown-call' ? ['unknownFixtureTool']
+        : scenario === 'after-write' ? ['loadAvailableTools', 'writeThing'] : []
+      const need = scenario === 'required' ? 'conversation_wide' : 'referenced_material'
+      const args = JSON.stringify({ need, target: 'the telescope schedule' })
+      const scripted = capturingProvider([...prior, 'readChatHistory'], undefined, 'tool_use', [...prior.map(() => '{}'), args])
+      const scopeAccumulator = new ContextScopeAccumulator()
+      let revoked = false
+      const f = await fixture({ lane: 'channel', provider: scripted.provider, scopeAccumulator,
+        projectIds: scenario === 'project' ? ['fixture-project'] : [], assertCurrent: async () => {
+          if (revoked) throw Object.assign(new Error('Fixture permission changed'), { reason: 'authority_changed' })
+        } })
+      const authority = { execution: f.execution, accumulator: scopeAccumulator }
+      const interruption = new ContextVerificationUnavailableError('statement_timeout', new Error('private database detail'), 'conversation_history_capture')
+      let sourceCurrent = true
+      if (scenario === 'revoked-source') retainInitialReadEvidence(f.execution, 'fixture-recent-text', async () => {
+        if (!sourceCurrent) throw new Error('Earlier source unavailable')
+      })
+      const record = vi.spyOn(records, 'tryReadTurnConversationRecord').mockResolvedValue(null)
+      const capture = vi.spyOn(conversations, 'readAdmittedSessionQuery').mockImplementation(async () => {
+        if (scenario === 'changed-evidence') scopeAccumulator.noteSource(source('new-source'))
+        if (scenario === 'revoked') revoked = true
+        if (scenario === 'revoked-source') sourceCurrent = false
+        if (scenario === 'stopped') abortLocalTurn(identity.session, 'run-token')
+        throw interruption
+      })
+      try {
+        const discover = vi.fn(async () => {
+          if (scenario === 'later-read') throw interruption
+          await captureAttendedSessionClassification({ authority, session: { id: identity.session } as Session,
+            message: { sessionId: identity.session, role: 'user', sequenceNum: 2 } as SessionMessage })
+          throw new Error('Interrupted capture yielded a frame')
+        })
+        const read = scenario === 'read-error' ? buildPublicCurrentTurnRead({ ...readToolDefinition('publicFixtureReader', 'schedule'),
+          execute: async () => ({ isError: true, data: { status: 'schedule_unavailable' } }) }) : publicReadTool('publicFixtureReader', 'admitted schedule')
+        const write = writeTool()
+        const writesBefore = readCalls.filter(value => value === 'write').length
+        await f.owner.prepareRun({ systemPrompt: 'Observatory assistant', messages: [{ role: 'user', content: 'When can I visit?' }],
+          candidateTools: new Map([[read.name, read]]), contextDiscovery: discover,
+          ...(scenario === 'after-write' ? { loadAvailableTools: true,
+            loadToolRoster: async () => ({ tools: new Map([[write.name, write]]), activeCapabilities: new Set<string>() }) } : {}),
+          conversationReference: scenario === 'quote' ? 'message' : undefined,
+          telegramHistory: { source: { kind: 'native', authority }, window: { beforeSequence: 1 }, bindSelection() {} } })
+        const run = f.owner.run({ loop: { ...owned({ ...f.context, scopeAccumulator }), maxTurns: scenario === 'last-slot' ? 1 : 4,
+          ...(scenario === 'last-slot' ? { maxToolCalls: 1 } : {}) }, sink: { kind: 'adapter' } })
+        if (scenario === 'optional' || scenario === 'after-read' || scenario === 'read-error' || scenario === 'last-slot') {
+          await expect(run).resolves.toMatchObject({ finalText: 'Fictional prepared answer.' })
+          expect(scripted.captured).toHaveLength(2)
+          const closing = scripted.captured[1]
+          expect(toolNames(closing)).toEqual([])
+          const receipts = sent(closing).flatMap(message => Array.isArray(message.content) ? message.content : [])
+          expect(receipts).toContainEqual(expect.objectContaining({ type: 'tool_result', name: 'readChatHistory',
+            isError: true, content: expect.stringContaining('history_capture_interrupted') }))
+          if (scenario === 'after-read') expect(receipts).toContainEqual(expect.objectContaining({ name: read.name, content: expect.stringContaining('admitted schedule') }))
+          if (scenario === 'read-error') expect(receipts).toContainEqual(expect.objectContaining({ name: read.name, isError: true, content: expect.stringContaining('schedule_unavailable') }))
+          expect(JSON.stringify(closing)).not.toContain('private database detail')
+        } else {
+          if (scenario === 'stopped') {
+            await expect(run).resolves.toMatchObject({ aborted: true, finalText: null })
+            expect(f.owner.abortKind).toBe('stop')
+          } else await expect(run).rejects.toThrow()
+          expect(scripted.captured).toHaveLength(scenario === 'after-write' ? 2 : 1)
+          if (scenario === 'after-write') {
+            expect(f.owner.toolEffectMayHaveExecuted).toBe(true)
+            expect(readCalls.filter(value => value === 'write')).toHaveLength(writesBefore + 1)
+          }
+        }
+        expect(discover).toHaveBeenCalledOnce()
+      } finally {
+        record.mockRestore()
+        capture.mockRestore()
+      }
+    })
 })

@@ -71,7 +71,8 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
           return { async *send(messages) {
             if (tools.includes('loadAvailableTools')) {
               if (requested.length) { yield* text('Tool preparation unavailable.'); return }
-              yield* invoke(phase === 'new' ? 'loadAvailableTools' : operation, {})
+              if (phase === 'new') yield* invoke('loadAvailableTools', { query: label })
+              else yield* invoke(operation, {})
               return
             }
             const result = messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
@@ -82,7 +83,7 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
               yield* text(answered)
               return
             }
-            if (result?.name === 'mcp_search') {
+            if (result?.name === 'mcp_search' || result?.name === 'loadAvailableTools') {
               const route = result.content.match(/Use mcp_call with server="([^"]+)", tool="(listExhibits)"/)
               if (!route) { yield* text(unavailable); return }
               if (!tools.includes('mcp_call')) throw new Error('The route is missing its dispatcher')
@@ -113,7 +114,7 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
         return String(response.body)
       }
       expect(await ask(session.id, 'How many exhibits are on display in the archive?')).toContain(answered)
-      expect(requested).toEqual(['loadAvailableTools', 'mcp_search', 'mcp_call'])
+      expect(requested).toEqual(['loadAvailableTools', 'mcp_call'])
       expect(discover).toHaveBeenCalled()
       expect(call.mock.calls.map(([target, name, args]) => [target, name, args])).toEqual([[url, operation, {}]])
 

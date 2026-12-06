@@ -116,6 +116,7 @@ export type LocalSource = {
 export type LocalToolDescriptor = {
   name: string
   description: string
+  account?: { label: string; email?: string }
   /** Host-selected instance for discovery. The operation keeps its invocation route. */
   connectorInstanceId?: string
   /** JSON Schema for search display and lazy adapters. Absent: shown once resolved. */
@@ -155,6 +156,7 @@ type IndexedToolBase = {
   /** Connector grouping name — `server` in `mcp_call` invocations. */
   server: string
   connectorInstanceId?: string
+  account?: LocalToolDescriptor['account']
   /** Canonical tool name as the model sees it after a `mcp_search` hit. */
   toolName: string
   description: string
@@ -393,7 +395,8 @@ function lazyLocalEntry(
     inputSchema: descriptor.inputSchema ?? {},
     tool: descriptorPlaceholder(descriptor),
     tokens: tokenize(descriptor.name, descriptor.description),
-    sourceTokens: tokenize(`${server} ${label ?? ''}`, ''),
+    account: descriptor.account,
+    sourceTokens: tokenize(`${server} ${label ?? ''} ${descriptor.account?.label ?? ''} ${descriptor.account?.email ?? ''}`, ''),
     lazy: {
       resolve,
       ...(descriptor.version !== undefined ? { version: descriptor.version } : {}),
@@ -503,6 +506,7 @@ function rankToolEntries<Entry extends IndexedToolBase>(entries: Entry[], query:
   const order = (a: Entry, b: Entry) => a.server.localeCompare(b.server) || a.toolName.localeCompare(b.toolName)
   if (!query.trim()) return [...entries].sort(order)
   if (queryTerms.length === 0) return []
+  const terms = query.toLowerCase().split(/\s+/)
   const scored = entries.map((entry) => {
     let score = 0
     const nameStr = entry.toolName.toLowerCase().replace(/_/g, ' ')
@@ -519,6 +523,7 @@ function rankToolEntries<Entry extends IndexedToolBase>(entries: Entry[], query:
       if (entry.sourceTokens.includes(term)) score += 1
     }
     if (entry.toolName.toLowerCase() === query.trim().toLowerCase()) score += 1_000_000
+    if (entry.account?.email && terms.includes(entry.account.email.toLowerCase())) score += 3
     return { entry, score }
   })
 
@@ -606,11 +611,12 @@ function formatToolResult(entry: SearchEntry, invocationName = entry.toolName): 
 
   const labelText = entry.kind === 'remote' ? entry.displayName : entry.kind === 'local' ? entry.label : undefined
   const label = labelText ? ` (${labelText})` : ''
+  const account = entry.account ? `\n  Account: ${[...new Set([entry.account.label, entry.account.email].filter(Boolean))].join(' / ')}` : ''
   const external = entry.kind === 'remote'
     || entry.kind === 'native'
     || (entry.lazy ? entry.lazy.externalSchema : getMcpInputJsonSchema(entry.tool.inputSchema))
   const externalSchema = external ? `\n  Input JSON Schema: ${JSON.stringify(schema)}` : ''
-  return `[${entry.server}]${label} ${invocationName}: ${entry.description}${schemaStr}${externalSchema}`
+  return `[${entry.server}]${label} ${invocationName}: ${entry.description}${account}${schemaStr}${externalSchema}`
 }
 
 function indexedInvocationRoute(entry: IndexedTool): string {
@@ -865,6 +871,9 @@ export function createMcpSearchTools(params: {
       if (query.trim()) catalog?.loadSchemas(directSchemaNames)
       const formatted = results.map(entry => {
         const name = entry.kind === 'native' ? entry.toolName : directOnly ? directNames.get(entry)! : entry.toolName
+        if (query.trim() && entry.kind === 'local' && entry.lazy && !entry.lazy.schemaKnown) {
+          return `[${entry.server}] ${name}: its parameters could not be verified. Search again before using this operation.`
+        }
         const loading = catalog?.mode === 'native-deferred'
           ? ' If its schema is not already available in the provider, load this exact name with native tool search first.' : ''
         const nativeProxy = !directOnly && nativeNamespaceAvailable && proxy?.resolveToolCall === resolveNativeToolCall

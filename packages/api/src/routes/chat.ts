@@ -7551,7 +7551,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             && classifySession(session).surface === 'chat' && options.connectorStore && options.mcpSettingsStore ? async () => {
               const { preparedConnectorTools, preparedConnectors } = await webConnectorRoster()
               const tools = new Map([...preparedConnectorTools].filter(([name, tool]) => tool !== options.tools.get(name)))
-              return { tools, activeCapabilities, guidance: [preparedConnectors.knowledgeCapturePrompt,
+              return { tools, discoveryEvidence: preparedConnectors.discoveryEvidence, activeCapabilities,
+                currentCapabilities: () => options.capabilityStore.listActive(assistant.id), guidance: [preparedConnectors.knowledgeCapturePrompt,
                 buildUnavailableCapabilitiesPrompt(preparedConnectors.unavailable, tools, preparedConnectors.searchableSources)].filter(Boolean).join('\n') }
             } : undefined,
           initialMailboxCapabilities: !programmatic && options.connectorStore && options.mcpSettingsStore

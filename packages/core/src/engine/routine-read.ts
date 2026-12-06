@@ -299,7 +299,7 @@ export async function* executeRoutineCalendarRead(input:RoutineReadPhaseInput):A
  // JSON escaping can expand one input character to six characters. Reserve
  // the whole executor cap, never a guessed event count, before any read.
  const observationReserve=calls.reduce((total,call)=>total+6*MAX_TOOL_RESULT_TOKENS+estimateStringTokens(JSON.stringify(call))*2+1024,0)
- if(calls.length+input.loopDetector.totalToolCalls>=(options.maxToolCalls??DEFAULT_HARD_LIMIT)){
+ if(calls.length+input.loopDetector.totalToolCalls>(options.maxToolCalls??DEFAULT_HARD_LIMIT)){
   console.debug('[routine-read] execution declined',{reason:'tool_budget',calls:calls.length});return{messages:[],complete:false,records:[],calls:0}
  }
  if(!compositionFits(options,options.messages,observationReserve)){

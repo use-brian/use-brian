@@ -210,6 +210,8 @@ export type AdmittedConnector = {
 
 /** One indexed (or direct) capability. */
 export type CatalogDescriptor = ToolDescriptor & {
+  /** Account identity visible with this admitted instance's invocation route. */
+  account?: LocalToolDescriptor['account']
   /** Canonical tool name before an instance suffix. */
   canonicalName: string
   /** `mcp_search` server identity this descriptor is indexed under. */
@@ -468,6 +470,7 @@ function localDescriptor(descriptor: CatalogDescriptor): LocalToolDescriptor {
     name: descriptor.name,
     description: descriptor.description,
     ...(descriptor.instanceId ? { connectorInstanceId: descriptor.instanceId } : {}),
+    ...(descriptor.account ? { account: descriptor.account } : {}),
     // Static descriptors carry the factory's JSON Schema, so a search hit shows
     // real parameters without activating the family.
     ...(descriptor.inputSchema.schema ? { inputSchema: descriptor.inputSchema.schema } : {}),
@@ -829,6 +832,8 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
       if (!isEnabled(governanceId, connectorId)) return
       const policyServer = row.lane === 'workspace' ? workspaceConnectorPolicyId(connectorId, row.instanceId) : governanceId
       const suffix = primary ? '' : instanceToolSuffix(row.instanceId, row.label)
+      const account = MULTI_INSTANCE_CONNECTOR_IDS.has(connectorId)
+        ? { label: row.label, email: row.connectedEmail ?? undefined } : undefined
       const version = nativeToolVersion(record.version, [row.lane, row.instanceId, row.bindingKey])
       for (const tool of record.tools) {
         const fallback: Policy = tool.requiresConfirmation ? 'ask' : 'allow'
@@ -841,6 +846,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
         }
         const descriptor: CatalogDescriptor = {
           ...tool,
+          account,
           name: `${tool.name}${suffix}`,
           // Mailbox tools name their account on every row, the primary's included.
           description: primary && connectorId !== 'imap' ? tool.description : `[${row.label}] ${tool.description}`,
@@ -1046,7 +1052,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     return resolved.status === 'ready' && resolved.version === tool.version ? resolved.tool : undefined
   }
 
-  const discoverDynamic = (source: DynamicSource) => async (): Promise<LocalToolDescriptor[]> => {
+  const discoverDynamic = async (source: DynamicSource): Promise<LocalToolDescriptor[]> => {
     const result = await activateWithRecords({ sourceKeys: [source.ref.sourceKey] })
     const record = currentRecord(source, result.records)
     if (!record.version) throw new Error(`${source.label}: discovery returned no descriptors`)
@@ -1082,17 +1088,23 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     const known = usable ? dynamicDescriptors(source, source.record.tools) : []
     descriptors.push(...known)
     if (usable && known.length === 0) continue
-    sources.push({
+    const indexed: LocalSource = {
       kind: 'local', serverName: source.serverName, label: source.label, tools: [],
       descriptors: known.map(localDescriptor),
       resolve: resolveDynamic(source),
       ...(usable ? {} : {
-        discover: discoverDynamic(source),
+        async discover() {
+          const found = await discoverDynamic(source)
+          indexed.descriptors = found
+          delete indexed.discover
+          return found
+        },
         summary: source.record.availability === 'unavailable'
           ? `${source.label}: unavailable at the last check; search for "${source.label}" to retry`
           : `${source.label}: tools not loaded yet; search for "${source.label}" to load them`,
       }),
-    })
+    }
+    sources.push(indexed)
   }
 
   // Pinned callee: keep only the requested canonical or legacy names.
