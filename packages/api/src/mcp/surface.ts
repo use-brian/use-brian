@@ -68,7 +68,7 @@ import type { KnowledgeCaptureRuleStore } from '../knowledge/capture-rules.js'
 import type { ActorIdentity } from './auth-headers.js'
 import {
   CapabilityActivationUnavailableError, prepareWorkspaceArchiveProjection, restrictSources, surfaceProfile,
-  type CapabilitySurface, type CatalogActionGrantReader, type CatalogPolicyReader, type SurfaceProfile, type WorkspaceChatArchiveGrant,
+  type CapabilitySurface, type CatalogPolicyReader, type SurfaceProfile, type WorkspaceChatArchiveGrant,
 } from './catalog.js'
 import { dynamicCapabilityFamilies, prepareComposedCatalog, type ComposedCatalog } from './composition.js'
 import type { DescriptorLifecycle } from './descriptors.js'
@@ -116,8 +116,6 @@ export type SurfaceCapabilityOptions = {
   assistantTeamId?: string | null
   /** Connector-action audit (hosted): Gmail/Calendar writes emit a `connector_action` Episode. */
   connectorActionAudit?: ConnectorActionAudit
-  /** Per-assistant capability grants; absent means no grant visibility filter (legacy call sites). */
-  assistantConnectorGrantsStore?: import('../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore
   /** Primary email domain of the workspace (Calendar audit audience). */
   workspaceDomain?: string | null
   /** Built-ins as direct tools instead of folded behind the search pair (narrows the profile). */
@@ -158,7 +156,6 @@ export type SurfaceCapabilityOptions = {
   routineCalendarRead?: boolean
   /** Test seams for the catalog's bulk reads and descriptor lifecycle. */
   policyReader?: CatalogPolicyReader
-  actionGrantReader?: CatalogActionGrantReader | null
   descriptorLifecycle?: DescriptorLifecycle
 }
 
@@ -231,9 +228,6 @@ export function prepareSurfaceCatalog(surface: CapabilitySurface, options: Surfa
   return prepareComposedCatalog({
     ...surfaceCatalogAccess(surface, options),
     onlyNativeConnector,
-    // No grants store wired (legacy call sites, tests) ⇒ no grant visibility filter, as before.
-    actionGrantReader: options.actionGrantReader !== undefined ? options.actionGrantReader
-      : options.assistantConnectorGrantsStore ? undefined : null,
     ...((!onlyNativeConnector || onlyNativeConnector === 'knowledge') && options.knowledgeStore ? { knowledge: {
       store: options.knowledgeStore,
       repoWriter: options.knowledgeRepoWriter,
@@ -251,7 +245,6 @@ export function prepareSurfaceCatalog(surface: CapabilitySurface, options: Surfa
         connectorGrantStore: options.connectorGrantStore,
         connectorInstanceStore: options.connectorInstanceStore,
         workspaceToolPolicyStore: options.workspaceToolPolicyStore,
-        assistantConnectorGrantsStore: options.assistantConnectorGrantsStore,
         gdriveFilesStore: options.gdriveFilesStore,
         knowledgeStore: options.knowledgeStore,
         knowledgeRepoWriter: options.knowledgeRepoWriter,

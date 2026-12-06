@@ -349,7 +349,7 @@ async function nativeFixture(provider:'gmail'|'imap'|'agentmail'='gmail') {
   await pool.query("INSERT INTO assistants(id,workspace_id,owner_user_id,name,kind) VALUES($1,$2,$3,'Fixture assistant','primary')",[assistantId,f.workspaceId,f.userId])
   for(const capability of ['crm','home_app:crm:read','home_app:crm:write']) await pool.query(`INSERT INTO assistant_capabilities(assistant_id,capability,granted_by_user_id) VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,[assistantId,capability,f.userId])
   const governance=provider==='gmail'?provider:`${provider}:${f.connectorInstanceId}`
-  await pool.query('INSERT INTO assistant_connector_grants(assistant_id,connector_id,allowed_actions,granted_by_user_id) VALUES($1,$2,$3,$4)',[assistantId,governance,[`${provider}SendMessage`],f.userId])
+  await pool.query("INSERT INTO workspace_tool_policy(workspace_id,server_name,tool_name,policy) VALUES($1,$2,$3,'allow')",[f.workspaceId,governance,`${provider}SendMessage`])
   if(provider==='agentmail') {
     const channelId=randomUUID()
     await pool.query("INSERT INTO channels(id,workspace_id,channel_type,display_name) VALUES($1,$2,'email','Fixture mailbox')",[channelId,f.workspaceId])
@@ -431,14 +431,13 @@ describe('[COMP:crm/delivery-policy] Native dispatch authority at the real provi
     expect(await deliveries.send(f.nativeContext,f.command)).toMatchObject({receipt:{status:'sent'}})
     expect(send).toHaveBeenCalledTimes(1)
   })
-  it.each(['capability','action','setting','membership','exposure','policy','context'] as const)('refuses changed %s authority before any provider preparation',async changed=>{
+  it.each(['capability','setting','membership','exposure','policy','context'] as const)('refuses changed %s authority before any provider preparation',async changed=>{
     const f=await nativeFixture(),prepare=vi.fn(production),{deliveries}=make(prepare)
     if(changed==='capability') await pool.query("UPDATE assistant_capabilities SET revoked_at=now() WHERE assistant_id=$1 AND capability='home_app:crm:write'",[f.assistantId])
-    if(changed==='action') await pool.query("UPDATE assistant_connector_grants SET allowed_actions='{}' WHERE assistant_id=$1",[f.assistantId])
     if(changed==='setting') await pool.query('INSERT INTO assistant_connector_settings(assistant_id,connector_id,enabled) VALUES($1,$2,false)',[f.assistantId,`gmail:${f.connectorInstanceId}`])
     if(changed==='membership') await pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2',[f.workspaceId,f.userId])
     if(changed==='exposure') await pool.query("UPDATE connector_instance SET scope='user',workspace_id=NULL,user_id=$2 WHERE id=$1",[f.connectorInstanceId,f.userId])
-    if(changed==='policy') await pool.query("INSERT INTO workspace_tool_policy(workspace_id,server_name,tool_name,policy) VALUES($1,'gmail','gmailSendMessage','block')",[f.workspaceId])
+    if(changed==='policy') await pool.query("UPDATE workspace_tool_policy SET policy='block' WHERE workspace_id=$1 AND server_name='gmail' AND tool_name='gmailSendMessage'",[f.workspaceId])
     if(changed==='context') {
       const team=await createDbWorkspaceGroupStore().createTeam(f.userId,f.workspaceId,{name:'Restricted delivery fixture',key:'restricted-delivery-fixture'})
       await pool.query('UPDATE connector_instance SET compartments=$2 WHERE id=$1',[f.connectorInstanceId,[team.compartmentKey!]])
@@ -447,11 +446,11 @@ describe('[COMP:crm/delivery-policy] Native dispatch authority at the real provi
     await expect(deliveries.send(f.nativeContext,f.command)).rejects.toMatchObject({code:'not_authorized'})
     expect(prepare).not.toHaveBeenCalled()
   })
-  it('rechecks mailbox action grants after a durable claim and preparation',async()=>{
+  it('rechecks the mailbox policy after a durable claim and preparation',async()=>{
     const f=await nativeFixture(),send=transport()
     const prepare:PrepareCrmDelivery=async(admission,command)=>{
       const ready=await production(admission,command)
-      await pool.query("UPDATE assistant_connector_grants SET allowed_actions='{}' WHERE assistant_id=$1",[f.assistantId])
+      await pool.query("UPDATE workspace_tool_policy SET policy='ask' WHERE workspace_id=$1",[f.workspaceId])
       return ready
     }
     const {deliveries}=make(prepare)
@@ -459,27 +458,27 @@ describe('[COMP:crm/delivery-policy] Native dispatch authority at the real provi
     expect(send).not.toHaveBeenCalled()
     expect(await deliveries.get(f.nativeContext,f.command.deliveryId)).toMatchObject({status:'blocked'})
   })
-  it('does not override an explicit account denial with a primary Gmail grant',async()=>{
+  it('honors the exact mailbox policy independently of the primary Gmail account',async()=>{
     const f=await nativeFixture(),extra=randomUUID()
     await pool.query(`INSERT INTO connector_instance(id,scope,workspace_id,provider,label,connected,connected_email,credentials,created_at)
       SELECT $2,scope,workspace_id,provider,'Extra mailbox',connected,'extra@example.com',credentials,created_at+interval '1 hour' FROM connector_instance WHERE id=$1`,[f.connectorInstanceId,extra])
     await f.run({kind:'save_managed_mailbox_policy',connectorInstanceId:extra,providerKey:'outreach_extra',expectedVersion:0,confirmed:true,managed:true,purposeKeys:['updates']})
-    await pool.query("INSERT INTO assistant_connector_grants(assistant_id,connector_id,allowed_actions,granted_by_user_id) VALUES($1,$2,'{}',$3)",[f.assistantId,`gmail:${extra}`,f.userId])
+    await pool.query("INSERT INTO workspace_tool_policy(workspace_id,server_name,tool_name,policy) VALUES($1,$2,'gmailSendMessage','block')",[f.workspaceId,`gmail:${extra}`])
     const prepare=vi.fn(production),{deliveries}=make(prepare)
     await expect(deliveries.send(f.nativeContext,{...f.command,connectorInstanceId:extra})).rejects.toMatchObject({code:'not_authorized'})
     expect(prepare).not.toHaveBeenCalled()
-    await pool.query('INSERT INTO assistant_connector_grants(assistant_id,connector_id,allowed_actions,granted_by_user_id) VALUES($1,$2,$3,$4) ON CONFLICT(assistant_id,connector_id) DO UPDATE SET allowed_actions=EXCLUDED.allowed_actions',[f.assistantId,`gmail:${extra}`,['gmailSendMessage'],f.userId])
+    await pool.query("UPDATE workspace_tool_policy SET policy='allow' WHERE workspace_id=$1 AND server_name=$2",[f.workspaceId,`gmail:${extra}`])
     const send=transport()
     expect(await deliveries.send(f.nativeContext,{...f.command,connectorInstanceId:extra})).toMatchObject({receipt:{status:'sent'}})
     expect(send).toHaveBeenCalledTimes(1)
   })
-  it('requires the current AgentMail channel handler even with an exact send grant',async()=>{
+  it('requires the current AgentMail channel handler when the inbox policy allows sending',async()=>{
     const f=await nativeFixture('agentmail'),prepare=vi.fn(production),{deliveries}=make(prepare)
     await pool.query('DELETE FROM channel_assistants WHERE assistant_id=$1',[f.assistantId])
     await expect(deliveries.send(f.nativeContext,f.command)).rejects.toMatchObject({code:'not_authorized'})
     expect(prepare).not.toHaveBeenCalled()
   })
-  it('refuses a revoked AgentMail channel even if its handler and send grant remain',async()=>{
+  it('refuses a revoked AgentMail channel even if its handler and Allow policy remain',async()=>{
     const f=await nativeFixture('agentmail'),prepare=vi.fn(production),{deliveries}=make(prepare)
     await pool.query("UPDATE channels SET status='revoked' WHERE workspace_id=$1",[f.workspaceId])
     await expect(deliveries.send(f.nativeContext,f.command)).rejects.toMatchObject({code:'not_authorized'})

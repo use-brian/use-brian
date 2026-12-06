@@ -158,8 +158,7 @@ describe('[COMP:shared/connector-registry] Official connector registry', () => {
       // D1 — Graph publishes no application permission for sending, so every
       // Graph write is attributed to a human rather than to the assistant.
       // Sending stays on the Teams bot and NO write tool may ever be added
-      // here. `classification` is load-bearing: a write misclassified as
-      // `read` ships past gateToolsOnActionGrants ungated.
+      // here. The registry and tool factory must both remain read-only.
       // See docs/architecture/integrations/msgraph.md §1.
       const tools = OFFICIAL_CONNECTOR_TOOLS.msgraph ?? []
       expect(tools).toHaveLength(MSGRAPH_TOOLS.length)

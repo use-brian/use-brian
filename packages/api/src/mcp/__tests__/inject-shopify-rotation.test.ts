@@ -78,7 +78,7 @@ describe('[COMP:api/mcp-surface] Approved Shopify image attachment', () => {
       connectorInstanceStore: { listByWorkspaceSystem: async () => [connecting], getSystem: async () => connecting,
         refreshShopifyCredentialsSystem: async () => credentials, markHealth: async () => {} } as never,
       settingsStore: new Proxy({}, { get: (_target, key) => vi.fn().mockResolvedValue(key === 'getPolicies' ? [] : undefined) }) as never,
-      filesApi: { readBytes, writeBytes } as never, readCachedFile, policyReader: async () => [], actionGrantReader: null,
+      filesApi: { readBytes, writeBytes } as never, readCachedFile, policyReader: async () => [],
     })
     expect([...tools.keys()]).toEqual(['shopifyAddProductImage'])
     const outcome = await resolveResumeOutcomeNote(tools, { approvalId: 'approval', approvalKind: 'tool_invocation',

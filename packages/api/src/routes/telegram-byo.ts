@@ -158,6 +158,7 @@ type TelegramByoRouteOptions = {
   provider: LLMProvider
   configuredProviders?: import('@use-brian/shared/model-registry').ProviderAvailability
   resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
+  createTurnConnectorAudit?: import('../connector-action-port.js').CreateTurnConnectorAudit
   /** Live watch feed (live-work.md §5.2) — threaded by hand at every mount; see ChannelPipelineParams. */
   publishSessionEvent?: import('../session-event-port.js').PublishSessionEvent
   systemPrompt: string
@@ -1683,6 +1684,7 @@ type ProcessMessageParams = {
   provider: LLMProvider
   configuredProviders?: import('@use-brian/shared/model-registry').ProviderAvailability
   resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
+  createTurnConnectorAudit?: import('../connector-action-port.js').CreateTurnConnectorAudit
   /** Live watch feed (live-work.md §5.2) — threaded by hand at every mount; see ChannelPipelineParams. */
   publishSessionEvent?: import('../session-event-port.js').PublishSessionEvent
   systemPrompt: string
@@ -2480,6 +2482,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     provider: params.provider,
     configuredProviders: params.configuredProviders,
     resolveWorkspaceCustomLlm: params.resolveWorkspaceCustomLlm,
+    createTurnConnectorAudit: params.createTurnConnectorAudit,
     publishSessionEvent: params.publishSessionEvent,
     systemPrompt: params.systemPrompt,
     tools: params.tools,

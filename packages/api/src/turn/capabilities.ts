@@ -76,7 +76,7 @@ export type CapabilityDiscoveryRoster = {
 }
 
 /** Discover metadata while retaining the initial transcript and execution roster.
- * Loading and invoking an operation still requires the ordinary full admission. */
+ * The executable roster and each invocation retain their ordinary admission checks. */
 export function captureCapabilityDiscovery(
   getRoster: (context: ToolContext) => Promise<CapabilityDiscoveryRoster>,
   assertCurrent: () => Promise<void>,
@@ -96,7 +96,7 @@ export function captureCapabilityDiscovery(
       } catch (error) {
         context.abortSignal.throwIfAborted()
         if (!(error instanceof CapabilityCatalogUnavailableError)) throw error
-        return { isError: true, data: 'The tool catalog could not be verified. Access is unverified. Try full discovery or check again later.' }
+        return { isError: true, data: 'The tool catalog could not be verified. Access is unverified. Load the permitted tools or check again later.' }
       }
       context.abortSignal.throwIfAborted()
       await assertCurrent()
@@ -132,8 +132,9 @@ export function captureCapabilityDiscovery(
         matches: result.data,
         ...(roster.archiveAudience ? { audience: roster.archiveAudience } : {}),
         ...(roster.unavailable.length || search && !canSearchIndex ? { coverage: 'Results include the operations listed here. Other operations may be outside the current permissions.' } : {}),
-        scope: `Each listed operation is available to request here. If the user asks what they can do in this chat, answer with the matching operation in everyday language. No records have been read. If there is no match, try other keywords. To use a matching operation, load the permitted tools with ${CONVERSATION_CONTEXT_TOOL}`
-          + (context.executionContext?.lifecycle.channelType === 'telegram' ? ' using need missing_tool and a specific target' : '')
+        scope: `Each listed operation is available to request here. If the user asks what they can do in this chat, answer with the matching operation in everyday language. No records have been read. If there is no match, try other keywords. To use a matching operation, load the permitted tools with `
+          + (context.executionContext?.lifecycle.channelType === 'telegram' ? `${CONVERSATION_CONTEXT_TOOL} using need missing_tool and a specific target`
+            : context.requestTools?.has('loadAvailableTools') ? 'loadAvailableTools' : CONVERSATION_CONTEXT_TOOL)
           + ', then use the operation.',
       } }
     },
@@ -244,7 +245,6 @@ export function surfaceOptionsFromRoute(params: ApplyMcpInjectionParams): Surfac
     workspaceToolPolicyStore: stores.workspaceToolPolicyStore,
     assistantTeamId: params.assistant.workspaceId ?? null,
     connectorActionAudit: params.connectorActionAudit,
-    assistantConnectorGrantsStore: stores.assistantConnectorGrantsStore,
     workspaceDomain: params.workspaceDomain,
     engineHooks: params.engineHooks,
     actorIdentity: params.actorIdentity,

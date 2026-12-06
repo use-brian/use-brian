@@ -44,12 +44,12 @@ export type PreparedCrmDelivery = {
 export type PrepareCrmDelivery=(admission:CrmMailAdmission,command:SendCrmMessageCommand)=>Promise<PreparedCrmDelivery>
 const unavailable=(reason:string)=>new CrmOperationsError('conflict','CRM delivery requires review.',{reason})
 
-function mailScope(context:CrmOperationsContext,connectorInstanceId:string):CrmMailContext {
+function mailScope(context:CrmOperationsContext,connectorInstanceId:string,requestHash:string):CrmMailContext {
   if(context.actor.kind==='user') return {userId:context.actor.userId,workspaceId:context.workspaceId,connectorInstanceId}
   if(context.actor.kind==='integration_key' && context.authority.integration?.credentialId===context.actor.credentialId) {
     return {workspaceId:context.workspaceId,connectorInstanceId,integration:context.authority.integration}
   }
-  if(context.authority.nativeDelivery) return {workspaceId:context.workspaceId,connectorInstanceId,native:{actor:context.actor,ceiling:context.authority.nativeDelivery}}
+  if(context.authority.nativeDelivery) return {workspaceId:context.workspaceId,connectorInstanceId,requestHash,native:{actor:context.actor,ceiling:context.authority.nativeDelivery}}
   throw new CrmOperationsError('not_authorized','CRM delivery requires authenticated sending authority.')
 }
 async function transaction<T>(fn:(client:PoolClient)=>Promise<T>):Promise<T> {
@@ -118,7 +118,7 @@ export function createCrmDeliveryService(prepare:PrepareCrmDelivery):CrmDelivery
       for(const attachment of command.attachments) Object.freeze(attachment)
       for(const list of [command.to,command.cc,command.bcc,command.attachments]) Object.freeze(list)
       Object.freeze(command)
-      const scope=mailScope(context,command.connectorInstanceId), hash=crmOperationsSha256(command), actor=actorAuditIdentity(context.actor)
+      const hash=crmOperationsSha256(command), scope=mailScope(context,command.connectorInstanceId,hash), actor=actorAuditIdentity(context.actor)
       const replay=await transaction(async client=>{
         await authorize(client,context,'crm.delivery.dispatch')
         const row=await readRow(client,context.workspaceId,command.deliveryId)

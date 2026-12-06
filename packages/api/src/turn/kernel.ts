@@ -282,9 +282,9 @@ export function openTurnSqlScope(): TurnSqlScope {
 }
 
 /** Values only the original owner's `prepareRun` supplies to its run. */
-const PREPARED_RUN_KEYS = ['systemPrompt', 'runtimeSystemContext', 'messages', 'tools', 'maxTokens', 'inputTokenLimit', 'takeDiscoveredContext', 'initialToolLoader'] as const
+const PREPARED_RUN_KEYS = ['systemPrompt', 'runtimeSystemContext', 'messages', 'tools', 'maxTokens', 'inputTokenLimit', 'takeDiscoveredContext', 'initialToolLoader', 'initialPreparationTools'] as const
 
-/** The original tool attempted only the first-round history discovery. */
+/** The turn attempted only owner-bound history and capability preparation. */
 export class PreActionConversationHistoryUnavailableError extends Error {
   constructor(cause: ConversationHistoryUnavailableError | ContextVerificationUnavailableError) {
     super('Conversation history could not be verified before action execution.', { cause })
@@ -520,6 +520,7 @@ class AssistantTurnOwner {
     return (this.runPreparationStarted || this.ran) && !this.discovering
   }
   private takeDiscoveredContext: QueryLoopOptions['takeDiscoveredContext']
+  private initialPreparationTools?: Set<Tool>
   private initialToolLoader?: Tool
   private runPreparationStarted = false
   private preparedRun: PreparedTurnRun | undefined
@@ -534,7 +535,7 @@ class AssistantTurnOwner {
     const preparation = this.modelPreparation
     const discover = input.contextDiscovery
     const loadAvailableTools = input.loadAvailableTools === true
-    if (loadAvailableTools && (!discover || preparation.lane !== 'web')) throw capabilityProfileChanged()
+    if ((loadAvailableTools || input.loadToolRoster) && (!discover || (preparation.lane !== 'web' && preparation.lane !== 'channel'))) throw capabilityProfileChanged()
     const capabilityDiscovery = input.capabilityDiscovery
     if (capabilityDiscovery && (!discover || preparation.lane !== 'channel')) throw capabilityProfileChanged()
     const telegramHistory = input.telegramHistory && {
@@ -559,6 +560,7 @@ class AssistantTurnOwner {
     let initial = input
     const deferredReadNames: string[] = []
     let referencedRun: PreparedTurnRun | undefined
+    let preparationTools: Tool[] = []
     let initialToolLoader: Tool | undefined
     if (discover) {
       if (input.messages.length !== 1 || input.messages[0]?.role !== 'user') {
@@ -604,9 +606,9 @@ class AssistantTurnOwner {
       const attachmentGuidance = currentPdfDeferred ? `${attachmentLimit} With need attachment, use attachmentSource: current for the PDF in this message and attachmentSource: previous for an earlier file.` : attachmentLimit
       const discoveryInput = telegramHistory ? telegramHistoryInput(
         paged && recentPages ? cursor => recentPages.has(cursor) : undefined, currentPdfDeferred) : z.object({}).strict()
-      this.takeDiscoveredContext = ({ firstAndOnlyCallFailed }) => {
+      this.takeDiscoveredContext = ({ failedDuringPreparationOnly }) => {
         const error = failure?.error
-        if (lane === 'channel' && firstAndOnlyCallFailed && (error instanceof ConversationHistoryUnavailableError
+        if (lane === 'channel' && failedDuringPreparationOnly && !this.toolEffectMayHaveExecuted && (error instanceof ConversationHistoryUnavailableError
           || isContextVerificationReadFailure(error) && error.verificationPhase === 'conversation_history_capture')) {
           throw new PreActionConversationHistoryUnavailableError(error)
         }
@@ -681,17 +683,61 @@ class AssistantTurnOwner {
           return readPage(cursor, this.params.abortController.signal)
         })
       }
+      const loadToolRoster = preparation.projectBound ? undefined : input.loadToolRoster
+      let loadedTools: Promise<void> | undefined
+      let quotePending = input.conversationReference === 'message'
+      const loadTools = loadToolRoster && (async (context: ToolContext) => {
+        const signal = context.abortSignal
+        signal.throwIfAborted()
+        preparation.assertLoopContext(context)
+        if (context.scopeAccumulator !== this.retainedPreparationAccumulator) throw new AuthorityChangedError()
+        // A full frame requested in the same tool batch wins in either order.
+        loadedTools ??= loading ?? this.frame('preparation', async () => {
+          this.discovering = true
+          try {
+            const current = this.preparedRun!
+            const roster = await loadToolRoster()
+            signal.throwIfAborted()
+            preparation.assertLoopContext(context)
+            const run = await preparation.captureRun({
+              systemPrompt: current.systemPrompt, messages: current.messages,
+              candidateTools: roster.tools,
+              trustedContributions: [{ name: 'runtime', content: current.runtimeSystemContext },
+                ...(roster.guidance ? [{ name: 'tools', content: roster.guidance }] : [])],
+            }, model, this.retainedPreparationAccumulator)()
+            signal.throwIfAborted()
+            preparation.assertLoopContext(context)
+            const readers = preparation.captureWorkerReaders(roster.tools)
+            const tools = new Map([...current.tools].filter(([name]) => name !== 'loadAvailableTools' && !roster.tools.has(name)))
+            for (const [name, tool] of run.tools) tools.set(name, tool)
+            referencedRun = undefined
+            this.preparedRun = { ...run, tools }
+            ready = { provider: model.provider, model: servedTurnModel(model), systemPrompt: run.systemPrompt,
+              runtimeSystemContext: run.runtimeSystemContext, messages: run.messages, tools, keepDiscovery: true,
+              context: { requestTools: readers, activeCapabilities: new Set(roster.activeCapabilities) } }
+          } catch (error) {
+            failure = { error }
+            throw error
+          } finally { this.discovering = false }
+        })
+        await loadedTools
+        signal.throwIfAborted()
+        return { data: 'Connected tools are loaded. Search for the operation and use its returned invocation route.'
+          + (telegramHistory ? ' If a required Brian tool is still missing after searching, request missing_tool again for its additional context.' : ''),
+          meta: { recoveryPreparationOnly: true } }
+      })
       const discoveryTool: Tool = {
         name: CONVERSATION_CONTEXT_TOOL,
         description: telegramHistory
           ? `Read retained conversation text and the available quoted message, or prepare specific additional material required for the task.${pastAttachmentUnavailable ? ` ${attachmentGuidance}` : ''}${paged ? ` ${CONTINUE_TELEGRAM_TEXT}` : ''} Use available lookup tools for public links in the returned text.`
-          : 'Load permitted conversation history, referenced material, and additional tools. Use when the current request depends on earlier work or needs a tool that is not already available.',
+          : 'Load permitted conversation history, referenced material, and native tools that need additional context. Use when the request depends on earlier work. For a missing connected service, use loadAvailableTools when offered.',
         inputSchema: discoveryInput,
         isReadOnly: true, isConcurrencySafe: false, requiresConfirmation: false,
         timeoutMs: NO_TOOL_TIMEOUT,
         execute: async (input, toolContext) => {
           const signal = toolContext.abortSignal
           signal.throwIfAborted()
+          if (loadTools && !loading && !loadedTools && !quotePending && input.kind === 'expand' && input.need === 'missing_tool') return loadTools(toolContext)
           if (pastAttachmentUnavailable && input.kind === 'expand' && input.need === 'attachment' && input.attachmentSource !== 'current') {
             return { data: { status: 'unavailable', reason: 'attachment_not_retained', detail: attachmentLimit } }
           }
@@ -705,6 +751,7 @@ class AssistantTurnOwner {
             assertBound()
             const quote = selection.quote ? { quote: selection.quote } : undefined
             if (!selection.available) return { data: { messages: [], ...quote, scope: 'Retained conversation history is unavailable in this chat.' } }
+            if (selection.verifiedReference) quotePending = false
             if (selection.verifiedReference && referencedRun && !loading) {
               const run = referencedRun
               referencedRun = undefined
@@ -794,12 +841,12 @@ class AssistantTurnOwner {
         finally { this.inspectingCapabilities = undefined }
       }, preparation.assertCurrent, preparation.tools)
       if (loadAvailableTools) {
-        initialToolLoader = { ...discoveryTool, name: 'loadAvailableTools',
+        initialToolLoader = { ...discoveryTool, name: 'loadAvailableTools', inputSchema: z.object({}).strict(),
+          ...(loadTools ? { execute: (_input, context) => loadTools(context) } : {}),
           description: 'Load the tools this user and assistant can use for this request. Use this when data or actions in a connected service require an operation missing from the current tool list. Then search the available tools and use the exact invocation route returned.' }
       }
-      const ownerTools = [discoveryTool,
-        ...(initialToolLoader ? [initialToolLoader] : []),
-        ...(capabilityTool ? [capabilityTool] : []),
+      preparationTools = [discoveryTool, ...(initialToolLoader ? [initialToolLoader] : []), ...(capabilityTool ? [capabilityTool] : [])]
+      const ownerTools = [...preparationTools,
         ...(chatArchive && !input.conversationReference && lane === 'channel' ? captureInitialChatArchiveTools(input.candidateTools, preparation.assertCurrent, chatArchive) : []),
         ...(mailbox ? captureInitialMailboxTools(lane, mailbox, preparation.assertCurrent) : []),
         ...(knowledge && lane !== 'public' ? [captureInitialKnowledgeSearch(lane, knowledge, preparation.assertCurrent)] : [])]
@@ -824,19 +871,20 @@ class AssistantTurnOwner {
       initial = { ...input, candidateTools: tools,
         trustedContributions: [...input.trustedContributions ?? [], { name: 'context_discovery',
           content: [
-            `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL} when the messages already supplied do not resolve a reference, when more conversation history or referenced material is needed, or when a required tool is not already available.`,
+            `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL} when the messages already supplied do not resolve a reference or you need more conversation history, referenced material or a native tool.`,
             telegramHistory ? TELEGRAM_CONTEXT_NEEDS : '',
             telegramHistory ? attachmentGuidance : '',
             paged ? CONTINUE_TELEGRAM_TEXT : '',
             referenceHint,
             browserDiscoveryHint,
-            initialToolLoader ? `When a request needs connected records and the relevant tool is missing, call ${initialToolLoader.name}. Earlier dialogue may identify a source or operation. Check the current turn’s access and use the invocation route supplied by tool search.` : '',
+            initialToolLoader ? `When ${initialToolLoader.name} is offered, use it for a missing tool from a connected service. Earlier dialogue may identify a source or operation. Check the current turn’s access and use the invocation route supplied by tool search.` : '',
             capabilityTool ? `When the user asks whether you can see, read, or search a source, explain any explicit audience limit that applies to that request. Otherwise check this chat's access with ${capabilityTool.name} using the source and requested operation, unless the operation is already available to use. Your initial tool list is partial. Describe the access you verified. Read the source itself when the user asks for its contents.` : '',
           ].filter(Boolean).join(' ') }] }
     }
     const assemble = preparation.captureRun(initial, model, this.retainedPreparationAccumulator, Boolean(discover),
       workspaceArchive && !input.conversationReference ? () => initialWorkspaceChatArchiveTools(workspaceArchive) : undefined, recentConversation)
     const prepared = this.frame('preparation', () => Promise.resolve().then(assemble).then((run): PreparedTurnRunView => {
+      if (discover) this.initialPreparationTools = new Set(preparationTools.flatMap(tool => run.tools.get(tool.name) ?? []))
       if (initialToolLoader) this.initialToolLoader = run.tools.get(initialToolLoader.name)
       if (deferredReadNames.length) {
         referencedRun = run
@@ -920,7 +968,7 @@ class AssistantTurnOwner {
       return next
     })
     const routine = !take ? adoptedRoutine(supplied.routineCalendarRead, prepared) : undefined
-    const loop: KernelLoop = { ...supplied, routineCalendarRead: routine, toolSelection: take ? undefined : supplied.toolSelection, takeDiscoveredContext, initialToolLoader: this.initialToolLoader, systemPrompt: prepared.systemPrompt, runtimeSystemContext: prepared.runtimeSystemContext,
+    const loop: KernelLoop = { ...supplied, routineCalendarRead: routine, toolSelection: take ? undefined : supplied.toolSelection, takeDiscoveredContext, initialPreparationTools: this.initialPreparationTools, initialToolLoader: this.initialToolLoader, systemPrompt: prepared.systemPrompt, runtimeSystemContext: prepared.runtimeSystemContext,
       messages: inheritScopeSources([...prepared.messages], prepared.messages), tools: new Map(prepared.tools),
       ...(prepared.maxTokens !== undefined ? { maxTokens: prepared.maxTokens } : {}),
       ...(prepared.inputTokenLimit !== undefined ? { inputTokenLimit: prepared.inputTokenLimit } : {}) }

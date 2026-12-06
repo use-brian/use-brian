@@ -104,6 +104,7 @@ export type CustomChannelBridgeRouteOptions = {
   provider: LLMProvider
   configuredProviders?: import('@use-brian/shared/model-registry').ProviderAvailability
   resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
+  createTurnConnectorAudit?: import('../connector-action-port.js').CreateTurnConnectorAudit
   /** Live watch feed (live-work.md §5.2) — threaded by hand at every mount; see ChannelPipelineParams. */
   publishSessionEvent?: import('../session-event-port.js').PublishSessionEvent
   systemPrompt: string
@@ -121,6 +122,7 @@ export type CustomChannelBridgeRouteOptions = {
   assistantConnectorStore?: import('../db/assistant-connector-store.js').AssistantConnectorStore
   connectorGrantStore?: import('../db/connector-grant-store.js').ConnectorGrantStore
   connectorInstanceStore?: import('../db/connector-instance-store.js').ConnectorInstanceStore
+  workspaceToolPolicyStore?: import('../db/workspace-tool-policy-store.js').WorkspaceToolPolicyStore
   knowledgeStore?: import('@use-brian/core/knowledge/types.js').KnowledgeStoreInterface
   knowledgeCaptureRuleStore?: import('../knowledge/capture-rules.js').KnowledgeCaptureRuleStore
   gdriveFilesStore?: import('@use-brian/core/tools/base/gdrive-files.js').GDriveFilesStore
@@ -1194,6 +1196,7 @@ export function customChannelBridgeRoutes(options: CustomChannelBridgeRouteOptio
       provider: options.provider,
       configuredProviders: options.configuredProviders,
       resolveWorkspaceCustomLlm: options.resolveWorkspaceCustomLlm,
+      createTurnConnectorAudit: options.createTurnConnectorAudit,
       publishSessionEvent: options.publishSessionEvent,
       systemPrompt: options.systemPrompt,
       tools: options.tools,
@@ -1206,6 +1209,7 @@ export function customChannelBridgeRoutes(options: CustomChannelBridgeRouteOptio
       assistantConnectorStore: options.assistantConnectorStore,
       connectorGrantStore: options.connectorGrantStore,
       connectorInstanceStore: options.connectorInstanceStore,
+      workspaceToolPolicyStore: options.workspaceToolPolicyStore,
       knowledgeStore: options.knowledgeStore,
       knowledgeCaptureRuleStore: options.knowledgeCaptureRuleStore,
       gdriveFilesStore: options.gdriveFilesStore,

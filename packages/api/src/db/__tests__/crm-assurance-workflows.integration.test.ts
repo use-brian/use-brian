@@ -42,7 +42,6 @@ async function fixture() {
   const capabilities = ['crm', 'home_app:crm:read', 'home_app:crm:write', 'tasks', 'home_app:tasks:read', 'home_app:tasks:write']
   for (const capability of capabilities) await pool.query('INSERT INTO assistant_capabilities(assistant_id,capability,granted_by_user_id) VALUES($1,$2,$3)', [assistantId, capability, userId])
   await pool.query("INSERT INTO connector_instance(id,scope,workspace_id,provider,label,connected,connected_email,credentials) VALUES($1,'workspace',$2,'gmail','Fixture mailbox',true,'sender@example.com',$3)", [connectorInstanceId, workspaceId, Buffer.alloc(1)])
-  await pool.query("INSERT INTO assistant_connector_grants(assistant_id,connector_id,allowed_actions,granted_by_user_id) VALUES($1,'gmail',ARRAY['gmailSendMessage'],$2)", [assistantId, userId])
   const send = vi.fn(async () => ({ id: 'fictional-accepted' }))
   const deliveries = createCrmDeliveryService(async (_admission, value) => ({
     send: scope => withCrmMailAdmission(scope, 'gmail', { to: value.to, cc: value.cc, bcc: value.bcc, crmPurposeKey: value.purposeKey }, send),

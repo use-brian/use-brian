@@ -3,7 +3,7 @@
  *
  * The injector body below moved verbatim from `mcp/inject.ts`. It builds the
  * family's tools into a provider-local map (never the turn's shared map):
- * credentials bound per lane, build-time action-grant gate, health probe,
+ * credentials bound per lane, health probe,
  * policy (`applyToolPolicies`) and instance variants. The lane function and
  * `ProviderModule` at the end are the family's activation surface.
  *
@@ -14,7 +14,6 @@ import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import type { ConnectorStore } from '../../db/connector-store.js'
 import type { AssistantConnectorStore } from '../../db/assistant-connector-store.js'
-import { gateToolsOnActionGrants } from '../../safety/assert-action-allowed.js'
 import { wrapToolsWithHealthProbe, type HealthReporter } from '../connector-health.js'
 import { searchRepositories, getRepository, listIssues, getIssue, listPullRequests, getPullRequest, createIssue, createIssueComment, getFileContents, createOrUpdateFile } from '../../github/client.js'
 import { applyToolPolicies, injectInstanceVariants } from '../activation.js'
@@ -59,8 +58,6 @@ async function collectGitHubTools(
    * carries no id. See mcp/connector-health.ts.
    */
   healthProbe?: { report: HealthReporter; instanceId?: string | null },
-  /** Per-assistant write-grant gate — see `gateToolsOnActionGrants`. */
-  assistantConnectorGrantsStore?: import('../../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore,
 ): Promise<void> {
   const github = connectors.find((c) => c.connectorId === 'github' && c.connected)
   const githubEnabled = github && (!assistantConnectorStore || await assistantConnectorStore.isEnabled(assistantId, 'github'))
@@ -72,8 +69,8 @@ async function collectGitHubTools(
 
   // Build the GitHub tool set bound to a given PAT source. Reused for the
   // primary instance and (renamed) for each extra account.
-  function buildTools(getPat: () => Promise<string>, governanceId: string = 'github'): Tool[] {
-    return gateToolsOnActionGrants(createGitHubTools({
+  function buildTools(getPat: () => Promise<string>): Tool[] {
+    return createGitHubTools({
       searchRepositories: async (params) => searchRepositories(await getPat(), params),
       getRepository: async (owner, repo) => getRepository(await getPat(), owner, repo),
       listIssues: async (owner, repo, params) => listIssues(await getPat(), owner, repo, params),
@@ -84,7 +81,7 @@ async function collectGitHubTools(
       createIssueComment: async (owner, repo, issueNumber, body) => createIssueComment(await getPat(), owner, repo, issueNumber, body),
       getFileContents: async (owner, repo, path, ref) => getFileContents(await getPat(), owner, repo, path, ref),
       createOrUpdateFile: async (owner, repo, params) => createOrUpdateFile(await getPat(), owner, repo, params),
-    }), 'github', assistantConnectorGrantsStore, assistantId, governanceId)
+    })
   }
 
   async function getPat(): Promise<string> {
@@ -117,12 +114,12 @@ async function collectGitHubTools(
         provider: 'github',
         extras: extraInstances,
         settingsStore, assistantId, userId, assistantConnectorStore, tools,
-        buildToolsForInstance: (inst, governanceId) => {
+        buildToolsForInstance: (inst) => {
           const variant = buildTools(async () => {
             const pat = await resolveInstanceCreds(inst.id)
             if (!pat) throw new Error(`GitHub instance ${inst.id} has no credentials`)
             return pat
-          }, governanceId)
+          })
           return healthProbe ? wrapToolsWithHealthProbe(variant, inst.id, healthProbe.report) : variant
         },
       })
@@ -149,7 +146,7 @@ export async function activateGitHubLane(ctx: ProviderActivationContext, lane: G
   await collectGitHubTools(
     lane.connectors, ctx.stores.connectorStore, lane.settingsStore, lane.userId, ctx.assistantId,
     ctx.stores.assistantConnectorStore, tools, laneUnavailable(ctx, lane), lane.credsOverride,
-    lane.extraInstances, lane.resolveInstanceCreds, lane.healthProbe, ctx.stores.assistantConnectorGrantsStore,
+    lane.extraInstances, lane.resolveInstanceCreds, lane.healthProbe,
   )
   return [...tools.values()]
 }

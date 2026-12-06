@@ -130,7 +130,6 @@ function fixture() {
     { scope: 'user', assistantId: APP_LEVEL_ASSISTANT_ID, userId: MEMBER, serverName: 'notion', toolName: 'notionUpdatePage', policy: 'block' },
   ])
   // The primary GitHub account may only comment; the second keeps the registry default.
-  const actionGrantReader = vi.fn(async () => [{ connectorId: 'github', allowedActions: ['githubCreateIssueComment'] }])
   const knowledgeStore = {
     hasEntriesForAssistant: vi.fn(async () => true),
     listSourcesForAssistant: vi.fn(async () => []),
@@ -144,7 +143,7 @@ function fixture() {
   const remoteRef = { sourceKey: remoteDescriptorSourceKey('ci-remote'), family: 'remote-mcp' as const,
     connectorId: 'custom-planner', bindingKey: dynamicSourceBindingKey(remoteRow, OWNER) }
   lifecycle.record(remoteRef, dynamicToolDescriptors({ family: 'remote-mcp', connectorId: 'custom-planner', tools: remoteTools }))
-  return { instances, grants, calls, stores, policyReader, actionGrantReader, knowledgeStore, captureRuleStore,
+  return { instances, grants, calls, stores, policyReader, knowledgeStore, captureRuleStore,
     authority, createRuntimeAuthority, lifecycle, remoteRef }
 }
 
@@ -158,7 +157,6 @@ function catalogInput(f: Fixture, extra: Partial<PrepareCapabilityCatalogInput> 
     actorUserId: OWNER,
     stores: f.stores,
     policyReader: f.policyReader,
-    actionGrantReader: f.actionGrantReader,
     knowledge: { store: f.knowledgeStore, captureRuleStore: f.captureRuleStore },
     descriptorLifecycle: f.lifecycle,
     createRuntimeAuthority: f.createRuntimeAuthority as never,
@@ -245,7 +243,6 @@ describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
     })
     const first = await prepareWorkspaceArchiveProjection(cap)
     expect(f.calls).toEqual(['connectorInstanceStore.listByWorkspaceSystem'])
-    expect(f.actionGrantReader).not.toHaveBeenCalled()
     expect(f.knowledgeStore.hasEntriesForAssistant).not.toHaveBeenCalled()
     const catalog = await prepareCapabilityCatalog(cap)
     const search = catalog.workspaceChatArchive!.get('searchChatHistory')!
@@ -315,7 +312,6 @@ describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
     ])
     expect(f.policyReader).toHaveBeenCalledOnce()
     expect(f.policyReader).toHaveBeenCalledWith({ assistantIds: [APP_LEVEL_ASSISTANT_ID, ASSISTANT], userIds: [OWNER, MEMBER], workspaceId: WORKSPACE })
-    expect(f.actionGrantReader).toHaveBeenCalledOnce()
     expect(f.knowledgeStore.hasEntriesForAssistant).toHaveBeenCalledOnce()
     expect(f.knowledgeStore.listSourcesForAssistant).toHaveBeenCalledOnce()
     // No capture text: capture rules are never read.
@@ -351,25 +347,23 @@ describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
     expect(catalog.descriptors.some((descriptor) => descriptor.name === 'githubGetIssue')).toBe(true)
   })
 
-  it('omits blocked and ungranted tools from the index before search', async () => {
+  it('exposes enabled writes and destructive tools while excluding blocked operations', async () => {
     const f = fixture()
     const catalog = await prepareCapabilityCatalog(catalogInput(f))
     const names = catalog.descriptors.map((descriptor) => descriptor.name)
     expect(names).not.toContain('googleCalendarCreateEvent')
     expect(names).not.toContain('notionUpdatePage')
-    expect(names).not.toContain('githubCreateIssue')
-    expect(names).not.toContain('githubWriteFile')
+    expect(names).toContain('githubCreateIssue')
+    expect(names).toContain('githubWriteFile')
     expect(names).toContain('githubCreateIssueComment')
-    // Destructive defaults are never granted without an explicit row.
-    expect(names).not.toContain('googleCalendarDeleteEvent')
-    // The second GitHub account keeps the registry default grant.
+    expect(names).toContain('googleCalendarDeleteEvent')
     expect(names.some((name) => name.startsWith('githubCreateIssue__opsbot_'))).toBe(true)
 
     const { search, call } = searchPair(catalog)
     const calendar = String((await search.execute({ query: 'create calendar event' }, context())).data)
     expect(calendar).not.toMatch(/\] googleCalendarCreateEvent:/)
     const issues = String((await search.execute({ query: 'create github issue' }, context())).data)
-    expect(issues).not.toMatch(/\] githubCreateIssue:/)
+    expect(issues).toMatch(/\] githubCreateIssue:/)
     const refused = await call.execute({ server: 'gcal', tool: 'googleCalendarCreateEvent', args: {} }, context())
     expect(String(refused.data)).toContain('unknown tool')
   })
@@ -400,7 +394,7 @@ describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
         keepBuiltinsDirect: true, keepDynamicToolsDirect: true,
         connectorStore: connectorStore as never, settingsStore: settingsStore as never,
         connectorInstanceStore: connectorInstanceStore as never, connectorGrantStore: connectorGrantStore as never,
-        policyReader: async () => [], actionGrantReader: null,
+        policyReader: async () => [],
         bindingMaximum, onAdmittedBinding: (key, fingerprint) => { seen.set(key, fingerprint) } })
       return { seen, tools }
     }
@@ -409,7 +403,7 @@ describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
       const catalog = await prepareCapabilityCatalog({
         profile: surfaceProfile('workflow'), assistant: { id: ASSISTANT, workspaceId: WORKSPACE }, connectorUserId: OWNER,
         stores: { connectorStore, connectorInstanceStore: connectorInstanceStore as never, connectorGrantStore: connectorGrantStore as never },
-        policyReader: async () => [], actionGrantReader: null,
+        policyReader: async () => [],
         bindingMaximum, onAdmittedBinding: (key, fingerprint) => { seen.set(key, fingerprint) },
       })
       return { seen, catalog }

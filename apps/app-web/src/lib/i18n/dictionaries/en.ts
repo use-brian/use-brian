@@ -12217,7 +12217,6 @@ export const en = {
         brainIngestLabel: "Feed this inbox into the brain",
         brainIngestHint: "Store incoming mail as workspace context according to this inbox's ingest rules.",
         outboundActionsLabel: "Outbound mailbox actions",
-        outboundActionsHint: "Choose what the handling assistant may do from this address. Both actions still require confirmation.",
         sendEmailAction: "Send email",
         createDraftAction: "Create or schedule drafts",
         senderRoutingLabel: "Sender routing",
@@ -12957,6 +12956,7 @@ export const en = {
   },
 
   connectorToolList: {
+    connectionOwnerPolicy: "Only the connection owner can change these tool policies.",
     discovering: "Discovering tools...",
     noTools: "No tools found",
     blockedByApp: "Blocked by app",
@@ -12967,12 +12967,6 @@ export const en = {
     classWrite: "write",
     classDestructive: "destructive",
     classUnknown: "unknown",
-    colGranted: "Granted",
-    grantsHint: "Granted actions apply to everyone who uses this assistant, including scheduled jobs and other assistants. Ungranted write actions are blocked at the tool boundary; reading is always available. Allow, Ask, and Block are your personal setting for how granted tools run in your chats.",
-    grantsHintWorkspace: "Granted actions apply to everyone who uses this assistant, including scheduled jobs and other assistants. Ungranted write actions are blocked at the tool boundary; reading is always available. Allow, Ask, and Block are shared by the whole workspace for this team-owned connector.",
-    alwaysAvailable: "Always available",
-    notGranted: "Not granted",
-    salesPreset: "Sales preset",
     // Card headers for grouped tool lists (gdrive, shopify). Keys are the
     // shared BuiltinToolGroupId union plus the UI's "other" fallback bucket;
     // `satisfies` makes a new registry group id a compile error here until

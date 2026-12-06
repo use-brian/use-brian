@@ -40,6 +40,8 @@ import { useWorkspaces } from "@/contexts/workspace-context";
 import { authFetch } from "@/lib/auth-fetch";
 import { buildManifest } from "@/components/slack-setup-inline";
 import { buildTeamsAppPackage } from "@/lib/teams-app-package";
+import { WorkspaceConnectorToolList } from "@/components/connectors/connector-tool-governance";
+import { OFFICIAL_CONNECTOR_TOOLS } from "@use-brian/shared/builtin-connectors";
 import { ConnectorIcon } from "@/components/connectors/connector-icon";
 import {
   availableRowKey,
@@ -4811,14 +4813,6 @@ function WhatsappCardSection({ workspaceId }: { workspaceId: string }) {
  * Non-members always use the isolated external-guest lane, even when the
  * operator opens the inbox to anyone.
  */
-const AGENTMAIL_SEND_ACTION = "agentmailSendMessage";
-const AGENTMAIL_DRAFT_ACTION = "agentmailCreateDraft";
-
-type AssistantConnectorGrant = {
-  connectorId: string;
-  allowedActions: string[];
-};
-
 function EmailInboxSection({
   workspaceId,
   channel,
@@ -4844,20 +4838,14 @@ function EmailInboxSection({
   const [accessSaving, setAccessSaving] = useState(false);
   const [handlerSaving, setHandlerSaving] = useState(false);
   const [ingestSaving, setIngestSaving] = useState(false);
-  const [grantsLoading, setGrantsLoading] = useState(false);
-  const [grantsSaving, setGrantsSaving] = useState(false);
   const [selectedHandlerId, setSelectedHandlerId] = useState(
     inbox?.assistantId ?? "",
   );
   const [selectedAccessMode, setSelectedAccessMode] = useState<
     "allowlist" | "allow_all"
   >(inbox?.accessMode ?? "allowlist");
-  const [allowedActions, setAllowedActions] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const governanceId = inbox?.connectorInstanceId
-    ? `agentmail:${inbox.connectorInstanceId}`
-    : null;
   const assistantItems = useMemo(
     () => Object.fromEntries(assistants.map((assistant) => [assistant.id, assistant.name])),
     [assistants],
@@ -4874,39 +4862,6 @@ function EmailInboxSection({
   useEffect(() => {
     setSelectedAccessMode(inbox?.accessMode ?? "allowlist");
   }, [inbox?.accessMode]);
-
-  useEffect(() => {
-    let cancelled = false;
-    if (!selectedHandlerId || !governanceId) {
-      setAllowedActions(new Set());
-      setGrantsLoading(false);
-      return;
-    }
-    setGrantsLoading(true);
-    authFetch(
-      `${API_URL}/api/assistant-connector-grants/${encodeURIComponent(selectedHandlerId)}`,
-    )
-      .then(async (res) => {
-        if (!res.ok) throw new Error(em.saveError);
-        return (await res.json()) as { grants?: AssistantConnectorGrant[] };
-      })
-      .then((data) => {
-        if (cancelled) return;
-        const exact = data.grants?.find(
-          (grant) => grant.connectorId === governanceId,
-        );
-        setAllowedActions(new Set(exact?.allowedActions ?? []));
-      })
-      .catch(() => {
-        if (!cancelled) setAllowedActions(new Set());
-      })
-      .finally(() => {
-        if (!cancelled) setGrantsLoading(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [selectedHandlerId, governanceId, em.saveError]);
 
   function copyAddress(): void {
     void navigator.clipboard.writeText(address).then(() => {
@@ -5015,36 +4970,6 @@ function EmailInboxSection({
     }
   }
 
-  async function toggleAction(action: string): Promise<void> {
-    if (!selectedHandlerId || !governanceId) return;
-    const previous = allowedActions;
-    const next = new Set(previous);
-    if (next.has(action)) next.delete(action);
-    else next.add(action);
-    setAllowedActions(next);
-    setGrantsSaving(true);
-    setError(null);
-    try {
-      const res = await authFetch(
-        `${API_URL}/api/assistant-connector-grants/${encodeURIComponent(selectedHandlerId)}/${encodeURIComponent(governanceId)}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            readAllowed: true,
-            allowedActions: Array.from(next),
-          }),
-        },
-      );
-      if (!res.ok) throw new Error(em.saveError);
-    } catch {
-      setAllowedActions(previous);
-      setError(em.saveError);
-    } finally {
-      setGrantsSaving(false);
-    }
-  }
-
   async function addContact(): Promise<void> {
     const entry = newContact.trim().toLowerCase();
     if (!entry) return;
@@ -5144,28 +5069,22 @@ function EmailInboxSection({
       </label>
 
       <div className="flex flex-col gap-2 border-t border-border pt-3">
-        <div>
-          <div className="text-xs font-medium">{em.outboundActionsLabel}</div>
-          <p className="text-xs text-muted-foreground">{em.outboundActionsHint}</p>
-        </div>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={allowedActions.has(AGENTMAIL_SEND_ACTION)}
-            disabled={grantsLoading || grantsSaving || !governanceId || !selectedHandlerId}
-            onChange={() => void toggleAction(AGENTMAIL_SEND_ACTION)}
-          />
-          <span>{em.sendEmailAction}</span>
-        </label>
-        <label className="flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={allowedActions.has(AGENTMAIL_DRAFT_ACTION)}
-            disabled={grantsLoading || grantsSaving || !governanceId || !selectedHandlerId}
-            onChange={() => void toggleAction(AGENTMAIL_DRAFT_ACTION)}
-          />
-          <span>{em.createDraftAction}</span>
-        </label>
+        <div className="text-xs font-medium">{em.outboundActionsLabel}</div>
+        <WorkspaceConnectorToolList
+          key={inbox?.connectorInstanceId}
+          workspaceId={workspaceId}
+          instanceId={inbox?.connectorInstanceId ?? undefined}
+          connectorId="agentmail"
+          tools={OFFICIAL_CONNECTOR_TOOLS.agentmail.filter(tool => tool.classification === "write").map(tool => ({
+            name: tool.name,
+            label: { agentmailSendMessage: em.sendEmailAction, agentmailCreateDraft: em.createDraftAction }[tool.name],
+            classification: tool.classification,
+            currentPolicy: tool.defaultPolicy,
+            defaultPolicy: tool.defaultPolicy,
+          }))}
+          onPolicyError={() => setError(em.saveError)}
+          onPolicySaved={() => setError(null)}
+        />
       </div>
 
       <div className="flex flex-col gap-1.5 border-t border-border pt-3">

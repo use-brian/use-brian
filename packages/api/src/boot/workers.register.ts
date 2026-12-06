@@ -41,7 +41,7 @@ export async function registerWorkers(scope: WorkersScope) {
     connectorSourceRuntimeFactory, workflowStore, resolveWorkspaceCustomLlm, connectorGrantStore,
     knowledgeStore, workerManager, jobStore, allTools, mcpSettingsStore, runWorkers, workflowRunStore,
     pendingApprovalsStore, workerRunsStore, fileStore, filesApi, connectorStore, assistantConnectorStore,
-    workspaceToolPolicyStore, assistantConnectorGrantsStore, gdriveFilesStore, deferredConfirmationStore,
+    workspaceToolPolicyStore, gdriveFilesStore, deferredConfirmationStore,
     workflowExecutorDeps, goalDriver, resolveWorkspaceByoGeminiKey, isPlaceholderTitle,
     getTitleChannelPrefix, webChatSystemPrompt, sessionResumeStore, workspaceMcpProfile, runQueueWorker,
   } = scope
@@ -126,7 +126,7 @@ export async function registerWorkers(scope: WorkersScope) {
     tools: allTools,
     // The `resume` capability profile activates exactly the suspended connector tool.
     capabilityStores: { connectorStore, settingsStore: mcpSettingsStore, assistantConnectorStore, connectorGrantStore,
-      connectorInstanceStore, workspaceToolPolicyStore, assistantConnectorGrantsStore, connectorSourceRuntimeFactory,
+      connectorInstanceStore, workspaceToolPolicyStore, connectorSourceRuntimeFactory,
       knowledgeStore, gdriveFilesStore, filesApi: filesApi ?? undefined,
       readCachedFile: fileStore ? (id, context) => fileStore.get(id, context) : undefined,
       engineHooks: ports.engineHooks },

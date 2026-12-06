@@ -241,6 +241,7 @@ export const OFFICIAL_CONNECTORS: ConnectorEntry[] = [
   },
   {
     id: 'agentmail',
+    all_instances_exact_governance: true,
     name: 'Assistant Email',
     description:
       'Give the assistant its own email address: receive mail into the brain, converse with allowlisted senders, and send or draft as the assistant.',

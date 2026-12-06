@@ -97,7 +97,7 @@ async function viaComposition(f: Fixture) {
   const lifecycle = createDescriptorLifecycle()
   const composed = await prepareComposedCatalog({
     profile: surfaceProfile('workflow'), assistant: { id: ASSISTANT, workspaceId: WORKSPACE }, connectorUserId: OWNER,
-    stores, policyReader: async () => [], actionGrantReader: null, knowledge: { store: f.knowledgeStore },
+    stores, policyReader: async () => [], knowledge: { store: f.knowledgeStore },
     descriptorLifecycle: lifecycle, composition: { stores },
   })
   const tools = new Map<string, Tool>()
@@ -167,7 +167,7 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
       profile: surfaceProfile('workflow'), assistant: { id: ASSISTANT, workspaceId: WORKSPACE }, connectorUserId: OWNER,
       stores: { connectorStore: f.connectorStore as never, connectorInstanceStore: f.connectorInstanceStore as never,
         connectorGrantStore: f.connectorGrantStore as never, assistantConnectorStore: f.assistantConnectorStore as never },
-      policyReader: async () => [], actionGrantReader: null, descriptorLifecycle: composed.lifecycle,
+      policyReader: async () => [], descriptorLifecycle: composed.lifecycle,
       composition: { stores: { connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never,
         connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never,
         assistantConnectorStore: f.assistantConnectorStore as never } },
@@ -183,7 +183,7 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
       connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never }
     const composed = await prepareComposedCatalog({
       profile: surfaceProfile('home-app'), assistant: { id: ASSISTANT, workspaceId: WORKSPACE }, connectorUserId: OWNER,
-      stores, policyReader: async () => [], actionGrantReader: null, composition: { stores },
+      stores, policyReader: async () => [], composition: { stores },
     })
     const tools = new Map<string, Tool>()
     await applyDirectCapabilities(tools, composed, { connectorIds: ['shopify'], settingsStore: f.settingsStore as never })
@@ -202,7 +202,7 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
     await composeSurfaceCapabilities('channel', { userId: OWNER, assistantId: ASSISTANT, assistantTeamId: WORKSPACE, tools,
       connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never, assistantConnectorStore: f.assistantConnectorStore as never,
       connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never,
-      policyReader: async () => [], actionGrantReader: null, descriptorLifecycle: createDescriptorLifecycle() })
+      policyReader: async () => [], descriptorLifecycle: createDescriptorLifecycle() })
     await tools.get('mcp_search')!.execute({ query: 'Team Planner' }, context())
     for (const [id, url] of [['ci-remote', 'https://planner.example/mcp'], ['ci-remote-2', 'https://planner-two.example/mcp']] as const) {
       const result = await tools.get('mcp_call')!.execute({ server: `connector:${id}`, tool: 'search_tasks', args: { query: 'x' } }, context())
@@ -221,7 +221,7 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
     const stores = { userId: OWNER, assistantId: ASSISTANT, assistantTeamId: WORKSPACE,
       connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never,
       connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never,
-      policyReader: async () => [], actionGrantReader: null, descriptorLifecycle: lifecycle }
+      policyReader: async () => [], descriptorLifecycle: lifecycle }
     const tools = new Map<string, Tool>()
     await composeSurfaceCapabilities('web', { ...stores, tools })
     expect(boundary.discoverMcpServer).not.toHaveBeenCalled()
@@ -282,7 +282,7 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
     const stores = { userId: OWNER, assistantId: ASSISTANT, assistantTeamId: WORKSPACE,
       connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never,
       connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never,
-      policyReader: async () => [], actionGrantReader: null, descriptorLifecycle: lifecycle }
+      policyReader: async () => [], descriptorLifecycle: lifecycle }
     const discover = async (query: string) => {
       const tools = new Map<string, Tool>()
       await composeSurfaceCapabilities('web', { ...stores, tools })

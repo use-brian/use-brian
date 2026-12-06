@@ -62,7 +62,7 @@ beforeEach(() => vi.clearAllMocks())
 
 type Captured = { config: Record<string, unknown>; sends: Message[][] }
 /** Real provider boundary: records exactly what a session is constructed and sent with. */
-function capturingProvider(script: 'text' | 'tool' | readonly string[] = 'text', toolName = 'readThing',
+function capturingProvider(script: 'text' | 'tool' | readonly (string | readonly string[])[] = 'text', toolName = 'readThing',
   toolStopReason: 'tool_use' | 'end_turn' = 'tool_use', toolInputs: readonly string[] = []) {
   const captured: Captured[] = []
   let calls = 0
@@ -73,12 +73,15 @@ function capturingProvider(script: 'text' | 'tool' | readonly string[] = 'text',
         entry.sends.push(messages); const call = calls++
         return (async function* () {
           yield { type: 'message_start' as const, model: config.model }
-          const name = Array.isArray(script) ? script[call] : script === 'tool' && call === 0 ? toolName : undefined
-          if (name) {
-            const id = call ? `fixture-call-${call}` : 'fixture-call'
-            yield { type: 'tool_use_start' as const, id, name }
-            yield { type: 'tool_use_delta' as const, id, input: toolInputs[call] ?? (name === 'searchKnowledge' ? '{"query":"observatory handbook"}' : '{}') }
-            yield { type: 'tool_use_end' as const, id }
+          const requested = Array.isArray(script) ? script[call] : script === 'tool' && call === 0 ? toolName : undefined
+          if (requested) {
+            const names: readonly string[] = typeof requested === 'string' ? [requested] : requested
+            for (const [index, name] of names.entries()) {
+              const id = (call ? `fixture-call-${call}` : 'fixture-call') + (index ? `-batch-${index}` : '')
+              yield { type: 'tool_use_start' as const, id, name }
+              yield { type: 'tool_use_delta' as const, id, input: toolInputs[call] ?? (name === 'searchKnowledge' ? '{"query":"observatory handbook"}' : '{}') }
+              yield { type: 'tool_use_end' as const, id }
+            }
             yield { type: 'message_end' as const, stopReason: toolStopReason, usage: { inputTokens: 1, outputTokens: 1 } }
           } else {
             yield { type: 'text_delta' as const, text: 'Fictional prepared answer.' }
@@ -90,7 +93,7 @@ function capturingProvider(script: 'text' | 'tool' | readonly string[] = 'text',
   return { provider, captured }
 }
 
-async function fixture(options: { assertCurrent?: () => Promise<void>; lane?: 'web' | 'channel' | 'resume'; provider?: LLMProvider; custom?: boolean; resolver?: WorkspaceCustomLlmResolver; scopeAccumulator?: ContextScopeAccumulator } = {}) {
+async function fixture(options: { projectIds?: string[]; assertCurrent?: () => Promise<void>; lane?: 'web' | 'channel' | 'resume'; provider?: LLMProvider; custom?: boolean; resolver?: WorkspaceCustomLlmResolver; scopeAccumulator?: ContextScopeAccumulator } = {}) {
   const abort = new AbortController(), assertCurrent = vi.fn(options.assertCurrent ?? (async () => {}))
   const authority: CurrentAuthorityBoundary = { assertCurrent, async execute(operation) { return operation() } }
   const lane = options.lane ?? 'web'
@@ -99,8 +102,8 @@ async function fixture(options: { assertCurrent?: () => Promise<void>; lane?: 'w
     : { kind: 'attended', principal: { kind: 'workspace_member', userId: identity.user, authenticationKind: lane === 'channel' ? 'verified_channel' : 'native_session' } },
     ownership: { kind: 'workspace', workspaceId: identity.workspace },
     access: { workspaceId: identity.workspace, userId: identity.user, assistantId: identity.assistant, assistantKind: 'standard', clearance: 'internal',
-      compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: [identity.assistant] },
-    writeDefaults: { compartments: [], projectIds: [] }, authority,
+      compartments: [], mutationCompartments: [], projectIds: options.projectIds ?? [], visibilityAssistantIds: [identity.assistant] },
+    writeDefaults: { compartments: [], projectIds: options.projectIds ?? [] }, authority,
     lifecycle: { sessionId: identity.session, channelType: 'web', channelId: 'fixture', abortSignal: abort.signal } })
   const context = executionToolContext(execution, { appId: 'fixture' })
   const owner = await openAssistantTurn({ sessionId: identity.session, assistantId: identity.assistant, policy: { admission: 'personal' }, abortController: abort })
@@ -775,19 +778,69 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     const messages: Message[] = [{ role: 'user', content: 'How many exhibits are still open?' }]
     const execute = vi.fn()
     const operation = buildTool({ ...readToolDefinition('listExhibits', 'exhibits'), execute })
-    const discover = vi.fn(async () => ({ systemPrompt: 'Permitted tools', messages,
-      candidateTools: new Map([[operation.name, operation]]) }))
-    await f.owner.prepareRun({ systemPrompt: 'Initial', messages, candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: discover })
+    const discover = vi.fn()
+    const roster = vi.fn(async () => ({ tools: new Map([[operation.name, operation]]), activeCapabilities: new Set<string>() }))
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages, candidateTools: new Map(), loadAvailableTools: true,
+      loadToolRoster: roster, contextDiscovery: discover })
     const result = await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
     expect(result.finalText).toBe('Fictional prepared answer.')
-    expect(discover).toHaveBeenCalledOnce()
+    expect(discover).not.toHaveBeenCalled()
+    expect(roster).toHaveBeenCalledOnce()
     expect(execute).not.toHaveBeenCalled()
     expect(toolNames(scripted.captured[0])).toContain('loadAvailableTools')
-    expect(toolNames(scripted.captured[1])).toEqual(['listExhibits'])
+    expect(toolNames(scripted.captured[1]).sort()).toEqual(['listExhibits', 'readChatHistory'])
     expect(sent(scripted.captured[1])).toMatchObject([messages[0],
       { role: 'assistant', content: [{ type: 'tool_use', id: 'fixture-call', name }] },
       { role: 'user', content: [{ type: 'tool_result', toolUseId: 'fixture-call', name,
         ...(name === 'listExhibits' ? { isError: true } : {}) }] }])
+  })
+
+  it.each(['web', 'channel'] as const)('keeps a later full history request available after a %s connector load', async lane => {
+    const scripted = capturingProvider(['loadAvailableTools', 'readChatHistory'])
+    const f = await fixture({ lane, provider: scripted.provider })
+    const current: Message = { role: 'user', content: 'Check the exhibits and our earlier decision.' }
+    const earlier: Message = { role: 'assistant', content: 'Fictional observing decision.' }
+    const roster = vi.fn(async () => ({ tools: new Map<string, Tool>(), activeCapabilities: new Set<string>() }))
+    const discover = vi.fn(async () => ({ systemPrompt: 'Full frame', messages: [earlier, current], candidateTools: new Map() }))
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [current], candidateTools: new Map(), loadAvailableTools: true,
+      loadToolRoster: roster, contextDiscovery: discover })
+    await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
+    expect(roster).toHaveBeenCalledOnce()
+    expect(discover).toHaveBeenCalledOnce()
+    expect(sent(scripted.captured[1])).not.toContainEqual(earlier)
+    expect(sent(scripted.captured[2])).toContainEqual(earlier)
+    expect(toolNames(scripted.captured[2])).not.toContain('readChatHistory')
+  })
+
+  it.each(['history first', 'catalog first'])('preserves the full frame when the model requests history and connectors in one batch (%s)', async order => {
+    const calls = ['readChatHistory', 'loadAvailableTools']
+    const scripted = capturingProvider([order === 'history first' ? calls : calls.reverse()])
+    const f = await fixture({ provider: scripted.provider })
+    const current: Message = { role: 'user', content: 'Use the archive for our earlier decision.' }
+    const earlier: Message = { role: 'assistant', content: 'The earlier decision.' }
+    const roster = vi.fn(async () => ({ tools: new Map<string, Tool>(), activeCapabilities: new Set<string>() }))
+    const discover = vi.fn(async () => ({ systemPrompt: 'Full frame', messages: [earlier, current], candidateTools: new Map() }))
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [current], candidateTools: new Map(), loadAvailableTools: true,
+      loadToolRoster: roster, contextDiscovery: discover })
+    await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
+    expect(discover).toHaveBeenCalledOnce()
+    expect(roster).toHaveBeenCalledTimes(order === 'history first' ? 0 : 1)
+    expect(sent(scripted.captured[1])).toContainEqual(earlier)
+    expect(toolNames(scripted.captured[1])).not.toContain('readChatHistory')
+  })
+
+  it('prepares a Project-bound tool request with the full Project frame', async () => {
+    const scripted = capturingProvider(['loadAvailableTools'])
+    const f = await fixture({ projectIds: ['fixture-project'], provider: scripted.provider })
+    const messages: Message[] = [{ role: 'user', content: 'Find the Project exhibit.' }]
+    const roster = vi.fn()
+    const discover = vi.fn(async () => ({ systemPrompt: 'Project frame', messages, candidateTools: new Map() }))
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages, candidateTools: new Map(), loadAvailableTools: true,
+      loadToolRoster: roster, contextDiscovery: discover })
+    await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
+    expect(roster).not.toHaveBeenCalled()
+    expect(discover).toHaveBeenCalledOnce()
+    expect(scripted.captured[1].config.systemPrompt).toBe('Project frame')
   })
 
   it.each([

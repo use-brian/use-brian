@@ -43,7 +43,6 @@ export type StoreToolResolverDeps = Pick<
   | 'connectorStore'
   | 'settingsStore'
   | 'assistantConnectorStore'
-  | 'assistantConnectorGrantsStore'
   | 'connectorGrantStore'
   | 'connectorInstanceStore'
   | 'workspaceToolPolicyStore'
@@ -111,7 +110,7 @@ export function createStoreToolResolver(deps: StoreToolResolverDeps) {
       // makes the feature inert.
       assistant: { id: target.assistantId, workspaceId: params.workspaceId },
       // The OWNER: credential owner and personal policy principal, which is
-      // how the owner's action grants apply.
+      // how the owner's connector settings apply.
       connectorUserId: target.ownerUserId,
       contextScope,
       stores: {
@@ -120,7 +119,6 @@ export function createStoreToolResolver(deps: StoreToolResolverDeps) {
         connectorGrantStore: deps.connectorGrantStore,
         assistantConnectorStore: deps.assistantConnectorStore,
       },
-      actionGrantReader: deps.assistantConnectorGrantsStore ? undefined : null,
       composition: { stores: deps },
     })
     const tools = new Map<string, Tool>()

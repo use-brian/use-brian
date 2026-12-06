@@ -164,8 +164,6 @@ describe('[COMP:api/home-app-store-tools] the named widening', () => {
 
 describe('[COMP:api/home-app-store-tools] fails closed on the unknown', () => {
   it('drops a tool the registry has never heard of', () => {
-    // Opposite of gateToolsOnActionGrants, on purpose: there the caller is a
-    // first-party assistant, here it is third-party code in a sandbox.
     const tools = [{ name: 'shopifyDoSomethingUnregistered' }]
     expect(filterStoreTools(tools, { connectorId: 'shopify', storeScope: 'write' })).toEqual([])
   })

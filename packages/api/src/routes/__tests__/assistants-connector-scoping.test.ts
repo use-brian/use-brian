@@ -15,6 +15,9 @@ vi.mock('../../db/users.js', () => ({
   resolveAssistantAccess: vi.fn(),
 }))
 
+const mockVisibleConnectors = vi.hoisted(() => vi.fn())
+vi.mock('../../connectors/usable-connectors.js', () => ({ listUsableWorkspaceConnectors: mockVisibleConnectors }))
+
 const mockDiscoverCli = vi.fn()
 vi.mock('../../mcp/cli-transport.js', () => ({
   discoverCliServer: (...args: unknown[]) => mockDiscoverCli(...args),
@@ -53,6 +56,7 @@ const workspaceStore = { getRole: vi.fn() }
 const capabilityStore = { listActive: vi.fn<(id: string) => Promise<string[]>>() }
 
 beforeEach(() => {
+  mockVisibleConnectors.mockReset().mockResolvedValue([])
   mockQueryWithRLS.mockReset()
   connectorStore.list.mockReset().mockResolvedValue([])
   assistantConnectorStore.listForAssistant.mockReset().mockResolvedValue([])
@@ -488,7 +492,42 @@ describe('[COMP:routes/assistants-connector-scoping] GET /:assistantId/connector
 })
 
 describe('[COMP:routes/assistants-connector-scoping] account-bound connector governance routes', () => {
+  function expose(provider: string, ids: string[], userId = 'u-owner') {
+    const grants = ids.map((id, index) => ({ grantedByUserId: userId, instance: {
+      id, provider, connected: true, scope: 'user', userId, createdAt: new Date(index),
+    } }))
+    connectorGrantStore.listForTargetSystem.mockResolvedValue(grants)
+    return grants
+  }
+
+  it.each(['gcal', 'gcal:extra'])('shows the applicable %s Calendar setting read-only to a cleared teammate', async key => {
+    mockAccess.mockResolvedValue({ assistant: { id: 'a-1', workspaceId: 'ws-1' }, role: 'owner' } as never)
+    const grants = expose('gcal', ['primary', 'extra'], 'u-grantor')
+    mockVisibleConnectors.mockResolvedValue(grants)
+    mcpSettingsStore.getPolicy.mockImplementation(async ({ userId, assistantId, serverName }: {
+      userId: string; assistantId: string; serverName: string
+    }) => ({ policy: userId === 'u-grantor' && assistantId === 'a-1' && serverName === key ? 'block' : 'allow' }))
+    const app = makeApp('u-member')
+    const path = `/api/assistants/a-1/connectors/${encodeURIComponent(key)}/tools`
+    const read = await request(app).get(path)
+    expect(read.status).toBe(200)
+    expect(read.body.readOnly).toBe(true)
+    const tool = read.body.tools.find((row: { name: string }) => row.name === 'googleCalendarCreateEvent')
+    expect(tool.effectivePolicy).toBe('block')
+    expect(tool.appPolicy).toBeUndefined()
+    expect(tool.assistantPolicy).toBeUndefined()
+    const write = await request(app).post(`${path}/policy`).send({ serverName: key, toolName: tool.name, policy: 'allow' })
+    expect(write.status).toBe(403)
+    expect(mcpSettingsStore.setPolicy).not.toHaveBeenCalled()
+    mockVisibleConnectors.mockResolvedValue([])
+    mcpSettingsStore.getPolicy.mockClear()
+    expect((await request(app).get(path)).status).toBe(404)
+    expect((await request(app).post(`${path}/policy`).send({ serverName: key, toolName: tool.name, policy: 'allow' })).status).toBe(404)
+    expect(mcpSettingsStore.getPolicy).not.toHaveBeenCalled()
+  })
+
   it('batches tool picker overrides for app, exact instance and provider fallback', async () => {
+    expose('github', ['base', 'work'])
     queueMembershipAndTeam('owner', 'ws-1')
     const getPolicies = vi.fn(async () => [
       { assistantId: '00000000-0000-0000-0000-000000000000', serverName: 'github', toolName: 'githubSearchRepositories', policy: 'ask' },
@@ -515,6 +554,7 @@ describe('[COMP:routes/assistants-connector-scoping] account-bound connector gov
   })
 
   it('reads and writes L2 policy under the instance id while L1 stays canonical', async () => {
+    expose('imap', ['mailbox-1'])
     mockAccess.mockResolvedValue({
       assistant: { id: 'a-1', name: 'A', workspaceId: 'ws-1' },
       role: 'owner',
@@ -558,6 +598,7 @@ describe('[COMP:routes/assistants-connector-scoping] account-bound connector gov
   })
 
   it('uses exact instance policy keys for every official multi-account provider', async () => {
+    expose('github', ['primary', 'github-work'])
     mockAccess.mockResolvedValue({
       assistant: { id: 'a-1', name: 'A', workspaceId: 'ws-1' },
       role: 'owner',
@@ -651,6 +692,7 @@ describe('[COMP:routes/assistants-connector-scoping] custom instance tool discov
       label: 'Granted CRM', url: 'https://crm.example.com/mcp',
       custom: true, connected: true, config: {},
     }
+    mockVisibleConnectors.mockResolvedValue([{ instance }])
     connectorGrantStore.listForTargetSystem.mockResolvedValue([{ grantedByUserId: 'u-grantor', instance }])
     connectorStore.list.mockResolvedValue([{
       id: 'mcp-1', connectorId: instance.provider, name: 'Viewer copy',
@@ -685,14 +727,8 @@ describe('[COMP:routes/assistants-connector-scoping] custom instance tool discov
     const updated = await request(makeApp('u-owner'))
       .post('/api/assistants/a-1/connectors/11111111-1111-4111-8111-111111111111%3Amcp-1/tools/policy')
       .send({ serverName: 'Granted CRM', toolName: 'read_customer', policy: 'block' })
-    expect(updated.status).toBe(200)
-    expect(mcpSettingsStore.setPolicy).toHaveBeenCalledWith(expect.objectContaining({
-      assistantId: 'a-1',
-      userId: 'u-grantor',
-      serverName: 'Granted CRM',
-      toolName: 'read_customer',
-      policy: 'block',
-    }))
+    expect(updated.status).toBe(403)
+    expect(mcpSettingsStore.setPolicy).not.toHaveBeenCalled()
   })
 
   it('writes workspace-owned CLI policy to the exact workspace governance id', async () => {

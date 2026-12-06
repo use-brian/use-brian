@@ -21,6 +21,9 @@ export type McpPolicyScope = { assistantId: string; serverName: string }
  * MCP tool settings store interface.
  */
 export type McpSettingsStore = {
+  /** Workspace-owned connectors have a shared exact-instance policy with provider fallback. */
+  workspacePolicyServer?: (serverName: string) => string
+
   getPolicy(params: {
     assistantId: string
     userId: string

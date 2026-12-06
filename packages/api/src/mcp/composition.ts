@@ -40,7 +40,7 @@ import type { ConnectorSourceRuntimeFactory } from '../application-platform/sour
 import { listAgentmailConnectorInstanceIdsForAssistantSystem } from '../db/channels-store.js'
 import type { GrantWithInstance } from '../db/connector-grant-store.js'
 import { connectorInstanceGovernanceId, type ConnectorInstance } from '../db/connector-instance-store.js'
-import { workspacePolicyAsSettingsStore } from '../db/workspace-tool-policy-store.js'
+import { workspaceConnectorPolicyId, workspacePolicyAsSettingsStore } from '../db/workspace-tool-policy-store.js'
 import type { KnowledgeCaptureRuleStore } from '../knowledge/capture-rules.js'
 import { createActivation, createTurnAuthority, type ProviderRegistry, type TurnAuthority } from './activation.js'
 import { isImplementationUnavailable } from '@use-brian/agent-runtime/tools/lazy-implementation.js'
@@ -143,6 +143,8 @@ function createComposition(ports: CompositionPorts): CompositionHandle {
         runtimeAuthority: plan.runtimeAuthority,
       })
       if (!authority) throw new CapabilityActivationUnavailableError()
+      const audit = ports.hosted?.connectorActionAudit
+      const auditActor = { userId: authority.runtimeActorId ?? plan.connectorUserId, assistantId: plan.assistantId }
       const ctx: ProviderActivationContext = {
         userId: plan.connectorUserId,
         assistantId: plan.assistantId,
@@ -152,7 +154,11 @@ function createComposition(ports: CompositionPorts): CompositionHandle {
         authority,
         stores: ports.stores,
         attachments: ports.attachments ?? {},
-        hosted: { ...ports.hosted, mediaToken: ports.hosted?.actorIdentity?.mediaToken },
+        hosted: {
+          ...ports.hosted, mediaToken: ports.hosted?.actorIdentity?.mediaToken,
+          // A connector lane can borrow credentials from a different workspace member.
+          connectorActionAudit: audit && { ...audit, emit: (_laneActor, action) => audit.emit(auditActor, action) },
+        },
         unavailable,
         confirmationEnrichers: [],
       }
@@ -217,7 +223,7 @@ export async function prepareComposedCatalog(
     ...catalogInput,
     providers: DESCRIBED_PROVIDERS,
     activator: composition.activator,
-    ...((ports.hosted?.emailInboxProvider ?? getGlobalEmailInboxProvider())
+    ...(ports.stores.workspaceToolPolicyStore && (ports.hosted?.emailInboxProvider ?? getGlobalEmailInboxProvider())
       ? { listAssignedAgentmailInboxIds: listAgentmailConnectorInstanceIdsForAssistantSystem } : {}),
     ...(ports.connectorSourceRuntimeFactory && !catalogInput.isProtectedSource
       ? { isProtectedSource: (row: AdmittedConnector) => row.lane !== 'personal' }
@@ -278,7 +284,6 @@ export function createLaneBuilder(deps: {
     const hasCliSource = (id: string) => !selectedSource || selectedSource === cliDescriptorSourceKey(id)
     const userId = plan.connectorUserId
     const teamId = plan.assistantTeamId
-    const teamPolicyStore = teamId && workspaceToolPolicyStore ? workspacePolicyAsSettingsStore(workspaceToolPolicyStore, teamId) : settingsStore
     const personal = plan.admitted.filter((row) => row.lane === 'personal')
     const personalRows = personal.flatMap((row) => row.personalRow ? [row.personalRow] : [])
     const grantRows = plan.admitted.filter((row) => row.lane === 'grant' && row.binding)
@@ -287,6 +292,14 @@ export function createLaneBuilder(deps: {
       .map((row) => ({ row, instance: row.binding as unknown as ConnectorInstance }))
       .sort((a, b) => (a.instance.createdAt?.getTime() ?? 0) - (b.instance.createdAt?.getTime() ?? 0)
         || String(a.instance.id).localeCompare(String(b.instance.id)))
+
+    const primaryServers = new Map<string, string>()
+    for (const { instance } of workspaceRows) {
+      if (!instance.connected || instance.custom || instance.healthStatus === 'auth_failed' || primaryServers.has(instance.provider)) continue
+      primaryServers.set(instance.provider, workspaceConnectorPolicyId(instance.provider, instance.id))
+    }
+    const teamPolicyStore = teamId && workspaceToolPolicyStore
+      ? workspacePolicyAsSettingsStore(workspaceToolPolicyStore, teamId, primaryServers) : settingsStore
 
     switch (family) {
       case 'knowledge': {
@@ -370,8 +383,13 @@ export function createLaneBuilder(deps: {
     // ── Assistant Email ──
     async function agentmailLanes() {
       const provider = ports.hosted?.emailInboxProvider ?? getGlobalEmailInboxProvider()
-      if (!teamId || !provider) return []
-      const handled = new Set(await listAgentmailConnectorInstanceIdsForAssistantSystem(teamId, ctx.assistantId))
+      if (!teamId || !provider || !workspaceToolPolicyStore) return []
+      const currentInboxIds = async () => {
+        const assigned = await listAgentmailConnectorInstanceIdsForAssistantSystem(teamId, ctx.assistantId)
+        const enabled = await Promise.all(assigned.map(id => isEnabled(connectorInstanceGovernanceId('agentmail', id), 'agentmail')))
+        return assigned.filter((_, index) => enabled[index])
+      }
+      const handled = new Set(await currentInboxIds())
       const inboxes = workspaceRows
         .filter(({ instance }) => instance.provider === 'agentmail' && instance.connected && instance.healthStatus !== 'auth_failed' && handled.has(instance.id))
         .sort((a, b) => a.instance.createdAt.getTime() - b.instance.createdAt.getTime())
@@ -387,10 +405,10 @@ export function createLaneBuilder(deps: {
         provider,
         inboxes: inboxes.map(({ instance }) => ({ instanceId: instance.id, address: (instance.connectedEmail ?? instance.label).toLowerCase(),
           governanceId: connectorInstanceGovernanceId('agentmail', instance.id) })),
-        currentInboxIds: () => listAgentmailConnectorInstanceIdsForAssistantSystem(teamId, ctx.assistantId),
-        settingsStore: workspaceToolPolicyStore ? workspacePolicyAsSettingsStore(workspaceToolPolicyStore, teamId) : settingsStore,
+        currentInboxIds,
+        settingsStore: teamPolicyStore,
+        workspaceId: teamId,
         userId,
-        reportUnavailable: true,
       }]
     }
 

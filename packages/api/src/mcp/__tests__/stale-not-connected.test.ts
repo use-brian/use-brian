@@ -35,7 +35,7 @@ async function catalogFor(instances: ReturnType<typeof instance>[], grants: unkn
       connectorInstanceStore: { listByWorkspaceSystem: vi.fn(async () => instances) } as never,
       connectorGrantStore: { listForTargetSystem: vi.fn(async () => grants) } as never,
     },
-    policyReader: async () => [], actionGrantReader: null, providers: Object.values(PROVIDER_MODULES),
+    policyReader: async () => [], providers: Object.values(PROVIDER_MODULES),
   })
 }
 

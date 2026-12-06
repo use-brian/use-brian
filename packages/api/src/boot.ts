@@ -84,7 +84,6 @@ import type { createDbConnectorStore } from './db/connector-store.js'
 import type { createConnectorInstanceStore } from './db/connector-instance-store.js'
 import type { createWorkspaceToolPolicyStore } from './db/workspace-tool-policy-store.js'
 import type { createDbAssistantConnectorStore } from './db/assistant-connector-store.js'
-import type { createDbAssistantConnectorGrantsStore } from './db/assistant-connector-grants-store.js'
 import type { createDbSkillStore, createDbWorkspaceSkillStore } from './db/skill-store.js'
 import type { createDbWorkspaceSkillFilesStore } from './db/workspace-skill-files-store.js'
 import type { createDbWorkspaceSkillEnablementStore } from './db/workspace-skill-enablement-store.js'
@@ -787,7 +786,6 @@ export interface BootContext {
   workspaceToolPolicyStore: ReturnType<typeof createWorkspaceToolPolicyStore>
   mcpSettingsStore: ReturnType<typeof createDbMcpSettingsStore>
   assistantConnectorStore: ReturnType<typeof createDbAssistantConnectorStore>
-  assistantConnectorGrantsStore: ReturnType<typeof createDbAssistantConnectorGrantsStore>
   connectorGrantStore: Awaited<ReturnType<typeof import('./db/connector-grant-store.js').createConnectorGrantStore>>
   connectorActionStore: ReturnType<typeof createDbConnectorActionStore>
   workspaceFilesStore: ReturnType<typeof createDbWorkspaceFilesStore>

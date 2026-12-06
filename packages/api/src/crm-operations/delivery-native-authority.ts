@@ -5,14 +5,17 @@ import { actorAuditIdentity, CrmOperationsError, type CrmOperationsActor, type C
 import { parseAuthoringAuthority } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import { intersectScopeGrants } from '@use-brian/agent-runtime/security/context-scope.js'
 import { intersectDepartmentReadGrants } from '@use-brian/agent-runtime/security/department-read.js'
-import { defaultGrantedConnectorActions } from '@use-brian/shared'
+import { APP_LEVEL_ASSISTANT_ID } from '@use-brian/shared'
+import { resolveWorkspaceToolPolicy, resolveToolPolicy, type ToolPolicy } from '@use-brian/agent-runtime/mcp/policy.js'
+import { confirmedCrmToolDelivery } from '@use-brian/core/crm/delivery-confirmation.js'
 import { connectorExposureAllowed } from '../context-scope/connector-exposure.js'
 import { loadDepartmentSnapshot, resolveDepartmentReadGrant } from '../context-scope/department-resolver.js'
 import { runWithAgentAccess } from '../db/agent-access-context.js'
+import { workspaceConnectorPolicyId } from '../db/workspace-tool-policy-store.js'
 import { connectorInstanceGovernanceId } from '../db/connector-instance-store.js'
 
 export type NativeDeliveryPrincipal = { actor: CrmOperationsActor; ceiling: CrmNativeDeliveryAuthority }
-const denied = () => new CrmOperationsError('not_authorized','Current assistant, credential and mailbox grants are required for CRM delivery.')
+const denied = () => new CrmOperationsError('not_authorized','The current assistant, credential and mailbox policy must authorize this CRM delivery.')
 
 /** Lock credential/capability revocation against the actual provider invocation. */
 export async function lockNativeDeliveryPrincipal(client:PoolClient,workspaceId:string,native:NativeDeliveryPrincipal,write:boolean) {
@@ -45,7 +48,7 @@ export async function lockNativeDeliveryPrincipal(client:PoolClient,workspaceId:
 
 type Mailbox = {id:string;scope:string;userId:string|null;provider:string;createdAt:Date;compartments:string[];projectIds:string[]}
 /** Same primary precedence and exact-account action vocabulary as connector injection. */
-export async function lockNativeDeliveryMailbox(client:PoolClient,workspaceId:string,native:NativeDeliveryPrincipal,instanceId:string) {
+export async function lockNativeDeliveryMailbox(client:PoolClient,workspaceId:string,native:NativeDeliveryPrincipal,instanceId:string, requestHash?:string) {
   const turn={effectiveCompartments:native.ceiling.compartments,effectiveProjectIds:native.ceiling.projectIds,
     access:{mutationCompartments:native.ceiling.mutationCompartments===undefined?[]:native.ceiling.mutationCompartments}}
   const workspace=(await client.query<{owner:string}>('SELECT owner_user_id AS owner FROM workspaces WHERE id=$1 FOR SHARE',[workspaceId])).rows[0]
@@ -54,11 +57,12 @@ export async function lockNativeDeliveryMailbox(client:PoolClient,workspaceId:st
     FROM connector_instance WHERE connected AND health_status<>'auth_failed' AND provider IN('gmail','imap','agentmail') AND
     (workspace_id=$1 OR (scope='user' AND (id IN(SELECT connector_instance_id FROM connector_grant WHERE target_type='workspace' AND target_id=$1))))
     ORDER BY created_at,id FOR SHARE`,[workspaceId])).rows
-  const exposures=(await client.query<{connectorInstanceId:string;compartments:string[];projectIds:string[]}>(`SELECT connector_instance_id AS "connectorInstanceId",compartments,project_ids AS "projectIds"
+  const exposures=(await client.query<{connectorInstanceId:string;grantedBy:string;compartments:string[];projectIds:string[]}>(`SELECT connector_instance_id AS "connectorInstanceId",granted_by_user_id AS "grantedBy",compartments,project_ids AS "projectIds"
     FROM connector_grant WHERE target_type='workspace' AND target_id=$1 ORDER BY connector_instance_id FOR SHARE`,[workspaceId])).rows
+  const allowedExposures=exposures.filter(grant=>connectorExposureAllowed(turn,grant))
   const visible=instances.filter(row=>row.scope==='workspace'
     ? connectorExposureAllowed(turn,row)
-    : exposures.some(grant=>grant.connectorInstanceId===row.id && connectorExposureAllowed(turn,grant)))
+    : allowedExposures.some(grant=>grant.connectorInstanceId===row.id))
   const selected=visible.find(row=>row.id===instanceId)
   if(!selected) throw denied()
   const owned=visible.filter(row=>row.provider===selected.provider && row.scope==='workspace')
@@ -80,14 +84,25 @@ export async function lockNativeDeliveryMailbox(client:PoolClient,workspaceId:st
   if(setting?.enabled===false) throw denied()
   const sendAction={gmail:'gmailSendMessage',imap:'imapSendMessage',agentmail:'agentmailSendMessage'}[selected.provider]
   if(!sendAction) throw denied()
-  const grant=await client.query<{actions:string[]}>(`SELECT allowed_actions AS actions FROM assistant_connector_grants WHERE assistant_id=$1 AND connector_id=$2 FOR SHARE`,[native.ceiling.assistantId,governance])
-  // No row = the registry default grant (every write, sends included).
-  const actions=grant.rows[0]?.actions??defaultGrantedConnectorActions(selected.provider)
-  if(!actions.includes(sendAction)) throw denied()
-  const policy=selected.scope==='workspace'
-    ? await client.query(`SELECT policy FROM workspace_tool_policy WHERE workspace_id=$1 AND server_name IN($2,$3) AND tool_name=$4 FOR SHARE`,[workspaceId,selected.provider,exact,sendAction])
-    : await client.query(`SELECT policy FROM mcp_tool_settings WHERE user_id=$1 AND assistant_id=$2 AND server_name IN($3,$4) AND tool_name=$5 FOR SHARE`,[selected.userId,native.ceiling.assistantId,selected.provider,exact,sendAction])
-  if(policy.rows.some(row=>row.policy==='block')) throw denied()
+  const keys = { assistantId: native.ceiling.assistantId, serverName: governance,
+    appServerName: selected.provider === 'imap' && selected.scope === 'workspace' ? governance : selected.provider,
+    assistantFallbackServerName: selected.provider }
+  let policy: ToolPolicy
+  if (selected.scope === 'workspace') {
+    const workspaceServer = workspaceConnectorPolicyId(selected.provider, instanceId)
+    const policies = await client.query<{ server_name: string; policy: ToolPolicy }>(
+      'SELECT server_name,policy FROM workspace_tool_policy WHERE workspace_id=$1 AND server_name IN($2,$3) AND tool_name=$4 FOR SHARE',
+      [workspaceId, workspaceServer, selected.provider, sendAction])
+    const lookup = (server: string) => policies.rows.find(row => row.server_name === server)?.policy
+    policy = resolveWorkspaceToolPolicy(workspaceServer, selected.provider, 'ask', lookup)
+  } else {
+    const policies = await client.query<{ assistant_id: string; server_name: string; policy: ToolPolicy }>(
+      'SELECT assistant_id,server_name,policy FROM mcp_tool_settings WHERE user_id=$1 AND assistant_id IN($2,$3) AND server_name IN($4,$5) AND tool_name=$6 FOR SHARE',
+      [allowedExposures.find(row => row.connectorInstanceId === selected.id)?.grantedBy, APP_LEVEL_ASSISTANT_ID, native.ceiling.assistantId, selected.provider, governance, sendAction])
+    policy = resolveToolPolicy(keys, 'ask', (assistant, server) =>
+      policies.rows.find(row => row.assistant_id === assistant && row.server_name === server)?.policy).effectivePolicy
+  }
+  if (policy === 'block' || policy === 'ask' && !confirmedCrmToolDelivery(workspaceId, native.ceiling.assistantId, native.actor, requestHash)) throw denied()
 }
 
 

@@ -232,7 +232,7 @@ describe('[COMP:api/connector-instances-route] connector instance routes', () =>
     expect(response.status).toBe(404)
   })
 
-  it('filters and updates policies by the connector provider', async () => {
+  it('inherits provider defaults and writes the exact workspace account policy', async () => {
     const { app, listForWorkspace, setPolicy } = makeApp()
     listForWorkspace.mockResolvedValue([
       { serverName: 'github', toolName: 'issues', policy: 'ask' },
@@ -246,7 +246,7 @@ describe('[COMP:api/connector-instances-route] connector instance routes', () =>
       .put(`/api/workspaces/${WS}/connectors/${IID}/tools/issues/policy`)
       .send({ policy: 'allow', classification: 'write' })
     expect(updated.status).toBe(200)
-    expect(setPolicy).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: WS, serverName: 'github', toolName: 'issues', updatedBy: 'u1' }))
+    expect(setPolicy).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: WS, serverName: `github:${IID}`, toolName: 'issues', updatedBy: 'u1' }))
   })
 
   it('live-discovers tools for a transferred custom connector with its workspace credential', async () => {
@@ -341,32 +341,37 @@ describe('[COMP:api/connector-instances-route] connector instance routes', () =>
     }))
   })
 
-  it('uses an instance policy key for IMAP and falls back tool-by-tool to the legacy provider row', async () => {
-    const { app, get, listForWorkspace, setPolicy } = makeApp()
-    get.mockResolvedValue(instance({ provider: 'imap' }))
+  it.each([
+    ['imap', 'imapSearchMessages', 'imapSendMessage'],
+    ['agentmail', 'agentmailSearchThreads', 'agentmailSendMessage'],
+  ])('edits the exact %s inbox and falls back to provider policy for unset actions', async (provider, read, send) => {
+    const { app, get, listByWorkspace, listForWorkspace, setPolicy } = makeApp()
+    const inbox = instance({ provider })
+    get.mockResolvedValue(inbox)
+    listByWorkspace.mockResolvedValue([inbox])
     listForWorkspace.mockResolvedValue([
-      { serverName: 'imap', toolName: 'imapSearchMessages', policy: 'allow' },
-      { serverName: 'imap', toolName: 'imapSendMessage', policy: 'ask' },
-      { serverName: `imap:${IID}`, toolName: 'imapSendMessage', policy: 'block' },
-      { serverName: 'imap:some-sibling', toolName: 'imapSearchMessages', policy: 'block' },
+      { serverName: provider, toolName: read, policy: 'allow' },
+      { serverName: provider, toolName: send, policy: 'ask' },
+      { serverName: `${provider}:${IID}`, toolName: send, policy: 'block' },
+      { serverName: `${provider}:some-sibling`, toolName: read, policy: 'block' },
     ] as never)
 
     const listed = await request(app).get(`/api/workspaces/${WS}/connectors/${IID}/tool-policies`)
     expect(listed.status).toBe(200)
     expect(listed.body.policies).toEqual(expect.arrayContaining([
-      expect.objectContaining({ serverName: 'imap', toolName: 'imapSearchMessages', policy: 'allow' }),
-      expect.objectContaining({ serverName: `imap:${IID}`, toolName: 'imapSendMessage', policy: 'block' }),
+      expect.objectContaining({ serverName: provider, toolName: read, policy: 'allow' }),
+      expect.objectContaining({ serverName: `${provider}:${IID}`, toolName: send, policy: 'block' }),
     ]))
     expect(listed.body.policies).toHaveLength(2)
 
     const updated = await request(app)
-      .put(`/api/workspaces/${WS}/connectors/${IID}/tools/imapSendMessage/policy`)
+      .put(`/api/workspaces/${WS}/connectors/${IID}/tools/${send}/policy`)
       .send({ policy: 'allow', classification: 'write' })
     expect(updated.status).toBe(200)
     expect(setPolicy).toHaveBeenCalledWith(expect.objectContaining({
       workspaceId: WS,
-      serverName: `imap:${IID}`,
-      toolName: 'imapSendMessage',
+      serverName: `${provider}:${IID}`,
+      toolName: send,
       updatedBy: 'u1',
     }))
   })

@@ -318,8 +318,10 @@ export type DiscoveredQueryContext = Pick<QueryLoopOptions,
   }
 
 export type QueryLoopOptions = {
+  /** Original host-bound tools whose execution only prepares this turn. */
+  initialPreparationTools?: ReadonlySet<Tool>
   /** Host-only frame handoff. Neither the model nor nested tools can install a frame. */
-  takeDiscoveredContext?: (proof: { firstAndOnlyCallFailed: boolean }) => DiscoveredQueryContext | undefined
+  takeDiscoveredContext?: (proof: { failedDuringPreparationOnly: boolean }) => DiscoveredQueryContext | undefined
   /** Owner-bound, parameterless preparation tool offered on this initial frame.
    * A missing registry entry may request the same preparation without replaying the rejected call. */
   initialToolLoader?: Tool
@@ -1003,6 +1005,8 @@ async function* queryLoopCore(
   // abnormal terminal finalizer receives; the saturated provider session,
   // system prompt, tool catalog, errors, and tool-use narration stay behind.
   const terminalEvidence: TerminalEvidenceItem[] = []
+  let startedToolCalls = 0
+  let preparationOnly = !options.resumeContext
   let submittedToolCalls = 0
   let refusedDiscoveryCalls = 0
 
@@ -1208,7 +1212,6 @@ async function* queryLoopCore(
     })
 
     const toolInputBuffers = new Map<string, string>()
-    let startedToolCalls = 0
 
     // Tracks whether anything user-visible has been yielded for this turn.
     // Gates the transient-error retry below: once a chunk has streamed to
@@ -1337,6 +1340,8 @@ async function* queryLoopCore(
 
         if (chunk.type === 'tool_use_start') {
           startedToolCalls++
+          const tool = tools.get(chunk.name)
+          if (!tool || !options.initialPreparationTools?.has(tool)) preparationOnly = false
           toolNames.set(chunk.id, chunk.name)
           toolInputBuffers.set(chunk.id, '')
           yield { type: 'tool_start', id: chunk.id, name: chunk.name }
@@ -2075,8 +2080,9 @@ async function* queryLoopCore(
       context.abortSignal.throwIfAborted()
     }
     const discovery = discoveryReceipts?.length ? options.takeDiscoveredContext?.({
-      firstAndOnlyCallFailed: discoveryReceipts?.[0]?.isError === true && !options.resumeContext
-        && turn === 0 && startedToolCalls === 1 && loopStepIndex === 1,
+      failedDuringPreparationOnly: preparationOnly && startedToolCalls > 0
+        && startedToolCalls === submittedToolCalls && submittedToolCalls === loopStepIndex
+        && discoveryReceipts.some(receipt => receipt.isError),
     }) : undefined
     // Invalid and loop-blocked calls never entered discovery. Let the loop
     // deliver correction feedback or finalize an exhausted budget normally.

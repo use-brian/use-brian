@@ -29,6 +29,7 @@ import { createDbAssistantConnectorStore } from '../db/assistant-connector-store
 import { createConnectorGrantStore } from '../db/connector-grant-store.js'
 import { createDbConnectorStore } from '../db/connector-store.js'
 import { createDbMcpSettingsStore } from '../db/mcp-settings-store.js'
+import { createWorkspaceToolPolicyStore } from '../db/workspace-tool-policy-store.js'
 import * as conversationAdmission from '../context-scope/conversation-record-admission.js'
 import * as deliveryAuthority from '../context-scope/delivery-authority.js'
 import * as conversationStore from '../db/conversation-store.js'
@@ -47,6 +48,8 @@ import * as verifiedChannelRecord from '../db/verified-channel-record.js'
 import { ensureWhatsappConnectorInstance } from '../ingest/whatsapp-connector-instance.js'
 import { packGoogleRefreshCredential } from '../google/client.js'
 import { createDecisionRuntime } from '../decision-runtime.js'
+import { createDbConnectorActionStore } from '../db/connector-actions-store.js'
+import { createDbEpisodesStore } from '../db/episodes-store.js'
 import { telegramByoRoutes } from '../routes/telegram-byo.js'
 import { channelQuestions } from '../routes/channel-questions.js'
 import * as turnHistory from '../turn/history.js'
@@ -429,6 +432,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { title: 'asks for a fresh upload when a signed Telegram reply quotes an earlier photo', phase: 'quoted-photo', incomingId: 5482 },
     { title: 'reports that no action ran on history failure', phase: 'history-failure', incomingId: 2010 },
     { title: 'reports that no action ran when the first history capture times out', phase: 'history-timeout', incomingId: 2014 },
+    { title: 'reports that no action ran when history times out after a capability lookup', phase: 'history-after-inspection', incomingId: 2015 },
     { title: 'reports that no action ran on topic failure', phase: 'history-topic-failure', incomingId: 2013 },
     { title: 'keeps action-check guidance for sibling tool', phase: 'history-sibling-tool', incomingId: 2011 },
     { title: 'keeps action-check guidance after prior tool', phase: 'history-after-tool', incomingId: 2012 },
@@ -563,7 +567,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     }
     const isMail = phase === 'mailbox' || phase === 'mail-revoked' || phase === 'mail-release' || phase === 'mail-dispatch'
     const isLookup = mixedHistoryLookup || phase === 'lookup' || phase === 'lookup-guest'
-    const historyBeforeAction = phase === 'history-failure' || phase === 'history-topic-failure' || phase === 'history-timeout'
+    const historyBeforeAction = phase === 'history-after-inspection' || phase === 'history-failure' || phase === 'history-topic-failure' || phase === 'history-timeout'
     const historyFailure = historyBeforeAction || phase === 'history-sibling-tool' || phase === 'history-after-tool'
     const standaloneLookup = phase === 'knowledge-initial-hit' || phase === 'knowledge-initial-miss'
     const standaloneGuest = phase === 'knowledge-initial-guest'
@@ -1033,7 +1037,9 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         } else if (historyFailure) {
           const discovery = contextCall('fixture-context', { mode: 'full' })
           const unrelated = { functionCall: { name: 'calculate', args: { expression: 'not a calculation' }, id: 'fixture-other-call' }, thoughtSignature: 'fixture-other-signature' }
-          if (phase === 'history-sibling-tool') parts = [unrelated, discovery]
+          if (phase === 'history-after-inspection' && modelCalls.length === 1) {
+            parts = [{ functionCall: { name: 'discoverAvailableTools', args: { query: 'calendar' }, id: 'fixture-inspection' }, thoughtSignature: 'fixture-inspect-signature' }]
+          } else if (phase === 'history-sibling-tool') parts = [unrelated, discovery]
           else if (phase === 'history-after-tool' && modelCalls.length === 1) parts = [unrelated]
           else parts = [discovery]
         } else if (phase === 'lookup-guest') {
@@ -1261,7 +1267,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         }
         if (historyFailure) {
           rejectedCaptures.push(args[1])
-          if (phase === 'history-timeout' || phase === 'history-sibling-tool') {
+          if (phase === 'history-timeout' || phase === 'history-after-inspection' || phase === 'history-sibling-tool') {
             return Reflect.apply(originalQuery, this, ["SET LOCAL statement_timeout='50ms'; SELECT pg_sleep(2)"])
           }
           return Reflect.apply(originalQuery, this, [`DO $$BEGIN RAISE EXCEPTION 'scope_ancestry_unavailable' USING ERRCODE='42501'; END$$`])
@@ -1406,7 +1412,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(terminal).toEqual({ status: 'failed', turn_lease_token: null, locked: false })
         expect(delivered).toContain(notice)
         expect(rejectedCaptures).toHaveLength(1)
-        expect(modelCalls).toHaveLength(phase === 'history-after-tool' ? 2 : 1)
+        expect(modelCalls).toHaveLength(phase === 'history-after-tool' || phase === 'history-after-inspection' ? 2 : 1)
         if (phase !== 'history-topic-failure') expect(backgroundCalls).toEqual([])
         expect(delivered.filter(text => text.includes('I could not finish') || text.includes('I couldn’t load'))).toEqual([notice])
         expect(delivered.join('\n')).not.toContain('scope_ancestry_unavailable')
@@ -2257,6 +2263,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { title: 'a linked private WhatsApp archive lookup', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'direct', id: 'discover-private-archive', incomingId: 5470 },
     { title: 'Drive file lookup', source: 'list Google Drive files', tool: 'googleDriveListFiles', destination: 'workspace', id: 'discover-workspace-drive', incomingId: 5471 },
     { title: 'a conversation-only guest', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'guest', id: 'discover-guest', incomingId: 5472 },
+    { title: 'creating a known event on the connected Calendar without capturing the topic', source: 'Google Calendar create event', tool: 'googleCalendarCreateEvent', destination: 'workspace', id: 'discover-create-calendar', incomingId: 5484 },
+    { title: 'an enforced Calendar payload denial', source: 'Google Calendar create event', tool: 'googleCalendarCreateEvent', destination: 'workspace', id: 'discover-denied-calendar', incomingId: 5485, denyCalendar: true },
     { title: 'a connected Calendar without retrieving events', source: 'Google Calendar events', tool: 'googleCalendarListEvents', destination: 'workspace', id: 'discover-workspace-calendar', incomingId: 5473 },
     { title: 'a Calendar connection revoked before inspection', source: 'Google Calendar events', tool: 'googleCalendarListEvents', destination: 'workspace', id: 'discover-revoked-calendar', incomingId: 5474, revoke: 'before' },
     { title: 'a Calendar connection revoked after inspection', source: 'Google Calendar events', tool: 'googleCalendarListEvents', destination: 'workspace', id: 'discover-calendar-delivery', incomingId: 5476, revoke: 'after' },
@@ -2272,17 +2280,19 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
   it.each(discoveryCases.map(scenario => [
     `discovers available tools for ${scenario.title} through signed Telegram ingress${dispatchAcceptance ? ` [scenario:${scenario.id}]` : ''}`,
     scenario,
-  ] as const))('%s', async (_title, { source, tool, destination, incomingId, revoke, inspectOnly, expandFirst }) => {
+  ] as const))('%s', async (_title, { source, tool, destination, incomingId, revoke, inspectOnly, expandFirst, denyCalendar }) => {
     const { pool, key, workspaceId, ownerId, channelId, integrationId, integrationStore, linkedAccountStore, config } = recording
     const query = 'calibration delivery'
-    const isCalendar = tool === 'googleCalendarListEvents'
+    const createEvent = tool === 'googleCalendarCreateEvent'
+    const event = { summary: 'Observatory calibration', calendarId: 'primary', start: '2031-03-12T09:00:00Z', end: '2031-03-12T10:00:00Z' }
+    const isCalendar = createEvent || tool === 'googleCalendarListEvents'
     const isDrive = tool === 'googleDriveListFiles'
-    const capabilityOnly = isCalendar || inspectOnly
+    const capabilityOnly = isCalendar && !createEvent || inspectOnly
     const direct = destination === 'direct'
     const guest = destination === 'guest'
     const privateChat = guest || direct
     const question = isCalendar ? 'Can you list events from our connected Google Calendar?' : 'Can you search my WhatsApp messages?'
-    const request = capabilityOnly ? question : `Find the latest ${query} update in ${source}.`
+    const request = createEvent ? `Add ${event.summary} to the observatory calendar on March 12, 2031 from 09:00 to 10:00 UTC.` : capabilityOnly ? question : `Find the latest ${query} update in ${source}.`
     const available = isCalendar ? 'I can list events from the connected calendar.' : 'I can search the connected message store.'
     const instances = createConnectorInstanceStore(key)
     const workspaceArchive = destination === 'workspace' && ['searchChatHistory', 'listChatChannels'].includes(tool)
@@ -2327,7 +2337,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     }) : archiveConnection
     const credentials = vi.spyOn(instances, 'getCredentials')
     const systemCredentials = vi.spyOn(instances, 'getCredentialsSystem')
-    const hit = archiveConnection ? `The workspace calibration record ${incomingId} is available.`
+    const hit = createEvent ? event.summary : archiveConnection ? `The workspace calibration record ${incomingId} is available.`
       : expandFirst ? `The replacement calibration prism ${incomingId} is in the archive.`
       : revoke === 'unlink' ? `The spare calibration lens ${incomingId} arrived at the annex.` : `The calibration lens ${incomingId} arrived this morning.`
     const absent = 'That lookup is unavailable in this conversation.'
@@ -2370,6 +2380,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       return Response.json({ hits: [{ source: 'whatsapp', instance_id: archiveConnection?.id ?? 'fixture', conversation_id: 'observatory',
         sent_at: new Date().toISOString(), segment_text: hit }], embedding_coverage: { note: 'complete' } })
     })
+    const checkCalendarPayload = vi.fn(() => ({ shouldDeny: Boolean(denyCalendar), shadowOnly: false,
+      responseCeiling: 'public' as const, retrievalMax: 'public' as const, classifierDetected: 'internal' as const, classifierMatches: [] }))
+    const emitCalendarAudit = vi.fn(async () => ({ status: 'executed' as const }))
+    const createCalendarEvent = vi.fn((body: Record<string, unknown>) => Response.json({ id: 'fixture-event', ...body }))
+    const workspacePolicy = createWorkspaceToolPolicyStore()
+    if (createEvent) await workspacePolicy.setPolicy({ workspaceId, updatedBy: ownerId, serverName: 'gcal',
+      toolName: tool, policy: 'allow', classification: 'write' })
     const listDrive = vi.fn(() => Response.json({ files: [{ id: 'fictional-sheet', name: hit, mimeType: 'application/vnd.google-apps.document' }] }))
     const tools = createChatArchiveTools({ client: new MessageStoreClient({
       baseUrl: 'https://archive.example.invalid', secret: 'fictional-signing-secret', fetchImpl: searchArchive,
@@ -2383,7 +2400,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       let parts: unknown[] = [{ text: '{}' }]
       if (req.params.model === standardGemini.apiModelId && body.generationConfig?.responseMimeType !== 'application/json') {
         const round = calls.push(body)
-        lookupsBeforeDispatch.push(searchArchive.mock.calls.length + listDrive.mock.calls.length)
+        lookupsBeforeDispatch.push(searchArchive.mock.calls.length + listDrive.mock.calls.length + createCalendarEvent.mock.calls.length)
         const offered = body.tools?.flatMap(group => group.functionDeclarations?.map(declaration => declaration.name) ?? []) ?? []
         const discoveryResponse = body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'discovery')?.functionResponse?.response.result
         const metadata = discoveryResponse?.startsWith('{') ? JSON.parse(discoveryResponse) as {
@@ -2409,6 +2426,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
           else parts = capabilityOnly ? [{ text: available }] : [contextCall('expand', { need: 'missing_tool', target: request })]
         } else if (round === 2 && inspectOnly && metadata?.audience?.includes('shared conversation') && metadata.audience.includes('private chat')) {
           parts = [{ text: privateReply }]
+        } else if (round === 3 && createEvent && offered.includes('mcp_search')) {
+          parts = [{ functionCall: { id: 'calendar-route', name: 'mcp_search', args: { query: source } }, thoughtSignature: 'fictional-calendar-search' }]
+        } else if (round === 4 && createEvent && offered.includes('mcp_call')) {
+          const result = body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'calendar-route')?.functionResponse?.response.result
+          const route = result?.match(/Use mcp_call with server="([^"]+)", tool="(googleCalendarCreateEvent)"/)
+          if (route) parts = [{ functionCall: { id: 'lookup', name: 'mcp_call', args: { server: route[1], tool: route[2], args: event } }, thoughtSignature: 'fictional-calendar-create' }]
+          else parts = [{ text: absent }]
         } else if (round === 3 && workspaceArchive && offered.includes(tool)) {
           parts = [{ functionCall: { id: 'lookup', name: tool, args: tool === 'listChatChannels' ? {} : { query } }, thoughtSignature: 'fictional-workspace-archive' }]
         } else if (round === 3 && isDrive && offered.includes('mcp_call')) {
@@ -2430,8 +2454,12 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       endpoint: model => `${origin}/model/${model}`, headers: async () => ({ 'Content-Type': 'application/json' }),
     })) })
     app.use('/webhook/telegram', telegramByoRoutes({
+      ...(createEvent ? { createTurnConnectorAudit: (turn: Parameters<import('../connector-action-port.js').CreateTurnConnectorAudit>[0]) => ({
+        ...turn, connectorActionStore: createDbConnectorActionStore(), episodesStore: createDbEpisodesStore(),
+        preflight: checkCalendarPayload, emit: emitCalendarAudit,
+      }) } : {}),
       ...(connection || workspaceArchive ? { connectorStore: createDbConnectorStore(key), assistantConnectorStore: createDbAssistantConnectorStore(), mcpSettingsStore: createDbMcpSettingsStore(),
-        connectorInstanceStore: instances, connectorGrantStore: createConnectorGrantStore() } : {}),
+        connectorInstanceStore: instances, connectorGrantStore: createConnectorGrantStore(), workspaceToolPolicyStore: workspacePolicy } : {}),
       provider, configuredProviders: new Set(['gemini']), integrationStore, linkedAccountStore,
       decisionRuntime: createDecisionRuntime({ llmProvider: provider, defaultLlmModel: standardGemini.alias }),
       systemPrompt: 'Answer using the available evidence.', tools: new Map(tools.map(tool => [tool.name, tool])),
@@ -2443,7 +2471,12 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = new URL(input instanceof Request ? input.url : String(input))
       if (url.origin === origin) return network(input, init)
-      if (isDrive && url.href === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'fictional-access' })
+      if ((isDrive || createEvent) && url.href === 'https://oauth2.googleapis.com/token') return Response.json({ access_token: 'fictional-access' })
+      if (createEvent && url.origin === 'https://www.googleapis.com' && url.pathname === '/calendar/v3/calendars/primary/events') {
+        expect(init?.method).toBe('POST')
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fictional-access')
+        return createCalendarEvent(JSON.parse(String(init?.body)))
+      }
       if (isDrive && url.origin === 'https://www.googleapis.com' && url.pathname === '/drive/v3/files') {
         expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fictional-access')
         expect(url.searchParams.get('q')).toContain(query)
@@ -2510,12 +2543,12 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         const result = calls[1].contents?.at(-1)?.parts.find(part => part.functionResponse)?.functionResponse
         expect(result?.name).toBe(useInitialListing ? tool : 'discoverAvailableTools')
         expect(JSON.stringify(result)).not.toContain('Fictional observatory log entry')
-        if (!useInitialListing) expect(JSON.stringify(calls[1].contents)).not.toContain(hit)
+        if (!useInitialListing && !createEvent) expect(JSON.stringify(calls[1].contents)).not.toContain(hit)
       }
       if (revoke === 'unlink' || revoke === 'archive-read') {
         expect(lookupsBeforeDispatch.slice(0, 2)).toEqual([0, 0])
         expect(calls.some(call => JSON.stringify(call.contents).includes(hit))).toBe(false)
-      } else expect(lookupsBeforeDispatch).toEqual(guest ? [0] : useInitialListing ? [0, 1] : capabilityOnly ? [0, 0] : direct ? [0, 0, 1] : [0, 0, 0, 1])
+      } else expect(lookupsBeforeDispatch).toEqual(createEvent ? [0, 0, 0, 0, denyCalendar ? 0 : 1] : guest ? [0] : useInitialListing ? [0, 1] : capabilityOnly ? [0, 0] : direct ? [0, 0, 1] : [0, 0, 0, 1])
       if (capabilityOnly) {
         expect(capture).not.toHaveBeenCalled()
         expect(credentials).not.toHaveBeenCalled()
@@ -2523,6 +2556,20 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       }
       expect(searchArchive).toHaveBeenCalledTimes(!guest && !capabilityOnly && (tool === 'searchChatHistory' || tool === 'listChatChannels') ? 1 : 0)
       expect(listDrive).toHaveBeenCalledTimes(isDrive ? 1 : 0)
+      if (createEvent) {
+        const promoted = calls[2].tools?.flatMap(group => group.functionDeclarations?.map(tool => tool.name) ?? [])
+        expect(promoted).toContain('mcp_search')
+        expect(promoted).toContain('readChatHistory')
+        for (const native of ['getMemory', 'saveMemory', 'deleteMemory', 'trackCommitment']) expect(promoted).not.toContain(native)
+        expect(capture).not.toHaveBeenCalled()
+        expect(checkCalendarPayload).toHaveBeenCalledOnce()
+        expect(emitCalendarAudit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ assistantId: recording.assistantId }),
+          expect.objectContaining({ connectorId: 'gcal', actionKind: 'create_event', status: denyCalendar ? 'denied' : 'executed', externalId: denyCalendar ? null : 'fixture-event' }))
+        if (denyCalendar) expect(createCalendarEvent).not.toHaveBeenCalled()
+        else expect(createCalendarEvent).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+          summary: event.summary, start: { dateTime: event.start }, end: { dateTime: event.end },
+        }))
+      }
       if (revoke === 'unlink' || revoke === 'archive-read' || revoke === 'archive-retry') {
         if (revoke === 'archive-retry') expect(rejectedAttempts).toBe(1)
         expect(deliveries.some(message => message.text.includes(hit))).toBe(false)
@@ -2532,7 +2579,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         expect(deliveries.some(message => message.text.includes(available))).toBe(false)
       } else {
         expect(terminalStatus).toBe('idle')
-        const expected = guest || revoke === 'before' ? absent : inspectOnly ? privateReply : capabilityOnly ? available : hit
+        const expected = guest || denyCalendar || revoke === 'before' ? absent : inspectOnly ? privateReply : capabilityOnly ? available : hit
         const final = deliveries.find(message => message.text === expected)
         expect(String(final?.chat_id)).toBe(String(target))
         if (!privateChat) expect(final?.message_thread_id).toBe(topic)
@@ -2565,6 +2612,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     } finally {
       if (checkArchiveFollowup) configureTelegramTextDeliveryObserver()
       if (guest) await pool.query('UPDATE channel_integrations SET config=$2 WHERE id=$1', [integrationId, config])
+      if (createEvent) await pool.query('DELETE FROM workspace_tool_policy WHERE workspace_id=$1 AND server_name=$2 AND tool_name=$3', [workspaceId, 'gcal', tool])
       if (connection) await pool.query('DELETE FROM connector_instance WHERE id=$1', [connection.id])
       if (archiveConnection) await pool.query('DELETE FROM channels WHERE id=$1', [archiveConnection.waChannelId])
       if (unboundCaptureId) await pool.query('DELETE FROM connector_instance WHERE id=$1', [unboundCaptureId])

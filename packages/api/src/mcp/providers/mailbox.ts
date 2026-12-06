@@ -3,7 +3,7 @@
  *
  * The injector body below moved verbatim from `mcp/inject.ts`. It builds the
  * family's tools into a provider-local map (never the turn's shared map):
- * credentials bound per lane, build-time action-grant gate, health probe,
+ * credentials bound per lane, health probe,
  * policy (`applyToolPolicies`) and instance variants. The lane function and
  * `ProviderModule` at the end are the family's activation surface.
  *
@@ -24,7 +24,6 @@ import { countEmailArchiveMessages, searchCoveredEmailArchiveMessages, searchLit
 import { mailboxSearchAccountKey, readVerifiedMailboxArchiveAccount } from '../../mailbox/search-coverage.js'
 import type { AssistantConnectorStore } from '../../db/assistant-connector-store.js'
 import type { ConnectorActionAudit, ConnectorActionPreflight } from '../../connector-action-port.js'
-import { gateToolsOnActionGrants } from '../../safety/assert-action-allowed.js'
 import { classifyConnectorAuthError, type HealthReporter } from '../connector-health.js'
 import { connectorInstanceGovernanceId } from '../../db/connector-instance-store.js'
 import { applyToolPolicies } from '../activation.js'
@@ -44,7 +43,7 @@ const loadMailboxApi = lazyImplementation('The company mailbox client (IMAP/SMTP
 // sets: primary canonical names plus stable suffixed variants. Credentials are
 // the typed `type:'imap'` blob on each connector_instance;
 // `imapSendMessage` reuses the Gmail governance chain verbatim: `ask`
-// classification + write-grant gate (registry-derived), then advisory
+// classification and instance policy, then advisory
 // connector_actions classification + audit. Reaching execution means the
 // exact frozen payload already passed configured governance.
 
@@ -60,7 +59,6 @@ async function collectMailboxTools(params: {
   unavailable?: string[]
   connectorInstanceStore?: import('../../db/connector-instance-store.js').ConnectorInstanceStore
   connectorActionAudit?: ConnectorActionAudit
-  assistantConnectorGrantsStore?: import('../../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore
   /** Legacy single-instance overlay path: bind to this EXACT instance id. */
   instanceIdOverride?: string | null
   healthProbe?: { report: HealthReporter }
@@ -75,7 +73,7 @@ async function collectMailboxTools(params: {
 }): Promise<void> {
   const {
     connectors, settingsStore, userId, assistantId, assistantConnectorStore, tools, unavailable,
-    connectorInstanceStore, connectorActionAudit, assistantConnectorGrantsStore, instanceIdOverride, healthProbe,
+    connectorInstanceStore, connectorActionAudit, instanceIdOverride, healthProbe,
     filesApi, workspacePolicyScoped = false,
   } = params
 
@@ -336,7 +334,7 @@ async function collectMailboxTools(params: {
     // names for single-account compatibility; every later set uses the same
     // stable instance suffix convention as Google/GitHub/etc. Every schema is
     // bound to one identity (no model-selectable `account` field), while policy
-    // and write grants resolve through that mailbox's governance id.
+    // resolves through that mailbox's governance id.
     const archiveDeps = getGlobalMailboxArchiveDeps()
     const syncDeps = getGlobalMailboxSyncDeps()
     const contactImportDeps = getGlobalMailboxContactImportDeps()
@@ -357,31 +355,25 @@ async function collectMailboxTools(params: {
       // Attachment saves (Phase 3) land bytes in the workspace file primitive
       // and then ride the existing file-ingest queue so the saved document is
       // searchable — the `channel-media-deps` persist shape, on request only.
-      const accountTools: Tool[] = gateToolsOnActionGrants(
-        createMailboxTools(router, {
-          boundAccountEmail: mailbox.email,
-          ...(filesApi
-            ? {
-                attachments: {
-                  filesApi,
-                  enqueueIngest: async ({ fileId, workspaceId, actingUserId, assistantId: forAssistant }) => {
-                    await enqueueFileIngestJob({
-                      fileId,
-                      workspaceId,
-                      actingUserId,
-                      assistantId: forAssistant,
-                      sourceLabel: 'email-attachment',
-                    })
-                  },
+      const accountTools: Tool[] = createMailboxTools(router, {
+        boundAccountEmail: mailbox.email,
+        ...(filesApi
+          ? {
+              attachments: {
+                filesApi,
+                enqueueIngest: async ({ fileId, workspaceId, actingUserId, assistantId: forAssistant }) => {
+                  await enqueueFileIngestJob({
+                    fileId,
+                    workspaceId,
+                    actingUserId,
+                    assistantId: forAssistant,
+                    sourceLabel: 'email-attachment',
+                  })
                 },
-              }
-            : {}),
-        }),
-        'imap',
-        assistantConnectorGrantsStore,
-        assistantId,
-        governanceId,
-      )
+              },
+            }
+          : {}),
+      })
 
       // Archive search + on-demand sync stay outside the live API health wrap,
       // but each is bound to the SAME concrete instance as this variant set.
@@ -457,7 +449,6 @@ export async function activateMailboxLane(ctx: ProviderActivationContext, lane: 
     unavailable: laneUnavailable(ctx, lane),
     connectorInstanceStore: ctx.stores.connectorInstanceStore,
     connectorActionAudit: ctx.hosted.connectorActionAudit,
-    assistantConnectorGrantsStore: ctx.stores.assistantConnectorGrantsStore,
     instanceIdOverride: lane.instanceIdOverride,
     healthProbe: lane.healthProbe,
     filesApi: ctx.attachments.filesApi,

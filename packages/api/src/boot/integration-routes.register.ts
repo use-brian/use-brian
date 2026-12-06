@@ -55,7 +55,7 @@ export function registerIntegrationRoutes(scope: IntegrationRoutesScope) {
     opts, env, app, externalCredentialPool, managedEngineProviders, crmDeliveries, entityLinksStore,
     sharedEmbedder, connectorInstanceStore, connectorGrantStore, workspaceStore, savedViewStore,
     mcpSettingsStore, brainEpisodeIngestor, pageTemplateStore, filesApi, connectorStore,
-    assistantConnectorStore, workspaceToolPolicyStore, assistantConnectorGrantsStore, calleeExecutor,
+    assistantConnectorStore, workspaceToolPolicyStore, calleeExecutor,
     taskTools, brandTools, taskExecutionTools, externalProgressTools, researchTools, approvalReviewTools,
     crmOperationsService, crmTools, crmOperationsTools, crmBusinessReferenceTools, crmCommercialContextTools,
     crmCommercialDocumentTools, crmDeliveryOversightTools, crmGovernedRecordTools, crmIntegrationStore,
@@ -78,7 +78,6 @@ export function registerIntegrationRoutes(scope: IntegrationRoutesScope) {
     connectorStore,
     settingsStore: mcpSettingsStore,
     assistantConnectorStore,
-    assistantConnectorGrantsStore,
     // The three below are load-bearing together with the resolver's
     // `assistantTeamId`. That field suppresses the owner-personal base load
     // (the connector boundary); THESE are the overlays that put the

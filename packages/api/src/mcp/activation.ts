@@ -13,7 +13,7 @@
  *   gate with `bindingMaximum` and `onAdmittedBinding`, binding and auth pins,
  *   `assertBindingsCurrent` and the runtime-authority tool wrapper;
  * - lazy activation (`createActivation`): one memoized promise per family per
- *   turn, then `filterToolsByActionGrants` and the authority wrapper.
+ *   turn, then the authority wrapper.
  *
  * Imports provider modules as types only; the registry is passed in, so the
  * providers can import the policy helpers from here without a cycle.
@@ -29,9 +29,8 @@ import { getSharedConnectorSourceRuntimeFactory, type ConnectorSourceRuntimeFact
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import { projectMailboxAuthorityConfig } from '../mailbox/config-authority.js'
 import type { AssistantConnectorStore } from '../db/assistant-connector-store.js'
-import { filterToolsByActionGrants } from '../safety/assert-action-allowed.js'
 import { buildConnectorAuthHeaders, type ActorIdentity } from './auth-headers.js'
-import { hasToolConfirmation, readToolPolicies } from '@use-brian/agent-runtime/mcp/policy.js'
+import { hasToolConfirmation, readToolPolicies, type ToolPolicy } from '@use-brian/agent-runtime/mcp/policy.js'
 import { policyBlockedToolResult } from '@use-brian/agent-runtime/engine/decline-copy.js'
 import { connectorInstanceGovernanceId, type ConnectorInstanceStore } from '../db/connector-instance-store.js'
 import { CONNECTOR_SCOPE_RESTRICTION, CONNECTOR_SOURCE_RESTRICTION } from './discovery-diagnostics.js'
@@ -45,7 +44,7 @@ import type { ConnectorGrantStore } from '../db/connector-grant-store.js'
 import type { DescriptorRecord } from './descriptors.js'
 
 const retainedToolPolicy = Symbol('retainedToolPolicy')
-type ToolWithPolicy = Tool & { [retainedToolPolicy]?: (alreadyConfirmed: boolean) => Promise<void> }
+type ToolWithPolicy = Tool & { [retainedToolPolicy]?: (alreadyConfirmed: boolean, input: unknown) => Promise<void> }
 
 /** Capture the live policy of a successful inbox read under the exact approval
  * for that effect. Retained mail cannot cross a later model/send boundary
@@ -54,7 +53,26 @@ export function captureRetainedToolPolicy(tool: Tool, context: ToolContext, inpu
   const verify = (tool as ToolWithPolicy)[retainedToolPolicy]
   if (!verify) throw new AuthorityChangedError()
   const alreadyConfirmed = hasToolConfirmation(context, tool.name, input)
-  return { alreadyConfirmed, assertCurrent: () => verify(alreadyConfirmed) }
+  return { alreadyConfirmed, assertCurrent: () => verify(alreadyConfirmed, input) }
+}
+
+/** Recheck the selected operation at confirmation, execution and retained-evidence use. */
+export function enforceLiveToolPolicy(tool: Tool, readCurrent: (input: unknown) => Promise<ToolPolicy>): void {
+  tool.resolveConfirmation = async (_context, input) => await readCurrent(input) === 'ask'
+  const retained = tool as ToolWithPolicy
+  retained[retainedToolPolicy] = async (alreadyConfirmed, input) => {
+    const current = await readCurrent(input)
+    if (current === 'block' || current === 'ask' && !alreadyConfirmed) throw new AuthorityChangedError()
+  }
+  const execute = tool.execute
+  tool.execute = async (input, context) => {
+    const current = await readCurrent(input)
+    if (current === 'block') return { data: policyBlockedToolResult(tool.name), isError: true }
+    if (current === 'ask' && !hasToolConfirmation(context, tool.name, input)) {
+      return { data: `"${tool.name}" requires approval for this invocation. The tool did not run.`, isError: true }
+    }
+    return execute.call(tool, input, context)
+  }
 }
 
 /** Admit one instance's tool set, then re-read the selected tool at each use. */
@@ -77,28 +95,15 @@ export async function applyToolPolicies(
     defaultPolicy: tool.requiresConfirmation ? 'ask' as const : 'allow' as const,
   }))
   const policies = await readToolPolicies(settingsStore, keys, policyTools)
-  return candidates.filter((tool, index) => {
+  return candidates.flatMap((tool, index) => {
     if (policies[index]!.effectivePolicy === 'block') {
       unavailable?.push(`${tool.name} (blocked by policy)`)
-      return false
+      return []
     }
     const readCurrent = async () => (await readToolPolicies(settingsStore, keys, [policyTools[index]!]))[0]!.effectivePolicy
-    tool.resolveConfirmation = async () => await readCurrent() === 'ask'
-    const retained = tool as ToolWithPolicy
-    retained[retainedToolPolicy] = async alreadyConfirmed => {
-      const current = await readCurrent()
-      if (current === 'block' || current === 'ask' && !alreadyConfirmed) throw new AuthorityChangedError()
-    }
-    const execute = tool.execute
-    tool.execute = async (input, context) => {
-      const current = await readCurrent()
-      if (current === 'block') return { data: policyBlockedToolResult(tool.name), isError: true }
-      if (current === 'ask' && !hasToolConfirmation(context, tool.name, input)) {
-        return { data: `"${tool.name}" requires approval for this invocation. The tool did not run.`, isError: true }
-      }
-      return execute.call(tool, input, context)
-    }
-    return true
+    const governed = { ...tool }
+    enforceLiveToolPolicy(governed, readCurrent)
+    return [inheritRoutineCalendarRead(tool, governed)]
   })
 }
 
@@ -517,8 +522,7 @@ export type Activation = {
 
 /**
  * Per-turn activation over provider modules. Each family's tools pass the
- * provider's own policy, build-time grant gate, health probe and instance
- * variants, then `filterToolsByActionGrants` and the runtime-authority
+ * provider's policy, health probe and instance variants, then the runtime-authority
  * wrapper, then a fresh authority/pin check.
  */
 export function createActivation(params: {
@@ -542,8 +546,7 @@ export function createActivation(params: {
       const records = Array.isArray(result) ? [] : result.records ?? []
       const byName = new Map<string, Tool>()
       for (const tool of built) byName.set(tool.name, tool)
-      const granted = await filterToolsByActionGrants(byName)
-      const wrapped = [...granted.values()].map((tool) => authority.wrapTool(tool))
+      const wrapped = [...byName.values()].map((tool) => authority.wrapTool(tool))
       const sourceTools = Array.isArray(result) || !result.sourceTools ? undefined
         : Object.fromEntries(Object.entries(result.sourceTools).map(([source, tools]) => [source, tools.map((tool) => authority.wrapTool(tool))]))
       await authority.assertActivationCurrent()

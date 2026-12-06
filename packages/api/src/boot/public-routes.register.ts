@@ -29,7 +29,7 @@ export function registerPublicRoutes(scope: PublicRoutesScope) {
     ports, app, configuredProviders, provider, analytics, crmStore, usageStore, connectorInstanceStore,
     skillStore, resolveWorkspaceCustomLlm, connectorGrantStore, knowledgeStore, workspaceFilesStore,
     allTools, mcpSettingsStore, memoryStore, taskStore, workflowRunStore, workspaceDirectoryStore,
-    sessionStateStore, filesApi, connectorStore, assistantConnectorStore, assistantConnectorGrantsStore,
+    sessionStateStore, filesApi, connectorStore, assistantConnectorStore,
     gdriveFilesStore, capabilityStore, episodicStore, filesBlobClient, pageGrantStore, pageDomainStore,
     chatLinkStore,
   } = scope
@@ -93,7 +93,6 @@ export function registerPublicRoutes(scope: PublicRoutesScope) {
     connectorInstanceStore,
     gdriveFilesStore,
     filesApi: filesApi ?? undefined,
-    assistantConnectorGrantsStore,
     engineHooks: ports.engineHooks,
     checkCreditBudget: ports.checkCreditBudget,
     chatLinkStore,

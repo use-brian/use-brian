@@ -9,7 +9,7 @@
  *   (`mcp/catalog.ts`, WP1) indexes these before the model runs.
  * - `activate(ctx, instances)`: build the family's executable `Tool[]` for the
  *   admitted instances. It returns tools instead of mutating a shared map;
- *   `mcp/activation.ts` owns policy, action-grant gating, health probes,
+ *   `mcp/activation.ts` owns policy, health probes,
  *   instance variants, binding pins and the runtime-authority wrapper, and
  *   memoizes one activation promise per family per turn.
  *
@@ -39,7 +39,6 @@ import type {
 import type { EmailInboxProvider } from '../../agentmail/provider.js'
 import type { ConnectorActionAudit } from '../../connector-action-port.js'
 import type { ConnectorContextBinding, ConnectorTurnGrant } from '../../context-scope/connector-exposure.js'
-import type { AssistantConnectorGrantsStore } from '../../db/assistant-connector-grants-store.js'
 import type { AssistantConnectorStore } from '../../db/assistant-connector-store.js'
 import type { ConnectorGrantStore } from '../../db/connector-grant-store.js'
 import type { ConnectorInstanceStore } from '../../db/connector-instance-store.js'
@@ -145,7 +144,6 @@ export type ProviderStores = {
   connectorGrantStore?: ConnectorGrantStore
   connectorInstanceStore?: ConnectorInstanceStore
   workspaceToolPolicyStore?: WorkspaceToolPolicyStore
-  assistantConnectorGrantsStore?: AssistantConnectorGrantsStore
   gdriveFilesStore?: GDriveFilesStore
   knowledgeStore?: KnowledgeStoreInterface
   knowledgeRepoWriter?: KnowledgeRepoWriter

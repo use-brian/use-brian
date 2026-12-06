@@ -364,13 +364,6 @@ export type ChannelMcpStores = {
   /** Shared workspace tool policy (migration 312) — governs team-owned connector tools. */
   workspaceToolPolicyStore?: import('../db/workspace-tool-policy-store.js').WorkspaceToolPolicyStore
   /**
-   * Per-assistant connector grants store (#4 in
-   * `docs/architecture/integrations/connector-actions.md`). Forwarded
-   * to the capability surface (Google provider) so Gmail/GCal write
-   * callbacks gate on `assertActionAllowed` before executing.
-   */
-  assistantConnectorGrantsStore?: import('../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore
-  /**
    * Workspace-files byte layer — enables `gmailSendMessage` workspace-file
    * attachments (`docs/architecture/integrations/gmail.md` → "Attachments").
    */

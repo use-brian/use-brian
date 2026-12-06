@@ -1448,7 +1448,7 @@ async function dispatchLocal(params: {
       // No confirmation channel — fail closed. Matches the tool-executor
       // direct-injection behavior for `requiresConfirmation` tools.
       return {
-        data: `ERROR: "${tool}" requires user confirmation but no confirmation channel is available in this context. The tool was NOT executed. If this is a scheduled job, pre-approve via the appropriate per-action grant before it can run unattended.`,
+        data: `ERROR: "${tool}" requires user confirmation but no confirmation channel is available in this context. The tool was NOT executed. Run it in a chat where you can approve this action, or review the tool’s Allow / Ask / Block policy for unattended use.`,
         isError: true,
       }
     }
@@ -1547,7 +1547,7 @@ async function dispatchLocal(params: {
         // be misleading. The channel UI surfaces Always Allow only when
         // `allowPersistentApproval=true`, so seeing it here means the
         // user explicitly opted in. Honor for the session only; durable
-        // persistence is the per-tool job (e.g. `assistant_connector_grants`).
+        // persistence is the per-tool job.
         allowedTools.add(toolKey)
       }
       confirmed = true

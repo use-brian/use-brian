@@ -133,7 +133,6 @@ async function injectImap(
     withFiles?: boolean
     settingsStore?: Record<string, unknown>
     assistantConnectorStore?: Record<string, unknown>
-    assistantConnectorGrantsStore?: Record<string, unknown>
   } = {},
 ) {
   const tools = new Map<string, Tool>()
@@ -144,7 +143,6 @@ async function injectImap(
     connectorStore: { list: vi.fn().mockResolvedValue([imapConnectorRow()]) } as never,
     settingsStore: (over.settingsStore ?? settingsStoreStub()) as never,
     ...(over.assistantConnectorStore ? { assistantConnectorStore: over.assistantConnectorStore as never } : {}),
-    ...(over.assistantConnectorGrantsStore ? { assistantConnectorGrantsStore: over.assistantConnectorGrantsStore as never } : {}),
     connectorInstanceStore: over.instanceStore ?? instanceStoreStub(),
     keepBuiltinsDirect: true,
     ...(over.withFiles ? { filesApi: filesApiStub() } : {}),
@@ -161,7 +159,7 @@ beforeEach(() => {
 })
 
 describe('[COMP:tools/mailbox-imap] imap injection', () => {
-  it('registry classifies imapSendMessage write/ask (the write-grant gate + approval chain key off this)', () => {
+  it('registry classifies imapSendMessage as a write that requests approval by default', () => {
     const rows = OFFICIAL_CONNECTOR_TOOLS.imap
     expect(rows).toBeDefined()
     const send = rows.find((t) => t.name === 'imapSendMessage')
@@ -321,53 +319,6 @@ describe('[COMP:tools/mailbox-imap] imap injection', () => {
     expect(getPolicy).toHaveBeenCalledWith(expect.objectContaining({
       assistantId: 'a-1', serverName: 'imap:inst-imap-2', toolName: 'imapSendMessage',
     }))
-  })
-
-  it('multi-account: only explicitly granted mailbox writes are discoverable', async () => {
-    const primary = imapConnectorRow()
-    const second = {
-      ...imapConnectorRow(), id: 'inst-imap-2', name: 'ops@harborlane.example',
-      createdAt: new Date('2026-07-05T00:00:00Z'),
-    }
-    const credsById: Record<string, typeof IMAP_CREDS> = {
-      'inst-imap-1': IMAP_CREDS,
-      'inst-imap-2': { ...IMAP_CREDS, email: 'ops@harborlane.example' },
-    }
-    const instanceStore = {
-      getAuthCredentialsSystem: vi.fn(async (id: string) => credsById[id]),
-      getCredentialsSystem: vi.fn(async () => null),
-    } as unknown as ConnectorInstanceStore
-    const getForAssistantSystem = vi.fn(async (_assistantId: string, governanceId: string) => ({
-      allowedActions: governanceId === 'imap:inst-imap-1' ? ['imapSendMessage'] : [],
-    }))
-    const audit = {
-      preflight: vi.fn(() => preflightResult({ shouldDeny: true, classifierMatches: ['test'] })),
-      emit: vi.fn(async () => ({ status: 'executed' as const })),
-    } as unknown as ConnectorActionAudit
-    const tools = new Map<string, Tool>()
-    await composeForTest({
-      userId: 'u-1', assistantId: 'a-1', tools,
-      connectorStore: { list: vi.fn().mockResolvedValue([primary, second]) } as never,
-      settingsStore: settingsStoreStub() as never,
-      connectorInstanceStore: instanceStore,
-      assistantConnectorGrantsStore: { getForAssistantSystem } as never,
-      // The catalog's one bulk grant read (visibility); execution re-checks per mailbox.
-      actionGrantReader: async () => [
-        { connectorId: 'imap:inst-imap-1', allowedActions: ['imapSendMessage'] },
-        { connectorId: 'imap:inst-imap-2', allowedActions: [] },
-      ],
-      connectorActionAudit: audit,
-      keepBuiltinsDirect: true,
-    })
-
-    const sends = [...tools.entries()].filter(([name]) => name === 'imapSendMessage' || name.startsWith('imapSendMessage__'))
-    const searches = [...tools.keys()].filter((name) => name === 'imapSearchMessages' || name.startsWith('imapSearchMessages__'))
-    expect(sends).toHaveLength(1)
-    expect(searches).toHaveLength(2)
-    await sends[0][1].execute({ to: ['x@y.z'], subject: 's', body: 'b' }, {} as never)
-    expect(getForAssistantSystem).toHaveBeenCalledWith('a-1', 'imap:inst-imap-1')
-    expect(getForAssistantSystem).toHaveBeenCalledWith('a-1', 'imap:inst-imap-2')
-    expect(getForAssistantSystem).not.toHaveBeenCalledWith('a-1', 'imap')
   })
 
   it('workspace grant overlay binds a tool set for every exposed mailbox from the winning grantor and no others', async () => {

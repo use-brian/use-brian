@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /**
  * [COMP:app-web/studio-channels] AgentMail is configured from its email
- * Channel: required handler, brain ingest, and exact outbound actions.
+ * Channel: required handler, brain ingest, and exact inbox policies.
  */
 
 import { act, type ReactNode } from "react";
@@ -69,20 +69,11 @@ beforeEach(() => {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  authFetch.mockReset().mockImplementation(async (url: string, init?: RequestInit) => {
-    if (init?.method === "PATCH") {
-      return { ok: true, json: async () => ({}) };
-    }
-    if (url.includes("/api/assistant-connector-grants/assistant_1")) {
-      return {
-        ok: true,
-        json: async () => ({
-          grants: [{
-            connectorId: "agentmail:instance_email_1",
-            allowedActions: ["agentmailSendMessage"],
-          }],
-        }),
-      };
+  authFetch.mockReset().mockImplementation(async (url: string) => {
+    if (url.endsWith("/connectors/instance_email_1/tool-policies")) {
+      return { ok: true, json: async () => ({
+        policies: [{ toolName: "agentmailSendMessage", policy: "block" }],
+      }) };
     }
     return { ok: true, json: async () => ({}) };
   });
@@ -141,22 +132,15 @@ describe("[COMP:app-web/studio-channels] AgentMail Channel UX", () => {
     expect(host.textContent).not.toContain("Assistant routing");
     expect(host.textContent).not.toContain("Specific channel or chat");
 
-    const sendToggle = [...host.querySelectorAll("label")]
-      .find((label) => label.textContent?.includes("Send email"))
-      ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
-    expect(sendToggle?.checked).toBe(true);
-
-    await act(async () => sendToggle?.click());
-    const patchCall = authFetch.mock.calls.find(
-      ([url, init]) =>
-        String(url).includes("agentmail%3Ainstance_email_1") &&
-        (init as RequestInit | undefined)?.method === "PATCH",
-    );
-    expect(patchCall).toBeDefined();
-    expect(JSON.parse((patchCall?.[1] as RequestInit).body as string)).toEqual({
-      readAllowed: true,
-      allowedActions: [],
-    });
+    const row = host.querySelector('[data-tool-row="agentmailSendMessage"]')!;
+    const buttons = [...row.querySelectorAll("button")];
+    expect(buttons.map(button => button.textContent)).toEqual(["Allow", "Ask", "Block"]);
+    expect(buttons.find(button => button.getAttribute("aria-pressed") === "true")?.textContent).toBe("Block");
+    await act(async () => buttons[1]!.click());
+    expect(authFetch).toHaveBeenCalledWith(expect.stringContaining(
+      "/api/workspaces/workspace_1/connectors/instance_email_1/tools/agentmailSendMessage/policy",
+    ), expect.objectContaining({ method: "PUT", body: JSON.stringify({ policy: "ask" }) }));
+    expect(buttons[1]!.getAttribute("aria-pressed")).toBe("true");
   });
 
   it("requires a Handled by assistant when creating an email Channel", async () => {

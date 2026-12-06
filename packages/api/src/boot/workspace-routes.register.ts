@@ -43,7 +43,6 @@ const browserExtensionAuthorityRoutes = lazyRoutes(() => import('../routes/brows
 const browserExtensionRoutes = lazyRoutes(() => import('../routes/browser-extension.js'), 'browserExtensionRoutes')
 const computerRoutes = lazyRoutes(() => import('../routes/computer.js'), 'computerRoutes')
 const assistantRoutes = lazyRoutes(() => import('../routes/assistants.js'), 'assistantRoutes')
-const assistantConnectorGrantsRoutes = lazyRoutes(() => import('../routes/assistant-connector-grants.js'), 'assistantConnectorGrantsRoutes')
 const skillRoutes = lazyRoutes(() => import('../routes/skills.js'), 'skillRoutes')
 const externalAppCalendarRoutes = lazyRoutes(() => import('../external-app-calendar/routes.js'), 'externalAppCalendarRoutes')
 const externalAppRecordsRoutes = lazyRoutes(() => import('../external-app-records/routes.js'), 'externalAppRecordsRoutes')
@@ -67,7 +66,7 @@ export function registerWorkspaceRoutes(scope: WorkspaceRoutesScope) {
     profile, emailAuth, connectorGrantStore, workspaceStore, workspaceAuditStore, jobStore, fileStore,
     filesResolver, mcpSettingsStore, programmaticCaptureStore, pageTemplateStore, pendingApprovalsStore,
     filesApi, connectorStore, assistantConnectorStore, workspaceToolPolicyStore,
-    assistantConnectorGrantsStore, capabilityStore, workspaceSkillEnablementStore, connectionStore,
+    capabilityStore, workspaceSkillEnablementStore, connectionStore,
     externalApprovalSources, filesBlobClient, engineeringHistory, browserRelayUrl, protectedExtensionOrigins,
     protectedBrowserSupported, localComputerTasks, protectedFill, sandboxProvider, sandboxOrchestrator,
     browserAuthBroker, discardBrowserTask, localBrowserProvider, computerTools, browserSkillsStore,
@@ -205,14 +204,8 @@ export function registerWorkspaceRoutes(scope: WorkspaceRoutesScope) {
         name: a.name,
       })),
     capabilityStore,
-    assistantConnectorGrantsStore,
     analytics,
   }))
-  app.use(
-    '/api/assistant-connector-grants',
-    requireAuth(env.JWT_SECRET),
-    assistantConnectorGrantsRoutes({ store: assistantConnectorGrantsStore }),
-  )
 
   // Late-bound (origin-aware induction): the validated definition editor is
   // assembled with the workflows route options further down this function;

@@ -181,7 +181,7 @@ function options(lanes: Lanes, extra: Partial<SurfaceCapabilityOptions>): Surfac
       const row = rows.workspace.find((r) => r.serverName === serverName && r.toolName === toolName)
       return row ? { id: 'workspace-policy-row', policy: row.policy, classification: null } : null
     }) } as never,
-    knowledgeStore, actionGrantReader: null,
+    knowledgeStore,
     policyReader: async ({ assistantIds, userIds, workspaceId }) => [
       ...(workspaceId ? rows.workspace.map((r) => ({ scope: 'workspace' as const, workspaceId, ...r })) : []),
       ...rows.user.filter((r) => assistantIds.includes(r.assistantId) && userIds.includes(r.userId)).map((r) => ({ scope: 'user' as const, ...r })),

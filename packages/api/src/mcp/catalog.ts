@@ -4,7 +4,7 @@
  *
  * `prepareCapabilityCatalog(input)` performs only bounded metadata work: one
  * runtime authority, one exposure-gated instance and grant listing, one
- * assistant-enablement read, one bulk policy read, one bulk action-grant read,
+ * assistant-enablement read, one bulk policy read,
  * static native descriptors, cached dynamic descriptors, and knowledge-base
  * presence plus capture-rule matching (the latter only with capture text). It
  * performs zero network discovery, zero credential reads and zero child-process
@@ -13,7 +13,7 @@
  * needs it.
  *
  * The catalog is a visibility snapshot, never an allow receipt: activation
- * re-applies policy, action grants, binding pins and runtime authority.
+ * rechecks tool policy, binding pins and runtime authority.
  *
  * [COMP:api/mcp-catalog]
  * See docs/architecture/integrations/mcp.md → "Capability catalog".
@@ -27,7 +27,7 @@ import {
   type LocalToolResolution,
 } from '@use-brian/core/mcp/tool-search.js'
 import { createKnowledgeTools, type KnowledgeWriteCaptureRule } from '@use-brian/core/tools/base/knowledge.js'
-import { resolveToolPolicy, type ToolPolicy as Policy } from '@use-brian/agent-runtime/mcp/policy.js'
+import { resolveWorkspaceToolPolicy, resolveToolPolicy, type ToolPolicy as Policy } from '@use-brian/agent-runtime/mcp/policy.js'
 import { classifyTool, defaultPolicy } from '@use-brian/agent-runtime/mcp/classifier.js'
 import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import { canRead, isSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
@@ -39,7 +39,6 @@ import {
   MULTI_INSTANCE_CONNECTOR_IDS,
   OFFICIAL_CONNECTORS,
   OFFICIAL_CONNECTOR_TOOLS,
-  defaultGrantedConnectorActions,
 } from '@use-brian/shared'
 import { getSharedConnectorSourceRuntimeFactory } from '../application-platform/source-runtime.js'
 import { isImplementationUnavailable } from '@use-brian/agent-runtime/tools/lazy-implementation.js'
@@ -48,6 +47,7 @@ import { connectorExposureAllowed, type ConnectorContextBinding, type ConnectorT
 import type { AssistantConnectorStore } from '../db/assistant-connector-store.js'
 import { query } from '../db/client.js'
 import type { ConnectorGrantStore } from '../db/connector-grant-store.js'
+import { workspaceConnectorPolicyId } from '../db/workspace-tool-policy-store.js'
 import type { ConnectorInstance, ConnectorInstanceStore } from '../db/connector-instance-store.js'
 import type { ConnectorStore } from '../db/connector-store.js'
 import {
@@ -155,9 +155,6 @@ export type CatalogPolicyReader = (input: {
   workspaceId: string | null
 }) => Promise<CatalogPolicyRow[]>
 
-/** One system-level read of an assistant's explicit capability-grant rows. */
-export type CatalogActionGrantReader = (assistantId: string) => Promise<Array<{ connectorId: string; allowedActions: readonly string[] }>>
-
 const readPoliciesSystem: CatalogPolicyReader = async ({ assistantIds, userIds, workspaceId }) => {
   const result = await query<{ scope: 'user' | 'workspace'; assistantId: string | null; userId: string | null;
     workspaceId: string | null; serverName: string; toolName: string; policy: Policy }>(
@@ -174,15 +171,6 @@ const readPoliciesSystem: CatalogPolicyReader = async ({ assistantIds, userIds, 
   return result.rows.map((row) => row.scope === 'workspace'
     ? { scope: 'workspace', workspaceId: row.workspaceId!, serverName: row.serverName, toolName: row.toolName, policy: row.policy }
     : { scope: 'user', assistantId: row.assistantId!, userId: row.userId!, serverName: row.serverName, toolName: row.toolName, policy: row.policy })
-}
-
-const readActionGrantsSystem: CatalogActionGrantReader = async (assistantId) => {
-  const result = await query<{ connectorId: string; allowedActions: string[] }>(
-    `SELECT connector_id AS "connectorId", allowed_actions AS "allowedActions"
-       FROM assistant_connector_grants WHERE assistant_id = $1`,
-    [assistantId],
-  )
-  return result.rows
 }
 
 // ── Catalog types ────────────────────────────────────────────
@@ -228,7 +216,7 @@ export type CatalogDescriptor = ToolDescriptor & {
   serverName: string
   sourceKey: string
   instanceId?: string
-  /** Enablement, policy and action-grant identity (`gcal`, `imap:<id>`, custom id ...). */
+  /** Enablement and tool policy identity (`gcal`, `imap:<id>`, custom id ...). */
   governanceId: string
   lane: CatalogLane
   /** Effective visibility policy at catalog time (`block` is never listed). */
@@ -364,8 +352,6 @@ export type PrepareCapabilityCatalogInput = {
   }
   /** Bulk policy read; defaults to one system SQL statement. */
   policyReader?: CatalogPolicyReader
-  /** Bulk action-grant read; `null` mirrors an unwired grants store (no visibility filter). */
-  actionGrantReader?: CatalogActionGrantReader | null
   knowledge?: {
     store: KnowledgeStoreInterface
     repoWriter?: KnowledgeRepoWriter
@@ -609,11 +595,11 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
     }
   }
 
-  // 3-5. One enablement read, one bulk policy read, one bulk action-grant read.
+  // 3-5. One enablement read and one bulk policy read.
   const policyUsers = [...new Set([connectorUserId, ...admitted.flatMap((row) => row.grantedByUserId ? [row.grantedByUserId] : [])])]
   const hasAgentmailInbox = admitted.some(row => row.lane === 'workspace' && row.provider === 'agentmail'
     && row.connected && row.healthStatus !== 'auth_failed')
-  const [enablementRows, policyRows, grantRows, assignedAgentmailIds] = await Promise.all([
+  const [enablementRows, policyRows, assignedAgentmailIds] = await Promise.all([
     !onlyKnowledge && stores.assistantConnectorStore
       ? stores.assistantConnectorStore.listForAssistant(assistantId).catch((error) => {
         // Fail closed: an unknown enablement state hides connector tools this turn.
@@ -621,10 +607,6 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
       : Promise.resolve([]),
     onlyKnowledge ? Promise.resolve([]) : (input.policyReader ?? readPoliciesSystem)({ assistantIds: [APP_LEVEL_ASSISTANT_ID, assistantId], userIds: policyUsers, workspaceId })
       .catch((error) => { console.error('[mcp-catalog] policy read failed:', error); return null }),
-    onlyKnowledge || archiveOnly || input.actionGrantReader === null
-      ? Promise.resolve(null)
-      : (input.actionGrantReader ?? readActionGrantsSystem)(assistantId)
-        .catch((error) => { console.error('[mcp-catalog] action-grant read failed:', error); return 'failed' as const }),
     workspaceId && hasAgentmailInbox && input.listAssignedAgentmailInboxIds
       ? input.listAssignedAgentmailInboxIds(workspaceId, assistantId).catch(error => {
         console.error('[mcp-catalog] Assistant Email assignment read failed:', error)
@@ -632,7 +614,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
       })
       : Promise.resolve([]),
   ])
-  const incomplete = listingFailed || enablementRows === null || policyRows === null || grantRows === 'failed' || assignedAgentmailIds === null
+  const incomplete = listingFailed || enablementRows === null || policyRows === null || assignedAgentmailIds === null
   const enablement = new Map((enablementRows ?? []).map((row) => [row.connectorId, row.enabled]))
   const isEnabled = (governanceId: string, fallback?: string) => enablementRows !== null
     && (enablement.get(governanceId) ?? (fallback ? enablement.get(fallback) : undefined) ?? true)
@@ -647,17 +629,15 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
   }): Policy => {
     // A failed policy read fails closed: nothing is listed as auto-allowed.
     if (policyRows === null) return opts.fallback === 'allow' ? 'ask' : opts.fallback
-    const read = (assistant: string, server: string) => principal.kind === 'workspace'
-      ? workspacePolicy.get(`${server}\u0000${opts.toolName}`)
-      : userPolicy.get(`${assistant}\u0000${principal.userId}\u0000${server}\u0000${opts.toolName}`)
+    if (principal.kind === 'workspace') {
+      return resolveWorkspaceToolPolicy(opts.assistantServer, opts.assistantFallback ?? opts.appServer, opts.fallback,
+        server => workspacePolicy.get(`${server}\u0000${opts.toolName}`))
+    }
     return resolveToolPolicy({
       assistantId, serverName: opts.assistantServer, appServerName: opts.appServer,
       assistantFallbackServerName: opts.assistantFallback,
-    }, opts.fallback, read).effectivePolicy
+    }, opts.fallback, (assistant, server) => userPolicy.get(`${assistant}\u0000${principal.userId}\u0000${server}\u0000${opts.toolName}`)).effectivePolicy
   }
-  const grants = grantRows === null || grantRows === 'failed' ? null : new Map(grantRows.map((row) => [row.connectorId, row.allowedActions]))
-  const actionGranted = (governanceId: string, toolName: string) => grantRows === null
-    || (grantRows !== 'failed' && (grants!.get(governanceId) ?? defaultGrantedConnectorActions(governanceId)).includes(toolName))
   const principalOf = (row: AdmittedConnector) => row.lane === 'workspace'
     ? { kind: 'workspace' as const }
     : { kind: 'user' as const, userId: row.grantedByUserId ?? connectorUserId }
@@ -665,7 +645,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
   return { profile, assistantId, workspaceId, connectorUserId, contextScope, onlyNativeConnector, includesConnector, runtimeActorId,
     lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, admitted, listingFailed, incomplete,
     archivePoliciesAvailable: !listingFailed && enablementRows !== null && policyRows !== null,
-    assignedAgentmailIds, isEnabled, policyFor, principalOf, actionGranted } as const
+    assignedAgentmailIds, isEnabled, policyFor, principalOf } as const
 }
 
 type CatalogAccess = Awaited<ReturnType<typeof prepareCatalogAccess>>
@@ -765,7 +745,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   if (access.empty) return access.empty
   const { profile, assistantId, workspaceId, connectorUserId, contextScope, onlyNativeConnector, includesConnector, runtimeActorId,
     lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, admitted, listingFailed,
-    assignedAgentmailIds, isEnabled, policyFor, principalOf, actionGranted } = access
+    assignedAgentmailIds, isEnabled, policyFor, principalOf } = access
   let incomplete = access.incomplete
   const workspaceChatArchive = await readWorkspaceArchiveGrants(input, access).catch(error => {
     console.error('[mcp-catalog] workspace archive binding lookup failed:', error)
@@ -787,23 +767,25 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     if (record.family === 'agentmail') {
       if (!workspaceId || !input.listAssignedAgentmailInboxIds) continue
       const assigned = new Set(assignedAgentmailIds ?? [])
-      const inboxes = admitted.filter(row => row.lane === 'workspace' && row.provider === 'agentmail'
+      const assignedInboxes = admitted.filter(row => row.lane === 'workspace' && row.provider === 'agentmail'
         && row.connected && row.healthStatus !== 'auth_failed' && assigned.has(row.instanceId))
-      if (inboxes.length === 0) {
+      if (assignedInboxes.length === 0) {
         note(assignedAgentmailIds ? AGENTMAIL_ASSIGNMENT_NOTICE : 'Assistant Email (assignment could not be verified)')
         continue
       }
-      if (!isEnabled(connectorId)) continue
+      const inboxes = assignedInboxes.filter(row => isEnabled(`agentmail:${row.instanceId}`, connectorId))
+      if (!inboxes.length) continue
       agentmailInboxIds = inboxes.map(row => row.instanceId).sort()
       const bindings = inboxes.map(row => [row.instanceId, row.connectedEmail ?? row.label, row.createdAt?.getTime()])
         .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
       const version = nativeToolVersion(record.version, bindings)
       const tools = record.tools.flatMap((tool): CatalogDescriptor[] => {
-        const effective = policyFor({ kind: 'workspace' }, { appServer: connectorId, assistantServer: connectorId,
-          toolName: tool.name, fallback: tool.requiresConfirmation ? 'ask' : 'allow' })
+        // One schema accepts an inbox argument. The selected inbox is rechecked with the actual input.
+        const policies = inboxes.map(row => policyFor({ kind: 'workspace' }, {
+          assistantServer: `agentmail:${row.instanceId}`, appServer: connectorId, toolName: tool.name, fallback: tool.defaultPolicy,
+        }))
+        const effective = policies.includes('allow') ? 'allow' : policies.includes('ask') ? 'ask' : 'block'
         if (effective === 'block') return []
-        if ((tool.classification === 'write' || tool.classification === 'destructive')
-          && !inboxes.some(row => actionGranted(`${connectorId}:${row.instanceId}`, tool.name))) return []
         const descriptor: CatalogDescriptor = { ...tool, canonicalName: tool.name, serverName: connectorId,
           sourceKey: record.sourceKey, governanceId: connectorId, lane: 'workspace', effectivePolicy: effective,
           version }
@@ -825,6 +807,8 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
         const grantor = candidates[0]!.grantedByUserId
         candidates = candidates.filter((row) => row.grantedByUserId === grantor)
       }
+      if (lane === 'workspace') candidates.sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0)
+        || a.instanceId.localeCompare(b.instanceId))
       if (lane === 'personal') candidates = [...candidates].sort((a, b) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0))
       if (candidates.length > 0) { chosen = candidates; break }
     }
@@ -841,20 +825,18 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
       const governanceId = primary && !ALL_EXACT_INSTANCE_GOVERNANCE_CONNECTOR_IDS.has(connectorId)
         ? connectorId : `${connectorId}:${row.instanceId}`
       if (!isEnabled(governanceId, connectorId)) return
+      const policyServer = row.lane === 'workspace' ? workspaceConnectorPolicyId(connectorId, row.instanceId) : governanceId
       const suffix = primary ? '' : instanceToolSuffix(row.instanceId, row.label)
       const version = nativeToolVersion(record.version, [row.lane, row.instanceId, row.bindingKey])
       for (const tool of record.tools) {
         const fallback: Policy = tool.requiresConfirmation ? 'ask' : 'allow'
-        // A workspace-owned mailbox is governed per instance at both levels (as its activation does).
-        const appServer = connectorId === 'imap' && row.lane === 'workspace' ? governanceId : connectorId
-        const effective = policyFor(principalOf(row), { appServer, assistantServer: governanceId,
+        const effective = policyFor(principalOf(row), { appServer: connectorId, assistantServer: policyServer,
           assistantFallback: connectorId, toolName: tool.name, fallback })
         if (effective === 'block') {
           // The personal base load always named the tools a policy blocks.
           if (row.lane === 'personal') note(`${tool.name}${suffix} (blocked by policy)`)
           continue
         }
-        if ((tool.classification === 'write' || tool.classification === 'destructive') && !actionGranted(governanceId, tool.name)) continue
         const descriptor: CatalogDescriptor = {
           ...tool,
           name: `${tool.name}${suffix}`,

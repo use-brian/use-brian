@@ -73,7 +73,7 @@ export type ConnectorActionPreflightParams = Pick<
   /**
    * `enforce` lets the classifier veto before the network call. `advisory`
    * records the same detection as a warning but leaves the configured tool
-   * grant/policy authoritative. Email sends and drafts use `advisory` because
+   * policy authoritative. Email sends and drafts use `advisory` because
    * reaching execution means their frozen payload was already admitted by
    * Allow/Ask/Block governance.
    */
@@ -104,3 +104,7 @@ export interface ConnectorActionAudit extends ConnectorActionAuditDeps {
 
 /** Bind per-turn deps into an audit object. Composition root wires the real impl. */
 export type BuildConnectorActionAudit = (deps: ConnectorActionAuditDeps) => ConnectorActionAudit
+
+/** Turn-local audit binding with the deployment’s stores already supplied. */
+export type CreateTurnConnectorAudit = (turn: Pick<ConnectorActionAuditDeps,
+  'workspaceId' | 'assistantClearance' | 'sensitivityAccumulator'>) => ConnectorActionAudit

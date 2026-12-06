@@ -2,7 +2,7 @@
  * [COMP:api/turn-kernel] T1 at the HTTP boundary (M3): an ordinary web chat
  * activates no connector family, even with Google Calendar connected.
  *
- * Drives one real `/chat` request through `chatRoutes` on the disposable
+ * Drives ordinary chat and an explicit catalog load through `/chat` on the disposable
  * ordinary-owner PostgreSQL fixture with a connected workspace Google Calendar
  * instance (real encrypted `connector_instances` row, real catalog SQL) and
  * counts credential reads on the connector instance store: activation of a
@@ -62,7 +62,6 @@ const { createDbCapabilityStore } = await import('../../db/capability-store.js')
 const { createPendingApprovalsStore } = await import('../../db/pending-approvals-store.js')
 const { createConnectorInstanceStore } = await import('../../db/connector-instance-store.js')
 const { setGlobalEmailInboxProvider } = await import('../../agentmail/provider.js')
-const { createDbAssistantConnectorGrantsStore } = await import('../../db/assistant-connector-grants-store.js')
 const { createDbConnectorStore } = await import('../../db/connector-store.js')
 const { createConnectorGrantStore } = await import('../../db/connector-grant-store.js')
 const { createDbMcpSettingsStore } = await import('../../db/mcp-settings-store.js')
@@ -106,8 +105,6 @@ describe.sequential('[COMP:api/turn-kernel] T1: ordinary chat activates no conne
       }
       const mailboxCalls = vi.fn(async () => ({ threads: [], nextPageToken: null }))
       if (process.env.USEBRIAN_EDITION === 'hosted') setGlobalEmailInboxProvider({ kind: 'agentmail', listThreads: mailboxCalls } as never)
-      const grantStore = createDbAssistantConnectorGrantsStore()
-      const exactActionGrantReads = vi.spyOn(grantStore, 'getForAssistantSystem')
       const settings = createDbMcpSettingsStore()
       const policyReads = vi.spyOn(settings, 'getPolicy')
       const credentialReads: string[] = []
@@ -119,16 +116,30 @@ describe.sequential('[COMP:api/turn-kernel] T1: ordinary chat activates no conne
         }
         return value.bind(target)
       } })
-      const stores = { connectorStore: createDbConnectorStore(key), mcpSettingsStore: settings, assistantConnectorGrantsStore: grantStore,
+      const stores = { connectorStore: createDbConnectorStore(key), mcpSettingsStore: settings,
         connectorInstanceStore: counted, connectorGrantStore: createConnectorGrantStore() }
 
       const offered: string[][] = []
+      let requestCatalog = false
       const reply: StreamChunk[] = [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: 'Fictional ordinary answer.' },
         { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 3 } }]
       const provider: LLMProvider = { name: 'fictional-t1', models: ['fixture'],
         async *stream() { yield* [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: '{"research":false}' },
           { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }] as StreamChunk[] },
-        createSession(options) { offered.push((options.tools ?? []).map(tool => tool.name)); return { send() { return (async function* () { yield* reply })() } } } }
+        createSession(options) {
+          const names = (options.tools ?? []).map(tool => tool.name)
+          offered.push(names)
+          return { async *send() {
+            if (requestCatalog && names.includes('loadAvailableTools')) {
+              const id = 'fixture-load-tools'
+              yield* [{ type: 'message_start', model: 'fixture' }, { type: 'tool_use_start', id, name: 'loadAvailableTools' },
+                { type: 'tool_use_delta', id, input: '{}' }, { type: 'tool_use_end', id },
+                { type: 'message_end', stopReason: 'tool_use', usage: { inputTokens: 5, outputTokens: 3 } }] as StreamChunk[]
+              return
+            }
+            yield* reply
+          } }
+        } }
       const device = (await authSessionStore.create(f.ownerId, { deviceLabel: 'Fictional T1 browser', userAgent: null, ipAddress: null }))!
       const session = await createPersonalWebSession({
         assistantId: f.assistantId, userId: f.ownerId, workspaceId: f.workspaceId, channelType: 'web', channelId: randomUUID(), appOrigin: 'chat',
@@ -138,25 +149,33 @@ describe.sequential('[COMP:api/turn-kernel] T1: ordinary chat activates no conne
       })
       app.use('/chat', chatRoutes({ provider, systemPrompt: 'Continue the fictional conversation.', tools: new Map(),
         memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(), pendingApprovalsStore: createPendingApprovalsStore(), ...stores }))
-      const response = await request(app).post('/chat').send({ sessionId: session.id, assistantId: f.assistantId, workspaceId: f.workspaceId,
-        message: 'Which notebook did we choose earlier?', model: 'standard' }).buffer(true).parse((res, done) => {
+      const ask = (message: string) => request(app).post('/chat').send({ sessionId: session.id, assistantId: f.assistantId, workspaceId: f.workspaceId,
+        message, model: 'standard' }).buffer(true).parse((res, done) => {
         let text = ''; res.on('data', (chunk: Buffer) => { text += chunk.toString() }); res.on('end', () => done(null, text)); res.on('error', done)
       })
+      const response = await ask('Which notebook did we choose earlier?')
       expect(response.status).toBe(200)
       expect(String(response.body)).not.toContain('event: error')
       expect(String(response.body)).toContain('Fictional ordinary answer.')
-      // The route asked for no routine Calendar read (no decision runtime on this deployment) …
+      expect(surface.calls.filter(call => call.surface === 'web')).toEqual([])
+      expect(offered).toHaveLength(1)
+      expect(offered[0]).toContain('loadAvailableTools')
+      expect(offered[0]).not.toContain('mcp_search')
+      expect(activations.selections).toEqual([])
+      expect(credentialReads).toEqual([])
+
+      requestCatalog = true
+      const loaded = await ask('Which tools can you use to check my calendar?')
+      expect(loaded.status).toBe(200)
+      expect(String(loaded.body)).toContain('Fictional ordinary answer.')
+      // The explicit load prepares the catalog without activating Calendar.
       expect(surface.calls.filter(call => call.surface === 'web')).toEqual([{ surface: 'web', routineCalendarRead: false }])
-      // … so no Google family was activated: no stored grant was read.
       expect(credentialReads).toEqual([])
       // Calendar is still catalogued: the search pair over it reaches the model.
-      expect(offered.length).toBeGreaterThan(0)
-      expect(offered[0]).toContain('mcp_search')
-      expect(offered[0]).not.toContain('googleCalendarListEvents')
+      expect(offered.at(-1)).toContain('mcp_search')
 
       expect(activations.selections).toEqual([])
       expect(policyReads).not.toHaveBeenCalled()
-      expect(exactActionGrantReads).not.toHaveBeenCalled()
       expect(mailboxCalls).not.toHaveBeenCalled()
       const reopened = await readAttendedSessionHistory(await resolveSessionTitleAuthority({
         claims: { userId: f.ownerId, sessionId: device.id, authVersion: device.authVersion },

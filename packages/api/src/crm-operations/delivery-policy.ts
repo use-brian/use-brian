@@ -15,7 +15,7 @@ import { readCrmAddressSuppressions } from './suppression-tombstones.js'
 type MemberMailContext = { userId: string; workspaceId?: string; connectorInstanceId?: string; expectedAccountHash?: string }
 export type CrmMailContext = MemberMailContext | {
   workspaceId: string; connectorInstanceId: string; integration: CrmIntegrationAuthority; expectedAccountHash?: string
-} | {workspaceId:string;connectorInstanceId:string;native:NativeDeliveryPrincipal;expectedAccountHash?:string}
+} | {workspaceId:string;connectorInstanceId:string;native:NativeDeliveryPrincipal;requestHash:string;expectedAccountHash?:string}
 export type CrmMailIntent = { crmPurposeKey?: string; crmTemplateKey?: string }
 type Provider = 'gmail' | 'imap' | 'agentmail'
 // This is the closed set of mail transports wired below, not all built-ins.
@@ -34,7 +34,7 @@ type Policy = { id: string; connectorInstanceId: string; providerKey: string; ve
 const projection = `id,connector_instance_id AS "connectorInstanceId",provider_key AS "providerKey",version,managed,
   purpose_keys AS "purposeKeys",template_purposes AS "templatePurposes",created_at AS "createdAt",updated_at AS "updatedAt"`
 const scopeSchema = z.union([
-  z.object({workspaceId:z.string().uuid(),connectorInstanceId:z.string().uuid(),native:z.object({actor:CrmOperationsActorSchema,ceiling:CrmNativeDeliveryAuthoritySchema}).strict(),expectedAccountHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict(),
+  z.object({workspaceId:z.string().uuid(),connectorInstanceId:z.string().uuid(),native:z.object({actor:CrmOperationsActorSchema,ceiling:CrmNativeDeliveryAuthoritySchema}).strict(),requestHash:z.string().regex(/^[a-f0-9]{64}$/),expectedAccountHash:z.string().regex(/^[a-f0-9]{64}$/).optional()}).strict(),
   z.object({ userId:z.string().uuid(),workspaceId:z.string().uuid().optional(),connectorInstanceId:z.string().uuid().optional(),expectedAccountHash:z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
   z.object({ workspaceId:z.string().uuid(),connectorInstanceId:z.string().uuid(),integration:CrmIntegrationAuthoritySchema,expectedAccountHash:z.string().regex(/^[a-f0-9]{64}$/).optional() }).strict(),
 ])
@@ -132,7 +132,7 @@ async function runCrmMailAdmission<T>(rawScope: CrmMailContext | undefined, prov
     const native = 'native' in scope.data ? scope.data.native : undefined
     if(native) await lockNativeDeliveryPrincipal(client,workspaceId,native,true)
     await acquireCrmPrivacyWriterAdmission(client,workspaceId)
-    if(native) await lockNativeDeliveryMailbox(client,workspaceId,native,scope.data.connectorInstanceId!)
+    if(native) await lockNativeDeliveryMailbox(client,workspaceId,native,scope.data.connectorInstanceId!, 'requestHash' in scope.data ? scope.data.requestHash : undefined)
     const instance = await connector(client,workspaceId,scope.data,provider)
     await client.query('SELECT pg_advisory_xact_lock_shared(hashtextextended($1,0))',[lockKey(workspaceId,instance.id)])
     const policy = (await client.query<Policy>(`SELECT ${projection} FROM crm_managed_mailbox_policies WHERE workspace_id=$1 AND connector_instance_id=$2 FOR SHARE`,[workspaceId,instance.id])).rows[0]

@@ -61,7 +61,6 @@ export type WorkflowToolRegistryDeps = {
    *  `tool_call` steps (`docs/architecture/integrations/gmail.md`). */
   filesApi?: FilesApi
   engineHooks?: EngineHooks
-  assistantConnectorGrantsStore?: import('../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore
 }
 
 const FORBIDDEN_WORKFLOW_REGISTRY_TOOLS = [
@@ -151,8 +150,6 @@ export async function buildWorkflowToolRegistry(
       connectorGrantStore: deps.connectorGrantStore,
       assistantConnectorStore: deps.assistantConnectorStore,
     },
-    // No grants store wired (legacy call sites, tests) ⇒ no grant filter, as before.
-    actionGrantReader: deps.assistantConnectorGrantsStore ? undefined : null,
     // KB writes ARE exposed here (the `workflow` profile's knowledge writes),
     // and are governed by the executor's own approval pause rather than a chat
     // Approve/Deny card. Both write tools carry `requiresConfirmation: true`,
@@ -181,7 +178,6 @@ export async function buildWorkflowToolRegistry(
         connectorGrantStore: deps.connectorGrantStore,
         connectorInstanceStore: deps.connectorInstanceStore,
         workspaceToolPolicyStore: deps.workspaceToolPolicyStore,
-        assistantConnectorGrantsStore: deps.assistantConnectorGrantsStore,
         gdriveFilesStore: deps.gdriveFilesStore,
         knowledgeStore: deps.knowledgeStore,
         knowledgeRepoWriter: deps.knowledgeRepoWriter,

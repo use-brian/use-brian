@@ -42,8 +42,9 @@ export type DepartmentIsolationSuite = {
 export const TELEGRAM_DISPATCH_ACCEPTANCE = {
   testFile: 'src/__tests__/telegram-first-dispatch.integration.test.ts',
   scenarioIds: [
-    'history-web-timeout', 'quoted-url', 'quoted-url-full', 'recent-page-original', 'history-retry-search-failed',
+    'history-web-timeout', 'history-after-inspection', 'quoted-url', 'quoted-url-full', 'recent-page-original', 'history-retry-search-failed',
     'discover-private-archive', 'discover-workspace-drive', 'discover-guest', 'discover-workspace-calendar',
+    'discover-create-calendar', 'discover-denied-calendar',
     'discover-revoked-calendar', 'discover-calendar-delivery', 'discover-private-unlink', 'discover-group-archive',
     'workspace-archive-search', 'workspace-archive-channels', 'workspace-archive-revoke', 'workspace-archive-retry',
     'discover-personal-recording', 'discover-private-inspection-unlink', 'discover-full-archive-unlink', 'archive-delivery-retry-unlink', 'knowledge-unbound',

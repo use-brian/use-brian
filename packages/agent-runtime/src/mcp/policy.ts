@@ -14,6 +14,12 @@ type ToolPolicyKeys = {
 
 const STRICTNESS: Record<ToolPolicy, number> = { allow: 0, ask: 1, block: 2 }
 
+/** A workspace-owned connector has one setting. The provider row supplies the default for its instances. */
+export function resolveWorkspaceToolPolicy(server: string, provider: string, fallback: ToolPolicy,
+  lookup: (serverName: string) => ToolPolicy | undefined): ToolPolicy {
+  return lookup(server) ?? (server === provider ? undefined : lookup(provider)) ?? fallback
+}
+
 export function resolveToolPolicy(
   keys: ToolPolicyKeys,
   fallback: ToolPolicy,
@@ -38,7 +44,9 @@ export async function readToolPolicies(
   tools: readonly PolicyTool[],
 ) {
   if (tools.length === 0) return []
-  const { userId, assistantId, serverName, appServerName = serverName, assistantFallbackServerName } = keys
+  const { userId, assistantId, appServerName = keys.serverName } = keys
+  const serverName = settingsStore.workspacePolicyServer?.(keys.serverName) ?? keys.serverName
+  const assistantFallbackServerName = keys.assistantFallbackServerName ?? (serverName !== keys.serverName ? keys.serverName : undefined)
   const scopes: McpPolicyScope[] = [
     { assistantId: APP_LEVEL_ASSISTANT_ID, serverName: appServerName },
     { assistantId, serverName },
@@ -62,8 +70,15 @@ export async function readToolPolicies(
       }
     }
   }
-  return tools.map(tool => resolveToolPolicy(keys, tool.defaultPolicy,
-    (assistant, server) => rows.get(key(assistant, server, tool.name))))
+  return tools.map(tool => {
+    const lookup = (assistant: string, server: string) => rows.get(key(assistant, server, tool.name))
+    if (settingsStore.workspacePolicyServer) {
+      const policy = resolveWorkspaceToolPolicy(serverName, assistantFallbackServerName ?? appServerName, tool.defaultPolicy,
+        server => lookup(assistantId, server) ?? lookup(APP_LEVEL_ASSISTANT_ID, server))
+      return { appPolicy: policy, assistantPolicy: policy, effectivePolicy: policy }
+    }
+    return resolveToolPolicy(keys, tool.defaultPolicy, lookup)
+  })
 }
 
 // Folded MCP calls must forward the original context object. Scope the live

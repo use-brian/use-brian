@@ -1,29 +1,17 @@
 // @vitest-environment jsdom
-/**
- * [COMP:app-web/connector-tool-governance] + [COMP:app-web/connector-tool-list]
- * Merged per-connector governance table (Studio -> Assistants -> Tools).
- *
- * SSR (renderToString) assertions on the initial render — effects never run,
- * so no grant / workspace-policy fetch fires. Covered:
- *   - ConnectorToolList: the "Granted" segment-style toggle (never a native
- *     checkbox) — enabled for writes, disabled active box for reads; the
- *     ungranted-write outer-gate state greying the Allow/Ask/Block control
- *     while keeping the uniform four-box layout; `policyDisabled` read-only
- *     mode; and the legacy no-grants rendering (L1 page unchanged).
- *   - ConnectorToolGovernance: grants toggle for official connectors with
- *     write tools, policy-only fallback for built-ins and custom MCPs,
- *     team-native rows keeping a live Allow/Ask/Block (workspace-backed) with
- *     the workspace hint variant, and the Sales preset affordance for gmail.
- */
-
-import { describe, expect, it } from "vitest";
-import { type ReactNode } from "react";
+/** [COMP:app-web/connector-tool-list] [COMP:app-web/connector-tool-governance] */
+import { describe, expect, it, vi } from "vitest";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { I18nProvider } from "@/lib/i18n/client";
 import { en } from "@/lib/i18n/dictionaries/en";
 import type { Dictionary } from "@/lib/i18n/dictionaries";
-import { ConnectorToolList, type ConnectorToolListItem, type ToolGrantState } from "../connector-tool-list";
+import { ConnectorToolList, type ConnectorToolListItem } from "../connector-tool-list";
 import { ConnectorToolGovernance } from "../connector-tool-governance";
+
+const fetchPolicy = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/auth-fetch", () => ({ authFetch: fetchPolicy }));
 
 const dict = en as unknown as Dictionary;
 
@@ -40,73 +28,36 @@ const githubTools: ConnectorToolListItem[] = [
   { name: "githubCreateIssue", description: "Create a new issue", classification: "write", currentPolicy: "ask" },
 ];
 
-function grants(allowed: string[]): ToolGrantState {
-  return { allowed: new Set(allowed), saving: false, onToggle: () => {} };
-}
-
-describe("[COMP:app-web/connector-tool-list] granted toggle + policy segments", () => {
-  it("renders a segment-style Granted toggle per row — no native checkbox anywhere", () => {
+describe("[COMP:app-web/connector-tool-list] tool policies", () => {
+  it("shows one policy control per tool, including reads and writes", () => {
     const html = wrap(
-      <ConnectorToolList connectorId="github" tools={githubTools} onPolicyChange={() => {}} grants={grants([])} />,
+      <ConnectorToolGovernance connectorId="gcal" scope="team-grant" tools={[
+        { name: "googleCalendarListEvents", classification: "read", currentPolicy: "allow" },
+        { name: "googleCalendarCreateEvent", classification: "write", currentPolicy: "ask" },
+      ]} onPolicyChange={() => {}} />,
     );
-    expect(html).not.toContain('type="checkbox"');
-    // Write tool: enabled toggle, un-granted (aria-pressed false).
-    expect(html).toContain('data-grant-toggle="github:githubCreateIssue"');
-    // Read tool: disabled active box, explained via title only (no text bloat).
-    expect(html).toContain('data-grant-toggle="github:githubListIssues"');
-    expect(html).toContain(`title="${en.connectorToolList.alwaysAvailable}"`);
-    const readToggle = html.split('data-grant-toggle="github:githubListIssues"')[0].split("<button").pop() ?? "";
-    expect(readToggle).toContain("disabled");
-    expect(readToggle).toContain('aria-pressed="true"');
+    const view = new DOMParser().parseFromString(html, "text/html");
+    expect(view.querySelectorAll("[data-tool-row]")).toHaveLength(2);
+    expect(view.body.textContent).not.toContain("Granted");
+    for (const row of view.querySelectorAll("[data-tool-row]")) {
+      expect([...row.querySelectorAll("button:enabled")].map(button => button.textContent)).toEqual(["Allow", "Ask", "Block"]);
+    }
   });
 
-  it("greys out Allow/Ask/Block for an ungranted write but keeps the uniform layout", () => {
-    const ungranted = wrap(
-      <ConnectorToolList
-        connectorId="github"
-        tools={githubTools.filter((t) => t.name === "githubCreateIssue")}
-        onPolicyChange={() => {}}
-        grants={grants([])}
-      />,
-    );
-    // The policy control still renders (uniform boxes) but every segment is
-    // disabled, with the outer-gate reason on the container title.
-    expect(ungranted).toContain(en.connectorToolList.allow);
-    expect(ungranted).toContain(`title="${en.connectorToolList.notGranted}"`);
-    const segments = ungranted.split(`title="${en.connectorToolList.notGranted}"`)[1] ?? "";
-    expect(segments).toContain("cursor-not-allowed");
-
-    const granted = wrap(
-      <ConnectorToolList
-        connectorId="github"
-        tools={githubTools.filter((t) => t.name === "githubCreateIssue")}
-        onPolicyChange={() => {}}
-        grants={grants(["githubCreateIssue"])}
-      />,
-    );
-    expect(granted).not.toContain(`title="${en.connectorToolList.notGranted}"`);
-    expect(granted).not.toContain("cursor-not-allowed");
+  it("shows a teammate the selected policy while keeping the connection owner’s control read-only", () => {
+    const html = wrap(<ConnectorToolGovernance connectorId="github" scope="team-grant" readOnly tools={githubTools} onPolicyChange={() => {}} />);
+    const view = new DOMParser().parseFromString(html, "text/html");
+    expect(view.body.textContent).toContain(en.connectorToolList.connectionOwnerPolicy);
+    expect(view.querySelectorAll("button:enabled")).toHaveLength(0);
+    expect([...view.querySelectorAll("button[aria-pressed=true]")].map(button => button.textContent)).toEqual(["Allow", "Ask"]);
   });
 
-  it("renders the policy control read-only under policyDisabled", () => {
-    const html = wrap(
-      <ConnectorToolList
-        connectorId="github"
-        tools={githubTools}
-        onPolicyChange={() => {}}
-        grants={grants(["githubCreateIssue"])}
-        policyDisabled
-      />,
-    );
-    expect(html).toContain("cursor-not-allowed");
-  });
-
-  it("renders the legacy policy-only list when no grants prop is passed (L1 page unchanged)", () => {
-    const html = wrap(
-      <ConnectorToolList connectorId="github" tools={githubTools} onPolicyChange={() => {}} />,
-    );
-    expect(html).not.toContain("data-grant-toggle");
-    expect(html).toContain('aria-pressed');
+  it("enforces app-level floors and read-only workspace access", () => {
+    const policyRows = (readOnly: boolean) => new DOMParser().parseFromString(wrap(
+      <ConnectorToolList connectorId="github" tools={githubTools.map(tool => ({ ...tool, minStrictness: "ask" }))} onPolicyChange={() => {}} policyDisabled={readOnly} />,
+    ), "text/html");
+    expect([...policyRows(false).querySelectorAll("button:enabled")].map(button => button.textContent)).toEqual(["Ask", "Block", "Ask", "Block"]);
+    expect(policyRows(true).querySelectorAll("button:enabled")).toHaveLength(0);
   });
 
   describe("registry-driven tool grouping", () => {
@@ -166,99 +117,40 @@ describe("[COMP:app-web/connector-tool-list] granted toggle + policy segments", 
     });
   });
 
-  it("renders one tool table for one independently governed mailbox card", () => {
-    const imapTools: ConnectorToolListItem[] = [
-      { name: "imapSearchMessages", description: "Search mailbox", classification: "read", currentPolicy: "allow" },
-      { name: "imapSendMessage", description: "Send email", classification: "write", currentPolicy: "ask" },
-    ];
-    const html = wrap(
-      <ConnectorToolGovernance
-        assistantId="a-1"
-        connectorId="imap"
-        governanceId="imap:imap-primary"
-        scope="team-grant"
-        tools={imapTools}
-        onPolicyChange={() => {}}
-      />,
-    );
-
-    expect(html.match(/data-tool-row="imapSearchMessages"/g)).toHaveLength(1);
-    expect(html.match(/data-grant-toggle="imap:imapSendMessage"/g)).toHaveLength(1);
-    expect(html).not.toContain("data-mailbox-tool-group");
-  });
 });
 
-describe("[COMP:app-web/connector-tool-governance] governance wrapper", () => {
-  it("renders the grants hint and Granted toggles for an official connector with write tools", () => {
-    const html = wrap(
-      <ConnectorToolGovernance
-        assistantId="a-1"
-        connectorId="github"
-        scope="personal"
-        tools={githubTools}
-        onPolicyChange={() => {}}
-      />,
-    );
-    expect(html).toContain(en.connectorToolList.grantsHint);
-    expect(html).toContain('data-grant-toggle="github:githubCreateIssue"');
-  });
-
-  it("keeps a live Allow/Ask/Block on team-native rows, with the workspace hint variant", () => {
-    const html = wrap(
-      <ConnectorToolGovernance
-        assistantId="a-1"
-        connectorId="github"
-        scope="team-native"
-        workspaceId="ws-1"
-        instanceId="ci-1"
-        tools={githubTools}
-        onPolicyChange={() => {}}
-      />,
-    );
-    expect(html).toContain(en.connectorToolList.grantsHintWorkspace);
-    // The policy segments render (workspace-backed), defaulting to 'ask'.
-    expect(html).toContain(en.connectorToolList.allow);
-    expect(html).toContain('aria-pressed');
-    // Capability column stays per-assistant.
-    expect(html).toContain('data-grant-toggle="github:githubCreateIssue"');
-  });
-
-  it("falls back to the policy-only list for built-in primitives and custom MCPs", () => {
-    const builtin = wrap(
-      <ConnectorToolGovernance
-        assistantId="a-1"
-        connectorId="files"
-        scope="builtin"
-        tools={[{ name: "fileWrite", classification: "write", currentPolicy: "ask" }]}
-        onPolicyChange={() => {}}
-      />,
-    );
-    expect(builtin).not.toContain(en.connectorToolList.grantsHint);
-    expect(builtin).not.toContain("data-grant-toggle");
-
-    const custom = wrap(
-      <ConnectorToolGovernance
-        assistantId="a-1"
-        connectorId="my-custom-mcp"
-        scope="personal"
-        tools={[{ name: "someWriteTool", classification: "write", currentPolicy: "ask" }]}
-        onPolicyChange={() => {}}
-      />,
-    );
-    expect(custom).not.toContain(en.connectorToolList.grantsHint);
-    expect(custom).not.toContain("data-grant-toggle");
-  });
-
-  it("offers the Sales preset for gmail", () => {
-    const html = wrap(
-      <ConnectorToolGovernance
-        assistantId="a-1"
-        connectorId="gmail"
-        scope="personal"
-        tools={[{ name: "gmailSendMessage", classification: "write", currentPolicy: "ask" }]}
-        onPolicyChange={() => {}}
-      />,
-    );
-    expect(html).toContain(en.connectorToolList.salesPreset);
+describe("[COMP:app-web/connector-tool-governance] workspace permissions", () => {
+  it("uses the workspace default and requires clearance before a workspace policy can change", async () => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const personalSave = vi.fn();
+    const render = (instanceId: string) => act(async () => root.render(
+      <I18nProvider locale="en" dict={dict}>
+        <ConnectorToolGovernance connectorId="gcal" scope="team-native" workspaceId="example-workspace" instanceId={instanceId}
+          tools={[{ name: "googleCalendarCreateEvent", classification: "write", currentPolicy: "block", defaultPolicy: "ask" }]}
+          onPolicyChange={personalSave} />
+      </I18nProvider>,
+    ));
+    const buttons = () => [...host.querySelectorAll("button")];
+    try {
+      fetchPolicy.mockResolvedValueOnce({ ok: true, json: async () => ({ policies: [] }) });
+      await render("primary");
+      expect(buttons().find(button => button.getAttribute("aria-pressed") === "true")?.textContent).toBe("Ask");
+      fetchPolicy.mockResolvedValueOnce({ ok: false, status: 403 });
+      await act(async () => buttons()[0]!.click());
+      expect(buttons().every(button => button.disabled)).toBe(true);
+      fetchPolicy.mockResolvedValueOnce({ ok: false, status: 403 });
+      await render("secondary");
+      expect(buttons().every(button => button.disabled && button.getAttribute("aria-pressed") === "false")).toBe(true);
+      expect(personalSave).not.toHaveBeenCalled();
+      expect(fetchPolicy.mock.calls.map(call => String(call[0]).split("/api/")[1])).toEqual([
+        "workspaces/example-workspace/connectors/primary/tool-policies",
+        "workspaces/example-workspace/connectors/primary/tools/googleCalendarCreateEvent/policy",
+        "workspaces/example-workspace/connectors/secondary/tool-policies",
+      ]);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 });

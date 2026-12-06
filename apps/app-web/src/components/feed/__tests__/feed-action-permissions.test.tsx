@@ -57,7 +57,7 @@ describe("[COMP:app-web/feed-action-permissions] Feed action preferences", () =>
       ? json({ connectors: [{ id: "example:instance", providerId: "example", name: "Team Example", connected: true, enabled: true, scope: "team-native", instanceId: "instance" }] })
       : json({ serverName: "example", tools: [{ name: "writeExample", classification: "write", effectivePolicy: "ask", appPolicy: "ask" }] }));
     await mount();
-    expect(mocks.governance).toHaveBeenLastCalledWith(expect.objectContaining({ assistantId: "writer", connectorId: "example", governanceId: "example:instance", scope: "team-native", workspaceId: "workspace", instanceId: "instance", tools: [expect.objectContaining({ currentPolicy: "ask", minStrictness: "ask" })] }));
+    expect(mocks.governance).toHaveBeenLastCalledWith(expect.objectContaining({ connectorId: "example", scope: "team-native", workspaceId: "workspace", instanceId: "instance", tools: [expect.objectContaining({ currentPolicy: "ask", minStrictness: "ask" })] }));
   });
   it("revalidates preferences when returning from another surface", async () => {
     await mount(); policy = "block";
