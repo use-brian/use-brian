@@ -2563,7 +2563,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
         } else if (createEvent && round === 1) {
           if (missingTime && body.contents?.some(message => message.parts.some(part => part.text?.includes(booking)))) parts = [{ text: missingTimeReply }]
           else if (offered.includes('loadAvailableTools') && body.contents?.some(message => message.parts.some(part => part.text?.includes(booking)))) {
-            parts = [{ functionCall: { id: 'calendar-route', name: 'loadAvailableTools', args: { query: `${tool} ${calendarAccount}` } }, thoughtSignature: 'fictional-calendar-search' }]
+            parts = [{ functionCall: { id: 'calendar-route', name: 'loadAvailableTools', args: { query: `create a calendar event for ${calendarAccount}` } }, thoughtSignature: 'fictional-calendar-search' }]
           } else parts = [{ text: absent }]
         } else if (createEvent && round === 2 && offered.includes('mcp_call')) {
           const result = body.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'calendar-route')?.functionResponse?.response.result
