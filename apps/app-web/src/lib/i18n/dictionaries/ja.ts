@@ -969,6 +969,9 @@ export const ja: Dictionary = {
     memberCount: "メンバー {people} 人、アシスタント {assistants} 件",
 },
   departmentAccess: {
+    departmentRole: "部門での役割",
+    memberProfile: "{name} のプロフィールを表示",
+    noEmail: "メールアドレスはありません",
     title: "部門のメンバー",
     summary: "この部門にアクセスできる人を選びます。ワークスペースに参加したメンバーや管理者に、自動でアクセス権は付与されません。",
     readOnly: "閲覧できる人を変更できるのは、この部署のオーナーだけです。",
