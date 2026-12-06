@@ -912,11 +912,8 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
         async onProcessingStart() {
           await refreshTyping()
         },
-        async onToolStart() {
-          await refreshTyping()
-        },
-        async onToolResult() {
-          await refreshTyping()
+        async onToolProgress(event) {
+          if (event.type !== 'tool_input') await refreshTyping()
         },
         async onGoalAccepted(message) {
           await adapter.sendMessage(peerId, { text: message })

@@ -303,6 +303,8 @@ export type ChannelHooks = {
 
   /** Called on `status` events from the query loop (e.g., "Researching..."). */
   onStatus?(message: string, telegramDispatch?: TelegramDispatchScope): Promise<void>
+  /** Fixed provider activity indicator without model text. */
+  onStatusActivity?(): Promise<void>
 
   /**
    * Called on every `text_delta` event from the query loop. Streaming
@@ -1678,37 +1680,35 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     await assertOriginalReplyInitialReadsCurrent(executionContext)
     abortController.signal.throwIfAborted()
   }
-  const assertReplyRetryCurrent = async () => {
+  const assertReplySourcesCurrent = async () => {
     await assertDeliveryAudience()
+    await assertInitialReadEvidenceCurrent(executionContext)
     await assertSelectedSourcesCurrent()
     await assertRetainedSourceEvidenceCurrent()
-    await assertInitialReadEvidenceCurrent(executionContext)
     abortController.signal.throwIfAborted()
   }
   hooks.bindDeliveryAuthority?.({
-    async assertCurrent() {
-      abortController.signal.throwIfAborted()
-      await assertOriginalReplyInitialReadsCurrent(executionContext)
-      await assertDeliveryAudience()
-      abortController.signal.throwIfAborted()
-    },
+    assertCurrent: assertReplySourcesCurrent,
     async assertRecipientCurrent() {
       assertReplyBinding()
       if (!proveReplySources) await assertLiveDestination(true)
     },
     assertActionCurrent: assertActionAudience,
-    assertRetryCurrent: assertReplyRetryCurrent,
+    assertRetryCurrent: assertReplySourcesCurrent,
   })
-  const telegramDispatch = (): TelegramDispatchScope | undefined => {
+  const telegramDispatch = (assertCurrent = checkTelegramDispatch): TelegramDispatchScope | undefined => {
     if (channelType !== 'telegram') return
     return {
-      assertCurrent: checkTelegramDispatch,
-      assertRetryCurrent: assertReplyRetryCurrent,
+      assertCurrent,
+      assertRetryCurrent: assertReplySourcesCurrent,
     }
   }
-  const emitStatus = (message: string) => {
-    const check = telegramDispatch()
-    return check ? hooks.onStatus?.(message, check) : hooks.onStatus?.(message)
+  const emitStatus = async (message: string, protectedOutput = false) => {
+    if (hooks.onStatusActivity) return hooks.onStatusActivity()
+    if (!hooks.onStatus) return
+    const check = telegramDispatch(protectedOutput ? assertReplySourcesCurrent : checkTelegramDispatch)
+    if (protectedOutput && !check && !hooks.bindDeliveryAuthority) await assertReplySourcesCurrent()
+    return check ? hooks.onStatus(message, check) : hooks.onStatus(message)
   }
   const sendTurnError = (error: Error) => telegramKnowledgeGroup(executionContext)
     ? hooks.sendError(error, {}) : hooks.sendError(error)
@@ -3282,7 +3282,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
               source: 'included', triggerKey: 'worker_run', providerKeySource: keySource,
             }).catch(error => console.error(`[${channelType}] worker usage tracking failed:`, error))
           },
-          onStatus: () => emitStatus('Researching...') ?? Promise.resolve(),
+          onStatus: () => emitStatus('Researching...'),
           onEvent: (event, workerId) => {
             if (event.type !== 'tool_result') return
             recordChannelToolResults({
@@ -3430,13 +3430,17 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       : original instanceof Error ? original : new Error('Could not complete the reply.'))
   }
   const dispatchToolProgress: DispatchChannelToolProgress = async (write) => {
+    await assertReplySourcesCurrent()
     const telegram = telegramDispatch()
-    if (!telegram?.assertCurrent) await assertDeliveryAudience()
-    abortController.signal.throwIfAborted()
     return telegram ? write(telegram) : write()
   }
-  const observeToolProgress = (event: ChannelToolProgress) => {
+  const observeToolProgress = async (event: ChannelToolProgress) => {
     if (hooks.onToolProgress) return hooks.onToolProgress(event, dispatchToolProgress)
+    if (!hooks.bindDeliveryAuthority && (
+      event.type === 'tool_start' && hooks.onToolStart
+      || event.type === 'tool_input' && hooks.onToolInput
+      || event.type === 'tool_result' && hooks.onToolResult
+    )) await assertReplySourcesCurrent()
     switch (event.type) {
       case 'tool_start': return hooks.onToolStart?.(event.id, event.name)
       case 'tool_input': return hooks.onToolInput?.(event.id, event.name, event.input)
@@ -3703,7 +3707,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           // partial chunks are fine here. The final-only channels' outbound
           // message is NOT built from these chunks — see
           // the shared final-output selector.
-          await hooks.onTextDelta?.(event.text)
+          if (hooks.onTextDelta) {
+            await assertReplySourcesCurrent()
+            await hooks.onTextDelta(event.text)
+          }
           // Live watch mirror: the snapshot is the full reply-so-far, never
           // these deltas, so the deliverable-assembly rule stays intact.
           turnStream.onTextDelta(event.text)
@@ -3735,10 +3742,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           // Streaming channels render as separate UI chips. Final-only
           // channels can ignore (Slack inlines into the response text;
           // Telegram/WhatsApp skip).
-          await hooks.onCitation?.(event.sources)
+          if (hooks.onCitation) {
+            await assertReplySourcesCurrent()
+            await hooks.onCitation(event.sources)
+          }
           break
         case 'status':
-          await emitStatus(event.message)
+          await emitStatus(event.message, true)
           publishChannelActivity('status', { message: event.message })
           break
         case 'tool_start':
@@ -3786,7 +3796,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
             try {
               // The acknowledgement is an outbound send like any other: the
               // destination must still be authorized for this turn.
-              const check = telegramDispatch()
+              const check = telegramDispatch(assertReplySourcesCurrent)
               if (!check?.assertCurrent) await assertDeliveryAudience()
               if (check) await hooks.onGoalAccepted?.(GOAL_ACCEPTED_CHANNEL_MESSAGE, goalId, check)
               else await hooks.onGoalAccepted?.(GOAL_ACCEPTED_CHANNEL_MESSAGE, goalId)

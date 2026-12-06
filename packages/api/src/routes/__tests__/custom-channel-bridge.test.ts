@@ -347,8 +347,10 @@ describe('[COMP:api/custom-channel-bridge] inbound', () => {
   it('an answered DM acks 200, resolves a channel-namespaced tier-2 user, runs the turn as custom, and enqueues the reply', async () => {
     vi.mocked(processChannelMessage).mockImplementationOnce(async (params) => {
       await params.hooks.onProcessingStart?.()
-      await params.hooks.onStatus?.('Thinking through private model state')
-      await params.hooks.onToolStart?.('tc-status', 'searchKnowledge')
+      await params.hooks.onStatusActivity?.()
+      const dispatch = vi.fn()
+      await params.hooks.onToolProgress?.({ type: 'tool_start', id: 'tc-status', name: 'searchKnowledge' }, dispatch)
+      expect(dispatch).not.toHaveBeenCalled()
       const out = await params.hooks.sendResponse('Hello back')
       expect(out).toEqual({ channelMessageId: expect.stringMatching(/^00000000-/) })
       await params.hooks.onCleanup?.()
