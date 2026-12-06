@@ -614,8 +614,10 @@ describe.sequential(`[COMP:api/channel-recording] recovered Telegram Calendar co
   try{
    const result=await runCalendarTurn(id,change)
    expect(result.failureNotices).toEqual([CHANNEL_INCOMPLETE_TURN_NOTICE])
-   expect(result.routeFailures).toMatchObject([{error_type:'DeliveryAudienceUnverifiedError',stage:'live_authority',
-    denial_diagnostic:'source_unverifiable',verification_phase:'native_proof'}])
+   // The original Telegram recipient is already bound. The next model
+   // request must still prove its retained sources after Calendar returns.
+   expect(result.routeFailures).toMatchObject([{error_type:'SourceProtocolError',stage:'live_authority',
+    source_protocol_code:'source_unavailable',verification_phase:'native_proof'}])
    // A nested statement timeout must never masquerade as authority contraction.
    expect(result.routeFailures[0].verification_sqlstate_class).not.toBe('57')
    const boundary=result.milestones.map(row=>row.phase)
