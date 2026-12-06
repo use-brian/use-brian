@@ -9,6 +9,7 @@ export type OidcTransaction = {
   verifier: string;
   createdAt: number;
   next?: string;
+  selectAccount?: boolean;
 };
 
 export function randomBase64Url(bytes = 32): string {
@@ -47,6 +48,7 @@ export function parseOidcTransaction(
       typeof value.nonce !== "string" || value.nonce.length < 32 || value.nonce.length > 128 ||
       typeof value.verifier !== "string" || value.verifier.length < 43 || value.verifier.length > 128 ||
       typeof value.createdAt !== "number" || value.createdAt > now + 30_000 || now - value.createdAt > OIDC_TRANSACTION_MAX_AGE * 1000 ||
+      (value.selectAccount !== undefined && typeof value.selectAccount !== "boolean") ||
       (value.next !== undefined && (typeof value.next !== "string" || value.next.length > 2048))
     ) return null;
     return value as OidcTransaction;

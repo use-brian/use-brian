@@ -32,7 +32,7 @@ export async function GET(request: Request) {
   const rawTransaction = parseLastCookie(request.headers.get("cookie") ?? "", OIDC_TRANSACTION_COOKIE);
   const transaction = parseOidcTransaction(rawTransaction, config.oidc.bridgeSecret);
   const fail = (error: string) => clearTransaction(NextResponse.redirect(
-    loginUrl(config, transaction?.next ? new URL(transaction.next) : null, error),
+    loginUrl(config, transaction?.next ? new URL(transaction.next) : null, error, transaction?.selectAccount),
   ));
   const state = requestUrl.searchParams.get("state");
   if (!transaction || !state || !equalState(state, transaction.state)) return fail("oidc_failed");
@@ -48,11 +48,16 @@ export async function GET(request: Request) {
     stage = "id_token_verification";
     const identity = await verifyOidcIdentity(idToken, metadata, config, transaction.nonce);
     stage = "brian_session_bridge";
+    const continuation = transaction.next ? new URL(transaction.next) : null;
+    const applicationRequest = continuation?.origin === config.appOrigin &&
+      continuation.pathname === "/oauth/authorize" && continuation.searchParams.has("application")
+      ? continuation.searchParams.get("req") : null;
     const backend = await fetch(backendUrl("/auth/oidc/session"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         "X-Outpost-Auth-Bridge": config.oidc.bridgeSecret,
+        ...(applicationRequest ? { "X-UseBrian-Application-Request": applicationRequest } : {}),
       },
       body: JSON.stringify(identity),
     });

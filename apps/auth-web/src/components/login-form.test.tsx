@@ -183,6 +183,15 @@ describe("[COMP:app/outpost-auth] email-code recovery and locale continuity", ()
     expect(input().autocomplete).toBe("one-time-code"); expect(request).toHaveBeenCalledTimes(2);
   });
 
+  it("carries an explicit account switch and the pending review to the provider entry", async () => {
+    navigation.search.set("addAccount", "1");
+    navigation.search.set("next", "http://localhost:3003/oauth/authorize?req=signed");
+    await render({ emailEnabled: false, oidcEnabled: true, oidcProviderName: "Example SSO" });
+    const start = new URL(host.querySelector<HTMLAnchorElement>("a")!.href);
+    expect(start.searchParams.get("addAccount")).toBe("1");
+    expect(start.searchParams.get("next")).toBe(navigation.search.get("next"));
+  });
+
   it.each([false, true])("preserves the OIDC entry and return target when emailEnabled=%s", async (emailEnabled) => {
     await render({ emailEnabled, oidcEnabled: true, oidcProviderName: "Example SSO" });
     const link = host.querySelector<HTMLAnchorElement>("a")!;

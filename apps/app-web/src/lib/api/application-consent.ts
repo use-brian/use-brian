@@ -1,4 +1,5 @@
 /** Native-session application consent; the server alone decides authority. [COMP:app-web/application-consent] */
+import { consentLoginUrl, consentReturnUrl } from '@/lib/consent-navigation';
 import {z} from 'zod';
 import {getAccessToken} from '@/lib/auth-fetch';
 import {publicRuntimeConfig} from '@/lib/runtime-public-config';
@@ -39,11 +40,9 @@ export type ApplicationConsentReview=z.infer<typeof reviewSchema>;
 function base(appId:string,service=false){return `${publicRuntimeConfig().apiUrl}/api/${service?'external-services':'applications'}/${uuid.parse(appId)}/${service?'oauth/':''}consent`;}
 function requestValue(req:string){if(!req||req.length>16384)throw Error('access_unavailable');return req;}
 export function applicationConsentSignInUrl(appId:string,req:string,current=window.location.href,service=false):string {
- const here=new URL(current),raw=publicRuntimeConfig().primaryAuthUrl;
- if(!raw)throw Error('access_unavailable');const portal=new URL(raw);
- if(portal.username||portal.password||portal.pathname!=='/'||portal.search||portal.hash||portal.protocol!=='https:'&&!(portal.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(portal.hostname)))throw Error('access_unavailable');
- const next=new URL('/oauth/authorize',here.origin);next.searchParams.set('application',uuid.parse(appId));next.searchParams.set('req',requestValue(req));if(service)next.searchParams.set('service','1');
- const login=new URL('/login',portal);login.searchParams.set('next',next.toString());return login.toString();
+ const params = new URLSearchParams({ application: uuid.parse(appId), req });
+ if (service) params.set('service', '1');
+ return consentLoginUrl(consentReturnUrl(params, current)).href;
 }
 async function nativeConsentFetch(url:string,init:RequestInit):Promise<Response>{
  const token=getAccessToken();if(!token)throw Error('application_signin_required');

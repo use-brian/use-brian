@@ -24,13 +24,14 @@ function configure() {
   vi.stubEnv("OUTPOST_AUTH_BRIDGE_SECRET", BRIDGE);
 }
 
-function callbackRequest(code = "code") {
+function callbackRequest(code = "code", selectAccount = false, next = "http://localhost:3003/w/one") {
   const transaction = serializeOidcTransaction({
     state: "s".repeat(43),
     nonce: "n".repeat(43),
     verifier: "v".repeat(64),
     createdAt: Date.now(),
-    next: "http://localhost:3003/w/one",
+    next,
+    selectAccount,
   }, BRIDGE);
   return new Request(`http://localhost:3005/api/auth/oidc/callback?code=${code}&state=${"s".repeat(43)}`, {
     headers: { Cookie: `brian_oidc_tx=${transaction}` },
@@ -59,6 +60,19 @@ describe("[COMP:app/outpost-auth] OIDC callback", () => {
     expect(cookies).toContain("brian_oidc_tx=;");
   });
 
+  it("retains the signed application request at account selection and session installation", async () => {
+    configure();
+    const bridge = vi.fn().mockResolvedValue(Response.json({
+      accessToken: "access", refreshToken: "refresh", user: { id: "u2", name: "Member", email: "member@example.test" },
+    }));
+    vi.stubGlobal("fetch", bridge);
+    const next = "http://localhost:3003/oauth/authorize?application=app&req=signed-request&service=1";
+    const { GET } = await import("./route");
+    const response = await GET(callbackRequest("code", true, next));
+    expect(bridge.mock.calls[0][1].headers["X-UseBrian-Application-Request"]).toBe("signed-request");
+    expect(response.headers.get("location")).toBe(next);
+  });
+
   it("accepts Microsoft Entra authorization codes longer than 2 KiB", async () => {
     configure();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
@@ -75,8 +89,11 @@ describe("[COMP:app/outpost-auth] OIDC callback", () => {
     configure();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: "email_enrollment_required" }), { status: 403 })));
     const { GET } = await import("./route");
-    const response = await GET(callbackRequest());
-    expect(response.headers.get("location")).toContain("error=enrollment_required");
+    const response = await GET(callbackRequest("code", true));
+    const retry = new URL(response.headers.get("location")!);
+    expect(retry.searchParams.get("error")).toBe("enrollment_required");
+    expect(retry.searchParams.get("addAccount")).toBe("1");
+    expect(retry.searchParams.get("next")).toBe("http://localhost:3003/w/one");
     expect(response.headers.getSetCookie().join("\n")).not.toContain("access_token=");
   });
 });

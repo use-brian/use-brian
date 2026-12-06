@@ -1,4 +1,6 @@
 "use client";
+
+import { ConsentAccountSwitch } from "./consent-account-switch";
 /** Brian and Assistant workspace consent. [COMP:app-web/workspace-consent] */
 import { useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
@@ -6,6 +8,7 @@ import { AppWindow, ArrowRight, Building2, Clock3, Database, KeyRound, Link2, Lo
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { getUserInfo } from '@/lib/user';
 import { useT } from '@/lib/i18n/client';
 import { fetchWorkspaceConsent, decideWorkspaceConsent, workspaceConsentSignInUrl, type WorkspaceConsentReview } from '@/lib/api/workspace-consent';
 type Decision = 'allow' | 'deny';
@@ -54,6 +57,9 @@ export function WorkspaceConsent() {
   }
   const review = 'review' in state ? state.review : undefined;
   const submitting = state.kind === 'submitting';
+  const profile = review?.accountId ? getUserInfo() : null;
+  const accountLabel = review?.accountId && (profile?.id === review.accountId && (profile.email || profile.name)
+    || t.accountId.replace('{id}', review.accountId));
 
   return (
     <main className="flex min-h-dvh items-center justify-center bg-muted/40 px-4 py-6 text-foreground sm:py-12">
@@ -88,8 +94,16 @@ export function WorkspaceConsent() {
         </p>}
         {state.kind === 'error' && <p role="alert" className="px-5 py-6 text-center text-sm sm:px-8">{t.unavailable}</p>}
 
+        {state.kind === 'error' && <div className="px-5 sm:px-8"><ConsentAccountSwitch /></div>}
         {review && <>
           <div className="space-y-4 px-5 py-5 sm:px-8">
+            <div>
+              {accountLabel && <p className="text-sm [overflow-wrap:anywhere]">
+                <span className="block text-xs text-muted-foreground">{t.signingInAs}</span>
+                {accountLabel}
+              </p>}
+              {!submitting && <ConsentAccountSwitch />}
+            </div>
             <div className="space-y-1.5">
               <label htmlFor="consent-workspace" className="block text-sm font-medium">{t.workspace}</label>
               <Select value={workspaceId} onValueChange={value => setWorkspaceId(value ?? '')} disabled={submitting || !review.workspaces.length}>

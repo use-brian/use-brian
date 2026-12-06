@@ -97,6 +97,7 @@ const ConsentDecisionBody = z
      */
     grantedScope: z.enum(['read', 'read_write']).optional(),
     workspaceAccess: z.boolean().optional(),
+    reviewedAccountId: z.string().uuid().toLowerCase().optional(),
     review: z.string().max(32768).optional(),
   })
   .strict()
@@ -315,6 +316,7 @@ export function oauthRoutes(opts: OAuthRoutesOptions): Router {
       await memoryOnly(workspace.id) ? { ...workspace, memoryOnly: true } : workspace,
     )) : workspaces
     res.json({
+      accountId: userId,
       clientName: client.clientName,
       clientUri: client.clientUri,
       scope: consentReq.scope,
@@ -340,6 +342,11 @@ export function oauthRoutes(opts: OAuthRoutesOptions): Router {
     if (!consentReq || (consentReq.audience === 'assistant') !== !!opts.assistantId || consentReq.assistantId !== opts.assistantId || ((consentReq.audience === 'application' || consentReq.audience === 'service') !== !!opts.applicationConsent)
       || opts.applicationConsent && (consentReq.applicationId !== opts.applicationConsent.applicationId || consentReq.audience !== (opts.applicationConsent.audience ?? 'application'))) {
       res.status(400).json({ error: 'invalid_or_expired_request' })
+      return
+    }
+
+    if (!opts.applicationConsent && parsed.data.reviewedAccountId !== undefined && parsed.data.reviewedAccountId !== userId) {
+      res.status(409).json({ error: 'workspace_review_changed' })
       return
     }
 

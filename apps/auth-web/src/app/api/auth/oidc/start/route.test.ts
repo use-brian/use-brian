@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 describe("[COMP:app/outpost-auth] OIDC start", () => {
-  it("redirects with PKCE and stores host-only signed transaction state", async () => {
+  it.each([false, true])("redirects with PKCE and prompts for an account only on explicit switch (%s)", async selectAccount => {
     configure();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
       issuer: ISSUER,
@@ -27,9 +27,13 @@ describe("[COMP:app/outpost-auth] OIDC start", () => {
       jwks_uri: `${ISSUER}/jwks`,
     }), { status: 200, headers: { "Content-Type": "application/json" } })));
 
-    const response = await GET(new Request("http://localhost:3005/api/auth/oidc/start?next=http%3A%2F%2Flocalhost%3A3003%2Fw%2Fone"));
+    const start = new URL("/api/auth/oidc/start", "http://localhost:3005");
+    start.searchParams.set("next", "http://localhost:3003/oauth/authorize?req=signed");
+    if (selectAccount) start.searchParams.set("addAccount", "1");
+    const response = await GET(new Request(start));
     const target = new URL(response.headers.get("location")!);
     const cookie = response.headers.get("set-cookie")!;
+    expect(target.searchParams.get("prompt")).toBe(selectAccount ? "select_account" : null);
     expect(target.origin + target.pathname).toBe(`${ISSUER}/authorization`);
     expect(target.searchParams.get("redirect_uri")).toBe("http://localhost:3005/api/auth/oidc/callback");
     expect(target.searchParams.get("code_challenge_method")).toBe("S256");

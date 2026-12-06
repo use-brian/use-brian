@@ -1,9 +1,10 @@
 /** Native workspace OAuth consent. [COMP:app-web/workspace-consent] */
+import { consentLoginUrl, consentReturnUrl } from '@/lib/consent-navigation';
 import { z } from 'zod';
 import { getAccessToken } from '@/lib/auth-fetch';
 import { publicRuntimeConfig } from '@/lib/runtime-public-config';
 const uuid = z.string().uuid();
-const schema = z.object({ clientName: z.string().nullable(), clientUri: z.string().nullable(), scope: z.enum(['read','read_write']),
+const schema = z.object({ accountId: uuid.optional(), clientName: z.string().nullable(), clientUri: z.string().nullable(), scope: z.enum(['read','read_write']),
   workspaces: z.array(z.object({ id: uuid, name: z.string(), memoryOnly: z.boolean().optional() })),
   workspaceAccessAvailable: z.boolean(), workspaceAccessRequired: z.boolean().optional(), assistantId: uuid.optional() });
 export type WorkspaceConsentReview = z.infer<typeof schema>;
@@ -20,14 +21,9 @@ async function send(url: string, init: RequestInit) {
   return response;
 }
 export function workspaceConsentSignInUrl(req: string, assistantId?: string, current = window.location.href) {
-  const raw = publicRuntimeConfig().primaryAuthUrl;
-  if (!raw) throw Error('access_unavailable');
-  const portal = new URL(raw);
-  if (portal.username || portal.password || portal.pathname !== '/' || portal.search || portal.hash || portal.protocol !== 'https:' && !(portal.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(portal.hostname))) throw Error('access_unavailable');
-  const next = new URL('/oauth/authorize', new URL(current).origin);
-  next.searchParams.set('req', requestValue(req));
-  if (assistantId) next.searchParams.set('assistant', uuid.parse(assistantId));
-  const login = new URL('/login', portal); login.searchParams.set('next', next.toString()); return login.toString();
+  const params = new URLSearchParams({ req });
+  if (assistantId) params.set('assistant', uuid.parse(assistantId));
+  return consentLoginUrl(consentReturnUrl(params, current)).href;
 }
 export async function fetchWorkspaceConsent(req: string, assistantId?: string, signal?: AbortSignal) {
   const response = await send(`${endpoint(assistantId)}?${new URLSearchParams({ req: requestValue(req) })}`, { signal });
@@ -44,7 +40,7 @@ export async function decideWorkspaceConsent(req: string, assistantId: string | 
     || input.decision === 'allow' && (current.workspaceAccessRequired && !input.workspaceAccess
       || input.workspaceAccess && (!current.workspaceAccessAvailable || workspace.memoryOnly))) throw Error('access_unavailable');
   const response = await send(endpoint(assistantId), { method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ req: requestValue(req), ...input }) });
+    body: JSON.stringify({ req: requestValue(req), reviewedAccountId: current.accountId, ...input }) });
   const { redirectUrl } = z.object({ redirectUrl: z.string().url() }).parse(await response.json());
   const url = new URL(redirectUrl);
   if (url.username || url.password || url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))) throw Error('access_unavailable');

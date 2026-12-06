@@ -1,5 +1,7 @@
 "use client";
 
+import { ConsentAccountSwitch } from "./consent-account-switch";
+
 /** Application-only native consent, using the canonical signed review. [COMP:app-web/application-consent] */
 import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
@@ -104,6 +106,7 @@ export function ApplicationConsent() {
 
         {state.kind === "loading" && <p role="status" className="mt-4 text-sm text-muted-foreground">{t.loading}</p>}
         {state.kind === "error" && <p role="alert" className="mt-4 text-sm">{t.unavailable}</p>}
+        {state.kind === "error" && <ConsentAccountSwitch />}
 
         {review && account && workspace && (
           <>
@@ -119,6 +122,7 @@ export function ApplicationConsent() {
                     {account.name && account.name !== accountIdentifier && (
                       <span className="block text-sm text-muted-foreground">{accountIdentifier}</span>
                     )}
+                    {!submitting && <ConsentAccountSwitch />}
                   </span>
                 </dd>
               </div>

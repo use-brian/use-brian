@@ -7,6 +7,7 @@ import { useT } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
 
 type LoginFormProps = {
+  cancelUrl?: string;
   emailEnabled: boolean;
   oidcEnabled: boolean;
   oidcProviderName?: string;
@@ -14,7 +15,7 @@ type LoginFormProps = {
 type LoginError = "linkExpired" | "enrollment" | "oidcFailed" | "unavailable" | "locked" | "invalidCode";
 type Pending = "send" | "resend" | "verify" | null;
 
-function Form({ emailEnabled, oidcEnabled, oidcProviderName }: LoginFormProps) {
+function Form({ emailEnabled, oidcEnabled, oidcProviderName, cancelUrl }: LoginFormProps) {
   const t = useT();
   const params = useSearchParams();
   const [email, setEmail] = useState("");
@@ -37,7 +38,10 @@ function Form({ emailEnabled, oidcEnabled, oidcProviderName }: LoginFormProps) {
   const recipientId = useId();
   const busy = pending !== null;
   const nextPath = params.get("next");
-  const oidcStart = `/api/auth/oidc/start${nextPath ? `?next=${encodeURIComponent(nextPath)}` : ""}`;
+  const oidcParams = new URLSearchParams();
+  if (nextPath) oidcParams.set("next", nextPath);
+  if (params.get("addAccount") === "1") oidcParams.set("addAccount", "1");
+  const oidcStart = `/api/auth/oidc/start${oidcParams.size ? "?" + oidcParams : ""}`;
 
   useEffect(() => {
     if (pending !== null || !focusTarget.current) return;
@@ -136,6 +140,7 @@ function Form({ emailEnabled, oidcEnabled, oidcProviderName }: LoginFormProps) {
     </form> : null}
     {error ? <p className="message error" id={errorId} role="alert">{t.login[error]}</p> : null}
     {notice ? <p className="message" role="status">{t.login.requestAccepted}</p> : null}
+    {cancelUrl && !busy && <a className="recovery-button" href={cancelUrl}>{t.logout.cancel}</a>}
     <LocaleSwitcher disabled={busy} />
   </section></main>;
 }
