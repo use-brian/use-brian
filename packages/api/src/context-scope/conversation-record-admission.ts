@@ -10,6 +10,7 @@ import {getApplicationExecutionBinding} from '../application-platform/execution-
 import {getAppPool,rlsGucSettings,runWithAgentAccess} from '../db/client.js'
 import {usesPrivateResponderTranscript} from '../db/private-transcript.js'
 import {conversationRecordSourceSchema,parseTurnConversationRecord,type ConversationRecord} from '../db/conversation-record.js'
+import {contextVerificationUnavailable} from './delivery-failure.js'
 import {captureSessionAuthority,supportsSessionAuthorityCapture} from './authority-lease.js'
 import {assertScopeEvidenceFitsCeiling} from './caller-evidence.js'
 import {sessionAuthorityFactsParameters,type SessionAuthorityFactsInput} from './session-authority-facts.js'
@@ -139,7 +140,7 @@ export async function admitTurnConversationRecords(execution:ExecutionContext,re
      SELECT count(set_config(setting.name,setting.value,true)) FROM unnest($14::text[],$15::text[]) AS setting(name,value)
     ) SELECT public.admit_native_turn_conversation_records(${placeholders}) AS value FROM context`,
     [...parameters,settings.map(([name])=>name),settings.map(([,value])=>value)])).rows[0]?.value
-   })
+   }).catch(error=>{throw contextVerificationUnavailable(error,'native_proof')??error})
   }
   const result=frameSchema.parse(raw)
   if(result.records.length!==expected.length||result.records.some((source,index)=>

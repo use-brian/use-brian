@@ -980,6 +980,9 @@ export const zhCN: Dictionary = {
     memberCount: "{people} 位成员，{assistants} 个助理",
 },
   departmentAccess: {
+    departmentRole: "部门角色",
+    memberProfile: "查看{name}的个人资料",
+    noEmail: "无可用的电子邮箱地址",
     title: "部门成员",
     summary: "选择谁可以访问此部门。新加入工作区的成员和管理员不会自动获得访问权限。",
     readOnly: "只有此部门的负责人可以更改阅读权限。",

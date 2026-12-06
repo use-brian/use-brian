@@ -1210,6 +1210,13 @@ export function createToolExecutor(options: ToolExecutorOptions) {
       }
     },
 
+    /** Results return together. A completed sibling still belongs to a batch
+     * while a progress-bounded tool is executing under the turn watchdog. */
+    holdsProgressBoundBatch(callId: string): boolean {
+      return tracked.some(call => call.id === callId) && tracked.some(call =>
+        call.status === 'executing' && options.tools.get(call.name)?.timeoutMs === NO_TOOL_TIMEOUT)
+    },
+
     /** Only argument rejection and loop limits produce this host-owned feedback. */
     isPreExecutionFeedback(receipt: ContentBlock): boolean {
       return preExecutionReceipts.has(receipt)

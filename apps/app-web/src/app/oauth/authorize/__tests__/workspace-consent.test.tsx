@@ -14,6 +14,7 @@ vi.mock("@/lib/api/workspace-consent", () => ({ fetchWorkspaceConsent: vi.fn(), 
 const t = en.applicationConsent;
 const workspace = { id: "22222222-2222-4222-8222-222222222222", name: "Cedar Workshop" };
 const review: WorkspaceConsentReview = {
+  accountId: "44444444-4444-4444-8444-444444444444",
   clientName: "Field Notes",
   clientUri: null,
   scope: "read_write",
@@ -73,6 +74,7 @@ describe("[COMP:app-web/workspace-consent] workspace OAuth review", () => {
     const current = { ...review, workspaces: [workspace, second] };
     await mount(current);
     expect(host.querySelector("h1")?.textContent).toContain(current.clientName);
+    expect(host.textContent).toContain(t.accountId.replace("{id}", current.accountId!));
     await choose(select(t.workspace), second.name);
     await choose(select(t.scope), t.read);
     await act(async () => host.querySelector<HTMLElement>('[role="checkbox"]')!.click());

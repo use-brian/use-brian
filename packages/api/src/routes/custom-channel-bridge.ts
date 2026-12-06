@@ -1230,18 +1230,12 @@ export function customChannelBridgeRoutes(options: CustomChannelBridgeRouteOptio
         async onProcessingStart() {
           await refreshTyping()
         },
-        async onStatus() {
+        async onStatusActivity() {
           await sendWorkingStatus()
           await refreshTyping()
         },
-        async onToolStart() {
-          await sendWorkingStatus()
-          await refreshTyping()
-        },
-        async onToolInput() {
-          await refreshTyping()
-        },
-        async onToolResult() {
+        async onToolProgress(event) {
+          if (event.type === 'tool_start') await sendWorkingStatus()
           await refreshTyping()
         },
         async onGoalAccepted(message) {

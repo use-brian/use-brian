@@ -9,13 +9,14 @@
 import { randomUUID } from 'node:crypto'
 import express from 'express'
 import request from 'supertest'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
 
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 await assertLocalFixture()
 
 const { chatRoutes } = await import('../../routes/chat.js')
+const audience = await import('../../context-scope/attended-audience.js')
 const { getAppPool, getPool } = await import('../../db/client.js')
 const { authSessionStore } = await import('../../db/auth-session-store.js')
 const { createPersonalWebSession, readSessionById } = await import('../../db/sessions.js')
@@ -31,8 +32,18 @@ const text = (row: { content: unknown }) => (row.content as Array<{ type: string
   .filter(block => block.type === 'text').map(block => block.text).join('')
 
 describe.sequential('[COMP:api/turn-kernel] Stop during output', () => {
-  it.each(['personal', 'shared-room'] as const)('publishes the streamed partial reply of a stopped %s web turn', async scenario => {
+  it.each(['personal', 'shared-room', 'personal-pending-batch'] as const)('publishes the streamed partial reply of a stopped %s web turn', async scenario => {
     const f = await persistentContextFixture('confidential')
+    const pendingBatch = scenario === 'personal-pending-batch'
+    let stageTail = false, tailHasEntered = false
+    let proofStarted!: () => void, finishProof!: () => void
+    const proof = new Promise<void>(resolve => { proofStarted = resolve })
+    const release = new Promise<void>(resolve => { finishProof = resolve })
+    const nativeAdmit = audience.admitAttendedAudienceEvidence
+    const interception = pendingBatch ? vi.spyOn(audience, 'admitAttendedAudienceEvidence').mockImplementation(async (...args) => {
+      if (tailHasEntered) { proofStarted(); await release }
+      return nativeAdmit(...args)
+    }) : undefined
     try {
       const device = (await authSessionStore.create(f.ownerId, { deviceLabel: 'Fictional stop browser', userAgent: null, ipAddress: null }))!
       const session = scenario === 'shared-room' ? f.session : await createPersonalWebSession({
@@ -46,6 +57,12 @@ describe.sequential('[COMP:api/turn-kernel] Stop during output', () => {
           yield { type: 'message_start' as const, model: 'fixture' }
           for (const [i, word] of words.entries()) {
             if (options?.signal?.aborted) return
+            if (pendingBatch && stageTail) {
+              yield { type: 'text_delta' as const, text: ' undisclosed_tail' }
+              tailHasEntered = true
+              await release
+              return
+            }
             yield { type: 'text_delta' as const, text: (i ? ' ' : '') + word }
             await new Promise(resolve => setTimeout(resolve, 40))
           }
@@ -63,7 +80,13 @@ describe.sequential('[COMP:api/turn-kernel] Stop during output', () => {
           body += chunk.toString()
           if (!stopped && (body.match(/event: text_delta/g) ?? []).length >= 6) {
             const turnId = /"turnId":"([a-f0-9]{64})"/.exec(body)?.[1]
-            stopped = request(app).post('/chat/stop').send({ sessionId: session.id, ...(turnId ? { turnId } : {}) }).then(r => r.body)
+            stageTail = true
+            stopped = (async () => {
+              if (pendingBatch) await proof
+              try {
+                return (await request(app).post('/chat/stop').send({ sessionId: session.id, ...(turnId ? { turnId } : {}) })).body
+              } finally { finishProof() }
+            })()
           }
         })
         res.on('end', () => done(null, body)); res.on('error', done)
@@ -75,6 +98,7 @@ describe.sequential('[COMP:api/turn-kernel] Stop during output', () => {
       const received = String(response.body).split(/\r?\n\r?\n/).filter(frame => /^event: text_delta\r?$/m.test(frame))
         .map(frame => JSON.parse(frame.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n')).text).join('')
       expect(received.length).toBeGreaterThan(0)
+      if (pendingBatch) { expect(tailHasEntered).toBe(true); expect(received).not.toContain('undisclosed_tail') }
       // The stopped reply is the text the user saw (it may include a few
       // deltas dispatched while Stop was in flight), never the whole answer.
       // Reopen through the user's own authenticated history read (the page's
@@ -91,6 +115,6 @@ describe.sequential('[COMP:api/turn-kernel] Stop during output', () => {
       expect(text(reply!)).toBe(received)
       expect(text(reply!)).not.toBe(words.join(' '))
       expect((await readSessionById(session.id))?.status).not.toBe('running')
-    } finally { await f.cleanup() }
+    } finally { finishProof(); interception?.mockRestore(); await f.cleanup() }
   }, 120_000)
 })

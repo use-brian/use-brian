@@ -249,7 +249,7 @@ async function call(surface: 'brain' | 'assistant', key: string, method: string,
   const data = response.text.split('\n').find(line => line.startsWith('data: '))
   return { response, body: data ? JSON.parse(data.slice(6)) : response.body }
 }
-async function issueOAuth(surface: 'brain' | 'assistant', scope: 'read' | 'read_write' = 'read_write') {
+async function startOAuth(surface: 'brain' | 'assistant', scope: 'read' | 'read_write') {
   const registered = await request(app).post(`/oauth/${surface}/register`).send({ client_name: 'Fictional MCP client',redirect_uris: ['https://client.example/callback'] })
   expect(registered.status,registered.text).toBe(201)
   const clientId = registered.body.client_id, verifier = 'v'.repeat(64)
@@ -257,6 +257,10 @@ async function issueOAuth(surface: 'brain' | 'assistant', scope: 'read' | 'read_
     response_type: 'code',code_challenge: createHash('sha256').update(verifier).digest('base64url'),code_challenge_method: 'S256',scope })
   expect(authorized.status,authorized.text).toBe(302)
   const signed = new URL(authorized.headers.location).searchParams.get('req')!
+  return {clientId,verifier,signed}
+}
+async function issueOAuth(surface: 'brain' | 'assistant', scope: 'read' | 'read_write' = 'read_write') {
+  const {clientId,verifier,signed} = await startOAuth(surface,scope)
   const choices = await request(app).get(`/oauth/${surface}/consent`).query({req:signed}).auth(bearer,{type:'bearer'})
   expect(choices.status,choices.text).toBe(200)
   expect(choices.body.workspaces.some((w: {id:string})=>w.id===workspace)).toBe(true)
@@ -275,6 +279,34 @@ async function issueOAuth(surface: 'brain' | 'assistant', scope: 'read' | 'read_
   return {clientId,key:token.body.access_token as string,refresh:token.body.refresh_token as string,id:parseOAuthBearerToken(token.body.access_token,'oat')!.id}
 }
 describe('[COMP:api/workspace-mcp] explicit native workspace profiles', () => {
+  it.each(['brain','assistant'] as const)('[COMP:api/brain-oauth] %s requires a fresh consent review after switching accounts', async (surface) => {
+    const replacement = randomUUID()
+    await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)', [replacement])
+    await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'admin')", [workspace,replacement])
+    const session = (await pool.query("INSERT INTO auth_sessions(user_id,auth_version,device_label) VALUES($1,0,'Fixture') RETURNING id", [replacement])).rows[0].id
+    const replacementBearer = createTokens(replacement,secret,{id:session,authVersion:0}).accessToken
+    const {signed} = await startOAuth(surface,'read')
+    const path = `/oauth/${surface}/consent`
+    const original = await request(app).get(path).auth(bearer,{type:'bearer'}).query({req:signed})
+    expect(original.status,original.text).toBe(200)
+    expect(original.body).toMatchObject({accountId:actor,workspaces:[{id:workspace}]})
+
+    const payload = {req:signed,workspaceId:workspace,workspaceAccess:true}
+    for (const decision of ['allow','deny']) {
+      const stale = await request(app).post(path).auth(replacementBearer,{type:'bearer'})
+        .send({...payload,decision,reviewedAccountId:original.body.accountId})
+      expect(stale.status,stale.text).toBe(409)
+      expect(stale.body).toEqual({error:'workspace_review_changed'})
+    }
+
+    const fresh = await request(app).get(path).auth(replacementBearer,{type:'bearer'}).query({req:signed})
+    expect(fresh.status,fresh.text).toBe(200)
+    expect(fresh.body).toMatchObject({accountId:replacement,workspaces:[{id:workspace}]})
+    const allowed = await request(app).post(path).auth(replacementBearer,{type:'bearer'})
+      .send({...payload,decision:'allow',reviewedAccountId:fresh.body.accountId})
+    expect(allowed.status,allowed.text).toBe(200)
+    expect(new URL(allowed.body.redirectUrl).searchParams.get('code')).toBeTruthy()
+  })
   it.each([['brain', false], ['assistant', false], ['brain', true], ['assistant', true]] as const)(
     '%s authenticates protocol startup without opening a machine session and preserves activity across discovery (OAuth: %s)', async (surface, oauth) => {
       const key = oauth ? await issueOAuth(surface) : await issue(surface)

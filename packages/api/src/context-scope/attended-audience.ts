@@ -18,7 +18,7 @@ import {readExternalSourceAncestors} from '../application-platform/external-sour
 import {readPersistentSessionContextAncestors} from '../db/session-context-ancestry.js'
 import {pinPreparedExternalSourceAuthority,assertPreparedExternalSourceAuthorityCurrent,type PreparedExternalSourceAuthority} from '../application-platform/retained-source-authority.js'
 import {assertScopeEvidenceFitsCeiling,validateAudienceScopeEvidence,validateCallerScopeEvidence,tryValidateNativeScopeEvidence,scopeEvidenceFailureOf} from './caller-evidence.js'
-import {createDeliveryAudienceAuthorizer,createDeliveryAudienceEnvelopeResolver,DeliveryAudienceUnverifiedError,type AuthorizeDeliveryAudience,type DeliveryAudienceInput,type DeliveryAudienceDecision} from './delivery-authority.js'
+import {createDeliveryAudienceAuthorizer,createDeliveryAudienceEnvelopeResolver,pinOriginalReplyRecipients,DeliveryAudienceUnverifiedError,type AuthorizeDeliveryAudience,type DeliveryAudienceInput,type DeliveryAudienceDecision} from './delivery-authority.js'
 import {classifySession,isWebTransport,policyFor} from '../session-kind.js'
 import {readSessionById} from '../db/sessions.js'
 import {hasWorkspaceMcpRetainedAuthority} from '../db/session-context-revisions.js'
@@ -183,12 +183,8 @@ export async function admitAttendedAudienceEvidence(execution:ExecutionContext,r
   throw Object.assign(new DeliveryAudienceUnverifiedError(undefined,scopeEvidenceFailureOf(error)??'verification_error',error),{cause:error})
  }
 }
-/** One complete destination admission for kernel and standalone effects. */
-export function createAttendedDeliveryAudienceAuthorizer(execution:ExecutionContext,options:Options={}):AuthorizeDeliveryAudience{
- const dependencies={...options}
- const envelope=createDeliveryAudienceEnvelopeResolver({integrationStore:dependencies.integrationStore})
- return async input=>{
-  const pinned=structuredClone(input),actor=execution.security.access.userId
+function originalRecipientEvidenceOptions(execution:ExecutionContext,pinned:DeliveryAudienceInput,dependencies:Options){
+  const actor=execution.security.access.userId
   const group=telegramKnowledgeGroup(execution)
   const telegramGroup=group&&pinned.channelType==='telegram'&&pinned.recipientType==='group'&&!pinned.groupSpeaker
    &&pinned.channelId===execution.lifecycle.channelId&&(pinned.sessionChannelId??pinned.channelId)===group.address
@@ -197,17 +193,35 @@ export function createAttendedDeliveryAudienceAuthorizer(execution:ExecutionCont
    &&pinned.assistantId===execution.assistant.id&&pinned.workspaceId===execution.security.access.workspaceId
    ?{group,input:pinned}:undefined
 
+  return {
+    prepareSource:dependencies.prepareSource, telegramGroup,
+    directHumanSource:isWebTransport(pinned.channelType)||pinned.recipientType==='individual',
+    pageThreadSessionId:pinned.sessionId,
+    ...(pinned.channelType==='web'&&pinned.channelId===execution.lifecycle.channelId&&pinned.userId===actor
+      &&pinned.assistantId===execution.assistant.id?{turnDestinationSessionId:pinned.sessionId}:{}),
+  }
+}
+
+/** The original provider route owns the recipient; newly acquired evidence still needs its own proof. */
+export function pinAttendedOriginalChannelRecipient(execution:ExecutionContext,input:DeliveryAudienceInput,options:Options={}){
+ const pinned=structuredClone(input)
+ return pinOriginalReplyRecipients(pinned,{integrationStore:options.integrationStore,
+  // The Telegram Knowledge grant binds after the turn lease is claimed.
+  validateEvidence:(evidence,recipient)=>validateAttendedAudienceEvidence(execution,evidence,recipient,
+   originalRecipientEvidenceOptions(execution,pinned,options))})
+}
+
+/** One complete destination admission for kernel and standalone effects. */
+export function createAttendedDeliveryAudienceAuthorizer(execution:ExecutionContext,options:Options={}):AuthorizeDeliveryAudience{
+ const dependencies={...options}
+ const envelope=createDeliveryAudienceEnvelopeResolver({integrationStore:dependencies.integrationStore})
+ return async input=>{
+  const pinned=structuredClone(input),actor=execution.security.access.userId
+
   const capture=admitAttendedAudienceEvidence
   const resolve=async():Promise<DeliveryAudienceDecision>=>{
    const fallback=()=>createDeliveryAudienceAuthorizer({integrationStore:dependencies.integrationStore,
-    validateEvidence:(evidence,recipient)=>capture(execution,evidence,recipient,{
-     ...(dependencies.prepareSource?{prepareSource:dependencies.prepareSource}:{}),
-     ...(telegramGroup?{telegramGroup}:{}),
-     directHumanSource:isWebTransport(pinned.channelType)||pinned.recipientType==='individual',
-     pageThreadSessionId:pinned.sessionId,
-     ...(pinned.channelType==='web'&&pinned.channelId===execution.lifecycle.channelId&&pinned.userId===actor
-      &&pinned.assistantId===execution.assistant.id?{turnDestinationSessionId:pinned.sessionId}:{}),
-    })})(pinned)
+    validateEvidence:(evidence,recipient)=>capture(execution,evidence,recipient,originalRecipientEvidenceOptions(execution,pinned,dependencies))})(pinned)
    if(!isWebTransport(pinned.channelType)||pinned.sessionId!==execution.lifecycle.sessionId
     ||execution.lifecycle.sessionPersisted===false||execution.security.access.sharedAudience
     ||execution.identity.kind!=='attended'||execution.identity.principal.kind!=='workspace_member'

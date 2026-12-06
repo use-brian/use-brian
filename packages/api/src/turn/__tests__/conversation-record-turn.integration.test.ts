@@ -243,4 +243,37 @@ describe.sequential('[COMP:api/conversation-visibility] Native record kernel rec
    }finally{prepared.permissionContext.dispose();await prepared.turn.finish('failed')}
   }finally{await f.cleanup()}
  })
+ it('withholds a buffered reply when its credential is revoked before authenticated publication',async()=>{
+  const f=await persistentContextFixture('internal')
+  try{
+   await f.history()
+   const device=(await authSessionStore.create(f.ownerId,{deviceLabel:'Fictional buffered device',userAgent:null,ipAddress:null}))!
+   const prepared=await prepare(f,device,[])
+   const staged:string[]=[],delivered:string[]=[]
+   let publicationAttempted=false
+   try{
+    const {turn,native,execution,context,permissionContext,accumulator}=prepared
+    await permissionContext.authorizeBufferedDelivery(context)
+    await expect(turn.run({loop:{ledger:NOOP_TURN_LEDGER,maxTurns:1,context},sink:{
+     kind:'sse',originalReply:true,permissionContext,admitOutput:permissionContext.authorizeBufferedDelivery,
+     async onEvent(event){
+      if(event.type!=='text_delta')return
+      staged.push(event.text)
+      if(staged.length===1)await authSessionStore.revokeForUser(f.ownerId,device.id)
+     },
+     async afterLoop(){
+      publicationAttempted=true
+      await turn.publish({disposition:'reply',native,execute:operation=>execution.security.authority.execute(operation),
+       write:{derivation:{producer:'fixture:buffered-record-turn',sources:accumulator.evidence.sources!},derivationTarget:f.envelope},
+       rows:[{role:'assistant',senderAssistantId:f.assistantId,content:[{type:'text',text:staged.join('')}]}],
+       afterCommit:async()=>{delivered.push(staged.join(''))}})
+     },
+    }})).rejects.toBeDefined()
+    expect(publicationAttempted).toBe(true)
+    expect(staged).toEqual(['Fictional record answer.',' Second frame.'])
+    expect(delivered).toEqual([])
+    expect((await f.pool.query('SELECT count(*)::int AS count FROM session_messages WHERE session_id=$1',[f.session.id])).rows[0].count).toBe(3)
+   }finally{prepared.permissionContext.dispose();await prepared.turn.finish('failed')}
+  }finally{await f.cleanup()}
+ })
 })

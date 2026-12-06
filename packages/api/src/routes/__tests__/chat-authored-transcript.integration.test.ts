@@ -90,13 +90,14 @@ async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool],
     channelType: 'web', channelId: randomUUID(), appOrigin: 'chat' },
     { actorUserId: f.ownerId, authSessionId: device.id, authVersion: device.authVersion })
   const calls: Calls = []
+  const publishSessionEvent = vi.fn()
   const approvalsStore = createPendingApprovalsStore(), sessionResumeStore = createDbSessionResumeStore(), fileStore = createDbFileStore()
   const app = express(); app.use(express.json()); app.use((req, _res, next) => {
     req.userId = f.ownerId; req.authSessionId = device.id; req.authVersion = device.authVersion; next()
   })
   app.use('/chat', chatRoutes({ provider: provider(chunks, calls, background), systemPrompt: 'Fictional fixture.',
     tools: new Map(tools.map(tool => [tool.name, tool])), memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(),
-    pendingApprovalsStore: approvalsStore, sessionResumeStore, fileStore,
+    pendingApprovalsStore: approvalsStore, sessionResumeStore, fileStore, publishSessionEvent,
     voiceTranscription: { enabled: true, apiKey: 'fictional-unused' } }))
   app.use('/sessions', sessionQuestionRoutes({ approvalsStore,
     resumeDeps: { approvalsStore, sessionResumeStore, jobStore: createDbJobStore(), tryResolveLive: () => false } as never }))
@@ -115,8 +116,104 @@ async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool],
   const stored = async () => (await f.pool.query<{ role: string; content: unknown }>(
     'SELECT role, content FROM session_messages WHERE session_id=$1 ORDER BY sequence_num', [session.id])).rows
   const follow = async () => (await sendChat(`/sessions/${session.id}/stream`)).text()
-  return { f, app, session, calls, send, follow, stored, fileStore, sessionResumeStore }
+  return { f, app, session, device, calls, send, follow, stored, fileStore, sessionResumeStore, publishSessionEvent }
 }
+
+describe.sequential('[COMP:api/chat-route] native original reply publication', () => {
+  it('delivers tool results, reasoning, citations and the accepted goal in order before the committed answer', async () => {
+    const { createGoal } = await import('../../db/goals.js')
+    const { goalAcceptedMeta } = await import('../../goals/acknowledgement.js')
+    const citation = { url: 'https://example.org/field-notes', title: 'Fictional field notes' }
+    let goalId: string
+    const tool = buildTool({ name: 'workTask', description: 'Accept a fictional goal.',
+      inputSchema: z.object({}), execute: async () => ({ data: 'Goal started.', meta: goalAcceptedMeta(goalId) }) })
+    const h = await harness(round => round === 0 ? toolRound('read_current', CONVERSATION_CONTEXT_TOOL)
+      : round === 1 ? [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: 'Starting the field review.' },
+        ...toolRound('accept_goal', 'workTask').slice(1)]
+        : [{ type: 'message_start', model: 'fixture' }, { type: 'thinking_delta', text: 'Checking fictional notes.' },
+          { type: 'grounding_metadata', sources: [citation] }, { type: 'text_delta', text: 'The field notes are ready.' },
+          { type: 'message_end', stopReason: 'end_turn', usage }], [tool])
+    try {
+      const goal = await createGoal({ workspaceId: h.f.workspaceId, createdByUserId: h.f.ownerId,
+        outcome: 'Review fictional field notes', confirmed: false, doneWhen: { kind: 'verify' } })
+      goalId = goal.id
+      const raw = await h.send({ message: 'Start the fictional review.' })
+      expect(frames(raw, 'tool_result').map(result => result.name)).toContain('workTask')
+      expect(frames(raw, 'goal_accepted')).toEqual([{ goalId, outcome: goal.outcome, sessionId: h.session.id }])
+      expect(frames(raw, 'reasoning').map(frame => frame.text).join('')).toBe('Checking fictional notes.')
+      expect(frames(raw, 'citation')).toEqual([{ sources: [citation] }])
+      expect(frames(raw, 'text_delta').map(value => value.text)).toEqual(['Starting the field review.', 'The field notes are ready.'])
+      expect(raw.indexOf('Starting the field review.')).toBeLessThan(raw.indexOf('accept_goal'))
+      expect(raw.indexOf('event: goal_accepted')).toBeLessThan(raw.indexOf('event: citation'))
+      expect(raw.indexOf('event: citation')).toBeLessThan(raw.lastIndexOf('event: text_delta'))
+    } finally { await h.f.cleanup() }
+  })
+
+  it('finishes the previous text segment before acknowledging a steer on the open chat', async () => {
+    const first = 'First fictional observation.'
+    const revised = 'Second fictional observation.'
+    const inputId = randomUUID()
+    let steer!: () => Promise<void>
+    const h = await harness(round => round === 0 ? (async function* (): AsyncGenerator<StreamChunk> {
+      yield { type: 'message_start', model: 'fixture' }
+      yield { type: 'text_delta', text: first }
+      await steer()
+      yield { type: 'message_end', stopReason: 'end_turn', usage }
+    })() : text(revised))
+    steer = async () => {
+      const response = await h.send({ midTurn: true, steer: true, inputId, message: 'Now use the second observation.' })
+      expect(frames(response, 'input_queued')).toEqual([expect.objectContaining({ inputId, delivered: true })])
+    }
+    try {
+      const raw = await h.send({ message: 'Read the first observation.' })
+      const applied = raw.indexOf('event: input_applied')
+      expect(applied).toBeGreaterThan(raw.indexOf(first))
+      expect(raw.indexOf(first)).toBeGreaterThanOrEqual(0)
+      expect(raw.lastIndexOf(revised)).toBeGreaterThan(applied)
+      expect(frames(raw, 'text_delta').map(frame => frame.text)).toEqual([first, revised])
+      expect(frames(raw, 'input_applied')).toEqual([expect.objectContaining({ inputId, mode: 'steer' })])
+    } finally { await h.f.cleanup() }
+  })
+
+  it.each([false, true])('requires a current device before releasing and publishing pending private chunks (revoke=%s)', async revoke => {
+    const first = 'Fictional uncommitted cobalt text.'
+    const last = ' Fictional final blue text.'
+    let beforeFinal!: () => Promise<void>
+    const h = await harness(() => (async function* (): AsyncGenerator<StreamChunk> {
+      yield { type: 'message_start', model: 'fixture' }
+      yield { type: 'text_delta', text: first }
+      await beforeFinal()
+      yield { type: 'text_delta', text: last }
+      yield { type: 'message_end', stopReason: 'end_turn', usage }
+    })())
+    let observed = false
+    beforeFinal = async () => {
+      observed = true
+      expect(JSON.stringify(h.publishSessionEvent.mock.calls)).not.toContain(first)
+      expect((await h.stored()).filter(row => row.role === 'assistant')).toHaveLength(0)
+      if (revoke) expect(await authSessionStore.revokeForUser(h.f.ownerId, h.device.id)).toBe(true)
+    }
+    try {
+      const raw = await h.send({ message: 'Check the fictional notebook.' })
+      expect(observed).toBe(true)
+      const streamed = frames(raw, 'text_delta').map(value => value.text)
+      const assistant = (await h.stored()).filter(row => row.role === 'assistant')
+      if (revoke) {
+        expect(streamed).toEqual([])
+        expect(raw).not.toContain(first)
+        expect(raw).not.toContain(last)
+        expect(JSON.stringify(h.publishSessionEvent.mock.calls)).not.toContain(first)
+        expect(assistant).toHaveLength(0)
+        expect(frames(raw, 'error')).toHaveLength(1)
+      } else {
+        expect(streamed.join('')).toBe(first + last)
+        expect(JSON.stringify(assistant)).toContain(first + last)
+        expect(JSON.stringify(h.publishSessionEvent.mock.calls)).toContain(first + last)
+        expect(frames(raw, 'assistant_message_saved')).toHaveLength(1)
+      }
+    } finally { await h.f.cleanup() }
+  })
+})
 
 describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
   const privateMarker = 'Fictional private upstream response from restricted.example'

@@ -22,7 +22,7 @@ import {admitModelInput} from '../context-scope/admission.js'
 import { assembleTurnPublication } from '../turn/publication.js'
 import {createBufferedWebPublication} from '../db/conversation-publication-recovery.js'
 import { readRecentTurnHistory, type CapturedTurnHistory } from '../turn/history.js'
-import { createAttendedDeliveryAudienceAuthorizer } from '../context-scope/attended-audience.js'
+import { admitAttendedAudienceEvidence, createAttendedDeliveryAudienceAuthorizer } from '../context-scope/attended-audience.js'
 import { bindScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { runTurnSessionStateDiff } from '../turn/session-state.js'
 import { RESEARCH_EFFORT_BUDGETS, researchEffortInstruction, type ResearchEffort } from '@use-brian/core/workers/research-effort.js'
@@ -57,6 +57,7 @@ import { createTurnLedger } from '../ledger/recorder.js'
 import { getLedgerPayloadStore } from '../ledger/runtime.js'
 import { query, getPool } from '../db/client.js'
 import { createTurnTiming, markTurnEnd } from './turn-timings.js'
+import { NativeReplyPresentation } from './native-reply-presentation.js'
 import { createTurnDeliveryAdmission, type TurnDeliveryAdmission } from '../context-scope/admission.js'
 import {
   resolvePinnedContext,
@@ -111,7 +112,7 @@ import { EvidenceAccumulator } from '@use-brian/agent-runtime/security/evidence.
 import { isSensitivity, minSensitivity, SensitivityAccumulator } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { filterToolsByCapabilities } from '@use-brian/agent-runtime/tools/capability-gate.js'
 import { buildTool } from '@use-brian/agent-runtime/tools/types.js'
-import { classifySession, isPersonalChat, policyFor, sessionPolicy, usesStoredPrivateChat, usesWorkspacePromptIndexes } from '../session-kind.js'
+import { classifySession, isPersonalChat, isWebTransport, policyFor, sessionPolicy, usesStoredPrivateChat, usesWorkspacePromptIndexes } from '../session-kind.js'
 import { abortLocalTurn, waitForTurnSlot, TURN_SLOT_WAIT_TIMEOUT_MS, TurnStoppedError } from '../turn/lease.js'
 import { finalizedTurnOutput, openAssistantTurn, openTurnSqlScope, TurnRefusal, turnUsageIdentity, type AssistantTurn, type TurnSqlScope } from '../turn/kernel.js'
 import { createBufferedTurnOutput } from './buffered-turn-output.js'
@@ -247,12 +248,13 @@ import {
 } from './office-chat-lane.js'
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
-import { deliveryFailureAnalytics, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
+import { CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE, deliveryFailureAnalytics, isAudienceCheckoutUnavailable, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
 import { beginResearchActivity, captureResearchFollowupForMessage, createResearchDeliveryDeps } from '../research/runtime.js'
 import { createResearchTurnObserver, recordResearchDelivery } from '../research/delivery.js'
 import type { ResearchActivity } from '../db/research-store.js'
 import {
   createDeliveryAudienceAuthorizer,
+  pinOriginalReplyRecipients,
   DeliveryAudienceUnverifiedError,
   isDeliveryAudienceUnverifiedError,
 } from '../context-scope/delivery-authority.js'
@@ -1687,6 +1689,13 @@ export function chatTurnErrorEvent(
       operationMayHaveExecuted,
     }
   }
+  if (isContextVerificationReadFailure(err)
+    || isDeliveryAudienceUnverifiedError(err) && isAudienceCheckoutUnavailable(err)) {
+    const error = CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE
+    return turn.operationMayHaveExecuted
+      ? { code: 'context_verification_unavailable', error: `${error} ${CHECK_TURN_ACTION_OUTCOME}`, retrySafe: false, operationMayHaveExecuted: true }
+      : { code: 'context_verification_unavailable', error, retrySafe: false }
+  }
   if (isDeliveryAudienceUnverifiedError(err)) {
     const error = new DeliveryAudienceUnverifiedError().message
     if (turn.operationMayHaveExecuted === true) {
@@ -1696,9 +1705,6 @@ export function chatTurnErrorEvent(
     // without learning which hidden axis refused: the diagnostic stays here.
     return { code: 'delivery_audience_unverified', error,
       ...(turn.sharedAudience ? { sharedChat: true } : {}) }
-  }
-  if (isContextVerificationReadFailure(err)) {
-    return { code: err.code, error: err.message, retrySafe: err.retrySafe }
   }
   if (err instanceof DerivedScopeError && err.code === 'scope_source_changed') {
     return { code: err.code, error: 'The source context changed or is no longer available.', retrySafe: false }
@@ -2140,7 +2146,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
   const options = baseOptions
   // Host-seam injection (DI defaults). The composition root supplies the real
   // impls; the open build falls through to these inert defaults. See WebChatOptions.
-  const publishSessionEvent: PublishSessionEvent = options.publishSessionEvent ?? noopPublishSessionEvent
+  const publishToSession: PublishSessionEvent = options.publishSessionEvent ?? noopPublishSessionEvent
   const isPlaceholderTitle = options.isPlaceholderTitle ?? (() => false)
   const getTitleChannelPrefix = options.getTitleChannelPrefix ?? (() => null)
   const router = Router()
@@ -2373,12 +2379,33 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     // must no-op — writing to the dead socket would otherwise throw and tear
     // down the still-running turn. The bus mirrors take over from here.
     let clientGone = false
+    // Only the authenticated writer releases protected model data. This gate
+    // also covers worker callbacks and the independent reconnect event bus.
+    let hasDeliveredText = false
+    let holdingModelOutput = false
+    const publishSessionEvent: PublishSessionEvent = event => {
+      if (holdingModelOutput && event.kind !== 'turn_completed') presentation.stage({ target: 'bus', value: event })
+      else publishToSession(event)
+    }
     let turnOwner: AssistantTurn | undefined
-    const sendEvent = (event: string, data: unknown) => {
-      if (clientGone || res.writableEnded) return
+    const writeEvent = (event: string, data: unknown) => {
+      if (clientGone || res.writableEnded) return false
       const payload=['session','status','done','reply_complete','error'].includes(event)&&data&&typeof data==='object'
         ?{...data,turnId:turnOwner?.turnId??null}:data
       res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`)
+      if (event === 'text_delta' && typeof (data as { text?: unknown })?.text === 'string'
+        && (data as { text: string }).text.trim()) hasDeliveredText = true
+      if (event === 'tool_start') hasDeliveredText = false
+      return true
+    }
+    const presentation = new NativeReplyPresentation(frame => {
+      if (frame.target === 'http') return writeEvent(frame.event, frame.data)
+      publishToSession(frame.value)
+      return true
+    })
+    const sendEvent = (event: string, data: unknown, acknowledge?: () => void) => {
+      if (!holdingModelOutput || ['error', 'done', 'reply_complete'].includes(event)) writeEvent(event, data)
+      else presentation.stage({ target: 'http', event, data }, acknowledge)
     }
     if (roomResponseGroupInvalid) {
       sendEvent('error', {
@@ -3147,23 +3174,18 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         ? { execution: executionContext, accumulator: scopeAccumulator } : undefined
       // The owner's publication takes the native authority separately from the write.
       const publicationWrite = () => turnOutputWrite({ producer: 'turn:web', accumulator: scopeAccumulator, envelope: inputMessageScope })
-      const authorizeDeliveryAudience = nativeTranscriptAuthority || classifySession(session).anchor.kind === 'doc_thread'
-        ? createAttendedDeliveryAudienceAuthorizer(executionContext)
-        : createDeliveryAudienceAuthorizer()
+      const attendedDelivery = !!nativeTranscriptAuthority || pageBoundTurn
+      const originalDestination = {
+        workspaceId: assistant.workspaceId ?? '', assistantId: assistant.id, userId: user.id,
+        channelType: isWebTransport(session.channelType) ? session.channelType : 'web',
+        channelId: session.channelId, sessionId: session.id, recipientType: turnPolicy.deliveryCeiling.recipientType,
+      }
+      const authorizeDeliveryAudience = attendedDelivery
+        ? createAttendedDeliveryAudienceAuthorizer(executionContext) : createDeliveryAudienceAuthorizer()
       const readLegacyDeliveryAudience = async (evidence: ScopeEvidence): Promise<ScopeEvidence> => {
-        // The native authorizer owns the same original lease at entry and return.
         if (!nativeTranscriptAuthority) await authority.assertCurrent()
-        const decision = await authorizeDeliveryAudience({
-          workspaceId: assistant.workspaceId ?? '',
-          assistantId: assistant.id,
-          userId: user.id,
-          channelType: 'web',
-          channelId: session.channelId,
-          sessionId: session.id,
-          recipientType: turnPolicy.deliveryCeiling.recipientType,
-          scopeEvidence: evidence,
-        })
-        if (!decision.allowed) throw new DeliveryAudienceUnverifiedError(decision.detail, decision.diagnostic)
+        const decision = await authorizeDeliveryAudience({ ...originalDestination, scopeEvidence: evidence })
+        if (!decision.allowed) throw new DeliveryAudienceUnverifiedError(decision.detail, decision.diagnostic, decision)
         // A source that changed since it was read passed on its CURRENT labels;
         // those labels now belong to this turn's floor, so later writes and
         // the transcript row carry them (labels only - no new lineage).
@@ -3174,23 +3196,48 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           projectIds: decision.evidence.projectIds,
         }
       }
-      const permissionContext = nativeTranscriptAuthority && !programmatic
+      // A native web POST owns one original reply. Other credentials and relays
+      // continue to use their distinct delivery policies.
+      const attendedWeb = !programmatic && isWebTransport(session.channelType)
+      let admitPinnedEvidence: Awaited<ReturnType<typeof pinOriginalReplyRecipients>> | undefined
+      const readPinnedEvidence = (evidence: ScopeEvidence) => {
+        if (!admitPinnedEvidence) throw new DeliveryAudienceUnverifiedError(undefined, 'verification_error')
+        return admitPinnedEvidence(evidence)
+      }
+      const permissionContext = nativeTranscriptAuthority && attendedWeb
         ? createTurnDeliveryAdmission(executionContext, scopeAccumulator, session,
-            pageBoundTurn && conversationWriteFloor ? readLegacyDeliveryAudience : undefined)
+            pageBoundTurn && conversationWriteFloor ? readPinnedEvidence : undefined)
         : undefined
       requestPermissions = permissionContext
       const assertLegacyDeliveryAudience = (): Promise<void> => turnTiming.time('audience_check', async () => {
         const { assertStableLegacyDeliveryAudience } = await import('../context-scope/stable-legacy-delivery.js')
         await assertStableLegacyDeliveryAudience(scopeAccumulator, readLegacyDeliveryAudience)
       })
+      const fallbackReply = attendedWeb && !permissionContext ? async () => {
+        abortController.signal.throwIfAborted()
+        if (executionContext.lifecycle.sessionId !== originalDestination.sessionId
+          || executionContext.lifecycle.channelId !== originalDestination.channelId
+          || executionContext.lifecycle.channelType !== originalDestination.channelType) {
+          throw new DeliveryAudienceUnverifiedError(undefined, 'binding_recipient_conflict')
+        }
+        await authority.assertCurrent()
+        const { assertStableLegacyDeliveryAudience } = await import('../context-scope/stable-legacy-delivery.js')
+        await assertStableLegacyDeliveryAudience(scopeAccumulator, readPinnedEvidence)
+        abortController.signal.throwIfAborted()
+      } : undefined
       const assertDeliveryAudience = (): Promise<void> => {
-        // Stop disposes streaming authority. Saved-output reconciliation uses
-        // its independent completion admission below.
-        if (!requestPermissions || abortController.signal.aborted) return assertLegacyDeliveryAudience()
-        return turnTiming.time('audience_check', () => requestPermissions!.authorizeDelivery({
-          ...executionToolContext(executionContext, { appId:'turn-delivery' }), scopeAccumulator,
+        if (permissionContext) return turnTiming.time('audience_check', () => permissionContext.authorizeDelivery({
+          ...executionToolContext(executionContext, { appId: 'turn-delivery' }), scopeAccumulator,
         }))
+        if (fallbackReply) return turnTiming.time('audience_check', fallbackReply)
+        return assertLegacyDeliveryAudience()
       }
+      const authorizePresentation = async () => {
+        await assertDeliveryAudience()
+        await assertInitialReadEvidenceCurrent(executionContext)
+        abortController.signal.throwIfAborted()
+      }
+      const releasePresentationIfFull = () => presentation.releaseIfFull()
       // Candidate readers use an isolated accumulator. Rejected optional context
       // must never contaminate the evidence for required Page work.
       const optionalContext = <T>(
@@ -3241,19 +3288,22 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // Mirror these unconditionally so every authority-checked control
       // surface observes the decision/acknowledgement. Token snapshots are
       // throttled separately by the shared publisher.
-      const sendControlActivityEvent = (
+      const sendControlActivityEvent = async (
         event: string,
         data: Record<string, unknown>,
         relayData: Record<string, unknown> = data,
       ) => {
-        sendEvent(event, data)
+        // A confirmation or a newly admitted steer is an independent
+        // interactive disclosure and cannot wait for final publication.
+        if (holdingModelOutput) await presentation.releaseCurrent(true)
+        writeEvent(event, data)
         publishRoomTurnActivity({
           mirror: true,
           sessionId: session.id,turnId:turnOwner?.turnId??null,
           senderUserId: programmatic ? null : user.id,
           event,
           data: relayData,
-          publishSessionEvent,
+          publishSessionEvent: publishToSession,
         })
       }
 
@@ -3774,6 +3824,18 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       }
 
       const ownedTurn = turnOwner
+      if (attendedWeb) {
+        // Resolve fallback sinks before any model or tool runs; a merged Page
+        // source can need these same recipient ceilings later in the turn.
+        if (fallbackReply || pageBoundTurn) {
+          admitPinnedEvidence = await pinOriginalReplyRecipients(originalDestination, attendedDelivery ? {
+            validateEvidence: (evidence, recipient) => admitAttendedAudienceEvidence(executionContext, evidence, recipient, {
+              directHumanSource: true, turnDestinationSessionId: session.id, pageThreadSessionId: session.id,
+            }),
+          } : undefined)
+        }
+        await assertDeliveryAudience()
+      }
       // Numeric SQL accounting for this owner (recording on only).
       turnTiming.attachSqlLedger(ownedTurn.sqlTurnId)
       const originalLegacyResolver = options.resolveWorkspaceByoGeminiKey?.bind(options)
@@ -4197,6 +4259,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         &&policyFor(session).durableBufferedPublication
         ?createBufferedWebPublication(nativeTranscriptAuthority,earlyStoredUserMsg.id,ownedTurn.token):undefined
       if(bufferedWebPublication&&nativeTranscriptAuthority)ownedTurn.bindBufferedPublication(bufferedWebPublication,nativeTranscriptAuthority)
+      const bufferModelOutput = !!nativeTranscriptAuthority && !!permissionContext
       const activeCapabilities = new Set(await options.capabilityStore.listActive(assistant.id))
       const sensitivityAccumulator = new SensitivityAccumulator()
       const compartmentAccumulator = new CompartmentAccumulator()
@@ -4705,7 +4768,6 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       }
       let flushed = false
       let queryLoopError: Error | null = null
-      let hasDeliveredText = false
       const recoverUsefulReply = async (): Promise<string | null> => {
         try {
           const { backgroundUsageAttribution } = await getBackground()
@@ -4727,11 +4789,15 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       }
       const saveClosingReply = async (text: string) => {
         abortController.signal.throwIfAborted()
-        await assertDeliveryAudience()
+        if (holdingModelOutput) await presentation.beforePublication()
+        else await assertDeliveryAudience()
         const [saved] = await ownedTurn.publish({ disposition: 'closing', write: publicationWrite(),
           native: nativeTranscriptAuthority, execute: operation => authority.execute(operation),
           rows: [{ role: 'assistant', content: [{ type: 'text', text }], senderAssistantId: assistant.id }] })
-        await assertDeliveryAudience()
+        if (holdingModelOutput) {
+          presentation.releasePublished()
+          holdingModelOutput = false
+        } else await assertDeliveryAudience()
         lastAssistantMessageId = saved.id
         return saved
       }
@@ -4780,8 +4846,14 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // Stop closes the live output port. The native writer independently
         // admits retention of frames already delivered under the stopped token.
         const recordPublicationFloor = !stoppedNativeBuffer && nativeTranscriptAuthority && pendingAssistantTurns.length>0
-          && requestPermissions?.checkRecordPublicationFloor({...executionToolContext(executionContext,{appId:'turn-delivery'}),scopeAccumulator})
-        if (!stoppedNativeBuffer && !recordPublicationFloor) await assertDeliveryAudience()
+          && permissionContext?.checkRecordPublicationFloor({...executionToolContext(executionContext,{appId:'turn-delivery'}),scopeAccumulator})
+        if (!stoppedNativeBuffer && !recordPublicationFloor) {
+          if (holdingModelOutput && permissionContext) {
+            await permissionContext.authorizeBufferedDelivery({
+              ...executionToolContext(executionContext, { appId: 'turn-delivery' }), scopeAccumulator,
+            })
+          } else await assertDeliveryAudience()
+        }
         flushed = true
 
         console.log(
@@ -4796,8 +4868,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // ONE owner publication for every buffered row (turn-kernel.md "Reply
         // publication"; scoped-context.md → "Live authority for interactive
         // and public turns"). The native transaction
-        // freshly admits retention and derives each stored scope. Lease and
-        // recipient authority are checked again after the actual commit.
+        // freshly admits retention and derives each stored scope. After commit
+        // new evidence must still fit the original reply recipient.
         // A refusal before the transaction persists nothing; one after it
         // reports `operationMayHaveExecuted`. Per-row checks cost two audience
         // and two lease resolutions per turn and, with a round trip per
@@ -4828,6 +4900,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         const selectedOrdinals=bufferedOutput.selectedOrdinals(assistant.kind === 'app' || abortController.signal.aborted ? null : finalizedOutput,
           assembled.ordinals, assembled.rows)
         const replyRow=[...assembled.assistantRows].find(([,row])=>row.isLast)?.[0] ?? null
+        if (holdingModelOutput) {
+          if (stoppedNativeBuffer) await presentation.discardStopped()
+          else await presentation.beforePublication()
+        }
         await turnTiming.time('reply_publication', () => ownedTurn.publish({ disposition: 'reply', rows: assembled.rows, write: batchWrite,
           native: nativeTranscriptAuthority, execute: operation => authority.execute(operation), measure: turnTiming.time,
           // Only the turn that authored the group input publishes its annotation.
@@ -4843,7 +4919,17 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           // The authenticated commit can observe Stop under its publication lock
           // before the local heartbeat updates the request's signal.
           const stopped = stoppedNativeBuffer || ownedTurn.abortKind === 'stop'
-          if (savedTurns.length > 0 && !stopped) await assertDeliveryAudience()
+          if (savedTurns.length > 0 && !stopped) {
+            if (holdingModelOutput) {
+              // The native commit qualified the remaining presentation for
+              // this connection. Earlier admitted batches have been consumed.
+              presentation.releasePublished()
+              holdingModelOutput = false
+              ownedTurn.announceTextCompletion(() => sendActivityEvent('reply_text_complete', {}))
+            } else {
+              await assertDeliveryAudience()
+            }
+          }
           for (const saved of savedTurns) {
             lastAssistantMessageId = saved.stored.id
             turnLedgerHandle.bindAssistantMessageId(saved.stored.id)
@@ -7083,7 +7169,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               // Set up event streaming for coordinator workers (same as standard pre-flight)
               const seenWorkers = new Set<string>()
               const seenCitationUrls = new Set<string>()
-              options.workerManager?.setOnEvent((workerId, event) => {
+              options.workerManager?.setOnEvent(async (workerId, event) => {
+                if (holdingModelOutput) await releasePresentationIfFull()
                 researchObserver?.observeWorker(event)
                 if (!seenWorkers.has(workerId)) {
                   seenWorkers.add(workerId)
@@ -7214,7 +7301,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                 onEvent: (() => {
                   const seenWorkers = new Set<string>()
                   const seenCitationUrls = new Set<string>()
-                  return (event: import('@use-brian/agent-runtime/engine/query-loop.js').QueryEvent, workerId: string, description?: string) => {
+                  return async (event: import('@use-brian/agent-runtime/engine/query-loop.js').QueryEvent, workerId: string, description?: string) => {
+                    if (holdingModelOutput) await releasePresentationIfFull()
                     if (!seenWorkers.has(workerId)) {
                       seenWorkers.add(workerId)
                       sendActivityEvent('worker_start', { workerId, description })
@@ -7503,7 +7591,6 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       }
       let discovered: Awaited<ReturnType<typeof discoverWebContext>> | undefined
       try {
-        const presentedDocumentInputs = new Map<string, PresentedDocumentInput>()
         const charter = resolveCharter(assistant)
         const initialPrompt = [baseAssistantPrompt(null), charter && renderCharterBlock(charter)].filter(Boolean).join('\n\n')
         const hasExplicitTarget = replyTo?.id || requestedDocViewId || requestedKbSourceId
@@ -7619,6 +7706,13 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             })
           },
         })
+        if (bufferModelOutput) {
+          presentation.start(authorizePresentation)
+          abortController.signal.addEventListener('abort', () => presentation.dispose(), { once: true })
+          sendActivityEvent('status', { message: 'Working…' })
+          holdingModelOutput = true
+        }
+        const presentedDocumentInputs = new Map<string, PresentedDocumentInput>()
         const turnLoopResult = await ownedTurn.run({
           // BYO-aware: when the workspace set its own Gemini key, the main
           // response runs against that provider (else the platform provider).
@@ -7885,16 +7979,19 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           turnInbox: turnInbox.port,
           },
           sink: { kind: 'sse', ...(permissionContext
-            ? { permissionContext, admitOutput: permissionContext.authorizeDelivery,
+            ? { permissionContext, ...(bufferModelOutput
+                ? { originalReply: true as const, admitOutput: permissionContext.authorizeBufferedDelivery }
+                : { admitOutput: permissionContext.authorizeDelivery }),
                 onOutputAuthorityTiming: (ms: number) => turnTiming.add('audience_check', ms) }
-            : nativeTranscriptAuthority || classifySession(session).anchor.kind === 'doc_thread' ? { admitOutput:() => assertDeliveryAudience() } : {}),
+            : fallbackReply ? { admitOutput: assertDeliveryAudience }
+            : nativeTranscriptAuthority || pageBoundTurn ? { admitOutput: assertDeliveryAudience } : {}),
           onReplyTextComplete: () => ownedTurn.announceTextCompletion(() => {
             sendActivityEvent('reply_text_complete', {})
             turnStream.setReplyPhase('saving')
           }), afterLoop: async (result) => {
             const { backgroundProvider, backgroundModel, backgroundUsageAttribution } = await getBackground()
             finalizedOutput = !queryLoopError ? finalizedTurnOutput(result) : null
-            if (ownedTurn.beginFinalization(result, !!queryLoopError)) {
+            if (ownedTurn.beginFinalization(result, !!queryLoopError) && !holdingModelOutput) {
               ownedTurn.announceTextCompletion(() => {
                 sendActivityEvent('reply_text_complete', {})
                 turnStream.setReplyPhase('saving')
@@ -7971,16 +8068,24 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               if (publicationFailed || isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err)) throw err
               console.debug('[chat] session-state diff unavailable')
             }
-          }, onEvent: async (event, provenance) => {
-          if (!nativeTranscriptAuthority) await assertDeliveryAudience()
+          }, onEvent: async (event, provenance, acknowledgePresentedText) => {
+          if (holdingModelOutput && ownedTurn.abortKind === 'stop') {
+            await presentation.discardStopped()
+          } else if (holdingModelOutput) {
+            // Finish the previous segment before the kernel records its row or
+            // resets its Stop prefix for a tool, a new input or a rewrite.
+            if (event.type === 'assistant_turn' || event.type === 'tool_start'
+              || event.type === 'grounding_nudge' || event.type === 'turn_input') {
+              await presentation.releaseCurrent()
+            } else await releasePresentationIfFull()
+          } else if (!nativeTranscriptAuthority && !fallbackReply) await assertDeliveryAudience()
           researchObserver?.observe(event)
           bufferedOutput.observe(event, provenance)
 
           if (event.type === 'text_delta') {
             turnTiming.observe('first_text')
             turnTiming.count('text_delta')
-            if (event.text.trim()) hasDeliveredText = true
-            sendEvent('text_delta', { text: event.text })
+            sendEvent('text_delta', { text: event.text }, acknowledgePresentedText)
             // Mirror onto the session bus (throttled) so a reconnected client
             // sees the reply stream even when a proxy hides the disconnect.
             turnStream.onTextDelta(event.text)
@@ -7999,9 +8104,6 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           if (event.type === 'tool_start') {
             turnTiming.count('tool_call')
             toolBatchStartedAt ??= Date.now()
-            // Clients clear tool narration from the answer when a tool starts.
-            // It must not suppress a closing message after a later timeout.
-            hasDeliveredText = false
             sendActivityEvent('tool_start', { id: event.id, name: event.name })
             // Surface the running tool to a reconnected client before any reply
             // text lands (the raw name; the client maps it to a friendly label).
@@ -8061,6 +8163,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             }
             for (const block of event.results) {
               if (block.type === 'tool_result') {
+                if (holdingModelOutput) await releasePresentationIfFull()
                 // For spawnWorker results, extract the workerId so the frontend
                 // can nest the worker group under its parent spawnWorker entry.
                 let spawnedWorkerId: string | undefined
@@ -8321,7 +8424,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                 // promotes the queued chip to a real user bubble, and starts a
                 // fresh assistant bubble — without it the reply written BEFORE
                 // this message would look like the answer to it.
-                sendControlActivityEvent('input_applied', {
+                await sendControlActivityEvent('input_applied', {
                   inputId: queuedInput.id,
                   mode: event.mode,
                   messageId: storedQueued.id,
@@ -8385,7 +8488,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // Off rooms the control mirror is unconditional: Live can be open
             // alongside a healthy direct chat stream, and a confirmation
             // raised there must not remain visible only to the original tab.
-            sendControlActivityEvent('tool_confirmation_required', directConfirmation, {
+            await sendControlActivityEvent('tool_confirmation_required', directConfirmation, {
               toolCallId: event.request.toolCallId,
               approvalId: event.request.approvalId,
               toolName: event.request.toolName,
@@ -8770,27 +8873,13 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               console.warn('[chat] empty-turn synthesis raised:', synthErr)
             }
             if (synthesised) {
-              await assertDeliveryAudience()
               await assertInitialReadEvidenceCurrent(executionContext)
-              sendEvent('text_delta', { text: synthesised })
-              await ownedTurn.publish({ disposition: 'closing', write: publicationWrite(),
-                native: nativeTranscriptAuthority, execute: operation => authority.execute(operation), rows: [{
-                role: 'assistant',
-                content: [{ type: 'text', text: synthesised }],
-                // Stamp the ANSWERING assistant, exactly like the normal
-                // turn write above. A fallback is still that assistant's
-                // reply: unstamped, a room renders it under the session's
-                // bound (usually primary) assistant, and `toStampedMessages`
-                // skips the `[Name]:` foreign-voice prefix — so the next
-                // turn reads another assistant's words as its OWN. That is
-                // how the 2026-08-09 Snapio room blamed the primary for a
-                // @CFO turn and then inherited "I'd need QuickBooks" as its
-                // own position. See db/sessions.ts → `assistantVoices`.
-                senderAssistantId: assistant.id,
-              }] })
+              const saved = await saveClosingReply(synthesised)
+              announceClosingReply(saved)
+              deliverClosingReply(synthesised)
             } else {
               await assertDeliveryAudience()
-              sendEvent('text_delta', {
+              writeEvent('text_delta', {
                 text:
                   "Sorry — I couldn't compose a reply for that. The model spent its turn thinking but produced no answer. " +
                   'Try rephrasing the question, splitting it into smaller asks, or — if Research mode is on — toggling it off and resending.',
@@ -9259,6 +9348,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       res.end()
     } finally {
       requestPermissions?.dispose()
+      presentation.dispose()
       // Include started turns that fail during preparation. Queued input and
       // requests refused before a turn starts have their own route telemetry.
       const phases = turnTiming.snapshot()
@@ -9354,7 +9444,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
 
       const target=await captureTurnCancellation(sessionId,turnId)
       if(target?.state==='stopped_legacy'){
-        publishSessionEvent({kind:'turn_completed',sessionId,payload:{senderUserId:jwtUserId,turnId:null,reason:'stopped_by_user'}})
+        publishToSession({kind:'turn_completed',sessionId,payload:{senderUserId:jwtUserId,turnId:null,reason:'stopped_by_user'}})
         res.json({stopped:true,via:'reclaimed',turnId:null,reason:'stopped_by_user'});return
       }
       if(target?.state!=='cancel_requested'){
@@ -9368,7 +9458,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       const reclaimed=await reclaimStaleTurnOutcome(sessionId,undefined,target.token)
       const released=reclaimed??(abortedLocally?await releaseTurnOutcome(sessionId,'stopped_by_user',target.token):null)
       const outcome=turnStopOutcome({status:'running',abortedLocally,reclaimedStale:!!reclaimed})
-      if(released)publishSessionEvent({kind:'turn_completed',sessionId,payload:{senderUserId:jwtUserId,
+      if(released)publishToSession({kind:'turn_completed',sessionId,payload:{senderUserId:jwtUserId,
         turnId:released.turnId,reason:released.reason==='completed'?undefined:released.reason,stoppedByName}})
 
       options.analytics?.logEvent({
@@ -9507,7 +9597,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // without waiting for the next activity event: room viewers (T13) and,
       // since 2026-08-24, a client re-attached to its own turn over
       // GET /api/sessions/:id/stream after the direct stream dropped.
-      publishSessionEvent({
+      publishToSession({
         kind: 'turn_activity',
         sessionId,
         payload: { event: 'tool_confirmation_resolved', toolCallId, decision },

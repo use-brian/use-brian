@@ -1,4 +1,7 @@
-import { createAttendedDeliveryAudienceAuthorizer } from '../context-scope/attended-audience.js'
+import { createOriginalReplyAdmission } from '../turn/original-reply-admission.js'
+import { isAudienceCheckoutUnavailable, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
+import { assertStableLegacyDeliveryAudience } from '../context-scope/stable-legacy-delivery.js'
+import { pinAttendedOriginalChannelRecipient } from '../context-scope/attended-audience.js'
 import type { TurnCapabilityRequest } from '../turn/capabilities.js'
 import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
 import { readRecentTurnHistory } from '../turn/history.js'
@@ -42,7 +45,7 @@ import { calculateCost } from '@use-brian/agent-runtime/billing/cost-tracker.js'
 import { modelToCompactionTier } from '@use-brian/agent-runtime/compaction/compact.js'
 import { unionCompartments } from '@use-brian/agent-runtime/security/compartments.js'
 import { canRead } from '@use-brian/agent-runtime/security/sensitivity.js'
-import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { formatAssistantQuestion } from '@use-brian/agent-runtime/tools/base/ask-question.js'
 import { filterToolsByCapabilities } from '@use-brian/agent-runtime/tools/capability-gate.js'
@@ -92,7 +95,8 @@ import { publishTurnCompleted } from '../session-live-publisher.js'
 import { waitForTurnSlot } from '../turn/lease.js'
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import {
-  createDeliveryAudienceAuthorizer,
+  pinOriginalReplyRecipients,
+  type DeliveryAudienceInput,
   DeliveryAudienceUnverifiedError,
   isDeliveryAudienceUnverifiedError,
 } from '../context-scope/delivery-authority.js'
@@ -355,6 +359,7 @@ export type PublicApiError =
   | 'assistant_not_found'
   | 'actor_not_member'
   | 'context_not_available'
+  | 'context_verification_unavailable'
   | 'message_not_found'
   | 'budget_exhausted'
   | 'authority_changed'
@@ -857,41 +862,6 @@ async function executePublicTurnInScope(
       ? { execution: executionContext, accumulator: scopeAccumulator } : undefined
     // The owner's publication takes the native authority separately from the write.
     const publicationWrite = () => turnOutputWrite({ producer: 'turn:public-api', accumulator: scopeAccumulator, envelope: inputMessageScope })
-    const authorizeDeliveryAudience = nativeTranscriptAuthority
-      ? createAttendedDeliveryAudienceAuthorizer(executionContext)
-      : createDeliveryAudienceAuthorizer()
-    const assertDeliveryAudience = async (): Promise<void> => {
-      await assertTurnCurrent()
-      const decision = await authorizeDeliveryAudience({
-        workspaceId: assistant.workspaceId ?? '',
-        assistantId: assistant.id,
-        userId: user.id,
-        channelType: 'api',
-        channelId,
-        sessionId: session.id,
-        recipientType: 'individual',
-        // The recipient is the principal this turn resolved: the published
-        // assistant scope on a full-scope link, an external guest when the
-        // principal is one, otherwise the real member it resolved to (an
-        // external lane can resolve a claimed identity to a member).
-        recipientMode: fullScope ? 'assistant' : externalPrincipal ? 'external' : 'member',
-        scopeEvidence: scopeAccumulator.evidence,
-      })
-      await assertTurnCurrent()
-      if (!decision.allowed) throw new DeliveryAudienceUnverifiedError(decision.detail, decision.diagnostic)
-      // Current labels of a source that changed since it was read join the floor.
-      scopeAccumulator.note({
-        sensitivity: decision.evidence.sensitivity,
-        compartments: decision.evidence.compartments,
-        projectIds: decision.evidence.projectIds,
-      })
-      if (publicRecord && (!canRead(publicRecord.floor.cap, scopeAccumulator.sensitivity)
-        || scopeAccumulator.compartments.some(label => !publicRecord.floor.compartments.includes(label))
-        || scopeAccumulator.projectIds.some(id => !publicRecord.floor.projectIds.includes(id)))) {
-        throw new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable')
-      }
-    }
-
     // Ensure the user appears in the assistant's member list — same
     // pattern as resolveChannelUser. Lets the owner see who's been
     // talking to the bot.
@@ -901,6 +871,37 @@ async function executePublicTurnInScope(
        ON CONFLICT (assistant_id, user_id) DO NOTHING`,
       [assistant.id, user.id],
     ))
+
+    // Bind the caller, link scope and exact API conversation for this request.
+    // Each protected read or physical disclosure still proves its own evidence.
+    const originalDestination: DeliveryAudienceInput = {
+      workspaceId: assistant.workspaceId ?? '', assistantId: assistant.id, userId: user.id,
+      channelType: 'api', channelId, sessionId: session.id, recipientType: 'individual',
+      recipientMode: fullScope ? 'assistant' : externalPrincipal ? 'external' : 'member',
+    }
+    const proveReplySources = nativeTranscriptAuthority
+      ? await pinAttendedOriginalChannelRecipient(executionContext, originalDestination)
+      : await pinOriginalReplyRecipients(originalDestination)
+    await assertTurnCurrent()
+    const admitEvidence = async (evidence: ScopeEvidence): Promise<ScopeEvidence> => {
+      const { sensitivity, compartments, projectIds } = await proveReplySources(evidence)
+      const floor = new ContextScopeAccumulator(evidence)
+      floor.note({ sensitivity, compartments, projectIds })
+      if (publicRecord && (!canRead(publicRecord.floor.cap, floor.sensitivity)
+        || floor.compartments.some(label => !publicRecord.floor.compartments.includes(label))
+        || floor.projectIds.some(id => !publicRecord.floor.projectIds.includes(id)))) {
+        throw new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable')
+      }
+      return { sensitivity, compartments, projectIds }
+    }
+    const stageReply = createOriginalReplyAdmission({
+      accumulator: scopeAccumulator, assertBound: () => abortController.signal.throwIfAborted(), admitEvidence,
+    })
+    const assertReplyDisclosureCurrent = async (): Promise<void> => {
+      await assertTurnCurrent()
+      await assertStableLegacyDeliveryAudience(scopeAccumulator, admitEvidence)
+      await assertTurnCurrent()
+    }
 
     // ── 4b. Client accrual ───────────────────────────────────
     // What this turn leaves behind about the external client it serves: the
@@ -1498,7 +1499,7 @@ async function executePublicTurnInScope(
       // The original turn owner performs the stored-history read and notes its evidence.
       const dbMessages = (await capabilityOwner.prepareHistory({ native: null,
         fromSequence: session.compactBoundarySequence, evidence: scopeAccumulator, publicConversation })).messages
-      await assertDeliveryAudience()
+      await assertReplyDisclosureCurrent()
       const compactionResult = await withCurrentTurn(() => runProactiveCompaction({
         modelContext: { execution: executionContext, accumulator: scopeAccumulator },
         sessionMessages: dbMessages,
@@ -1577,7 +1578,7 @@ async function executePublicTurnInScope(
       totalUsage: null, responseModel: null, assistantMessageId: null,
     }
 
-      await assertDeliveryAudience()
+      await assertReplyDisclosureCurrent()
       sendEvent = input.delivery === 'sse' ? openPublicTurnSse(res) : null
       sendEvent?.('session', { sessionId: channelId })
       const actorTimezone = (internalScope ? user.timezone : null) ?? owner.timezone ?? 'UTC'
@@ -1610,7 +1611,7 @@ async function executePublicTurnInScope(
           const recent = await readRecentTurnHistory(session.id, storedUserMsg.sequenceNum, {
             native: null, publicConversation, evidence: scopeAccumulator,
           })
-          await assertDeliveryAudience()
+          await assertReplyDisclosureCurrent()
           return recent
         },
         contextDiscovery: discoverContext,
@@ -1678,9 +1679,10 @@ async function executePublicTurnInScope(
         compactModel: MODEL_MAP.pro,
         maxTurns,
         },
-        sink: { kind: 'json', onEvent: async (event) => {
+        sink: { kind: 'json', originalReply: true, admitOutput: (_context, eventKind) =>
+          eventKind === 'text_delta' && sendEvent ? assertReplyDisclosureCurrent() : stageReply(),
+        onEvent: async (event) => {
         if (event.type === 'text_delta') {
-          await assertDeliveryAudience()
           sendEvent?.('text_delta', { text: event.text })
         } else if (event.type === 'tool_result') {
           await assertTurnCurrent()
@@ -1695,7 +1697,6 @@ async function executePublicTurnInScope(
             )
           }
         } else if (event.type === 'turn_complete') {
-          await assertDeliveryAudience()
           turnFacts.totalUsage = event.totalUsage ?? null
           turnFacts.responseModel = event.response.model
           // Skip persisting fully empty assistant turns — same posture
@@ -1753,23 +1754,8 @@ async function executePublicTurnInScope(
 
     const finalMessageId = assistantMessageId ?? randomUUID()
     const finalModel = responseModel ?? model
-    try {
-      await assertDeliveryAudience()
-      await assertTurnCurrent()
-      await assertInitialReadEvidenceCurrent(executionContext)
-    } catch (err) {
-      if (!isAuthorityChangedError(err) && !isDeliveryAudienceUnverifiedError(err)) throw err
-      const error = isAuthorityChangedError(err)
-        ? 'authority_changed'
-        : 'delivery_audience_unverified'
-      if (sendEvent) {
-        sendEvent('error', { error })
-        sendEvent('done', {})
-        res.end()
-        return
-      }
-      return fail(res, 409, error)
-    }
+    await assertReplyDisclosureCurrent()
+    await assertInitialReadEvidenceCurrent(executionContext)
     if (sendEvent) {
       sendEvent('turn_complete', {
         sessionId: channelId,
@@ -1811,17 +1797,18 @@ async function executePublicTurnInScope(
       }
       return fail(res, 409, 'authority_changed')
     }
-    if (isAuthorityChangedError(err) || err instanceof ConversationVisibilityError || isDeliveryAudienceUnverifiedError(err)) {
-      const error = isAuthorityChangedError(err) || err instanceof ConversationVisibilityError
-        ? 'authority_changed'
-        : 'delivery_audience_unverified'
+    const verificationUnavailable = isContextVerificationReadFailure(err)
+      || isDeliveryAudienceUnverifiedError(err) && isAudienceCheckoutUnavailable(err)
+    if (verificationUnavailable || isAuthorityChangedError(err) || err instanceof ConversationVisibilityError || isDeliveryAudienceUnverifiedError(err)) {
+      const error = verificationUnavailable ? 'context_verification_unavailable'
+        : isDeliveryAudienceUnverifiedError(err) ? 'delivery_audience_unverified' : 'authority_changed'
       if (sendEvent) {
         sendEvent('error', { error })
         sendEvent('done', {})
         res.end()
         return
       }
-      return fail(res, 409, error)
+      return fail(res, verificationUnavailable ? 503 : 409, error)
     }
     if (sendEvent) {
       sendEvent('error', { error: 'upstream_failed', detail: (err as Error).message })

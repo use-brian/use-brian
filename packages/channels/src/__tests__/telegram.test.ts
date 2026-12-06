@@ -1124,14 +1124,15 @@ describe('[COMP:channels/telegram] api 429 retry', () => {
     vi.stubGlobal('fetch', mock)
     const refused = new Error('Fictional topic permission revoked')
     let current = true
-    const assertCurrent = vi.fn(async () => { if (!current) throw refused })
+    const assertCurrent = vi.fn(async () => {})
+    const assertRetryCurrent = vi.fn(async () => { if (!current) throw refused })
     const report = 'Fictional protected report'
     try {
       const adapter = createTelegramAdapter({ token: 'test-token' })
       const response = method === 'sendDocument'
         ? { text: '', documents: [{ filename: 'report.txt', mime: 'text/plain', data: new TextEncoder().encode(report) }] }
         : { text: report }
-      const delivery = adapter.sendMessage('-1001234567890:topic:9999', { ...response, telegramDispatch: { assertCurrent } })
+      const delivery = adapter.sendMessage('-1001234567890:topic:9999', { ...response, telegramDispatch: { assertCurrent, assertRetryCurrent } })
         .then(value => ({ value }), error => ({ error }))
 
       await vi.advanceTimersByTimeAsync(999)
@@ -1139,7 +1140,8 @@ describe('[COMP:channels/telegram] api 429 retry', () => {
       current = !revoked
       await vi.advanceTimersByTimeAsync(1)
       expect(await delivery).toEqual(revoked ? { error: refused } : { value: '42' })
-      expect(assertCurrent).toHaveBeenCalledTimes(2)
+      expect(assertCurrent).toHaveBeenCalledOnce()
+      expect(assertRetryCurrent).toHaveBeenCalledOnce()
       expect(mock).toHaveBeenCalledTimes(revoked ? 1 : 2)
 
       for (const [url, request] of mock.mock.calls) {

@@ -182,7 +182,7 @@ describe('[COMP:api/application-auth] real credential and OAuth audience boundar
     expect(destination.origin).toBe('https://host.example');expect(destination.searchParams.get('application')).toBe(appId)
     const review=await request(http).get(`${base}/consent`).query({req:signed}).set('Authorization',`Bearer ${nativeToken}`).set('Origin','https://host.example')
     expect(review.status).toBe(200);expect(review.body.application).toMatchObject({id:appId,qualified:false})
-    expect(review.body.workspaces).toEqual([{id:workspaceId,name:'Example frontend'}])
+    expect(review.body.workspaces).toEqual([{id:workspaceId,name:'Application auth fixture',iconUrl:null,iconSeed:0}])
     expect(review.body.application.resources.every((resource:{readFields:string[]})=>resource.readFields.includes('name'))).toBe(true)
     expect((await request(http).get('/api/brain/oauth/consent').query({req:signed}).set('Authorization',`Bearer ${nativeToken}`)).status).toBe(400)
     const brainRequest=signConsentRequest({clientId,redirectUri,codeChallenge:code.challenge,codeChallengeMethod:'S256',scope:'read',state:null,exp:Math.floor(Date.now()/1000)+600},secret)

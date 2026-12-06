@@ -2,7 +2,7 @@
 import { SOURCE_ACTIONS, SourceProtocolError, type SourceAction } from '@use-brian/brian-app/connector'
 
 const sourcePhases = ['source_prepare', 'source_pin', 'source_freshness'] as const
-const phases = ['native_proof', 'ancestry', 'anonymous_field_proof', 'current_source', 'ancestry_recheck',
+const phases = ['native_proof', 'ancestry', 'anonymous_field_proof', 'current_source', 'ancestry_recheck', 'delivery_evidence_stability',
   'retained_context', 'conversation_history_capture', 'prompt_memory_metadata', 'prompt_memory_capture', 'prompt_memory_projection', 'pool_checkout',
   ...sourcePhases] as const
 export type DeliveryVerificationPhase = typeof phases[number]
@@ -98,13 +98,20 @@ export function deliveryFailureAnalytics(error: unknown): Record<string, string>
 
 type ContextVerificationFailure = 'statement_timeout' | 'statement_canceled' | 'lock_timeout' | 'lock_unavailable' | 'pool_timeout'
 
+export const CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE = 'We couldn’t finish checking the context for this reply.'
+
+/** A read-side checkout failure can cross the audience decision boundary without its private cause. */
+export function isAudienceCheckoutUnavailable(error: { diagnostic?: string; verificationPhase?: string }): boolean {
+  return error.verificationPhase === 'pool_checkout' && error.diagnostic === 'verification_error'
+}
+
 /** An interrupted required read has no authority to continue or replay. */
 export class ContextVerificationUnavailableError extends Error {
   readonly code = 'context_verification_unavailable'
   readonly retrySafe = false
   declare readonly verificationPhase?: DeliveryVerificationPhase
   constructor(readonly verificationFailure: ContextVerificationFailure, cause: unknown, phase: DeliveryVerificationPhase) {
-    super('We couldn’t finish checking the context for this reply.', { cause })
+    super(CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE, { cause })
     this.name = 'ContextVerificationUnavailableError'
     projectDeliveryFailureMetadata(this, cause, phase)
   }

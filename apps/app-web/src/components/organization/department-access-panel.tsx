@@ -6,8 +6,10 @@
  * `manageDepartments` tool (D25). Spec: docs/architecture/features/workspace-access.md
  * -> "Department management and home departments (v2, migration 651)".
  */
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { CalendarClock, Check, Crown, MoreHorizontal, ShieldAlert, Trash2, UserPlus, UserRound } from "lucide-react";
+import { Tooltip } from "@/components/ui/tooltip";
+import { UserAvatar } from "@/components/ui/user-avatar";
 import { Button } from "@/components/ui/button";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { promptDialog } from "@/components/ui/prompt-dialog";
@@ -18,8 +20,8 @@ import { useT } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
 import { openWorkspaceSettings } from "@/lib/workspace-settings-events";
 import { useWorkspaceContext } from "@/lib/workspace-context";
-import { listWorkspaceMembers } from "@/lib/api/mentions";
-import { useWorkspaceDirectory } from "@/lib/use-workspace-directory";
+import { listWorkspaceMembers, type WorkspaceMemberDirectory } from "@/lib/api/mentions";
+import { useWorkspaceMemberDirectory } from "@/lib/use-workspace-directory";
 import { listAssistants } from "@/lib/api/studio";
 import { fetchWorkspaceAccess, ORGANIZATION_CHANGED_EVENT } from "@/lib/api/workspace-access";
 import { invalidateSurfaceCache, markSurfaceCacheStale, seedSurfaceCache, useCachedResource, warmSurfaceCache } from "@/lib/surface-cache";
@@ -44,14 +46,18 @@ const key = (p: DepartmentPrincipal) => `${p.kind}:${p.id}`;
  * answer, so names fell back to "Person" and Add offered nobody. */
 function useNames(workspaceId: string) {
   const assistants = useLeasedResource(assistantsCacheKey(workspaceId), () => listAssistants(workspaceId));
-  const people = useWorkspaceDirectory(workspaceId);
+  const { data: directory } = useWorkspaceMemberDirectory(workspaceId);
   return useMemo(() => {
     const roster = assistants.data ?? [];
     const names: Names = new Map();
-    for (const person of people) names.set(`user:${person.id}`, person.name);
+    const members = new Map((directory?.members ?? []).map(member => [member.userId, member]));
+    for (const member of members.values()) {
+      const name = member.name || member.email;
+      if (name) names.set(`user:${member.userId}`, name);
+    }
     for (const assistant of roster) names.set(`assistant:${assistant.id}`, assistant.name);
-    return { names, userIds: people.map(person => person.id), assistantIds: roster.map(assistant => assistant.id) };
-  }, [people, assistants.data]);
+    return { names, members, userIds: [...members.keys()], assistantIds: roster.map(assistant => assistant.id) };
+  }, [directory, assistants.data]);
 }
 
 type Directory = { departments: DepartmentDirectoryEntry[]; homes: DepartmentHome[] };
@@ -76,7 +82,7 @@ export function warmDepartmentsSection(workspaceId: string, userId: string) {
  * authority signal so a changed role never repaints the previous answer. The
  * stream's reconnect catch-up (every ~5 minutes) is not one: it revalidates
  * behind the paint, or the section blinks to a skeleton on that cadence. */
-function useDepartmentSignals(workspaceId: string, userId: string, refresh: () => Promise<unknown>) {
+export function useDepartmentSignals(workspaceId: string, userId: string, refresh: () => Promise<unknown>) {
   const refreshRef = useRef(refresh); refreshRef.current = refresh;
   useEffect(() => {
     const onChange = (event: Event) => { if ((event as CustomEvent<{ workspaceId: string }>).detail?.workspaceId === workspaceId) void refreshRef.current(); };
@@ -162,12 +168,47 @@ const dateValue = (iso: string | null): string => {
 const today = () => dateValue(new Date().toISOString());
 const dateInputClass = "h-8 min-w-0 rounded-lg border border-border bg-background px-3 text-[16px] text-foreground outline-none focus-visible:border-ring max-sm:h-11 md:text-sm";
 
+function MemberProfile({ member, name, isOwner, clearance, expiry, children }: {
+  member: WorkspaceMemberDirectory["members"][number];
+  name: string;
+  isOwner: boolean;
+  clearance: string;
+  expiry: string | null;
+  children: ReactNode;
+}) {
+  const { departmentAccess: t, workspaceAccess } = useT();
+  const [open, setOpen] = useState(false);
+  const profileId = useId();
+  const role = member.role === "member" ? workspaceAccess.memberRole : workspaceAccess[member.role];
+  return (
+    <Tooltip open={open} onOpenChange={setOpen} closeOnClick={false} label={
+      <span id={profileId} role="tooltip" className="grid w-64 max-w-[calc(var(--native-app-width,100vw)-2rem)] gap-2 p-1.5 text-left text-sm font-normal">
+        <span className="grid gap-0.5 [overflow-wrap:anywhere]">
+          <strong>{name}</strong>
+          <span className="select-text">{member.email || t.noEmail}</span>
+        </span>
+        <span className="grid grid-cols-[1fr_auto] gap-x-3 gap-y-1 border-t border-current/20 pt-2 text-xs">
+          <span>{workspaceAccess.workspaceRole}</span><span>{role}</span>
+          <span>{t.departmentRole}</span><span>{isOwner ? t.owner : workspaceAccess.memberRole}</span>
+          <span>{t.addClearance}</span><span>{clearance}</span>
+        </span>
+        {expiry ? <span className="text-xs">{expiry}</span> : null}
+      </span>
+    }>
+      <button type="button" aria-label={format(t.memberProfile, { name })} aria-describedby={open ? profileId : undefined} onClick={() => setOpen(true)}
+        className="flex min-w-0 flex-1 items-center gap-3 rounded-md text-left hover:bg-muted/50 focus-visible:outline-ring max-md:min-h-11">
+        {children}
+      </button>
+    </Tooltip>
+  );
+}
+
 export function DepartmentAccessPanel({ departmentId }: { departmentId: string }) {
   const { workspaceId, me, role } = useWorkspaceContext();
   const dictionary = useT(), t = dictionary.departmentAccess;
   const errorCopy = useErrorCopy();
   const { data: directory, reload: reloadDirectory } = useDirectory(workspaceId);
-  const { names, userIds, assistantIds } = useNames(workspaceId);
+  const { names, members, userIds, assistantIds } = useNames(workspaceId);
   const edgeResource = useCachedResource(departmentEdgesCacheKey(workspaceId, me.id, departmentId), () => loadEdges(workspaceId, departmentId));
   const edges: DepartmentEdge[] | null = edgeResource.data ?? (edgeResource.error !== undefined ? [] : null);
   useDepartmentSignals(workspaceId, me.id, edgeResource.refresh);
@@ -212,21 +253,30 @@ export function DepartmentAccessPanel({ departmentId }: { departmentId: string }
     const fixed = isOwner || isPrimary || viaGrant;
     const lastOwner = isOwner && owners.size <= 1;
     const editing = editingExpiry?.key === rowKey ? editingExpiry : null;
+    const member = edge.principal.kind === "user" ? members.get(edge.principal.id) : undefined;
+    const expiry = edge.expiresAt ? format(t.expires, { date: new Date(edge.expiresAt).toLocaleDateString() }) : null;
+    const identity = (
+      <>
+        {member?.avatarUrl ? <UserAvatar name={name} avatarUrl={member.avatarUrl} size={26} /> : <OrgAvatar name={name} kind={edge.principal.kind === "user" ? "member" : "assistant"} seed={edge.principal.id} size={26} />}
+        <span className="min-w-0 flex-1">
+          <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            <span className="truncate font-medium">{name}</span>
+            {edge.principal.kind === "user" && edge.principal.id === me.id ? <span className="text-xs text-muted-foreground">{t.you}</span> : null}
+            {isOwner ? <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs"><Crown className="size-3" aria-hidden />{t.owner}</span> : null}
+            {isPrimary ? <span title={t.everyDepartmentHint} className="rounded-full bg-muted px-2 py-0.5 text-xs">{t.everyDepartment}</span> : null}
+            {viaGrant ? <span title={t.viaGrantHint} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{t.viaGrant}</span> : null}
+            {edge.origin === "migrated" ? <span title={t.carriedOverHint} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{t.carriedOver}</span> : null}
+          </span>
+          {expiry ? <span className="block text-xs text-muted-foreground">{expiry}</span> : null}
+        </span>
+      </>
+    );
     return (
       <li key={rowKey} className="space-y-3 px-1 py-1.5">
         <div className="flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2 max-sm:min-h-11">
-          <OrgAvatar name={name} kind={edge.principal.kind === "user" ? "member" : "assistant"} seed={edge.principal.id} size={26} />
-          <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-              <span className="truncate font-medium">{name}</span>
-              {edge.principal.kind === "user" && edge.principal.id === me.id ? <span className="text-xs text-muted-foreground">{t.you}</span> : null}
-              {isOwner ? <span className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-xs"><Crown className="size-3" aria-hidden />{t.owner}</span> : null}
-              {isPrimary ? <span title={t.everyDepartmentHint} className="rounded-full bg-muted px-2 py-0.5 text-xs">{t.everyDepartment}</span> : null}
-              {viaGrant ? <span title={t.viaGrantHint} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{t.viaGrant}</span> : null}
-              {edge.origin === "migrated" ? <span title={t.carriedOverHint} className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{t.carriedOver}</span> : null}
-            </div>
-            {edge.expiresAt ? <p className="text-xs text-muted-foreground">{format(t.expires, { date: new Date(edge.expiresAt).toLocaleDateString() })}</p> : null}
-          </div>
+          {member ? (
+            <MemberProfile member={member} name={name} isOwner={isOwner} clearance={clearanceLabel(edge.clearance)} expiry={expiry}>{identity}</MemberProfile>
+          ) : identity}
           {canManage && !fixed ? (
             <Select value={edge.clearance} onValueChange={(value) => { if (value && value !== edge.clearance) void run(() => setDepartmentEdge(workspaceId, departmentId, { principal: edge.principal, clearance: value as DepartmentClearance, expiresAt: edge.expiresAt, expectedRevision: revision })); }}>
               <SelectTrigger aria-label={format(t.clearanceLabel, { name })} className="w-40 max-sm:min-h-11" disabled={busy}>

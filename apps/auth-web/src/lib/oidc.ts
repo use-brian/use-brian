@@ -106,7 +106,7 @@ export function pkceChallenge(verifier: string): string {
 export function authorizationUrl(
   metadata: OidcMetadata,
   config: PortalConfig,
-  input: { state: string; nonce: string; challenge: string },
+  input: { state: string; nonce: string; challenge: string; selectAccount?: boolean },
 ): URL {
   if (!config.oidc) throw new Error("OIDC disabled");
   const url = new URL(metadata.authorization_endpoint);
@@ -117,6 +117,7 @@ export function authorizationUrl(
   url.searchParams.set("scope", ["openid", "email", "profile", ...config.oidc.enrollment.additionalScopes].join(" "));
   url.searchParams.set("state", input.state);
   url.searchParams.set("nonce", input.nonce);
+  if (input.selectAccount) url.searchParams.set("prompt", "select_account");
   url.searchParams.set("code_challenge", input.challenge);
   url.searchParams.set("code_challenge_method", "S256");
   return url;

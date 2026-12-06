@@ -17,6 +17,7 @@
  * [COMP:integrations/message-store]
  */
 
+import { z } from 'zod'
 import { createHash, createHmac } from 'node:crypto'
 import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 
@@ -63,6 +64,27 @@ export type ChatArchiveSearchResult = {
 type ArchiveReadAudience =
   | { ownerUserId: string; workspaceChatArchive?: never }
   | { ownerUserId?: never; workspaceChatArchive: NonNullable<ToolContext['workspaceChatArchive']> }
+
+const archiveMessage = z.object({
+  message_id: z.string().min(1), provider_message_id: z.string().min(1),
+  source: z.string().min(1), instance_id: z.string().min(1), conversation_id: z.string().min(1),
+  sender_id: z.string(), sender_display: z.string().optional(), sender_contact_name: z.string().optional(), sent_at: z.string().datetime({ offset: true }),
+  direction: z.string(), kind: z.string(), body_text: z.string(), reply_to_provider_id: z.string().optional(),
+  extraction_text: z.string().optional(), media_status: z.enum(['ready', 'pending', 'missing', 'failed', 'unsupported']).optional(),
+})
+
+/** Preserve sub-millisecond order when PostgreSQL emits its native precision. */
+export function archiveInstant(timestamp: string): bigint {
+  const fraction = timestamp.match(/\.(\d+)/)?.[1] ?? ''
+  const milliseconds = Date.parse(timestamp)
+  if (!Number.isFinite(milliseconds)) throw new Error('Invalid archive timestamp.')
+  return BigInt(milliseconds) * 1_000_000n + BigInt(fraction.slice(3, 9).padEnd(6, '0'))
+}
+
+export type ArchivedMessage = z.infer<typeof archiveMessage>
+export type ArchiveMessagesInput = ArchiveReadAudience & {
+  source: string; since: string; until: string; channel?: string; cursor?: string
+}
 
 export type ChatArchiveSearchInput = ArchiveReadAudience & {
   query: string
@@ -216,6 +238,37 @@ export class MessageStoreClient {
     })
     if (scope) assertWorkspaceResults(scope, result.hits)
     return result
+  }
+
+  /** Chronological messages from a filter-bound snapshot, including unindexed rows. */
+  async readMessages(input: ArchiveMessagesInput, signal: AbortSignal) {
+    const scope = input.workspaceChatArchive
+    const response = await this.postJson<unknown>(scope ? '/workspace/messages' : '/messages', {
+      contract: scope ? 'ub.chat.workspace-messages.v1' : 'ub.chat.messages.v1',
+      owner_user_id: scope ? scope.ownerUserId : input.ownerUserId,
+      ...(scope && {
+        workspace_id: scope.workspaceId,
+        instances: scope.instances.map(({ instanceId, source }) => ({ instance_id: instanceId, source })),
+      }),
+      source: input.source, since: input.since, until: input.until, limit: 100,
+      ...(input.channel && { channel: input.channel }), ...(input.cursor && { cursor: input.cursor }),
+    }, AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)])).catch((error: unknown) => {
+      signal.throwIfAborted()
+      const status = (error as { status?: number })?.status
+      throw new Error(status === 404 ? 'The installed archive does not support chronological message reads.'
+        : 'The message store could not return the requested page' + (status ? ` (HTTP ${status}).` : '.'))
+    })
+    const parsed = z.object({ messages: z.array(archiveMessage).max(100), next_cursor: z.string().min(1).nullable() }).safeParse(response)
+    if (!parsed.success) throw new Error('The chat archive returned an invalid message page.')
+    const page = parsed.data
+    if (scope) assertWorkspaceResults(scope, page.messages)
+    const start = archiveInstant(input.since), end = archiveInstant(input.until)
+    if (page.next_cursor && !page.messages.length || page.messages.some(row => row.source !== input.source
+      || input.channel && input.channel !== `${row.instance_id}:${row.conversation_id}`
+      || archiveInstant(row.sent_at) < start || archiveInstant(row.sent_at) >= end)) {
+      throw new Error('The chat archive returned a page outside the requested range or without progress.')
+    }
+    return page
   }
 
   /**
@@ -458,12 +511,12 @@ export class MessageStoreClient {
     })
   }
 
-  private async postJson<T>(path: string, payload: unknown): Promise<T> {
+  private async postJson<T>(path: string, payload: unknown, signal?: AbortSignal): Promise<T> {
     const raw = JSON.stringify(payload)
     const response = await this.send('POST', path, {
       'Content-Type': 'application/json',
       'X-UB-Signature': signBody(raw, this.secret),
-    }, raw)
+    }, raw, signal)
     return (await response.json()) as T
   }
 
@@ -472,6 +525,7 @@ export class MessageStoreClient {
     path: string,
     headers: Record<string, string>,
     body?: string | Buffer,
+    signal?: AbortSignal,
   ): Promise<Response> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), this.timeoutMs)
@@ -480,11 +534,11 @@ export class MessageStoreClient {
         method,
         headers,
         body: body as never,
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       })
       if (!response.ok) {
         const detail = await response.text().catch(() => '')
-        throw new Error(`message store ${method} ${path} failed: ${response.status} ${detail.slice(0, 500)}`)
+        throw Object.assign(new Error(`message store ${method} ${path} failed: ${response.status} ${detail.slice(0, 500)}`), { status: response.status })
       }
       return response
     } finally {

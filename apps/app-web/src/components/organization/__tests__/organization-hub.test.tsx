@@ -12,6 +12,7 @@ import { resetSurfaceCache } from '@/lib/surface-cache';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const edition = vi.hoisted(() => ({ teammateManagement: true }));
+const home = vi.hoisted(() => ({ role: "owner", departmentId: null as string | null, saves: vi.fn() }));
 
 vi.mock("@/lib/edition", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/edition")>(),
@@ -19,22 +20,36 @@ vi.mock("@/lib/edition", async (importOriginal) => ({
   deploymentCapabilities: () => ({ teammateManagement: edition.teammateManagement, billing: edition.teammateManagement }),
 }));
 vi.mock("@/lib/workspace-context", () => ({
-  useWorkspaceContext: () => ({ workspaceId: "workspace-1", me: { id: "user-1" } }),
+  useWorkspaceContext: () => ({ workspaceId: "workspace-1", role: home.role, me: { id: "user-1" } }),
 }));
 vi.mock("@/lib/user", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/user")>(),
   getUserInfo: () => ({ id: "user-1" }),
 }));
 vi.mock("@/lib/auth-fetch", () => ({
-  authFetch: vi.fn(async (url: string) => ({
-    ok: true,
-    json: async () => url.endsWith("/invitations")
-      ? { invitations: [] }
-      : { id: "workspace-1", name: "Example workspace", role: "owner", members: [
-        {userId:'user-1',userName:'Riley',role:'owner',email:'riley@example.com'},
-        {userId:'user-2',userName:'Casey',role:'member',email:'casey@example.com'},
-      ] },
-  })),
+  authFetch: vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith("/departments/home") && init?.method === "PUT") {
+      const body = JSON.parse(String(init.body));
+      home.saves(body);
+      home.departmentId = body.departmentId;
+      return { ok: true, json: async () => ({ ok: true }) };
+    }
+    if (url.includes("/departments/home/people/")) {
+      const departments = url.endsWith("/user-2") ? [{ departmentId: "research", name: "Research" }] : [];
+      return { ok: true, json: async () => ({
+        departmentId: home.departmentId, departmentName: home.departmentId ? "Research" : null, departments,
+      }) };
+    }
+    return {
+      ok: true,
+      json: async () => url.endsWith("/invitations")
+        ? { invitations: [] }
+        : { id: "workspace-1", name: "Example workspace", role: "owner", members: [
+          {userId:'user-1',userName:'Riley',role:'owner',email:'riley@example.com'},
+          {userId:'user-2',userName:'Casey',role:'member',email:'casey@example.com'},
+        ] },
+    };
+  }),
 }));
 const navigation = vi.hoisted(() => ({ query: '', push: vi.fn() }));
 const sidebar = vi.hoisted(() => ({ collapsed: false }));
@@ -48,6 +63,7 @@ vi.mock('@/components/workspace-access/workspace-access', () => ({ WorkspaceAcce
 vi.mock('@/components/settings-modal/sections/context-scopes-section', () => ({ TeamsContextSection: ({renderAccessSettings}:{renderAccessSettings:(id:string)=>React.ReactNode}) => <><h2>Departments fixture</h2>{renderAccessSettings('department-fixture')}</> }));
 let root: Root;
 let host: HTMLDivElement;
+beforeEach(() => { home.role = "owner"; home.departmentId = null; home.saves.mockReset(); });
 beforeEach(() => { sidebar.collapsed = false; edition.teammateManagement = true; resetSurfaceCache(); navigation.query = 'section=people'; navigation.push.mockReset(); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 async function render(memberId?: string) {
@@ -86,6 +102,27 @@ describe('[COMP:app-web/organization-chart] unified organization home', () => {
     navigation.query='section=departments';await redraw();expect(host.querySelector('[data-access-kind="department"]')?.getAttribute('data-access-id')).toBe('department-fixture');
     expect(host.querySelector('[data-access-kind="department"]')?.getAttribute('data-embedded')).toBe('true');
     navigation.query='section=access';await redraw();expect(host.querySelector('[data-access-kind="requests"]')).not.toBeNull();expect(host.querySelector('[data-access-kind="requests"]')?.getAttribute('data-embedded')).toBe('false');expect(host.querySelector('[data-access-kind="department"]')).toBeNull();
+  });
+  it('lets the workspace owner set and clear the selected person’s home from their profile', async () => {
+    await render('user-2');
+    const picker = () => host.querySelector<HTMLButtonElement>(`[aria-label="${en.homeDepartment.title}"]`)!;
+    const choose = async (name: string) => {
+      await act(async () => picker().click());
+      const item = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(el => el.textContent === name);
+      expect(item).toBeDefined();
+      await act(async () => item!.focus());
+      await act(async () => item!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    };
+    expect(picker().textContent).toContain(en.homeDepartment.none);
+    await choose('Research');
+    expect(home.saves).toHaveBeenLastCalledWith({ principal: { kind: 'user', id: 'user-2' }, departmentId: 'research' });
+    expect(picker().textContent).toContain('Research');
+    await choose(en.homeDepartment.none);
+    expect(home.saves).toHaveBeenLastCalledWith({ principal: { kind: 'user', id: 'user-2' }, departmentId: null });
+    expect(picker().textContent).toContain(en.homeDepartment.none);
+    home.role = 'member';
+    await render('user-2');
+    expect(picker()).toBeNull();
   });
   it('swaps the section title for a compact menu beside a collapsed desktop sidebar', async () => {
     navigation.query = 'section=departments'; sidebar.collapsed = true; await redraw();

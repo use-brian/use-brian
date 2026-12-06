@@ -273,6 +273,9 @@ describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
     expect(search).toMatchObject({ workspaceId: WORKSPACE, ownerUserId: OWNER, instances: [openSource, teamSource],
       evidence: { sensitivity: 'internal', compartments: [], projectIds: [] } })
     expect(list.instances).toEqual([openSource, { instanceId: 'secondary', source: 'whatsapp' }, teamSource])
+    const review = first.get('reviewChatHistory')!
+    expect(review.instances).toEqual(search.instances)
+    expect(review.key).toBe(search.key)
     expect(list.assertCurrent).toBe(search.assertCurrent)
     expect(first.get('listChatChannels')?.key).toBe(list.key)
     expect(boundary.query.mock.calls[0]?.[1]).toEqual([['open', 'secondary', 'unpaired', 'team'], WORKSPACE, OWNER, MEMBER])

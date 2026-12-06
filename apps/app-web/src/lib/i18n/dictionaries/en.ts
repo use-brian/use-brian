@@ -982,6 +982,9 @@ export const en = {
     memberCount: "{people} people, {assistants} assistants",
 },
   departmentAccess: {
+    departmentRole: "Department role",
+    memberProfile: "View profile for {name}",
+    noEmail: "Email unavailable",
     title: "Department members",
     summary: "Choose who can access this department. New workspace members and admins do not automatically get access.",
     readOnly: "Only this department's owners can change who reads it.",

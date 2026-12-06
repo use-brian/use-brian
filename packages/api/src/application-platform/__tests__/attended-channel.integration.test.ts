@@ -1,10 +1,14 @@
 import {randomUUID} from 'node:crypto'
-import {afterAll,afterEach,beforeAll,describe,expect,it} from 'vitest'
+import {afterAll,afterEach,beforeAll,describe,expect,it,vi} from 'vitest'
 import {z} from 'zod'
 import type {LLMProvider, Message, StreamChunk} from '@use-brian/agent-runtime/providers/types.js'
 import type {ScopeSource} from '@use-brian/agent-runtime/security/derived-scope.js'
 import {boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
 import {buildTool} from '@use-brian/agent-runtime/tools/types.js'
+import {createTaskTools} from '@use-brian/core/tasks/tools.js'
+import type {ToolContext} from '@use-brian/agent-runtime/tools/types.js'
+import {createDbTaskStore} from '../../db/tasks-store.js'
+import * as attendedAudience from '../../context-scope/attended-audience.js'
 import {applyRLSGucs,getAppPool,getPool,queryWithRLS} from '../../db/client.js'
 import {conversationAnchorWriteAdmissionActive,initializeConversationVisibility} from '../../db/conversation-visibility.js'
 import {findAssistantById} from '../../db/users.js'
@@ -13,7 +17,7 @@ import {createDbMemoryStore} from '../../db/memory-store.js'
 import {updateSelfEntityAttributes} from '../../db/entities-store.js'
 import {readAdmittedSessionQuery} from '../../db/conversation-store.js'
 import { addSessionMessage,findOrCreateSession } from '../../db/sessions.js'
-import {ChannelReplyWithheldError,processChannelMessage,type ChannelHooks} from '../../routes/channel-pipeline.js'
+import {ChannelReplyWithheldError,processChannelMessage,type ChannelDeliveryAuthority,type ChannelHooks} from '../../routes/channel-pipeline.js'
 import {CHANNEL_INCOMPLETE_TURN_NOTICE,channelUserErrorText} from '../../routes/_channel-error-text.js'
 import {AuthorityChangedError} from '../../context-scope/authority-lease.js'
 import {persistentContextFixture} from './fixtures/persistent-context.js'
@@ -169,6 +173,17 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   expect(current.errors).toEqual([])
   expect(current.responses).toEqual(['Fictional admitted channel response'])
  })
+ async function linkFeishuMember(f: Awaited<ReturnType<typeof persistentContextFixture>>, actor: string) {
+  const {pool,workspaceId,assistantId}=f
+  const channel=(await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'feishu','Fixture bot') RETURNING id",[workspaceId])).rows[0].id
+  const integration=(await pool.query("INSERT INTO channel_integrations(channel_id,channel_type,credentials) VALUES($1,'feishu',decode('00','hex')) RETURNING id",[channel])).rows[0].id
+  await pool.query('INSERT INTO channel_assistants(channel_id,assistant_id) VALUES($1,$2)',[channel,assistantId])
+  const sender=`ou_${randomUUID()}`
+  const link=(await pool.query(`INSERT INTO linked_identities(user_id,provider,provider_id) VALUES($1,'feishu',$2)
+   RETURNING id,extract(epoch FROM linked_at)::text AS generation`,[actor,sender])).rows[0]
+  return { actorChannelId: sender, channelIntegrationId: integration, linkedFeishuAccountId: link.id,
+   linkedFeishuAccountGeneration: link.generation, linkedFeishuAccountAssistantId: null, credentialCurrent: async () => true }
+ }
  it('delivers a linked Feishu member reply in their new Home Department thread at its receiving cap',async()=>{
   fixture=await persistentContextFixture()
   const {pool,workspaceId,ownerId,assistantId,secondId:actor}=fixture
@@ -183,12 +198,7 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
    await tx.query("SELECT department_set_home($1,'user',$2,$3)",[workspaceId,actor,department])
    await tx.query('COMMIT')
   }finally{await tx.query('ROLLBACK');tx.release()}
-  const channel=(await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'feishu','Fixture bot') RETURNING id",[workspaceId])).rows[0].id
-  const integration=(await pool.query("INSERT INTO channel_integrations(channel_id,channel_type,credentials) VALUES($1,'feishu',decode('00','hex')) RETURNING id",[channel])).rows[0].id
-  await pool.query('INSERT INTO channel_assistants(channel_id,assistant_id) VALUES($1,$2)',[channel,assistantId])
-  const sender=`ou_${randomUUID()}`
-  const link=(await pool.query(`INSERT INTO linked_identities(user_id,provider,provider_id) VALUES($1,'feishu',$2)
-   RETURNING id,extract(epoch FROM linked_at)::text AS generation`,[actor,sender])).rows[0]
+  const link=await linkFeishuMember(fixture,actor)
   const assistant=(await findAssistantById(assistantId))!,sessionRef:{id?:string}={}
   const responses:string[]=[],errors:Error[]=[]
   const reply='Fictional admitted Feishu reply.'
@@ -197,9 +207,7 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
    yield{type:'message_end',stopReason:'end_turn',usage:{inputTokens:3,outputTokens:2}}
   }
   await processChannelMessage({userId:actor,ownerId,assistant,isIdentified:true,channelType:'feishu',channelId:'oc_fixture',
-   sessionChannelId:'oc_fixture:thread:om_fixture',isGroupChat:false,actorChannelId:sender,channelIntegrationId:integration,
-   linkedFeishuAccountId:link.id,linkedFeishuAccountGeneration:link.generation,linkedFeishuAccountAssistantId:null,
-   credentialCurrent:async()=>true,incomingChannelMessageId:'om_fixture',messageText:'Fictional Feishu input',
+   sessionChannelId:'oc_fixture:thread:om_fixture',isGroupChat:false,...link,incomingChannelMessageId:'om_fixture',messageText:'Fictional Feishu input',
    userContentBlocks:[{type:'text',text:'Fictional Feishu input'}],abortController:new AbortController(),
    provider:{name:'fictional-feishu',models:['fixture'],stream,createSession:()=>({send:stream})},systemPrompt:'Fictional Feishu fixture',tools:new Map(),
    memoryStore:createDbMemoryStore(),capabilityStore:createDbCapabilityStore(),sessionRef,modelAlias:undefined,
@@ -213,6 +221,110 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
    .toMatchObject([{role:'user',sensitivity:'internal',compartments:[compartment],channel_message_id:'om_fixture'},
     {role:'assistant',sensitivity:'internal',compartments:[compartment],channel_message_id:'om_fixture_reply'}])
  })
+ it.each(['current','held'] as const)('checks an overlapping task read before sending the Feishu reply (%s)', async access => {
+  fixture = await persistentContextFixture()
+  const {ownerId, workspaceId, assistantId, pool} = fixture
+  const link = await linkFeishuMember(fixture, ownerId)
+  const store = createDbTaskStore()
+  const task = await store.create({userId: ownerId, workspaceId, title: 'Fictional telescope calibration'})
+  const capabilities = createDbCapabilityStore()
+  for (const capability of ['tasks','home_app:tasks:read']) await capabilities.grant({assistantId, capability, grantedByUserId: ownerId})
+  let finishRead!: () => void
+  const candidateReady = new Promise<void>(resolve => { finishRead = resolve })
+  let markRowsObserved!: () => void
+  const rowsObserved = new Promise<void>(resolve => { markRowsObserved = resolve })
+  let reading: ToolContext['scopeAccumulator']
+  let reads = 0
+  let delivery: ChannelDeliveryAuthority
+  const {listTasks} = createTaskTools(store, {async onObserved(rows, _access, context) {
+   reads++
+   reading = context.scopeAccumulator
+   markRowsObserved()
+   expect(rows.map(row => row.id)).toEqual([task.id])
+   await candidateReady
+   return {proposals: []}
+  }})
+
+  const pin = attendedAudience.pinAttendedOriginalChannelRecipient
+  let overlapped = false
+  let resultAdmitted: boolean | undefined
+  const proof = vi.spyOn(attendedAudience, 'pinAttendedOriginalChannelRecipient').mockImplementation(async (...args) => {
+   const check = await pin(...args)
+   return async evidence => {
+    if (!evidence.sources?.some(source => source.resourceId === task.id)) return check(evidence)
+    if (access === 'held') await pool.query('UPDATE tasks SET scope_held=true WHERE id=$1',[task.id])
+    try {
+     const admitted = await check(evidence)
+     resultAdmitted = true
+     return admitted
+    } catch (error) {
+     resultAdmitted = false
+     throw error
+    }
+   }
+  })
+  const reply = 'The task is fictional telescope calibration.'
+  const errors: Error[] = [], delivered: string[] = [], dispatches: string[] = []
+  const usage = {inputTokens: 2, outputTokens: 2}
+  const provider: LLMProvider = {name: 'fixture', models: ['fixture'],
+   async *stream() {yield {type:'text_delta',text:'Fixture title'};yield {type:'message_end',stopReason:'end_turn',usage}},
+   createSession() { return {send(messages) {return (async function*(): AsyncGenerator<StreamChunk> {
+    const round = dispatches.length
+    dispatches.push(JSON.stringify(messages))
+    yield {type:'message_start',model:'fixture'}
+    if (round < 2) {
+     const id = round === 0 ? 'discover' : 'tasks'
+     yield {type:'tool_use_start',id,name:round === 0 ? 'readChatHistory' : 'listTasks'}
+     yield {type:'tool_use_delta',id,input:'{}'}
+     yield {type:'tool_use_end',id}
+     yield {type:'message_end',stopReason:'tool_use',usage}
+    } else {
+     yield {type:'text_delta',text:reply}
+     yield {type:'message_end',stopReason:'end_turn',usage}
+    }
+   })()}}}
+  }
+  const sessionRef: {id?: string} = {}
+  const incoming = 'List my open tasks.'
+  try {
+   await processChannelMessage({userId:ownerId,ownerId,assistant:(await findAssistantById(assistantId))!,isIdentified:true,
+    channelType:'feishu',channelId:'oc_fixture',sessionChannelId:'oc_fixture:thread:om_tasks',isGroupChat:false,...link,
+    senderUserId:ownerId,senderLinkedIdentity:true,incomingChannelMessageId:'om_tasks',messageText:incoming,
+    userContentBlocks:[{type:'text',text:incoming}],abortController:new AbortController(),provider,systemPrompt:'Fictional task assistant',
+    tools:new Map([[listTasks.name,listTasks]]),memoryStore:createDbMemoryStore(),capabilityStore:capabilities,sessionRef,modelAlias:undefined,
+    hooks:{async onConfirmationRequired(){throw new Error('Unexpected confirmation')},async sendError(error){errors.push(error)},
+     bindDeliveryAuthority(authority){delivery = authority},
+     async onToolInput(_id,name) {
+      if(name === 'listTasks') {
+       await rowsObserved
+       // The in-flight tool has observed the rows. Its result joins the reply
+       // only after this already-admitted progress event has completed.
+       expect(reading?.evidence.sources?.some(source => source.resourceId === task.id)).toBeFalsy()
+       await delivery.assertCurrent()
+       overlapped = true
+       finishRead()
+      }
+     },
+     async sendResponse(text){delivered.push(text);return {channelMessageId:'om_tasks_reply'}}}})
+   expect(overlapped).toBe(true)
+   expect(proof).toHaveBeenCalledOnce()
+   expect(reads).toBe(1)
+   const receipts = await pool.query('SELECT role FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionRef.id,'om_tasks_reply'])
+   if (access === 'current') {
+    expect(errors).toEqual([])
+    expect(resultAdmitted).toBe(true)
+    expect(dispatches.at(-1)).toContain(task.title)
+    expect(delivered).toEqual([reply])
+    expect(receipts.rows).toEqual([{role:'assistant'}])
+   } else {
+    expect(resultAdmitted).toBe(false)
+    expect(errors).toEqual([expect.objectContaining({reason:'delivery_audience_unverified',retrySafe:false})])
+    expect(delivered).toEqual([])
+    expect(dispatches.join(' ')).not.toContain(task.title)
+    expect(receipts.rows).toEqual([])
+   }
+  } finally { finishRead(); markRowsObserved(); proof.mockRestore() }
+ }, 30_000)
  it('receives a new verified guest direct message only at the Public General record floor',async()=>{
   const current=await setup({guest:true});await current.run()
   expect(current.errors).toEqual([])

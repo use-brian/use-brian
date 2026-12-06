@@ -100,6 +100,41 @@ describe('[COMP:app-web/department-access] Organization > Departments: who reads
     expect([...document.querySelectorAll('[role="menuitem"]')].map(node => node.textContent?.trim())).toEqual([t.setEndDate, t.makeOwner, t.remove]);
   });
 
+  it('reveals the selected person’s current profile on a read-only roster and drops it on directory invalidation', async () => {
+    mocks.departments.mockResolvedValue({ departments: [entry({ isOwner: false })], homes: [] });
+    const email = 'maya@example.org';
+    mocks.readDirectory.mockImplementation(async () => {
+      const data = directory();
+      return { ...data, members: data.members.map(person => ({
+        ...person, name: 'Maya Example', email: person.userId === 'member-fixture' ? email : null,
+        role: person.userId === 'member-fixture' ? 'admin' : 'member',
+      })) };
+    });
+    await render(<DepartmentAccessPanel departmentId={D} />);
+    const profiles = host.querySelectorAll<HTMLButtonElement>(`button[aria-label="${t.memberProfile.replace('{name}', 'Maya Example')}"]`);
+    expect(profiles).toHaveLength(2);
+    expect(document.body.textContent).not.toContain(email);
+    const press = (button: HTMLButtonElement) => act(async () => {
+      button.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      button.focus();
+      button.click();
+    });
+    await press(profiles[0]);
+    expect(document.querySelector('[role="tooltip"]')?.textContent).toContain(t.noEmail);
+    await press(profiles[1]);
+    const profile = [...document.querySelectorAll('[role="tooltip"]')].find(node => node.textContent?.includes(email));
+    expect(profile?.id).toBe(profiles[1].getAttribute('aria-describedby'));
+    expect(profile?.textContent).toContain(en.workspaceAccess.admin);
+    expect(profile?.textContent).toContain(t.departmentRole);
+    expect(profile?.textContent).toContain(t.clearanceInternal);
+    expect(mocks.readDirectory).toHaveBeenCalledTimes(1);
+    expect(mocks.setEdge).not.toHaveBeenCalled();
+    mocks.readDirectory.mockImplementation(() => new Promise(() => {}));
+    await act(async () => invalidateSurfaceCache(`workspace-member-directory:${W}:`));
+    expect(document.body.textContent).not.toContain(email);
+    expect(host.querySelector(`button[aria-label="${t.memberProfile.replace('{name}', 'Maya Example')}"]`)).toBeNull();
+  });
+
   it('keeps member names when the directory is invalidated while its first read is in flight', async () => {
     // The workspace event stream's catch-up (BRAIN_REFRESH / WORKSPACE_IDENTITY_REFRESH)
     // drops the directory key during page load. A read made once on mount kept that

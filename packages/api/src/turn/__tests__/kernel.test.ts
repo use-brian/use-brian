@@ -53,7 +53,7 @@ vi.mock('../../context-scope/attended-audience.js', () => ({
 }))
 
 import { calculateCost } from '@use-brian/agent-runtime/billing/cost-tracker.js'
-import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { createExecutionContext, executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
@@ -65,6 +65,8 @@ import { runAssistantTurn, openAssistantTurn } from './fixtures/owned-turn.js'
 import { resolveTurnBilling } from '../billing.js'
 import { claimTurnLease, touchTurnLease, releaseTurnLease } from '../../db/sessions.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
+import { retainInitialReadEvidence } from '../initial-read-authority.js'
+import { createOriginalReplyAdmission } from '../original-reply-admission.js'
 import {turnAbortKind,TurnLeaseLostError,TurnStoppedError,abortLocalTurn} from '../lease.js'
 import {localTurnInboxAssistant} from '../../turn-inbox.js'
 import type { LLMProvider, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
@@ -558,13 +560,13 @@ function snapshotTurnFixture() {
   expect(snapshot).toBeDefined()
   const options = params('sse', { abortController: controller,
     loop: { ...params('sse').loop, context },
-    sink: { kind: 'sse', permissionContext: snapshot, admitOutput: snapshot.authorizeDelivery },
+    sink: { kind: 'sse', originalReply: true, permissionContext: snapshot, admitOutput: snapshot.authorizeBufferedDelivery },
   })
   return { execution, authority, initial, accumulator, context, snapshot, options }
 }
 
 describe('[COMP:api/turn-kernel] response permission snapshot integration', () => {
-  it('admits each streamed output and finalization once while retaining model-input authority', async () => {
+  it('checks one reply destination for streamed outputs and finalization while retaining model-input authority', async () => {
     const f = snapshotTurnFixture(), routeInput = vi.fn(async () => {}), routeOutput = vi.fn(async () => {})
     f.context.admitModelInput = routeInput
     f.context.admitModelOutput = routeOutput
@@ -577,7 +579,7 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
     expect(routeInput).toHaveBeenCalledTimes(1)
     expect(admitModelInput).toHaveBeenCalledTimes(1)
     expect(routeOutput).toHaveBeenCalledTimes(21) // engine per event plus final core boundary
-    expect(admitAttendedAudienceEvidence).toHaveBeenCalledTimes(21)
+    expect(admitAttendedAudienceEvidence).toHaveBeenCalledTimes(1)
     expect(admitAttendedAudienceEvidence).toHaveBeenCalledWith(f.execution, f.accumulator.evidence,
       expect.objectContaining({ userId: 'actor' }), { directHumanSource: true, turnDestinationSessionId: f.options.sessionId })
     expect(admitModelOutput).not.toHaveBeenCalled()
@@ -588,24 +590,70 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
     expect(admitModelInput).toHaveBeenCalledTimes(2)
     vi.mocked(admitModelInput).mockRejectedValueOnce(new Error('input source revoked'))
     await expect(coreContext.admitModelInput!(coreContext)).rejects.toThrow('input source revoked')
-    expect(admitAttendedAudienceEvidence).toHaveBeenCalledTimes(21)
+    expect(admitAttendedAudienceEvidence).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps live execution authority current with unchanged output evidence', async () => {
+  it('keeps an approved reply destination for unchanged output evidence', async () => {
     const f = snapshotTurnFixture(), afterLoop = vi.fn()
     simulateModelBoundaries = true
-    loopEvents = [textTurn('allowed'), textTurn('revoked')]
+    loopEvents = [textTurn('first part'), textTurn('second part')]
     const seen = vi.fn(() => {
       f.authority.assertCurrent.mockRejectedValue(new AuthorityChangedError())
     })
     f.options.sink.onEvent = seen
     f.options.sink.afterLoop = afterLoop
-    await expect(runAssistantTurn(f.options)).rejects.toMatchObject({ reason: 'authority_changed' })
-    expect(seen).toHaveBeenCalledTimes(1)
-    expect(admitAttendedAudienceEvidence).toHaveBeenCalledTimes(2) // the complete owner refuses the second effect
-    expect(afterLoop).not.toHaveBeenCalled()
+    await runAssistantTurn(f.options)
+    expect(seen).toHaveBeenCalledTimes(2)
+    expect(admitAttendedAudienceEvidence).toHaveBeenCalledTimes(1)
+    expect(afterLoop).toHaveBeenCalledOnce()
     expect(leaseCalls.at(-1)).toBe('release')
   })
+
+  it('never promotes staged private tokens to an already displayed partial on Stop', async () => {
+    const f = snapshotTurnFixture()
+    const staged: string[] = []
+    const completed = vi.fn()
+    loopEvents = [{ type: 'text_delta', text: 'unpublished partial' }, textTurn('later text')]
+    f.options.sink.onEvent = event => {
+      staged.push(event.type)
+      if (event.type === 'text_delta') f.options.abortController.abort(new TurnStoppedError())
+    }
+    f.options.sink.onReplyTextComplete = completed
+    await expect(runAssistantTurn(f.options)).resolves.toMatchObject({ aborted: true })
+    expect(staged).toEqual(['text_delta'])
+    expect(completed).not.toHaveBeenCalled()
+  })
+
+  it.each(['tool_start', 'turn_input', 'assistant_turn'] as const)(
+    'persists only acknowledged current-round SSE text after %s and Stop', async boundary => {
+      const f = snapshotTurnFixture()
+      const delta = (text: string) => ({ type: 'text_delta', text })
+      loopEvents = [delta('previous'), boundary === 'assistant_turn' ? textTurn('previous')
+        : boundary === 'turn_input' ? { type: boundary, inputs: [], mode: 'steer' } : { type: boundary, name: 'lookup', id: 'tool' },
+        delta('shown'), delta(' together'), delta(' held')]
+      const receipts: Array<() => void> = []
+      const persisted: string[] = []
+      f.options.sink.onEvent = (event, _provenance, acknowledge) => {
+        if (event.type === 'text_delta') {
+          receipts.push(acknowledge!)
+          if (event.text === ' together') {
+            receipts[0]() // delayed receipt from the previous round
+            receipts[1]()
+            receipts[2]()
+            receipts[1]() // duplicate transport callback
+          } else if (event.text === ' held') {
+            f.options.abortController.abort(new TurnStoppedError())
+            acknowledge!() // a queued callback cannot acknowledge after Stop
+          }
+        }
+        if (event.type === 'assistant_turn' && event.response.stopReason === 'incomplete') {
+          for (const block of event.response.content) if (block.type === 'text') persisted.push(block.text)
+        }
+      }
+      await expect(runAssistantTurn(f.options)).resolves.toMatchObject({ aborted: true })
+      expect(persisted).toEqual(['shown together'])
+    },
+  )
 
   it('admits all accumulated tool evidence before each subsequent output', async () => {
     const f = snapshotTurnFixture()
@@ -617,7 +665,7 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
     const counts: number[] = []
     f.options.sink.onEvent = () => { counts.push(vi.mocked(admitAttendedAudienceEvidence).mock.calls.length) }
     await runAssistantTurn(f.options)
-    expect(counts).toEqual([1, 2, 3])
+    expect(counts).toEqual([1, 2, 2])
     expect(admitAttendedAudienceEvidence).toHaveBeenNthCalledWith(2, f.execution,
       { sources: [f.initial, toolSource], sensitivity: 'confidential', compartments: ['finance', 'legal'], projectIds: ['project'] },
       expect.anything(), { directHumanSource: true, turnDestinationSessionId: f.options.sessionId })
@@ -641,6 +689,107 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
     expect(afterLoop).not.toHaveBeenCalled()
     expect(admitAttendedAudienceEvidence).toHaveBeenCalledTimes(2)
     expect(leaseCalls.at(-1)).toBe('release')
+  })
+
+  it('shares original adapter reply admission across progress, text and finalization', async () => {
+    const f = snapshotTurnFixture()
+    const verify = vi.fn(async (evidence: ScopeEvidence) => evidence)
+    const admit = createOriginalReplyAdmission({ accumulator: f.accumulator, assertBound: () => {}, admitEvidence: verify })
+    const firstRead = vi.fn(async () => {})
+    const newRead = vi.fn(async () => {})
+    retainInitialReadEvidence(f.execution, 'first-read', firstRead)
+    simulateModelBoundaries = true
+    loopEvents = [textTurn('one'), textTurn('two'), textTurn('three')]
+    loopBeforeEvent = index => {
+      if (index === 1) retainInitialReadEvidence(f.execution, 'subsequent-read', newRead)
+    }
+    const send = vi.fn()
+    f.options.sink = { kind: 'adapter', originalReply: true, admitOutput: admit, onEvent: send }
+    await admit() // Route preflight
+    await runAssistantTurn(f.options)
+    expect(send).toHaveBeenCalledTimes(3)
+    expect(verify).toHaveBeenCalledOnce()
+    expect(firstRead).toHaveBeenCalledOnce()
+    expect(newRead).toHaveBeenCalledOnce()
+  })
+
+  it('refuses an adapter whose physical reply callback changes after preflight', async () => {
+    const f = snapshotTurnFixture(), substituted = vi.fn()
+    f.options.sink = { kind: 'adapter', originalReply: true, admitOutput: vi.fn(async () => {}),
+      onEvent: () => { f.options.sink.onEvent = substituted } }
+    loopEvents = [textTurn('one'), textTurn('two')]
+    await expect(runAssistantTurn(f.options)).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(substituted).not.toHaveBeenCalled()
+  })
+
+  it('admits evidence enrolled during an initial read check before handing an event to an adapter', async () => {
+    const f = snapshotTurnFixture(), send = vi.fn()
+    const admit = createOriginalReplyAdmission({ accumulator: f.accumulator, assertBound: () => {},
+      admitEvidence: async evidence => {
+        if (evidence.sensitivity === 'confidential') throw new AuthorityChangedError()
+        return evidence
+      } })
+    loopBeforeEvent = () => retainInitialReadEvidence(f.execution, 'read-selected-after-model-input', async () => {
+      f.accumulator.noteSource({ ...f.initial, resourceId: 'other-project', sensitivity: 'confidential' })
+    })
+    loopEvents = [textTurn('never delivered')]
+    f.options.sink = { kind: 'adapter', originalReply: true, admitOutput: admit, onEvent: send }
+    await expect(runAssistantTurn(f.options)).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('rechecks racing source changes and retains a refusal for all waiting original reply senders', async () => {
+    const f = snapshotTurnFixture()
+    let release!: () => void
+    const waiting = new Promise<void>(done => { release = done })
+    const verify = vi.fn(async (evidence: ScopeEvidence) => {
+      if (evidence.sensitivity === 'confidential') throw new Error('new source outside audience')
+      await waiting
+      return evidence
+    })
+    const check = createOriginalReplyAdmission({ accumulator: f.accumulator, assertBound: () => {}, admitEvidence: verify })
+    const first = check(), second = check()
+    expect(verify).toHaveBeenCalledOnce()
+    f.accumulator.noteSource({ ...f.initial, resourceId: 'new-source', sensitivity: 'confidential' })
+    release()
+    const results = await Promise.allSettled([first, second, check()])
+    expect(results.map(result => result.status)).toEqual(['rejected', 'rejected', 'rejected'])
+    await expect(check()).rejects.toThrow('new source outside audience')
+    expect(verify).toHaveBeenCalledTimes(2)
+  })
+
+  it('admits a new turn independently even with the same receiver and evidence', async () => {
+    const { accumulator } = snapshotTurnFixture()
+    const verify = vi.fn(async (evidence: ScopeEvidence) => evidence)
+    const open = () => createOriginalReplyAdmission({ accumulator, assertBound: () => {}, admitEvidence: verify })
+    const firstTurn = open()
+    await firstTurn()
+    verify.mockRejectedValue(new AuthorityChangedError())
+    await firstTurn()
+    const secondTurn = open()
+    await expect(secondTurn()).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(verify).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(['source version', 'receiver'] as const)('rejects a changed %s while checking the original reply', async change => {
+    const f = snapshotTurnFixture()
+    let receiver = 'thread-one'
+    let release!: () => void
+    const waiting = new Promise<void>(done => { release = done })
+    const verify = vi.fn(async (evidence: ScopeEvidence) => { await waiting; return evidence })
+    const check = createOriginalReplyAdmission({
+      accumulator: f.accumulator, admitEvidence: verify, assertBound() {
+        if (receiver !== 'thread-one') throw new AuthorityChangedError()
+      },
+    })
+    const first = check()
+    if (change === 'receiver') receiver = 'thread-two'
+    else f.accumulator.noteSource({ ...f.initial, version: '2' })
+    release()
+    await expect(first).rejects.toMatchObject(change === 'receiver' ? { reason: 'authority_changed' }
+      : { verificationPhase: 'delivery_evidence_stability' })
+    await expect(check()).rejects.toThrow()
+    expect(verify).toHaveBeenCalledOnce()
   })
 
   it.each(['sse', 'adapter', 'json', 'return', 'none'] as const)('retains full live checks without a snapshot on the %s sink', async kind => {
@@ -915,7 +1064,9 @@ describe('[COMP:api/turn-kernel] original-owner main billing settlement', () => 
 describe('[COMP:api/turn-kernel] production web billing registration receiving', () => {
   const source = readFileSync(new URL('../../routes/chat.ts', import.meta.url), 'utf8')
   const start = source.indexOf('        let completedForMetering=false')
-  const end = source.indexOf('        const turnLoopResult = await ownedTurn.run({', start)
+  const registration = source.indexOf('        if (options.usageStore) ownedTurn.registerUsageBilling({', start)
+  const closing = '\n        })'
+  const end = source.indexOf(closing, registration) + closing.length
   const register = (scope: Record<string, unknown>) => new Function(...Object.keys(scope),
     ts.transpileModule(source.slice(start, end) + '\nreturn () => { completedForMetering=true }',
       { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText)(...Object.values(scope)) as () => void

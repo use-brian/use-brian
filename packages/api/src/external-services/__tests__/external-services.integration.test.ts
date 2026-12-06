@@ -68,6 +68,32 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   const ownerReview=await consent(service,ownerToken)
   expect(ownerReview.review.body.account).toEqual({id:owner,name:'Example Owner',email:`owner-${owner}@example.com`,avatarUrl:'https://profile.example/owner.png'})
  })
+ it('requires a fresh consent review after switching accounts for the same request',async()=>{
+  const service=await register()
+  const {base,verifier,signed,review}=await consent(service)
+  expect(review.status).toBe(200)
+  expect(review.body.account.id).toBe(member)
+  const decision={req:signed,decision:'allow',workspaceId,review:review.body.application.review}
+  const stale=await request(app).post(`${base}/consent`).set('Authorization',`Bearer ${ownerToken}`).send(decision)
+  expect(stale.status).toBe(409)
+  expect(stale.body).toEqual({error:'application_review_changed'})
+
+  const fresh=await request(app).get(`${base}/consent`).set('Authorization',`Bearer ${ownerToken}`).query({req:signed})
+  expect(fresh.status).toBe(200)
+  expect(fresh.body.account.id).toBe(owner)
+  const allowed=await request(app).post(`${base}/consent`).set('Authorization',`Bearer ${ownerToken}`)
+   .send({...decision,review:fresh.body.application.review})
+  expect(allowed.status).toBe(200)
+  const callback=new URL(allowed.body.redirectUrl)
+  expect(callback.searchParams.get('state')).toBe('fictional-state')
+  const token=await request(app).post(`${base}/token`).type('form').send({grant_type:'authorization_code',
+   client_id:service.clientId,redirect_uri:redirectUri,code:callback.searchParams.get('code'),code_verifier:verifier})
+  expect(token.status).toBe(200)
+  const context=await request(app).get(`/api/external-services/${service.id}/context`)
+   .set('Authorization',`Bearer ${token.body.access_token}`)
+  expect(context.status).toBe(200)
+  expect(context.body.userId).toBe(owner)
+ })
  it('verifies a nonmember mailbox through explicit consent and single-use PKCE without a workspace selector',async()=>{
   const base='/api/external-services/verified-email/oauth',client='https://flow.example',uri=client+'/auth/callback'
   const email=`external-${outsider}@example.com`, verifier=randomBytes(32).toString('base64url')

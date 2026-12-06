@@ -1,5 +1,6 @@
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import { isDeliveryAudienceUnverifiedError } from '../context-scope/delivery-authority.js'
+import { CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE, isAudienceCheckoutUnavailable, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
 import { isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { CHECK_TURN_ACTION_OUTCOME } from './chat-provider-error.js'
 
@@ -101,6 +102,10 @@ export function channelUserErrorText(
   if (err instanceof SourceProtocolError) {
     return sourceProtocolErrorText(err, err.code === 'source_effect_uncertain'
       || 'operationMayHaveExecuted' in err && err.operationMayHaveExecuted === true)
+  }
+  if (isContextVerificationReadFailure(err)
+    || isDeliveryAudienceUnverifiedError(err) && isAudienceCheckoutUnavailable(err)) {
+    return `${CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE} ${CHECK_TURN_ACTION_OUTCOME}`
   }
   if (isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err)) return DELIVERY_AUDIENCE_NOTICE
   if (err instanceof ChannelTurnIncompleteError) return CHANNEL_INCOMPLETE_TURN_NOTICE

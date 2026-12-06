@@ -701,6 +701,10 @@ class CodexProviderSession implements ProviderSession {
       const timeout = setTimeout(() => {
         const parked = this.#parked.get(call.callId)
         if (!parked) return
+        if (parked.surfaced && this.#options.isToolResultBatchActive?.(call.callId)) {
+          timeout.refresh()
+          return
+        }
         this.#parked.delete(call.callId)
         if (parked.surfaced) {
           this.#expired.add(call.callId)

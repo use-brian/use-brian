@@ -1,3 +1,4 @@
+import { getWorkspacePlan } from '../db/workspace-store.js'
 /**
  * Base tool set (allTools) and campaign tools.
  *
@@ -257,7 +258,14 @@ export function registerTools(scope: ToolsScope) {
     // query with the same client that embedded the stored segments, so both
     // sides of every cosine comparison come from one implementation.
     if (messageStoreClient) {
-      for (const tool of createChatArchiveTools({ client: messageStoreClient })) {
+      const creditGate = ports.checkCreditBudget
+      for (const tool of createChatArchiveTools({ client: messageStoreClient,
+        assertReviewBudget: creditGate ? async context => {
+          if (!context.workspaceId) throw new Error('The workspace for this archive review is unavailable.')
+          const gate = await creditGate(context.workspaceId, await getWorkspacePlan(context.workspaceId))
+          if (gate.status === 'blocked') throw new Error('The workspace has reached its model usage limit.')
+        } : undefined,
+      })) {
         tools.set(tool.name, tool)
       }
     }

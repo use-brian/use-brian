@@ -55,7 +55,6 @@ import {
 } from '@use-brian/agent-runtime/engine/turn-output.js'
 import type { ContentBlock, Message } from '@use-brian/agent-runtime/providers/types.js'
 import { inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
-import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { ToolContext, Tool } from '@use-brian/agent-runtime/tools/types.js'
 import {createTerminalPublicationOwner} from './terminal-publication.js'
 import { committedTurnCompletion, type BufferedWebPublication } from '../db/conversation-publication-recovery.js'
@@ -82,7 +81,10 @@ import { writeTurnPublication, type TurnPublicationRequest } from './publication
 import { captureCapabilityComposition, captureCapabilityDiscovery, captureInitialChatArchiveTools, captureInitialKnowledgeSearch, captureInitialMailboxTools, initialCurrentTurnTools, initialWorkspaceChatArchiveTools, prepareConnectorSearch, type TurnCapabilityProfile, type TurnCapabilityRequest, type TurnCapabilityResult } from './capabilities.js'
 import { captureTurnHistory, InitialHistoryCaptureInterruptedError, readAutomaticChannelDialogue, readRecentChannelText, recentChannelTextSelectionsCurrent, type CapturedTurnHistory, type RecentChannelTextWitness, type TurnHistoryRequest } from './history.js'
 import type { TelegramTextWindow } from '../db/verified-channel-record.js'
-import { assertInitialReadEvidenceCurrent, closeInitialReadEvidence } from './initial-read-authority.js'
+import {
+  assertInitialReadEvidenceCurrent, assertOriginalReplyInitialReadsAdmitted,
+  assertOriginalReplyInitialReadsCurrent, closeInitialReadEvidence,
+} from './initial-read-authority.js'
 import { resumePredecessorSlotWait, type ResumeSlotWaitOptions } from './resume-recovery.js'
 import { composeRecoveryMessage, type ComposeRecoveryMessageResult, type RecoveryPendingTurn } from './recovery-message.js'
 import { captureTurnModelPreparation, hasDeferredPdfAttachment, type TurnModelInvocation, type TurnModelServices, type TurnMainModelRequest, type PreparedTurnModel,
@@ -156,14 +158,16 @@ export type TurnSink = {
    * Omission keeps the kernel's current source-delivery validator.
    */
   admitOutput?: (context: ToolContext, eventKind?: QueryEvent['type']) => Promise<void>
-  /** Exact destination owner for this turn; no permission selections or receipts.
-   * Input and writer authority retain their independent guards.
-   */
+  /** Native web's exact destination owner. Input and writes are independent. */
   permissionContext?: TurnDeliveryAdmission
+  /** The original sink owns its fixed destination and admits newly accumulated
+   * evidence. Native SSE independently authorizes each physical disclosure. */
+  originalReply?: true
   /** Observational timing only; mutation of authority/evidence refuses output. */
   onOutputAuthorityTiming?: (milliseconds:number)=>void
-  /** Every engine event, in order. The `sse` sink renders them; others may observe. */
-  onEvent?: (event: QueryEvent, provenance?: QueryOutputProvenance) => void | Promise<void>
+  /** An original SSE sink acknowledges this exact delta synchronously after
+   * physically presenting it. Stop preserves the contiguous displayed prefix. */
+  onEvent?: (event: QueryEvent, provenance?: QueryOutputProvenance, acknowledgePresentedText?: () => void) => void | Promise<void>
   /** SSE display only: final text is selected, but cleanup/publication still follow. */
   onReplyTextComplete?: () => void
   /**
@@ -579,8 +583,6 @@ class AssistantTurnOwner {
         [undefined, { window: telegramHistory.window }],
       ])
       const recentSelections: RecentChannelTextWitness[] = []
-      const selectedSourceKeys = new Set<string>()
-      const sourceKey = (source: ScopeSource) => JSON.stringify([source.workspaceId, source.resourceKind, source.resourceId, source.version])
       let continuedRecentText = false
       let failure: { error: unknown; optional?: { need: 'referenced_material' | 'missing_tool'; evidence: string } } | undefined
       if (telegramHistory?.source.kind === 'native') {
@@ -650,7 +652,6 @@ class AssistantTurnOwner {
             .finally(() => telegramHistory.onReadTiming?.(performance.now() - startedAt))
           signal.throwIfAborted()
           if (selection.available) {
-            for (const source of selection.sources) selectedSourceKeys.add(sourceKey(source))
             recentSelections.push(selection.witness)
             if (recentSelections.length === 1) telegramHistory.bindSelection({
               async isCurrent() {
@@ -662,13 +663,6 @@ class AssistantTurnOwner {
                   if (!await recentChannelTextSelectionsCurrent(telegramHistory.source, witnesses, checkContinuation)) return false
                   if (witnesses.length === recentSelections.length && checkContinuation === continuedRecentText) return true
                 }
-              },
-              hasNewSources(previous, current) {
-                const earlierKeys = new Set(previous.sources?.map(sourceKey))
-                return current.sources?.some(source => {
-                  const key = sourceKey(source)
-                  return selectedSourceKeys.has(key) && !earlierKeys.has(key)
-                }) === true
               },
             })
             if (selection.nextBeforeSequence !== undefined) {
@@ -1293,10 +1287,18 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
     }
   }
   const permissions = params.sink.permissionContext
+  const originalReply = params.sink.originalReply ? {
+    sink: params.sink, kind: params.sink.kind, admit: params.sink.admitOutput, send: params.sink.onEvent,
+  } : undefined
   const assertPermissionContextBinding = (context: ToolContext) => {
+    if (originalReply && (params.sink !== originalReply.sink || params.sink.kind !== originalReply.kind
+      || (originalReply.kind !== 'sse' && originalReply.kind !== 'adapter' && originalReply.kind !== 'json') || !originalReply.admit
+      || params.sink.admitOutput !== originalReply.admit || params.sink.onEvent !== originalReply.send)) {
+      throw new AuthorityChangedError()
+    }
     if (permissions && (params.sink.kind !== 'sse'
       || params.sink.permissionContext !== permissions
-      || params.sink.admitOutput !== permissions.authorizeDelivery
+      || params.sink.admitOutput !== (originalReply ? permissions.authorizeBufferedDelivery : permissions.authorizeDelivery)
       || !ownsTurnDeliveryAdmission(permissions, context))) {
       throw Object.assign(new Error('The request permission context changed.'), { reason: 'authority_changed' as const, retrySafe: false })
     }
@@ -1318,7 +1320,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
     }
     assertIdentity()
     try {
-      if (params.sink.kind === 'adapter' && eventKind) await params.sink.admitOutput(context, eventKind)
+      if ((params.sink.kind === 'adapter' || params.sink.kind === 'json') && eventKind) await params.sink.admitOutput(context, eventKind)
       else await params.sink.admitOutput(context)
     } finally { recordOutputTiming(context,started) }
     assertIdentity()
@@ -1328,6 +1330,8 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
   // streaming sink. A Stop closes the producer mid-round, so the loop never
   // yields that round's `assistant_turn`; the owner records it at the Stop exit.
   let deliveredRoundText = ''
+  let offeredRoundLength = 0
+  let roundNumber = 0
   const result = await frame('provider_loop', async (): Promise<TurnLoopResult> => {
     if (params.budget) await params.budget()
     // Loop and sink failures propagate unchanged: the runner's own error path
@@ -1341,11 +1345,20 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       if (current.executionContext !== execution || current.scopeAccumulator !== accumulator) {
         throw Object.assign(new Error('The model context authority changed.'), { reason: 'authority_changed' as const,retrySafe: false })
       }
-      // Covered web output uses its request-owned delivery admission.
-      // The owner evaluates the complete source/recipient requirements for
-      // this physical output. Input and publication remain separate effects.
-      await assertSinkOutputAuthority(current, eventKind)
-      await assertInitialReadEvidenceCurrent(current.executionContext)
+      if (originalReply) {
+        // A retained read may enroll new evidence while its check is pending.
+        // Obtain both proofs for the same data before fencing physical output.
+        for (let attempt = 0; ; attempt++) {
+          const checkedEvidence = JSON.stringify(current.scopeAccumulator?.evidence)
+          await assertSinkOutputAuthority(current, eventKind)
+          await assertOriginalReplyInitialReadsCurrent(current.executionContext)
+          if (JSON.stringify(current.scopeAccumulator?.evidence) === checkedEvidence) break
+          if (attempt > 0) throw new AuthorityChangedError()
+        }
+      } else {
+        await assertSinkOutputAuthority(current, eventKind)
+        await assertInitialReadEvidenceCurrent(current.executionContext)
+      }
       admitted?.()
     }
     const context = { ...params.loop.context,
@@ -1389,6 +1402,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       await assertModelOutputAuthority(checked, {
         assertCurrent() {
           assertPermissionContextBinding(current)
+          if (originalReply) assertOriginalReplyInitialReadsAdmitted(current.executionContext)
           if (current.executionContext !== original.execution || current.authority !== original.authority
             || checked.executionContext !== original.execution || checked.authority !== original.authority
             || checked.scopeAccumulator !== original.accumulator
@@ -1404,10 +1418,32 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
           collector.observe(event, provenance)
           onAdmittedEvent?.(event)
           if (event.type === 'turn_complete') onProducerTerminal?.('completed')
+          if (params.sink.kind === 'sse' && originalReply && event.type === 'text_delta') {
+            const { text } = event
+            const round = roundNumber, start = offeredRoundLength
+            offeredRoundLength += text.length
+            return sink?.(event, provenance, () => {
+              if (round === roundNumber && start === deliveredRoundText.length && !params.abortController.signal.aborted) {
+                deliveredRoundText += text
+              }
+            })
+          }
           return Promise.resolve(sink?.(event, provenance)).then(() => {
+            if (params.sink.kind !== 'sse') return
+            if (originalReply) {
+              // The sink may drain pending text while handling a boundary.
+              // Ignore completions from the previous round after it finishes.
+              if (!params.abortController.signal.aborted && (event.type === 'assistant_turn'
+                || event.type === 'tool_start' || event.type === 'turn_input' || event.type === 'grounding_nudge')) {
+                roundNumber++
+                offeredRoundLength = 0
+                deliveredRoundText = ''
+              }
+              return
+            }
             if (event.type === 'text_delta') deliveredRoundText += event.text
             else if (event.type === 'assistant_turn' || event.type === 'tool_start') deliveredRoundText = ''
-            if (event.type === 'turn_complete' && params.sink.kind === 'sse'
+            if (event.type === 'turn_complete'
               && !params.abortController.signal.aborted && collector.select().kind === 'text') {
               params.sink.onReplyTextComplete?.()
             }

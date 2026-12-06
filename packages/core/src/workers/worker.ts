@@ -164,7 +164,7 @@ export type WorkerOptions = {
    * its pinned connector authority; ordinary delegated workers keep a child context. */
   preserveExecutionContext?: boolean
   /** Forward worker query loop events (tool_start, tool_result, etc.) to the caller. */
-  onEvent?: (workerId: string, event: QueryEvent) => void
+  onEvent?: (workerId: string, event: QueryEvent) => void | Promise<void>
   /** Forward each worker run's accumulated LLM usage (the terminal-once
    *  `turn_complete`) so the api layer records its COGS. Identity-carrying so
    *  open core stays billing-agnostic; the normal standalone composition wires
@@ -356,7 +356,7 @@ export function createWorkerManager(options: WorkerOptions) {
   let persistenceWorkspaceId: string | null = null
 
   type SessionWorkerConfig = {
-    onEvent?: (workerId: string, event: QueryEvent) => void
+    onEvent?: (workerId: string, event: QueryEvent) => void | Promise<void>
     researchMode: boolean
     researchModel: string | null
     researchEffort?: ResearchEffort
@@ -735,7 +735,7 @@ export function createWorkerManager(options: WorkerOptions) {
             }
             // Forward events to the SPAWNING turn's sink (snapshotted at spawn),
             // never the singleton's live options.onEvent — see capture block.
-            ownOnEvent?.(workerId, event)
+            await ownOnEvent?.(workerId, event)
           }
         } finally {
           // This is producer-observed spend, independent of output admission.
@@ -1118,7 +1118,7 @@ EMPTY — the worker ran but returned no findings. Do not treat this as a negati
      * Allows the singleton manager to forward worker events to the active SSE stream.
      */
     setOnEvent(
-      handler: ((workerId: string, event: QueryEvent) => void) | undefined,
+      handler: ((workerId: string, event: QueryEvent) => void | Promise<void>) | undefined,
       sessionId?: string,
     ) {
       if (sessionId) {

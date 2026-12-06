@@ -46,6 +46,9 @@ async function call<T>(workspaceId: string, path: string, init?: { method: strin
 
 export const fetchDepartments = (workspaceId: string) =>
   call<{ departments: DepartmentDirectoryEntry[]; homes: DepartmentHome[] }>(workspaceId, '');
+export const fetchPersonHomeDepartment = (workspaceId: string, userId: string) =>
+  call<{ departmentId: string | null; departmentName: string | null; departments: { departmentId: string; name: string }[] }>(
+    workspaceId, `/home/people/${encodeURIComponent(userId)}`);
 export const fetchDepartmentEdges = (workspaceId: string, departmentId: string) =>
   call<{ edges: DepartmentEdge[] }>(workspaceId, `/${encodeURIComponent(departmentId)}`);
 export const setDepartmentEdge = (workspaceId: string, departmentId: string, input: { principal: DepartmentPrincipal; clearance: DepartmentClearance; expiresAt?: string | null; expectedRevision?: number }) =>

@@ -15,9 +15,10 @@ export function safeReturnUrl(raw: string | null | undefined, config: PortalConf
   }
 }
 
-export function loginUrl(config: PortalConfig, next?: URL | null, error?: string): URL {
+export function loginUrl(config: PortalConfig, next?: URL | null, error?: string, selectAccount = false): URL {
   const url = new URL("/login", config.portalOrigin);
   if (next) url.searchParams.set("next", next.toString());
   if (error) url.searchParams.set("error", error);
+  if (selectAccount) url.searchParams.set("addAccount", "1");
   return url;
 }

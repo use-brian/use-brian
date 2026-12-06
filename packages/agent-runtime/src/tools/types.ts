@@ -169,6 +169,12 @@ export type ToolContext = {
   taskAuthority?: TaskAuthorityContext
   /** Team ID when the assistant is team-owned. Used by saveMemory for team scope. */
   workspaceId?: string | null
+  /** Isolated, tool-free structured reading on the active lane. The host owns
+   * model selection, per-send authority, cancellation, ledger and usage. */
+  modelRead?: {
+    readonly inputTokenLimit: number
+    run(systemPrompt: string, data: string, responseSchema: Record<string, unknown>, signal: AbortSignal): Promise<string>
+  }
   /** Immutable provider lane captured by workers spawned from this turn. */
   workerRuntime?: {
     provider: LLMProvider

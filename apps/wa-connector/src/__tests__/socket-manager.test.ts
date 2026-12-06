@@ -48,7 +48,7 @@ vi.mock('@whiskeysockets/baileys', async (importOriginal) => {
   return {
     ...actual,
     makeWASocket: vi.fn(() => makeFakeSocket()),
-    fetchLatestBaileysVersion: vi.fn().mockResolvedValue({ version: [2, 3000, 0] }),
+    fetchLatestWaWebVersion: vi.fn(),
     makeCacheableSignalKeyStore: vi.fn((keys: unknown) => keys),
     DisconnectReason: { loggedOut: 401 },
     downloadMediaMessage: vi.fn(),
@@ -65,7 +65,7 @@ vi.mock('../gcs-auth-state.js', () => ({
 
 import { createSocketManager } from '../socket-manager.js'
 import { listStoredChannels, deleteAuthState, useGCSAuthState } from '../gcs-auth-state.js'
-import { fetchLatestBaileysVersion, makeWASocket } from '@whiskeysockets/baileys'
+import { fetchLatestWaWebVersion, makeWASocket } from '@whiskeysockets/baileys'
 
 const mockListStored = vi.mocked(listStoredChannels)
 const mockDeleteAuth = vi.mocked(deleteAuthState)
@@ -167,6 +167,35 @@ describe('[COMP:wa-connector/socket-manager] connect + connection lifecycle', ()
     }
   })
 
+  it('restores a linked socket with the provider revision after its protocol version is rejected', async () => {
+    vi.useFakeTimers()
+    try {
+      const mgr = manager()
+      mockListStored.mockResolvedValue(['retained-channel'])
+      await mgr.restoreAll()
+      expect(fetchLatestWaWebVersion).not.toHaveBeenCalled()
+      const close = (statusCode: number) => fakeSockets.at(-1)!.ev.emit('connection.update', {
+        connection: 'close', lastDisconnect: { error: { output: { statusCode } } },
+      })
+      close(405)
+      // The library silently returns its bundled version when its network lookup fails.
+      vi.mocked(fetchLatestWaWebVersion).mockResolvedValueOnce({ isLatest: false, version: [2, 3000, 0], error: new Error('offline') })
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(fakeSockets).toHaveLength(1)
+      vi.mocked(fetchLatestWaWebVersion).mockResolvedValueOnce({ isLatest: true, version: [2, 3000, 7] })
+      await vi.advanceTimersByTimeAsync(3600)
+      expect(makeWASocket).toHaveBeenLastCalledWith(expect.objectContaining({ version: [2, 3000, 7] }))
+      fakeSockets.at(-1)!.ev.emit('connection.update', { connection: 'open' })
+      expect(mgr.getStatus('retained-channel')?.status).toBe('connected')
+      close(503)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(makeWASocket).toHaveBeenLastCalledWith(expect.objectContaining({ version: [2, 3000, 7] }))
+      expect(fetchLatestWaWebVersion).toHaveBeenCalledTimes(2)
+      expect(mockDeleteAuth).not.toHaveBeenCalled()
+      await mgr.disconnectAll()
+    } finally { vi.useRealTimers() }
+  })
+
   it('spends one retry budget across setup failures and pre-open close events', async () => {
     vi.useFakeTimers()
     try {
@@ -215,9 +244,9 @@ describe('[COMP:wa-connector/socket-manager] connect + connection lifecycle', ()
     try {
       const mgr = manager()
       await mgr.connect('a-1')
-      fakeSockets[0].ev.emit('connection.update', { connection: 'close' })
+      fakeSockets[0].ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { statusCode: 405 } } })
       let resumeSetup!: () => void
-      vi.mocked(fetchLatestBaileysVersion).mockImplementationOnce(async () => {
+      vi.mocked(fetchLatestWaWebVersion).mockImplementationOnce(async () => {
         await new Promise<void>(resolve => { resumeSetup = resolve })
         return { version: [2, 3000, 0], isLatest: true }
       })

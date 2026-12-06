@@ -132,6 +132,50 @@ describe('[COMP:engine/model-input-authority] every model boundary', () => {
     expect(new Set(guards).size).toBe(1)
     expect(admit).toHaveBeenCalledTimes(2)
   })
+  it('meters isolated tool model reads on the active lane and retires them with the invocation', async () => {
+    const first = provider({ tool: true }), last = provider()
+    let sends = 0
+    const value: LLMProvider = { ...first.value,
+      createSession: () => ({ send: () => ++sends === 1 ? first.send() : last.send() }),
+      async *stream(request) {
+        expect(request.model).toBe('mock-model')
+        expect(request.tools).toBeUndefined()
+        expect(request.responseFormat).toBe('json')
+        await request.assertInputAuthority?.()
+        yield { type: 'message_start', model: 'mock-model' }
+        yield { type: 'text_delta', text: '{"findings":[]}' }
+        yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 13, outputTokens: 3 } }
+      },
+    }
+    let read: ToolContext['modelRead']
+    const observe = buildTool({ name: 'observe', description: 'Read evidence', inputSchema: z.object({}),
+      isReadOnly: true, isConcurrencySafe: true, async execute(_args, current) {
+        read = current.modelRead
+        return { data: await read!.run('Read', 'Fictional batch', {}, current.abortSignal) }
+      } })
+    const events = await run(value, context(async () => {}), { tools: new Map([[observe.name, observe]]) })
+    const completed = events.find(e => e.type === 'turn_complete')
+    expect(completed).toMatchObject({ totalUsage: { inputTokens: 15, outputTokens: 5 } })
+    await expect(read!.run('Read', 'Late batch', {}, new AbortController().signal)).rejects.toThrow()
+  })
+
+  it('withdraws a tool model read before physical dispatch when source access changes', async () => {
+    const p = provider({ tool: true }), wire = vi.fn()
+    let revoked = false
+    const value: LLMProvider = { ...p.value, async *stream(request) {
+      revoked = true
+      await request.assertInputAuthority?.()
+      wire()
+      yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }
+    } }
+    const observe = buildTool({ name: 'observe', description: 'Read evidence', inputSchema: z.object({}),
+      isReadOnly: true, isConcurrencySafe: true, async execute(_args, current) {
+        return { data: await current.modelRead!.run('Read', 'Fictional batch', {}, current.abortSignal) }
+      } })
+    const ctx = context(async () => { if (revoked) throw new Error('Source access withdrawn') })
+    await expect(run(value, ctx, { tools: new Map([[observe.name, observe]]) })).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(wire).not.toHaveBeenCalled()
+  })
   it('carries the native lease to physical dispatch even without source facts', async () => {
     const p = provider(); let revoked = false
     let physicalCheck: (() => Promise<void>) | undefined

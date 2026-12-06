@@ -969,6 +969,9 @@ export const zh: Dictionary = {
     memberCount: "{people} 位成員，{assistants} 個助理",
 },
   departmentAccess: {
+    departmentRole: "部門角色",
+    memberProfile: "查看{name}的個人資料",
+    noEmail: "無可用的電子郵件地址",
     title: "部門成員",
     summary: "選擇誰可以存取此部門。新加入工作區的成員和管理員不會自動取得存取權。",
     readOnly: "只有此部門的負責人可以更改閱讀權限。",

@@ -11,6 +11,7 @@ import { useWorkspaceContext } from '@/lib/workspace-context';
 import { deploymentCapabilities } from '@/lib/edition';
 import { organizationHref, organizationSection } from '@/lib/organization-navigation';
 import { DepartmentAssistantGroups } from './department-assistant-groups';
+import { PersonHomeDepartment } from './person-home-department';
 import { OrganizationChartView } from './organization-chart';
 import { OrganizationTopbar } from './organization-topbar';
 import { OrganizationTopbarSlotProvider } from './organization-chrome';
@@ -20,7 +21,7 @@ import { WorkspaceMembersSection } from '@/components/settings-modal/workspace-s
 import { WorkspaceAccessView } from '@/components/workspace-access/workspace-access';
 
 export function OrganizationHub() {
-  const { workspaceId, me } = useWorkspaceContext();
+  const { workspaceId, me, role } = useWorkspaceContext();
   const mode=useWorkspaceAccessMode();
   const params = useSearchParams();
   const router = useRouter();
@@ -49,7 +50,10 @@ export function OrganizationHub() {
                 clearMember={() => router.push(organizationHref(workspaceId, 'people'))}
                 selectMember={id=>router.push(organizationHref(workspaceId,'people',id))}
                 managementEnabled={deploymentCapabilities().teammateManagement}
-                renderMemberAccess={member => <WorkspaceAccessView embedded hideIdentity selection={{kind:'person',id:member.userId}}/>} />}
+                renderMemberAccess={member => <div className="space-y-4">
+                  {role === 'owner' && <PersonHomeDepartment key={member.userId} personId={member.userId} />}
+                  <WorkspaceAccessView embedded hideIdentity selection={{kind:'person',id:member.userId}}/>
+                </div>} />}
         </div>
       </div>
     </OrganizationTopbarSlotProvider>

@@ -36,8 +36,8 @@ describe('[COMP:api/channel-live-authority] exact destination authority wiring',
     expect(source).toContain('if (sessionStateStore && !isolatedAudience)')
     const adapterSink = source.match(/sink: \{ kind: 'adapter',([\s\S]*?)afterLoop: async \(\) => \{([\s\S]*?)const result = await runTurnSessionStateDiff\(/)
     const outputAdmission = adapterSink?.[1] ?? ''
-    expect(outputAdmission).toContain('...(nativeTranscriptAuthority ? { admitOutput: async (_context, eventKind) => {')
-    expect(outputAdmission).toMatch(/await authority\.assertCurrent\(\)\s+return\s+}\s+await assertDeliveryAudience\(\)/)
+    expect(outputAdmission).toContain('originalReply: true, admitOutput: async (_context, eventKind) => {')
+    expect(outputAdmission).toMatch(/assertReplyBinding\(\)\s+abortController\.signal\.throwIfAborted\(\)\s+return\s+}\s+await assertDeliveryAudience\(\)/)
     const postLoop = adapterSink?.[2] ?? ''
     expect(postLoop).toMatch(/await flushBufferedTurns\([^\n]+\)\s+if \(yieldedProviderError \|\| !sessionStateStore \|\| !isIdentified \|\| isolatedAudience\) return\s+try \{/)
     expect(source.match(/runTurnSessionStateDiff\(/g)).toHaveLength(1)

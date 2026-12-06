@@ -64,6 +64,15 @@ export function departmentRoutes(store: DepartmentStore = createDepartmentStore(
       res.json({ ok: true })
     } catch (error) { fail(res, next, error) }
   })
+  router.get('/workspaces/:workspaceId/departments/home/people/:userId', async (req, res, next) => {
+    try {
+      const userId = uuid.safeParse(req.params.userId)
+      if (!userId.success) { res.status(404).json({ error: 'not_found' }); return }
+      const home = await store.personHome(req.userId!, String(req.params.workspaceId), userId.data)
+      if (!home) { res.status(404).json({ error: 'not_found' }); return }
+      res.json(home)
+    } catch (error) { fail(res, next, error) }
+  })
   router.get('/workspaces/:workspaceId/departments/:departmentId', async (req, res, next) => {
     try {
       const id = await department(req, res); if (!id) return
