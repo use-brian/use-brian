@@ -1,13 +1,14 @@
 import { NextResponse } from "next/server";
 import { backendUrl } from "@/lib/backend";
 import { portalConfig } from "@/lib/config";
-import { installSession, parseLastCookie, type AuthData } from "@/lib/cookies";
+import { installSession, type AuthData } from "@/lib/cookies";
 import { loginUrl } from "@/lib/origins";
 import { discoverOidc, exchangeOidcCode, verifyOidcIdentity } from "@/lib/oidc";
 import {
+  clearOidcTransaction,
   equalState,
-  OIDC_TRANSACTION_COOKIE,
-  parseOidcTransaction,
+  oidcReturnUrl,
+  readOidcTransaction,
 } from "@/lib/oidc-transaction";
 import { sessionRedirect } from "@/lib/session";
 
@@ -18,24 +19,19 @@ export const runtime = "nodejs";
 // value only to keep it within ordinary URL limits.
 const MAX_AUTHORIZATION_CODE_LENGTH = 8192;
 
-function clearTransaction(response: NextResponse): NextResponse {
-  response.cookies.set({ name: OIDC_TRANSACTION_COOKIE, value: "", path: "/", maxAge: 0 });
-  return response;
-}
-
 export async function GET(request: Request) {
   const config = portalConfig();
   if (!config.oidcEnabled || !config.oidc) {
-    return NextResponse.json({ error: "oidc_signin_unavailable" }, { status: 404 });
+    return clearOidcTransaction(NextResponse.json({ error: "oidc_signin_unavailable" }, { status: 404 }));
   }
   const requestUrl = new URL(request.url);
-  const rawTransaction = parseLastCookie(request.headers.get("cookie") ?? "", OIDC_TRANSACTION_COOKIE);
-  const transaction = parseOidcTransaction(rawTransaction, config.oidc.bridgeSecret);
-  const fail = (error: string) => clearTransaction(NextResponse.redirect(
-    loginUrl(config, transaction?.next ? new URL(transaction.next) : null, error, transaction?.selectAccount),
+  const transaction = readOidcTransaction(request.headers.get("cookie") ?? "", config.oidc.bridgeSecret);
+  const { next: continuation } = oidcReturnUrl(transaction?.next, config);
+  const fail = (error: string) => clearOidcTransaction(NextResponse.redirect(
+    loginUrl(config, continuation, error, transaction?.selectAccount),
   ));
   const state = requestUrl.searchParams.get("state");
-  if (!transaction || !state || !equalState(state, transaction.state)) return fail("oidc_failed");
+  if (!transaction || (transaction.next && !continuation) || !state || !equalState(state, transaction.state)) return fail("oidc_failed");
   if (requestUrl.searchParams.has("error")) return fail("oidc_failed");
   const code = requestUrl.searchParams.get("code");
   if (!code || code.length > MAX_AUTHORIZATION_CODE_LENGTH) return fail("oidc_failed");
@@ -48,7 +44,6 @@ export async function GET(request: Request) {
     stage = "id_token_verification";
     const identity = await verifyOidcIdentity(idToken, metadata, config, transaction.nonce);
     stage = "brian_session_bridge";
-    const continuation = transaction.next ? new URL(transaction.next) : null;
     const applicationRequest = continuation?.origin === config.appOrigin &&
       continuation.pathname === "/oauth/authorize" && continuation.searchParams.has("application")
       ? continuation.searchParams.get("req") : null;
@@ -64,8 +59,8 @@ export async function GET(request: Request) {
     if (backend.status === 403) return fail("enrollment_required");
     if (!backend.ok) return fail("oidc_failed");
     const data = await backend.json() as AuthData;
-    data.nextPath = transaction.next;
-    const response = clearTransaction(NextResponse.redirect(sessionRedirect(data)));
+    data.nextPath = continuation?.href;
+    const response = clearOidcTransaction(NextResponse.redirect(sessionRedirect(data)));
     installSession(response, data);
     return response;
   } catch (error) {
