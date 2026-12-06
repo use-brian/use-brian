@@ -9,15 +9,15 @@
 // origin erasure journal with every trigger enabled, authenticates again and
 // leaves activation withheld until a real receiving proof is admitted.
 import {createHash,randomBytes} from 'node:crypto'
-import {createReadStream,createWriteStream} from 'node:fs'
+import {createReadStream,createWriteStream,existsSync} from 'node:fs'
 import {mkdir,mkdtemp,readFile,readdir,rm,writeFile} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
-import {join} from 'node:path'
+import {join,resolve} from 'node:path'
 import {createInterface} from 'node:readline'
 import {fileURLToPath} from 'node:url'
 import {once} from 'node:events'
+import {restoreLegacyMigrations} from '../restore-legacy-migrations.mjs'
 import {sealFile,unsealFile,sealJson,unsealJson,newDirectory,atomicJson,digestFile} from '../../../../scripts/operations/recovery-common.mjs'
-import {authenticateConversationInstallation as authenticateRestoredHead,hasInstallationRelease,releaseAuthentication} from './installation-release.mjs'
 import {executableRegistryProofSql,compareExecutableRegistryRosters} from './executable-record.mjs'
 import {portableLegacyConversionPredicate,portableLegacyConversionTables,portableOwnerPolicies,restoreStrippedFields} from './portable-restore-seals.mjs'
 
@@ -43,7 +43,8 @@ export class PortableRestoreRefusal extends Error{
 }
 const refusal=(code,detail)=>new PortableRestoreRefusal(code,detail)
 
-function reviewedReleaseAuthentication(head,sourceRoot){
+async function reviewedReleaseAuthentication(head,sourceRoot){
+ const {hasInstallationRelease,releaseAuthentication}=await import('./installation-release.mjs')
  if(!hasInstallationRelease(head))throw refusal('portable_restore_unreviewed_installation_release',head)
  return releaseAuthentication(head,sourceRoot)
 }
@@ -68,8 +69,13 @@ export async function loadPortableRoster(path=here+'portable-restore-roster.json
 
 /** Shipped migration file set: the trusted head the target must be at. */
 export async function shippedMigrationSet({sourceRoot=defaultSourceRoot,migrationDirs=[]}={}){
+ const directory=join(sourceRoot,'migrations'),archive=join(sourceRoot,'scripts/legacy-migrations')
+ // Historical proof snapshots may intentionally contain only a raw SQL prefix.
+ if(resolve(sourceRoot)===resolve(defaultSourceRoot)||existsSync(archive)||existsSync(join(sourceRoot,'scripts/restore-legacy-migrations.mjs'))){
+  restoreLegacyMigrations(directory,archive)
+ }
  const names=[]
- for(const dir of [join(sourceRoot,'migrations'),...migrationDirs])for(const name of await readdir(dir))if(name.endsWith('.sql'))names.push(name)
+ for(const dir of [directory,...migrationDirs])for(const name of await readdir(dir))if(name.endsWith('.sql'))names.push(name)
  if(new Set(names).size!==names.length)throw refusal('portable_restore_shipped_migrations_duplicate')
  return names.sort()
 }
@@ -373,7 +379,8 @@ export async function exportPortableBrain({ownerClient:client,destination,key,so
  if(!Buffer.isBuffer(key)||key.length!==32)throw refusal('portable_restore_key_required')
  await requireSourceOwner(client,sourceProfile)
  const roster=reviewedRoster??await loadPortableRoster(),shipped=await releaseSet({sourceRoot,migrationDirs,releaseThrough})
- const installation=await (authenticate??reviewedReleaseAuthentication(shipped.at(-1),sourceRoot))(client)
+ const verifyInstallation=authenticate??await reviewedReleaseAuthentication(shipped.at(-1),sourceRoot)
+ const installation=await verifyInstallation(client)
  const directory=await newDirectory(destination),work=await mkdtemp(join(tmpdir(),'portable-export-'))
  await mkdir(join(directory,'tables'),{mode:0o700})
  try{
@@ -573,7 +580,7 @@ export async function importPortableBrain({ownerClient:client,archiveDirectory,k
   if(JSON.stringify(targetLedger)!==JSON.stringify(shipped))throw refusal('portable_restore_target_not_at_shipped_head')
   if(!await compatibleLedger(manifest.ledger,shipped,sourceRoot))throw refusal('portable_restore_source_release_mismatch')
   // 3. Authenticate the installation against shipped source, not archive state.
-  const verifyInstallation=authenticate??reviewedReleaseAuthentication(shipped.at(-1),sourceRoot)
+  const verifyInstallation=authenticate??await reviewedReleaseAuthentication(shipped.at(-1),sourceRoot)
   const firstAuthentication=await verifyInstallation(client)
   if(firstAuthentication.sourceDefinitionDigest!==manifest.installation.sourceDefinitionDigest||firstAuthentication.functions!==manifest.installation.functions)
    throw refusal('portable_restore_installation_identity_mismatch')
@@ -848,12 +855,13 @@ async function replayErasureOriginMode(client,checkpoint,roster){
  * Activation gate. A restored installation is admitted only with a passing
  * receiving proof bound to the exact import receipt and a fresh authentication.
  */
-export async function admitRestoredInstallation({ownerClient:client,importReceipt,receivingProof,forwardMigration,authenticate=authenticateRestoredHead}){
+export async function admitRestoredInstallation({ownerClient:client,importReceipt,receivingProof,forwardMigration,authenticate}){
  if(importReceipt?.status!=='imported'||importReceipt.activation!=='withheld')throw refusal('portable_restore_activation_withheld','import receipt')
  const {receiptSha256,...unsigned}=importReceipt
  if(sha(JSON.stringify(unsigned))!==receiptSha256)throw refusal('portable_restore_activation_withheld','import receipt digest')
  if(receivingProof?.importReceiptSha256!==receiptSha256||receivingProof.status!=='passed'||!Array.isArray(receivingProof.checks)
   ||!receivingProof.checks.length||receivingProof.checks.some(check=>check.passed!==true))throw refusal('portable_restore_activation_withheld','receiving proof')
+ authenticate??=(await import('./installation-release.mjs')).authenticateConversationInstallation
  if(forwardMigration!==undefined){
   // A release-cohort import admitted after the shipped forward migrations: the
   // proof, the forward receipt and the current head authentication must agree.

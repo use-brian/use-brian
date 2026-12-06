@@ -34,6 +34,8 @@ COPY packages/office-renderer/src ./packages/office-renderer/src
 COPY packages/core/src ./packages/core/src
 COPY packages/channels/src ./packages/channels/src
 COPY packages/api/src ./packages/api/src
+COPY packages/api/migrations ./packages/api/migrations
+COPY packages/api/scripts ./packages/api/scripts
 COPY packages/browser-control/src ./packages/browser-control/src
 COPY packages/brian-app/src ./packages/brian-app/src
 COPY packages/doc-model/src ./packages/doc-model/src
@@ -86,8 +88,8 @@ COPY --from=build /app/packages/api/dist ./packages/api/dist
 COPY --from=build /app/packages/brian-app/dist ./packages/brian-app/dist
 COPY --from=build /app/packages/doc-model/dist ./packages/doc-model/dist
 COPY --from=build /app/apps/api/dist ./apps/api/dist
-COPY packages/api/scripts ./packages/api/scripts
-COPY packages/api/migrations ./packages/api/migrations
+COPY --from=build /app/packages/api/scripts ./packages/api/scripts
+COPY --from=build /app/packages/api/migrations ./packages/api/migrations
 # The standalone migration CLI resolves the same helper paths as a source checkout.
 RUN --network=none cd packages/api \
     && mkdir -p src \

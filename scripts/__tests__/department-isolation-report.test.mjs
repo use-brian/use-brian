@@ -93,6 +93,7 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
       ['packages/api/migrations/000.sql', 'edited migration'], ['packages/api/migrations/001.sql', 'new migration'],
       ['scripts/rig-admin-role.sql', 'different role setup'], ['packages/api/src/migrations/execution-sql.ts', 'different adapter'],
       ['packages/api/scripts/migrate.ts', 'different installer'], ['bin/postgres', 'different server'],
+      ['packages/api/scripts/legacy-migrations/manifest.txt', 'different frozen migration set'],
       ['bin/extension/vector--1.sql', 'different extension SQL'], ['pnpm-lock.yaml', 'new dependencies'],
     ]) {
       const previous = key()

@@ -33,6 +33,7 @@ import { canonicalProfile, startManagedPostgres, type ManagedAdmissionUrls, type
 import { discardManagedTransferWork, finalizeManagedTransfer, prepareManagedTransfer, readTransferKey, transferRefusal, treeDigest, type ManagedTransferPlan } from '../src/db/managed-postgres/transfer.js'
 import type { ManagedQueryable } from '../src/db/managed-postgres/types.js'
 import { runMigrations } from './migrate.js'
+import { restoreLegacyMigrations } from './restore-legacy-migrations.mjs'
 
 /** Non-secret receipt of the last source-compiled installation authentication. */
 type InstallationReceipt = { format: number; sourceDefinitionDigest: string; functions: number; localContractDigest: string }
@@ -93,6 +94,8 @@ async function main() {
   const release = managedPostgresRelease()
   if (!release) throw Object.assign(new Error(`Managed PostgreSQL is not qualified on ${process.platform}-${process.arch}`), { code: 'MANAGED_POSTGRES_UNSUPPORTED_PLATFORM' })
   const artifact = await resolveManagedPostgresArtifact(config.artifactDirectory, release.manifestSha256)
+  // The release verifier reads frozen SQL when its compiler modules load.
+  restoreLegacyMigrations()
   const roles = (await import(new URL('../../../scripts/crm/runtime-role.mjs', import.meta.url).href)) as {
     prepareRuntimeRole: (client: ManagedQueryable) => Promise<void>
     activateRuntimeRole: (client: ManagedQueryable, options: { password: string }) => Promise<void>

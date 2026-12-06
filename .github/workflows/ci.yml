@@ -226,6 +226,7 @@ jobs:
         run: >-
           node --test
           scripts/__tests__/api-build-config.test.mjs
+          scripts/__tests__/legacy-migration-archive.test.mjs
           scripts/__tests__/test-evidence.test.mjs
           scripts/__tests__/department-isolation-report.test.mjs
           scripts/__tests__/ci-scope.test.mjs

@@ -1,5 +1,6 @@
 /** Reviewed portable-restore roster and pre-database archive refusals. [COMP:api/portable-restore] */
-import {mkdtemp,mkdir,readFile,rm,writeFile} from 'node:fs/promises'
+import {cp,mkdtemp,mkdir,readFile,rm,symlink,writeFile} from 'node:fs/promises'
+import {execFileSync} from 'node:child_process'
 import {randomBytes,createHash} from 'node:crypto'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -377,6 +378,28 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   // The builder refuses an inventory reviewed against a different ledger length.
   const chain=(entries:number)=>({async query(sql:string){return{rows:sql.includes('_migrations')?Array.from({length:entries},(_,index)=>({name:String(index).padStart(4,'0')+'.sql'})):[]}}})
   await expect(builder.buildRoster(chain(758),{format:1,tables:[],ledgerCount:759})).rejects.toThrow('portable_roster_ledger_drift')
+ })
+ it('discovers archived migrations before transfer and preserves raw historical prefix snapshots',async()=>{
+  const checkout=await mkdtemp(join(tmpdir(),'portable-archive-discovery-'));scratch.push(checkout)
+  const sourceRoot=join(checkout,'packages/api')
+  const migrations=join(sourceRoot,'migrations'),head='8372_fixture.sql'
+  await mkdir(migrations,{recursive:true})
+  await writeFile(join(migrations,head),'SELECT 1;')
+  expect(await restore.shippedMigrationSet({sourceRoot})).toEqual([head])
+  const archive=join(sourceRoot,'scripts/legacy-migrations')
+  await cp(new URL('../legacy-migrations/',directory),archive,{recursive:true})
+  const names=(await readFile(join(archive,'manifest.txt'),'utf8')).trimEnd().split('\n').map(row=>row.split(' ')[2])
+  // Import in a cold process: the release compiler used to read archived SQL
+  // during ESM initialization, before discovery could restore it.
+  await cp(directory,join(sourceRoot,'scripts/conversation-store'),{recursive:true})
+  await cp(new URL('../restore-legacy-migrations.mjs',directory),join(sourceRoot,'scripts/restore-legacy-migrations.mjs'))
+  await symlink(new URL('../../../../scripts/',directory),join(checkout,'scripts'),'junction')
+  const output=execFileSync(process.execPath,['--input-type=module','-e',
+   "import {shippedMigrationSet} from './scripts/conversation-store/portable-restore.mjs'; console.log(JSON.stringify(await shippedMigrationSet()))"],
+   {cwd:sourceRoot,encoding:'utf8',env:{PATH:''}})
+  expect(JSON.parse(output)).toEqual([...names,head].sort())
+  const embedded=await import(new URL('pglite-portable-source.mjs',directory).href)
+  expect(await embedded.cohortMigrationSet({sourceRoot})).toEqual(names.filter(name=>name<=embedded.embeddedTransferCohort.through))
  })
  it('names every trigger class, keeps validators firing and leaves the reference graph acyclic',async()=>{
   const roster=await restore.loadPortableRoster()
