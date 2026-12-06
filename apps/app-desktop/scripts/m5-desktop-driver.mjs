@@ -41,9 +41,13 @@ export async function launchApp(log = []) {
 
 /** Window inventory from the main process (title, URL, visibility). */
 export async function windows(app) {
-  return app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => ({
-    id: w.id, title: w.getTitle(), url: w.webContents.getURL(), visible: w.isVisible(), destroyed: w.isDestroyed(),
-  }))).then((list) => list.map((w) => ({ ...w, url: shortUrl(w.url) })))
+  return app.evaluate(({ BaseWindow }) => BaseWindow.getAllWindows().map((w) => {
+    const contents = w.webContents ?? w.contentView.webContents
+    return {
+      id: w.id, title: w.getTitle(), url: contents && !contents.isDestroyed() ? contents.getURL() : '',
+      visible: w.isVisible(), destroyed: w.isDestroyed(),
+    }
+  })).then((list) => list.map((w) => ({ ...w, url: shortUrl(w.url) })))
 }
 /** Bundled renderer URLs carry the whole public config in the query; keep the route and entry state. */
 export function shortUrl(raw) {

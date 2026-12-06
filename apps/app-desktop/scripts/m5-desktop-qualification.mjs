@@ -113,12 +113,13 @@ async function abortOnModal(label) {
  * opens a chat window only if the previous identity's context survived sign-out.
  */
 async function armSignOutProbe(app) {
-  return app.evaluate(({ BrowserWindow, ipcMain, app: shell }) => {
+  return app.evaluate(({ BaseWindow, ipcMain, app: shell }) => {
     const ev = globalThis.__dq = []
     const push = (e) => ev.push({ t: Date.now(), ...e })
-    const urlOf = (w) => { try { return w.webContents.getURL() } catch { return '' } }
+    const contentsOf = (w) => w.webContents ?? w.contentView.webContents
+    const urlOf = (w) => { try { return contentsOf(w).getURL() } catch { return '' } }
     const short = (u) => u.replace(/\?.*?(#|$)/, '?…$1').slice(-80)
-    const all = BrowserWindow.getAllWindows()
+    const all = BaseWindow.getAllWindows()
     const chat = all.find((w) => /#\/desktop\/chat\//.test(urlOf(w)))
     const pet = all.find((w) => /brian-pet\.html/.test(urlOf(w)))
     const main = all.find((w) => w !== chat && w !== pet && /renderer\/index\.html/.test(urlOf(w)))
@@ -131,7 +132,7 @@ async function armSignOutProbe(app) {
       pet.webContents.executeJavaScript("document.getElementById('message-brian')?.click()").catch(() => {})
     }
     if (main) {
-      const wc = main.webContents
+      const wc = contentsOf(main)
       const send = wc.send.bind(wc)
       wc.send = (ch, ...a) => {
         push({ ev: 'main-ipc', ch, arg: typeof a[0] === 'string' ? a[0] : undefined })
@@ -150,7 +151,7 @@ async function armSignOutProbe(app) {
       })
     }
     ipcMain.on('Use Brian:set-companion-context', (e, ws) => {
-      if (main && !main.isDestroyed() && e.sender.id === main.webContents.id) { push({ ev: 'context', ws }); stop('context') }
+      if (main && !main.isDestroyed() && e.sender === contentsOf(main)) { push({ ev: 'context', ws }); stop('context') }
     })
     shell.on('browser-window-created', (_e, w) => {
       push({ ev: 'window-created', id: w.id })
@@ -210,18 +211,19 @@ async function openOrReuseChat(app) {
  * the Nearby window from the route context while the full context is still on its way.
  */
 async function armBootClickProbe(app) {
-  return app.evaluate(({ BrowserWindow, ipcMain, app: shell }) => {
+  return app.evaluate(({ BaseWindow, ipcMain, app: shell }) => {
     const ev = globalThis.__boot = []
     const push = (e) => ev.push({ t: Date.now(), ...e })
-    const urlOf = (w) => { try { return w.webContents.getURL() } catch { return '' } }
+    const contentsOf = (w) => w.webContents ?? w.contentView.webContents
+    const urlOf = (w) => { try { return contentsOf(w).getURL() } catch { return '' } }
     const short = (u) => u.replace(/\?.*?(#|$)/, '?…$1').slice(-90)
-    const all = BrowserWindow.getAllWindows()
+    const all = BaseWindow.getAllWindows()
     const pet = all.find((w) => /brian-pet\.html/.test(urlOf(w)))
     const main = all.find((w) => w !== pet && /renderer\/index\.html/.test(urlOf(w)) && !/#\/desktop\/chat\//.test(urlOf(w)))
     let cleared = false, probing = false, timer = null
     const stop = (why) => { if (!probing) return; probing = false; clearInterval(timer); push({ ev: 'probe-stop', why }) }
     const click = () => { if (pet && !pet.isDestroyed()) { push({ ev: 'pet-click' }); pet.webContents.executeJavaScript("document.getElementById('message-brian')?.click()").catch(() => {}) } }
-    const wc = main.webContents
+    const wc = contentsOf(main)
     const send = wc.send.bind(wc)
     wc.send = (ch, ...a) => { if (ch === 'Use Brian:session-cleared') { cleared = true; push({ ev: 'session-cleared' }) } return send(ch, ...a) }
     wc.on('did-navigate-in-page', (_e, url, isMain) => {

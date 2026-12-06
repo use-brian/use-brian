@@ -16,7 +16,7 @@
  * (ensureBundledLocalSession) performs sign-in.
  * Env: M5_DESKTOP_PROFILE, M5_DESKTOP_APP_URL, M5_DESKTOP_API_URL.
  */
-import { app, dialog, globalShortcut, session } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, session } from 'electron';
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -46,13 +46,24 @@ for (const name of ['showErrorBox', 'showMessageBox', 'showMessageBoxSync']) {
   };
 }
 
-// Window lifecycle trace for the identity-change journeys (observation only).
-app.on('browser-window-created', (_e, w) => {
-  const id = w.id;
-  const tag = () => { try { return w.webContents.getURL().replace(/\?.*?(#|$)/, '?…$1').slice(-70); } catch { return ''; } };
-  w.on('close', () => console.log(`[m5-window] close ${id} ${tag()} t=${Date.now()}`));
-  w.on('closed', () => console.log(`[m5-window] closed ${id} t=${Date.now()}`));
-  w.webContents.on('will-prevent-unload', () => console.log(`[m5-window] will-prevent-unload ${id} t=${Date.now()}`));
+// The account frame can host several successive views. Trace each view's
+// unload guard and each native window's close exactly once.
+const observedWindows = new WeakSet();
+app.on('web-contents-created', (_event, contents) => {
+  contents.once('did-start-navigation', () => {
+    const win = BrowserWindow.fromWebContents(contents);
+    if (!win || (win.webContents ?? win.contentView.webContents) !== contents) return;
+    const id = win.id;
+    contents.on('will-prevent-unload', () => console.log(`[m5-window] will-prevent-unload ${id} t=${Date.now()}`));
+    if (observedWindows.has(win)) return;
+    observedWindows.add(win);
+    win.on('close', () => {
+      const current = win.webContents ?? win.contentView.webContents;
+      const tag = current && !current.isDestroyed() ? current.getURL().replace(/\?.*?(#|$)/, '?…$1').slice(-70) : '';
+      console.log(`[m5-window] close ${id} ${tag} t=${Date.now()}`);
+    });
+    win.on('closed', () => console.log(`[m5-window] closed ${id} t=${Date.now()}`));
+  });
 });
 
 const loopback = (raw) => {

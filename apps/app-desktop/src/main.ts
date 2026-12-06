@@ -37,6 +37,8 @@ import {
   systemPreferences,
   net,
   BrowserWindow,
+  BaseWindow,
+  WebContentsView,
   Tray,
   Menu,
   Notification,
@@ -338,7 +340,15 @@ const ACCOUNT_STORE_COOKIE_NAMES = ["accounts_store", "accounts_dir"] as const;
 /** Outcome of a multi-account switch, surfaced to the renderer's inline error. */
 type SwitchResult = { ok: true } | { ok: false; error: "switch" | "reauth" };
 
-let mainWindow: BrowserWindow | null = null;
+type MainAccountView = {
+  host: BaseWindow;
+  webContents: Electron.WebContents;
+  isDestroyed: () => boolean;
+};
+type AppPage = MainAccountView | BrowserWindow;
+const nativeWindow = (page: AppPage): BaseWindow => "host" in page ? page.host : page;
+
+let mainWindow: MainAccountView | null = null;
 let tray: Tray | null = null;
 let brianPetWindow: BrowserWindow | null = null;
 let desktopChatWindow: BrowserWindow | null = null;
@@ -735,8 +745,8 @@ const DESKTOP_CHROME_SAFETY_CSS = `
   }
 `;
 
-function createWindow(initialLoad: { useBrian?: boolean; route?: string; linkRequestId?: string } = {}): BrowserWindow {
-  const win = new BrowserWindow({
+function createAccountFrame(): BaseWindow {
+  const host = new BaseWindow({
     width: 1280,
     height: 860,
     minWidth: 720,
@@ -761,6 +771,32 @@ function createWindow(initialLoad: { useBrian?: boolean; route?: string; linkReq
     // A remote page can stall before ready-to-show, which otherwise leaves the
     // tray process alive with no window for the user to recover.
     show: true,
+  });
+  host.on("focus", () => {
+    checkForUpdatesOnOpen();
+    const page = mainWindow;
+    if (page?.host === host && !page.isDestroyed() && !embeddedBrowser.isDockedFocused()) page.webContents.focus();
+  });
+  host.on("close", (event) => {
+    const page = mainWindow;
+    if (page?.host !== host || page.isDestroyed()) return;
+    event.preventDefault();
+    void retireAccountView(page).then((closed) => { if (closed && !host.isDestroyed()) host.close(); });
+  });
+  host.on("closed", () => {
+    const page = mainWindow;
+    if (page?.host !== host) return;
+    mainWindow = null;
+    if (!page.webContents.isDestroyed()) page.webContents.close();
+    embeddedBrowser.dispose();
+    destroyRecorderOverlay();
+  });
+  return host;
+}
+
+/** Each account gets an independent renderer inside the existing native frame. */
+function createWindow(initialLoad: { useBrian?: boolean; route?: string; linkRequestId?: string } = {}, host = createAccountFrame()): MainAccountView {
+  const view = new WebContentsView({
     webPreferences: {
       preload: PRELOAD_PATH,
       session: targetSession(),
@@ -776,21 +812,13 @@ function createWindow(initialLoad: { useBrian?: boolean; route?: string; linkReq
       ],
     },
   });
-
-  win.once("ready-to-show", () => {
-    win.show();
-    win.webContents.focus();
-  });
-
-  // Whenever the OS makes the window key again — the user returns to the app
-  // after the browser sign-in hop, cmd-tabs back, or clicks the dock icon —
-  // re-assert input focus on the web view. A window can be key while its web
-  // contents are not first responder, which reads as "the page won't accept
-  // clicks" (the post-login symptom). This is the durable counterpart to the
-  // explicit focusWindow() calls. See focusWindow.
-  win.on("focus", () => {
-    // A docked website or its address bar is a legitimate focus target too.
-    if (!win.webContents.isDestroyed() && !embeddedBrowser.isDockedFocused()) win.webContents.focus();
+  host.setContentView(view);
+  host.setTitle(app.name);
+  const contents = view.webContents;
+  const win: MainAccountView = { host, webContents: contents, isDestroyed: () => host.isDestroyed() || contents.isDestroyed() };
+  const rendererId = contents.id;
+  contents.once("dom-ready", () => {
+    if (!win.isDestroyed() && host.isFocused() && !embeddedBrowser.isDockedFocused()) contents.focus();
   });
 
   // Re-apply the chrome safety net (see DESKTOP_CHROME_SAFETY_CSS) on every
@@ -806,18 +834,19 @@ function createWindow(initialLoad: { useBrian?: boolean; route?: string; linkReq
   win.webContents.on("did-start-navigation", (_event, _url, isInPlace, isMainFrame) => {
     if (isMainFrame && !isInPlace) { accountDialogRenderers.delete(win.webContents.id); sessionGuardRenderers.delete(win.webContents.id); }
   });
-  win.webContents.once("destroyed", () => { accountDialogRenderers.delete(win.webContents.id); sessionGuardRenderers.delete(win.webContents.id); });
+  contents.once("destroyed", () => {
+    accountDialogRenderers.delete(rendererId);
+    sessionGuardRenderers.delete(rendererId);
+    if (!changingTarget && mainWindow === win && !host.isDestroyed()) host.close();
+  });
   win.webContents.on("did-navigate", () => rememberWorkspace(win));
   win.webContents.on("did-navigate-in-page", () => rememberWorkspace(win));
 
-  // §2.3 visible target indicator: a local target suffixes every page title so
-  // the two brains can never be mistaken for each other. Cloud keeps titles
-  // untouched (no handler installed).
+  // The native frame has its own title, independent of the account document.
+  contents.on("page-title-updated", (_event, title) => {
+    if (!win.isDestroyed()) host.setTitle(targetWindowTitle(title, { kind: cfg.target, label: cfg.targetLabel }));
+  });
   if (cfg.target === "local") {
-    win.webContents.on("page-title-updated", (event, title) => {
-      event.preventDefault();
-      win.setTitle(targetWindowTitle(title, { kind: cfg.target, label: cfg.targetLabel }));
-    });
     // A hosted-edition brain 404s the local-owner mint (the trigger route only
     // mounts local+oss) — a 404 page isn't a load failure, so did-fail-load
     // never fires. Catch it here and explain, instead of stranding the user on
@@ -861,7 +890,7 @@ function createWindow(initialLoad: { useBrian?: boolean; route?: string; linkReq
         case "ignore":
           return;
         case "show-window":
-          win.show();
+          host.show();
           return;
         case "offline-retry":
           showOffline(win);
@@ -883,17 +912,6 @@ function createWindow(initialLoad: { useBrian?: boolean; route?: string; linkReq
   } else {
     void loadApp(win, initialLoad);
   }
-  win.on("closed", () => {
-    if (mainWindow === win) {
-      mainWindow = null;
-      // Also cancel consent/pairing before a host exists; never reopen a window
-      // from a late relay ready after the user closed the app window.
-      embeddedBrowser.dispose();
-    }
-    // The capture lives in this window's renderer — with it gone the overlay
-    // has nothing to mirror or control.
-    destroyRecorderOverlay();
-  });
   return win;
 }
 
@@ -905,7 +923,7 @@ const BRIAN_PET_GUTTER = 18;
 const DESKTOP_CHAT_WIDTH = 436;
 const DESKTOP_CHAT_HEIGHT = 640;
 
-function isAppPage(win: BrowserWindow): boolean {
+function isAppPage(win: AppPage): boolean {
   try {
     const current = new URL(win.webContents.getURL());
     if (current.origin === cfg.appOrigin) return true;
@@ -916,7 +934,7 @@ function isAppPage(win: BrowserWindow): boolean {
   }
 }
 
-function rememberWorkspace(win: BrowserWindow): void {
+function rememberWorkspace(win: AppPage): void {
   if (win.isDestroyed() || !isAppPage(win)) return;
   try {
     const current = new URL(win.webContents.getURL());
@@ -931,7 +949,7 @@ function rememberWorkspace(win: BrowserWindow): void {
   }
 }
 
-function notifyUseBrian(win: BrowserWindow): void {
+function notifyUseBrian(win: AppPage): void {
   if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
     win.webContents.send("Use Brian:use-brian");
   }
@@ -1069,7 +1087,7 @@ function messageBrian(opts: { forceOpen?: boolean; useBrian?: boolean } = {}): v
  * True when the window already shows `route`. A fragment-only `loadFile`
  * navigates within the document, yet Electron rejects it with ERR_FAILED.
  */
-function windowShowsRoute(win: BrowserWindow, route: string): boolean {
+function windowShowsRoute(win: AppPage, route: string): boolean {
   try {
     const current = new URL(win.webContents.getURL());
     return current.hash.slice(1) === route || current.pathname + current.search === route;
@@ -1083,7 +1101,7 @@ function windowShowsRoute(win: BrowserWindow, route: string): boolean {
  * load before the in-page navigation commits, so a rejected reload waits briefly
  * for that navigation before it counts as failed.
  */
-function windowLandsOnRoute(win: BrowserWindow, route: string, timeoutMs = 1000): Promise<boolean> {
+function windowLandsOnRoute(win: AppPage, route: string, timeoutMs = 1000): Promise<boolean> {
   if (win.isDestroyed()) return Promise.resolve(false);
   if (windowShowsRoute(win, route)) return Promise.resolve(true);
   const contents = win.webContents;
@@ -1213,6 +1231,24 @@ function closeHonoringUnload(win: BrowserWindow): Promise<boolean> {
     win.close();
     if (win.isDestroyed()) settle(true);
   });
+}
+
+/** Join a simultaneous switch, window close or quit at the same real unload guard. */
+const retiringViews = new WeakMap<Electron.WebContents, Promise<boolean>>();
+function retireAccountView(page: MainAccountView): Promise<boolean> {
+  const contents = page.webContents;
+  if (contents.isDestroyed()) return Promise.resolve(true);
+  const pending = retiringViews.get(contents);
+  if (pending) return pending;
+  const retiring = new Promise<boolean>((resolve) => {
+    const closed = () => { contents.removeListener("will-prevent-unload", veto); resolve(true); };
+    const veto = () => { contents.removeListener("destroyed", closed); resolve(false); };
+    contents.once("destroyed", closed);
+    contents.once("will-prevent-unload", veto);
+    contents.close({ waitForBeforeUnload: true });
+  }).finally(() => retiringViews.delete(contents));
+  retiringViews.set(contents, retiring);
+  return retiring;
 }
 
 /**
@@ -1582,7 +1618,7 @@ async function recoverAppGatewayRedirect(redirectUrl: string): Promise<void> {
 }
 
 /** Catch a gateway that replaces the app document with a 200/401/403 login page. */
-async function detectLoadedGatewayChallenge(win: BrowserWindow): Promise<void> {
+async function detectLoadedGatewayChallenge(win: AppPage): Promise<void> {
   return targetOperations.run(async () => {
     if (win.isDestroyed()) return;
     try {
@@ -1679,7 +1715,7 @@ function stopRetryWatchers(): void {
  * not that our origin is reachable — that's fine, a still-failing load just
  * re-shows the offline landing.
  */
-async function retryLoad(win: BrowserWindow): Promise<void> {
+async function retryLoad(win: AppPage): Promise<void> {
   return targetOperations.run(async () => {
     stopRetryWatchers();
     await loadApp(win);
@@ -1691,7 +1727,7 @@ async function retryLoad(win: BrowserWindow): Promise<void> {
  * Show the offline landing and start polling for the network to return. Keeps
  * the session intact — only a real sign-out (`promptSignIn`) clears the user.
  */
-function showOffline(win: BrowserWindow): void {
+function showOffline(win: AppPage): void {
   void win.webContents.loadFile(OFFLINE_PAGE).then(() => focusWindow(win));
   stopRetryWatchers();
   offlineRetryTimer = setInterval(() => {
@@ -1912,7 +1948,7 @@ async function validateLocalTarget(
   });
 }
 
-/** Replace only the account window, after old-target operations have settled. */
+/** Replace the account view after old-target operations have settled. */
 async function activateTarget(
   kind: TargetKind,
   appUrl?: string,
@@ -1926,18 +1962,17 @@ async function activateTarget(
   if (cfg.envTargetOverride || changingTarget || recorderOverlay) return false;
   changingTarget = true;
   embeddedBrowser.dispose();
+  const oldWindow = mainWindow;
+  const host = oldWindow?.host;
   try {
     cancelSignIn();
     closeConnectorServer();
     if (!(await targetOperations.idle())) return false;
-    const oldWindow = mainWindow;
-    const bounds = oldWindow?.getBounds();
-    // close() honors the renderer's beforeunload guard for unsaved work. The
-    // chat window goes first: it must never outlive the identity it rendered.
+    // Both renderers can veto unload. Retire Nearby before changing its identity.
     if (!(await retireDesktopChatForIdentityChange({ kind: "deployment-switch" }))) return false;
-    if (oldWindow && !oldWindow.isDestroyed() && !(await closeHonoringUnload(oldWindow))) return false;
+    if (oldWindow && !(await retireAccountView(oldWindow))) return false;
     // Closing may flush work. It must finish against the original config.
-    if (!(await targetOperations.idle())) { ensureWindow(); return false; }
+    if (!(await targetOperations.idle()) || host?.isDestroyed()) return false;
     const raw = serializePersistedTarget(kind, appUrl, apiUrl, auth, publicConfig);
     const next = resolveConfig(process.env, raw, bundledDefaultForRuntime(app.isPackaged));
     writeFileSync(targetFile(), raw);
@@ -1958,18 +1993,20 @@ async function activateTarget(
     installAccessRequestHook();
     await prepareAccessForStartup();
     await refreshCloudPublicConfig();
-    mainWindow = createWindow(initialRoute ? { route: initialRoute, linkRequestId } : {});
-    if (bounds) mainWindow.setBounds(bounds);
+    if (host?.isDestroyed()) return false;
+    mainWindow = createWindow(initialRoute ? { route: initialRoute, linkRequestId } : {}, host);
     refreshAppMenu();
     refreshTrayMenu();
     focusWindow(mainWindow);
     return true;
   } catch (err) {
     console.warn("Account deployment switch failed:", err);
-    ensureWindow();
     return false;
   } finally {
     changingTarget = false;
+    if (oldWindow && mainWindow === oldWindow && !oldWindow.host.isDestroyed() && oldWindow.webContents.isDestroyed()) {
+      mainWindow = createWindow({}, oldWindow.host);
+    }
     if (pendingUrl) {
       const url = pendingUrl;
       pendingUrl = null;
@@ -2009,7 +2046,7 @@ let lastLocalMintAt: number | null = null;
 let bundledLocalMintInFlight: Promise<boolean> | null = null;
 
 /** Establish the local-owner bearer before a file renderer can make API calls. */
-function ensureBundledLocalSession(win: BrowserWindow): Promise<boolean> {
+function ensureBundledLocalSession(win: AppPage): Promise<boolean> {
   return targetOperations.run(async () => {
     if (
       !shouldMintLocalSessionBeforeLoad({
@@ -2069,7 +2106,7 @@ function ensureBundledLocalSession(win: BrowserWindow): Promise<boolean> {
  * cookie trigger. Cooldown-guarded: an edition/gate mismatch that keeps
  * returning to login cannot loop indefinitely.
  */
-async function mintLocalSession(win: BrowserWindow = ensureWindow()): Promise<void> {
+async function mintLocalSession(win: AppPage = ensureWindow()): Promise<void> {
   return targetOperations.run(async () => {
     if (cfg.bundled) {
       if (await ensureBundledLocalSession(win)) {
@@ -2106,7 +2143,7 @@ async function mintLocalSession(win: BrowserWindow = ensureWindow()): Promise<vo
  * the app the moment `/health` answers.
  */
 function showLocalDown(
-  win: BrowserWindow,
+  win: AppPage,
   reason: "unreachable" | "auth" | "gateway-auth" = "unreachable",
 ): void {
   void loadApp(win, { accountEntry: reason })
@@ -2167,15 +2204,17 @@ function isTrustedLinkSender(event: IpcMainInvokeEvent): boolean {
 }
 
 /** Return the live window, recreating it if it was closed (tray app model). */
-function ensureWindow(initialLoad: { useBrian?: boolean; route?: string; linkRequestId?: string } = {}): BrowserWindow {
-  if (!mainWindow || mainWindow.isDestroyed()) {
+function ensureWindow(initialLoad: { useBrian?: boolean; route?: string; linkRequestId?: string } = {}): MainAccountView {
+  if (!mainWindow || mainWindow.host.isDestroyed()) {
     mainWindow = createWindow(initialLoad);
   }
   return mainWindow;
 }
 
-function focusWindow(win: BrowserWindow): void {
-  if (win.isMinimized()) win.restore();
+function focusWindow(win: AppPage): void {
+  const host = nativeWindow(win);
+  if (host.isDestroyed()) return;
+  if (host.isMinimized()) host.restore();
   // Sign-in completes in the *system browser* (the loopback/`usebrian://`
   // callback), so when we get here that browser is the frontmost macOS app and
   // we are a background process. `win.focus()` alone can't make our window key
@@ -2184,12 +2223,12 @@ function focusWindow(win: BrowserWindow): void {
   // refuses clicks. `app.focus({ steal: true })` activates the whole app first;
   // only then does `webContents.focus()` actually stick.
   if (process.platform === "darwin") app.focus({ steal: true });
-  win.show();
-  win.focus();
+  host.show();
+  host.focus();
   // Give the web contents keyboard/mouse focus too — a `BrowserWindow` can be
   // the key window (active traffic lights) while its `webContents` never took
   // input focus after a load, which reads as "the page won't accept clicks".
-  if (!win.webContents.isDestroyed()) win.webContents.focus();
+  if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.focus();
 }
 
 /** True when a packaged client bundle is present and bundled mode is on. */
@@ -2205,7 +2244,7 @@ function bundledAvailable(): boolean {
  * is false and this is byte-for-byte the prior `loadURL` behavior.
  */
 async function loadApp(
-  win: BrowserWindow,
+  win: AppPage,
   opts: {
     capture?: boolean;
     record?: boolean;
@@ -2216,12 +2255,13 @@ async function loadApp(
   } = {},
 ): Promise<void> {
   return targetOperations.run(async () => {
+    if (win.isDestroyed()) return;
     const hasUseBrianPrompt =
       opts.useBrian === true || pendingUseBrianPrompt !== null;
     if (opts.accountEntry || bundledAvailable()) {
       if (!existsSync(BUNDLE_INDEX)) {
         dialog.showErrorBox("Account view unavailable", "Build the desktop renderer before opening account controls.");
-        win.show();
+        nativeWindow(win).show();
         return;
       }
       if (!opts.accountEntry && !(await ensureBundledLocalSession(win))) return;
@@ -2380,7 +2420,7 @@ function readPendingLink(): PendingLinkNavigation | null {
   }
 }
 
-function isLinkRecoveryPage(win: BrowserWindow): boolean {
+function isLinkRecoveryPage(win: AppPage): boolean {
   try {
     return new URL(win.webContents.getURL()).pathname === pathToFileURL(LINK_RECOVERY_PAGE).pathname;
   } catch {
@@ -2618,6 +2658,7 @@ async function removeDeploymentAccount(key: string): Promise<RemoveDeploymentAcc
 async function selectDeploymentAccount(key: string, initialRoute?: string, linkRequestId?: string): Promise<SwitchResult> {
   if (changingTarget || selectingAccount || connectingDeployment || removingAccount || recorderOverlay) return { ok: false, error: "switch" };
   selectingAccount = true;
+  const sourceView = mainWindow;
   try {
     // Let a rotation already in progress persist before reading saved credentials.
     if (!(await targetOperations.idle())) return { ok: false, error: "switch" };
@@ -2635,7 +2676,7 @@ async function selectDeploymentAccount(key: string, initialRoute?: string, linkR
     }
     const received = parseStoredTokens(serializeTokens(result, Date.now()));
     const tokens = received && deploymentAccounts.rotate(saved.target, saved.tokens, received, false);
-    if (!tokens) return { ok: false, error: "switch" };
+    if (!tokens || mainWindow !== sourceView || sourceView?.isDestroyed()) return { ok: false, error: "switch" };
     const installSession = async () => {
       if (!deploymentAccounts.put(saved.target, tokens)) throw new Error("Could not save the selected account");
       if (!cfg.bundled) {
@@ -2644,9 +2685,10 @@ async function selectDeploymentAccount(key: string, initialRoute?: string, linkR
         }
       }
     };
+    const route = initialRoute ?? (bundledAvailable() ? "/?resumeWorkspace=1" : undefined);
     const ok = saved.target.kind === "cloud"
-      ? await activateTarget("cloud", rememberedLocalAppUrl(), rememberedLocalApiUrl(), rememberedLocalAuth(), installSession, rememberedLocalPublicConfig(), initialRoute, linkRequestId)
-      : await activateTarget("local", saved.target.appUrl, saved.target.apiUrl, saved.target.auth, installSession, saved.target.publicConfig, initialRoute, linkRequestId);
+      ? await activateTarget("cloud", rememberedLocalAppUrl(), rememberedLocalApiUrl(), rememberedLocalAuth(), installSession, rememberedLocalPublicConfig(), route, linkRequestId)
+      : await activateTarget("local", saved.target.appUrl, saved.target.apiUrl, saved.target.auth, installSession, saved.target.publicConfig, route, linkRequestId);
     return ok ? { ok: true } : { ok: false, error: "switch" };
   } finally { selectingAccount = false; }
 }
@@ -3710,7 +3752,7 @@ async function hasPersistedSession(): Promise<boolean> {
  * leaves this document alive, so a transient refresh can preserve its cached
  * brain content instead of replacing it with a landing page.
  */
-function currentTrustedAppUrl(win: BrowserWindow): string | null {
+function currentTrustedAppUrl(win: AppPage): string | null {
   if (win.isDestroyed() || win.webContents.isDestroyed()) return null;
   const currentUrl = win.webContents.getURL();
   if (classifyNavigation(currentUrl, cfg.appOrigin) !== "internal") return null;
@@ -3843,7 +3885,7 @@ function refreshSessionInPlace(): Promise<RefreshOutcome> {
             health.kind === "authentication-required" &&
             mainWindow &&
             !mainWindow.isDestroyed() &&
-            mainWindow.isVisible()
+            mainWindow.host.isVisible()
           ) {
             health = await probeWithGatewayAuthentication(
               healthUrl(cfg.apiUrl),
@@ -4041,7 +4083,7 @@ function checkForUpdatesOnOpen(): void {
 
 function appWindowVisible(): boolean {
   return [mainWindow, desktopChatWindow].some(
-    (win) => !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized(),
+    (win) => !!win && !win.isDestroyed() && nativeWindow(win).isVisible() && !nativeWindow(win).isMinimized(),
   );
 }
 
@@ -4902,8 +4944,9 @@ if (!gotLock) {
     // Keep the Windows min/max/close overlay the color of app-web's top row.
     if (process.platform === "win32") {
       const theme = parseBrowserTheme(input);
-      const win = BrowserWindow.fromWebContents(event.sender);
-      if (theme && win && win === mainWindow && !win.isDestroyed()) win.setTitleBarOverlay(titleBarOverlayFromTheme(theme));
+      if (theme && mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents) {
+        mainWindow.host.setTitleBarOverlay(titleBarOverlayFromTheme(theme));
+      }
     }
   });
 
@@ -5004,6 +5047,12 @@ if (!gotLock) {
   // is recreated on demand by `ensureWindow()` (tray click / hotkey / deep link).
   app.on("window-all-closed", () => {
     // intentional no-op — stay resident until the user quits explicitly.
+  });
+
+  app.on("before-quit", (event) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    event.preventDefault();
+    void retireAccountView(mainWindow).then((closed) => { if (closed) app.quit(); });
   });
 
   app.on("will-quit", () => {

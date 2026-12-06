@@ -1,11 +1,11 @@
 import { createHash } from "node:crypto";
-import { app, dialog, type BrowserWindow } from "electron";
+import { app, dialog } from "electron";
 import { join } from "node:path";
 import { BrowserPreferences } from "./browser-preferences.js";
 import { TabExecutor, ExecutorError, type ExecutorPlatform, type ExecutorTabUpdatedListener } from "@use-brian/browser-control/executor.js";
 import { RelayClient, type WebSocketLike } from "@use-brian/browser-control/relay-client.js";
 import type { LocalControlMode } from "@use-brian/browser-control/protocol.js";
-import { EmbeddedBrowserHost, type BrowserSlot } from "./embedded-browser-host.js";
+import { EmbeddedBrowserHost, type BrowserDock, type BrowserSlot } from "./embedded-browser-host.js";
 import { parseBrowserTheme } from "./browser-theme.js";
 
 export function browserUrl(value: unknown): string {
@@ -100,7 +100,7 @@ export class EmbeddedBrowser {
   private readonly preferences: Pick<BrowserPreferences, "enabled" | "setEnabled">;
 
   constructor(private readonly options: {
-    getDockWindow?: () => BrowserWindow | null;
+    getDockWindow?: () => BrowserDock | null;
     preferences?: Pick<BrowserPreferences, "enabled" | "setEnabled">;
   } = {}) {
     this.preferences = options.preferences ?? new BrowserPreferences(() => join(app.getPath("userData"), "browser-preferences.json"));

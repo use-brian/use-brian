@@ -37,8 +37,8 @@ vi.mock("@/components/doc/workspace-chrome", async () => {
 });
 let root: Root, host: HTMLDivElement;
 const signOut = vi.fn(), signIn = vi.fn(), addAccount = vi.fn(), retry = vi.fn();
-async function mount(query = "") {
-  window.history.replaceState(null, "", `/${query}#/`);
+async function mount(query = "", route = "/") {
+  window.history.replaceState(null, "", `/${query}#${route}`);
   await act(async () => root.render(<App />));
 }
 const button = (label: string) => [...document.querySelectorAll("button")].find(b => b.textContent === label)!;
@@ -95,6 +95,25 @@ describe("[COMP:app-web/desktop-spa] main app account entry", () => {
       expect(retry).toHaveBeenCalledOnce();
     }
   });
+  it.each([
+    ["/?resumeWorkspace=1", "2026-10-02", "#/w/pinned/chat"],
+    ["/?resumeWorkspace=1", null, "#/?resumeWorkspace=1"],
+    ["/teams", "2026-10-02", "#/teams"],
+    ["/", "2026-10-02", "#/"],
+  ] as const)("resolves account entry %s with opening history %s", async (route, opened, expected) => {
+    window.usebrianDesktop!.getRefreshToken = () => "refresh";
+    window.usebrianDesktop!.getUserId = () => "member";
+    auth.fetch.mockImplementation(async (url: string) => Response.json(url.endsWith("/workspaces") ? { workspaces: [
+      { id: "hidden", pickerHiddenAt: "2026-10-01", pickerLastOpenedAt: "2026-10-03" },
+      { id: "older", pickerLastOpenedAt: opened && "2026-10-01" },
+      { id: "pinned", pickerPinnedAt: "2026-10-01", pickerLastOpenedAt: opened },
+    ] } : { id: "pinned", name: "Pinned workspace", role: "member", me: { id: "member" } }));
+    await mount("", route);
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(window.location.hash).toBe(expected);
+    expect(auth.fetch.mock.calls.some(([url]) => url.endsWith("/workspaces/hidden"))).toBe(false);
+  });
+
   it("lists another saved account while the current deployment is signed out", async () => {
     window.usebrianDesktop!.listAccounts = vi.fn().mockResolvedValue({ accounts: [{
       key: "saved", id: "user", name: "Example user", email: "person@example.com", deployment: "cloud",
