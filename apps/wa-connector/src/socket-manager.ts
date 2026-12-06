@@ -13,11 +13,12 @@
 
 import type { Bucket } from '@google-cloud/storage'
 import type pg from 'pg'
-import type { AnyMessageContent, ConnectionState, WAMessage, WASocket } from '@whiskeysockets/baileys'
+import type { AnyMessageContent, ConnectionState, WAMessage, WASocket, WAVersion } from '@whiskeysockets/baileys'
 import {
+  DEFAULT_CONNECTION_CONFIG,
   DisconnectReason,
   downloadMediaMessage,
-  fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   jidNormalizedUser,
   makeCacheableSignalKeyStore,
   makeWASocket,
@@ -80,6 +81,7 @@ import {
 import { shouldStreamMedia } from './media-routing.js'
 
 const LOGGED_OUT_STATUS = DisconnectReason?.loggedOut ?? 401
+const CLIENT_VERSION_REJECTED = 405
 const MAX_RECONNECT_ATTEMPTS = 12
 /** Max media size to download and forward (10 MB). */
 const MAX_MEDIA_BYTES = 10 * 1024 * 1024
@@ -123,6 +125,7 @@ type ManagedSocket = {
 type ConnectionLifecycle = {
   backend: CredBackend
   attempts: number
+  protocolVersion: WAVersion | 'refresh'
   timer?: ReturnType<typeof setTimeout>
 }
 
@@ -703,7 +706,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
 
   async function startConnection(channelId: string, backend: CredBackend, listeners?: ConnectionListeners) {
     stopConnection(channelId)
-    const lifecycle: ConnectionLifecycle = { backend, attempts: 0 }
+    const lifecycle: ConnectionLifecycle = { backend, attempts: 0, protocolVersion: DEFAULT_CONNECTION_CONFIG.version }
     connections.set(channelId, lifecycle)
     try {
       return await createSocket(channelId, lifecycle, listeners)
@@ -727,7 +730,12 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
         : backend === 'local'
           ? await useMultiFileAuthState(join(LOCAL_CREDS_DIR!, channelId))
           : await useGCSAuthState(bucket, channelId)
-    const { version } = await fetchLatestBaileysVersion()
+    if (lifecycle.protocolVersion === 'refresh') {
+      const latest = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) })
+      // An unavailable lookup returns the library's bundled revision, even after it was rejected.
+      if (!latest.isLatest) throw new Error('WhatsApp Web client revision unavailable')
+      lifecycle.protocolVersion = latest.version
+    }
 
     // Credentials and the protocol version can resolve after replacement or shutdown.
     if (connections.get(channelId) !== lifecycle) throw new Error('WhatsApp connection superseded')
@@ -736,7 +744,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
         creds: state.creds,
         keys: makeCacheableSignalKeyStore(state.keys, logger),
       },
-      version,
+      version: lifecycle.protocolVersion,
       logger,
       browser: ['Use Brian', 'wa-connector', '1.0.0'],
       syncFullHistory: false,
@@ -810,6 +818,7 @@ export function createSocketManager(options: SocketManagerOptions): SocketManage
             releaseConnection(channelId)
             listeners?.onError?.('session_conflict')
           } else {
+            if (statusCode === CLIENT_VERSION_REJECTED) lifecycle.protocolVersion = 'refresh'
             console.log(`[socket-manager] Socket closed for ${channelId} (status ${typeof statusCode === 'number' ? statusCode : 'unknown'})`)
             handleReconnect(channelId, lifecycle, listeners)
           }
