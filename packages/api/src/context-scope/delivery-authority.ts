@@ -7,7 +7,7 @@ import {
   intersectAccessCeilings,
   type AccessCeiling,
 } from '@use-brian/agent-runtime/security/access-ceiling.js'
-import type { ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
+import type { ContextScopeAccumulator, ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import { canRead, isSensitivity, maxSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { parseTopicChannelId } from '@use-brian/channels'
 import { getGroupAudienceBindingsSystem, type ChannelIntegrationStore, type DeliveryAudienceBinding } from '../db/channel-integrations.js'
@@ -147,26 +147,34 @@ export function isDeliveryAudienceUnverifiedError(
 
 /** Consume a positive proof only while it still covers the complete scope. */
 export async function admitCurrentDeliveryEvidence(
-  capture: () => ScopeEvidence,
+  accumulator: ContextScopeAccumulator,
   prove: (evidence: ScopeEvidence) => Promise<ScopeEvidence>,
-  accept: (proved: ScopeEvidence) => void,
-  canRefresh?: (previous: ScopeEvidence, current: ScopeEvidence) => boolean,
+  onStable?: () => void,
 ): Promise<void> {
-  const snapshot = capture()
-  const fingerprint = JSON.stringify(snapshot)
-  const proved = await prove(snapshot)
-  const current = capture()
-  const currentFingerprint = JSON.stringify(current)
-  if (currentFingerprint === fingerprint) {
-    accept(proved)
-    return
+  for (let attempt = 0; ; attempt++) {
+    const snapshot = accumulator.evidence
+    const fingerprint = JSON.stringify(snapshot)
+    const { sensitivity, compartments, projectIds } = await prove(snapshot)
+    const current = accumulator.evidence
+    const stable = JSON.stringify(current) === fingerprint
+    if (!stable) {
+      // The accumulator appends new roots in read order. A native re-read can
+      // also replace an existing version, which cannot stand in for the old one.
+      const previous = snapshot.sources ?? []
+      const sources = current.sources ?? []
+      if (attempt > 0 || sources.length <= previous.length
+        || previous.some((source, index) => JSON.stringify(source) !== JSON.stringify(sources[index]))) {
+        throw new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable', { verificationPhase: 'delivery_evidence_stability' })
+      }
+    }
+    // Keep every higher label observed by either proof. The next candidate
+    // comes from the live accumulator and includes the newly enrolled roots.
+    accumulator.note({ sensitivity, compartments, projectIds })
+    if (stable) {
+      onStable?.()
+      return
+    }
   }
-  if (!canRefresh?.(snapshot, current)) throw new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable')
-  const refreshed = await prove(current)
-  if (JSON.stringify(capture()) !== currentFingerprint) {
-    throw new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable')
-  }
-  accept(refreshed)
 }
 
 type Dependencies = {

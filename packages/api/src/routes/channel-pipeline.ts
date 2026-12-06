@@ -1592,7 +1592,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   const authority = executionContext.security.authority
   const originalIdentity = executionContext.identity
   const originalOwnership = executionContext.ownership
-  const allowsTelegramHistory = channelType === 'telegram' && !privateRecording
   const assertLiveDestination = async (checkLease = !nativeTranscriptAuthority) => {
     if (params.conversationContext) await assertTelegramConversationCurrent(params.conversationContext)
     // The native authorizer owns the same original lease at entry and return.
@@ -1600,27 +1599,21 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     if ((recordEnvelope || currentGroupInput || recentTextSelection) && !await recordCurrent()) throw new AuthorityChangedError(false)
   }
   const assertDeliveryAudience = (): Promise<void> => timing.time('audience_check', async () => {
-    if (!allowsTelegramHistory) await assertLiveDestination()
-    await admitCurrentDeliveryEvidence(() => scopeAccumulator.evidence, async evidence => {
-      if (allowsTelegramHistory) await assertLiveDestination()
+    await admitCurrentDeliveryEvidence(scopeAccumulator, async evidence => {
+      abortController.signal.throwIfAborted()
+      await assertLiveDestination()
       if (recordEnvelope && !channelEvidenceFitsEnvelope(recordEnvelope, evidence)) {
         throw new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable')
       }
       const decision = await authorizeDeliveryAudience({ ...audienceInput, scopeEvidence: evidence })
       if (!decision.allowed) throw new DeliveryAudienceUnverifiedError(decision.detail, decision.diagnostic, decision)
       return decision.evidence
-    }, checked => {
-      // Current labels of a source that changed since it was read join the floor.
-      scopeAccumulator.note({ sensitivity: checked.sensitivity, compartments: checked.compartments, projectIds: checked.projectIds })
+    }, () => {
+      abortController.signal.throwIfAborted()
       if (recordEnvelope && !channelEvidenceFitsEnvelope(recordEnvelope, scopeAccumulator.evidence)) {
         throw new DeliveryAudienceUnverifiedError(undefined, 'source_reclassified')
       }
-    }, allowsTelegramHistory ? (previous, current) => {
-      // An eagerly executed page can enroll new roots while its input event
-      // checks audience. Only a bound selection can trigger a fresh proof here.
-      abortController.signal.throwIfAborted()
-      return recentTextSelection?.hasNewSources(previous, current) === true
-    } : undefined)
+    })
   })
   let initialChatArchiveUsed = false
   const archiveRecipientCurrent = params.initialChatArchiveRecipientCurrent
@@ -1673,6 +1666,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       await assertDeliveryAudience()
       return true
     } catch (err) {
+      if (abortController.signal.aborted && err === abortController.signal.reason) return false
       if (!isAuthorityChangedError(err) && !isDeliveryAudienceUnverifiedError(err)) throw err
       console.warn(`[${channelType}] channel turn refused before generation:`, (err as Error).name,
         isDeliveryAudienceUnverifiedError(err) ? err.diagnostic ?? '' : '')

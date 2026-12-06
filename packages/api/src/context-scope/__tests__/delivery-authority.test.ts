@@ -65,13 +65,29 @@ function ceiling(overrides: Partial<AccessCeiling> = {}): AccessCeiling {
 describe('[COMP:api/delivery-authority] evidence enrollment during an audience check', () => {
   const history = { ...source(PROJECT, null, null), resourceKind: 'session_message' as const }
 
+  it('checks a completed task read and the higher floor found by the first proof before delivery', async () => {
+    const accumulator = new ContextScopeAccumulator({ sources: [history] })
+    const task = { ...source(APPROVER, null), resourceKind: 'task' }
+    const prove = vi.fn(async (evidence: ScopeEvidence) => evidence)
+    prove.mockImplementationOnce(async evidence => {
+      accumulator.noteSource(task)
+      return { ...evidence, sensitivity: 'confidential', compartments: ['finance'] }
+    })
+    const onStable = vi.fn()
+    await admitCurrentDeliveryEvidence(accumulator, prove, onStable)
+    expect(prove.mock.calls[1]?.[0]).toMatchObject({
+      sources: [history, task], sensitivity: 'confidential', compartments: ['finance'],
+    })
+    expect(onStable).toHaveBeenCalledOnce()
+  })
+
   it('uses one proof when the accumulated evidence is stable', async () => {
     const accumulator = new ContextScopeAccumulator({ sources: [history] })
     const prove = vi.fn(async (evidence: ScopeEvidence) => evidence)
-    const accept = vi.fn()
-    await admitCurrentDeliveryEvidence(() => accumulator.evidence, prove, accept, () => true)
+    const onStable = vi.fn()
+    await admitCurrentDeliveryEvidence(accumulator, prove, onStable)
     expect(prove).toHaveBeenCalledExactlyOnceWith(accumulator.evidence)
-    expect(accept).toHaveBeenCalledExactlyOnceWith(accumulator.evidence)
+    expect(onStable).toHaveBeenCalledOnce()
   })
 
   it('admits new history with a fresh proof before applying the audience decision', async () => {
@@ -82,10 +98,10 @@ describe('[COMP:api/delivery-authority] evidence enrollment during an audience c
       accumulator.noteSource(history)
       return evidence
     })
-    const accept = vi.fn()
-    await admitCurrentDeliveryEvidence(() => accumulator.evidence, prove, accept, () => true)
+    const onStable = vi.fn()
+    await admitCurrentDeliveryEvidence(accumulator, prove, onStable)
     expect(prove.mock.calls).toEqual([[expect.not.objectContaining({ sources: expect.any(Array) })], [accumulator.evidence]])
-    expect(accept).toHaveBeenCalledExactlyOnceWith(accumulator.evidence)
+    expect(onStable).toHaveBeenCalledOnce()
   })
 
   it('refuses newly enrolled history that the current recipient cannot read', async () => {
@@ -95,11 +111,11 @@ describe('[COMP:api/delivery-authority] evidence enrollment during an audience c
       accumulator.noteSource({ ...history, userId: OTHER_USER })
       return evidence
     })
-    const accept = vi.fn()
-    await expect(admitCurrentDeliveryEvidence(() => accumulator.evidence, prove, accept, () => true))
+    const onStable = vi.fn()
+    await expect(admitCurrentDeliveryEvidence(accumulator, prove, onStable))
       .rejects.toMatchObject({ diagnostic: 'user_visibility' })
     expect(prove).toHaveBeenCalledTimes(2)
-    expect(accept).not.toHaveBeenCalled()
+    expect(onStable).not.toHaveBeenCalled()
   })
 
   it('preserves a live refusal even when a history page finishes during its proof', async () => {
@@ -109,23 +125,39 @@ describe('[COMP:api/delivery-authority] evidence enrollment during an audience c
       accumulator.noteSource(history)
       throw refused
     })
-    const accept = vi.fn()
-    await expect(admitCurrentDeliveryEvidence(() => accumulator.evidence, prove, accept, () => true)).rejects.toBe(refused)
+    const onStable = vi.fn()
+    await expect(admitCurrentDeliveryEvidence(accumulator, prove, onStable)).rejects.toBe(refused)
     expect(prove).toHaveBeenCalledOnce()
-    expect(accept).not.toHaveBeenCalled()
+    expect(onStable).not.toHaveBeenCalled()
+  })
+
+  it('withholds a reply if a concurrent read both adds a source and replaces an original version', async () => {
+    const original = source(PROJECT, null)
+    const accumulator = new ContextScopeAccumulator({ sources: [original] })
+    const prove = vi.fn(async (evidence: ScopeEvidence) => {
+      accumulator.note({ sources: [{ ...original, version: '2' }, source(APPROVER, null)] })
+      return evidence
+    })
+    const onStable = vi.fn()
+    await expect(admitCurrentDeliveryEvidence(accumulator, prove, onStable)).rejects.toMatchObject({
+      diagnostic: 'source_unverifiable', verificationPhase: 'delivery_evidence_stability',
+    })
+    expect(prove).toHaveBeenCalledOnce()
+    expect(onStable).not.toHaveBeenCalled()
   })
 
   it('withholds the effect when evidence changes during the refreshed proof', async () => {
     const accumulator = new ContextScopeAccumulator()
     const prove = vi.fn(async (evidence: ScopeEvidence) => {
-      accumulator.note({ sensitivity: evidence.sensitivity === 'public' ? 'internal' : 'confidential' })
+      if (evidence.sources?.length) accumulator.noteSensitivity('confidential')
+      else accumulator.noteSource(history)
       return evidence
     })
-    const accept = vi.fn()
-    await expect(admitCurrentDeliveryEvidence(() => accumulator.evidence, prove, accept, () => true))
+    const onStable = vi.fn()
+    await expect(admitCurrentDeliveryEvidence(accumulator, prove, onStable))
       .rejects.toMatchObject({ diagnostic: 'source_unverifiable' })
     expect(prove).toHaveBeenCalledTimes(2)
-    expect(accept).not.toHaveBeenCalled()
+    expect(onStable).not.toHaveBeenCalled()
   })
 })
 

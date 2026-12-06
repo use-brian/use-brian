@@ -55,7 +55,6 @@ import {
 } from '@use-brian/agent-runtime/engine/turn-output.js'
 import type { ContentBlock, Message } from '@use-brian/agent-runtime/providers/types.js'
 import { inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
-import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { ToolContext, Tool } from '@use-brian/agent-runtime/tools/types.js'
 import {createTerminalPublicationOwner} from './terminal-publication.js'
 import { committedTurnCompletion, type BufferedWebPublication } from '../db/conversation-publication-recovery.js'
@@ -579,8 +578,6 @@ class AssistantTurnOwner {
         [undefined, { window: telegramHistory.window }],
       ])
       const recentSelections: RecentChannelTextWitness[] = []
-      const selectedSourceKeys = new Set<string>()
-      const sourceKey = (source: ScopeSource) => JSON.stringify([source.workspaceId, source.resourceKind, source.resourceId, source.version])
       let continuedRecentText = false
       let failure: { error: unknown; optional?: { need: 'referenced_material' | 'missing_tool'; evidence: string } } | undefined
       if (telegramHistory?.source.kind === 'native') {
@@ -650,7 +647,6 @@ class AssistantTurnOwner {
             .finally(() => telegramHistory.onReadTiming?.(performance.now() - startedAt))
           signal.throwIfAborted()
           if (selection.available) {
-            for (const source of selection.sources) selectedSourceKeys.add(sourceKey(source))
             recentSelections.push(selection.witness)
             if (recentSelections.length === 1) telegramHistory.bindSelection({
               async isCurrent() {
@@ -662,13 +658,6 @@ class AssistantTurnOwner {
                   if (!await recentChannelTextSelectionsCurrent(telegramHistory.source, witnesses, checkContinuation)) return false
                   if (witnesses.length === recentSelections.length && checkContinuation === continuedRecentText) return true
                 }
-              },
-              hasNewSources(previous, current) {
-                const earlierKeys = new Set(previous.sources?.map(sourceKey))
-                return current.sources?.some(source => {
-                  const key = sourceKey(source)
-                  return selectedSourceKeys.has(key) && !earlierKeys.has(key)
-                }) === true
               },
             })
             if (selection.nextBeforeSequence !== undefined) {

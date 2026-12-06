@@ -13,7 +13,7 @@ import { AuthorityChangedError } from '../context-scope/authority-lease.js'
 import { runWithAgentAccess, currentAgentAccess } from '../db/agent-access-context.js'
 import { attachUserVisibleContext, formatUserVisibleContext } from './user-visible-context.js'
 import { captureHarnessRunPreparation } from '../project-harness/turn-context.js'
-import type { ContextScopeAccumulator, ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
+import type { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { captureBriefRunPreparation } from '../briefs/context.js'
 import type { CapabilityDiscoveryRoster, InitialChatArchiveReads, InitialMailboxCapabilities, InitialReadCapabilities } from './capabilities.js'
 import { recentDialogueMessages } from './recent-dialogue.js'
@@ -35,7 +35,6 @@ export type NamedRunContribution = {
 
 export type BoundTelegramHistorySelection = {
   isCurrent(): Promise<boolean>
-  hasNewSources(previous: ScopeEvidence, current: ScopeEvidence): boolean
 }
 
 export type TurnRunPreparationInput = TurnRunFrame & {

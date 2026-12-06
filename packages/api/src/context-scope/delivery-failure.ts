@@ -2,7 +2,7 @@
 import { SOURCE_ACTIONS, SourceProtocolError, type SourceAction } from '@use-brian/brian-app/connector'
 
 const sourcePhases = ['source_prepare', 'source_pin', 'source_freshness'] as const
-const phases = ['native_proof', 'ancestry', 'anonymous_field_proof', 'current_source', 'ancestry_recheck',
+const phases = ['native_proof', 'ancestry', 'anonymous_field_proof', 'current_source', 'ancestry_recheck', 'delivery_evidence_stability',
   'retained_context', 'conversation_history_capture', 'prompt_memory_metadata', 'prompt_memory_capture', 'prompt_memory_projection', 'pool_checkout',
   ...sourcePhases] as const
 export type DeliveryVerificationPhase = typeof phases[number]
