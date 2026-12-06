@@ -1,10 +1,33 @@
 /** Fixed internal diagnostics and coarse copy classification. [COMP:api/delivery-authority] */
+import { SOURCE_ACTIONS, SourceProtocolError, type SourceAction } from '@use-brian/brian-app/connector'
+
+const sourcePhases = ['source_prepare', 'source_pin', 'source_freshness'] as const
 const phases = ['native_proof', 'ancestry', 'anonymous_field_proof', 'current_source', 'ancestry_recheck',
-  'retained_context', 'conversation_history_capture', 'prompt_memory_metadata', 'prompt_memory_capture', 'prompt_memory_projection', 'pool_checkout'] as const
+  'retained_context', 'conversation_history_capture', 'prompt_memory_metadata', 'prompt_memory_capture', 'prompt_memory_projection', 'pool_checkout',
+  ...sourcePhases] as const
 export type DeliveryVerificationPhase = typeof phases[number]
 export type DeliveryFailureMetadata = {
   verificationPhase?: DeliveryVerificationPhase
   verificationSqlstateClass?: string
+  sourceProtocolCode?: SourceProtocolError['code']
+  sourceVerificationAction?: SourceAction
+}
+
+const protocolCodes = {
+  source_access_denied: true,
+  source_protocol_invalid: true,
+  source_unavailable: true,
+  source_effect_uncertain: true,
+} satisfies Record<SourceProtocolError['code'], true>
+
+type SourcePhase = typeof sourcePhases[number]
+const sourceFailures = new WeakMap<object, { phase?: SourcePhase; action?: SourceAction; code?: SourceProtocolError['code'] }>()
+
+/** Preserve the original error and its privately held cause across source boundaries. */
+export function recordSourceVerificationFailure(error: unknown, phase: SourcePhase, action: SourceAction): void {
+  if (error instanceof Error && sourcePhases.includes(phase) && SOURCE_ACTIONS.includes(action) && !sourceFailures.has(error)) {
+    sourceFailures.set(error, { phase, action })
+  }
 }
 
 // Only recognized PostgreSQL codes contribute their class. Never retain SQL,
@@ -22,6 +45,7 @@ const sqlstateClasses = new Set([...sqlstates].map(code => code.slice(0, 2)))
 export function deliveryFailureMetadata(error: unknown, phase?: DeliveryVerificationPhase): DeliveryFailureMetadata {
   const metadata: DeliveryFailureMetadata = phase && phases.includes(phase) ? { verificationPhase: phase } : {}
   const seen = new Set<object>()
+  let sourcePhase: SourcePhase | undefined
   for (let depth = 0; depth < 8 && typeof error === 'object' && error !== null && !seen.has(error); depth++) {
     seen.add(error)
     try {
@@ -29,6 +53,13 @@ export function deliveryFailureMetadata(error: unknown, phase?: DeliveryVerifica
       const candidatePhase = candidate.verificationPhase
       const candidateClass = candidate.verificationSqlstateClass
       const candidateCode = candidate.code
+      if (error instanceof SourceProtocolError && typeof candidateCode === 'string' && Object.hasOwn(protocolCodes, candidateCode)) {
+        metadata.sourceProtocolCode ??= candidateCode as SourceProtocolError['code']
+      }
+      const sourceFailure = sourceFailures.get(error)
+      if (sourceFailure?.code) metadata.sourceProtocolCode ??= sourceFailure.code
+      if (sourceFailure?.action) metadata.sourceVerificationAction ??= sourceFailure.action
+      sourcePhase ??= sourceFailure?.phase
       if (phases.includes(candidatePhase as DeliveryVerificationPhase)) {
         metadata.verificationPhase = candidatePhase as DeliveryVerificationPhase
       }
@@ -41,7 +72,18 @@ export function deliveryFailureMetadata(error: unknown, phase?: DeliveryVerifica
       error = candidate.cause
     } catch { break }
   }
+  if (sourcePhase) metadata.verificationPhase = sourcePhase
   return metadata
+}
+
+/** A denial may cross an internal DTO boundary without carrying the raw exception. */
+export function projectDeliveryFailureMetadata<T extends object>(target: T, failure: unknown, defaultPhase?: DeliveryVerificationPhase) {
+  const { sourceProtocolCode: code, sourceVerificationAction: action, ...metadata } = deliveryFailureMetadata(failure, defaultPhase)
+  if (code || action) {
+    const phase = sourcePhases.find(phase => phase === metadata.verificationPhase)
+    sourceFailures.set(target, { code, action, phase })
+  }
+  return Object.assign(target, metadata)
 }
 
 export function deliveryFailureAnalytics(error: unknown): Record<string, string> {
@@ -49,6 +91,8 @@ export function deliveryFailureAnalytics(error: unknown): Record<string, string>
   return {
     ...(metadata.verificationPhase ? { verification_phase: metadata.verificationPhase } : {}),
     ...(metadata.verificationSqlstateClass ? { verification_sqlstate_class: metadata.verificationSqlstateClass } : {}),
+    ...(metadata.sourceProtocolCode ? { source_protocol_code: metadata.sourceProtocolCode } : {}),
+    ...(metadata.sourceVerificationAction ? { source_verification_action: metadata.sourceVerificationAction } : {}),
   }
 }
 
@@ -62,7 +106,7 @@ export class ContextVerificationUnavailableError extends Error {
   constructor(readonly verificationFailure: ContextVerificationFailure, cause: unknown, phase: DeliveryVerificationPhase) {
     super('We couldn’t finish checking the context for this reply.', { cause })
     this.name = 'ContextVerificationUnavailableError'
-    Object.assign(this, deliveryFailureMetadata(cause, phase))
+    projectDeliveryFailureMetadata(this, cause, phase)
   }
 }
 

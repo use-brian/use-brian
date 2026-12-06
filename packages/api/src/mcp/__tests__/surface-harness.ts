@@ -6,14 +6,11 @@
  * the `web` surface narrowed by the parameters exactly as an entrypoint's
  * options narrow its profile.
  *
- * Unit suites have no database, so the catalog's two bulk reads are served
- * from the suite's own mocked stores: the policy read probes the mocked
- * per-user and workspace policy stores for every registry tool, and the
- * action-grant read lists the mocked grants store. Production uses one SQL
- * statement each (`mcp/catalog.ts`).
+ * Unit suites serve the catalog's policy read from their per-user and workspace
+ * policy stores. Production uses one SQL statement (`mcp/catalog.ts`).
  */
 import { OFFICIAL_CONNECTOR_TOOLS } from '@use-brian/shared'
-import type { CatalogActionGrantReader, CatalogPolicyReader, CatalogPolicyRow } from '../catalog.js'
+import type { CatalogPolicyReader, CatalogPolicyRow } from '../catalog.js'
 import { composeSurfaceCapabilities, type SurfaceCapabilities, type SurfaceCapabilityOptions } from '../surface.js'
 
 type Policy = 'allow' | 'ask' | 'block'
@@ -26,6 +23,10 @@ function probingPolicyReader(params: SurfaceCapabilityOptions): CatalogPolicyRea
     const instances = workspaceId
       ? (await params.connectorInstanceStore?.listByWorkspaceSystem?.(workspaceId).catch(() => []) ?? []).map((row) => ({ provider: row.provider, id: row.id }))
       : []
+    if (workspaceId && params.connectorGrantStore) {
+      const grants = await params.connectorGrantStore.listForTargetSystem('workspace', workspaceId)
+      for (const { instance } of grants) instances.push({ provider: instance.provider, id: instance.id })
+    }
     for (const { provider, id } of instances) servers.push([`${provider}:${id}`, OFFICIAL_CONNECTOR_TOOLS[provider] ?? []])
     for (const [serverName, tools] of servers) {
       for (const { name: toolName } of tools) {
@@ -40,21 +41,6 @@ function probingPolicyReader(params: SurfaceCapabilityOptions): CatalogPolicyRea
           if (row?.policy) rows.push({ scope: 'workspace', workspaceId, serverName, toolName, policy: row.policy as Policy })
         }
       }
-    }
-    return rows
-  }
-}
-
-function listingGrantReader(params: SurfaceCapabilityOptions): CatalogActionGrantReader | null {
-  const store = params.assistantConnectorGrantsStore
-  if (!store) return null
-  // Mirror the execute-time gate over the suite's mocked per-connector read:
-  // a missing grant row grants nothing.
-  return async (assistantId) => {
-    const rows: Array<{ connectorId: string; allowedActions: readonly string[] }> = []
-    for (const connectorId of Object.keys(OFFICIAL_CONNECTOR_TOOLS)) {
-      const grant = await store.getForAssistantSystem(assistantId, connectorId)
-      rows.push({ connectorId, allowedActions: grant?.allowedActions ?? [] })
     }
     return rows
   }
@@ -96,7 +82,6 @@ export function composeForTest(params: SurfaceCapabilityOptions): Promise<Surfac
     ...params,
     assistantConnectorStore: withBulkEnablement(params),
     policyReader: params.policyReader ?? probingPolicyReader(params),
-    actionGrantReader: params.actionGrantReader !== undefined ? params.actionGrantReader : listingGrantReader(params),
     routineCalendarRead: params.routineCalendarRead ?? params.exposeLocalReadTools,
   })
 }

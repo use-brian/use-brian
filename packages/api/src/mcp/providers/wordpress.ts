@@ -3,7 +3,7 @@
  *
  * The injector body below moved verbatim from `mcp/inject.ts`. It builds the
  * family's tools into a provider-local map (never the turn's shared map):
- * credentials bound per lane, build-time action-grant gate, health probe,
+ * credentials bound per lane, health probe,
  * policy (`applyToolPolicies`) and instance variants. The lane function and
  * `ProviderModule` at the end are the family's activation surface.
  *
@@ -19,7 +19,6 @@ import type { AccessContext } from '@use-brian/agent-runtime/security/access-con
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import type { ConnectorStore } from '../../db/connector-store.js'
 import type { AssistantConnectorStore } from '../../db/assistant-connector-store.js'
-import { gateToolsOnActionGrants } from '../../safety/assert-action-allowed.js'
 import { wrapToolsWithHealthProbe, type HealthReporter } from '../connector-health.js'
 import { createWordPressApi, unpackWordPressCredentials, type WordPressCredentials } from '../../wordpress/client.js'
 import { applyToolPolicies, injectInstanceVariants } from '../activation.js'
@@ -49,7 +48,6 @@ async function collectWordPressTools(
   extraInstances?: ConnectorInstanceRef[],
   resolveInstanceCreds?: (instanceId: string) => Promise<string | null>,
   healthProbe?: { report: HealthReporter; instanceId?: string | null },
-  assistantConnectorGrantsStore?: import('../../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore,
   filesApi?: FilesApi,
   readCachedFile?: (id: string, ctx: AccessContext) => Promise<CachedFile | null>,
 ): Promise<void> {
@@ -75,12 +73,11 @@ async function collectWordPressTools(
 
   function buildTools(
     load: () => Promise<string | null>,
-    governanceId: string = 'wordpress',
   ): Tool[] {
     const withApi = async <T>(call: (api: ReturnType<typeof createWordPressApi>) => Promise<T>): Promise<T> => {
       return call(createWordPressApi(await resolveTuple(load)))
     }
-    return gateToolsOnActionGrants(createWordPressTools({
+    return createWordPressTools({
       getManagedPage: (page) => withApi((api) => api.getManagedPage(page)),
       updatePageText: (params) => withApi((api) => api.updatePageText(params)),
       replacePageImage: (params) => withApi((api) => api.replacePageImage(params)),
@@ -119,7 +116,7 @@ async function collectWordPressTools(
             }
           }
         : undefined,
-    }), 'wordpress', assistantConnectorGrantsStore, assistantId, governanceId)
+    })
   }
 
   const primaryInstanceId = healthProbe?.instanceId ?? (wordpress as { id?: string }).id ?? null
@@ -144,8 +141,8 @@ async function collectWordPressTools(
         provider: 'wordpress',
         extras: extraInstances,
         settingsStore, assistantId, userId, assistantConnectorStore, tools,
-        buildToolsForInstance: (instance, governanceId) => {
-          const variant = buildTools(() => resolveInstanceCreds(instance.id), governanceId)
+        buildToolsForInstance: (instance) => {
+          const variant = buildTools(() => resolveInstanceCreds(instance.id))
           return healthProbe ? wrapToolsWithHealthProbe(variant, instance.id, healthProbe.report) : variant
         },
       })
@@ -172,7 +169,7 @@ export async function activateWordPressLane(ctx: ProviderActivationContext, lane
   await collectWordPressTools(
     lane.connectors, ctx.stores.connectorStore, lane.settingsStore, lane.userId, ctx.assistantId,
     ctx.stores.assistantConnectorStore, tools, laneUnavailable(ctx, lane), lane.credsOverride,
-    lane.extraInstances, lane.resolveInstanceCreds, lane.healthProbe, ctx.stores.assistantConnectorGrantsStore,
+    lane.extraInstances, lane.resolveInstanceCreds, lane.healthProbe,
     ctx.attachments.filesApi, ctx.attachments.readCachedFile,
   )
   return [...tools.values()]

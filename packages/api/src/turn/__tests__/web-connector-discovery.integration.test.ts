@@ -19,7 +19,6 @@ const { createPendingApprovalsStore } = await import('../../db/pending-approvals
 const mcpClient = await import('../../mcp/client.js')
 const { createDbAssistantConnectorStore } = await import('../../db/assistant-connector-store.js')
 const { createConnectorInstanceStore, connectorInstanceGovernanceId } = await import('../../db/connector-instance-store.js')
-const { createDbAssistantConnectorGrantsStore } = await import('../../db/assistant-connector-grants-store.js')
 const { createDbConnectorStore } = await import('../../db/connector-store.js')
 const { createConnectorGrantStore } = await import('../../db/connector-grant-store.js')
 const { createDbMcpSettingsStore } = await import('../../db/mcp-settings-store.js')
@@ -70,9 +69,10 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
         createSession(options) {
           const tools = options.tools?.map(tool => tool.name) ?? []
           return { async *send(messages) {
-            if (tools.includes('readChatHistory')) {
-              if (!tools.includes('loadAvailableTools') || requested.length) { yield* text('Tool preparation unavailable.'); return }
-              yield* invoke(phase === 'new' ? 'loadAvailableTools' : operation, {})
+            if (tools.includes('loadAvailableTools')) {
+              if (requested.length) { yield* text('Tool preparation unavailable.'); return }
+              if (phase === 'new') yield* invoke('loadAvailableTools', { query: label })
+              else yield* invoke(operation, {})
               return
             }
             const result = messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
@@ -83,14 +83,17 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
               yield* text(answered)
               return
             }
-            if (result?.name === 'mcp_search') {
+            if (result?.name === 'mcp_search' || result?.name === 'loadAvailableTools') {
               const route = result.content.match(/Use mcp_call with server="([^"]+)", tool="(listExhibits)"/)
               if (!route) { yield* text(unavailable); return }
               if (!tools.includes('mcp_call')) throw new Error('The route is missing its dispatcher')
               yield* invoke('mcp_call', { server: route[1], tool: route[2], args: {} })
               return
             }
-            if (tools.includes('mcp_search')) { yield* invoke('mcp_search', { query: label }); return }
+            if (tools.includes('mcp_search')) {
+              expect(tools).toContain('readChatHistory')
+              yield* invoke('mcp_search', { query: label }); return
+            }
             yield* text(unavailable)
           } }
         } }
@@ -100,7 +103,7 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
       app.use('/chat', chatRoutes({ provider, systemPrompt: 'Answer from the available evidence.', tools: new Map(),
         memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(), pendingApprovalsStore: createPendingApprovalsStore(),
         connectorStore: createDbConnectorStore(key), mcpSettingsStore: createDbMcpSettingsStore(), assistantConnectorStore: switches,
-        assistantConnectorGrantsStore: createDbAssistantConnectorGrantsStore(), connectorInstanceStore: instances, connectorGrantStore: createConnectorGrantStore() }))
+        connectorInstanceStore: instances, connectorGrantStore: createConnectorGrantStore() }))
       const ask = async (sessionId: string, message: string) => {
         requested.length = 0
         const response = await request(app).post('/chat').send({ sessionId, assistantId: f.assistantId, workspaceId: f.workspaceId,
@@ -111,7 +114,7 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
         return String(response.body)
       }
       expect(await ask(session.id, 'How many exhibits are on display in the archive?')).toContain(answered)
-      expect(requested).toEqual(['loadAvailableTools', 'mcp_search', 'mcp_call'])
+      expect(requested).toEqual(['loadAvailableTools', 'mcp_call'])
       expect(discover).toHaveBeenCalled()
       expect(call.mock.calls.map(([target, name, args]) => [target, name, args])).toEqual([[url, operation, {}]])
 

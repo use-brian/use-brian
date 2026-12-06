@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, assert, describe, expect, it, vi } from 'vitest'
 import type { FeishuApi } from '@use-brian/channels'
+import { FeishuApiError } from '../client.js'
 import { FeishuTurnCard } from '../turn-card.js'
 
 function fake() {
@@ -17,7 +18,8 @@ describe('[COMP:api/feishu-turn-card] streaming lifecycle', () => {
   it('flushes the latest rapid status on the trailing timer, without waiting in the event hook', async () => {
     vi.useFakeTimers()
     const { port, api } = fake()
-    const card = (await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...', { replyTo: 'om_current', replyInThread: false }))!
+    const { card } = await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...', { replyTo: 'om_current', replyInThread: false })
+    assert(card)
     card.status('Saving task')
     card.status('✓ Task saved')
     expect(port.update).not.toHaveBeenCalled()
@@ -36,7 +38,8 @@ describe('[COMP:api/feishu-turn-card] streaming lifecycle', () => {
     const { port, api } = fake()
     let release!: () => void
     port.update.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve }))
-    const card = (await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...'))!
+    const { card } = await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...')
+    assert(card)
     card.status('Working')
     await vi.advanceTimersByTimeAsync(600)
     card.status('Old progress')
@@ -54,7 +57,8 @@ describe('[COMP:api/feishu-turn-card] streaming lifecycle', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { port, api } = fake()
     port.update.mockRejectedValueOnce(new Error('private provider payload'))
-    const card = (await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...'))!
+    const { card } = await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...')
+    assert(card)
     card.status('Working')
     await vi.advanceTimersByTimeAsync(600)
     card.status('More work')
@@ -67,21 +71,25 @@ describe('[COMP:api/feishu-turn-card] streaming lifecycle', () => {
     expect(console.warn).not.toHaveBeenCalledWith(expect.stringContaining('private provider payload'))
   })
 
-  it('falls back when CardKit is unavailable or creation is denied', async () => {
+  it('keeps rich-text fallback when CardKit is unavailable or sending a card is denied', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
-    expect(await FeishuTurnCard.open({} as FeishuApi, 'oc_chat', 'Thinking...')).toBeUndefined()
+    expect(await FeishuTurnCard.open({} as FeishuApi, 'oc_chat', 'Thinking...')).toEqual({})
     const { port, api } = fake()
-    port.open.mockRejectedValueOnce(new Error('permission denied'))
-    expect(await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...')).toBeUndefined()
+    port.open.mockRejectedValueOnce(new FeishuApiError(
+      { response: { data: { code: 99991672 } } }, 'send_streaming_card', '/open-apis/im/v1/messages',
+    ))
+    expect(await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...')).toEqual({})
+    expect(console.warn).toHaveBeenCalledExactlyOnceWith('[feishu] streaming card open failed (code=99991672)')
   })
 
   it('names the permission recovery without logging the rejected request', async () => {
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const { port, api } = fake()
-    port.open.mockRejectedValueOnce(Object.assign(new Error('private provider request'), {
-      providerCode: 99991672, config: { headers: { Authorization: 'private credential' } },
-    }))
-    expect(await FeishuTurnCard.open(api, 'oc_chat', 'Private question')).toBeUndefined()
+    port.open.mockRejectedValueOnce(new FeishuApiError({
+      response: { data: { code: 99991672, msg: 'private provider request' } },
+      config: { headers: { Authorization: 'private credential' } },
+    }, 'create_streaming_card', '/open-apis/cardkit/v1/cards'))
+    expect(await FeishuTurnCard.open(api, 'oc_chat', 'Private question')).toEqual({ permissionDenied: true })
     expect(warning).toHaveBeenCalledExactlyOnceWith(
       '[feishu] streaming card open failed (code=99991672; required_scope=cardkit:card:write; approve and publish the app permission)',
     )

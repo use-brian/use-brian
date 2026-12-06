@@ -464,12 +464,21 @@ function Boot() {
   const t = useT();
   const useBrianSignal = new URLSearchParams(window.location.search).get("useBrian");
   const suffix = useBrianSuffix(useBrianSignal);
-  useEffect(() => {
-    if (state.workspaces.length === 1) navigate(
-      useBrianWorkspacePath(state.workspaces[0].id, useBrianSignal) ?? `/w/${state.workspaces[0].id}`,
-      { replace: true },
-    );
-  }, [navigate, state.workspaces, useBrianSignal]);
+  const location = useLocation();
+  let workspace = state.workspaces.length === 1 ? state.workspaces[0] : undefined;
+  if (!workspace && location.pathname === "/" && new URLSearchParams(location.search).get("resumeWorkspace") === "1") {
+    let latest = 0;
+    for (const row of state.workspaces) {
+      const opened = Date.parse(row.pickerLastOpenedAt ?? "");
+      if (!row.pickerHiddenAt && opened > latest) {
+        latest = opened;
+        workspace = row;
+      }
+    }
+  }
+  if (workspace) {
+    return <Navigate replace to={useBrianWorkspacePath(workspace.id, useBrianSignal) ?? `/w/${workspace.id}`} />;
+  }
   return <main className="flex min-h-dvh items-center justify-center bg-background px-4 py-12 text-foreground">
     <div className="w-full max-w-lg space-y-6"><h1 className="text-2xl font-semibold">{t.teams.title}</h1>
       <WorkspacePicker initialWorkspaces={state.workspaces} next={suffix} apiUrl={apiBase()} />

@@ -12032,7 +12032,6 @@ export const zhCN: Dictionary = {
         brainIngestLabel: "将此收件匣导入大脑",
         brainIngestHint: "依照此收件匣的导入规则，将收到的邮件保存为工作空间脉络。",
         outboundActionsLabel: "寄件信箱操作",
-        outboundActionsHint: "选择负责助理可从此地址运行的操作。两项操作在运行前仍需确认。",
         sendEmailAction: "寄送电子邮件",
         createDraftAction: "创建草稿或调度寄送",
         senderRoutingLabel: "寄件人路由",
@@ -12789,6 +12788,7 @@ export const zhCN: Dictionary = {
     close: "关闭目录",
   },
   connectorToolList: {
+    connectionOwnerPolicy: "只有连接所有者可以更改这些工具策略。",
     discovering: "正在探索工具…",
     noTools: "找不到工具",
     blockedByApp: "已被应用程序阻止",
@@ -12799,12 +12799,6 @@ export const zhCN: Dictionary = {
     classWrite: "写入",
     classDestructive: "破坏性",
     classUnknown: "未知",
-    colGranted: "已授权",
-    grantsHint: "授权的动作适用于所有使用此助理的人，包括调度任务和其他助理。未授权的写入动作会在工具边界被挡下，读取仍可进行。允许、询问、阻止是你个人的设置，决定已授权的工具在你的对话中如何运行。",
-    grantsHintWorkspace: "授权的动作适用于所有使用此助理的人，包括调度任务和其他助理。未授权的写入动作会在工具边界被挡下，读取仍可进行。此团队拥有的连接器，其允许、询问、阻止设置由整个工作区共用。",
-    alwaysAvailable: "随时可用",
-    notGranted: "未授权",
-    salesPreset: "业务默认",
     toolGroups: {
       drive: "云端硬盘",
       docs: "文档",

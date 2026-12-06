@@ -1,4 +1,5 @@
 import type { FeishuApi, FeishuSendOptions } from '@use-brian/channels'
+import { FEISHU_PERMISSION_DENIED, FeishuApiError, feishuProviderErrorCode } from './client.js'
 
 /** One turn owns one card, timer and queue. Finalization always drains progress. */
 export class FeishuTurnCard {
@@ -16,16 +17,22 @@ export class FeishuTurnCard {
     readonly messageId: string,
   ) {}
 
-  static async open(api: FeishuApi, chatId: string, text: string, opts?: FeishuSendOptions): Promise<FeishuTurnCard | undefined> {
-    if (!api.streamingCards) return undefined
+  static async open(
+    api: FeishuApi, chatId: string, text: string, opts?: FeishuSendOptions,
+  ): Promise<{ card?: FeishuTurnCard; permissionDenied?: true }> {
+    if (!api.streamingCards) return {}
     try {
       const result = await api.streamingCards.open(chatId, text, opts)
       const card = new FeishuTurnCard(api.streamingCards, result.cardId, result.messageId)
       card.sent = text
-      return card
+      return { card }
     } catch (error) {
       reportCardFailure('open', error)
-      return undefined
+      if (error instanceof FeishuApiError && error.operation === 'create_streaming_card'
+        && feishuProviderErrorCode(error) === FEISHU_PERMISSION_DENIED) {
+        return { permissionDenied: true }
+      }
+      return {}
     }
   }
 
@@ -80,11 +87,12 @@ export class FeishuTurnCard {
   }
 }
 
-function reportCardFailure(operation: string, error: unknown): void {
+function reportCardFailure(operation: 'open' | 'progress' | 'answer' | 'finish', error: unknown): void {
   // No raw SDK errors, request content, credentials, or model text in logs.
-  const code = error && typeof error === 'object' && 'providerCode' in error
-    ? String(error.providerCode).slice(0, 40) : 'unavailable'
-  const recovery = code === '99991672'
+  const code = feishuProviderErrorCode(error) ?? 'unavailable'
+  const cardKitOperation = operation !== 'open'
+    || (error instanceof FeishuApiError && error.operation === 'create_streaming_card')
+  const recovery = code === FEISHU_PERMISSION_DENIED && cardKitOperation
     ? '; required_scope=cardkit:card:write; approve and publish the app permission'
     : ''
   console.warn(`[feishu] streaming card ${operation} failed (code=${code}${recovery})`)

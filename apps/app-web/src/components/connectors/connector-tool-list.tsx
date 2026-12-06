@@ -13,13 +13,6 @@
  *   - `minStrictness`   — (L2 only) app-level floor. Buttons looser than this
  *                         are disabled; when 'block', the whole control is
  *                         replaced by a "Blocked by app" label.
- *   - `grants`          — when present, each row gains a "Granted" toggle box
- *                         (styled like a fourth policy segment, never a native
- *                         checkbox) ahead of the Allow/Ask/Block control: the
- *                         per-assistant write grant that binds every caller.
- *                         Read tools render it as a disabled active box (reads
- *                         are always available); an ungranted write greys out
- *                         its policy control — the grant is the outer gate.
  *   - `policyDisabled`  — renders the Allow/Ask/Block control read-only. Used
  *                         when the viewer lacks clearance to edit a team-owned
  *                         connector's shared workspace policy.
@@ -34,7 +27,7 @@
  * [COMP:app-web/connector-tool-list]
  *
  * See `docs/architecture/integrations/connector-actions.md` ->
- * "Per-assistant capability grants".
+ * "Connector tool permissions".
  */
 
 import {
@@ -48,19 +41,15 @@ type ToolClassification = "read" | "write" | "destructive" | "unknown";
 
 export type ConnectorToolListItem = {
   name: string;
+  label?: string;
   description?: string;
   classification: ToolClassification;
   /** Policy to highlight (for L2: effectivePolicy; for L1: policy). */
-  currentPolicy: ToolPolicy;
+  currentPolicy: ToolPolicy | null;
+  /** Runtime default when the workspace has no explicit policy. */
+  defaultPolicy?: ToolPolicy;
   /** Optional app-level floor. Unset = all three buttons clickable. */
   minStrictness?: ToolPolicy;
-};
-
-export type ToolGrantState = {
-  /** Write/destructive tool names currently granted to this assistant. */
-  allowed: Set<string>;
-  saving: boolean;
-  onToggle: (toolName: string) => void;
 };
 
 const STRICTNESS: Record<ToolPolicy, number> = { allow: 0, ask: 1, block: 2 };
@@ -70,14 +59,12 @@ export function ConnectorToolList({
   tools,
   loading,
   onPolicyChange,
-  grants,
   policyDisabled,
 }: {
   connectorId: string;
   tools: ConnectorToolListItem[];
   loading?: boolean;
   onPolicyChange: (toolName: string, policy: ToolPolicy) => void;
-  grants?: ToolGrantState;
   policyDisabled?: boolean;
 }) {
   const t = useT();
@@ -120,7 +107,7 @@ export function ConnectorToolList({
               </div>
               <div className="divide-y divide-border">
                 {groupTools.map((tool) => (
-                  <ToolRow key={tool.name} tool={tool} onPolicyChange={onPolicyChange} grants={grants} policyDisabled={policyDisabled} connectorId={connectorId} />
+                  <ToolRow key={tool.name} tool={tool} onPolicyChange={onPolicyChange} policyDisabled={policyDisabled} />
                 ))}
               </div>
             </div>
@@ -134,7 +121,7 @@ export function ConnectorToolList({
     <div className="rounded-lg border border-border overflow-hidden">
       <div className="divide-y divide-border">
         {tools.map((tool) => (
-          <ToolRow key={tool.name} tool={tool} onPolicyChange={onPolicyChange} grants={grants} policyDisabled={policyDisabled} connectorId={connectorId} />
+          <ToolRow key={tool.name} tool={tool} onPolicyChange={onPolicyChange} policyDisabled={policyDisabled} />
         ))}
       </div>
     </div>
@@ -144,35 +131,25 @@ export function ConnectorToolList({
 function ToolRow({
   tool,
   onPolicyChange,
-  grants,
   policyDisabled,
-  connectorId,
 }: {
   tool: ConnectorToolListItem;
   onPolicyChange: (toolName: string, policy: ToolPolicy) => void;
-  grants?: ToolGrantState;
   policyDisabled?: boolean;
-  connectorId?: string;
 }) {
   const t = useT();
   const floor = tool.minStrictness;
   const floorBlocked = floor === "block";
-  const isWrite = tool.classification === "write" || tool.classification === "destructive";
-  const granted = !grants || !isWrite || grants.allowed.has(tool.name);
-  // The grant is the outer gate: an ungranted write cannot run for anyone,
-  // so its per-user confirmation control renders inert (uniform layout, no
-  // swapped-in text — the greyed control itself communicates the gate).
-  const rowPolicyDisabled = Boolean(policyDisabled) || (grants !== undefined && isWrite && !granted);
   const classLabel = tool.classification === "read" ? t.connectorToolList.classRead
     : tool.classification === "write" ? t.connectorToolList.classWrite
     : tool.classification === "destructive" ? t.connectorToolList.classDestructive
     : t.connectorToolList.classUnknown;
 
   return (
-    <div data-tool-row={tool.name} className="flex items-center justify-between gap-3 px-4 py-2.5">
-      <div className="min-w-0 flex-1">
+    <div data-tool-row={tool.name} className="flex flex-col items-start gap-2 px-4 py-2.5 md:flex-row md:items-center md:justify-between md:gap-3">
+      <div className="w-full min-w-0 md:flex-1">
         <div className="flex items-center gap-2">
-          <span className="text-[13px] font-medium truncate">{tool.name}</span>
+          <span className="min-w-0 break-all text-[13px] font-medium md:truncate">{tool.label ?? tool.name}</span>
           <span className={`text-[9px] uppercase tracking-wider font-medium px-1.5 py-0.5 rounded ${
             tool.classification === "read" ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" :
             tool.classification === "write" ? "bg-amber-500/10 text-amber-600 dark:text-amber-400" :
@@ -185,40 +162,8 @@ function ToolRow({
         {tool.description && (
           <div className="text-[11px] text-muted-foreground truncate mt-0.5">{tool.description}</div>
         )}
-        {/* The `title=` hint on the greyed control below has no touch path,
-            so the reason is also written inline where hover cannot reach
-            (responsive contract M2). */}
-        {grants !== undefined && isWrite && !granted && !floorBlocked && (
-          <div data-not-granted-hint className="text-[10px] text-muted-foreground mt-0.5 md:hidden">
-            {t.connectorToolList.notGranted}
-          </div>
-        )}
       </div>
       <div className="flex items-center gap-2 shrink-0">
-        {grants && (
-          /* "Granted" toggle in the same segment recipe as Allow/Ask/Block —
-             a fourth box of matching size, never a native checkbox. Read
-             tools show it as a disabled active box (always available). */
-          <div className="flex items-center bg-muted rounded-md p-0.5">
-            <button
-              type="button"
-              disabled={!isWrite || grants.saving}
-              aria-pressed={granted}
-              title={!isWrite ? t.connectorToolList.alwaysAvailable : undefined}
-              data-grant-toggle={connectorId ? `${connectorId}:${tool.name}` : undefined}
-              onClick={() => isWrite && grants.onToggle(tool.name)}
-              className={`h-9 sm:h-6 text-[11px] font-medium px-2 py-0.5 rounded transition-colors ${
-                granted
-                  ? `bg-background shadow-sm text-emerald-600 dark:text-emerald-400 ${!isWrite ? "opacity-60 cursor-default" : ""}`
-                  : grants.saving
-                    ? "text-muted-foreground/40 cursor-not-allowed"
-                    : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              {t.connectorToolList.colGranted}
-            </button>
-          </div>
-        )}
         {floorBlocked ? (
           <span className="text-[10px] text-destructive font-medium">{t.connectorToolList.blockedByApp}</span>
         ) : (
@@ -226,13 +171,10 @@ function ToolRow({
              recipe): the active segment lifts onto `bg-background` with a
              semantic-tinted label, so it stays legible in dark mode and under
              custom palettes — never a raw color fill. */
-          <div
-            className="flex items-center bg-muted rounded-md p-0.5"
-            title={grants !== undefined && isWrite && !granted ? t.connectorToolList.notGranted : undefined}
-          >
+          <div className="flex items-center bg-muted rounded-md p-0.5">
             {(["allow", "ask", "block"] as const).map((p) => {
               const floorDisabled = floor !== undefined && STRICTNESS[p] < STRICTNESS[floor];
-              const disabled = floorDisabled || rowPolicyDisabled;
+              const disabled = floorDisabled || policyDisabled;
               const active = tool.currentPolicy === p;
               const label = p === "allow" ? t.connectorToolList.allow : p === "ask" ? t.connectorToolList.ask : t.connectorToolList.block;
               return (
@@ -241,8 +183,8 @@ function ToolRow({
                   disabled={disabled}
                   aria-pressed={active}
                   onClick={() => onPolicyChange(tool.name, p)}
-                  className={`h-9 sm:h-6 text-[11px] font-medium px-2 py-0.5 rounded transition-colors ${
-                    active && !rowPolicyDisabled
+                  className={`min-h-11 min-w-11 md:min-h-6 md:min-w-0 text-[11px] font-medium px-2 py-0.5 rounded transition-colors ${
+                    active
                       ? `bg-background shadow-sm ${
                           p === "allow" ? "text-emerald-600 dark:text-emerald-400"
                             : p === "ask" ? "text-amber-600 dark:text-amber-400"

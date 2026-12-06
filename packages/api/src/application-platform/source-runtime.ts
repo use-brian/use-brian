@@ -92,7 +92,9 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
       allows:(binding:{compartments:string[];projectIds:string[]})=>binding.compartments.every(v=>execution.security.ceiling.compartments?.includes(v))
         &&binding.projectIds.every(v=>execution.security.ceiling.projectIds?.includes(v))}
       : await runWithAgentAccess(execution.security.access,()=>createConnectorRuntimeAuthority({
-        workspaceId:input.workspaceId,initiatingUserId:execution.security.access.userId,assistantId:execution.assistant.id}))
+        workspaceId:input.workspaceId,initiatingUserId:execution.security.access.userId,assistantId:execution.assistant.id,
+        contextScope:{effectiveCompartments:execution.security.ceiling.compartments,effectiveProjectIds:execution.security.ceiling.projectIds,
+          access:execution.security.access}}))
     const initialInstance = await options.instances.getSystem(input.instanceId), credentials = await options.instances.getAuthCredentialsSystem(input.instanceId)
     if (!initialInstance || initialInstance.url !== profile.mcp_url || !initialInstance.connected || initialInstance.healthStatus === 'auth_failed'
       || !credentials || !['bearer','custom_header'].includes(credentials.type)) unavailable()

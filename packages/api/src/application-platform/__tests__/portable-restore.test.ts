@@ -305,10 +305,10 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,expect.objectContaining({
    scope:{functions:['advance_admission_authority_policy'],tables:[],types:[],triggers:['department_assistant_audience_changed','workspace_admission_authority']},
   })])
-  expect(roster.inventory).toMatchObject({ledgerCount:847,ledgerHead:'8371_verified_login_mailbox.sql'})
+  expect(roster.inventory).toMatchObject({ledgerCount:848,ledgerHead:'8372_conversation_selector_evidence.sql'})
   expect(roster.tables.verified_email_oauth_grants.rule).toBe('D-mailbox-oauth')
   expect(roster.tables.auth_sessions.stripOnTransfer).toContain('verified_mailbox')
-  expect(classification.ledgerCount).toBe(847)
+  expect(classification.ledgerCount).toBe(848)
  })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()

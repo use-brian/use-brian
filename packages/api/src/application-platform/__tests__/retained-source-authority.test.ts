@@ -3,12 +3,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { createExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import type { PoolClient } from 'pg'
-import { SOURCE_PROTOCOL_VERSION, type SourceAuthorizationRequest } from '@use-brian/brian-app/connector'
+import { SOURCE_PROTOCOL_VERSION, SourceProtocolError, type SourceAuthorizationRequest } from '@use-brian/brian-app/connector'
 vi.mock('../../db/client.js', () => ({ query: async () => { throw new Error('Unexpected direct database query in retained-source-authority fixture') }, getPool: vi.fn() }))
 vi.mock('../source-store.js', () => ({ pinExternalSourceOperation: vi.fn(async () => {}), activatePinnedExternalSourceOperation: vi.fn(async () => {}), resolveNativeSourceRecipientCeiling: vi.fn() }))
 import { getPool } from '../../db/client.js'
+import { deliveryFailureAnalytics } from '../../context-scope/delivery-failure.js'
 import { activatePinnedExternalSourceOperation, pinExternalSourceOperation, resolveNativeSourceRecipientCeiling } from '../source-store.js'
-import { createRetainedSourceAuthorityCoordinator, pinPreparedExternalSourceAuthority } from '../retained-source-authority.js'
+import { assertPreparedExternalSourceAuthorityCurrent, createRetainedSourceAuthorityCoordinator, pinPreparedExternalSourceAuthority } from '../retained-source-authority.js'
 
 // These are batching/token-contract tests. Independent source rights are exercised by the real DB/HTTP fixture.
 describe('[COMP:api/external-source-access] retained source batching and token binding', () => {
@@ -47,6 +48,31 @@ describe('[COMP:api/external-source-access] retained source batching and token b
     await expect(pinPreparedExternalSourceAuthority(client, f.execution, token)).rejects.toMatchObject({ code: 'source_access_denied' })
     expect(pinExternalSourceOperation).toHaveBeenCalledTimes(3)
     expect(activatePinnedExternalSourceOperation).not.toHaveBeenCalled()
+  })
+  it('retains preparation, transaction pinning and freshness diagnostics without changing source errors', async () => {
+    const f = fixture(1)
+    const unavailable = new SourceProtocolError('source_unavailable')
+    f.authorize.mockRejectedValueOnce(unavailable)
+    await expect(f.coordinator.prepare(f.execution, f.sources, 'context')).rejects.toBe(unavailable)
+    expect(deliveryFailureAnalytics(unavailable)).toEqual({
+      source_protocol_code: 'source_unavailable', verification_phase: 'source_prepare', source_verification_action: 'context',
+    })
+
+    const token = await f.coordinator.prepare(f.execution, f.sources, 'deliver')
+    const client = { query: vi.fn(async () => ({ rows: [{ xid: '7', pid: 11, actor: f.userId }] })) } as unknown as PoolClient
+    const denied = new SourceProtocolError('source_access_denied')
+    vi.mocked(pinExternalSourceOperation).mockRejectedValueOnce(denied)
+    await expect(pinPreparedExternalSourceAuthority(client, f.execution, token)).rejects.toBe(denied)
+    expect(deliveryFailureAnalytics(denied)).toEqual({
+      source_protocol_code: 'source_access_denied', verification_phase: 'source_pin', source_verification_action: 'deliver',
+    })
+
+    await pinPreparedExternalSourceAuthority(client, f.execution, token)
+    const failure = await assertPreparedExternalSourceAuthorityCurrent(f.execution, token).catch(error => error)
+    expect(failure).toMatchObject({ code: 'source_access_denied', retrySafe: false })
+    expect(deliveryFailureAnalytics(new Error('PRIVATE trace', { cause: failure }))).toEqual({
+      source_protocol_code: 'source_access_denied', verification_phase: 'source_freshness', source_verification_action: 'deliver',
+    })
   })
   it('selects previously pinned proof only in its exact original transaction', async () => {
     const f = fixture(2), token = await f.coordinator.prepare(f.execution, f.sources, 'context')

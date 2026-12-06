@@ -180,7 +180,6 @@ export type PublicTurnDeps = {
   connectorInstanceStore?: ConnectorInstanceStore
   gdriveFilesStore?: GDriveFilesStore
   filesApi?: import('@use-brian/core/workspace-files/api.js').FilesApi
-  assistantConnectorGrantsStore?: import('../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore
   engineHooks?: EngineHooks
   maxTurns?: number
   checkCreditBudget?: CreditBudgetGate

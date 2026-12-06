@@ -7,6 +7,7 @@
  */
 
 import { z } from 'zod'
+import { runCrmToolDelivery } from './delivery-confirmation.js'
 import type { AuthoringAuthority } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import { CrmIntegrationGrantsSchema, CrmCredentialDepartmentSelectionSchema, CrmCredentialParentSchema, type CrmCredentialParent } from './integration-authority.js'
 import { pinToolAuthoringAuthority } from '../security/tool-authority.js'
@@ -380,7 +381,8 @@ export function createCrmOperationsTools(options: {
             if(!options.deliveries) throw new CrmOperationsError('conflict','CRM delivery is unavailable.',{reason:'delivery_unavailable'})
             return {data:{receipt:await options.deliveries.get(caller,parsed.deliveryId)}}
           }
-          return {data:await options.service.execute(caller,SendCrmMessageCommandSchema.parse({...parsed,kind:'send_message'}))}
+          const command = SendCrmMessageCommandSchema.parse({...parsed, kind:'send_message'})
+          return {data:await runCrmToolDelivery(context, input, caller, command, () => options.service.execute(caller, command))}
         } catch(error) {
           if(error instanceof CrmOperationsError) return failure(error)
           return {isError:true,data:{error:error instanceof z.ZodError?'invalid_input':'internal',message:'CRM delivery could not complete. Inspect the original delivery identity before another attempt.'}}
@@ -390,7 +392,7 @@ export function createCrmOperationsTools(options: {
     return tool
   }
   const sendCrmMessage=delivery('sendCrmMessage',
-    'Send one managed CRM email with a stable deliveryId and exact connectorInstanceId. Requires CRM write and the current mailbox send grant. All To/Cc/Bcc recipients are checked for this purpose immediately before dispatch. Inspect uncertain results with getCrmDelivery using the SAME deliveryId; never invent a new identity to retry. Sent means provider acceptance, not confirmed recipient delivery.',
+    'Send one managed CRM email with a stable deliveryId and exact connectorInstanceId. Requires CRM write and the current mailbox send policy. All To/Cc/Bcc recipients are checked for this purpose immediately before dispatch. Inspect uncertain results with getCrmDelivery using the SAME deliveryId; never invent a new identity to retry. Sent means provider acceptance, not confirmed recipient delivery.',
     SendCrmMessageInputSchema,false)
   const getCrmDelivery=delivery('getCrmDelivery',
     'Inspect a durable CRM delivery receipt by its original deliveryId, including provider acceptance, blocked or uncertain outcomes. This never resends a message and does not expose message content.',

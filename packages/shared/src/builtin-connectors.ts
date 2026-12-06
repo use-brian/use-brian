@@ -168,9 +168,7 @@ export const OFFICIAL_CONNECTOR_TOOLS: Record<string, BuiltinConnectorTool[]> = 
     { name: 'fathomGetSummary', description: 'Read the AI summary and action items for a Fathom meeting', classification: 'read', defaultPolicy: 'allow' },
   ],
   // Shopify — v1 slice (docs/architecture/integrations/shopify.md; full catalog
-  // in docs/plans/shopify-connector.md §5). Classification is load-bearing:
-  // `write` rows are auto-wrapped by gateToolsOnActionGrants — a write
-  // misclassified as `read` ships UNGATED. Rows are ordered in contiguous
+  // in docs/plans/shopify-connector.md §5). Rows are ordered in contiguous
   // `group` blocks — registry order is display order, and the tool UI renders
   // one card per group.
   shopify: [
@@ -240,9 +238,7 @@ export const OFFICIAL_CONNECTOR_TOOLS: Record<string, BuiltinConnectorTool[]> = 
   // publishes no application permission for sending, so every Graph write is
   // attributed to a human rather than to the assistant; sending stays on the
   // Teams bot. No write tool may be added here or to the factory in
-  // packages/core/src/tools/base/msgraph.ts. Classification is the mechanical
-  // half of that rule: a write misclassified as `read` ships past
-  // gateToolsOnActionGrants ungated. Descriptions are condensed from the
+  // packages/core/src/tools/base/msgraph.ts. Descriptions are condensed from the
   // authoritative `buildTool({ description })` text on each tool — keep the
   // two consistent. See docs/architecture/integrations/msgraph.md §1, §7.
   msgraph: [
@@ -423,27 +419,6 @@ export function connectorToolGrouping(connectorId: string): {
     if (!order.includes(tool.group)) order.push(tool.group)
   }
   return { order, byTool }
-}
-
-/**
- * The write grant an (assistant, connector) pair holds before anyone has set
- * one in Studio: every `write` tool, never a `destructive` one. Absence of an
- * `assistant_connector_grants` row means exactly this set; any row, including
- * one with an empty `allowed_actions`, is an explicit choice that replaces it.
- * The grant only makes a tool available; each call still resolves Allow / Ask /
- * Block, and every registry write tool defaults to Ask, so an unattended run
- * parks the call for approval instead of executing it.
- *
- * Accepts a provider id or an instance governance id (`<provider>:<uuid>`).
- * See docs/architecture/integrations/connector-actions.md -> "Per-assistant
- * capability grants".
- */
-export function defaultGrantedConnectorActions(connectorId: string): string[] {
-  const separator = connectorId.indexOf(':')
-  const provider = separator > 0 ? connectorId.slice(0, separator) : connectorId
-  return (OFFICIAL_CONNECTOR_TOOLS[provider] ?? [])
-    .filter((tool) => tool.classification === 'write')
-    .map((tool) => tool.name)
 }
 
 /**

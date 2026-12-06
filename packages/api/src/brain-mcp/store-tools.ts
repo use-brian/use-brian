@@ -34,12 +34,7 @@
  *      particular is the safe member of that class.
  *
  *   3. **An unrecognized tool is dropped, not passed through.**
- *      `gateToolsOnActionGrants` deliberately passes registry-unknown tools
- *      untouched, because there the caller is a first-party assistant and an
- *      unknown tool is a read helper someone forgot to register. Here the
- *      caller is third-party code, so the same input has the opposite correct
- *      answer: a tool whose classification we cannot establish is a tool whose
- *      blast radius we cannot establish. Fail closed.
+ *      A sandboxed app can use only operations whose tier is known.
  *
  * The effective tier is already the narrowest of the manifest's request, the
  * admin's grant, and the bridge token's claim (`brain-mcp/auth.ts`). This

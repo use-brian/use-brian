@@ -3,7 +3,7 @@
  *
  * The injector body below moved verbatim from `mcp/inject.ts`. It builds the
  * family's tools into a provider-local map (never the turn's shared map):
- * credentials bound per lane, build-time action-grant gate, health probe,
+ * credentials bound per lane, health probe,
  * policy (`applyToolPolicies`) and instance variants. The lane function and
  * `ProviderModule` at the end are the family's activation surface.
  *
@@ -25,7 +25,6 @@ import { getGDriveCatalogReadPolicy, getGDriveCatalogRuntimeScope, listGDriveCat
 import type { ConnectorStore } from '../../db/connector-store.js'
 import type { AssistantConnectorStore } from '../../db/assistant-connector-store.js'
 import type { ConnectorActionAudit, ConnectorActionPreflight } from '../../connector-action-port.js'
-import { gateToolsOnActionGrants } from '../../safety/assert-action-allowed.js'
 import { wrapToolsWithHealthProbe, type HealthReporter } from '../connector-health.js'
 import { refreshGoogleAccessToken, unpackGoogleRefreshCredential, listCalendarList, listCalendarEventColors, listCalendarEvents, getCalendarEvent, queryCalendarFreeBusy, createCalendarEvent, updateCalendarEvent, deleteCalendarEvent, listGmailMessages, getGmailMessage, sendGmailMessage, listDriveFiles, getDriveFile, getDriveFileContentWithMetadata, createDriveFile, updateDriveFileContent, getDocContent, appendToDoc, replaceInDoc, createDocument, getSpreadsheetInfo, readSheetRange, writeSheetRange, appendSheetRows, createSpreadsheet, formatSpreadsheet, batchUpdateSpreadsheet, getPresentationInfo, getSlideContent, getSlideThumbnail, createSlide as slidesCreateSlide, updateSlideContent as slidesUpdateSlideContent, insertImage as slidesInsertImage, deleteSlide as slidesDeleteSlide, reorderSlides as slidesReorderSlides, duplicateSlide as slidesDuplicateSlide, batchUpdateSlides, createPresentation } from '../../google/client.js'
 import { connectorInstanceGovernanceId, parseConnectorInstanceGovernanceId } from '../../db/connector-instance-store.js'
@@ -80,16 +79,6 @@ async function collectGoogleTools(
    * as before, just without the brain-level audit trail.
    */
   connectorActionAudit?: ConnectorActionAudit,
-  /**
-   * Per-assistant capability grants store (#4 in
-   * `connector-actions.md`). When set, every registry-classified
-   * write/destructive tool in this injector's Google sets is wrapped by
-   * `gateToolsOnActionGrants` so `assertActionAllowed` runs BEFORE the
-   * network call. On rejection the tool throws a structured error and
-   * writes NO audit row (the action never started). Absent → no
-   * enforcement (back-compat with legacy boot configurations).
-   */
-  assistantConnectorGrantsStore?: import('../../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore,
   /**
    * Authoritative primary email domain for the acting assistant's
    * workspace. Used by the GCal audit hook to detect "internal-only"
@@ -321,42 +310,43 @@ async function collectGoogleTools(
         end?: { dateTime?: string; date?: string }
       }
 
-      async function emitGcalAudit(
+      async function runCalendarMutation<T>(
         actionKind: 'create_event' | 'update_event' | 'delete_event',
         audienceClearance: 'public' | 'internal',
         payload: Record<string, unknown>,
-        status: 'executed' | 'failed' | 'denied',
-        externalId: string | null,
-      ): Promise<void> {
-        if (!connectorActionAudit) return
+        mutate: () => Promise<T>,
+        externalIdOf: (result: T) => string | null,
+      ): Promise<T> {
+        if (!connectorActionAudit) return mutate()
+        const audit = connectorActionAudit
+        const preflight = audit.preflight({ audienceClearance, payload })
+        async function record(status: 'executed' | 'failed' | 'denied', externalId: string | null, details = payload) {
+          try {
+            await audit.emit({ userId, assistantId }, {
+              connectorId: 'gcal', actionKind, audienceClearance, payload: details, status, externalId, preflight,
+            })
+          } catch (auditErr) {
+            console.warn(`[mcp-inject] gcal audit failed (${actionKind}/${status}):`, auditErr)
+          }
+        }
+        if (preflight.shouldDeny) {
+          await record('denied', null)
+          throw new Error('Calendar action blocked by the workspace payload policy.')
+        }
         try {
-          await connectorActionAudit.emit(
-            { userId, assistantId },
-            {
-              connectorId: 'gcal',
-              actionKind,
-              audienceClearance,
-              status,
-              externalId,
-              payload,
-            },
-          )
-        } catch (auditErr) {
-          console.warn(
-            `[mcp-inject] gcal connector_action audit emit failed (${actionKind}/${status}, suppressed):`,
-            auditErr instanceof Error ? auditErr.message : String(auditErr),
-          )
+          const result = await mutate()
+          await record('executed', externalIdOf(result))
+          return result
+        } catch (error) {
+          await record('failed', null, { ...payload, error: error instanceof Error ? error.message : String(error) })
+          throw error
         }
       }
 
-      // Tool set bound to one account's token source — built once for the
-      // primary (canonical names) and once per extra account (suffixed
-      // variants). Audit metadata + sendUpdates remain provider-level; action
-      // grants use each account's exact governance id.
+      // Account-bound token sources and the live tool policy select the exact calendar.
       const buildCalTools = (
         getToken: () => Promise<string>,
-        governanceId: string = 'gcal',
-      ) => gateToolsOnActionGrants(createGoogleCalendarTools({
+      ) => createGoogleCalendarTools({
         listCalendars: async () => {
           const token = await getToken()
           return listCalendarList(token)
@@ -386,18 +376,9 @@ async function collectGoogleTools(
             attendees: event.attendees ?? [],
             recurrence: event.recurrence ?? [],
           }
-          try {
-            const result = (await createCalendarEvent(token, event, event.calendarId ?? 'primary', sendUpdates)) as GCalEventLike | null
-            const eventId = result?.id ?? null
-            await emitGcalAudit('create_event', audience, auditPayload, 'executed', eventId)
-            return result
-          } catch (err) {
-            await emitGcalAudit('create_event', audience, {
-              ...auditPayload,
-              error: err instanceof Error ? err.message : String(err),
-            }, 'failed', null)
-            throw err
-          }
+          return runCalendarMutation('create_event', audience, auditPayload,
+            async () => await createCalendarEvent(token, event, event.calendarId ?? 'primary', sendUpdates) as GCalEventLike | null,
+            result => result?.id ?? null)
         },
         updateEvent: async (eventId, updates) => {
           const token = await getToken()
@@ -412,17 +393,9 @@ async function collectGoogleTools(
             recurring_scope: updates.recurringScope ?? 'instance',
             updates: { ...updates },
           }
-          try {
-            const result = await updateCalendarEvent(token, eventId, updates, updates.calendarId ?? 'primary', sendUpdates)
-            await emitGcalAudit('update_event', audience, auditPayload, 'executed', result.id ?? eventId)
-            return result
-          } catch (err) {
-            await emitGcalAudit('update_event', audience, {
-              ...auditPayload,
-              error: err instanceof Error ? err.message : String(err),
-            }, 'failed', null)
-            throw err
-          }
+          return runCalendarMutation('update_event', audience, auditPayload,
+            () => updateCalendarEvent(token, eventId, updates, updates.calendarId ?? 'primary', sendUpdates),
+            result => result.id ?? eventId)
         },
         deleteEvent: async (eventId, calendarId, recurringScope) => {
           const token = await getToken()
@@ -469,24 +442,11 @@ async function collectGoogleTools(
                 }
               : null,
           }
-          try {
-            await deleteCalendarEvent(
-              token,
-              eventId,
-              calendarId ?? 'primary',
-              sendUpdates,
-              recurringScope ?? 'instance',
-            )
-            await emitGcalAudit('delete_event', audience, auditPayload, 'executed', eventId)
-          } catch (err) {
-            await emitGcalAudit('delete_event', audience, {
-              ...auditPayload,
-              error: err instanceof Error ? err.message : String(err),
-            }, 'failed', null)
-            throw err
-          }
+          await runCalendarMutation('delete_event', audience, auditPayload,
+            () => deleteCalendarEvent(token, eventId, calendarId ?? 'primary', sendUpdates, recurringScope ?? 'instance'),
+            () => eventId)
         },
-      }, userTimezone), 'gcal', assistantConnectorGrantsStore, assistantId, governanceId)
+      }, userTimezone)
       if (gcalEnabled) {
         const calTools = buildCalTools(() => getAccessToken('gcal'))
         for (const tool of await applyToolPolicies(calTools, 'gcal', settingsStore, assistantId, userId, unavailable)) {
@@ -501,10 +461,10 @@ async function collectGoogleTools(
           provider: 'gcal',
           extras: gcalExtras,
           settingsStore, assistantId, userId, assistantConnectorStore, tools,
-          buildToolsForInstance: (inst, governanceId) => {
+          buildToolsForInstance: (inst) => {
             const getToken = () => getAccessTokenForInstance(inst.id)
             instanceTokenBySuffix.set(instanceToolSuffix(inst.id, inst.label), getToken)
-            return probeVariant(buildCalTools(getToken, governanceId), inst.id)
+            return probeVariant(buildCalTools(getToken), inst.id)
           },
         })
       }
@@ -533,7 +493,7 @@ async function collectGoogleTools(
         getToken: () => Promise<string>,
         senderEmail?: string | null,
         governanceId: string = 'gmail',
-      ) => gateToolsOnActionGrants(createGmailTools({
+      ) => createGmailTools({
         listMessages: async (params) => {
           const token = await getToken()
           return listGmailMessages(token, params)
@@ -639,8 +599,7 @@ async function collectGoogleTools(
             throw err
           }
         },
-      }, { filesApi, senderEmail: senderEmail ?? undefined }), 'gmail', assistantConnectorGrantsStore,
-      assistantId, governanceId)
+      }, { filesApi, senderEmail: senderEmail ?? undefined })
       if (gmailEnabled) {
         const gmailTools = buildGmailToolSet(
           () => getAccessToken('gmail'),
@@ -856,9 +815,8 @@ async function collectGoogleTools(
       // intentionally shared across accounts.
       const buildDriveTools = (
         getToken: () => Promise<string>,
-        governanceId: string = 'gdrive',
         enrichmentTarget: DriveEnrichmentTarget = primaryDriveTarget,
-      ) => gateToolsOnActionGrants(createGoogleDriveTools({
+      ) => createGoogleDriveTools({
         listFiles: async (params) => {
           const token = await getToken()
           return listScopedDriveFiles(token, params, enrichmentTarget)
@@ -883,14 +841,13 @@ async function collectGoogleTools(
           const token = await getToken()
           return updateDriveFileContent(token, fileId, params)
         },
-      }, gdriveAuthorizedFiles), 'gdrive', assistantConnectorGrantsStore, assistantId, governanceId)
+      }, gdriveAuthorizedFiles)
 
       // Docs tools
       const buildDocsTools = (
         getToken: () => Promise<string>,
-        governanceId: string = 'gdrive',
         enrichmentTarget: DriveEnrichmentTarget = primaryDriveTarget,
-      ) => gateToolsOnActionGrants(createGoogleDocsTools({
+      ) => createGoogleDocsTools({
         getContent: async (documentId) => {
           const token = await getToken()
           await assertDriveReadInScope(documentId, enrichmentTarget)
@@ -913,14 +870,13 @@ async function collectGoogleTools(
           recordCreated('doc', doc.documentId, doc.title, doc.url, 'application/vnd.google-apps.document')
           return doc
         },
-      }, gdriveAuthorizedFiles), 'gdrive', assistantConnectorGrantsStore, assistantId, governanceId)
+      }, gdriveAuthorizedFiles)
 
       // Sheets tools
       const buildSheetsTools = (
         getToken: () => Promise<string>,
-        governanceId: string = 'gdrive',
         enrichmentTarget: DriveEnrichmentTarget = primaryDriveTarget,
-      ) => gateToolsOnActionGrants(createGoogleSheetsTools({
+      ) => createGoogleSheetsTools({
         getSpreadsheetInfo: async (spreadsheetId) => {
           const token = await getToken()
           await assertDriveReadInScope(spreadsheetId, enrichmentTarget)
@@ -957,15 +913,14 @@ async function collectGoogleTools(
           const token = await getToken()
           return batchUpdateSpreadsheet(token, spreadsheetId, requests)
         },
-      }, gdriveAuthorizedFiles), 'gdrive', assistantConnectorGrantsStore, assistantId, governanceId)
+      }, gdriveAuthorizedFiles)
 
       // Slides tools — structured read + placeholder-targeted, atomic write.
       // See docs/architecture/integrations/google-slides.md.
       const buildSlidesTools = (
         getToken: () => Promise<string>,
-        governanceId: string = 'gdrive',
         enrichmentTarget: DriveEnrichmentTarget = primaryDriveTarget,
-      ) => gateToolsOnActionGrants(createGoogleSlidesTools({
+      ) => createGoogleSlidesTools({
         getPresentationInfo: async (presentationId) => {
           const token = await getToken()
           await assertDriveReadInScope(presentationId, enrichmentTarget)
@@ -1022,7 +977,7 @@ async function collectGoogleTools(
           recordCreated('slide', pres.presentationId, pres.title, pres.url, 'application/vnd.google-apps.presentation')
           return pres
         },
-      }, gdriveAuthorizedFiles), 'gdrive', assistantConnectorGrantsStore, assistantId, governanceId)
+      }, gdriveAuthorizedFiles)
 
       const getPrimaryToken = () => getAccessToken('gdrive')
       const primaryTools = gdriveEnabled ? [
@@ -1046,15 +1001,15 @@ async function collectGoogleTools(
           provider: 'gdrive',
           extras: gdriveExtras,
           settingsStore, assistantId, userId, assistantConnectorStore, tools,
-          buildToolsForInstance: (inst, governanceId) => {
+          buildToolsForInstance: (inst) => {
             const getToken = () => getAccessTokenForInstance(inst.id)
             instanceTokenBySuffix.set(instanceToolSuffix(inst.id, inst.label), getToken)
             const target = { instanceId: inst.id, accessMode: inst.driveAccessMode }
             return probeVariant([
-              ...buildDriveTools(getToken, governanceId, target),
-              ...buildDocsTools(getToken, governanceId, target),
-              ...buildSheetsTools(getToken, governanceId, target),
-              ...buildSlidesTools(getToken, governanceId, target),
+              ...buildDriveTools(getToken, target),
+              ...buildDocsTools(getToken, target),
+              ...buildSheetsTools(getToken, target),
+              ...buildSlidesTools(getToken, target),
             ], inst.id)
           },
         })
@@ -1161,7 +1116,7 @@ export async function activateGoogleLane(
     lane.connectors, ctx.stores.connectorStore, lane.settingsStore, lane.userId, ctx.assistantId,
     ctx.stores.assistantConnectorStore, tools, ctx.userTimezone, laneUnavailable(ctx, lane),
     ctx.stores.gdriveFilesStore, lane.credsOverridePerConnector, ctx.hosted.connectorActionAudit,
-    ctx.stores.assistantConnectorGrantsStore, ctx.workspaceDomain, ctx.attachments.filesApi,
+    ctx.workspaceDomain, ctx.attachments.filesApi,
     lane.extrasByProvider, lane.resolveInstanceCreds, lane.healthReport, lane.driveEnrichmentContext,
   )
   return { tools: [...tools.values()], enrichConfirmation }

@@ -32,7 +32,8 @@ import {
   type ConnectorInstanceStore,
 } from '../db/connector-instance-store.js'
 import { buildConnectorAuthHeaders } from '../mcp/auth-headers.js'
-import { workspacePolicyAsSettingsStore } from '../db/workspace-tool-policy-store.js'
+import { listUsableWorkspaceConnectors } from '../connectors/usable-connectors.js'
+import { workspaceConnectorPolicyId, workspacePolicyAsSettingsStore } from '../db/workspace-tool-policy-store.js'
 import type { ConnectorGrantStore } from '../db/connector-grant-store.js'
 import { AssistantTeardownBlockedError, deleteAssistantFootprint, type AssistantTeardownRule } from '../db/assistant-teardown.js'
 import type { CapabilityStore } from '@use-brian/core/authorization/types.js'
@@ -112,13 +113,6 @@ type AssistantRouteOptions = {
   ) => Promise<Array<{ id: string; name: string }>>
   capabilityStore: CapabilityStore
   analytics?: import('@use-brian/core/analytics/logger.js').AnalyticsLogger
-  /**
-   * Per-assistant connector grants store. Reserved for future inline
-   * surfaces on this router (e.g. show "grant required" warnings on
-   * the connectors list). Today the mutations live on the dedicated
-   * `/api/assistant-connector-grants` mount.
-   */
-  assistantConnectorGrantsStore?: import('../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore
   /**
    * Assistant-teardown rules for tables an edition adds on top of the open
    * schema. The delete fails closed on any unclassified foreign key to
@@ -1248,9 +1242,41 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
     entries: readonly { name: string; description: string; classification: string; defaultPolicy: ToolPolicy }[],
   ) {
     const policies = await readToolPolicies(store, keys, entries)
-    return entries.map(({ name, description, classification }, index) => ({
-      name, description, classification, ...policies[index]!,
+    return entries.map((entry, index) => ({
+      name: entry.name, description: entry.description, classification: entry.classification,
+      defaultPolicy: entry.defaultPolicy, ...policies[index]!,
     }))
+  }
+
+  async function mayReadSharedInstance(userId: string, workspaceId: string, instanceId: string) {
+    const { connectorInstanceStore, connectorGrantStore } = options
+    if (!connectorInstanceStore || !connectorGrantStore) return false
+    const visible = await listUsableWorkspaceConnectors({ userId, workspaceId, connectorInstanceStore, connectorGrantStore })
+    return visible.some(row => row.instance.id === instanceId)
+  }
+
+  /** Resolve a native wire key to the same workspace account or member exposure the tool uses. */
+  async function nativePolicyTarget(userId: string, workspaceId: string, provider: string, instanceId?: string) {
+    const [owned, grants] = await Promise.all([
+      options.connectorInstanceStore?.listByWorkspaceSystem(workspaceId) ?? [],
+      options.connectorGrantStore?.listForTargetSystem('workspace', workspaceId) ?? [],
+    ])
+    const byAge = (a: ConnectorInstance, b: ConnectorInstance) => (a.createdAt?.getTime() ?? 0) - (b.createdAt?.getTime() ?? 0) || a.id.localeCompare(b.id)
+    const belongs = (instance: ConnectorInstance) => instance.connected && instance.provider === provider
+    const team = owned.filter(belongs).sort(byAge)
+    const exposed = grants.filter(row => belongs(row.instance)).sort((a, b) => byAge(a.instance, b.instance))
+    const family = team.length ? team.map(instance => ({ instance, userId: null }))
+      : exposed.filter(row => row.grantedByUserId === exposed[0]?.grantedByUserId)
+        .map(row => ({ instance: row.instance, userId: row.grantedByUserId }))
+    const healthy = family.filter(row => row.instance.healthStatus !== 'auth_failed')
+    const target = instanceId ? healthy.find(row => row.instance.id === instanceId) : healthy[0]
+    if (!target || (target.userId !== userId && !await mayReadSharedInstance(userId, workspaceId, target.instance.id))) return undefined
+    const exact = target !== healthy[0] || ALL_EXACT_INSTANCE_GOVERNANCE_CONNECTOR_IDS.has(provider)
+    return { ...target, policyServer: exact ? connectorInstanceGovernanceId(provider, target.instance.id) : provider }
+  }
+
+  function visibleToolPolicies(tools: Awaited<ReturnType<typeof toolPickerPolicies>>, readOnly: boolean) {
+    return readOnly ? tools.map(({ appPolicy, assistantPolicy, ...tool }) => tool) : tools
   }
 
   function classifyPickerTools(tools: { name: string; description: string }[]) {
@@ -1295,6 +1321,10 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
             policyStore = workspacePolicyAsSettingsStore(options.workspaceToolPolicyStore, member.workspaceId)
             policyServerName = connectorId
           } else if (grant) {
+            if (grant.grantedByUserId !== member.userId && !await mayReadSharedInstance(member.userId, member.workspaceId, grant.instance.id)) {
+              res.status(404).json({ error: 'Connector instance not found' })
+              return
+            }
             policyUserId = grant.grantedByUserId
           }
         } else {
@@ -1326,16 +1356,36 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         const tools = await toolPickerPolicies(policyStore, {
           assistantId, userId: policyUserId, serverName: policyServerName,
         }, classifyPickerTools(server.tools))
-        res.json({ tools, serverName: server.name, providerId, instanceId })
+        const readOnly = policyUserId !== member.userId
+        res.json({ tools: visibleToolPolicies(tools, readOnly), readOnly, serverName: server.name, providerId, instanceId })
         return
       }
 
       if (OFFICIAL_CONNECTOR_TOOLS[providerId]) {
-        const tools = await toolPickerPolicies(options.mcpSettingsStore, {
-          assistantId, userId: member.userId, serverName: governanceId,
-          appServerName: providerId, assistantFallbackServerName: providerId,
+        let store = options.mcpSettingsStore
+        let userId = member.userId
+        let serverName = governanceId
+        let readOnly = false
+        if (member.workspaceId && !BUILTIN_PRIMITIVE_CONNECTOR_IDS.has(providerId)) {
+          const target = await nativePolicyTarget(member.userId, member.workspaceId, providerId, parsedGovernanceId?.instanceId)
+          if (!target) {
+            res.status(404).json({ error: 'Connector instance not found' })
+            return
+          }
+          if (target.userId === null) {
+            if (!options.workspaceToolPolicyStore) { res.status(503).json({ error: 'Workspace policy unavailable' }); return }
+            store = workspacePolicyAsSettingsStore(options.workspaceToolPolicyStore, member.workspaceId)
+            serverName = workspaceConnectorPolicyId(providerId, target.instance.id)
+          } else {
+            userId = target.userId
+            serverName = target.policyServer
+            readOnly = userId !== member.userId
+          }
+        }
+        const tools = await toolPickerPolicies(store, {
+          assistantId, userId, serverName, appServerName: providerId, assistantFallbackServerName: providerId,
         }, OFFICIAL_CONNECTOR_TOOLS[providerId])
-        res.json({ tools, serverName: governanceId, providerId })
+        res.json({ tools: visibleToolPolicies(tools, readOnly), serverName, providerId, readOnly })
         return
       }
 
@@ -1395,6 +1445,11 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
           )) ?? null
           const workspaceCustom = teamOwned ?? grant?.instance ?? null
           if (workspaceCustom?.url) {
+            if (!teamOwned && grant && grant.grantedByUserId !== member.userId
+              && !await mayReadSharedInstance(member.userId, assistantTeamId, grant.instance.id)) {
+              res.status(404).json({ error: 'Connector instance not found' })
+              return
+            }
             mcpUrl = workspaceCustom.url
             mcpName = workspaceCustom.label
             authHeaders = buildConnectorAuthHeaders(
@@ -1419,7 +1474,8 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       const tools = await toolPickerPolicies(policyStore, {
         assistantId, userId: policyUserId, serverName: policyServerName,
       }, classifyPickerTools(server.tools))
-      res.json({ tools, serverName: server.name })
+      const readOnly = policyUserId !== member.userId
+      res.json({ tools: visibleToolPolicies(tools, readOnly), readOnly, serverName: server.name })
     } catch (err) {
       console.error('[assistants] tool discovery failed:', err)
       res.status(500).json({ error: 'Failed to discover tools' })
@@ -1451,7 +1507,19 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       const dynamicInstance = !!parsedGovernanceId && (
         providerId === 'cli' || !OFFICIAL_CONNECTOR_TOOLS[providerId]
       )
-      let policyUserId = member.userId
+      let nativeServer = connectorId
+      if (!dynamicInstance && member.workspaceId && OFFICIAL_CONNECTOR_TOOLS[providerId] && !BUILTIN_PRIMITIVE_CONNECTOR_IDS.has(providerId)) {
+        const target = await nativePolicyTarget(member.userId, member.workspaceId, providerId, parsedGovernanceId?.instanceId)
+        if (!target) {
+          res.status(404).json({ error: 'Connector instance not found' })
+          return
+        }
+        nativeServer = target.policyServer
+        if (target.userId !== member.userId) {
+          res.status(403).json({ error: target.userId === null ? 'Use the workspace connector policy route' : 'Only the connection owner can change this policy' })
+          return
+        }
+      }
       if (dynamicInstance && member.workspaceId && options.connectorInstanceStore) {
         const [teamNative, grants] = await Promise.all([
           options.connectorInstanceStore.listByWorkspaceSystem(member.workspaceId),
@@ -1488,21 +1556,24 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
           res.json({ ok: true })
           return
         }
-        if (!grant) {
+        if (!grant || (grant.grantedByUserId !== member.userId && !await mayReadSharedInstance(member.userId, member.workspaceId, grant.instance.id))) {
           res.status(404).json({ error: 'Connector instance not found' })
           return
         }
-        policyUserId = grant.grantedByUserId
+        if (grant.grantedByUserId !== member.userId) {
+          res.status(403).json({ error: 'Only the connection owner can change this policy' })
+          return
+        }
       }
       const persistedServerName = providerId === 'cli' && parsedGovernanceId
         ? serverName
         : OFFICIAL_CONNECTOR_TOOLS[providerId]
-          ? (parsedGovernanceId && providerId === parsedGovernanceId.provider ? connectorId : providerId)
+          ? nativeServer
           : serverName
 
       await options.mcpSettingsStore.setPolicy({
         assistantId,
-        userId: policyUserId,
+        userId: member.userId,
         serverName: persistedServerName,
         toolName,
         policy: policy as 'allow' | 'ask' | 'block',

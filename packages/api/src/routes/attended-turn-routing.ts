@@ -56,6 +56,8 @@ import type { Session, SessionMessage } from '../db/sessions.js'
 import { routePreparedTurn } from '../turn/capabilities.js'
 import { resolveReplyText, type ResolveReplyParams } from './_reply-context.js'
 import { prepareAdmittedSessionHistory, type PreparedAttendedSessionHistory } from './attended-session-context.js'
+import { isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
+import { InitialHistoryCaptureInterruptedError } from '../turn/history.js'
 
 type Measure = <T>(counter: string, run: () => Promise<T>) => Promise<T>
 
@@ -205,7 +207,12 @@ export async function captureAttendedSessionClassification(input:ClassificationI
  const {authority,session,message}=input
  const execution=authority.execution,accumulator=authority.accumulator
  if(message.sessionId!==session.id||message.role!=='user')throw new DerivedScopeError('scope_evidence_missing')
- const query=await acquireClassificationQuery(input,message.sequenceNum-1)
+ const query=await acquireClassificationQuery(input,message.sequenceNum-1).catch(error=>{
+  if(isContextVerificationReadFailure(error)&&error.verificationPhase==='conversation_history_capture'){
+   throw new InitialHistoryCaptureInterruptedError(error)
+  }
+  throw error
+ })
  if(authority.execution!==execution||authority.accumulator!==accumulator)throw new DerivedScopeError('scope_source_changed')
  const capture=Object.freeze({})
  classificationCaptures.set(capture,{authority,execution,accumulator,rootAuthority:authority,rootExecution:execution,rootAccumulator:accumulator,

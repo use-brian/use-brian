@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { bootCompositionSource } from '../../boot/__tests__/composition-source.js'
+import ts from 'typescript'
 
 const routesDir = join(dirname(fileURLToPath(import.meta.url)), '..')
 const skillStoreNames = [
@@ -46,31 +46,27 @@ describe('[COMP:api/channel-pipeline] shared store wiring', () => {
   })
 
   it('supplies shared stores at every boot channel mount', () => {
-    const boot = bootCompositionSource()
-    const mounts = [
-      'telegramByoRoutes({',
-      'slackRoutes({',
-      'whatsappCloudRoutes({',
-      'msteamsRoutes({',
-      'discordRoutes({',
-      'wechatRoutes({',
-      'feishuRoutes({',
-      'customChannelBridgeRoutes({',
-    ]
-    for (const mount of mounts) {
-      const at = boot.indexOf(mount)
-      expect(at, `${mount} mount not found`).toBeGreaterThan(-1)
-      const block = boot.slice(at, at + 3_500)
-      for (const storeName of storeNames) {
-        expect(block, `${mount} does not supply ${storeName}`).toContain(storeName)
+    const fileName = join(routesDir, '../boot/channels.register.ts')
+    const source = ts.createSourceFile(fileName, readFileSync(fileName, 'utf8'), ts.ScriptTarget.Latest)
+    const expected = new Set([
+      'telegramByoRoutes', 'slackRoutes', 'whatsappCloudRoutes', 'msteamsRoutes', 'discordRoutes',
+      'wechatRoutes', 'feishuRoutes', 'customChannelBridgeRoutes', 'processChannelMessage',
+    ])
+    const visited = new Set<string>()
+    function inspect(node: ts.Node) {
+      if (ts.isCallExpression(node) && ts.isIdentifier(node.expression) && expected.has(node.expression.text)) {
+        const name = node.expression.text
+        const deps = node.arguments[0]
+        if (!deps || !ts.isObjectLiteralExpression(deps)) throw new Error(`Missing dependency object for ${name}`)
+        const keys = deps.properties.map(prop => prop.name?.getText(source))
+        for (const store of [...storeNames, 'workspaceToolPolicyStore', 'createTurnConnectorAudit']) {
+          expect(keys, `${name} does not supply ${store}`).toContain(store)
+        }
+        visited.add(name)
       }
+      ts.forEachChild(node, inspect)
     }
-
-    const directPipelineAt = boot.indexOf('await processChannelMessage({')
-    expect(directPipelineAt).toBeGreaterThan(-1)
-    const directPipelineBlock = boot.slice(directPipelineAt, directPipelineAt + 6_000)
-    for (const storeName of storeNames) {
-      expect(directPipelineBlock).toContain(storeName)
-    }
+    inspect(source)
+    expect(visited).toEqual(expected)
   })
 })

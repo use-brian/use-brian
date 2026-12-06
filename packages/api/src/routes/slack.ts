@@ -140,6 +140,7 @@ type SlackRouteOptions = {
   provider: LLMProvider
   configuredProviders?: import('@use-brian/shared/model-registry').ProviderAvailability
   resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
+  createTurnConnectorAudit?: import('../connector-action-port.js').CreateTurnConnectorAudit
   /** Live watch feed (live-work.md §5.2) — threaded by hand at every mount; see ChannelPipelineParams. */
   publishSessionEvent?: import('../session-event-port.js').PublishSessionEvent
   systemPrompt: string
@@ -160,6 +161,7 @@ type SlackRouteOptions = {
   connectorGrantStore?: import('../db/connector-grant-store.js').ConnectorGrantStore
   /** Stage 5: enables team-native connector_instance consumption. */
   connectorInstanceStore?: import('../db/connector-instance-store.js').ConnectorInstanceStore
+  workspaceToolPolicyStore?: import('../db/workspace-tool-policy-store.js').WorkspaceToolPolicyStore
   knowledgeStore?: import('@use-brian/core/knowledge/types.js').KnowledgeStoreInterface
   /** Temporary, channel-neutral thread authority store. */
   realtimeThreadTargetStore?: import('@use-brian/core/ingest/realtime-thread-targets.js').RealtimeThreadTargetStore
@@ -1252,6 +1254,7 @@ type ProcessMessageParams = {
   provider: LLMProvider
   configuredProviders?: import('@use-brian/shared/model-registry').ProviderAvailability
   resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
+  createTurnConnectorAudit?: import('../connector-action-port.js').CreateTurnConnectorAudit
   /** Live watch feed (live-work.md §5.2) — threaded by hand at every mount; see ChannelPipelineParams. */
   publishSessionEvent?: import('../session-event-port.js').PublishSessionEvent
   systemPrompt: string
@@ -1268,6 +1271,7 @@ type ProcessMessageParams = {
   connectorGrantStore?: import('../db/connector-grant-store.js').ConnectorGrantStore
   /** Stage 5: enables team-native connector_instance consumption. */
   connectorInstanceStore?: import('../db/connector-instance-store.js').ConnectorInstanceStore
+  workspaceToolPolicyStore?: import('../db/workspace-tool-policy-store.js').WorkspaceToolPolicyStore
   knowledgeStore?: import('@use-brian/core/knowledge/types.js').KnowledgeStoreInterface
   knowledgeCaptureRuleStore?: import('../knowledge/capture-rules.js').KnowledgeCaptureRuleStore
   gdriveFilesStore?: import('@use-brian/core/tools/base/gdrive-files.js').GDriveFilesStore
@@ -1920,6 +1924,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     provider: params.provider,
     configuredProviders: params.configuredProviders,
     resolveWorkspaceCustomLlm: params.resolveWorkspaceCustomLlm,
+    createTurnConnectorAudit: params.createTurnConnectorAudit,
     publishSessionEvent: params.publishSessionEvent,
     systemPrompt: params.systemPrompt,
     tools: extraTools,
@@ -1932,6 +1937,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     assistantConnectorStore: params.assistantConnectorStore,
     connectorGrantStore: params.connectorGrantStore,
     connectorInstanceStore: params.connectorInstanceStore,
+    workspaceToolPolicyStore: params.workspaceToolPolicyStore,
     knowledgeStore: params.knowledgeStore,
     knowledgeCaptureRuleStore: params.knowledgeCaptureRuleStore,
     gdriveFilesStore: params.gdriveFilesStore,

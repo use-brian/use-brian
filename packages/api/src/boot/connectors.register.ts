@@ -23,7 +23,6 @@ import { createConnectorInstanceStore } from '../db/connector-instance-store.js'
 import { createConnectorAppCredentialStore } from '../db/connector-app-credential-store.js'
 import { createWorkspaceToolPolicyStore } from '../db/workspace-tool-policy-store.js'
 import { createDbAssistantConnectorStore } from '../db/assistant-connector-store.js'
-import { createDbAssistantConnectorGrantsStore } from '../db/assistant-connector-grants-store.js'
 import { createDbSkillStore, type WorkspaceSkill, createDbWorkspaceSkillStore } from '../db/skill-store.js'
 import { makeSkillEdgeRecomputer } from '../db/skill-edge-service.js'
 import { createDbWorkspaceSkillFilesStore } from '../db/workspace-skill-files-store.js'
@@ -89,7 +88,6 @@ export function registerConnectors(scope: ConnectorsScope) {
   const ingestRuleEditorStore = createIngestRuleEditorStore()
   const connectorStore = createDbConnectorStore(credKey)
   const assistantConnectorStore = createDbAssistantConnectorStore()
-  const assistantConnectorGrantsStore = createDbAssistantConnectorGrantsStore()
   const skillStore = createDbSkillStore()
   let recomputeSkillEdgesOnWrite:
     | ((skill: WorkspaceSkill, options?: { retiredResourceIds?: readonly string[] }) => void)
@@ -181,7 +179,7 @@ export function registerConnectors(scope: ConnectorsScope) {
     workspaceSkillFilesStore, skillStore, llmProviderSettingsStore, customLlmEndpointStore,
     customLlmNetworkPolicy, resolveWorkspaceCustomLlm, jobStore, channelQuestionStore, customChannelStore,
     mcpSettingsStore, programmaticCaptureStore, workerRunsStore, connectorStore, assistantConnectorStore,
-    workspaceToolPolicyStore, assistantConnectorGrantsStore, capabilityStore, apiKeyStore,
+    workspaceToolPolicyStore, capabilityStore, apiKeyStore,
     workspaceSkillEnablementStore, docPageStore, brainKeyStore, resolveWorkspaceByoGeminiKey,
     communitySkillRegistry, sessionResumeStore, voiceTranscription, docGateway, channelIdentityStore,
     connectorAppCredentialStore, skillCuratorDigestStore, curatorEmbedder, skillReviewLeaseHolderId,

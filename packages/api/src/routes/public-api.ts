@@ -106,13 +106,6 @@ export type PublicApiRouteOptions = {
    *  send tool on this surface, so this is parity plumbing). */
   filesApi?: import('@use-brian/core/workspace-files/api.js').FilesApi
   /**
-   * Per-assistant connector WRITE grants — `assertActionAllowed` in the
-   * Gmail/GCal write callbacks fires only when this store is present (the
-   * gate is fail-open when absent). Wired by apps/api for channel parity
-   * with web chat; see docs/architecture/integrations/agent-capability-surface.md §11.2.
-   */
-  assistantConnectorGrantsStore?: import('../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore
-  /**
    * Tool-use interception port (remote MCP only), forwarded to
    * `injectMcpTools`. Open default = unset. See
    * `docs/architecture/engine/tool-hooks.md`.

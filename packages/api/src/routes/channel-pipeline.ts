@@ -92,7 +92,7 @@ import {
 } from '@use-brian/agent-runtime/security/context-scope.js'
 import { EvidenceAccumulator } from '@use-brian/agent-runtime/security/evidence.js'
 import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
-import { SensitivityAccumulator } from '@use-brian/agent-runtime/security/sensitivity.js'
+import { isSensitivity, SensitivityAccumulator } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { formatAssistantQuestion } from '@use-brian/agent-runtime/tools/base/ask-question.js'
 import { filterToolsByCapabilities } from '@use-brian/agent-runtime/tools/capability-gate.js'
@@ -180,6 +180,7 @@ import { createDbWorkspaceSkillStore } from '../db/skill-store.js'
 import { createDbWorkspaceSkillEnablementStore } from '../db/workspace-skill-enablement-store.js'
 import { createSyncCredentialProvider } from '../knowledge/sync-credentials.js'
 import { buildBrowserEscalationPrompt, buildUnavailableCapabilitiesPrompt, injectSkills, checkUsageBudget } from './route-helpers.js'
+import { roomAudienceCeiling } from './_room-binding.js'
 import type { CreditBudgetGate } from './route-helpers.js'
 import { getConnectorUserId, getWorkspacePurpose, getWorkspacePlan, getWorkspaceRoleSystem } from '../db/workspace-store.js'
 import {
@@ -280,7 +281,18 @@ export function deliverChannelResponse(
 type ChannelToolProgress = Extract<QueryEvent, { type: 'tool_start' | 'tool_input' | 'tool_result' }>
 type DispatchChannelToolProgress = (write: (telegramDispatch?: TelegramDispatchScope) => Promise<void>) => Promise<void>
 
+export type ChannelDeliveryAuthority = {
+  assertCurrent(): Promise<void>
+  assertRecipientCurrent(): Promise<void>
+}
+
 export type ChannelHooks = {
+  /** Lease for transports that check authority on each physical provider request. */
+  bindDeliveryAuthority?(authority: ChannelDeliveryAuthority): void
+
+  /** Fixed acknowledgement of an explicit Stop, after cancellation took effect. */
+  sendStopped?(): Promise<void>
+
   /** Called once after admission, before classification and context setup. */
   onProcessingStart?(): Promise<void>
 
@@ -520,6 +532,10 @@ export type ChannelPipelineParams = AdmittedChannelMessage & {
    * See scoped-context.md -> "Personal context in approved groups".
    */
   senderLinkedIdentity?: boolean
+  /** Original explicit Feishu account link, captured by the authenticated adapter. */
+  linkedFeishuAccountId?: string
+  linkedFeishuAccountGeneration?: string
+  linkedFeishuAccountAssistantId?: string | null
   /**
    * Explicit owner opt-in for an external guest to use the connected tools
    * enabled for this assistant. Does not relax memory, workspace-file, skill,
@@ -694,6 +710,7 @@ export type ChannelPipelineParams = AdmittedChannelMessage & {
   configuredProviders?: ProviderAvailability
   /** OSS workspace custom endpoint default for user-facing channel turns. */
   resolveWorkspaceCustomLlm?: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver
+  createTurnConnectorAudit?: import('../connector-action-port.js').CreateTurnConnectorAudit
   /**
    * Session live-event bus publish — the Live watch pane's feed
    * (docs/architecture/features/live-work.md §5.2): every channel turn
@@ -1185,7 +1202,10 @@ export async function processChannelMessage(params: ChannelPipelineParams): Prom
   const unregister = params.interactionScope ? channelConfirmations.registerTurn(
     params.interactionScope, params.abortController, {
       messageId: messageId == null ? undefined : String(messageId),
-      onAbort: () => { channelStopRequested = true; return params.hooks.sendResponse('Stopped.') },
+      onAbort: () => {
+        channelStopRequested = true
+        return transportHooks.sendStopped?.() ?? transportHooks.sendResponse('Stopped.')
+      },
       // A room's turn records who addressed it: they (or an admin) answer
       // its confirmations, while any reader may Stop it.
       ...(params.interactionScope.senderId === ROOM_INTERACTION_SENDER && params.actorChannelId
@@ -1299,23 +1319,36 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   let userContentBlocks = questionAnswer === undefined ? params.userContentBlocks
     : params.userContentBlocks.map(block => block.type === 'text' ? { ...block, text: questionAnswer! } : block)
 
-  // ── Session ──
-  const session = room ?? await findOrCreateSession({
-    assistantId: assistant.id,
-    userId,
-    channelType,
-    channelId: sessionChannelId,
-  })
-  const refuseUnavailableContext = async (cause: ContextNotAvailableError | 'record_unreadable' | 'room_audience_mismatch') => {
+  const refuseUnavailableContext = async (cause: ContextNotAvailableError | 'record_unreadable' | 'room_audience_mismatch', sessionId?: string) => {
     const diagnostic = typeof cause === 'string' ? { reason: cause } : { axis: cause.axis, reason: cause.reason }
     // Give operators a way to distinguish the refusing gate without exposing
     // Telegram addresses, message content, or inaccessible context to the chat.
-    console.warn(`[${channelType}] channel context unavailable`, { sessionId: session.id, ...diagnostic })
+    console.warn(`[${channelType}] channel context unavailable`, { sessionId, ...diagnostic })
     try {
       await hooks.sendError(new Error(CONTEXT_NOT_AVAILABLE_MESSAGE))
     } finally {
       await hooks.onCleanup?.()
     }
+  }
+  // ── Session ──
+  const linkedFeishu = channelType === 'feishu' && !isGroupChat && isIdentified && assistant.workspaceId
+    && params.linkedFeishuAccountId && params.linkedFeishuAccountGeneration && params.linkedFeishuAccountAssistantId !== undefined
+    && actorChannelId && params.channelIntegrationId
+    ? { accountLinkId: params.linkedFeishuAccountId, linkedAtGeneration: params.linkedFeishuAccountGeneration,
+      linkedAssistantId: params.linkedFeishuAccountAssistantId, providerUserId: actorChannelId, integrationId: params.channelIntegrationId }
+    : undefined
+  let session: Session
+  try {
+    const address = { assistantId: assistant.id, userId, channelType, channelId: sessionChannelId }
+    if (linkedFeishu && params.credentialCurrent && !await params.credentialCurrent()) {
+      throw new ContextNotAvailableError('workspace', 'not_a_member')
+    }
+    session = room ?? (linkedFeishu
+      ? await findOrCreateSession({ ...address, workspaceId: assistant.workspaceId }, linkedFeishu)
+      : await findOrCreateSession(address))
+  } catch (err) {
+    if (!(err instanceof ContextNotAvailableError)) throw err
+    return refuseUnavailableContext(err)
   }
   const deliverResponse = hooks.sendResponse
   // Resolve credential/billing ownership before constructing execution facts.
@@ -1334,7 +1367,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         integrationId:params.channelIntegrationId}
     : null
   const recordEnvelope = recordAddress ? await readVerifiedChannelEnvelope(recordAddress) : null
-  if (recordAddress && !recordEnvelope) return refuseUnavailableContext('record_unreadable')
+  if (recordAddress && !recordEnvelope) return refuseUnavailableContext('record_unreadable', session.id)
   // A provider-visible original post need not raise its own group's delivery
   // ceiling. Its exact row must nevertheless remain readable across effects.
   let currentGroupInput: (() => Promise<boolean>) | undefined
@@ -1427,6 +1460,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   }
   let dataTurnScope
   let executionContext
+  const privateFeishuMaximum: AccessCeiling | undefined = channelType === 'feishu' && !isGroupChat && !room
+    && assistant.workspaceId && session.contextGroupId && isSensitivity(session.effectiveClearance)
+    ? { ...roomAudienceCeiling(assistant.workspaceId, session), userId }
+    : undefined
   try {
     const resolved = await resolveExecutionContextSystem({
       userId,
@@ -1481,16 +1518,16 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
             },
             maximumAccessCurrent: currentAudienceMaximum,
           }
-        : {}),
+        : { maximumAccess: privateFeishuMaximum }),
     })
     dataTurnScope = resolved.turnScope
     executionContext = resolved.executionContext
   } catch (err) {
     if (!(err instanceof ContextNotAvailableError)) throw err
-    return refuseUnavailableContext(err)
+    return refuseUnavailableContext(err, session.id)
   }
   if (room && groupInput && !(await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), groupInput.ceiling))) {
-    return refuseUnavailableContext('room_audience_mismatch')
+    return refuseUnavailableContext('room_audience_mismatch', session.id)
   }
   const providerInputId = incomingChannelMessageId ?? params.incomingMessage?.messageId
   if (room && providerInputId != null && !(await claimChannelRoomTurn({
@@ -1556,13 +1593,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   const originalIdentity = executionContext.identity
   const originalOwnership = executionContext.ownership
   const allowsTelegramHistory = channelType === 'telegram' && !privateRecording
+  const assertLiveDestination = async (checkLease = !nativeTranscriptAuthority) => {
+    if (params.conversationContext) await assertTelegramConversationCurrent(params.conversationContext)
+    // The native authorizer owns the same original lease at entry and return.
+    if (checkLease) await authority.assertCurrent()
+    if ((recordEnvelope || currentGroupInput || recentTextSelection) && !await recordCurrent()) throw new AuthorityChangedError(false)
+  }
   const assertDeliveryAudience = (): Promise<void> => timing.time('audience_check', async () => {
-    const assertLiveDestination = async () => {
-      if (params.conversationContext) await assertTelegramConversationCurrent(params.conversationContext)
-      // The native authorizer owns the same original lease at entry and return.
-      if (!nativeTranscriptAuthority) await authority.assertCurrent()
-      if ((recordEnvelope || currentGroupInput || recentTextSelection) && !await recordCurrent()) throw new AuthorityChangedError(false)
-    }
     if (!allowsTelegramHistory) await assertLiveDestination()
     await admitCurrentDeliveryEvidence(() => scopeAccumulator.evidence, async evidence => {
       if (allowsTelegramHistory) await assertLiveDestination()
@@ -1598,6 +1635,15 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     await assertInitialReadEvidenceCurrent(executionContext)
     abortController.signal.throwIfAborted()
   }
+  hooks.bindDeliveryAuthority?.({
+    async assertCurrent() {
+      abortController.signal.throwIfAborted()
+      await assertInitialReadEvidenceCurrent(executionContext)
+      await assertDeliveryAudience()
+      abortController.signal.throwIfAborted()
+    },
+    assertRecipientCurrent: () => assertLiveDestination(true),
+  })
   const telegramDispatch = (): TelegramDispatchScope | undefined => {
     if (recentTextSelection || (channelType === 'telegram' && hasInitialReadEvidence(executionContext))) {
       return { assertCurrent: checkTelegramDispatch }
@@ -2390,6 +2436,9 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           connectorInstanceStore,
           workspaceToolPolicyStore,
           assistantTeamId: assistant.workspaceId ?? null,
+          connectorActionAudit: assistant.workspaceId ? params.createTurnConnectorAudit?.({
+            workspaceId: assistant.workspaceId, assistantClearance: assistant.clearance, sensitivityAccumulator,
+          }) : undefined,
           contextScope: turnScope,
           exposeLocalReadTools: true,
           // Workspace-files byte layer — `gmailSendMessage` attachments on
@@ -2547,6 +2596,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     let knowledgeCapturePrompt: string | undefined
     let searchableSources: string[] = []
     let admittedConnectorIds: ReadonlySet<string> = new Set()
+    const beforeConnectors = new Map(allTools)
     if (createConnectorCapabilityRequest) {
       // Built every turn so local filesystem sources remain writable even when
       // GitHub credential stores are absent. GitHub targets fail closed without
@@ -2588,9 +2638,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const archiveAudience = sharedArchive ? boundArchives.size
       ? 'This shared conversation can read archived messages from its permitted workspace connectors. Use the matching archive operation here.'
       : personalArchiveLimit : undefined
-    return { allTools, activeCapabilities, connectorUserId, unavailableCapabilities, searchableSources,
+    const connectorTools = new Map([...allTools].filter(([name, tool]) => beforeConnectors.get(name) !== tool))
+    return { allTools, connectorTools, activeCapabilities, connectorUserId, unavailableCapabilities, searchableSources,
       admittedConnectorIds, knowledgeCapturePrompt, discoveryEvidence, archiveAudience }
   }
+
+  let executionRoster: ReturnType<typeof prepareChannelTools> | undefined
+  const executableChannelTools = () => executionRoster ??= prepareChannelTools('execute')
 
   // Further discovery can run tools through preflight after history is ready.
   let discoveryHistoryPrepared = false
@@ -2852,7 +2906,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     }
 
     const { allTools, activeCapabilities, connectorUserId, unavailableCapabilities, searchableSources,
-      admittedConnectorIds, knowledgeCapturePrompt } = await prepareChannelTools('execute')
+      admittedConnectorIds, knowledgeCapturePrompt } = await executableChannelTools()
 
     // ── Workspace files L1 block (Q3 / company-brain §10) ──
     // Built only when the store is wired AND the assistant has the `files`
@@ -3338,6 +3392,20 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const assertCatalogSpeakerCurrent = catalogSpeakerLink && (async () => {
       if (!await catalogSpeakerLink()) throw new AuthorityChangedError()
     })
+    const canDiscoverTools = senderIsWorkspaceMember && isIdentified && !isolatedAudience
+      && (!isGroupChat || (audienceEnvelope?.allowed && audienceEnvelope.source === 'binding'))
+      && (channelType !== 'telegram' || !params.senderLinkedIdentity || assertCatalogSpeakerCurrent)
+    const channelToolRoster = async (purpose: 'inspect' | 'execute') => {
+      await assertDeliveryAudience()
+      await assertCatalogSpeakerCurrent?.()
+      const roster = await (purpose === 'inspect' ? prepareChannelTools('inspect') : executableChannelTools())
+      await assertDeliveryAudience()
+      if (assertCatalogSpeakerCurrent) {
+        await assertCatalogSpeakerCurrent()
+        retainInitialReadEvidence(executionContext, 'telegram:catalog-speaker-link', assertCatalogSpeakerCurrent)
+      }
+      return roster
+    }
     let historySource: TelegramHistorySource
     if (privateRecording) {
       historySource = { kind: 'unavailable' }
@@ -3434,23 +3502,20 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         && (!isGroupChat || telegramKnowledgeGroup(executionContext))
         ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
         : undefined,
-      capabilityDiscovery: senderIsWorkspaceMember && isIdentified && !isolatedAudience
-        && (!isGroupChat || (audienceEnvelope?.allowed && audienceEnvelope.source === 'binding'))
-        && (channelType !== 'telegram' || !params.senderLinkedIdentity || assertCatalogSpeakerCurrent)
-        ? async () => {
-            await assertDeliveryAudience()
-            await assertCatalogSpeakerCurrent?.()
-            const roster = await prepareChannelTools('inspect')
-            await assertDeliveryAudience()
-            if (assertCatalogSpeakerCurrent) {
-              await assertCatalogSpeakerCurrent()
-              retainInitialReadEvidence(executionContext, 'telegram:catalog-speaker-link', assertCatalogSpeakerCurrent)
-            }
-            return { tools: roster.allTools, activeCapabilities: roster.activeCapabilities, unavailable: roster.unavailableCapabilities,
-              discoveryEvidence: roster.discoveryEvidence, archiveAudience: roster.archiveAudience,
-              currentCapabilities: () => capabilityStore.listActive(assistant.id) }
-          }
-        : undefined,
+      capabilityDiscovery: canDiscoverTools ? async () => {
+        const roster = await channelToolRoster('inspect')
+        return { tools: roster.allTools, activeCapabilities: roster.activeCapabilities, unavailable: roster.unavailableCapabilities,
+          discoveryEvidence: roster.discoveryEvidence, archiveAudience: roster.archiveAudience,
+          currentCapabilities: () => capabilityStore.listActive(assistant.id) }
+      } : undefined,
+      loadAvailableTools: Boolean(canDiscoverTools && !telegramHistory && !conversationReference),
+      loadToolRoster: canDiscoverTools && createConnectorCapabilityRequest && conversationReference !== 'context' ? async () => {
+        const roster = await channelToolRoster('execute')
+        return { tools: roster.connectorTools, discoveryEvidence: roster.discoveryEvidence, activeCapabilities: roster.activeCapabilities,
+          currentCapabilities: () => capabilityStore.listActive(assistant.id),
+          guidance: [roster.archiveAudience, roster.knowledgeCapturePrompt,
+            buildUnavailableCapabilitiesPrompt(roster.unavailableCapabilities, roster.connectorTools, roster.searchableSources)].filter(Boolean).join('\n') }
+      } : undefined,
       contextDiscovery: discoverContext,
       telegramHistory,
     })
@@ -3992,7 +4057,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       return
     }
     if (isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err)) {
-      console.warn(`[${channelType}] channel turn stopped by live authority:`, (err as Error).name)
+      const failureDiagnostics = deliveryFailureAnalytics(err)
+      console.warn(`[${channelType}] channel turn stopped by live authority:`, (err as Error).name, failureDiagnostics)
       analytics?.logEvent({
         userId, assistantId: assistant.id, sessionId: session.id,
         eventName: 'chat_route_error', channelType,
@@ -4000,7 +4066,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           error_type: sanitizeAnalytics((err as Error).name),
           stage: sanitizeAnalytics('live_authority'),
           ...timing.snapshot(),
-          ...Object.fromEntries(Object.entries(deliveryFailureAnalytics(err)).map(([key, value]) => [key, sanitizeAnalytics(value)])),
+          ...failureDiagnostics,
           ...(isDeliveryAudienceUnverifiedError(err) && err.diagnostic
             ? { denial_diagnostic: sanitizeAnalytics(err.diagnostic) }
             : {}),

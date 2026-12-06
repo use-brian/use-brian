@@ -88,6 +88,15 @@ function searchPair(sources: LocalSource[], options: Partial<Parameters<typeof c
 }
 
 describe('[COMP:core/tool-search-lazy] descriptor-only local entries', () => {
+  it('withholds an invocation route when search cannot verify the operation schema', async () => {
+    const { search } = searchPair([lazySource(async () => ({ status: 'unavailable' }), {
+      descriptors: [{ name: 'calendarCreateEvent', description: 'Create an event' }],
+    })])
+    const result = await search.execute({ query: 'calendarCreateEvent' }, context())
+    expect(result.data).toContain('could not be verified')
+    expect(result.data).not.toContain('Use mcp_call')
+  })
+
   it('indexes descriptors, builds summaries from them and resolves nothing until a call', async () => {
     const resolve = vi.fn(async () => null)
     const { index, search } = searchPair([lazySource(resolve)])
@@ -97,6 +106,30 @@ describe('[COMP:core/tool-search-lazy] descriptor-only local entries', () => {
     expect(String(result.data)).toContain('calendarCreateEvent')
     expect(String(result.data)).toContain('title: string')
     expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('reports an exact connector discovery failure as unverified on repeated lookups', async () => {
+    const serverName = 'connector:00000000-0000-4000-8000-000000000020'
+    const discover = vi.fn(async () => { throw new Error('Temporary descriptor outage') })
+    const { search } = searchPair([lazySource(async () => null, { serverName, descriptors: [], discover })])
+    for (let index = 0; index < 2; index++) {
+      const result = await search.execute({ query: serverName }, context())
+      expect(result.data).toMatchObject({ status: 'connector_unverified', operations: [] })
+      expect(JSON.stringify(result.data)).not.toMatch(/Temporary descriptor outage|broader terms/i)
+    }
+    expect(discover).toHaveBeenCalledOnce()
+  })
+
+  it('separates an incomplete catalog from a verified exact miss', async () => {
+    const query = 'connector:00000000-0000-4000-8000-000000000021'
+    const sources = [lazySource(async () => null)]
+    const complete = searchPair(sources)
+    const incomplete = searchPair(sources, { catalogIncomplete: true })
+    expect((await complete.search.execute({ query }, context())).data).toMatchObject({ status: 'connector_unavailable' })
+    expect(await incomplete.search.execute({ query }, context())).toMatchObject({
+      data: { status: 'connector_unverified' }, isError: true,
+    })
+    expect((await incomplete.search.execute({ query: 'calendar events' }, context())).data).toContain('calendarListEvents')
   })
 
   it('awaits resolve before the confirmation path and runs the resolved hooks under the canonical name', async () => {

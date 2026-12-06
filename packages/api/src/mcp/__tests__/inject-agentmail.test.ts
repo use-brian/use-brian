@@ -1,6 +1,6 @@
 /**
  * [COMP:tools/agentmail] AgentMail injection follows Channel handler scope
- * and exact per-inbox outbound action grants.
+ * and exact per-inbox tool policies.
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -41,7 +41,7 @@ const INSTANCES = [
 function providerStub() {
   return {
     kind: 'agentmail',
-    sendMessage: vi.fn(async () => ({ messageId: 'message-1', threadId: 'thread-1' })),
+    sendMessage: vi.fn(async (_address: string) => ({ messageId: 'message-1', threadId: 'thread-1' })),
     listThreads: vi.fn(async () => ({
       threads: [{
         threadId: 'thread-1', inboxId: 'brian@agentmail.to', subject: 'Hello',
@@ -55,16 +55,17 @@ function providerStub() {
 
 async function injectAgentmail(over: {
   handled?: string[]
-  getGrant?: ReturnType<typeof vi.fn>
+  policy?: (server: string, tool: string) => string | undefined
   audit?: ConnectorActionAudit
   folded?: boolean
 } = {}) {
   const provider = providerStub()
   const tools = new Map<string, Tool>()
   listHandledInstances.mockResolvedValue(over.handled ?? ['inbox-primary'])
-  const getForAssistantSystem = over.getGrant ?? vi.fn(async () => ({
-    allowedActions: ['agentmailSendMessage'],
-  }))
+  const getPolicy = vi.fn(async (_workspace: string, server: string, tool: string) => {
+    const policy = over.policy?.(server, tool)
+    return policy ? { serverName: server, toolName: tool, policy } : null
+  })
   const connectorInstanceStore = {
     listByWorkspaceSystem: vi.fn(async () => INSTANCES),
     getCredentialsSystem: vi.fn(async () => null),
@@ -79,14 +80,13 @@ async function injectAgentmail(over: {
     connectorStore: { list: vi.fn(async () => []) } as never,
     settingsStore: settingsStoreStub() as never,
     connectorInstanceStore: connectorInstanceStore as never,
-    assistantConnectorGrantsStore: { getForAssistantSystem } as never,
-    actionGrantReader: async () => [{ connectorId: 'agentmail:inbox-primary', allowedActions: ['agentmailSendMessage'] }],
+    workspaceToolPolicyStore: { getPolicy } as never,
     emailInboxProvider: provider as never,
     ...(over.audit ? { connectorActionAudit: over.audit } : {}),
     keepBuiltinsDirect: !over.folded,
   })
 
-  return { tools, provider, result, getForAssistantSystem }
+  return { tools, provider, result }
 }
 
 function preflightResult(over: Partial<ConnectorActionPreflight> = {}): ConnectorActionPreflight {
@@ -109,18 +109,15 @@ beforeEach(() => {
 
 describe('[COMP:tools/agentmail] Channel-owned mailbox injection', () => {
   it('keeps hosted Assistant Email dormant on folded preparation and activates the selected read', async () => {
-    const { tools, provider, getForAssistantSystem } = await injectAgentmail({ folded: true })
+    const { tools, provider } = await injectAgentmail({ folded: true })
     expect(listHandledInstances).toHaveBeenCalledOnce()
-    expect(getForAssistantSystem).not.toHaveBeenCalled()
     expect(provider.listThreads).not.toHaveBeenCalled()
     const search = await tools.get('mcp_search')!.execute({ query: 'search assistant inbox threads' }, {} as never)
     expect(String(search.data)).toContain('agentmailSearchThreads')
-    expect(getForAssistantSystem).not.toHaveBeenCalled()
     const args = { server: 'agentmail', tool: 'agentmailSearchThreads', args: {} }
     const result = await tools.get('mcp_call')!.execute(args, {} as never)
     expect(result.isError).toBeFalsy()
     expect(JSON.stringify(result.data)).toContain('thread-1')
-    expect(getForAssistantSystem).toHaveBeenCalledOnce()
     expect(provider.listThreads).toHaveBeenCalledOnce()
 
     listHandledInstances.mockResolvedValue(['inbox-ops'])
@@ -129,56 +126,28 @@ describe('[COMP:tools/agentmail] Channel-owned mailbox injection', () => {
     expect(provider.listThreads).toHaveBeenCalledOnce()
   })
 
-  it('exposes only handled inboxes and only exact-granted outbound actions', async () => {
-    const { tools, provider, getForAssistantSystem } = await injectAgentmail()
-
-    expect(listHandledInstances).toHaveBeenCalledWith('workspace-1', 'assistant-1')
-    expect(tools.has('agentmailSearchThreads')).toBe(true)
-    expect(tools.has('agentmailSendMessage')).toBe(true)
-    expect(tools.has('agentmailCreateDraft')).toBe(false)
-    expect(getForAssistantSystem).toHaveBeenCalledWith(
-      'assistant-1',
-      'agentmail:inbox-primary',
-    )
-    expect(getForAssistantSystem).not.toHaveBeenCalledWith(
-      'assistant-1',
-      'agentmail:inbox-ops',
-    )
-
-    const unavailableInbox = await tools.get('agentmailSearchThreads')!.execute(
-      { fromInbox: 'ops@agentmail.to' },
-      {} as never,
-    )
-    expect(unavailableInbox.isError).toBe(true)
-    expect(provider.listThreads).not.toHaveBeenCalled()
+  it('rechecks the selected sender policy, including the default sender and the provider fallback', async () => {
+    let policy = 'allow'
+    const { tools, provider } = await injectAgentmail({ handled: ['inbox-primary', 'inbox-ops'],
+      policy: (server, tool) => tool !== 'agentmailSendMessage' ? undefined
+        : server === 'agentmail' ? 'block' : server === 'agentmail:inbox-ops' ? policy : undefined })
+    const send = tools.get('agentmailSendMessage')!
+    const message = { to: ['contact@example.com'], subject: 'Review', body: 'Hello' }
+    const selected = { ...message, fromInbox: 'ops@agentmail.to' }
+    const ctx = {} as never
+    expect((await send.execute(message, ctx)).isError).toBe(true)
+    expect((await send.execute(selected, ctx)).isError).toBeFalsy()
+    expect(provider.sendMessage.mock.calls[0]?.[0]).toBe('ops@agentmail.to')
+    policy = 'ask'
+    expect(await send.resolveConfirmation!(ctx, selected)).toBe(true)
+    expect((await send.execute(selected, ctx)).isError).toBe(true)
+    expect((await send.execute(selected, { confirmedToolName: send.name } as never)).isError).toBeFalsy()
+    policy = 'block'
+    expect((await send.execute(selected, { confirmedToolName: send.name } as never)).isError).toBe(true)
+    expect(provider.sendMessage).toHaveBeenCalledTimes(2)
   })
 
-  it('rechecks the exact inbox grant before sending', async () => {
-    const getGrant = vi.fn()
-      .mockResolvedValueOnce({ allowedActions: ['agentmailSendMessage'] })
-      .mockResolvedValueOnce({ allowedActions: [] })
-    const { tools, provider } = await injectAgentmail({ getGrant })
-
-    const result = await tools.get('agentmailSendMessage')!.execute(
-      {
-        to: ['contact@example.com'],
-        subject: 'Hello',
-        body: 'Checking in.',
-      },
-      { confirmedToolName: 'agentmailSendMessage' } as never,
-    )
-
-    expect(result.isError).toBe(true)
-    expect(String(result.data)).toContain('Studio → Channels')
-    expect(provider.sendMessage).not.toHaveBeenCalled()
-    expect(getGrant).toHaveBeenNthCalledWith(
-      2,
-      'assistant-1',
-      'agentmail:inbox-primary',
-    )
-  })
-
-  it('treats payload classification as advisory after the exact inbox grant admits the send', async () => {
+  it('treats payload classification as advisory after the selected inbox policy admits the send', async () => {
     const preflight = vi.fn(() => preflightResult({
       shouldDeny: true,
       classifierDetected: 'confidential',

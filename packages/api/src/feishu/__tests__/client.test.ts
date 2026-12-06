@@ -6,6 +6,8 @@ import {
   feishuDomainForBrand,
   validateFeishuCredentials,
 } from '../client.js'
+import { FeishuTurnCard } from '../turn-card.js'
+import { sdkTransport } from './sdk-transport.js'
 
 function fakeFactory(response: unknown = {
   code: 0,
@@ -31,6 +33,77 @@ function fakeFactory(response: unknown = {
   const factory = vi.fn(() => channel) as unknown as FeishuChannelFactory
   return { factory, channel }
 }
+
+describe('[COMP:channels/feishu] protected REST dispatch', () => {
+  const target = { replyTo: 'om_original', replyInThread: true }
+  const credentials = { appId: 'cli_test', appSecret: 'test', brand: 'feishu' } as const
+
+  it('keeps native format fallback on the same recipient and rejects a lost topic', async () => {
+    const { factory, request } = sdkTransport()
+    const assertCurrent = vi.fn(async () => {})
+    const api = createFeishuApi(credentials, factory, { ...target, assertCurrent })
+    request.mockRejectedValueOnce({ response: { status: 400, data: { code: 230001 } } })
+    await expect(api.send('oc_chat', { markdown: 'answer' }, target)).resolves.toEqual({ messageId: 'om_reply' })
+    expect(request.mock.calls.map(([call]) => [new URL(call.url).pathname, call.data])).toEqual([
+      ['/open-apis/im/v1/messages/om_original/reply', expect.objectContaining({ msg_type: 'post', reply_in_thread: true })],
+      ['/open-apis/im/v1/messages/om_original/reply', expect.objectContaining({ msg_type: 'text', reply_in_thread: true })],
+    ])
+    expect(assertCurrent).toHaveBeenCalledTimes(2)
+
+    request.mockClear()
+    request.mockRejectedValueOnce({ response: { status: 404, data: { code: 230020 } } })
+    await expect(api.send('oc_chat', { markdown: 'answer' }, target)).rejects.toThrow('Feishu reply target changed')
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('checks each attachment request after the approved file upload', async () => {
+    const { factory, request } = sdkTransport()
+    const revoked = new Error('delivery authorization changed')
+    const assertCurrent = vi.fn(async () => {}).mockResolvedValueOnce(undefined).mockRejectedValueOnce(revoked)
+    request.mockResolvedValueOnce({ code: 0, data: { file_key: 'file_uploaded' } })
+    const api = createFeishuApi(credentials, factory, { ...target, assertCurrent })
+
+    await expect(api.send('oc_chat', { file: { source: Buffer.from('file'), fileName: 'note.txt' } }, target)).rejects.toBe(revoked)
+    expect(request.mock.calls.map(([call]) => new URL(call.url).pathname)).toEqual(['/open-apis/im/v1/files'])
+    expect(assertCurrent).toHaveBeenCalledTimes(2)
+  })
+
+  it('checks a queued CardKit update after permission changes', async () => {
+    vi.useFakeTimers()
+    try {
+      const { factory, request } = sdkTransport()
+      const assertCurrent = vi.fn(async () => {})
+      request.mockResolvedValueOnce({ code: 0, data: { card_id: 'card_progress' } })
+      const api = createFeishuApi(credentials, factory, { ...target, assertCurrent })
+      const { card } = await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...', target)
+      expect(card?.messageId).toBe('om_reply')
+      card?.status('Running a protected read')
+      assertCurrent.mockRejectedValue(new Error('delivery authorization changed'))
+
+      await vi.advanceTimersByTimeAsync(600)
+
+      expect(assertCurrent).toHaveBeenCalledTimes(3)
+      expect(request.mock.calls.map(([call]) => new URL(call.url).pathname)).toEqual([
+        '/open-apis/cardkit/v1/cards', '/open-apis/im/v1/messages/om_original/reply',
+      ])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('checks each native SDK chunk in the provider-approved reply chain', async () => {
+    const { factory, request } = sdkTransport()
+    const revoked = new Error('delivery authorization changed')
+    const assertCurrent = vi.fn(async () => {}).mockResolvedValueOnce(undefined).mockRejectedValueOnce(revoked)
+    const api = createFeishuApi(credentials, factory, { ...target, assertCurrent })
+
+    await expect(api.send('oc_chat', { text: 'a'.repeat(20_000) }, target)).rejects.toBe(revoked)
+    expect(request.mock.calls.map(([call]) => new URL(call.url).pathname)).toEqual([
+      '/open-apis/im/v1/messages/om_original/reply',
+    ])
+    expect(assertCurrent).toHaveBeenCalledTimes(2)
+  })
+})
 
 describe('[COMP:channels/feishu] official SDK client', () => {
   it('creates, streams and finalizes a CardKit entity with explicit sequences and thread identity', async () => {

@@ -5,7 +5,7 @@ import { DeploymentAccounts, deploymentAccountKey, deploymentKey, type AccountTa
 import { parseDesktopConfig, serializePersistedTarget } from "../target-store.js";
 import type { StoredTokens } from "../desktop-token-store.js";
 
-const state = vi.hoisted(() => ({ browserOptions: undefined as undefined | ConstructorParameters<typeof import("../embedded-browser.js").EmbeddedBrowser>[0], files: new Map<string, Buffer>(), handlers: new Map<string, Function>(), windows: [] as any[], app: null as any, partitions: new Map<string, any>(), makeSession: null as null | (() => any), refresh: vi.fn(), request: vi.fn(), exchange: vi.fn(), openExternal: vi.fn(), servers: [] as any[], holdLoads: false, fragmentLoadsReject: false }));
+const state = vi.hoisted(() => ({ browserOptions: undefined as undefined | ConstructorParameters<typeof import("../embedded-browser.js").EmbeddedBrowser>[0], files: new Map<string, Buffer>(), handlers: new Map<string, Function>(), renderers: [] as any[], frames: [] as any[], app: null as any, partitions: new Map<string, any>(), makeSession: null as null | (() => any), refresh: vi.fn(), request: vi.fn(), exchange: vi.fn(), openExternal: vi.fn(), servers: [] as any[], holdLoads: false, fragmentLoadsReject: false }));
 vi.mock("../embedded-browser.js", async (importOriginal) => {
   const original = await importOriginal<typeof import("../embedded-browser.js")>();
   return { ...original, EmbeddedBrowser: class extends original.EmbeddedBrowser {
@@ -100,12 +100,12 @@ vi.mock("electron", async () => {
         return new Promise<void>((resolve, reject) => { pending = { resolve, reject }; });
       };
       this.contents = Object.assign(new EventEmitter(), {
-        id: state.windows.length + 1, isDestroyed: () => this.destroyed,
+        id: state.renderers.length + 1, isDestroyed: () => this.destroyed,
         mainFrame: {}, getURL: () => url, loadFile: vi.fn((path: string, options?: { hash?: string }) => load(`file://${path}${options?.hash ? `#${options.hash}` : ""}`)),
         loadURL: vi.fn((value: string) => load(value)), setWindowOpenHandler: vi.fn(), focus: vi.fn(), send: vi.fn(),
         finishLoad: () => { const done = pending; pending = null; done?.resolve(); },
       });
-      state.windows.push(this);
+      state.renderers.push(this);
     }
     get webContents() { return this.live().contents; }
     private live() { if (this.destroyed) throw destroyedError(); return this; }
@@ -118,7 +118,34 @@ vi.mock("electron", async () => {
     setVisibleOnAllWorkspaces() { this.live(); } hide() { this.live(); } isVisible() { return !!this.live(); }
     close() { if (this.live().preventClose) this.contents.emit("will-prevent-unload", {}); else { this.destroyed = true; this.emit("closed"); } }
   }
-  return { app, BrowserWindow: Window, ipcMain: { on: (name: string, fn: Function) => state.handlers.set(name, fn), handle: (name: string, fn: Function) => state.handlers.set(name, fn) },
+  class AccountView extends Window {
+    constructor(options: any) {
+      super(options);
+      this.contents.close = ({ waitForBeforeUnload = false } = {}) => {
+        if (waitForBeforeUnload && this.preventClose) this.contents.emit("will-prevent-unload", {});
+        else { this.destroyed = true; this.contents.emit("destroyed"); }
+      };
+    }
+  }
+  class Frame extends EventEmitter {
+    destroyed = false;
+    contentView?: AccountView;
+    constructor() { super(); state.frames.push(this); }
+    setContentView(view: AccountView) { this.contentView = view; }
+    close() {
+      let prevented = false;
+      this.emit("close", { preventDefault: () => { prevented = true; } });
+      if (!prevented) { this.destroyed = true; this.emit("closed"); }
+    }
+    isDestroyed() { return this.destroyed; }
+    isFocused() { return true; }
+    isVisible() { return true; }
+    isMinimized() { return false; }
+    setTitle = vi.fn();
+    show = vi.fn();
+    focus = vi.fn();
+  }
+  return { app, BrowserWindow: Window, BaseWindow: Frame, WebContentsView: AccountView, ipcMain: { on: (name: string, fn: Function) => state.handlers.set(name, fn), handle: (name: string, fn: Function) => state.handlers.set(name, fn) },
     safeStorage: { isEncryptionAvailable: () => true, encryptString: (s: string) => Buffer.from(s), decryptString: (b: Buffer) => b.toString() },
     session: { defaultSession: makeSession(), fromPartition: (key: string) => { if (!state.partitions.has(key)) state.partitions.set(key, makeSession()); return state.partitions.get(key); } },
     Menu: { buildFromTemplate: (template: unknown) => template, setApplicationMenu: vi.fn() },
@@ -140,7 +167,7 @@ function targetJar(target: AccountTarget) {
 let store: DeploymentAccounts;
 async function setup(auth: AccountTarget["auth"] = "pkce", bundled = true, signedIn = true, files: Record<string, string> = {}) {
   state.app?.removeAllListeners();
-  vi.resetModules(); state.holdLoads = false; state.fragmentLoadsReject = false; state.files.clear(); state.handlers.clear(); state.windows.length = 0; state.partitions.clear();
+  vi.resetModules(); state.holdLoads = false; state.fragmentLoadsReject = false; state.files.clear(); state.handlers.clear(); state.renderers.length = 0; state.frames.length = 0; state.partitions.clear();
   vi.stubEnv("USEBRIAN_APP_URL", ""); vi.stubEnv("USEBRIAN_API_URL", ""); vi.stubEnv("USEBRIAN_BUNDLED", String(bundled));
   state.files.set("/tmp/desktop-switch-test/target.json", Buffer.from(serializePersistedTarget(signedIn ? "local" : "cloud", local.appUrl, local.apiUrl, auth)));
   for (const [name, value] of Object.entries(files)) state.files.set(`/tmp/desktop-switch-test/${name}`, Buffer.from(value));
@@ -157,7 +184,7 @@ async function setup(auth: AccountTarget["auth"] = "pkce", bundled = true, signe
 }
 beforeEach(() => setup());
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
-const sender = () => ({ sender: state.windows.at(-1).webContents, senderFrame: state.windows.at(-1).webContents.mainFrame });
+const sender = () => ({ sender: state.renderers.at(-1).webContents, senderFrame: state.renderers.at(-1).webContents.mainFrame });
 
 describe("[COMP:app-desktop/main] embedded browser IPC", () => {
   const invoke = (event: unknown, input: unknown) => state.handlers.get("Use Brian:browser-control")!(event, input);
@@ -176,7 +203,7 @@ describe("[COMP:app-desktop/main] embedded browser IPC", () => {
     const website = { id: 999, isDestroyed: () => false, mainFrame: {}, getURL: () => 'https://example.com/' };
     receive({ sender: website, senderFrame: website.mainFrame }, input);
     receive({ ...sender(), senderFrame: {} }, input);
-    await state.windows.at(-1).webContents.loadURL('https://untrusted.example.com/');
+    await state.renderers.at(-1).webContents.loadURL('https://untrusted.example.com/');
     receive(sender(), input);
     expect(setTheme).not.toHaveBeenCalled();
   });
@@ -203,24 +230,24 @@ describe("[COMP:app-desktop/main] embedded browser IPC", () => {
 
   it("supplies the current main window factory and preserves docked browser focus", async () => {
     const { EmbeddedBrowser } = await import("../embedded-browser.js");
-    const main = state.windows[0];
+    const main = state.renderers[0];
     expect(state.browserOptions?.getDockWindow).toBeTypeOf("function");
-    expect(state.browserOptions!.getDockWindow!()).toBe(main);
-    expect(state.windows).toHaveLength(1);
+    expect(state.browserOptions!.getDockWindow!()).toMatchObject({ host: state.frames[0], webContents: main.contents });
+    expect(state.renderers).toHaveLength(1);
     const dockFocused = vi.spyOn(EmbeddedBrowser.prototype, "isDockedFocused").mockReturnValue(true);
     main.webContents.focus.mockClear();
-    main.emit("focus");
+    state.frames[0].emit("focus");
     expect(dockFocused).toHaveBeenCalledOnce();
     expect(main.webContents.focus).not.toHaveBeenCalled();
     dockFocused.mockReturnValue(false);
-    main.emit("focus");
+    state.frames[0].emit("focus");
     expect(main.webContents.focus).toHaveBeenCalledOnce();
     const dispose = vi.spyOn(EmbeddedBrowser.prototype, "dispose");
-    main.close();
+    state.frames[0].close();
+    await vi.waitFor(() => expect(state.frames[0].destroyed).toBe(true));
     expect(dispose).toHaveBeenCalledOnce();
     const replacement = state.browserOptions!.getDockWindow!();
-    expect(replacement).toBe(state.windows[1]);
-    expect(replacement).not.toBe(main);
+    expect(replacement).toMatchObject({ host: state.frames[1], webContents: state.renderers[1].contents });
   });
 
   it("cancels pending native pairing when the main window closes", async () => {
@@ -233,12 +260,12 @@ describe("[COMP:app-desktop/main] embedded browser IPC", () => {
     await vi.waitFor(() => expect(socket.onmessage).toBeTypeOf("function"));
     socket.onopen!();
     const receive = socket.onmessage!;
-    state.windows[0].close();
+    state.frames[0].close();
     receive({ data: JSON.stringify({ type: "ready" }) });
     expect(await pending).toEqual({ ok: false });
     expect(socket.close).toHaveBeenCalledOnce();
-    expect(state.windows).toHaveLength(1);
-    expect(state.windows[0].destroyed).toBe(true);
+    expect(state.renderers).toHaveLength(1);
+    expect(state.renderers[0].destroyed).toBe(true);
   });
 
   it.each(["status", "request-control", "pair", "show", "cancel", "disconnect"])("validates the sender and main frame for %s", async (type) => {
@@ -250,7 +277,7 @@ describe("[COMP:app-desktop/main] embedded browser IPC", () => {
     const foreignContents = { id: 999, isDestroyed: () => false, mainFrame: {} };
     expect(await invoke({ sender: foreignContents, senderFrame: foreignContents.mainFrame }, input)).toEqual({ ok: false });
     expect(await invoke({ ...sender(), senderFrame: {} }, input)).toEqual({ ok: false });
-    await state.windows.at(-1).webContents.loadURL("https://untrusted.example.com/");
+    await state.renderers.at(-1).webContents.loadURL("https://untrusted.example.com/");
     expect(await invoke(sender(), input)).toEqual({ ok: false });
     expect(pair).not.toHaveBeenCalled();
     expect(status).not.toHaveBeenCalled();
@@ -314,7 +341,7 @@ describe("[COMP:app-desktop/main] deployment switching", () => {
     expect(cloudReply.responseHeaders["access-control-allow-credentials"]).toEqual(["true"]);
 
     expect(await select(local)).toEqual({ ok: true });
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     await vi.waitFor(() => expect(win.webContents.getURL()).toMatch(/^file:.*\/renderer\/index\.html/));
     const localHook = hookFor(local);
     expect(win.options.webPreferences.additionalArguments).toContain("--usebrian-local-target");
@@ -344,14 +371,14 @@ describe("[COMP:app-desktop/main] deployment switching", () => {
     expect(await update(sender(), key, { displayName: "Studio", icon: "🏡" })).toMatchObject({ ok: true });
     expect(await move(sender(), key, "up")).toMatchObject({ ok: true, accounts: [expect.objectContaining({ key, displayName: "Studio", icon: "🏡" }), expect.anything()] });
     expect(store.current(local)?.user?.name).toBe("local");
-    expect(state.windows).toHaveLength(1);
+    expect(state.renderers).toHaveLength(1);
     expect(await move(sender(), key, "sideways")).toEqual({ ok: false });
   });
   it.each([true, false])("keeps recorder origin and session aligned (bundled=%s)", async (bundled) => {
     await setup("pkce", bundled);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     state.handlers.get("Use Brian:recording-state")!({}, true);
-    const overlay = state.windows[1];
+    const overlay = state.renderers[1];
 
     expect(overlay.options.webPreferences.session).toBe(main.options.webPreferences.session);
     if (bundled) {
@@ -364,19 +391,21 @@ describe("[COMP:app-desktop/main] deployment switching", () => {
     }
   });
 
-  it("switches local to cloud and back without restarting, preserving sessions and isolated caches", async () => {
+  it("switches local to cloud and back inside one native frame with isolated account views", async () => {
     const { EmbeddedBrowser } = await import("../embedded-browser.js");
     const dispose = vi.spyOn(EmbeddedBrowser.prototype, "dispose");
-    const first = state.windows[0];
+    const first = state.renderers[0];
     const key = deploymentAccountKey({ target: cloud, tokens: tokens("cloud") });
     const result = await state.handlers.get("Use Brian:select-account")!(sender(), key);
     expect(result).toEqual({ ok: true });
     expect(dispose).toHaveBeenCalled();
     expect(state.refresh).toHaveBeenCalledWith(cloud.apiUrl, "cloud-refresh", undefined);
     expect(first.destroyed).toBe(true);
-    expect(state.windows).toHaveLength(2);
-    expect(state.windows[1].bounds).toEqual(first.bounds);
-    expect(state.windows[1].options.webPreferences.session).not.toBe(first.options.webPreferences.session);
+    expect(state.renderers).toHaveLength(2);
+    expect(state.frames).toHaveLength(1);
+    expect(state.frames[0].contentView).toBe(state.renderers[1]);
+    expect(state.frames[0].destroyed).toBe(false);
+    expect(state.renderers[1].options.webPreferences.session).not.toBe(first.options.webPreferences.session);
     expect(state.app.relaunch).not.toHaveBeenCalled();
     expect(state.app.exit).not.toHaveBeenCalled();
     expect(store.current(local)?.refreshToken).toBe("local-refresh");
@@ -385,8 +414,8 @@ describe("[COMP:app-desktop/main] deployment switching", () => {
     const active = { ...sender(), returnValue: undefined as unknown };
     state.handlers.get("Use Brian:get-tokens")!(active);
     expect(active.returnValue).toMatchObject({ accessToken: "cloud-new" });
-    expect(state.windows[1].webContents.loadFile).toHaveBeenCalledWith(
-      expect.any(String), expect.objectContaining({ query: expect.objectContaining({ app: cloud.appUrl }) }),
+    expect(state.renderers[1].webContents.loadFile).toHaveBeenCalledWith(
+      expect.any(String), expect.objectContaining({ hash: "/?resumeWorkspace=1", query: expect.objectContaining({ app: cloud.appUrl }) }),
     );
     const stale = { sender: first.contents, returnValue: undefined as unknown };
     state.handlers.get("Use Brian:get-tokens")!(stale);
@@ -395,25 +424,61 @@ describe("[COMP:app-desktop/main] deployment switching", () => {
     expect(store.current(cloud)?.refreshToken).toBe("cloud-rotated");
     state.refresh.mockResolvedValue({ accessToken: "local-new", refreshToken: "local-rotated", accessTokenExpiresIn: 3600 });
     expect(await state.handlers.get("Use Brian:select-account")!(sender(), deploymentAccountKey({ target: local, tokens: tokens("local") }))).toEqual({ ok: true });
-    expect(state.windows[2].options.webPreferences.session).toBe(first.options.webPreferences.session);
+    expect(state.frames).toHaveLength(1);
+    expect(state.frames[0].contentView).toBe(state.renderers[2]);
+    expect(state.renderers[2].options.webPreferences.session).toBe(first.options.webPreferences.session);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(state.windows[2].webContents.loadFile).toHaveBeenCalledWith(
+    expect(state.renderers[2].webContents.loadFile).toHaveBeenCalledWith(
       expect.any(String), expect.objectContaining({ query: expect.objectContaining({ app: local.appUrl }) }),
     );
   });
+  it("keeps the window closed when a saved account refresh completes after the user closes it", async () => {
+    let finish!: (value: unknown) => void;
+    state.refresh.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    const key = deploymentAccountKey({ target: cloud, tokens: tokens("cloud") });
+    const selection = state.handlers.get("Use Brian:select-account")!(sender(), key);
+    await vi.waitFor(() => expect(state.refresh).toHaveBeenCalled());
+    state.frames[0].close();
+    await vi.waitFor(() => expect(state.frames[0].destroyed).toBe(true));
+    finish({ accessToken: "new", refreshToken: "rotated", accessTokenExpiresIn: 3600 });
+    expect(await selection).toEqual({ ok: false, error: "switch" });
+    expect(state.frames).toHaveLength(1);
+    expect(store.find(key)?.tokens.refreshToken).toBe("rotated");
+    expect(JSON.parse(state.files.get("/tmp/desktop-switch-test/target.json")!.toString()).kind).toBe("local");
+  });
+
   it("keeps the active account and window if the selected server is offline", async () => {
     state.refresh.mockRejectedValue(new Error("offline"));
     expect(await state.handlers.get("Use Brian:select-account")!(sender(), deploymentAccountKey({ target: cloud, tokens: tokens("cloud") }))).toEqual({ ok: false, error: "switch" });
-    expect(state.windows).toHaveLength(1);
-    expect(state.windows[0].destroyed).toBe(false);
+    expect(state.renderers).toHaveLength(1);
+    expect(state.renderers[0].destroyed).toBe(false);
     expect(store.current(local)?.refreshToken).toBe("local-refresh");
   });
   it("honors an unsaved-work close veto without changing the selected target", async () => {
-    state.windows[0].preventClose = true;
+    state.renderers[0].preventClose = true;
     expect(await state.handlers.get("Use Brian:select-cloud")!(sender())).toEqual({ ok: false });
-    expect(state.windows[0].destroyed).toBe(false);
+    expect(state.renderers[0].destroyed).toBe(false);
     expect(JSON.parse(state.files.get("/tmp/desktop-switch-test/target.json")!.toString()).kind).toBe("local");
   });
+  it("honors unsaved work on native close and quit, then lets the user close the frame", async () => {
+    const frame = state.frames[0];
+    const view = frame.contentView;
+    view.preventClose = true;
+    frame.close();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(frame.destroyed).toBe(false);
+    expect(view.destroyed).toBe(false);
+    const quit = { preventDefault: vi.fn() };
+    state.app.emit("before-quit", quit);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(quit.preventDefault).toHaveBeenCalledOnce();
+    expect(state.app.quit).not.toHaveBeenCalled();
+    view.preventClose = false;
+    frame.close();
+    await vi.waitFor(() => expect(frame.destroyed).toBe(true));
+    expect(view.destroyed).toBe(true);
+  });
+
   it("removes one inactive connection and prunes the identity from its target cookie partition", async () => {
     const stale: AccountTarget = { kind: "local", appUrl: "https://brain.example.com", apiUrl: "https://brain.example.com", auth: "local-session" };
     const staleTokens = { ...tokens("stale"), user: { id: "stale-user", name: "Stale", email: "stale@example.com" } };
@@ -530,7 +595,7 @@ describe("[COMP:app-desktop/main] bundled owner session refresh", () => {
     { omitCookies: true },
     { status: 307, location: "https://gateway.example.com/login" },
   ])("preserves durable credentials and original cookies on gateway or malformed replies", async (options) => {
-    const jar = state.windows.at(-1).options.webPreferences.session;
+    const jar = state.renderers.at(-1).options.webPreferences.session;
     await jar.cookies.set({ url: ownerTarget.appUrl, name: "refresh_token", value: "existing-cookie" });
     await mockAppBridge(options);
     expect(await refresh()).toEqual({ kind: "transient" });
@@ -565,7 +630,7 @@ describe("[COMP:app-desktop/main] bundled owner session refresh", () => {
     const operation = refresh();
     const switching = state.handlers.get("Use Brian:select-account")!(sender(), deploymentAccountKey({ target: cloud, tokens: tokens("cloud") }));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(state.windows).toHaveLength(1);
+    expect(state.renderers).toHaveLength(1);
     release();
     expect(await operation).toMatchObject({ kind: "ok" });
     expect(await switching).toEqual({ ok: true });
@@ -577,18 +642,18 @@ describe("[COMP:app-desktop/main] bundled owner session refresh", () => {
     await mockAppBridge({ pause: new Promise<void>((resolve) => { release = resolve; }) });
     const operation = refresh();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    await state.windows.at(-1).webContents.loadURL("https://untrusted.example.com/");
+    await state.renderers.at(-1).webContents.loadURL("https://untrusted.example.com/");
     release();
     expect(await operation).toEqual({ kind: "transient" });
     expect(store.current(ownerTarget)?.refreshToken).toBe("local-refresh");
   });
 
   it("restores the destination cookie jar when a refreshed saved-account switch is cancelled", async () => {
-    const ownerJar = state.windows.at(-1).options.webPreferences.session;
+    const ownerJar = state.renderers.at(-1).options.webPreferences.session;
     await ownerJar.cookies.set({ url: ownerTarget.appUrl, name: "refresh_token", value: "owner-cookie-before-preflight" });
     expect(await state.handlers.get("Use Brian:select-account")!(sender(), deploymentAccountKey({ target: cloud, tokens: tokens("cloud") }))).toEqual({ ok: true });
     await mockAppBridge();
-    state.windows.at(-1).preventClose = true;
+    state.renderers.at(-1).preventClose = true;
     const result = await state.handlers.get("Use Brian:select-account")!(sender(), deploymentAccountKey({ target: ownerTarget, tokens: tokens("local") }));
     expect(result).toEqual({ ok: false, error: "switch" });
     expect((await ownerJar.cookies.get({ name: "refresh_token" }))[0].value).toBe("owner-cookie-before-preflight");
@@ -601,7 +666,7 @@ describe("[COMP:app-desktop/main] bundled owner session refresh", () => {
 describe("[COMP:app-desktop/main] thin owner session refresh", () => {
   beforeEach(() => setup("local-session", false));
   it("uses the app bridge when an expired thin session needs to resume", async () => {
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     const jar = win.options.webPreferences.session;
     await jar.cookies.set({ url: ownerTarget.appUrl, name: "refresh_token", value: "thin-refresh" });
     await jar.cookies.set({ url: ownerTarget.appUrl, name: "user", value: JSON.stringify({ id: "same-user", name: "You", email: "owner@local" }) });
@@ -617,7 +682,7 @@ describe("[COMP:app-desktop/main] thin owner session refresh", () => {
 
 describe("[COMP:app-desktop/main] add self-hosted account in place", () => {
   it("opens the renderer dialog from the native action without loading the standalone page", async () => {
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     const before = win.webContents.getURL();
     state.handlers.get("Use Brian:account-dialog-ready")!(sender(), true);
     state.handlers.get("Use Brian:choose-deployment")!(sender());
@@ -627,7 +692,7 @@ describe("[COMP:app-desktop/main] add self-hosted account in place", () => {
   });
   it("keeps the current app and target when owner authentication is rejected", async () => {
     await mockAppBridge({ status: 403, error: "owner_denied" });
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     expect(await state.handlers.get("Use Brian:run-local")!(sender(), local.appUrl)).toMatchObject({ ok: false, error: "auth" });
     expect(win.destroyed).toBe(false);
     expect(JSON.parse(state.files.get("/tmp/desktop-switch-test/target.json")!.toString()).auth).toBe("pkce");
@@ -635,16 +700,16 @@ describe("[COMP:app-desktop/main] add self-hosted account in place", () => {
   });
   it("completes the owner session before replacing the app window", async () => {
     const pair = await mockAppBridge({ status: 307, location: local.appUrl + "/" });
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     expect(await state.handlers.get("Use Brian:run-local")!(sender(), local.appUrl)).toMatchObject({ ok: true });
     expect(state.request.mock.calls[0][0].url).toBe(local.appUrl + "/api/auth/local-session");
     expect(win.destroyed).toBe(true);
     expect(store.current(ownerTarget)?.accessToken).toBe(pair.accessToken);
-    expect(state.windows.at(-1).webContents.getURL()).not.toContain("signin.html");
+    expect(state.renderers.at(-1).webContents.getURL()).not.toContain("signin.html");
   });
   it("honors an unsaved-work veto after owner auth without navigating away", async () => {
     await mockAppBridge({ status: 307, location: local.appUrl + "/" });
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     win.preventClose = true;
     expect(await state.handlers.get("Use Brian:run-local")!(sender(), local.appUrl)).toMatchObject({ ok: false, error: "switch" });
     expect(win.destroyed).toBe(false);
@@ -652,7 +717,7 @@ describe("[COMP:app-desktop/main] add self-hosted account in place", () => {
   });
   it.each([true, false])("loads the main app and queues its dialog when the current view has no host (bundled: %s)", async (bundled) => {
     await setup("pkce", bundled);
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     state.handlers.get("Use Brian:choose-deployment")!(sender());
     await vi.waitFor(() => expect(win.webContents.send).toHaveBeenCalledWith("Use Brian:choose-deployment", local.appUrl));
     expect(win.webContents.getURL()).toContain("renderer/index.html");
@@ -664,7 +729,7 @@ describe("[COMP:app-desktop/main] add self-hosted account in place", () => {
   it("does not activate a destination when the requesting page navigates away during owner auth", async () => {
     let release!: () => void;
     await mockAppBridge({ status: 307, location: local.appUrl + "/", pause: new Promise<void>(resolve => { release = resolve; }) });
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     const connecting = state.handlers.get("Use Brian:run-local")!(sender(), local.appUrl);
     await vi.waitFor(() => expect(state.request).toHaveBeenCalledOnce());
     await win.webContents.loadURL("https://untrusted.example.com/");
@@ -698,7 +763,7 @@ describe("[COMP:app-desktop/main] connect a self-hosted PKCE deployment", () => 
   };
   it.each([true, false])("authenticates the destination before switching and preserves the original account (bundled: %s)", async bundled => {
     await setup("pkce", bundled);
-    const destination = await configure(), originalWindow = state.windows.at(-1);
+    const destination = await configure(), originalWindow = state.renderers.at(-1);
     const originalTarget = state.files.get("/tmp/desktop-switch-test/target.json")!.toString();
     expect(await state.handlers.get("Use Brian:run-local")!(sender(), destination.appUrl)).toEqual({ ok: true, url: destination.appUrl });
     const browser = new URL(state.openExternal.mock.calls[0][0]);
@@ -727,7 +792,7 @@ describe("[COMP:app-desktop/main] connect a self-hosted PKCE deployment", () => 
     expect(state.request).not.toHaveBeenCalled(); // No OSS owner-session mint.
   });
   it("reopens the same attempt and supersedes a different destination without changing the working window", async () => {
-    const first = await configure(), win = state.windows.at(-1);
+    const first = await configure(), win = state.renderers.at(-1);
     await state.handlers.get("Use Brian:run-local")!(sender(), first.appUrl);
     const firstUrl = state.openExternal.mock.calls[0][0], firstServer = state.servers[0];
     await state.handlers.get("Use Brian:run-local")!(sender(), first.appUrl);
@@ -744,7 +809,7 @@ describe("[COMP:app-desktop/main] connect a self-hosted PKCE deployment", () => 
     expect(store.current(local)?.accessToken).toBe("local-access");
   });
   it.each(["cancel", "exchange", "storage", "unload"] as const)("keeps the current deployment and credentials after destination %s failure", async failure => {
-    const destination = await configure(), win = state.windows.at(-1);
+    const destination = await configure(), win = state.renderers.at(-1);
     const persisted = state.files.get("/tmp/desktop-switch-test/target.json")!.toString();
     const { EmbeddedBrowser } = await import("../embedded-browser.js");
     const dispose = vi.spyOn(EmbeddedBrowser.prototype, "dispose");
@@ -765,7 +830,7 @@ describe("[COMP:app-desktop/main] connect a self-hosted PKCE deployment", () => 
     if (failure !== "unload") expect(dispose).not.toHaveBeenCalled();
   });
   it("discards a cancelled destination exchange before a subsequent connection", async () => {
-    const destination = await configure(), win = state.windows.at(-1);
+    const destination = await configure(), win = state.renderers.at(-1);
     let release!: (value: unknown) => void;
     state.exchange.mockReturnValue(new Promise(resolve => { release = resolve; }));
     await state.handlers.get("Use Brian:run-local")!(sender(), destination.appUrl);
@@ -790,7 +855,7 @@ describe("[COMP:app-desktop/main] connect a self-hosted PKCE deployment", () => 
     const pending = state.files.get("/tmp/desktop-switch-test/pending-signin.json")!;
     await setup("pkce", true, same);
     state.files.set("/tmp/desktop-switch-test/pending-signin.json", pending);
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     state.app.emit("open-url", { preventDefault: vi.fn() }, "usebrian://auth?code=fictional-cold-code");
     await vi.waitFor(() => expect(phase().phase).toBe(same ? "idle" : "error"));
     if (same) {
@@ -830,8 +895,8 @@ describe("[COMP:app-desktop/main] destination gateway validation", () => {
     const connecting = state.handlers.get("Use Brian:run-local")!(event, appUrl);
     for (const target of differentApi ? [guessed, destination] : [destination]) {
       const jar = targetJar(target);
-      await vi.waitFor(() => expect(state.windows.some((win) => !win.destroyed && win.options.title === "Authenticate to Local Brain" && win.options.webPreferences.session === jar)).toBe(true));
-      const login = state.windows.find((win) => !win.destroyed && win.options.title === "Authenticate to Local Brain" && win.options.webPreferences.session === jar);
+      await vi.waitFor(() => expect(state.renderers.some((win) => !win.destroyed && win.options.title === "Authenticate to Local Brain" && win.options.webPreferences.session === jar)).toBe(true));
+      const login = state.renderers.find((win) => !win.destroyed && win.options.title === "Authenticate to Local Brain" && win.options.webPreferences.session === jar);
       expect(state.files.get("/tmp/desktop-switch-test/target.json")!.toString()).toBe(persisted);
       await jar.cookies.set({ url: appUrl, name: "CF_Authorization", value: "destination-only", httpOnly: true });
       login.webContents.emit("did-navigate", {}, appUrl, 200);
@@ -850,8 +915,8 @@ describe("[COMP:app-desktop/main] destination gateway validation", () => {
     targetJar(target).fetch.mockResolvedValue(new Response("login", { status: 403 }));
     const persisted = state.files.get("/tmp/desktop-switch-test/target.json")!.toString();
     const connecting = state.handlers.get("Use Brian:run-local")!(sender(), target.appUrl);
-    await vi.waitFor(() => expect(state.windows.at(-1).options.title).toBe("Authenticate to Local Brain"));
-    state.windows.at(-1).close();
+    await vi.waitFor(() => expect(state.renderers.at(-1).options.title).toBe("Authenticate to Local Brain"));
+    state.renderers.at(-1).close();
     expect(await connecting).toMatchObject({ ok: false, error: "gateway-auth" });
     expect(state.files.get("/tmp/desktop-switch-test/target.json")!.toString()).toBe(persisted);
     expect(state.request).not.toHaveBeenCalled();
@@ -863,12 +928,12 @@ describe("[COMP:app-desktop/main] destination gateway validation", () => {
 describe("[COMP:app-desktop/main] main app account entry", () => {
   it("starts signed-out packaged launches in the installed app", async () => {
     await setup("pkce", true, false);
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     expect(win.webContents.getURL()).toContain("renderer/index.html");
     expect(win.webContents.loadFile).toHaveBeenCalledOnce();
   });
   it("returns to the app after signing out and preserves other saved accounts", async () => {
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     state.handlers.get("Use Brian:sign-out")!(sender());
     await vi.waitFor(() => expect(store.current(local)).toBeNull());
     await vi.waitFor(() => expect(win.webContents.loadFile).toHaveBeenCalledTimes(2));
@@ -876,7 +941,7 @@ describe("[COMP:app-desktop/main] main app account entry", () => {
     expect(store.current(cloud)?.refreshToken).toBe("cloud-refresh");
   });
   it("shows accounts after session rejection and ignores subframe or foreign requests", async () => {
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     const show = state.handlers.get("Use Brian:show-accounts")!;
     const loads = win.webContents.loadFile.mock.calls.length;
     show({ ...sender(), senderFrame: {} });
@@ -891,7 +956,7 @@ describe("[COMP:app-desktop/main] main app account entry", () => {
     expect(win.webContents.getURL()).toBe("https://untrusted.example/");
   });
   it("keeps the current destination when the shared session guard handles reauthentication", async () => {
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     await win.webContents.loadURL(win.webContents.getURL() + "#/w/workspace-one/chat?thread=two");
     const before = win.webContents.getURL(), loads = win.webContents.loadFile.mock.calls.length;
     state.handlers.get("Use Brian:session-guard-ready")!(sender(), true);
@@ -900,7 +965,7 @@ describe("[COMP:app-desktop/main] main app account entry", () => {
     expect(win.webContents.getURL()).toBe(before); expect(win.webContents.loadFile).toHaveBeenCalledTimes(loads);
   });
   it("routes an unreachable local deployment to main app recovery without minting again", async () => {
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     win.webContents.emit("did-fail-load", {}, -105, "unreachable", local.appUrl, true);
     await vi.waitFor(() => expect(win.webContents.loadFile).toHaveBeenLastCalledWith(
       expect.stringContaining("renderer/index.html"), expect.objectContaining({ query: expect.objectContaining({ accountEntry: "unreachable" }) })));
@@ -995,16 +1060,16 @@ describe("[COMP:app-desktop/main] sign-in lifecycle and return intent", () => {
     callback(); await new Promise(resolve => setTimeout(resolve, 0)); expect(state.exchange).not.toHaveBeenCalled();
   });
   it.each([true, false])("resumes only the original identity's route (same identity: %s)", async same => {
-    const win = state.windows.at(-1);
+    const win = state.renderers.at(-1);
     await win.webContents.loadURL(win.webContents.getURL() + "#/w/workspace-one/chat?thread=two");
     state.exchange.mockResolvedValue({ ...tokens("signed-in"), user: { id: same ? "same-user" : "different-user", name: "Example user", email: "person@example.com" }, accessTokenExpiresIn: 3600 });
     start(); callback(); await vi.waitFor(() => expect(phase()).toBe("idle"));
-    const options = state.windows.at(-1).webContents.loadFile.mock.calls.at(-1)[1];
+    const options = state.renderers.at(-1).webContents.loadFile.mock.calls.at(-1)[1];
     expect(options.hash).toBe(same ? "/w/workspace-one/chat?thread=two" : undefined);
     if (same) expect(win.webContents.send).toHaveBeenCalledWith("Use Brian:session-restored");
   });
   it("preserves the old identity and draft window when an account-change unload is vetoed", async () => {
-    const win = state.windows.at(-1); win.preventClose = true;
+    const win = state.renderers.at(-1); win.preventClose = true;
     state.exchange.mockResolvedValue({ ...tokens("new-account"), user: { id: "different-user", name: "Example user", email: "other@example.com" }, accessTokenExpiresIn: 3600 });
     start(); callback(); await vi.waitFor(() => expect(phase()).toBe("error"));
     expect(win.destroyed).toBe(false); expect(store.current(local)?.user?.id).toBe("same-user");
@@ -1019,7 +1084,7 @@ describe("[COMP:app-desktop/main] sign-in lifecycle and return intent", () => {
     expect(store.current(local)?.accessToken).toBe("local-access"); expect(phase()).toBe("idle");
   });
   it("notifies every account renderer and refuses a late token write after logout", async () => {
-    const win = state.windows.at(-1); state.handlers.get("Use Brian:sign-out")!(sender());
+    const win = state.renderers.at(-1); state.handlers.get("Use Brian:sign-out")!(sender());
     await vi.waitFor(() => expect(store.current(local)).toBeNull());
     expect(win.webContents.send).toHaveBeenCalledWith("Use Brian:session-cleared", "logout");
     state.handlers.get("Use Brian:set-tokens")!(sender(), tokens("late-refresh"));
@@ -1041,7 +1106,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
   async function openChat(main: any, prompt = "hello") {
     state.handlers.get("Use Brian:set-companion-context")!(from(main), "ws-a", "assistant-a");
     state.app.emit("open-url", { preventDefault: vi.fn() }, `usebrian://use?prompt=${prompt}`);
-    const chat = state.windows.at(-1);
+    const chat = state.renderers.at(-1);
     expect(chat).not.toBe(main);
     expect(chat.options.title).toBe("Message Brian");
     await vi.waitFor(() => expect(chatRoute(chat)).toContain("/desktop/chat/ws-a"));
@@ -1063,7 +1128,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it("closes the chat window before a same-deployment account switch activates the new identity", async () => {
     await setup("pkce", false, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     const jar = await seedCookieAccounts();
     let userWhenChatClosed: string | undefined;
@@ -1083,11 +1148,11 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
     expect(stale.returnValue).toBeNull();
     // Its companion context is gone too: a Nearby request waits for the
     // replacement main window's context instead of reopening workspace ws-a.
-    const windows = state.windows.length;
+    const windows = state.renderers.length;
     state.app.emit("open-url", { preventDefault: vi.fn() }, "usebrian://use?prompt=again");
-    expect(state.windows).toHaveLength(windows);
+    expect(state.renderers).toHaveLength(windows);
     state.handlers.get("Use Brian:set-companion-context")!(from(main), "ws-b", "assistant-b");
-    const reopened = state.windows.at(-1);
+    const reopened = state.renderers.at(-1);
     expect(reopened).not.toBe(chat);
     expect(reopened).not.toBe(main);
     await vi.waitFor(() => expect(chatRoute(reopened)).toContain("/desktop/chat/ws-b"));
@@ -1098,7 +1163,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it("keeps the identity and the chat window when the chat window vetoes its unload", async () => {
     await setup("pkce", false, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     const jar = await seedCookieAccounts();
     chat.preventClose = true;
@@ -1110,7 +1175,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it.each([true, false])("closes the chat window on sign-out before credentials change (bundled: %s)", async (bundled) => {
     await setup("pkce", bundled, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     const jar = bundled ? null : await seedCookieAccounts();
     let credentialsWhenChatClosed: unknown;
@@ -1132,7 +1197,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
   // throwing mock above, the old helper rejected and sign-out never ran.
   it.each([true, false])("completes sign-out with the Nearby window open: context forgotten, session cleared (bundled: %s)", async (bundled) => {
     await setup("pkce", bundled, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     const jar = bundled ? null : await seedCookieAccounts();
     const unhandled: unknown[] = [];
@@ -1150,9 +1215,9 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
       const claim = from(main);
       state.handlers.get("Use Brian:take-use-brian-prompt")!(claim);
       expect(claim.returnValue).toBeNull();
-      const windows = state.windows.length;
+      const windows = state.renderers.length;
       state.app.emit("open-url", { preventDefault: vi.fn() }, "usebrian://use?prompt=after");
-      expect(state.windows).toHaveLength(windows);
+      expect(state.renderers).toHaveLength(windows);
       expect(unhandled).toEqual([]);
     } finally {
       process.off("unhandledRejection", onUnhandled);
@@ -1161,7 +1226,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it("closes the Nearby window and completes a deployment change with it open", async () => {
     await setup("pkce", true, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     let mainWhenChatClosed: boolean | undefined;
     chat.once("closed", () => { mainWhenChatClosed = main.destroyed; });
@@ -1170,7 +1235,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
     expect(chat.destroyed).toBe(true);
     expect(mainWhenChatClosed).toBe(false);
     expect(main.destroyed).toBe(true);
-    const replacement = state.windows.at(-1);
+    const replacement = state.renderers.at(-1);
     expect(replacement).not.toBe(chat);
     expect(replacement.destroyed).toBe(false);
     await vi.waitFor(() => expect(replacement.contents.loadFile).toHaveBeenCalledWith(
@@ -1184,12 +1249,12 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
   // handler closed the window.
   it("keeps the Nearby window open when the companion context arrives during its first load", async () => {
     await setup("pkce", true, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     await main.contents.loadURL(`${main.contents.getURL()}#/w/ws-a/chat`);
     main.contents.emit("did-navigate-in-page", {}, main.contents.getURL(), true);
     state.holdLoads = true;
     state.app.emit("open-url", { preventDefault: vi.fn() }, "usebrian://use?prompt=boot");
-    const chat = state.windows.at(-1);
+    const chat = state.renderers.at(-1);
     expect(chat).not.toBe(main);
     await vi.waitFor(() => expect(chat.contents.loadFile).toHaveBeenCalledTimes(1));
     expect(chatRoute(chat)).toBe("/desktop/chat/ws-a");
@@ -1222,7 +1287,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it("treats a fragment-only Nearby reload that Electron rejects but lands in place as loaded", async () => {
     await setup("pkce", true, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     state.fragmentLoadsReject = true;
     const warn = vi.spyOn(console, "warn");
@@ -1240,12 +1305,12 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it("does not close the Nearby window when a navigation the app did not start aborts its first load", async () => {
     await setup("pkce", true, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     state.holdLoads = true;
     const chat = await (async () => {
       state.handlers.get("Use Brian:set-companion-context")!(from(main), "ws-a", "assistant-a");
       state.app.emit("open-url", { preventDefault: vi.fn() }, "usebrian://use?prompt=boot");
-      const opened = state.windows.at(-1);
+      const opened = state.renderers.at(-1);
       await vi.waitFor(() => expect(opened.contents.loadFile).toHaveBeenCalledTimes(1));
       return opened;
     })();
@@ -1263,7 +1328,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it("cancels sign-out and shows the chat window when it vetoes its unload", async () => {
     await setup("pkce", true, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     chat.preventClose = true;
     const show = vi.spyOn(chat, "show");
@@ -1277,7 +1342,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it("drops late IPC from the previous identity's chat renderer", async () => {
     await setup("pkce", false, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     const jar = await seedCookieAccounts();
     expect(await state.handlers.get("Use Brian:switch-account")!(from(main), "other-user")).toEqual({ ok: true });
@@ -1303,7 +1368,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it("drops a late bundled token write from a chat renderer retired by sign-out", async () => {
     await setup("pkce", true, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     state.handlers.get("Use Brian:sign-out")!(from(main));
     await vi.waitFor(() => expect(store.current(local)).toBeNull());
@@ -1325,7 +1390,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it("lets main and chat windows run on different sessions of one identity without reloading each other", async () => {
     await setup("pkce", true, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     const chatLoads = chat.contents.loadFile.mock.calls.length;
     const mainLoads = main.webContents.loadFile.mock.calls.length;
@@ -1354,7 +1419,7 @@ describe("[COMP:app-desktop/main] chat window identity isolation", () => {
 
   it("closes the chat window when a restored sign-in is not proven to be its identity", async () => {
     await setup("pkce", true, true, nearby);
-    const main = state.windows[0];
+    const main = state.renderers[0];
     const chat = await openChat(main);
     state.handlers.get("Use Brian:clear-tokens")!(from(main)); // expiry: no current identity remains
     expect(store.current(local)).toBeNull();

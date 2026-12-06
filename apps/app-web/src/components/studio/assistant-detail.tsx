@@ -1409,6 +1409,7 @@ type ToolPerm = {
   classification: "read" | "write" | "destructive" | "unknown";
   appPolicy: "allow" | "ask" | "block";
   assistantPolicy: "allow" | "ask" | "block";
+  defaultPolicy?: ToolPolicy;
   effectivePolicy: "allow" | "ask" | "block";
 };
 
@@ -1472,7 +1473,7 @@ function ConnectorsTab({
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState<string | null>(null);
   const [expandedTools, setExpandedTools] = useState<string | null>(null);
-  const [toolsMap, setToolsMap] = useState<Record<string, { tools: ToolPerm[]; serverName: string; loading: boolean }>>({});
+  const [toolsMap, setToolsMap] = useState<Record<string, { tools: ToolPerm[]; serverName: string; loading: boolean; readOnly?: boolean; unavailable?: boolean }>>({});
 
   // Skills state. Two groups, two tables, two routes - see WorkspaceSkillItem.
   const [skills, setSkills] = useState<SkillItem[]>([]);
@@ -1623,12 +1624,12 @@ function ConnectorsTab({
       const res = await authFetch(`${API_URL}/api/assistants/${assistantId}/connectors/${encodeURIComponent(connectorId)}/tools`);
       if (res.ok) {
         const data = await res.json();
-        setToolsMap((prev) => ({ ...prev, [connectorId]: { tools: data.tools ?? [], serverName: data.serverName ?? "", loading: false } }));
+        setToolsMap((prev) => ({ ...prev, [connectorId]: { tools: data.tools ?? [], serverName: data.serverName ?? "", loading: false, readOnly: data.readOnly === true } }));
       } else {
-        setToolsMap((prev) => ({ ...prev, [connectorId]: { ...prev[connectorId], loading: false } }));
+        setToolsMap((prev) => ({ ...prev, [connectorId]: { ...prev[connectorId], loading: false, unavailable: true, tools: [] } }));
       }
     } catch {
-      setToolsMap((prev) => ({ ...prev, [connectorId]: { ...prev[connectorId], loading: false } }));
+      setToolsMap((prev) => ({ ...prev, [connectorId]: { ...prev[connectorId], loading: false, unavailable: true, tools: [] } }));
     }
   }
 
@@ -1638,10 +1639,11 @@ function ConnectorsTab({
   }
 
   async function handlePolicyChange(connectorId: string, serverName: string, toolName: string, policy: "allow" | "ask" | "block") {
+    if (toolsMap[connectorId]?.readOnly) return;
     // Optimistic update — recompute effective policy
     setToolsMap((prev) => {
       const entry = prev[connectorId];
-      if (!entry) return prev;
+      if (!entry || entry.readOnly) return prev;
       return {
         ...prev,
         [connectorId]: {
@@ -1656,11 +1658,12 @@ function ConnectorsTab({
     });
     try {
       // Save to assistant-scoped endpoint (L2)
-      await authFetch(`${API_URL}/api/assistants/${assistantId}/connectors/${encodeURIComponent(connectorId)}/tools/policy`, {
+      const response = await authFetch(`${API_URL}/api/assistants/${assistantId}/connectors/${encodeURIComponent(connectorId)}/tools/policy`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ serverName, toolName, policy }),
       });
+      if (!response.ok) await loadTools(connectorId);
     } catch {
       loadTools(connectorId);
     }
@@ -1932,21 +1935,18 @@ function ConnectorsTab({
               <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${isExpanded && c.connected && c.enabled ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
                 <div className="overflow-hidden">
                   <div className="px-5 pb-4 pt-1">
-                    {/* Merged governance table (#4 in connector-actions.md):
-                        capability grants (per-assistant, every caller) ahead of
-                        confirmation policy (per-user). Built-in primitives and
-                        custom MCPs render policy-only inside the component. */}
                     <ConnectorToolGovernance
-                      assistantId={assistantId}
                       connectorId={providerId}
-                      governanceId={c.id}
                       scope={c.scope}
                       loading={toolsMap[c.id]?.loading}
+                      readOnly={toolsMap[c.id]?.readOnly}
+                      unavailable={toolsMap[c.id]?.unavailable}
                       tools={(toolsMap[c.id]?.tools ?? []).map((tool) => ({
                         name: tool.name,
                         description: tool.description,
                         classification: tool.classification,
                         currentPolicy: tool.effectivePolicy as ToolPolicy,
+                        defaultPolicy: tool.defaultPolicy,
                         minStrictness: tool.appPolicy as ToolPolicy,
                       }))}
                       onPolicyChange={(toolName, policy) =>

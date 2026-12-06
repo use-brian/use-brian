@@ -25,7 +25,7 @@ import {
 } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { getPool, getAppPool, applyRLSGucs, query } from './client.js'
 import { readCurrentScopeSources, recordDerivedResource, validateDerivedMemoryInputs, validateDerivedWriteInputs } from './derived-scope-store.js'
-import { admitAnchoredSession, admitSessionCreate, admitPersonalWebSession, type PersonalWebSessionPrincipal } from '../workspace-access/session-create-admission.js'
+import { admitAnchoredSession, admitLinkedFeishuSession, admitSessionCreate, admitPersonalWebSession, type LinkedFeishuSessionPrincipal, type PersonalWebSessionPrincipal } from '../workspace-access/session-create-admission.js'
 import { notifyWorkspaceChange } from '../brain-stream/notify.js'
 
 /**
@@ -402,8 +402,19 @@ export async function findOrCreateWorkspaceMcpSession(scope: Omit<CreateSessionP
   finally { client.release() }
 }
 
-export async function findOrCreateSession(params: CreateSessionParams): Promise<Session> {
-  return findOrCreateSessionInternal(params, false)
+export async function findOrCreateSession(params: CreateSessionParams, linkedFeishu?: LinkedFeishuSessionPrincipal): Promise<Session> {
+  if (!linkedFeishu) return findOrCreateSessionInternal(params, false)
+  const client = await getPool().connect()
+  try {
+    await client.query('BEGIN')
+    const admitted = await admitLinkedFeishuSession(client, params, linkedFeishu)
+    const session = await insertSession({ ...admitted, visibility: 'personal' }, (sql, values) => client.query(sql, values))
+    await client.query('COMMIT')
+    return session
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  } finally { client.release() }
 }
 
 /** Per-call authenticated personal transport; no request-supplied visibility. */

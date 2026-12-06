@@ -8,6 +8,10 @@ import { getPool, getAppPool, applyRLSGucs } from '../client.js'
 import { createWorkspaceChatSession, findOrCreateSession } from '../sessions.js'
 import { runWithAgentAccess } from '../agent-access-context.js'
 import { admitSessionCreate } from '../../workspace-access/session-create-admission.js'
+import { resolveExecutionContextSystem } from '../../context-scope/execution-context.js'
+import { roomAudienceCeiling } from '../../routes/_room-binding.js'
+import { buildAccessPredicate } from '../access-predicate.js'
+import { findAssistantById } from '../users.js'
 
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 // Classic cases pin the rollback model (migration 650, D22); explicit v2
@@ -38,6 +42,18 @@ async function fixture(mode: 'simple' | 'departments' = 'simple') {
   const project = randomUUID()
   await pool.query("INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by) VALUES($1,$2,$1::uuid::text,$1::uuid::text,$3)", [project, w, owner])
   return { w, owner, member, assistant, common, other, create, revision, project }
+}
+
+async function linkedFeishuTopic(workspaceId: string, assistantId: string, userId: string) {
+  const channelId = (await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'feishu','Fictional channel') RETURNING id", [workspaceId])).rows[0].id
+  const integrationId = (await pool.query("INSERT INTO channel_integrations(channel_id,channel_type,credentials) VALUES($1,'feishu',decode('00','hex')) RETURNING id", [channelId])).rows[0].id
+  await pool.query('INSERT INTO channel_assistants(channel_id,assistant_id) VALUES($1,$2)', [channelId, assistantId])
+  const providerUserId = `ou_${randomUUID()}`
+  const link = (await pool.query("INSERT INTO linked_identities(user_id,provider,provider_id) VALUES($1,'feishu',$2) RETURNING id,extract(epoch FROM linked_at)::text AS generation", [userId, providerUserId])).rows[0]
+  await pool.query("INSERT INTO channel_routes(assistant_id,provider,provider_id) VALUES($1,'feishu',$2)", [assistantId, providerUserId])
+  return (topic: string) => findOrCreateSession({ assistantId, userId, workspaceId,
+    channelType: 'feishu', channelId: `oc_fixture:thread:om_${topic}` },
+  { accountLinkId: link.id, linkedAtGeneration: link.generation, linkedAssistantId: assistantId, providerUserId, integrationId })
 }
 
 // Deliberately fabricate BOTH sides under the non-bypass application role.
@@ -99,20 +115,143 @@ describe('ordinary shared session admission (real PostgreSQL)', () => {
       VALUES($1,$2,$3,'web',$4,'chat','workspace','internal')`, [f.assistant,f.owner,f.w,randomUUID()]))
       .rejects.toMatchObject({ code: '42501', message: 'workspace_creation_admission_required' })
   })
-  it('[COMP:api/channel-room] ready v2 provider room retains actual integration and public guest audience', async () => {
+  it.each(['slack', 'feishu'])('[COMP:api/channel-room] ready v2 provider room retains actual integration and public guest audience (%s)', async channelType => {
     const f = await fixture('departments')
     await pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1', [f.w])
-    const channel = (await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'slack','Fictional channel') RETURNING id", [f.w])).rows[0].id
-    const integration = (await pool.query("INSERT INTO channel_integrations(channel_id,channel_type,credentials) VALUES($1,'slack',decode('00','hex')) RETURNING id", [channel])).rows[0].id
+    const channel = (await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,$2,'Fictional channel') RETURNING id", [f.w, channelType])).rows[0].id
+    const integration = (await pool.query("INSERT INTO channel_integrations(channel_id,channel_type,credentials) VALUES($1,$2,decode('00','hex')) RETURNING id", [channel, channelType])).rows[0].id
     const guest = randomUUID()
     await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)', [guest])
-    const input = { workspaceId:f.w,channelIntegrationId:integration,assistantId:f.assistant,channelType:'slack',channelId:randomUUID(),starterUserId:guest }
+    const input = { workspaceId:f.w,channelIntegrationId:integration,assistantId:f.assistant,channelType,channelId:randomUUID(),starterUserId:guest }
     const { room, created } = await findOrCreateChannelRoom(input)
     expect(created).toBe(true)
     expect(room).toMatchObject({ visibility:'workspace',anchorKind:'channel',effectiveClearance:'public',contextGroupId:null,contextCompartments:[] })
     expect((await findOrCreateChannelRoom(input)).room.id).toBe(room.id)
     await expect(findOrCreateChannelRoom({ ...input, channelId:randomUUID(),channelIntegrationId:randomUUID() })).rejects.toMatchObject({ code:'context_not_available' })
   })
+  it('[COMP:api/context-scope-resolver] binds new linked Feishu DMs to the member home under current authority', async () => {
+    const f = await fixture('departments')
+    await pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1', [f.w])
+    await pool.query('UPDATE assistants SET default_workspace_group_id=$2 WHERE id=$1', [f.assistant, f.other.id])
+    for (const department of [f.common, f.other]) {
+      await pool.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,assistant_id,clearance,origin)
+        VALUES($1,$2,'assistant',$3,'internal','store') ON CONFLICT DO NOTHING`, [f.w, department.id, f.assistant])
+    }
+    const channel = (await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'feishu','Fictional channel') RETURNING id", [f.w])).rows[0].id
+    const integrationId = (await pool.query("INSERT INTO channel_integrations(channel_id,channel_type,credentials) VALUES($1,'feishu',decode('00','hex')) RETURNING id", [channel])).rows[0].id
+    await pool.query('INSERT INTO channel_assistants(channel_id,assistant_id) VALUES($1,$2)', [channel, f.assistant])
+    const providerUserId = `ou_${randomUUID()}`
+    const identity = (await pool.query(`INSERT INTO linked_identities(user_id,provider,provider_id,linked_at)
+      VALUES($1,'feishu',$2,'2026-01-01T00:00:00.000001Z') RETURNING id,extract(epoch FROM linked_at)::text AS generation`, [f.member, providerUserId])).rows[0]
+    await pool.query("INSERT INTO channel_routes(assistant_id,provider,provider_id) VALUES($1,'feishu',$2)", [f.assistant, providerUserId])
+    const link = { accountLinkId: identity.id, linkedAtGeneration: identity.generation, linkedAssistantId: f.assistant, providerUserId, integrationId }
+    const address = { assistantId: f.assistant, userId: f.member, workspaceId: f.w, channelType: 'feishu' }
+    const start = (topic: string) => findOrCreateSession({ ...address, channelId: `oc_fixture:thread:om_${topic}` }, link)
+    const owner = await pool.connect()
+    const setHome = async (id: string | null) => {
+      try {
+        await owner.query('BEGIN')
+        await applyRLSGucs(owner, f.member)
+        await owner.query("SELECT department_set_home($1,'user',$2,$3)", [f.w, f.member, id])
+        await owner.query('COMMIT')
+      } finally { await owner.query('ROLLBACK') }
+    }
+    try {
+      expect(await start('absent_home')).toMatchObject({ contextGroupId: f.other.id })
+      await setHome(f.common.id)
+      expect(await findOrCreateSession({ ...address, channelId: 'oc_fixture:thread:om_no_explicit_link' }))
+        .toMatchObject({ contextGroupId: f.other.id })
+      const selected = await start('selected')
+      expect(selected).toMatchObject({ visibility: 'personal', contextGroupId: f.common.id,
+        contextCompartments: [f.common.key], effectiveClearance: 'internal' })
+      expect((await pool.query('SELECT visibility,cap,compartments FROM conversation_envelopes WHERE session_id=$1', [selected.id])).rows[0])
+        .toEqual({ visibility: 'private_by_kind', cap: 'internal', compartments: [f.common.key] })
+      await pool.query("UPDATE department_edges SET expires_at=now()-interval '1 second' WHERE department_id=$1 AND assistant_id=$2", [f.common.id, f.assistant])
+      await expect(start('denied')).rejects.toMatchObject({ code: 'context_not_available', axis: 'team' })
+      expect(await start('selected')).toMatchObject({ id: selected.id, contextGroupId: f.common.id })
+      await setHome(null)
+      expect(await start('later')).toMatchObject({ contextGroupId: f.other.id })
+      await pool.query('DELETE FROM channel_assistants WHERE channel_id=$1', [channel])
+      await expect(start('rerouted')).rejects.toMatchObject({ code: 'context_not_available' })
+      await pool.query('INSERT INTO channel_assistants(channel_id,assistant_id) VALUES($1,$2)', [channel, f.assistant])
+      await pool.query('UPDATE linked_identities SET linked_at=linked_at+interval \'1 microsecond\' WHERE id=$1', [identity.id])
+      await expect(start('relinked')).rejects.toMatchObject({ code: 'context_not_available' })
+      const refreshed = (await pool.query('SELECT extract(epoch FROM linked_at)::text AS generation FROM linked_identities WHERE id=$1', [identity.id])).rows[0]
+      await expect(findOrCreateSession({ ...address, channelId: 'oc_fixture:thread:om_fresh_link' },
+        { ...link, linkedAtGeneration: refreshed.generation, linkedAssistantId: null })).rejects.toMatchObject({ code: 'context_not_available' })
+      expect(await findOrCreateSession({ ...address, channelId: 'oc_fixture:thread:om_fresh_link' },
+        { ...link, linkedAtGeneration: refreshed.generation })).toMatchObject({ contextGroupId: f.other.id })
+      await pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [f.w, f.member])
+      expect(await findOrCreateSession({ ...address, channelId: selected.channelId },
+        { ...link, linkedAtGeneration: refreshed.generation })).toMatchObject({ id: selected.id, contextGroupId: f.common.id })
+      const freshGuest = await findOrCreateSession({ ...address, channelId: 'oc_fixture:thread:om_former_member' },
+        { ...link, linkedAtGeneration: refreshed.generation })
+      expect(freshGuest).toMatchObject({ contextGroupId: null, contextProjectId: null, contextCompartments: [] })
+      expect((await pool.query('SELECT cap,compartments,classification FROM conversation_envelopes WHERE session_id=$1', [freshGuest.id])).rows[0])
+        .toEqual({ cap: 'public', compartments: [], classification: 'new_public' })
+      await pool.query('DELETE FROM linked_identities WHERE id=$1', [identity.id])
+      await expect(start('unlinked')).rejects.toMatchObject({ code: 'context_not_available' })
+      expect((await pool.query("SELECT 1 FROM sessions WHERE workspace_id=$1 AND channel_id IN ('oc_fixture:thread:om_denied','oc_fixture:thread:om_rerouted','oc_fixture:thread:om_relinked','oc_fixture:thread:om_unlinked')", [f.w])).rowCount).toBe(0)
+    } finally { owner.release() }
+  })
+  it('[COMP:api/context-scope-resolver] confines linked private Feishu Project reads to the saved recipient and live grant', async () => {
+    const f = await fixture('departments')
+    await pool.query('UPDATE workspaces SET department_read_v2=true,project_shared_spaces=true WHERE id=$1', [f.w])
+    await pool.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,assistant_id,clearance,origin)
+      VALUES($1,$2,'assistant',$3,'internal','store') ON CONFLICT DO NOTHING`, [f.w, f.common.id, f.assistant])
+    await pool.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin)
+      VALUES($1,$2,'user',$3,'internal','store') ON CONFLICT DO NOTHING`, [f.w, f.common.id, f.owner])
+    const otherProject = randomUUID()
+    await pool.query("INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by) VALUES($1,$2,$1::uuid::text,$1::uuid::text,$3)", [otherProject, f.w, f.member])
+    for (const project of [f.project, otherProject]) {
+      await pool.query("INSERT INTO project_shared_scopes(project_id,workspace_id,origin,status) VALUES($1,$2,'created','active')", [project, f.w])
+      await pool.query('INSERT INTO project_shared_owners(workspace_id,project_id,user_id) VALUES($1,$2,$3)', [f.w, project, f.member])
+      await pool.query("INSERT INTO project_shared_members(workspace_id,project_id,principal_kind,assistant_id,origin) VALUES($1,$2,'assistant',$3,'invited')", [f.w, project, f.assistant])
+    }
+    const start = await linkedFeishuTopic(f.w, f.assistant, f.owner)
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      await applyRLSGucs(client, f.owner)
+      await client.query("SELECT department_set_home($1,'user',$2,$3)", [f.w, f.owner, f.common.id])
+      await client.query('COMMIT')
+    } finally { await client.query('ROLLBACK'); client.release() }
+    const projectLabel = `project:${f.project}`
+    const addTask = async (labels: string[], userId: string | null = null) => (await pool.query(
+      "INSERT INTO tasks(workspace_id,user_id,title,sensitivity,compartments) VALUES($1,$2,'Fixture task','internal',$3) RETURNING id", [f.w, userId, labels])).rows[0].id
+    const allowed = await addTask([projectLabel])
+    const ids = [allowed, await addTask([`project:${otherProject}`]), await addTask([projectLabel], f.member), await addTask([projectLabel, f.other.key])]
+    const resolve = async (session: Awaited<ReturnType<typeof start>>) => resolveExecutionContextSystem({
+      userId: f.owner, assistant: (await findAssistantById(f.assistant))!, workspaceId: f.w, session, sessionAuthority: session, memberMode: 'member',
+      identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: f.owner, authenticationKind: 'verified_channel' } },
+      ownership: { kind: 'workspace', workspaceId: f.w },
+      lifecycle: { abortSignal: new AbortController().signal, sessionId: session.id, channelType: 'feishu', channelId: 'oc_fixture' },
+      maximumAccess: { ...roomAudienceCeiling(f.w, session), userId: f.owner },
+    })
+    const visible = async (session: Awaited<ReturnType<typeof start>>, operation: 'read' | 'mutation') => {
+      const { turnScope } = await resolve(session)
+      expect(turnScope.writeCompartments).toEqual([f.common.key])
+      const predicate = buildAccessPredicate(turnScope.access, { startIdx: 2, operation })
+      return (await pool.query(`SELECT id FROM tasks WHERE id = ANY($1::uuid[]) AND ${predicate.sql}`, [ids, ...predicate.params])).rows.map(row => row.id)
+    }
+    const general = await start('without_project')
+    expect(general.contextProjectId).toBeNull()
+    expect(await visible(general, 'read')).toEqual([])
+    await pool.query('UPDATE assistants SET default_project_id=$2 WHERE id=$1', [f.assistant, f.project])
+    const selected = await start('selected_project')
+    expect(selected).toMatchObject({ contextGroupId: f.common.id, contextProjectId: f.project, contextCompartments: [projectLabel, f.common.key] })
+    expect((await pool.query('SELECT compartments,project_ids FROM conversation_envelopes WHERE session_id=$1', [selected.id])).rows)
+      .toEqual([{ compartments: [projectLabel, f.common.key], project_ids: [f.project] }])
+    expect(await visible(selected, 'read')).toEqual([allowed])
+    expect(await visible(selected, 'mutation')).toEqual([])
+    await pool.query('UPDATE assistants SET default_project_id=$2 WHERE id=$1', [f.assistant, otherProject])
+    const resumed = await start('selected_project')
+    expect(resumed).toMatchObject({ id: selected.id, contextProjectId: f.project })
+    expect(await visible(resumed, 'read')).toEqual([allowed])
+    await pool.query("UPDATE project_shared_members SET expires_at=now()-interval '1 second' WHERE assistant_id=$1 AND project_id=$2", [f.assistant, f.project])
+    await expect(resolve(resumed)).rejects.toMatchObject({ code: 'context_not_available', axis: 'project' })
+  })
+
   it('app-role paired forgeries cannot choose unauthorized same-workspace Team/Project or bypass assistant caps', async () => {
     const f = await fixture('departments')
     const role = (await getAppPool().query('SELECT rolsuper,rolbypassrls FROM pg_roles WHERE rolname=current_user')).rows[0]

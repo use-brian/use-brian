@@ -104,7 +104,7 @@ export function registerWorkflow(scope: WorkflowScope) {
     channelQuestionStore, customChannelStore, allTools, mcpSettingsStore, memoryStore, taskStore,
     brainEpisodeIngestor, workflowRunStore, workspaceDirectoryStore, blueprintRecordStore,
     pendingApprovalsStore, connectorStore, assistantConnectorStore, workspaceToolPolicyStore,
-    assistantConnectorGrantsStore, gdriveFilesStore, capabilityStore, apiKeyStore, consultTransport,
+    gdriveFilesStore, capabilityStore, apiKeyStore, consultTransport,
     knowledgeRepoWriter, goalDefaultBudgetStore, crmIntakeReadStore, brainCandidateStore, late,
   } = scope
   // Doc-page → brain distillation runner (the "Sync to brain" pipeline). Wired
@@ -202,7 +202,6 @@ export function registerWorkflow(scope: WorkflowScope) {
         // `filesApi` initialization below is already done.
         filesApi: late.filesApi ?? undefined,
         engineHooks: ports.engineHooks,
-        assistantConnectorGrantsStore,
       },
       { workspaceId, assistantId, userId, turnScope, workspaceConsent: parent?.consent },
     )

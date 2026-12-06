@@ -167,9 +167,9 @@ describe('[COMP:engine/routine-read] full-context host calendar reads',()=>{
   expect(changed).toBe(true);expect(result.complete).toBe(true)
   expect(f.list).toHaveBeenCalledWith(expect.objectContaining({calendarId:'fictional-calendar',...range}))
  })
- it('declines a selected scope that cannot fit the remaining real tool budget before I/O',async()=>{
-  const f=setup();const result=await runHost(f,undefined,{maxToolCalls:1})
-  expect(result.result.calls).toBe(0);expect(f.list).not.toHaveBeenCalled()
+ it.each([0,1])('runs only the calls that fit the remaining real tool budget (%i slots)',async maxToolCalls=>{
+  const f=setup();const result=await runHost(f,undefined,{maxToolCalls})
+  expect(result.result.calls).toBe(maxToolCalls);expect(f.list).toHaveBeenCalledTimes(maxToolCalls)
  })
 
  it('declines host execution when capped observations cannot fit the smaller model retry budget',async()=>{

@@ -39,6 +39,8 @@ export type LinkedAccount = {
   providerId: string
   providerMetadata: Record<string, unknown> | null
   linkedAt: Date
+  /** Exact PostgreSQL epoch, available on provider lookups for host receipts. */
+  linkedAtGeneration?: string
 }
 
 export type LinkedAccountStore = {
@@ -345,7 +347,7 @@ export function createDbLinkedAccountStore(): LinkedAccountStore {
   return {
     async findByProvider(provider, providerId) {
       const result = await query<ComposedRow>(
-        `SELECT ${COMPOSITE_COLS}
+        `SELECT ${COMPOSITE_COLS}, extract(epoch FROM li.linked_at)::text AS "linkedAtGeneration"
          ${FROM_JOIN}
          WHERE li.provider = $1 AND li.provider_id = $2
          LIMIT 1`,

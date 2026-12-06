@@ -81,7 +81,7 @@ export function createLoopDetector(limits?: { hardLimit?: number }) {
         return 'hard_stop'
       }
 
-      if (totalCalls >= (limits?.hardLimit ?? DEFAULT_HARD_LIMIT)) {
+      if (totalCalls > (limits?.hardLimit ?? DEFAULT_HARD_LIMIT)) {
         return 'hard_stop'
       }
 

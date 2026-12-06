@@ -114,19 +114,14 @@ describe('[COMP:workflow/mcp-bridge] buildWorkflowToolRegistry', () => {
 
   it('forwards the run scope to the catalog and activation', async () => {
     const engineHooks = { preToolUse: vi.fn() }
-    const assistantConnectorGrantsStore = { listForAssistant: vi.fn() }
     await buildWorkflowToolRegistry({
       ...makeDeps(new Map<string, Tool>()),
       engineHooks,
-      assistantConnectorGrantsStore,
     } as never, scope)
     const arg = prepared()
     expect(arg.connectorUserId).toBe('u-1')
     expect(arg.assistant).toEqual({ id: 'a-1', workspaceId: 'ws-1' })
     expect(arg.composition.hosted?.engineHooks).toBe(engineHooks)
-    expect(arg.composition.stores.assistantConnectorGrantsStore).toBe(assistantConnectorGrantsStore)
-    // A wired grants store means the catalog reads action grants (never the unwired `null`).
-    expect(arg.actionGrantReader).toBeUndefined()
     expect(mockApply.mock.calls[0]![2]).toMatchObject({ hooks: engineHooks })
   })
 

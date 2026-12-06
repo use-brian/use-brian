@@ -6,10 +6,8 @@
 import { classifyTool, defaultPolicy } from '@use-brian/agent-runtime/mcp/classifier.js'
 import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
 import {
-  ALL_EXACT_INSTANCE_GOVERNANCE_CONNECTOR_IDS,
   APP_LEVEL_ASSISTANT_ID,
   connectorSupportsMultipleInstances,
-  MULTI_INSTANCE_CONNECTOR_IDS,
   OFFICIAL_CONNECTORS,
   OFFICIAL_CONNECTOR_TOOLS,
   type ConnectorEntry,
@@ -22,7 +20,7 @@ import type {
   UpdateInstanceParams,
 } from '../db/connector-instance-store.js'
 import type { ConnectorGrantStore } from '../db/connector-grant-store.js'
-import type { WorkspaceToolPolicyStore } from '../db/workspace-tool-policy-store.js'
+import { workspaceConnectorPolicyId, type WorkspaceToolPolicyStore } from '../db/workspace-tool-policy-store.js'
 import { listWorkspaceConnectorInventory, type UsableConnector } from './usable-connectors.js'
 import type { ConnectorLifecycleDrivers } from './lifecycle-drivers.js'
 import {
@@ -188,22 +186,6 @@ export function createConnectorLifecycleService(options: ConnectorLifecycleServi
         policy: override?.policy ?? fallback,
       }
     }))
-  }
-
-  async function workspaceGovernanceId(
-    userId: string,
-    workspaceId: string,
-    instance: ConnectorInstance,
-  ): Promise<string> {
-    if (ALL_EXACT_INSTANCE_GOVERNANCE_CONNECTOR_IDS.has(instance.provider)) {
-      return `${instance.provider}:${instance.id}`
-    }
-    if (!MULTI_INSTANCE_CONNECTOR_IDS.has(instance.provider)) return instance.provider
-    const primary = oldestFirst(
-      (await options.instanceStore.listByWorkspace(userId, workspaceId))
-        .filter((candidate) => candidate.provider === instance.provider),
-    )[0]
-    return primary?.id === instance.id ? instance.provider : `${instance.provider}:${instance.id}`
   }
 
   return {
@@ -446,7 +428,7 @@ export function createConnectorLifecycleService(options: ConnectorLifecycleServi
       if (instance.scope !== 'workspace' || instance.workspaceId !== input.workspaceId) {
         throw new ConnectorLifecycleError('not_found', 'Connector instance not found')
       }
-      const governanceId = await workspaceGovernanceId(input.userId, input.workspaceId, instance)
+      const governanceId = workspaceConnectorPolicyId(instance.provider, instance.id)
       const policies = await options.workspaceToolPolicyStore.listForWorkspace(input.workspaceId)
       const byTool = new Map<string, (typeof policies)[number]>()
       for (const policy of policies) {
@@ -473,7 +455,7 @@ export function createConnectorLifecycleService(options: ConnectorLifecycleServi
       if (instance.scope !== 'workspace' || instance.workspaceId !== input.workspaceId) {
         throw new ConnectorLifecycleError('not_found', 'Connector instance not found')
       }
-      const governanceId = await workspaceGovernanceId(input.userId, input.workspaceId, instance)
+      const governanceId = workspaceConnectorPolicyId(instance.provider, instance.id)
       const policy = await options.workspaceToolPolicyStore.setPolicy({
         workspaceId: input.workspaceId,
         serverName: governanceId,

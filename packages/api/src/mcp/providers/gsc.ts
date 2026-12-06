@@ -3,7 +3,7 @@
  *
  * The injector body below moved verbatim from `mcp/inject.ts`. It builds the
  * family's tools into a provider-local map (never the turn's shared map):
- * credentials bound per lane, build-time action-grant gate, health probe,
+ * credentials bound per lane, health probe,
  * policy (`applyToolPolicies`) and instance variants. The lane function and
  * `ProviderModule` at the end are the family's activation surface.
  *
@@ -14,7 +14,6 @@ import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import type { ConnectorStore } from '../../db/connector-store.js'
 import type { AssistantConnectorStore } from '../../db/assistant-connector-store.js'
-import { gateToolsOnActionGrants } from '../../safety/assert-action-allowed.js'
 import { wrapToolsWithHealthProbe, type HealthReporter } from '../connector-health.js'
 import { createSearchConsoleApi, unpackSearchConsoleCredentials, type SearchConsoleCredentials } from '../../gsc/client.js'
 import { applyToolPolicies, injectInstanceVariants } from '../activation.js'
@@ -47,7 +46,6 @@ async function collectSearchConsoleTools(
   extraInstances?: ConnectorInstanceRef[],
   resolveInstanceCreds?: (instanceId: string) => Promise<string | null>,
   healthProbe?: { report: HealthReporter; instanceId?: string | null },
-  assistantConnectorGrantsStore?: import('../../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore,
 ): Promise<void> {
   const gsc = connectors.find((c) => c.connectorId === 'gsc' && c.connected)
   const gscEnabled = gsc && (!assistantConnectorStore || await assistantConnectorStore.isEnabled(assistantId, 'gsc'))
@@ -71,7 +69,6 @@ async function collectSearchConsoleTools(
 
   function buildTools(
     load: () => Promise<string | null>,
-    governanceId: string = 'gsc',
   ): Tool[] {
     // One api (and so one token cache) per tool set: the envelope is
     // resolved lazily on first call and the client reused after that.
@@ -88,13 +85,13 @@ async function collectSearchConsoleTools(
       }
       return apiPromise
     }
-    return gateToolsOnActionGrants(createSearchConsoleTools({
+    return createSearchConsoleTools({
       listSites: async () => (await bound()).api.listSites(),
       query: async (siteUrl, body) => (await bound()).api.querySearchAnalytics(siteUrl, body),
       inspectUrl: async (siteUrl, url, languageCode) => (await bound()).api.inspectUrl(siteUrl, url, languageCode),
       listSitemaps: async (siteUrl) => (await bound()).api.listSitemaps(siteUrl),
       defaultSite: async () => (await bound()).defaultSite,
-    }), 'gsc', assistantConnectorGrantsStore, assistantId, governanceId)
+    })
   }
 
   const primaryInstanceId = healthProbe?.instanceId ?? (gsc as { id?: string }).id ?? null
@@ -119,8 +116,8 @@ async function collectSearchConsoleTools(
         provider: 'gsc',
         extras: extraInstances,
         settingsStore, assistantId, userId, assistantConnectorStore, tools,
-        buildToolsForInstance: (instance, governanceId) => {
-          const variant = buildTools(() => resolveInstanceCreds(instance.id), governanceId)
+        buildToolsForInstance: (instance) => {
+          const variant = buildTools(() => resolveInstanceCreds(instance.id))
           return healthProbe ? wrapToolsWithHealthProbe(variant, instance.id, healthProbe.report) : variant
         },
       })
@@ -147,7 +144,7 @@ export async function activateSearchConsoleLane(ctx: ProviderActivationContext, 
   await collectSearchConsoleTools(
     lane.connectors, ctx.stores.connectorStore, lane.settingsStore, lane.userId, ctx.assistantId,
     ctx.stores.assistantConnectorStore, tools, laneUnavailable(ctx, lane), lane.credsOverride,
-    lane.extraInstances, lane.resolveInstanceCreds, lane.healthProbe, ctx.stores.assistantConnectorGrantsStore,
+    lane.extraInstances, lane.resolveInstanceCreds, lane.healthProbe,
   )
   return [...tools.values()]
 }

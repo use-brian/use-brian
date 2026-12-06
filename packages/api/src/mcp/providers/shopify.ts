@@ -3,7 +3,7 @@
  *
  * The injector body below moved verbatim from `mcp/inject.ts`. It builds the
  * family's tools into a provider-local map (never the turn's shared map):
- * credentials bound per lane, build-time action-grant gate, health probe,
+ * credentials bound per lane, health probe,
  * policy (`applyToolPolicies`) and instance variants. The lane function and
  * `ProviderModule` at the end are the family's activation surface.
  *
@@ -19,7 +19,6 @@ import type { AccessContext } from '@use-brian/agent-runtime/security/access-con
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import type { ConnectorStore } from '../../db/connector-store.js'
 import type { AssistantConnectorStore } from '../../db/assistant-connector-store.js'
-import { gateToolsOnActionGrants } from '../../safety/assert-action-allowed.js'
 import { wrapToolsWithHealthProbe, type HealthReporter } from '../connector-health.js'
 import { createShopifyTokenManager, isManagedShopifyTokens, unpackShopifyTokens, packShopifyTokens, getShop as getShopifyShop, listProducts as listShopifyProducts, getProduct as getShopifyProduct, listOrders as listShopifyOrders, getOrder as getShopifyOrder, searchCustomers as searchShopifyCustomers, getCustomer as getShopifyCustomer, previewCustomerSegment as previewShopifyCustomerSegment, createCustomerSegment as createShopifyCustomerSegment, getInventoryLevels as getShopifyInventoryLevels, listCollections as listShopifyCollections, listDraftOrders as listShopifyDraftOrders, listDiscounts as listShopifyDiscounts, listAbandonedCheckouts as listShopifyAbandonedCheckouts, getPayoutsSummary as getShopifyPayoutsSummary, listDisputes as listShopifyDisputes, listContent as listShopifyContent, fetchOrdersRange as fetchShopifyOrdersRange, storefrontFunnel as shopifyStorefrontFunnelQuery, runShopifyqlQuery, updateProduct as updateShopifyProduct, createProduct as createShopifyProduct, createDraftOrder as createShopifyDraftOrder, sendDraftOrderInvoice as sendShopifyDraftOrderInvoice, addTags as addShopifyTags, updateCustomer as updateShopifyCustomer, setInventoryQuantity as setShopifyInventoryQuantity, createFulfillment as createShopifyFulfillment, createDiscountCode as createShopifyDiscountCode, createContent as createShopifyContent, cancelOrder as cancelShopifyOrder, refundOrder as refundShopifyOrder, completeDraftOrder as completeShopifyDraftOrder, addProductImage as addShopifyProductImage, setVariantPrice as setShopifyVariantPrice, publishProduct as publishShopifyProduct, setProductMetafields as setShopifyProductMetafields, setProductOptions as setShopifyProductOptions, listThemes as listShopifyThemes, listProductTemplates as listShopifyProductTemplates, readProductTemplate as readShopifyProductTemplate, createProductTemplate as createShopifyProductTemplate, setProductTemplate as setShopifyProductTemplate } from '../../shopify/client.js'
 import { getConnectorConfig } from '../../connector-config.js'
@@ -58,8 +57,6 @@ async function collectShopifyTools(
   persistInstanceCreds?: (instanceId: string, clientId: string, secret: string) => Promise<void>,
   /** Call-time liveness probe (migration 294). See `collectGitHubTools`. */
   healthProbe?: { report: HealthReporter; instanceId?: string | null },
-  /** Per-assistant write-grant gate — see `gateToolsOnActionGrants`. */
-  assistantConnectorGrantsStore?: import('../../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore,
   /** Workspace-file reader for `shopifyAddProductImage`. Absent → the tool reports it honestly. */
   filesApi?: FilesApi,
   /** Upload-cache reader, so a just-attached photo can be promoted on the fly. */
@@ -130,9 +127,8 @@ async function collectShopifyTools(
 
   function buildTools(
     tm: ReturnType<typeof makeTokenManager>,
-    governanceId: string = 'shopify',
   ): Tool[] {
-    return gateToolsOnActionGrants(createShopifyTools({
+    return createShopifyTools({
       getShop: async () => getShopifyShop(await tm.getAuth()),
       listProducts: async (params) => listShopifyProducts(await tm.getAuth(), params),
       getProduct: async (productId) => getShopifyProduct(await tm.getAuth(), productId),
@@ -223,7 +219,7 @@ async function collectShopifyTools(
             }
           }
         : undefined,
-    }), 'shopify', assistantConnectorGrantsStore, assistantId, governanceId)
+    })
   }
 
   const primaryInstanceId = healthProbe?.instanceId ?? (shopify as { id?: string }).id ?? null
@@ -246,11 +242,11 @@ async function collectShopifyTools(
         provider: 'shopify',
         extras: extraInstances,
         settingsStore, assistantId, userId, assistantConnectorStore, tools,
-        buildToolsForInstance: (inst, governanceId) => {
+        buildToolsForInstance: (inst) => {
           const variant = buildTools(makeTokenManager(
             () => resolveInstanceCreds(inst.id),
             (encoded) => persistInstanceCreds(inst.id, 'shopify_oauth', encoded), inst.id,
-          ), governanceId)
+          ))
           return healthProbe ? wrapToolsWithHealthProbe(variant, inst.id, healthProbe.report) : variant
         },
       })
@@ -280,7 +276,7 @@ export async function activateShopifyLane(ctx: ProviderActivationContext, lane: 
     lane.connectors, ctx.stores.connectorStore, lane.settingsStore, lane.userId, ctx.assistantId,
     ctx.stores.assistantConnectorStore, tools, laneUnavailable(ctx, lane), lane.credsOverride,
     lane.persistOverride, lane.extraInstances, lane.resolveInstanceCreds, lane.persistInstanceCreds,
-    lane.healthProbe, ctx.stores.assistantConnectorGrantsStore, ctx.attachments.filesApi,
+    lane.healthProbe, ctx.attachments.filesApi,
     ctx.attachments.readCachedFile, ctx.stores.connectorInstanceStore,
   )
   return [...tools.values()]

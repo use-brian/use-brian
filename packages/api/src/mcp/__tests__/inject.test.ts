@@ -10,6 +10,8 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { createConfirmationResolver, type ToolConfirmationRequest } from '@use-brian/agent-runtime/mcp/types.js'
+import { instanceToolSuffix } from '../tool-names.js'
 
 /** Canonical store rows always carry explicit General or labelled audience arrays. */
 function explicitConnectorBindings<T extends object>(rows: T[]) {
@@ -34,6 +36,7 @@ vi.mock('../../connector-config.js', () => ({
 const refreshGoogleAccessToken = vi.fn(
   async (refreshToken: string, _clientId: string, _clientSecret: string) => `access-${refreshToken}`,
 )
+const createCalendarEvent = vi.fn(async (_token: string, _event: unknown, _id: string, _updates: unknown) => ({ id: 'event-created' }))
 const getCalendarEvent = vi.fn(
   async (_token: string, eventId: string, _calendarId: string) => ({ id: eventId, summary: 'Planning' }),
 )
@@ -53,6 +56,7 @@ vi.mock('../../google/client.js', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   refreshGoogleAccessToken: (refreshToken: string, clientId: string, clientSecret: string) =>
     refreshGoogleAccessToken(refreshToken, clientId, clientSecret),
+  createCalendarEvent: (token: string, event: unknown, id: string, updates: unknown) => createCalendarEvent(token, event, id, updates),
   getCalendarEvent: (token: string, eventId: string, calendarId: string) =>
     getCalendarEvent(token, eventId, calendarId),
   getDriveFileContentWithMetadata: (token: string, fileId: string, mime?: string) =>
@@ -1484,148 +1488,6 @@ describe('[COMP:api/mcp-surface] multi-account Google built-ins', () => {
   })
 })
 
-describe('[COMP:api/mcp-surface] per-assistant write-grant gate', () => {
-  // The registry-derived `gateToolsOnActionGrants` wrapper must ride the
-  // REAL injection path for every built-in with write tools — a missing
-  // wire here is exactly the dead-checkbox drift (Studio shows grant
-  // boxes the runtime never enforces). Missing grants must remove writes
-  // before either direct injection or the folded search index is built.
-  const grantsStore = {
-    getForAssistantSystem: vi.fn(),
-    listForAssistant: vi.fn(),
-    upsert: vi.fn(),
-    delete: vi.fn(),
-  }
-
-  beforeEach(() => {
-    grantsStore.getForAssistantSystem.mockReset().mockResolvedValue(null)
-    getConnectorConfig.mockImplementation((provider: string) =>
-      provider === 'google' ? { clientId: 'app-id', clientSecret: 'app-secret' } : undefined,
-    )
-  })
-  afterEach(() => {
-    getConnectorConfig.mockReset()
-    getConnectorConfig.mockReturnValue(undefined)
-  })
-
-  async function injectWith(connectorRows: unknown[], keepBuiltinsDirect = true) {
-    const tools = new Map()
-    await composeForTest({
-      userId: 'u-1',
-      assistantId: 'a-1',
-      tools,
-      connectorStore: {
-        list: vi.fn().mockResolvedValue(connectorRows),
-        getCredentials: vi.fn().mockResolvedValue({ client_id: 'google_refresh', client_secret: 'refresh-or-pat' }),
-        getConfig: vi.fn().mockResolvedValue({}),
-        setConnected: vi.fn(),
-      } as never,
-      settingsStore: settingsStoreStub() as never,
-      assistantConnectorGrantsStore: grantsStore as never,
-      keepBuiltinsDirect,
-    })
-    return tools
-  }
-
-  it('does not inject an ungranted gmailSendMessage', async () => {
-    const tools = await injectWith([
-      { id: 'ci-gm1', connectorId: 'gmail', name: 'Gmail', connected: true, url: null, custom: false, createdAt: new Date('2026-01-01T00:00:00Z') },
-    ])
-    expect(tools.has('gmailSendMessage')).toBe(false)
-    expect(grantsStore.getForAssistantSystem).toHaveBeenCalledWith('a-1', 'gmail')
-  })
-
-  it('does not expose retired Google Tasks tools through a Calendar connection', async () => {
-    const tools = await injectWith([
-      { id: 'ci-gc1', connectorId: 'gcal', name: 'Google Calendar', connected: true, url: null, custom: false, createdAt: new Date('2026-01-01T00:00:00Z') },
-    ])
-    expect([...tools.keys()].some((name) => name.startsWith('googleTasks'))).toBe(false)
-  })
-
-  it('does not inject an ungranted githubCreateIssue', async () => {
-    const tools = await injectWith([
-      { id: 'ci-gh1', connectorId: 'github', name: 'GitHub', connected: true, url: null, custom: false, createdAt: new Date('2026-01-01T00:00:00Z') },
-    ])
-    expect(tools.has('githubCreateIssue')).toBe(false)
-    expect(grantsStore.getForAssistantSystem).toHaveBeenCalledWith('a-1', 'github')
-  })
-
-  it('keeps an ungranted Calendar write out of mcp_search discovery', async () => {
-    const tools = await injectWith([
-      { id: 'ci-gc1', connectorId: 'gcal', name: 'Google Calendar', connected: true, url: null, custom: false, createdAt: new Date('2026-01-01T00:00:00Z') },
-    ], false)
-    const search = tools.get('mcp_search') as { execute: (i: unknown, c: unknown) => Promise<{ data: unknown }> }
-    const hits = await search.execute({ query: 'create calendar event', limit: 8 }, {} as never)
-
-    expect(JSON.stringify(hits.data)).not.toContain('googleCalendarCreateEvent')
-    expect(JSON.stringify(hits.data)).toContain('googleCalendarListEvents')
-  })
-
-  it('keeps an explicitly granted write discoverable through mcp_search', async () => {
-    grantsStore.getForAssistantSystem.mockResolvedValue({
-      id: 'g-1', assistantId: 'a-1', connectorId: 'gcal', readAllowed: true,
-      allowedActions: ['googleCalendarCreateEvent'], grantedByUserId: 'u-1',
-      grantedAt: new Date(), updatedAt: new Date(),
-    })
-    const tools = new Map()
-    await composeForTest({
-      userId: 'u-1', assistantId: 'a-1', tools,
-      connectorStore: {
-        list: vi.fn().mockResolvedValue([
-          { id: 'ci-gc1', connectorId: 'gcal', name: 'Google Calendar', connected: true, url: null, custom: false, createdAt: new Date('2026-01-01T00:00:00Z') },
-        ]),
-        getCredentials: vi.fn().mockResolvedValue({ client_id: 'google_refresh', client_secret: 'refresh-primary' }),
-        getConfig: vi.fn().mockResolvedValue({}),
-        setConnected: vi.fn(),
-      } as never,
-      settingsStore: settingsStoreStub() as never,
-      assistantConnectorGrantsStore: grantsStore as never,
-      keepBuiltinsDirect: false,
-    })
-
-    const search = tools.get('mcp_search') as { execute: (i: unknown, c: unknown) => Promise<{ data: unknown }> }
-    const hits = await search.execute({ query: 'create calendar event', limit: 8 }, {} as never)
-    expect(JSON.stringify(hits.data)).toContain('googleCalendarCreateEvent')
-  })
-
-  it('does not let a provider grant expose a sibling Calendar account write', async () => {
-    grantsStore.getForAssistantSystem.mockImplementation(async (_assistantId: string, connectorId: string) =>
-      connectorId === 'gcal'
-        ? {
-            id: 'g-primary', assistantId: 'a-1', connectorId: 'gcal', readAllowed: true,
-            allowedActions: ['googleCalendarCreateEvent'], grantedByUserId: 'u-1',
-            grantedAt: new Date(), updatedAt: new Date(),
-          }
-        : null,
-    )
-    const tools = new Map()
-    await composeForTest({
-      userId: 'u-1', assistantId: 'a-1', tools,
-      connectorStore: {
-        list: vi.fn().mockResolvedValue([
-          { id: 'ci-gc1', connectorId: 'gcal', name: 'Personal', connected: true, url: null, custom: false, createdAt: new Date('2026-01-01T00:00:00Z') },
-          { id: 'ci-gc2', connectorId: 'gcal', name: 'Work', connected: true, url: null, custom: false, createdAt: new Date('2026-02-01T00:00:00Z') },
-        ]),
-        getCredentials: vi.fn().mockResolvedValue({ client_id: 'google_refresh', client_secret: 'refresh-primary' }),
-        getConfig: vi.fn().mockResolvedValue({}),
-        setConnected: vi.fn(),
-      } as never,
-      settingsStore: settingsStoreStub() as never,
-      connectorInstanceStore: {
-        getCredentialsSystem: vi.fn(async (id: string) => ({ client_id: 'google_refresh', client_secret: `refresh-${id}` })),
-        updateCredentialsSystem: vi.fn(),
-        markHealth: vi.fn(),
-      } as never,
-      assistantConnectorGrantsStore: grantsStore as never,
-      keepBuiltinsDirect: true,
-    })
-
-    expect(tools.has('googleCalendarCreateEvent')).toBe(true)
-    expect([...tools.keys()].some((name) => name.startsWith('googleCalendarCreateEvent__'))).toBe(false)
-    expect([...tools.keys()].some((name) => name.startsWith('googleCalendarListEvents__'))).toBe(true)
-  })
-})
-
 describe('[COMP:api/mcp-surface] Google Drive BYO credential refresh', () => {
   afterEach(() => {
     getConnectorConfig.mockReset()
@@ -1719,6 +1581,67 @@ describe('[COMP:api/mcp-surface] grant overlay instance binding', () => {
     }
     return { connectorStore, connectorInstanceStore, connectorGrantStore }
   }
+
+  it.each([
+    { lane: 'shared', primaryHealth: 'ok' },
+    { lane: 'workspace', primaryHealth: 'ok' },
+    { lane: 'workspace', primaryHealth: 'auth_failed' },
+  ])('rechecks the $lane Calendar account on every write with oldest account $primaryHealth', async ({ lane, primaryHealth }) => {
+    const { connectorStore, connectorInstanceStore } = stores()
+    connectorInstanceStore.markHealth.mockResolvedValue(undefined)
+    const calendars = ['Personal', 'Company'].map((label, index) => ({
+      id: `calendar-${index}`, scope: 'user', userId: 'member', workspaceId: null, provider: 'gcal',
+      label, url: null, custom: false, connected: true, healthStatus: index === 0 ? primaryHealth : 'ok', config: {},
+      sensitivity: 'internal', createdAt: new Date(index * 1000),
+    }))
+    const connectorGrantStore = { listForTargetSystem: vi.fn(async () => explicitConnectorBindings(
+      lane === 'shared' ? calendars.map(instance => ({ grantedByUserId: 'member', instance })) : [],
+    )) }
+    if (lane === 'workspace') connectorInstanceStore.listByWorkspaceSystem.mockResolvedValue(explicitConnectorBindings(
+      [...calendars].reverse().map(instance => ({ ...instance, scope: 'workspace', userId: null, workspaceId: 'workspace' }))))
+    let policy: 'allow' | 'ask' | 'block' = 'allow'
+    const settingsStore = { getPolicy: async ({ serverName, toolName }: { serverName: string; toolName: string }) =>
+      toolName === 'googleCalendarCreateEvent' && serverName.startsWith('gcal')
+        ? { policy: serverName === 'gcal:calendar-1' ? policy : 'allow' } : null }
+    let providerDefault: 'allow' | 'block' | undefined
+    const workspaceToolPolicyStore = { getPolicy: async (_workspace: string, serverName: string, toolName: string) => {
+      if (toolName !== 'googleCalendarCreateEvent') return null
+      const entry = serverName === 'gcal:calendar-1' ? policy : providerDefault
+      return entry ? { policy: entry } : null
+    } }
+    const tools = new Map()
+    const emit = vi.fn(async () => ({ status: 'executed' as const }))
+    await composeForTest({ userId: 'owner', assistantId: 'assistant', assistantTeamId: 'workspace', tools, workspaceToolPolicyStore: workspaceToolPolicyStore as never,
+      connectorActionAudit: { emit, preflight: () => ({ shouldDeny: false }) } as never,
+      connectorStore: connectorStore as never, connectorInstanceStore: connectorInstanceStore as never,
+      connectorGrantStore: connectorGrantStore as never, settingsStore: settingsStore as never })
+    const name = primaryHealth === 'auth_failed' ? 'googleCalendarCreateEvent' : `googleCalendarCreateEvent${instanceToolSuffix('calendar-1', 'Company')}`
+    expect(String((await tools.get('mcp_search').execute({ query: name }, {})).data)).toContain(name)
+    const call = tools.get('mcp_call')
+    const request = { server: 'gcal', tool: name, args: { summary: 'Review', start: '2026-11-12', end: '2026-11-13', allDay: true } }
+    createCalendarEvent.mockClear()
+    expect((await call.execute(request, {})).isError).toBeFalsy()
+    expect(createCalendarEvent.mock.calls[0]?.[0]).toBe('access-refresh-calendar-1')
+    expect(emit).toHaveBeenCalledWith({ userId: 'owner', assistantId: 'assistant' }, expect.objectContaining({ actionKind: 'create_event' }))
+    if (lane === 'workspace') {
+      providerDefault = 'block'
+      expect((await call.execute(request, {})).isError).toBeFalsy()
+      expect(createCalendarEvent).toHaveBeenCalledTimes(2)
+    }
+    createCalendarEvent.mockClear()
+    policy = 'ask'
+    expect((await call.execute(request, {})).isError).toBe(true)
+    expect(createCalendarEvent).not.toHaveBeenCalled()
+    const resolver = createConfirmationResolver()
+    const prompt = vi.fn((question: ToolConfirmationRequest) => queueMicrotask(() => resolver.resolve(question.toolCallId, 'allow')))
+    expect((await call.execute(request, { confirmationResolver: resolver, notifyConfirmationRequired: prompt })).isError).toBeFalsy()
+    expect(prompt).toHaveBeenCalledOnce()
+    expect(createCalendarEvent).toHaveBeenCalledOnce()
+    providerDefault = 'allow'
+    policy = 'block'
+    expect((await call.execute(request, {})).isError).toBe(true)
+    expect(createCalendarEvent).toHaveBeenCalledOnce()
+  })
 
   it('sends from the GRANTED instance, never the grantor\'s oldest personal account', async () => {
     const tools = new Map()

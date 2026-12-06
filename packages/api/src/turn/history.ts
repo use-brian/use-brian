@@ -31,13 +31,20 @@ import {conversationRecordSelectedRow} from '../db/conversation-record.js'
 import type { PublicTurnConversationBinding } from '../db/public-conversation.js'
 import type {ScopeSource} from '@use-brian/agent-runtime/security/derived-scope.js'
 import {bindScopeSources,boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
-import {readRetainedContextFrame} from '../db/session-context-revisions.js'
+import {readRetainedConversationTextFrame} from '../db/session-context-revisions.js'
 import { clipRecent, recentDialogueLimit, recentDialogueScanLimit } from './recent-dialogue.js'
 import {privateHistoryText} from '../db/session-legacy-history.js'
 import {privateTranscriptText, readPrivateTranscript} from '../db/private-transcript.js'
 import {previousRecentTextBoundary,recentTextSlots,recentTextDigest,selectVerifiedChannelRecentText,selectVerifiedChannelRecentTextWindows,type TelegramTextWindow} from '../db/verified-channel-record.js'
 import {assertScopeEvidenceFitsCeiling,scopeEvidenceFailureOf} from '../context-scope/caller-evidence.js'
-import {isAudienceScopeRestriction} from '../context-scope/delivery-failure.js'
+import { ContextVerificationUnavailableError, isAudienceScopeRestriction } from '../context-scope/delivery-failure.js'
+
+/** The initial routing read failed before classifiers or preflight could run. */
+export class InitialHistoryCaptureInterruptedError extends ContextVerificationUnavailableError {
+  constructor(cause: ContextVerificationUnavailableError) {
+    super(cause.verificationFailure, cause, 'conversation_history_capture')
+  }
+}
 
 /** The swappable readers underneath the owner port. */
 export type TurnHistoryReaders = {
@@ -355,7 +362,7 @@ export async function readRecentChannelText(source: TelegramHistorySource, windo
   if (selection.quote) candidatesById.set(selection.quote.source.resourceId, selection.quote)
   const witness: RecentChannelTextWitness = { window, fingerprint: JSON.stringify(selection) }
   const sources = [...candidatesById.values()].map(candidate => candidate.source)
-  const entries = !sources.length ? new Map<string, TranscriptText>() : await readRetainedContextFrame(authority, sources, async client => {
+  const entries = !sources.length ? new Map<string, TranscriptText>() : await readRetainedConversationTextFrame(authority, sources, async client => {
     const { rows } = await client.query<{ id: string; role: TranscriptText['role']; sequence: number; digest: string; content: unknown }>(`SELECT
       m.id,m.role,m.sequence_num AS sequence,${recentTextDigest} AS digest,m.content
       FROM session_messages m WHERE m.workspace_id=$1 AND m.session_id=$2 AND m.id=ANY($3::uuid[])

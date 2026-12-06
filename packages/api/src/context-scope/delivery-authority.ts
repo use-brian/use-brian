@@ -16,12 +16,12 @@ import { providerChannelIdFromSession } from '../db/session-channel-id.js'
 import { policyFor } from '../session-kind.js'
 import { findAssistantById } from '../db/users.js'
 import { getWorkspaceRoleSystem } from '../db/workspace-store.js'
-import { projectRoomAudienceCeiling, resolveLiveAccessCeilingSystem } from './resolve-turn-scope.js'
+import { projectRoomAudienceCeiling, resolveLiveAccessCeilingSystem, type TurnScopeBinding } from './resolve-turn-scope.js'
 import { scopeEvidenceFailureOf, validateAudienceScopeEvidence, type ScopeEvidenceFailure } from './caller-evidence.js'
 import { roomAudienceCeiling } from '../routes/_room-binding.js'
 import { isWebTransport } from '../session-kind.js'
 import { isWechatRecipientCurrentSystem } from '../db/channel-identity-bindings.js'
-import { deliveryFailureMetadata, isAudienceScopeRestriction, type DeliveryFailureMetadata } from './delivery-failure.js'
+import { deliveryFailureMetadata, isAudienceScopeRestriction, projectDeliveryFailureMetadata, type DeliveryFailureMetadata } from './delivery-failure.js'
 
 export type DeliveryAudienceInput = {
   workspaceId: string
@@ -132,7 +132,7 @@ export class DeliveryAudienceUnverifiedError extends Error {
     this.name = 'DeliveryAudienceUnverifiedError'
     this.detail = detail
     this.diagnostic = diagnostic
-    const metadata = deliveryFailureMetadata(failure)
+    const metadata = projectDeliveryFailureMetadata(this, failure)
     this.verificationPhase = metadata.verificationPhase
     this.verificationSqlstateClass = metadata.verificationSqlstateClass
   }
@@ -184,13 +184,12 @@ type Dependencies = {
 }
 
 function denial(detail?: DeliveryAudienceDenialDetail, diagnostic?: DeliveryAudienceDiagnostic, failure?: unknown): Denial {
-  return {
+  return projectDeliveryFailureMetadata({
     allowed: false,
     reason: 'delivery_audience_unverified',
     ...(detail ? { detail } : {}),
     ...(diagnostic ? { diagnostic } : {}),
-    ...deliveryFailureMetadata(failure),
-  }
+  } as const, failure)
 }
 
 function denied(detail?: DeliveryAudienceDenialDetail, diagnostic?: DeliveryAudienceDiagnostic, failure?: unknown): DeliveryAudienceDecision {
@@ -253,13 +252,16 @@ async function memberCeiling(
   userId: string,
   deps: Required<Pick<Dependencies, 'findAssistant' | 'resolveLiveAccess'>>,
   mode: DeliveryAudienceInput['recipientMode'] = 'member',
+  session?: TurnScopeBinding,
 ): Promise<CeilingResult> {
   const assistant = await deps.findAssistant(assistantId)
   if (!assistant || (assistant.workspaceId ?? '') !== workspaceId) {
     return { ceiling: null, diagnostic: 'session_assistant_missing' }
   }
   try {
-    const ceiling = await deps.resolveLiveAccess({ userId, assistant, workspaceId, memberMode: mode })
+    const ceiling = await deps.resolveLiveAccess({ userId, assistant, workspaceId, memberMode: mode,
+      ...(session ? { session } : {}),
+    })
     return { ceiling: { ...ceiling, visibilityAssistantIds: null } }
   } catch (error) {
     // A lost membership and a failed lookup both refuse, but only one of them
@@ -364,8 +366,9 @@ async function resolveEnvelope(
       channelType: input.channelType,
       channelId: input.sessionChannelId ?? input.channelId,
     })
-    if (personalSession && policyFor(personalSession).deliveryCeiling.ceiling === 'owner') {
-      const member = await memberCeiling(input.workspaceId, input.assistantId, input.userId, deps, input.recipientMode)
+    if (personalSession && (!personalSession.workspaceId || personalSession.workspaceId === input.workspaceId)
+      && policyFor(personalSession).deliveryCeiling.ceiling === 'owner') {
+      const member = await memberCeiling(input.workspaceId, input.assistantId, input.userId, deps, input.recipientMode, personalSession)
       if (member.ceiling) return { allowed: true, ceiling: member.ceiling, source: 'member' }
     }
   }

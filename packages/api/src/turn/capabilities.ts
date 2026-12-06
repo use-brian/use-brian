@@ -31,6 +31,7 @@ import { z } from 'zod'
 import { filterToolsByCapabilities, missingToolCapability } from '@use-brian/agent-runtime/tools/capability-gate.js'
 import { admittedToolDefinitions, CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
 import { indexNativeToolDefinitions } from '@use-brian/agent-runtime/engine/tool-discovery.js'
+import { exactConnectorSearchResult, parseExactConnectorSearch } from '@use-brian/core/mcp/tool-search.js'
 import { mailboxGetMessageInput, mailboxSearchInput } from '@use-brian/core/tools/base/mailbox.js'
 import { knowledgeSearchInput } from '@use-brian/core/tools/base/knowledge.js'
 import { ownsPublicCurrentTurnRead } from '@use-brian/core/tools/base/public-current-turn-read.js'
@@ -75,8 +76,23 @@ export type CapabilityDiscoveryRoster = {
   currentCapabilities: () => Promise<readonly string[]>
 }
 
+type RosterAdmission = Pick<CapabilityDiscoveryRoster, 'activeCapabilities' | 'currentCapabilities' | 'discoveryEvidence'>
+
+function retainCatalogAdmission(context: ToolContext, roster: RosterAdmission) {
+  const execution = context.executionContext
+  if (!execution) throw new AuthorityChangedError()
+  if (roster.discoveryEvidence) {
+    const { key, assertCurrent } = roster.discoveryEvidence.capture()
+    retainInitialReadEvidence(execution, `catalog:${key}`, assertCurrent)
+  }
+  const grants = JSON.stringify([...roster.activeCapabilities].sort())
+  retainInitialReadEvidence(execution, `catalog-grants:${grants}`, async () => {
+    if (JSON.stringify([...(await roster.currentCapabilities())].sort()) !== grants) throw new AuthorityChangedError()
+  })
+}
+
 /** Discover metadata while retaining the initial transcript and execution roster.
- * Loading and invoking an operation still requires the ordinary full admission. */
+ * The executable roster and each invocation retain their ordinary admission checks. */
 export function captureCapabilityDiscovery(
   getRoster: (context: ToolContext) => Promise<CapabilityDiscoveryRoster>,
   assertCurrent: () => Promise<void>,
@@ -85,9 +101,10 @@ export function captureCapabilityDiscovery(
   return {
     name: 'discoverAvailableTools',
     description: 'Check which operations are available to this sender in this chat. Search by service and task, including when asked whether you can access a source. Returns tool metadata only. Use an available operation to check actual data or connection health. A failed catalog check leaves access unverified.',
-    inputSchema: z.object({ query: z.string().trim().min(1).max(500).describe('Service and task keywords or an exact tool name.') }).strict(),
+    inputSchema: z.object({ query: z.string().trim().min(1).max(500).describe('Service and task keywords, an exact tool name, or connector:<instance-id> with optional operation keywords.') }).strict(),
     isReadOnly: true, isConcurrencySafe: false, requiresConfirmation: false,
     async execute({ query }, context) {
+      const exact = parseExactConnectorSearch(String(query))
       context.abortSignal.throwIfAborted()
       await assertCurrent()
       let roster: CapabilityDiscoveryRoster
@@ -96,7 +113,8 @@ export function captureCapabilityDiscovery(
       } catch (error) {
         context.abortSignal.throwIfAborted()
         if (!(error instanceof CapabilityCatalogUnavailableError)) throw error
-        return { isError: true, data: 'The tool catalog could not be verified. Access is unverified. Try full discovery or check again later.' }
+        if (exact) return exactConnectorSearchResult('connector_unverified')
+        return { isError: true, data: 'The tool catalog could not be verified. Access is unverified. Load the permitted tools or check again later.' }
       }
       context.abortSignal.throwIfAborted()
       await assertCurrent()
@@ -112,29 +130,26 @@ export function captureCapabilityDiscovery(
           ...context, requestTools: tools, activeCapabilities: roster.activeCapabilities,
           admittedToolCatalog: { definitions, mode: 'eager', metadataOnly: true, loadSchemas() {} },
         })
+        : exact ? exactConnectorSearchResult(!search && roster.discoveryEvidence ? 'connector_unavailable' : 'connector_unverified')
         : { data: { operations: indexNativeToolDefinitions(definitions.filter(tool =>
             !['mcp_search', 'mcp_call', 'discoverTools'].includes(tool.name)))(String(query), 5)
             .map(({ name, description }) => ({ name, description, source: 'Brian' })) } }
       context.abortSignal.throwIfAborted()
       await assertCurrent()
       if (result.isError) return result
-      const execution = context.executionContext
-      if (!execution) throw new AuthorityChangedError()
-      if (roster.discoveryEvidence) {
-        const { key, assertCurrent: check } = roster.discoveryEvidence
-        retainInitialReadEvidence(execution, `catalog:${key}`, check)
-      }
-      const grants = JSON.stringify([...roster.activeCapabilities].sort())
-      retainInitialReadEvidence(execution, `catalog-grants:${grants}`, async () => {
-        if (JSON.stringify([...(await roster.currentCapabilities())].sort()) !== grants) throw new AuthorityChangedError()
-      })
+      retainCatalogAdmission(context, roster)
+      const loadTools = context.requestTools?.has('loadAvailableTools') ? 'loadAvailableTools'
+        : context.executionContext?.lifecycle.channelType === 'telegram' ? `${CONVERSATION_CONTEXT_TOOL} using need missing_tool and a specific target`
+          : CONVERSATION_CONTEXT_TOOL
+      const status = result.meta?.exactConnectorSearchStatus
+      const scope = status === 'connector_unavailable' ? 'Explain that this connector is unavailable for instance-specific lookup in this chat.'
+        : status === 'connector_discovery_required' ? `Load the permitted tools once with ${loadTools}, then look up the same connector’s operations.`
+        : `Each listed operation is available to request here. If the user asks what they can do in this chat, answer with the matching operation in everyday language. No records have been read. If there is no match, try other keywords${exact ? ' within this connector' : ''}. To use a matching operation, load the permitted tools with ${loadTools}, then use the operation.`
       return { ...result, meta: { ...result.meta, recoveryPreparationOnly: true }, data: {
         matches: result.data,
-        ...(roster.archiveAudience ? { audience: roster.archiveAudience } : {}),
-        ...(roster.unavailable.length || search && !canSearchIndex ? { coverage: 'Results include the operations listed here. Other operations may be outside the current permissions.' } : {}),
-        scope: `Each listed operation is available to request here. If the user asks what they can do in this chat, answer with the matching operation in everyday language. No records have been read. If there is no match, try other keywords. To use a matching operation, load the permitted tools with ${CONVERSATION_CONTEXT_TOOL}`
-          + (context.executionContext?.lifecycle.channelType === 'telegram' ? ' using need missing_tool and a specific target' : '')
-          + ', then use the operation.',
+        ...(!exact && roster.archiveAudience ? { audience: roster.archiveAudience } : {}),
+        ...(!exact && (roster.unavailable.length || search && !canSearchIndex) ? { coverage: 'Results include the operations listed here. Other operations may be outside the current permissions.' } : {}),
+        scope,
       } }
     },
   }
@@ -146,6 +161,23 @@ function allowsInitialDirectRead(tool: Tool): boolean {
   return tool.isReadOnly && !tool.hiddenFromModel && !tool.deferredSchemaOnly
     && !missingToolCapability(tool) && !tool.requiresConfirmation
     && !tool.resolveConfirmation && !tool.resolveToolCall
+}
+
+/** Search only through the index the connector composition installed and the
+ * owner adopted. Use the same filtered definitions the next eager frame sees. */
+export function prepareConnectorSearch(expected: Tool | undefined, candidates: ReadonlyMap<string, Tool>, roster: RosterAdmission) {
+  const { activeCapabilities } = roster
+  const tools = filterToolsByCapabilities(new Map(candidates), activeCapabilities)
+  const search = tools.get('mcp_search')
+  if (!search || search !== expected || !search.acceptsToolCatalog || !allowsInitialDirectRead(search) || search.confirmationMode) return undefined
+  return async (query: string, context: ToolContext) => {
+    const result = await search.execute({ query }, {
+      ...context, requestTools: tools, activeCapabilities,
+      admittedToolCatalog: { definitions: admittedToolDefinitions(tools, false), mode: 'eager', loadSchemas() {} },
+    })
+    retainCatalogAdmission(context, roster)
+    return result
+  }
 }
 
 function initialDirectReads(candidates: ReadonlyMap<string, Tool>, names: readonly string[]): Tool[] {
@@ -244,7 +276,6 @@ export function surfaceOptionsFromRoute(params: ApplyMcpInjectionParams): Surfac
     workspaceToolPolicyStore: stores.workspaceToolPolicyStore,
     assistantTeamId: params.assistant.workspaceId ?? null,
     connectorActionAudit: params.connectorActionAudit,
-    assistantConnectorGrantsStore: stores.assistantConnectorGrantsStore,
     workspaceDomain: params.workspaceDomain,
     engineHooks: params.engineHooks,
     actorIdentity: params.actorIdentity,

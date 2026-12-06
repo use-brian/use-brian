@@ -33,7 +33,7 @@ describe('[COMP:engine/loop-detector] createLoopDetector', () => {
 
   it('repeat-tolerant calls still count toward the absolute hard limit', () => {
     const det = createLoopDetector({ hardLimit: 5 })
-    for (let i = 0; i < 4; i++) det.check('browserSnapshot', {}, { repeatTolerant: true })
+    for (let i = 0; i < 5; i++) expect(det.check('browserSnapshot', {}, { repeatTolerant: true })).toBe('allow')
     expect(det.check('browserSnapshot', {}, { repeatTolerant: true })).toBe('hard_stop')
   })
 
@@ -48,12 +48,10 @@ describe('[COMP:engine/loop-detector] createLoopDetector', () => {
 
   it('hard-stops after 10 total calls regardless of key diversity', () => {
     const det = createLoopDetector()
-    // 9 unique calls — should all return non-hard-stop
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 10; i++) {
       expect(det.check('weather', { city: `City${i}` })).toBe('allow')
     }
-    // 10th call → hard_stop
-    expect(det.check('weather', { city: 'City9' })).toBe('hard_stop')
+    expect(det.check('weather', { city: 'City10' })).toBe('hard_stop')
   })
 
   it('reset() clears both counters', () => {
@@ -111,24 +109,23 @@ describe('[COMP:engine/loop-detector] createLoopDetector', () => {
 
   it('respects a raised hardLimit — deep-research budget', () => {
     const det = createLoopDetector({ hardLimit: 35 })
-    // 34 distinct calls stay below the cap
-    for (let i = 0; i < 34; i++) {
+    for (let i = 0; i < 35; i++) {
       expect(det.check('webSearch', { q: `query-${i}` })).toBe('allow')
     }
-    // 35th call trips the hard stop
-    expect(det.check('webSearch', { q: 'query-34' })).toBe('hard_stop')
+    expect(det.check('webSearch', { q: 'query-35' })).toBe('hard_stop')
   })
 
   it('respects a lowered hardLimit', () => {
     const det = createLoopDetector({ hardLimit: 2 })
     expect(det.check('webSearch', { q: 'a' })).toBe('allow')
-    expect(det.check('webSearch', { q: 'b' })).toBe('hard_stop')
+    expect(det.check('webSearch', { q: 'b' })).toBe('allow')
+    expect(det.check('webSearch', { q: 'c' })).toBe('hard_stop')
   })
 
   it('defaults to a hard limit of 10 when no option is given', () => {
     const det = createLoopDetector({})
-    for (let i = 0; i < 9; i++) det.check('webSearch', { q: `q-${i}` })
-    expect(det.check('webSearch', { q: 'q-9' })).toBe('hard_stop')
+    for (let i = 0; i < 10; i++) expect(det.check('webSearch', { q: `q-${i}` })).toBe('allow')
+    expect(det.check('webSearch', { q: 'q-10' })).toBe('hard_stop')
   })
 
   it('peek() honours the configured hardLimit', () => {

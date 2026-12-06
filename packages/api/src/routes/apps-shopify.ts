@@ -54,7 +54,7 @@ import { getWorkspaceMembershipWithClearanceSystem } from '../db/workspace-store
  *
  * Fixed in code rather than read from a consent row, because a built-in app has
  * no consent row to read - that is the whole difference from a custom app. It
- * is NOT a widening: everything below it (exposure, per-action grants,
+ * is NOT a widening: everything below it (exposure, tool policies,
  * destructive exclusion) still applies, so a workspace that granted the
  * assistant only reads still gets only reads here.
  */

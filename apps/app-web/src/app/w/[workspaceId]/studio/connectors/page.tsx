@@ -223,7 +223,7 @@ type ToolPermission = {
   policy: "allow" | "ask" | "block";
 };
 
-type WorkspaceToolCatalogItem = Omit<ToolPermission, "policy">;
+type WorkspaceToolCatalogItem = ToolPermission;
 
 /** Connector visibility clearance tier — mirrors the server's SensitivityTier. */
 type SensitivityTier = "public" | "internal" | "confidential";
@@ -1494,8 +1494,7 @@ function ConnectorsList() {
   }, [fetchWorkspaceOwnedMeta]);
 
   // The shared per-tool allow/ask/block for a workspace-owned connector, from
-  // GET .../connectors/:instanceId/tool-policies. Absent tools default to 'ask'
-  // when rendered against the tool catalog.
+  // GET .../connectors/:instanceId/tool-policies. Unset policies use the tool catalog default.
   const loadWsToolPolicies = useCallback(async (instanceId: string) => {
     if (!workspaceId) return;
     setWsToolPolicies((prev) => ({
@@ -4063,9 +4062,14 @@ function ConnectorsList() {
                 .filter((name) => !catalog.some((tool) => tool.name === name))
                 .map((name) => ({ name, description: "", classification: "unknown" as const }));
               const toolItems = [
-                ...catalog.map((tool) => ({ name: tool.name, description: tool.description, classification: tool.classification })),
-                ...extraTools,
-              ].map((tool) => ({ ...tool, currentPolicy: (policyMap[tool.name] ?? "ask") as ToolPolicy }));
+                ...catalog.map(tool => ({
+                  name: tool.name,
+                  description: tool.description,
+                  classification: tool.classification,
+                  currentPolicy: policyMap[tool.name] ?? ("defaultPolicy" in tool ? tool.defaultPolicy : tool.policy),
+                })),
+                ...extraTools.map(tool => ({ ...tool, currentPolicy: policyMap[tool.name] })),
+              ];
               return (
                 <div key={rid} className="space-y-4">
                   {/* Header — identity + status. */}

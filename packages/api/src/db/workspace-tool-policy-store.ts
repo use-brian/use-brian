@@ -18,7 +18,14 @@
 
 import type { ToolClassification } from '@use-brian/agent-runtime/mcp/classifier.js'
 import type { McpSettingsStore, McpToolSetting } from '@use-brian/agent-runtime/mcp/types.js'
+import { MULTI_INSTANCE_CONNECTOR_IDS } from '@use-brian/shared'
+import { connectorInstanceGovernanceId } from './connector-instance-store.js'
 import { query } from './client.js'
+
+/** All accounts of a workspace multi-instance connector keep their policy through primary promotion. */
+export function workspaceConnectorPolicyId(provider: string, instanceId: string): string {
+  return MULTI_INSTANCE_CONNECTOR_IDS.has(provider) ? connectorInstanceGovernanceId(provider, instanceId) : provider
+}
 
 export type WorkspaceToolPolicy = {
   id: string
@@ -119,6 +126,7 @@ export function createWorkspaceToolPolicyStore(): WorkspaceToolPolicyStore {
 export function workspacePolicyAsSettingsStore(
   store: WorkspaceToolPolicyStore,
   workspaceId: string,
+  primaryServers?: ReadonlyMap<string, string>,
 ): McpSettingsStore {
   const toSetting = (row: WorkspaceToolPolicy, assistantId: string, userId: string): McpToolSetting => ({
     id: row.id,
@@ -133,6 +141,7 @@ export function workspacePolicyAsSettingsStore(
   })
 
   return {
+    workspacePolicyServer: server => primaryServers?.get(server) ?? server,
     async getPolicy({ assistantId, userId, serverName, toolName }) {
       const row = await store.getPolicy(workspaceId, serverName, toolName)
       return row ? toSetting({ ...row, serverName, toolName }, assistantId, userId) : null

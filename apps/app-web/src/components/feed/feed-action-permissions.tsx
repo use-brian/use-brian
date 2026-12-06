@@ -19,8 +19,8 @@ import { APPROVALS_REFRESH_EVENT } from "@/lib/approvals-events";
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "";
 type Connector = { id: string; providerId?: string; name: string; connected: boolean; enabled: boolean; scope?: string; instanceId?: string };
-type Tool = Omit<ConnectorToolListItem, "currentPolicy"> & { effectivePolicy: ToolPolicy; appPolicy: ToolPolicy };
-type ToolResponse = { tools: Tool[]; serverName: string };
+type Tool = Omit<ConnectorToolListItem, "currentPolicy"> & { effectivePolicy: ToolPolicy; appPolicy?: ToolPolicy };
+type ToolResponse = { tools: Tool[]; serverName: string; readOnly?: boolean };
 
 async function read<T>(path: string): Promise<T> {
   const response = await authFetch(`${API_URL}${path}`);
@@ -103,7 +103,7 @@ function ConnectorPermissions({ assistantId, connector }: { assistantId: string;
   const resource = useCachedResource(feedPermissionsCacheKey(team.workspaceId, assistantId, connector.id), () => read<ToolResponse>(path));
   usePermissionRefresh(resource.refresh);
   async function save(toolName: string, policy: ToolPolicy) {
-    if (!resource.data || saving) return;
+    if (!resource.data || resource.data.readOnly || saving) return;
     setSaving(true); setSaveError(false);
     try {
       const response = await authFetch(`${API_URL}${path}/policy`, {
@@ -123,8 +123,9 @@ function ConnectorPermissions({ assistantId, connector }: { assistantId: string;
       key={resource.updatedAt}
       onPolicyError={() => setSaveError(true)}
       onPolicySaved={() => setSaveError(false)}
-      assistantId={assistantId} connectorId={connector.providerId ?? connector.id}
-      governanceId={connector.id} scope={connector.scope}
+      connectorId={connector.providerId ?? connector.id}
+      scope={connector.scope}
+      readOnly={resource.data.readOnly}
       workspaceId={team.workspaceId} instanceId={connector.instanceId}
       tools={resource.data.tools.map(tool => ({ ...tool, currentPolicy: tool.effectivePolicy, minStrictness: tool.appPolicy }))}
       onPolicyChange={(name, policy) => void save(name, policy)}

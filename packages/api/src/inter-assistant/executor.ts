@@ -209,7 +209,6 @@ export type CalleeExecutorOptions = {
   /** Stage 5: enables team-native connector_instance consumption. */
   connectorInstanceStore?: import('../db/connector-instance-store.js').ConnectorInstanceStore
   workspaceToolPolicyStore?: import('../db/workspace-tool-policy-store.js').WorkspaceToolPolicyStore
-  assistantConnectorGrantsStore?: import('../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore
   knowledgeStore?: KnowledgeStoreInterface
   gdriveFilesStore?: GDriveFilesStore
   /**
@@ -1127,7 +1126,6 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
             connectorGrantStore: options.connectorGrantStore,
             connectorInstanceStore: options.connectorInstanceStore,
             workspaceToolPolicyStore: options.workspaceToolPolicyStore,
-            assistantConnectorGrantsStore: options.assistantConnectorGrantsStore,
             assistantTeamId: calleeAssistant.workspaceId ?? null,
             contextScope: turnScope,
             engineHooks: options.engineHooks,

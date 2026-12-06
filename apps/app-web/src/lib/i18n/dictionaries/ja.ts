@@ -11970,7 +11970,6 @@ export const ja: Dictionary = {
         brainIngestLabel: "この受信トレイをブレインに取り込む",
         brainIngestHint: "この受信トレイの取り込みルールに従って、受信メールをワークスペースのコンテキストとして保存します。",
         outboundActionsLabel: "送信メールボックス操作",
-        outboundActionsHint: "担当アシスタントがこのアドレスから実行できる操作を選択します。どちらも実行前に確認が必要です。",
         sendEmailAction: "メールを送信",
         createDraftAction: "下書きの作成または送信予約",
         senderRoutingLabel: "送信者ルーティング",
@@ -12708,6 +12707,7 @@ export const ja: Dictionary = {
   },
 
   connectorToolList: {
+    connectionOwnerPolicy: "このツールのポリシーを変更できるのは接続の所有者のみです。",
     discovering: "ツールを検出中...",
     noTools: "ツールが見つかりません",
     blockedByApp: "アプリでブロック中",
@@ -12718,12 +12718,6 @@ export const ja: Dictionary = {
     classWrite: "書き込み",
     classDestructive: "破壊的",
     classUnknown: "不明",
-    colGranted: "実行許可",
-    grantsHint: "実行許可は、スケジュールされたジョブや他のアシスタントを含め、このアシスタントを使うすべての利用者に適用されます。許可されていない書き込みアクションはツール境界でブロックされます。読み取りは常に可能です。許可・確認・ブロックは、許可済みツールをあなたのチャットでどう実行するかの個人設定です。",
-    grantsHintWorkspace: "実行許可は、スケジュールされたジョブや他のアシスタントを含め、このアシスタントを使うすべての利用者に適用されます。許可されていない書き込みアクションはツール境界でブロックされます。読み取りは常に可能です。このチーム所有コネクタの許可・確認・ブロックはワークスペース全体で共有されます。",
-    alwaysAvailable: "常に利用可能",
-    notGranted: "未許可",
-    salesPreset: "セールス用プリセット",
     toolGroups: {
       drive: "ドライブ",
       docs: "ドキュメント",

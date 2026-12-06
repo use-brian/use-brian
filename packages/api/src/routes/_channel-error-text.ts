@@ -1,5 +1,7 @@
+import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import { isDeliveryAudienceUnverifiedError } from '../context-scope/delivery-authority.js'
 import { isAuthorityChangedError } from '../context-scope/authority-lease.js'
+import { CHECK_TURN_ACTION_OUTCOME } from './chat-provider-error.js'
 
 /**
  * A channel turn never carries an explicit `custom:<id>` selection, so it
@@ -59,10 +61,18 @@ export const CONTEXT_NOT_AVAILABLE_MESSAGE =
   "This chat's Team or Project context is no longer available. Ask a workspace admin to restore it, or start a new chat in an available context."
 
 const DELIVERY_AUDIENCE_NOTICE =
-  "I can't show the result in this chat. If you asked me to take an action, check whether it went through before asking again."
+  `I can't show the result in this chat. ${CHECK_TURN_ACTION_OUTCOME}`
 
 export const CHANNEL_INCOMPLETE_TURN_NOTICE =
-  'I could not finish this reply. If you asked me to take an action, check whether it went through before asking again.'
+  `I could not finish this reply. ${CHECK_TURN_ACTION_OUTCOME}`
+
+/** One source refusal sentence for web and channel responses. */
+export function sourceProtocolErrorText(error: SourceProtocolError, operationMayHaveExecuted: boolean): string {
+  const message = error.code === 'source_access_denied'
+    ? 'This chat does not have access to the source needed for this reply.'
+    : 'Could not verify the source needed for this reply.'
+  return operationMayHaveExecuted ? `${message} ${CHECK_TURN_ACTION_OUTCOME}` : message
+}
 
 /** The reply failed after the original turn entered an operation that may mutate state. */
 export class ChannelTurnIncompleteError extends Error {
@@ -88,6 +98,10 @@ export function channelUserErrorText(
   err: Error,
   fallback = 'Something went wrong. Please try again.',
 ): string {
+  if (err instanceof SourceProtocolError) {
+    return sourceProtocolErrorText(err, err.code === 'source_effect_uncertain'
+      || 'operationMayHaveExecuted' in err && err.operationMayHaveExecuted === true)
+  }
   if (isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err)) return DELIVERY_AUDIENCE_NOTICE
   if (err instanceof ChannelTurnIncompleteError) return CHANNEL_INCOMPLETE_TURN_NOTICE
   if (err instanceof ChannelPlanRequiredError) return WORKSPACE_PLAN_REQUIRED_NOTICE

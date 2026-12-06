@@ -155,15 +155,6 @@ describe('[COMP:api/mcp-surface] activate() over the GitHub provider', () => {
     await expect(search.resolveConfirmation!({} as ToolContext)).resolves.toBe(true)
   })
 
-  it('removes an ungranted write through filterToolsByActionGrants before the tools are returned', async () => {
-    const grants = { getForAssistantSystem: vi.fn(async () => null), listForAssistant: vi.fn(), upsert: vi.fn(), delete: vi.fn() }
-    const ctx = makeCtx({ assistantConnectorGrantsStore: grants as never })
-    const tools = await activateGitHub(ctx, [githubLane()])
-    expect(tools.some((tool) => tool.name === 'githubCreateIssue')).toBe(false)
-    expect(tools.some((tool) => tool.name === 'githubSearchRepositories')).toBe(true)
-    expect(grants.getForAssistantSystem).toHaveBeenCalledWith('a-1', 'github')
-  })
-
   it('reports not-connected only from a reporting lane', async () => {
     const quiet = makeCtx()
     expect(await activateGitHub(quiet, [githubLane({ connectors: [], reportUnavailable: false })])).toEqual([])

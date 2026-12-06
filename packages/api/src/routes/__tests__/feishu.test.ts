@@ -5,6 +5,9 @@ import express from 'express'
 import request from 'supertest'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { DeliveryAudienceUnverifiedError } from '../../context-scope/delivery-authority.js'
+import { FeishuApiError } from '../../feishu/client.js'
+import { sdkTransport } from '../../feishu/__tests__/sdk-transport.js'
+import { ChannelReplyWithheldError } from '../channel-pipeline.js'
 
 const mocks = vi.hoisted(() => ({
   api: {
@@ -20,6 +23,7 @@ const mocks = vi.hoisted(() => ({
     getUserProfile: vi.fn(),
     downloadResource: vi.fn(),
   },
+  createFeishuApi: vi.fn(),
   claimChannelEvent: vi.fn(),
   getChannelForWebhook: vi.fn(),
   resolveRoutingForSurface: vi.fn(),
@@ -37,7 +41,10 @@ const mocks = vi.hoisted(() => ({
   cacheInboundImageTag: vi.fn(),
 }))
 
-vi.mock('../../feishu/client.js', () => ({ createFeishuApi: () => mocks.api }))
+vi.mock('../../feishu/client.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../feishu/client.js')>()),
+  createFeishuApi: mocks.createFeishuApi,
+}))
 vi.mock('../../db/channel-event-dedup.js', () => ({ claimChannelEvent: mocks.claimChannelEvent }))
 vi.mock('../../db/channels-store.js', () => ({
   getChannelForWebhook: mocks.getChannelForWebhook,
@@ -64,7 +71,10 @@ vi.mock('../../ingest/feishu-connector-instance.js', () => ({
   ensureFeishuConnectorInstance: mocks.ensureFeishuConnectorInstance,
 }))
 vi.mock('../../db/chat-lock.js', () => ({ withChatLock: (_key: string, fn: () => unknown) => fn() }))
-vi.mock('../channel-pipeline.js', () => ({ processChannelMessage: mocks.processChannelMessage }))
+vi.mock('../channel-pipeline.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../channel-pipeline.js')>()),
+  processChannelMessage: mocks.processChannelMessage,
+}))
 vi.mock('../channel-file-cache.js', () => ({ cacheInboundImageTag: mocks.cacheInboundImageTag }))
 // Room convergence has its own suite ([COMP:api/channel-room]); here groups stay unbound.
 vi.mock('../../channel-room/room.js', async (importOriginal) => ({
@@ -134,22 +144,24 @@ function setup(over: {
   list?: unknown[]
   route?: Partial<FeishuRouteOptions>
 } = {}) {
+  const integration = {
+    id: 'integration-1',
+    channelId: CHANNEL_ROW_ID,
+    status: 'active',
+    botUserId: 'ou_bot',
+    identityGeneration: 1,
+    config: over.config ?? {},
+    connectorInstanceId: over.connectorInstanceId === undefined ? 'archive-instance-1' : over.connectorInstanceId,
+    credentials: { app_id: 'cli_a', app_secret: 'secret', brand: 'feishu' },
+  }
   const integrationStore = {
     listActiveWithCredentialsSystem: vi.fn(async () => over.list ?? [{
       channelId: CHANNEL_ROW_ID,
       botUserId: 'ou_bot',
       credentials: { app_id: 'cli_a', app_secret: 'secret', brand: 'feishu' },
     }]),
-    getByChannelForWebhook: vi.fn(async () => ({
-      id: 'integration-1',
-      channelId: CHANNEL_ROW_ID,
-      botUserId: 'ou_bot',
-      config: over.config ?? {},
-      connectorInstanceId: over.connectorInstanceId === undefined
-        ? 'archive-instance-1'
-        : over.connectorInstanceId,
-      credentials: { app_id: 'cli_a', app_secret: 'secret', brand: 'feishu' },
-    })),
+    getByChannelForWebhook: vi.fn(async () => integration),
+    getCredentialsForAssistantIntegrationSystem: vi.fn(async (): Promise<typeof integration | null> => integration),
     mergeConfigSystem: vi.fn(async (
       _id: string,
       mutate: (current: Record<string, unknown>) => Record<string, unknown>,
@@ -172,12 +184,13 @@ function setup(over: {
   const app = express()
   app.use(express.json())
   app.use('/internal/feishu', feishuRoutes(options))
-  return { app, integrationStore }
+  return { app, integrationStore, integration }
 }
 
 describe('[COMP:api/feishu-route] bridge route', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.createFeishuApi.mockReturnValue(mocks.api)
     vi.mocked(resolveRoomBinding).mockResolvedValue(null)
     mocks.api.streamingCards = undefined
     mocks.claimChannelEvent.mockResolvedValue(true)
@@ -234,10 +247,157 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
       .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage({ messageId: 'om_current', threadId: 'omt_topic' }) }).expect(202)
     await vi.waitFor(() => expect(delivered).toEqual({ channelMessageId: 'om_card' }))
-    expect(cards.open).toHaveBeenCalledWith('oc_chat', 'Thinking...', { replyTo: 'om_current', replyInThread: false })
+    expect(cards.open).toHaveBeenCalledWith('oc_chat', 'Thinking...', { replyTo: 'om_current', replyInThread: true })
     expect(cards.finish).toHaveBeenCalledExactlyOnceWith('card_1', '**Task saved**', 2)
     expect(mocks.api.send).not.toHaveBeenCalled()
     expect(mocks.api.recallMessage).not.toHaveBeenCalled()
+  })
+
+  it.each([false, true])('keeps the REST reply at the admitted group destination with threading off (nested: %s)', async nested => {
+    const { factory, request: providerRequest } = sdkTransport()
+    providerRequest.mockResolvedValue({ code: 0, data: { message_id: 'om_final' } })
+    const { createFeishuApi } = await vi.importActual<typeof import('../../feishu/client.js')>('../../feishu/client.js')
+    mocks.createFeishuApi.mockImplementation((credentials, _, dispatch) => dispatch
+      ? createFeishuApi(credentials, factory, dispatch) : mocks.api)
+    const { app } = setup({ config: { replyInThread: false } })
+    let delivery: unknown
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      delivery = await hooks.sendResponse('Fictional answer')
+    })
+    const message = normalizedMessage({ messageId: 'om_current', chatType: 'group', mentionedBot: true,
+      ...(nested ? { rootId: 'om_root', threadId: 'omt_topic' } : {}) })
+
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message }).expect(202)
+
+    await vi.waitFor(() => expect(delivery).toEqual({ channelMessageId: 'om_final' }))
+    expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
+      sessionChannelId: nested ? 'oc_chat:thread:om_root' : 'oc_chat',
+    }))
+    expect(providerRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      url: expect.stringMatching(/\/open-apis\/im\/v1\/messages\/om_current\/reply$/),
+      data: expect.objectContaining({ reply_in_thread: nested }),
+    }))
+  })
+
+  it.each(['source', 'sender', 'route', 'app credentials'])('checks the current %s before delivering protected text or a notice', async (changed) => {
+    const { factory, request: providerRequest } = sdkTransport()
+    providerRequest.mockResolvedValueOnce({ code: 0, data: { card_id: 'card_progress' } })
+    const { createFeishuApi } = await vi.importActual<typeof import('../../feishu/client.js')>('../../feishu/client.js')
+    mocks.createFeishuApi.mockImplementation((credentials, _, dispatch) => dispatch
+      ? createFeishuApi(credentials, factory, dispatch) : mocks.api)
+    const denied = new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable')
+    const assertCurrent = vi.fn(async () => {})
+    const assertRecipientCurrent = vi.fn(async () => {
+      if (changed === 'sender') throw denied
+    })
+    const { app, integration, integrationStore } = setup()
+    let terminated = false
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      hooks.bindDeliveryAuthority({ assertCurrent, assertRecipientCurrent })
+      await hooks.onProcessingStart()
+      if (changed === 'source' || changed === 'sender') assertCurrent.mockRejectedValue(denied)
+      if (changed === 'route') integrationStore.getCredentialsForAssistantIntegrationSystem.mockResolvedValue(null)
+      if (changed === 'app credentials') integrationStore.getCredentialsForAssistantIntegrationSystem.mockResolvedValue({
+        ...integration, credentials: { ...integration.credentials, app_secret: 'rotated' },
+      })
+      await expect(hooks.sendResponse('Sensitive content '.repeat(300))).rejects.toBeInstanceOf(ChannelReplyWithheldError)
+      if (changed === 'source') await hooks.sendError(denied)
+      else await expect(hooks.sendError(denied)).rejects.toMatchObject({
+        name: changed === 'sender' ? 'DeliveryAudienceUnverifiedError' : 'AuthorityChangedError',
+      })
+      await hooks.onCleanup()
+      terminated = true
+    })
+
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage({ messageId: 'om_current' }) }).expect(202)
+
+    await vi.waitFor(() => expect(terminated).toBe(true))
+    expect(assertCurrent).toHaveBeenCalledTimes(3)
+    expect(assertRecipientCurrent).toHaveBeenCalled()
+    expect(integrationStore.getCredentialsForAssistantIntegrationSystem).toHaveBeenCalledWith(
+      'workspace-1', ASSISTANT_ID, 'integration-1', 'feishu', 'oc_chat',
+    )
+    const physicalRequests = providerRequest.mock.calls.map(([call]) => call)
+    expect(physicalRequests.map(call => new URL(call.url).pathname)).toEqual([
+      '/open-apis/cardkit/v1/cards', '/open-apis/im/v1/messages/om_current/reply',
+      ...(changed === 'source' ? [
+        '/open-apis/cardkit/v1/cards/card_progress/elements/turn/content',
+        '/open-apis/cardkit/v1/cards/card_progress',
+      ] : []),
+    ])
+    expect(JSON.stringify(physicalRequests)).not.toContain('Sensitive content')
+    if (changed === 'source') expect(JSON.stringify(physicalRequests.at(-1)?.data)).toContain('show the result in this chat')
+  })
+
+  it('keeps the actual fallback receipt when source permission changes before progress cleanup', async () => {
+    const { factory, request: providerRequest } = sdkTransport()
+    const assertCurrent = vi.fn(async () => {})
+    const assertRecipientCurrent = vi.fn(async () => {})
+    providerRequest
+      .mockResolvedValueOnce({ code: 230001 }) // CardKit unavailable for this turn.
+      .mockResolvedValueOnce({ code: 0, data: { message_id: 'om_status' } })
+      .mockResolvedValueOnce({ code: 230001 }) // The terminal status edit is rejected.
+      .mockImplementationOnce(async () => {
+        assertCurrent.mockRejectedValue(new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable'))
+        return { code: 0, data: { message_id: 'om_final' } }
+      })
+    const { createFeishuApi } = await vi.importActual<typeof import('../../feishu/client.js')>('../../feishu/client.js')
+    mocks.createFeishuApi.mockImplementation((credentials, _, dispatch) => dispatch
+      ? createFeishuApi(credentials, factory, dispatch) : mocks.api)
+    let delivery: unknown
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      hooks.bindDeliveryAuthority({ assertCurrent, assertRecipientCurrent })
+      await hooks.onProcessingStart()
+      delivery = await hooks.sendResponse('Complete reply')
+      await hooks.onCleanup()
+    })
+    const { app } = setup()
+
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
+
+    await vi.waitFor(() => expect(delivery).toEqual({ channelMessageId: 'om_final' }))
+    const cleanup = providerRequest.mock.calls.at(-1)?.[0]
+    expect(cleanup?.url).toMatch(/\/open-apis\/im\/v1\/messages\/om_status$/)
+    expect(JSON.stringify(cleanup?.data)).toContain('Response sent below.')
+    expect(assertRecipientCurrent).toHaveBeenCalledOnce()
+  })
+
+  it('acknowledges the message and sends only the final reply if CardKit scope is denied', async () => {
+    const cards = {
+      open: vi.fn().mockRejectedValue(new FeishuApiError(
+        { response: { data: { code: 99991672 } } }, 'create_streaming_card', '/open-apis/cardkit/v1/cards',
+      )),
+      update: vi.fn(), finish: vi.fn(),
+    }
+    mocks.api.streamingCards = cards
+    mocks.api.send.mockResolvedValue({ messageId: 'om_final' })
+    let delivery: unknown
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      await hooks.onProcessingStart()
+      await hooks.onStatus('Researching')
+      await hooks.onToolStart('tool-1', 'mcp_search')
+      delivery = await hooks.sendResponse('**Final answer**')
+      await hooks.onCleanup()
+    })
+    const { app } = setup({ config: { ackReaction: '👀', replyInThread: true } })
+    const message = normalizedMessage({ messageId: 'om_current', threadId: 'omt_topic', rootId: 'om_root' })
+
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message }).expect(202)
+
+    await vi.waitFor(() => expect(delivery).toEqual({ channelMessageId: 'om_final' }))
+    expect(mocks.processChannelMessage).toHaveBeenCalledOnce()
+    expect(mocks.api.addReaction).toHaveBeenCalledExactlyOnceWith('om_current', 'EYES')
+    expect(cards.open).toHaveBeenCalledOnce()
+    expect(cards.update).not.toHaveBeenCalled()
+    expect(cards.finish).not.toHaveBeenCalled()
+    expect(mocks.api.editPost).not.toHaveBeenCalled()
+    expect(mocks.api.send).toHaveBeenCalledExactlyOnceWith('oc_chat', { markdown: '**Final answer**' }, {
+      replyTo: 'om_current', replyInThread: true, resolveMentionsInText: true,
+    })
   })
 
   it('replaces task progress with access guidance and a check-before-repeat notice', async () => {
@@ -302,7 +462,35 @@ describe('[COMP:api/feishu-route] bridge route', () => {
       .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
     await vi.waitFor(() => expect(complete).toBe(true))
     expect(mocks.api.send.mock.calls.map((call) => call[1].markdown).join('')).toBe(answer)
-    expect(cards.finish).toHaveBeenCalledExactlyOnceWith('card_1', 'Response follows below.', 2)
+    expect(cards.finish).toHaveBeenCalledExactlyOnceWith('card_1', 'Response sent below.', 2)
+    expect(mocks.api.send.mock.invocationCallOrder.at(-1)).toBeLessThan(cards.finish.mock.invocationCallOrder[0])
+  })
+
+  it.each(['attachment', 'action'])('delivers a standalone %s before finalizing progress', async (kind) => {
+    const cards = {
+      open: vi.fn(async () => ({ cardId: 'card_1', messageId: 'om_status' })),
+      update: vi.fn(async () => {}), finish: vi.fn(async () => {}),
+    }
+    mocks.api.streamingCards = cards
+    mocks.api.send.mockResolvedValue({ messageId: 'om_payload' })
+    let delivery: unknown
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      await hooks.onProcessingStart()
+      delivery = kind === 'attachment'
+        ? await hooks.sendResponse('', [{ data: new Uint8Array([1]), filename: 'note.txt' }])
+        : await hooks.sendResponse('', undefined, undefined, [{ id: 'confirm', label: 'Confirm', data: 'confirmed' }])
+      await hooks.onCleanup()
+    })
+    const { app } = setup()
+
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
+
+    await vi.waitFor(() => expect(delivery).toEqual({ channelMessageId: 'om_payload' }))
+    expect(mocks.api.send).toHaveBeenCalledOnce()
+    expect(mocks.api.send.mock.calls[0][1]).toHaveProperty(kind === 'attachment' ? 'file' : 'card')
+    expect(cards.finish).toHaveBeenCalledExactlyOnceWith('card_1', 'Response sent below.', 2)
+    expect(mocks.api.send.mock.invocationCallOrder[0]).toBeLessThan(cards.update.mock.invocationCallOrder[0])
   })
 
   it('finalizes abandoned progress on cleanup with an explicit error', async () => {
@@ -565,6 +753,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     await vi.waitFor(() => expect(mocks.ensureFeishuConnectorInstance).toHaveBeenCalledWith({
       channelIntegrationId: 'integration-1',
       actingUserId: 'owner-1',
+      expectedIdentityGeneration: 1,
     }))
     expect(feishuWebhookIngestor.ingest).not.toHaveBeenCalled()
   })
@@ -845,6 +1034,40 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(mocks.api.recallMessage).not.toHaveBeenCalled()
   })
 
+  it('stops editing a fallback post after a scope denial and surfaces a failed final send', async () => {
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const editFailure = new FeishuApiError(
+      { response: { data: { code: 99991672, msg: 'Private progress text' } } }, 'edit_post', '/open-apis/im/v1/messages/:message_id',
+    )
+    const sendFailure = new Error('final send rejected')
+    mocks.api.send.mockResolvedValueOnce({ messageId: 'om_status' }).mockRejectedValueOnce(sendFailure)
+    mocks.api.editPost.mockRejectedValueOnce(editFailure)
+    let terminalError: unknown
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      await hooks.onProcessingStart()
+      await hooks.onStatus('Researching')
+      await hooks.onStatus('Still working')
+      try {
+        await hooks.sendResponse('**Final answer**')
+      } catch (error) {
+        terminalError = error
+      }
+      await hooks.onCleanup()
+    })
+    const { app } = setup()
+
+    try {
+      await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+        .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
+
+      await vi.waitFor(() => expect(terminalError).toBe(sendFailure))
+      expect(mocks.api.editPost).toHaveBeenCalledExactlyOnceWith('om_status', 'Researching')
+      expect(warning).toHaveBeenCalledExactlyOnceWith('[feishu] progress post edit failed (code=99991672)')
+    } finally {
+      warning.mockRestore()
+    }
+  })
+
   it('keeps the edited answer and sends confirmation actions in a follow-up card', async () => {
     let delivery: unknown
     mocks.processChannelMessage.mockImplementation(async (params: {
@@ -928,12 +1151,12 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(mocks.processChannelMessage).not.toHaveBeenCalled()
   })
 
-  it('uses a linked Feishu identity before anonymous shadow resolution', async () => {
+  it.each(['p2p', 'group'])('renews the original claimed link and bounds personal context in %s', async chatType => {
+    const original = { id: 'link-1', userId: 'linked-user-1', assistantId: ASSISTANT_ID,
+      linkedAt: new Date('2025-02-01T00:00:00Z'), linkedAtGeneration: '1738368000.000001', providerMetadata: { reason: 'link-code' } }
     const linkedAccountStore = {
-      findByProvider: vi.fn(async () => ({
-        userId: 'linked-user-1',
-        assistantId: ASSISTANT_ID,
-      })),
+      findByProvider: vi.fn<() => Promise<typeof original | null>>()
+        .mockResolvedValue(original),
     }
     const channelUserStore = { cache: vi.fn() }
     const { app } = setup({
@@ -943,7 +1166,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     await request(app)
       .post('/internal/feishu/inbound')
       .set('X-Connector-Secret', 'shared-secret')
-      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() })
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage({ chatType, mentionedBot: true }) })
       .expect(202)
 
     await vi.waitFor(() => expect(mocks.processChannelMessage).toHaveBeenCalledOnce())
@@ -958,8 +1181,20 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
       userId: 'linked-user-1',
       isIdentified: true,
+      senderLinkedIdentity: chatType === 'p2p',
+      linkedFeishuAccountGeneration: original.linkedAtGeneration,
+      linkedFeishuAccountAssistantId: original.assistantId,
+      linkedFeishuAccountId: original.id,
       actorDisplayName: 'Sender',
     }))
+    const { credentialCurrent } = mocks.processChannelMessage.mock.calls[0][0]
+    expect(await credentialCurrent()).toBe(true)
+    for (const changed of [null, { ...original, id: 'new-link' }, { ...original, linkedAtGeneration: '1738368000.000002' }, { ...original, userId: 'another-user' },
+      { ...original, assistantId: 'another-assistant' }, { ...original, linkedAt: new Date('2025-02-02T00:00:00Z') },
+      { ...original, providerMetadata: { reason: 'email-discovery' } }]) {
+      linkedAccountStore.findByProvider.mockResolvedValueOnce(changed)
+      expect(await credentialCurrent()).toBe(false)
+    }
     expect(mocks.api.getUserProfile).not.toHaveBeenCalled()
   })
 
@@ -980,6 +1215,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(mocks.api.getUserProfile).toHaveBeenCalledExactlyOnceWith('ou_sender')
     expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
       userId: email ? 'current-user' : 'anonymous-shadow', isIdentified: email !== null, actorDisplayName: 'Current Name',
+      senderLinkedIdentity: false, linkedFeishuAccountId: undefined, credentialCurrent: undefined,
     }))
   })
 
@@ -1278,6 +1514,42 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     }))
     await click('ou_sender').expect(202)
     expect(mocks.processChannelMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([true, false])('uses only the verified original message for a scoped card continuation (matched: %s)', async matched => {
+    const { app } = setup({ config: { replyInThread: false } })
+    const raw = normalizedMessage({ messageId: 'om_original_question', rootId: 'om_root', threadId: 'omt_topic' })
+    const binding = { integrationId: CHANNEL_ROW_ID, assistantId: ASSISTANT_ID, userId: 'channel-user-1',
+      sessionId: matched ? 'oc_chat:thread:om_root' : 'oc_chat:thread:om_other',
+      incoming: { userId: 'ou_sender', channelId: 'oc_chat', text: 'question', isGroupChat: false, timestamp: Date.now(), raw },
+    }
+    const actions = channelQuestions.create(binding, ['First option'])
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => { await hooks.sendResponse('Fictional reply') })
+
+    await request(app).post('/internal/feishu/interaction').set('X-Connector-Secret', 'shared-secret').send({
+      channelId: CHANNEL_ROW_ID, interaction: { messageId: 'om_clicked_card', chatId: 'oc_chat', operator: { openId: 'ou_sender' },
+        action: { value: actions[0].data, tag: 'button' } },
+    }).expect(202)
+
+    await vi.waitFor(() => expect(channelQuestions.has(binding)).toBe(false))
+    if (matched) {
+      await vi.waitFor(() => expect(mocks.api.send).toHaveBeenCalledExactlyOnceWith('oc_chat', { markdown: 'Fictional reply' },
+        expect.objectContaining({ replyTo: 'om_original_question', replyInThread: true })))
+      expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
+        sessionChannelId: 'oc_chat:thread:om_root', isGroupChat: false, incomingChannelMessageId: 'om_clicked_card',
+      }))
+      const next = channelQuestions.create({ ...binding, incoming: mocks.processChannelMessage.mock.calls[0][0].incomingMessage }, ['Next option'])
+      await request(app).post('/internal/feishu/interaction').set('X-Connector-Secret', 'shared-secret').send({
+        channelId: CHANNEL_ROW_ID, interaction: { messageId: 'om_next_card', chatId: 'oc_chat', operator: { openId: 'ou_sender' },
+          action: { value: next[0].data, tag: 'button' } },
+      }).expect(202)
+      await vi.waitFor(() => expect(mocks.api.send).toHaveBeenCalledTimes(2))
+      expect(mocks.api.send).toHaveBeenLastCalledWith('oc_chat', { markdown: 'Fictional reply' },
+        expect.objectContaining({ replyTo: 'om_original_question', replyInThread: true }))
+    } else {
+      expect(mocks.processChannelMessage).not.toHaveBeenCalled()
+      expect(mocks.api.send).not.toHaveBeenCalled()
+    }
   })
 
   it('intercepts common text confirmations before the pipeline', async () => {

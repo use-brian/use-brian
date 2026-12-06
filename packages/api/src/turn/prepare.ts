@@ -41,8 +41,12 @@ export type BoundTelegramHistorySelection = {
 export type TurnRunPreparationInput = TurnRunFrame & {
   /** With discovery, only the current-turn reads eligible on this surface enter the initial roster. */
   contextDiscovery?: (signal: AbortSignal) => Promise<DiscoveredTurnFrame>
-  /** Offer the ordinary full preparation as an explicit tool lookup on interactive web chat. */
+  /** An explicit loader also handles a rejected first-frame call on interactive web chat. */
   loadAvailableTools?: boolean
+  /** Executable capabilities for the current actor and destination, independently of full history. */
+  loadToolRoster?: () => Promise<Pick<CapabilityDiscoveryRoster, 'tools' | 'activeCapabilities' | 'discoveryEvidence'> & {
+    currentCapabilities?: CapabilityDiscoveryRoster['currentCapabilities']; guidance?: string
+  }>
   /** Earlier dialogue admitted for this exact conversation and original actor. */
   recentConversation?: () => Promise<readonly Message[]>
   /** Metadata projection for an authorized channel. The full execution roster is admitted afresh. */
@@ -420,6 +424,7 @@ export function captureTurnModelPreparation(invocation: TurnModelInvocation, inp
       }
     },
     get lane() { return toolLane },
+    get projectBound() { return execution.security.writeDefaults.projectIds.length > 0 },
     get sessionId() { return sessionId },
     /** History acquisition binding: a native authority must be this invocation's
      * own execution; a stored read (resume) carries none. No I/O, no allow result. */

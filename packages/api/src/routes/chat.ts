@@ -195,6 +195,7 @@ import {
   CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_REJECTION,
+  sourceProtocolErrorText,
 } from './_channel-error-text.js'
 import { decideImageTurnRoute, turnHasInlineImage } from '../custom-llm-runtime.js'
 import { resolveUser, buildBrowserEscalationPrompt, buildUnavailableCapabilitiesPrompt, injectSkills, isSkillOfferable, checkUsageBudget, type CreditBudgetGate } from './route-helpers.js'
@@ -758,14 +759,6 @@ type WebChatOptions = {
    * default: unset → connector actions run un-audited.
    */
   buildConnectorActionAudit?: BuildConnectorActionAudit
-  /**
-   * Per-assistant capability grants (#4 in
-   * `docs/architecture/integrations/connector-actions.md`). Threaded
-   * through `applyMcpInjection` so Gmail/GCal write callbacks gate on
-   * `assertActionAllowed` before executing. Absent → no enforcement
-   * (back-compat with smoke tests).
-   */
-  assistantConnectorGrantsStore?: import('../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore
   voiceTranscription?: {
     enabled: boolean
     apiKey: string
@@ -1681,10 +1674,7 @@ export function chatTurnErrorEvent(
 ): Record<string, unknown> {
   if (err instanceof SourceProtocolError) {
     const operationMayHaveExecuted = turn.operationMayHaveExecuted === true || err.code === 'source_effect_uncertain'
-    const message = err.code === 'source_access_denied'
-      ? 'This chat does not have access to the source needed for this reply.'
-      : 'Could not verify the source needed for this reply.'
-    return { code: err.code, error: operationMayHaveExecuted ? `${message} ${CHECK_TURN_ACTION_OUTCOME}` : message,
+    return { code: err.code, error: sourceProtocolErrorText(err, operationMayHaveExecuted),
       retrySafe: false, operationMayHaveExecuted }
   }
   if (isAuthorityChangedError(err)) {
@@ -5106,6 +5096,44 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
 
         return { sharedSenderNames, roomAssistantVoices }
       }
+      const prepareWebConnectors = async () => {
+        const connectorActionAudit =
+          assistant.workspaceId &&
+          options.connectorActionStore &&
+          options.episodesStore &&
+          options.buildConnectorActionAudit
+            ? options.buildConnectorActionAudit({
+                workspaceId: assistant.workspaceId,
+                assistantClearance: assistant.clearance,
+                // Same instance as the queryLoop's `sensitivity:` accumulator
+                // — the loop's tool reads populate it, the audit hooks read
+                // `.max` at action time.
+                sensitivityAccumulator,
+                connectorActionStore: options.connectorActionStore,
+                episodesStore: options.episodesStore,
+              })
+            : undefined
+        const connectorUserId = await resolveConnectorUserId()
+        const preparedConnectorTools = new Map(filterToolsByCapabilities(options.tools, activeCapabilities))
+        // Routine Calendar planning needs the native owner-delivery boundary; the
+        // same predicate gates preparation below and the routine decline reason.
+        const routineNativeOutput = Boolean(!programmatic && !permissionContext && nativeTranscriptAuthority
+          && turnPolicy.deliveryCeiling.ceiling === 'owner' && !executionContext.security.access.sharedAudience
+          && classifySession(session).surface === 'chat')
+        // The roster is prepared by the original turn owner through the M3
+        // capability surface (`web` profile, catalog-only until a call).
+        const preparedConnectors = await turnTiming.time('connector_prepare', () => ownedTurn.prepareCapabilities(
+          createConnectorCapabilityRequest(connectorUserId, preparedConnectorTools, {
+            connectorActionAudit,
+            routineCalendarRead: Boolean(options.decisionRuntime) && routineNativeOutput && Boolean(nativeTranscriptAuthority)
+              && !researchMode && !(message && detectOperateSiteIntent(message)),
+          }),
+        ))
+
+        return { connectorActionAudit, connectorUserId, routineNativeOutput, preparedConnectorTools, preparedConnectors }
+      }
+      let connectorRoster: ReturnType<typeof prepareWebConnectors> | undefined
+      const webConnectorRoster = () => connectorRoster ??= prepareWebConnectors()
       const discoverWebContext = async (signal: AbortSignal) => {
         const { backgroundLlmRuntime, backgroundProvider, backgroundModel, backgroundUsageAttribution } = await getBackground()
         let operateSiteIntent = !researchMode && !!message && detectOperateSiteIntent(message)
@@ -5145,38 +5173,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           })
         }
 
-        const connectorActionAudit =
-          assistant.workspaceId &&
-          options.connectorActionStore &&
-          options.episodesStore &&
-          options.buildConnectorActionAudit
-            ? options.buildConnectorActionAudit({
-                workspaceId: assistant.workspaceId,
-                assistantClearance: assistant.clearance,
-                // Same instance as the queryLoop's `sensitivity:` accumulator
-                // — the loop's tool reads populate it, the audit hooks read
-                // `.max` at action time.
-                sensitivityAccumulator,
-                connectorActionStore: options.connectorActionStore,
-                episodesStore: options.episodesStore,
-              })
-            : undefined
-        const connectorUserId = await resolveConnectorUserId()
-        const preparedConnectorTools = new Map(filterToolsByCapabilities(options.tools, activeCapabilities))
-        // Routine Calendar planning needs the native owner-delivery boundary; the
-        // same predicate gates preparation below and the routine decline reason.
-        const routineNativeOutput = Boolean(!programmatic && !permissionContext && nativeTranscriptAuthority
-          && turnPolicy.deliveryCeiling.ceiling === 'owner' && !executionContext.security.access.sharedAudience
-          && classifySession(session).surface === 'chat')
-        // The roster is prepared by the original turn owner through the M3
-        // capability surface (`web` profile, catalog-only until a call).
-        const preparedConnectors = await turnTiming.time('connector_prepare', () => ownedTurn.prepareCapabilities(
-          createConnectorCapabilityRequest(connectorUserId, preparedConnectorTools, {
-            connectorActionAudit,
-            routineCalendarRead: Boolean(options.decisionRuntime) && routineNativeOutput && Boolean(nativeTranscriptAuthority)
-              && !researchMode && !operateSiteIntent,
-          }),
-        ))
+        const { connectorActionAudit, connectorUserId, routineNativeOutput, preparedConnectorTools, preparedConnectors } = await webConnectorRoster()
 
         // One turn route accounts for the research, topic and split decisions.
         const recordRoutingUsage = (record: import('@use-brian/core/workers/turn-routing.js').TurnRoutingUsageRecord, userMessageId: string) => recordOverheadUsage({
@@ -7550,6 +7547,14 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           trustedContributions: initialContributions,
           loadAvailableTools: !programmatic && classifySession(session).surface === 'chat'
             && !!options.connectorStore && !!options.mcpSettingsStore,
+          loadToolRoster: !programmatic && !hasExplicitTarget && !reuseGroupInput && !researchMode
+            && classifySession(session).surface === 'chat' && options.connectorStore && options.mcpSettingsStore ? async () => {
+              const { preparedConnectorTools, preparedConnectors } = await webConnectorRoster()
+              const tools = new Map([...preparedConnectorTools].filter(([name, tool]) => tool !== options.tools.get(name)))
+              return { tools, discoveryEvidence: preparedConnectors.discoveryEvidence, activeCapabilities,
+                currentCapabilities: () => options.capabilityStore.listActive(assistant.id), guidance: [preparedConnectors.knowledgeCapturePrompt,
+                buildUnavailableCapabilitiesPrompt(preparedConnectors.unavailable, tools, preparedConnectors.searchableSources)].filter(Boolean).join('\n') }
+            } : undefined,
           initialMailboxCapabilities: !programmatic && options.connectorStore && options.mcpSettingsStore
             ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
             : undefined,
@@ -8360,7 +8365,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // The private output observer already inserted/revised the exact origin.
           }
           if (event.type === 'tool_confirmation_required') {
-            const enrichedInput = discovered ? await discovered.enrichConfirmation(event.request.toolName, event.request.input) : event.request.input
+            const enrich = discovered?.enrichConfirmation ?? (await connectorRoster)?.preparedConnectors.enrichConfirmation
+            const enrichedInput = enrich ? await enrich(event.request.toolName, event.request.input) : event.request.input
             const displayName = getToolDisplayName(event.request.toolName)
 
             const directConfirmation = {

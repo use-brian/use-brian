@@ -3,7 +3,7 @@
  *
  * The injector body below moved verbatim from `mcp/inject.ts`. It builds the
  * family's tools into a provider-local map (never the turn's shared map):
- * credentials bound per lane, build-time action-grant gate, health probe,
+ * credentials bound per lane, health probe,
  * policy (`applyToolPolicies`) and instance variants. The lane function and
  * `ProviderModule` at the end are the family's activation surface.
  *
@@ -11,12 +11,12 @@
  */
 import { createAgentmailTools, type AgentmailToolApi } from '@use-brian/core/tools/base/agentmail.js'
 import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
+import { readToolPolicies } from '@use-brian/agent-runtime/mcp/policy.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import type { EmailInboxProvider } from '../../agentmail/provider.js'
 import { renderEmailBody } from '@use-brian/channels'
 import type { ConnectorActionAudit, ConnectorActionPreflight } from '../../connector-action-port.js'
-import { parseConnectorInstanceGovernanceId } from '../../db/connector-instance-store.js'
-import { applyToolPolicies } from '../activation.js'
+import { enforceLiveToolPolicy } from '../activation.js'
 import type { ProviderModule, ProviderActivationContext } from './types.js'
 import { describeFactoryTools, inertPort, memoDescribe } from './describe.js'
 import { runLanes } from './lanes.js'
@@ -27,7 +27,7 @@ import { runLanes } from './lanes.js'
 // One tool set covers every inbox handled by this assistant (decision D1): the
 // tools take an optional `fromInbox` and default to its first (oldest) inbox.
 // Sends and drafts reuse the Gmail governance chain — `ask` classification
-// (OFFICIAL_CONNECTOR_TOOLS), exact inbox grants, then advisory
+// (OFFICIAL_CONNECTOR_TOOLS), the selected inbox’s tool policy, then advisory
 // connector_actions classification + audit.
 
 async function collectAgentmailTools(params: {
@@ -37,15 +37,12 @@ async function collectAgentmailTools(params: {
   currentInboxIds: () => Promise<string[]>
   settingsStore: McpSettingsStore
   userId: string
-  workspaceId?: string
+  workspaceId: string
   assistantId: string
   tools: Map<string, Tool>
-  unavailable?: string[]
   connectorActionAudit?: ConnectorActionAudit
-  /** Exact per-inbox write grants, edited from Studio → Channels. */
-  assistantConnectorGrantsStore?: import('../../db/assistant-connector-grants-store.js').AssistantConnectorGrantsStore
 }): Promise<void> {
-  const { provider, inboxes, settingsStore, userId, assistantId, tools, unavailable, connectorActionAudit, assistantConnectorGrantsStore } = params
+  const { provider, inboxes, settingsStore, userId, assistantId, tools, connectorActionAudit } = params
 
   const auditedEgress = async <T>(
     actionKind: 'send_email' | 'draft_email',
@@ -94,39 +91,16 @@ async function collectAgentmailTools(params: {
     }
   }
 
-  const governanceByAddress = new Map(
-    inboxes.map((inbox) => [inbox.address.toLowerCase(), inbox.governanceId]),
-  )
+  const byAddress = new Map(inboxes.map(inbox => [inbox.address.toLowerCase(), inbox]))
   const assertInboxCurrent = async (address: string) => {
-    const inbox = inboxes.find(candidate => candidate.address === address)
+    const inbox = byAddress.get(address.toLowerCase())
     if (!inbox || !(await params.currentInboxIds()).includes(inbox.instanceId)) {
       throw new Error('The assistant no longer handles this inbox.')
     }
   }
-  const assertInboxAction = async (
-    inboxAddress: string,
-    action: 'agentmailSendMessage' | 'agentmailCreateDraft',
-  ): Promise<void> => {
-    await assertInboxCurrent(inboxAddress)
-    if (!assistantConnectorGrantsStore) return
-    const governanceId = governanceByAddress.get(inboxAddress.toLowerCase())
-    if (!governanceId) {
-      throw new Error(`This assistant does not handle ${inboxAddress}.`)
-    }
-    const grant = await assistantConnectorGrantsStore.getForAssistantSystem(
-      assistantId,
-      governanceId,
-    )
-    if (!grant?.allowedActions.includes(action)) {
-      throw new Error(
-        `This assistant is not allowed to use ${action} for ${inboxAddress}. Enable it from the inbox in Studio → Channels.`,
-      )
-    }
-  }
-
   const deliveryContext = (address: string) => ({
     userId, workspaceId: params.workspaceId,
-    connectorInstanceId: parseConnectorInstanceGovernanceId(governanceByAddress.get(address.toLowerCase()) ?? '')?.instanceId,
+    connectorInstanceId: byAddress.get(address.toLowerCase())?.instanceId,
   })
 
   const api: AgentmailToolApi = {
@@ -139,7 +113,7 @@ async function collectAgentmailTools(params: {
         ? [{ address: inbox.address, isDefault: i === 0 }] : [])
     },
     async send(p) {
-      await assertInboxAction(p.inboxAddress, 'agentmailSendMessage')
+      await assertInboxCurrent(p.inboxAddress)
       const auditPayload = {
         from: p.inboxAddress,
         to: p.to,
@@ -191,7 +165,7 @@ async function collectAgentmailTools(params: {
       }))
     },
     async createDraft(p) {
-      await assertInboxAction(p.inboxAddress, 'agentmailCreateDraft')
+      await assertInboxCurrent(p.inboxAddress)
       const auditPayload = {
         from: p.inboxAddress,
         to: p.to,
@@ -228,50 +202,38 @@ async function collectAgentmailTools(params: {
     },
   }
 
-  try {
-    const grantedActions = new Set<string>()
-    if (assistantConnectorGrantsStore) {
-      const grants = await Promise.all(
-        inboxes.map((inbox) =>
-          assistantConnectorGrantsStore.getForAssistantSystem(
-            assistantId,
-            inbox.governanceId,
-          ),
-        ),
-      )
-      for (const grant of grants) {
-        for (const action of grant?.allowedActions ?? []) grantedActions.add(action)
-      }
-    }
-    const writeTools = new Set(['agentmailSendMessage', 'agentmailCreateDraft'])
-    const candidates = createAgentmailTools(api).filter(tool =>
-      !assistantConnectorGrantsStore || !writeTools.has(tool.name) || grantedActions.has(tool.name))
-    for (const tool of await applyToolPolicies(candidates, 'agentmail', settingsStore, assistantId, userId, unavailable)) {
-      tools.set(tool.name, tool)
-    }
-    console.debug(`[mcp-inject] Assistant Email: injected tools over ${inboxes.length} inbox(es)`)
-  } catch (err) {
-    console.error('[mcp-inject] Assistant Email injection failed:', err)
+  for (const tool of createAgentmailTools(api)) {
+    enforceLiveToolPolicy(tool, async input => {
+      // The factory resolves omitted senders to the pinned oldest inbox. An unknown sender cannot execute.
+      const from = typeof input === 'object' && input && 'fromInbox' in input ? input.fromInbox : undefined
+      const inbox = typeof from === 'string' && from ? byAddress.get(from.trim().toLowerCase()) : inboxes[0]
+      if (!inbox) return 'block'
+      const [setting] = await readToolPolicies(settingsStore, { assistantId, userId, serverName: inbox.governanceId,
+        assistantFallbackServerName: 'agentmail' }, [{ name: tool.name, defaultPolicy: tool.requiresConfirmation ? 'ask' : 'allow' }])
+      return setting!.effectivePolicy
+    })
+    tools.set(tool.name, tool)
   }
+  console.debug(`[mcp-inject] Assistant Email: injected tools over ${inboxes.length} inbox(es)`)
 }
 
 // ── Provider module ───────────────────────────────────────────
 
 /** The Assistant Email lane: the handled inboxes, oldest first, under the workspace policy. */
 export type AgentmailLane = {
+  workspaceId: string
   provider: EmailInboxProvider
   inboxes: Array<{ address: string; governanceId: string; instanceId: string }>
   currentInboxIds: () => Promise<string[]>
   settingsStore: McpSettingsStore
   userId: string
-  reportUnavailable?: boolean
   supersedes?: readonly string[]
 }
 
 export async function activateAgentmailLane(ctx: ProviderActivationContext, lane: AgentmailLane): Promise<Tool[]> {
   const tools = new Map<string, Tool>()
   await collectAgentmailTools({
-    workspaceId: ctx.assistantTeamId ?? undefined,
+    workspaceId: lane.workspaceId,
     provider: lane.provider,
     inboxes: lane.inboxes,
     currentInboxIds: lane.currentInboxIds,
@@ -279,9 +241,7 @@ export async function activateAgentmailLane(ctx: ProviderActivationContext, lane
     userId: lane.userId,
     assistantId: ctx.assistantId,
     tools,
-    unavailable: lane.reportUnavailable ? ctx.unavailable : undefined,
     connectorActionAudit: ctx.hosted.connectorActionAudit,
-    assistantConnectorGrantsStore: ctx.stores.assistantConnectorGrantsStore,
   })
   return [...tools.values()]
 }

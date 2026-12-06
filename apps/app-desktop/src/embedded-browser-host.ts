@@ -33,6 +33,8 @@ export function browserAddress(value: unknown): string | null {
   return validWebUrl(hasScheme && !hostPort ? address : `https://${address}`);
 }
 
+export type BrowserDock = BrowserWindow | { host: BaseWindow; webContents: WebContents };
+
 type Callbacks = {
   stop: () => void; closed: () => void; tabClosed: (id: number) => void; detached: (id: number) => void;
   /** The user closed the last tab: the host has nothing left to show (T8). */
@@ -51,7 +53,7 @@ export type BrowserSlot = { chatKey: string | null; rect: { x: number; y: number
 /** Owns an exclusive persistent browsing partition; never use an app deployment partition. */
 export class EmbeddedBrowserHost {
   private readonly toolbar: WebContentsView;
-  private readonly dockWindow: BrowserWindow | null;
+  private readonly dockWindow: BaseWindow | null;
   // Retain event emitters: reading native BrowserWindow properties from its
   // closed callback is unsafe after Electron has destroyed the window.
   private readonly dockContents: WebContents | null;
@@ -82,7 +84,7 @@ export class EmbeddedBrowserHost {
   private readonly selectedByChat = new Map<string | null, number>();
   readonly files = new BrowserFiles(message => this.setStatus(message));
 
-  constructor(partition: string, private readonly callbacks: Callbacks, options: { dockWindow?: BrowserWindow | null; profileName?: string | null } = {}) {
+  constructor(partition: string, private readonly callbacks: Callbacks, options: { dockWindow?: BrowserDock | null; profileName?: string | null } = {}) {
     if (!partition.startsWith("persist:") || partition.length <= 8 || partition.startsWith("persist:deployment-")) {
       throw new Error("Embedded browser requires a dedicated persistent partition (not an app deployment partition)");
     }
@@ -120,9 +122,11 @@ export class EmbeddedBrowserHost {
       reply({ responseHeaders: headers });
     });
     this.browsingSession.on("will-download", this.onDownload);
-    this.dockWindow = options.dockWindow && !options.dockWindow.isDestroyed() ? options.dockWindow : null;
+    const dock = options.dockWindow;
+    const frame = dock && ("host" in dock ? dock.host : dock);
+    this.dockWindow = frame && !frame.isDestroyed() ? frame : null;
     this.docked = !!this.dockWindow;
-    this.dockContents = this.dockWindow?.webContents ?? null;
+    this.dockContents = this.docked && dock ? dock.webContents : null;
     this.dockContentView = this.dockWindow?.contentView ?? null;
     this.toolbar = new WebContentsView({
       webPreferences: {
@@ -399,10 +403,10 @@ export class EmbeddedBrowserHost {
     this.focusBrowser();
   }
   public publishDockLayout(): void {
-    if (!this.dockWindow || this.dockWindow.isDestroyed() || this.dockWindow.webContents.isDestroyed()) return;
+    if (!this.dockWindow || this.dockWindow.isDestroyed() || !this.dockContents || this.dockContents.isDestroyed()) return;
     const [contentWidth] = this.dockWindow.getContentSize();
     // Pane mode never narrows the app: the browser sits inside the Chat pane.
-    this.dockWindow.webContents.send("embedded-browser:dock-layout", {
+    this.dockContents.send("embedded-browser:dock-layout", {
       reservedWidth: !this.disposed && this.docked && !this.slot ? this.panelWidth : 0, contentWidth,
     });
   }

@@ -1,4 +1,5 @@
 import { createExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
@@ -59,6 +60,7 @@ import { processChannelMessage, type ChannelPipelineParams } from '../channel-pi
 import { channelConfirmations } from '../channel-interactions.js'
 import { channelUserErrorText } from '../_channel-error-text.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
+import { recordSourceVerificationFailure } from '../../context-scope/delivery-failure.js'
 import type { ChannelIntegrationStore } from '../../db/channel-integrations.js'
 
 const scope = { channelType: 'feishu', integrationId: 'integration', conversationId: 'conversation', senderId: 'sender' }
@@ -121,11 +123,14 @@ describe('[COMP:api/channel-pipeline-audience-refusal] processing feedback lifet
     expect(mocks.history).not.toHaveBeenCalled()
   })
 
-  it('carries safe verifier diagnostics from the actual authorizer into the receiving analytics event and notice', async () => {
+  it.each([false, true])('carries safe verifier diagnostics from the actual authorizer into the receiving analytics event and notice (protocol error: %s)', async protocol => {
     const { createDeliveryAudienceAuthorizer } = await vi.importActual<typeof import('../../context-scope/delivery-authority.js')>('../../context-scope/delivery-authority.js')
-    const sourceFailure = Object.assign(new Error('PRIVATE source metadata', {
+    const sourceFailure = protocol ? new SourceProtocolError('source_unavailable') : new Error('PRIVATE source metadata')
+    Object.assign(sourceFailure, {
       cause: Object.assign(new Error('PRIVATE SQL statement'), { code: '57014', detail: 'PRIVATE row' }),
-    }), { diagnostic: 'source_unverifiable', verificationPhase: 'native_proof' })
+      diagnostic: 'source_unverifiable', verificationPhase: 'native_proof',
+    })
+    if (protocol) recordSourceVerificationFailure(sourceFailure, 'source_pin', 'deliver')
     mocks.audience.mockImplementation(createDeliveryAudienceAuthorizer({
       integrationStore: {
         getCredentialsForAssistantSystem: async () => ({ config: { deliveryAudienceBindings: [{
@@ -145,7 +150,8 @@ describe('[COMP:api/channel-pipeline-audience-refusal] processing feedback lifet
     expect(logEvent.mock.calls[0][0]).toEqual({
       userId: 'user', assistantId: 'assistant', sessionId: 'session', channelType: 'feishu', eventName: 'chat_route_error',
       metadata: { error_type: 'DeliveryAudienceUnverifiedError', stage: 'pre_generation', denial_diagnostic: 'source_unverifiable',
-        verification_phase: 'native_proof', verification_sqlstate_class: '57' },
+        verification_phase: protocol ? 'source_pin' : 'native_proof', verification_sqlstate_class: '57',
+        ...(protocol ? { source_protocol_code: 'source_unavailable', source_verification_action: 'deliver' } : {}) },
     })
     expect(JSON.stringify(logEvent.mock.calls)).not.toContain('PRIVATE')
     expect(hooks.sendError).toHaveBeenCalledOnce()

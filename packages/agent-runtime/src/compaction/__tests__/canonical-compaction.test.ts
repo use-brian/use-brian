@@ -28,9 +28,20 @@ describe('canonical topic compaction', () => {
     expect(prompt).not.toContain(key)
     expect(prompt).not.toContain('Legacy CASE!')
     expect(result.boundaryMessage.content).toContain('Topic 1')
+    expect(result.boundaryMessage.content).toContain('Topic 1 [ACTIVE]\nPlanning trip.')
+    expect(result.boundaryMessage.content).toContain('Topic 2\nLegacy facts.')
     expect(result.boundaryMessage.content).not.toContain(key)
     expect(result.boundaryMessage.content).toContain('Unknown context.')
     expect(result.episodes).toHaveLength(2)
+  })
+
+  it('uses a terse topic index when the durable host supplies episodic storage', async () => {
+    const result = await compactConversation({ ...fixture().options, useEpisodicTopicIndex: true })
+    expect(result.boundaryMessage.content).toContain('in episodic memory: Topic 1, Topic 2.')
+    expect(result.boundaryMessage.content).toContain('Active topic: Topic 1.')
+    expect(result.boundaryMessage.content).toContain('Unknown context.')
+    expect(result.boundaryMessage.content).not.toContain('Planning trip.')
+    expect(result.episodes?.[0].summary).toBe('Planning trip.')
   })
 
   it.each([

@@ -23,11 +23,13 @@ vi.mock('../../connector-config.js', () => ({ getConnectorConfig: () => ({ clien
 
 import type { KnowledgeStoreInterface } from '@use-brian/core/knowledge/types.js'
 import type { Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
+import { createExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { surfaceProfile, type CatalogActivationPlan } from '../catalog.js'
 import { applyDirectCapabilities, createLaneBuilder, prepareComposedCatalog } from '../composition.js'
 import { createDescriptorLifecycle, remoteDescriptorSourceKey } from '../descriptors.js'
 import { resolveResumeOutcomeNote } from '../../routes/session-resume-replay.js'
-import { composeResumeCapabilities, composeSurfaceCapabilities } from '../surface.js'
+import { composeResumeCapabilities, composeSurfaceCapabilities, inspectChannelCapabilities } from '../surface.js'
+import { captureCapabilityDiscovery } from '../../turn/capabilities.js'
 import type { ProviderActivationContext } from '../providers/types.js'
 import type { TurnAuthority } from '../activation.js'
 
@@ -68,7 +70,7 @@ function fixture() {
   const connectorInstanceStore = {
     listByWorkspaceSystem: vi.fn(async () => instances),
     getSystem: vi.fn(async (id: string) => instances.find((row) => row.id === id) ?? grants.find((grant) => grant.instance.id === id)?.instance),
-    getCredentialsSystem: vi.fn(async () => ({ client_id: 'fixture', client_secret: 'fictional-secret' })),
+    getCredentialsSystem: vi.fn(async (_id: string) => ({ client_id: 'fixture', client_secret: 'fictional-secret' })),
     getAuthCredentialsSystem: vi.fn(async (id: string) => (id === 'ci-cli' ? { type: 'cli', binaryPath: '/opt/example/tool', args: [] } : null)),
     updateCredentialsSystem: vi.fn(async () => {}),
     markHealth: vi.fn(async () => {}),
@@ -97,7 +99,7 @@ async function viaComposition(f: Fixture) {
   const lifecycle = createDescriptorLifecycle()
   const composed = await prepareComposedCatalog({
     profile: surfaceProfile('workflow'), assistant: { id: ASSISTANT, workspaceId: WORKSPACE }, connectorUserId: OWNER,
-    stores, policyReader: async () => [], actionGrantReader: null, knowledge: { store: f.knowledgeStore },
+    stores, policyReader: async () => [], knowledge: { store: f.knowledgeStore },
     descriptorLifecycle: lifecycle, composition: { stores },
   })
   const tools = new Map<string, Tool>()
@@ -167,7 +169,7 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
       profile: surfaceProfile('workflow'), assistant: { id: ASSISTANT, workspaceId: WORKSPACE }, connectorUserId: OWNER,
       stores: { connectorStore: f.connectorStore as never, connectorInstanceStore: f.connectorInstanceStore as never,
         connectorGrantStore: f.connectorGrantStore as never, assistantConnectorStore: f.assistantConnectorStore as never },
-      policyReader: async () => [], actionGrantReader: null, descriptorLifecycle: composed.lifecycle,
+      policyReader: async () => [], descriptorLifecycle: composed.lifecycle,
       composition: { stores: { connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never,
         connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never,
         assistantConnectorStore: f.assistantConnectorStore as never } },
@@ -183,7 +185,7 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
       connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never }
     const composed = await prepareComposedCatalog({
       profile: surfaceProfile('home-app'), assistant: { id: ASSISTANT, workspaceId: WORKSPACE }, connectorUserId: OWNER,
-      stores, policyReader: async () => [], actionGrantReader: null, composition: { stores },
+      stores, policyReader: async () => [], composition: { stores },
     })
     const tools = new Map<string, Tool>()
     await applyDirectCapabilities(tools, composed, { connectorIds: ['shopify'], settingsStore: f.settingsStore as never })
@@ -202,12 +204,119 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
     await composeSurfaceCapabilities('channel', { userId: OWNER, assistantId: ASSISTANT, assistantTeamId: WORKSPACE, tools,
       connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never, assistantConnectorStore: f.assistantConnectorStore as never,
       connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never,
-      policyReader: async () => [], actionGrantReader: null, descriptorLifecycle: createDescriptorLifecycle() })
+      policyReader: async () => [], descriptorLifecycle: createDescriptorLifecycle() })
     await tools.get('mcp_search')!.execute({ query: 'Team Planner' }, context())
     for (const [id, url] of [['ci-remote', 'https://planner.example/mcp'], ['ci-remote-2', 'https://planner-two.example/mcp']] as const) {
       const result = await tools.get('mcp_call')!.execute({ server: `connector:${id}`, tool: 'search_tasks', args: { query: 'x' } }, context())
       expect(JSON.stringify(result)).toContain(`answer from ${url}`)
     }
+  })
+
+  it('keeps exact connector searches inside the admitted source roster and preserves generic discovery', async () => {
+    const f = fixture()
+    const first = '00000000-0000-4000-8000-0000000000ab'
+    const inaccessible = '00000000-0000-4000-8000-000000000013'
+    const fabricated = '00000000-0000-4000-8000-000000000014'
+    const nativePrimary = '10000000-0000-4000-8000-000000000015'
+    const nativeSibling = '20000000-0000-4000-8000-000000000016'
+    f.instances.find(row => row.id === 'ci-gh-1')!.id = nativePrimary
+    f.instances.find(row => row.id === 'ci-gh-2')!.id = nativeSibling
+    const url = 'https://planner-shared.example/mcp'
+    f.instances.push(
+      instance({ id: first, provider: 'fictional-open', label: 'Team Planner', custom: true, url }),
+      instance({ id: inaccessible, provider: 'fictional-restricted', label: 'Team Planner', custom: true, url: 'https://planner-restricted.example/mcp',
+        compartments: ['fixture-restricted'] }),
+    )
+    const tools = new Map<string, Tool>()
+    const options = { userId: OWNER, assistantId: ASSISTANT, assistantTeamId: WORKSPACE,
+      connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never, assistantConnectorStore: f.assistantConnectorStore as never,
+      connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never,
+      contextScope: { effectiveCompartments: [], effectiveProjectIds: [] },
+      policyReader: async () => [], descriptorLifecycle: createDescriptorLifecycle() }
+    const inspected = new Map<string, Tool>()
+    const inspection = await inspectChannelCapabilities({ ...options, tools: inspected })
+    const inspect = captureCapabilityDiscovery(async () => ({ tools: inspected, activeCapabilities: new Set(),
+      discoveryEvidence: inspection.discoveryEvidence, unavailable: inspection.unavailable, currentCapabilities: async () => [] }),
+    async () => {}, roster => new Map(roster))
+    const initial = context(), executionContext = createExecutionContext({
+      identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: OWNER, authenticationKind: 'verified_channel' } },
+      ownership: { kind: 'workspace', workspaceId: WORKSPACE },
+      access: { workspaceId: WORKSPACE, assistantId: ASSISTANT, assistantKind: 'standard', userId: OWNER, clearance: 'internal',
+        compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: [ASSISTANT] },
+      authority: { assertCurrent: async () => {}, execute: async operation => operation() }, writeDefaults: { compartments: [], projectIds: [] },
+      lifecycle: { sessionId: initial.sessionId, channelType: 'feishu', channelId: initial.channelId, abortSignal: initial.abortSignal },
+    })
+    const metadata = (query: string) => inspect.execute({ query }, { ...initial, executionContext })
+    const initialDenied = await metadata('connector:' + inaccessible)
+    expect(initialDenied).toEqual(await metadata(fabricated))
+    expect(initialDenied.data).toMatchObject({ matches: { status: 'connector_unavailable', operations: [] } })
+    expect(JSON.stringify(initialDenied.data)).not.toMatch(/other keywords|load the permitted tools|fictional-restricted/i)
+    expect((await metadata(first)).data).toMatchObject({ matches: { status: 'connector_discovery_required', operations: [] } })
+    const primaryResult = await metadata(`connector:${nativePrimary} search repositories`)
+    const siblingResult = await metadata(`connector:${nativeSibling} search repositories`)
+    const primaryName = 'githubSearchRepositories'
+    const siblingName = 'githubSearchRepositories__opsbot_20000000'
+    expect(primaryResult.data).toMatchObject({ matches: { operations: expect.arrayContaining([{ name: primaryName, source: 'github', description: expect.any(String) }]) } })
+    expect(siblingResult.data).toMatchObject({ matches: { operations: expect.arrayContaining([{ name: siblingName, source: 'github', description: expect.any(String) }]) } })
+    expect(JSON.stringify(primaryResult.data)).not.toContain('__opsbot_')
+    expect(JSON.stringify(siblingResult.data)).not.toContain(`"name":"${primaryName}"`)
+    expect(boundary.discoverMcpServer).not.toHaveBeenCalled()
+    expect(f.connectorInstanceStore.getCredentialsSystem).not.toHaveBeenCalled()
+
+    await composeSurfaceCapabilities('channel', {
+      ...options, tools, exposeLocalReadTools: true, discoveryQuery: `connector:${nativeSibling} search repositories`,
+    })
+    const search = tools.get('mcp_search')!
+    const bareInstance = await search.execute({ query: nativePrimary }, context())
+    expect(bareInstance.data).toContain('Catalog scope: this connector.')
+    expect(bareInstance.data).not.toContain('__opsbot_')
+    const searchNative = await search.execute({ query: `connector:${nativePrimary} search repositories` }, context())
+    const searchSibling = await search.execute({ query: `connector:${nativeSibling} search repositories` }, context())
+    expect(searchNative.data).toContain(`server="github", tool="${primaryName}"`)
+    expect(searchNative.data).not.toContain('__opsbot_')
+    expect(searchSibling.data).toContain(`server="github", tool="${siblingName}"`)
+    expect(searchSibling.data).not.toContain(`tool="${primaryName}"`)
+    const directReads = new Map(tools)
+    directReads.delete('mcp_call')
+    const directRead = await search.execute({ query: `connector:${nativeSibling} search repositories` }, { ...context(), requestTools: directReads })
+    expect(directRead.data).toContain(`Call ${siblingName} directly`)
+    expect(directRead.data).not.toContain(`Call ${primaryName} directly`)
+    const call = tools.get('mcp_call')!
+    expect(call.description).toContain(`server="github", tool="${siblingName}"`)
+    expect(call.description).not.toContain(`tool="${primaryName}"`)
+    vi.mocked(fetch).mockImplementation(async () => new Response(JSON.stringify({ items: [], total_count: 0 })))
+    f.connectorInstanceStore.getCredentialsSystem.mockImplementation(async (id) => ({
+      client_id: 'fixture', client_secret: `fixture-${id}`,
+    }))
+    for (const name of [primaryName, siblingName]) {
+      const result = await call.execute({ server: 'github', tool: name, args: { query: 'example' } }, context())
+      expect(result.isError).toBeFalsy()
+    }
+    expect(vi.mocked(fetch).mock.calls.map(([, init]) => new Headers(init?.headers).get('authorization'))).toEqual([
+      `Bearer fixture-${nativePrimary}`, `Bearer fixture-${nativeSibling}`,
+    ])
+
+    const publicTools = new Map<string, Tool>()
+    await composeSurfaceCapabilities('public', { ...options, tools: publicTools })
+    const publicSearch = publicTools.get('mcp_search')!
+    expect((await publicSearch.execute({ query: `connector:${nativeSibling} search repositories` }, context())).data).toContain(siblingName)
+    expect((await publicSearch.execute({ query: `connector:${nativeSibling} create issue` }, context())).data).not.toContain('githubCreateIssue')
+
+    const denied = await search.execute({ query: 'connector:' + inaccessible }, context())
+    const missing = await search.execute({ query: fabricated }, context())
+    expect(denied).toEqual(missing)
+    expect(denied.data).toMatchObject({ status: 'connector_unavailable', operations: [] })
+    expect(JSON.stringify(denied)).not.toMatch(/fictional-restricted|try broader|Team Planner/i)
+    expect(boundary.discoverMcpServer).not.toHaveBeenCalled()
+
+    const exact = await search.execute({ query: '  CONNECTOR:' + first.toUpperCase() + ' search_tasks  ', limit: 1 }, context())
+    expect(exact.data).toContain('connector:' + first)
+    expect(exact.data).toContain('search_tasks')
+    expect(exact.data).not.toContain('create_task')
+    expect(boundary.discoverMcpServer.mock.calls.map(([target]) => target)).toEqual([url])
+
+    expect((await search.execute({ query: first }, context())).data).toContain('create_task')
+    expect((await search.execute({ query: 'Team Planner' }, context())).data).toContain('connector:ci-remote')
   })
 
   it('resumes a held gateway approval on its exact source and refuses drift or removal', async () => {
@@ -221,7 +330,7 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
     const stores = { userId: OWNER, assistantId: ASSISTANT, assistantTeamId: WORKSPACE,
       connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never,
       connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never,
-      policyReader: async () => [], actionGrantReader: null, descriptorLifecycle: lifecycle }
+      policyReader: async () => [], descriptorLifecycle: lifecycle }
     const tools = new Map<string, Tool>()
     await composeSurfaceCapabilities('web', { ...stores, tools })
     expect(boundary.discoverMcpServer).not.toHaveBeenCalled()
@@ -282,7 +391,7 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
     const stores = { userId: OWNER, assistantId: ASSISTANT, assistantTeamId: WORKSPACE,
       connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never,
       connectorInstanceStore: f.connectorInstanceStore as never, connectorGrantStore: f.connectorGrantStore as never,
-      policyReader: async () => [], actionGrantReader: null, descriptorLifecycle: lifecycle }
+      policyReader: async () => [], descriptorLifecycle: lifecycle }
     const discover = async (query: string) => {
       const tools = new Map<string, Tool>()
       await composeSurfaceCapabilities('web', { ...stores, tools })
