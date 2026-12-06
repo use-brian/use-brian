@@ -799,12 +799,13 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): ChannelA
    * topic was deleted between inbound and outbound.
    */
   const dispatchRefusals = new WeakSet<Error>()
-  function guardTelegramAttempt(check: OutgoingMessage['telegramDispatch']) {
+  function guardTelegramAttempt(check: OutgoingMessage['telegramDispatch'], retrying = false) {
     const authorize = check?.assertCurrent
     if (!authorize) return undefined
-    return async () => {
+    return async (retry: boolean) => {
       try {
-        await authorize()
+        if ((retry || retrying) && check.assertRetryCurrent) await check.assertRetryCurrent()
+        else await authorize()
       } catch (error) {
         const refusal = error instanceof Error ? error : new Error('Telegram delivery was refused', { cause: error })
         dispatchRefusals.add(refusal)
@@ -828,8 +829,9 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): ChannelA
       replyMarkup?: unknown
     },
     check?: OutgoingMessage['telegramDispatch'],
+    retrying = false,
   ): Promise<{ message_id: number; text?: string; threadFallback?: boolean }> {
-    const beforeAttempt = guardTelegramAttempt(check)
+    const beforeAttempt = guardTelegramAttempt(check, retrying)
     try {
       return await api.sendMessage(chatId, text, beforeAttempt ? {...opts, beforeAttempt} : opts)
     } catch (err) {
@@ -875,7 +877,7 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): ChannelA
         const result = await sendMessageWithThreadFallback(api, chatId, plain, {
           replyToMessageId,
           messageThreadId,
-        }, check)
+        }, check, true)
         return { ...result, text: result.text ?? plain }
       }
     }
@@ -1055,7 +1057,7 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): ChannelA
               // Older API servers may not support expandable quotes. Unfold safely.
               const result = await sendMessageWithThreadFallback(api, chatId, chunk.text, {
                 replyToMessageId: discussionRootId ?? (i === 0 ? replyToId : undefined), messageThreadId: topicId,
-              }, check)
+              }, check, true)
               delivered = { ...result, text: result.text ?? chunk.text }
             }
           } else {
@@ -1182,7 +1184,7 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): ChannelA
         if (exactDispatchRefused(error, check)) throw error
         try {
           const plain = stripMarkdown(raw)
-          await api.editMessageText(chatId, Number(messageId), plain, beforeAttempt ? {beforeAttempt} : undefined)
+          await api.editMessageText(chatId, Number(messageId), plain, beforeAttempt ? { beforeAttempt: guardTelegramAttempt(check, true) } : undefined)
         } catch (plainError) {
           if (exactDispatchRefused(plainError, check)) throw plainError
           if (response.actions?.length) {
@@ -1208,13 +1210,13 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): ChannelA
       }
     },
 
-    async sendStatus(channelId: string, status: string, opts?: { threadTs?: string; messageId?: string }): Promise<string> {
+    async sendStatus(channelId: string, status: string, opts?: { threadTs?: string; messageId?: string; telegramDispatch?: OutgoingMessage['telegramDispatch'] }): Promise<string> {
       const { chatId, messageThreadId, discussionRootId } = parseTopicChannelId(channelId)
       const replyToId = discussionRootId ?? (opts?.threadTs ? Number(opts.threadTs) : undefined)
       const result = await sendMessageWithThreadFallback(api, chatId, status, {
         replyToMessageId: replyToId,
         messageThreadId: outboundThreadId(messageThreadId),
-      })
+      }, opts?.telegramDispatch)
       return String(result.message_id)
     },
 

@@ -1,6 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { createHash } from 'node:crypto'
-import { transpileModule, ModuleKind } from 'typescript'
+import ts from 'typescript'
 import { describe, expect, it, vi } from 'vitest'
 import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
@@ -18,14 +17,22 @@ const denied = () => new DeliveryAudienceUnverifiedError(undefined, 'source_unve
 // This also guards the ownership boundary: Page/skill readers validate detached evidence.
 function actualReader(accumulator: ContextScopeAccumulator, authorize: (input: { scopeEvidence: ScopeEvidence }) => Promise<unknown>, assertCurrent = async () => {}) {
   const chat = readFileSync(new URL('../../routes/chat.ts', import.meta.url), 'utf8')
-  const start = chat.indexOf('const readLegacyDeliveryAudience = async')
-  const end = chat.indexOf('const permissionContext =', start)
-  const js = transpileModule(chat.slice(start, end), { compilerOptions: { module: ModuleKind.ESNext } }).outputText
+  const tree = ts.createSourceFile('chat.ts', chat, ts.ScriptTarget.Latest, true)
+  function findReader(node: ts.Node): ts.Expression | undefined {
+    if (ts.isVariableDeclaration(node) && node.name.getText(tree) === 'readLegacyDeliveryAudience') return node.initializer
+    return ts.forEachChild(node, findReader)
+  }
+  const reader = findReader(tree)
+  if (!reader) throw new Error('Legacy delivery reader missing.')
+  const js = ts.transpileModule(`const read = ${reader.getText(tree)}`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText
   return new Function('scopeAccumulator', 'authorizeDeliveryAudience', 'authority', 'nativeTranscriptAuthority',
-    'assistant', 'user', 'session', 'turnPolicy', 'classifySession', 'DeliveryAudienceUnverifiedError', 'createHash',
-    `${js}; return readLegacyDeliveryAudience`)(accumulator, authorize, { assertCurrent }, false,
-    { workspaceId: 'workspace', id: 'assistant' }, { id: 'actor' }, { channelId: 'channel', id: 'session' },
-    { deliveryCeiling: { recipientType: 'user' } }, () => ({ anchor: { kind: 'none' } }), DeliveryAudienceUnverifiedError, createHash,
+    'originalDestination', 'session', 'classifySession', 'DeliveryAudienceUnverifiedError', `${js}; return read`)(
+    accumulator, authorize, { assertCurrent }, false,
+    { workspaceId: 'workspace', assistantId: 'assistant', userId: 'actor', channelType: 'web', channelId: 'channel',
+      sessionId: 'session', recipientType: 'individual' },
+    { id: 'session' }, () => ({ anchor: { kind: 'none' } }), DeliveryAudienceUnverifiedError,
   ) as (evidence: ScopeEvidence) => Promise<ScopeEvidence>
 }
 

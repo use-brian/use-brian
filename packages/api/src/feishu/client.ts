@@ -60,6 +60,7 @@ export type FeishuReplyDispatch = {
   replyTo: string
   replyInThread: boolean
   assertCurrent(): Promise<void>
+  onProviderFailure?(): void
 }
 
 /** The SDK treats this as non-retryable. Preserve the original reason for Brian. */
@@ -93,8 +94,12 @@ function guardReplyDispatch(channel: SdkChannel, domain: string, dispatch: Feish
     } catch (error) {
       throw new FeishuDispatchRefused(error)
     }
-    const response = await http.request(options)
+    const response = await http.request(options).catch(error => {
+      dispatch.onProviderFailure?.()
+      throw error
+    })
     const body = asRecord(response)
+    if (typeof body?.code === 'number' && body.code !== 0) dispatch.onProviderFailure?.()
     const messageId = asRecord(body?.data)?.message_id
     // The SDK chains split messages from the accepted previous reply. Every
     // chain member still starts at the exact inbound message for this turn.

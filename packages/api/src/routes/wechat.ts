@@ -74,6 +74,7 @@ import type { ChannelIntegrationStore, ChannelIntegrationConfig, WechatCredentia
 import { upsertWechatContextToken, getWechatContextToken } from '../db/wechat-context-tokens.js'
 import type { ConnectorStore } from '../db/connector-store.js'
 import { processChannelMessage } from './channel-pipeline.js'
+import { AuthorityChangedError } from '../context-scope/authority-lease.js'
 import { channelConfirmations, confirmationMessage, type ChannelInteractionScope } from './channel-interactions.js'
 import { channelUserErrorText } from './_channel-error-text.js'
 import { cacheInboundImageTag } from './channel-file-cache.js'
@@ -434,8 +435,14 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
           contextToken: raw.context_token,
         }).catch((err) => console.error('[wechat] context token persist failed:', err))
       }
+      let replyReceipt: WechatIdentityReceipt | undefined
       const adapter = createWechatAdapter({
         baseUrl: creds.base_url,
+        async assertSendCredential(peer) {
+          if (replyReceipt && (peer !== peerId || !await options.identityStore!.isWechatReceiptCurrent(replyReceipt))) {
+            throw new AuthorityChangedError(false)
+          }
+        },
         botToken: creds.bot_token,
         getContextToken: (uid: string) => getWechatContextToken(channelId, uid),
       })
@@ -511,6 +518,7 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
         assistantWorkspaceId: assistant.workspaceId ?? null, notify,
       })
       if (!receipt) return
+      replyReceipt = receipt
       const ownerId = await billingPartyForAssistant({
         id: assistant.id,
         ownerUserId: assistant.ownerUserId ?? null,
@@ -819,16 +827,17 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
     } catch {
       // Non-critical.
     }
+    const credentialCurrent = () => options.identityStore!.isWechatReceiptCurrent(receipt)
     let lastTypingAt = 0
     async function refreshTyping(): Promise<void> {
       if (!typingTicket) return
       const now = Date.now()
-      if (now - lastTypingAt < TYPING_REFRESH_MS) return
+      if (now - lastTypingAt < TYPING_REFRESH_MS || !await credentialCurrent()) return
       lastTypingAt = now
       await client.sendTyping({ ilinkUserId: peerId, typingTicket, status: 1 }).catch(() => {})
     }
     async function cancelTyping(): Promise<void> {
-      if (!typingTicket || lastTypingAt === 0) return
+      if (!typingTicket || lastTypingAt === 0 || !await credentialCurrent()) return
       await client.sendTyping({ ilinkUserId: peerId, typingTicket, status: 2 }).catch(() => {})
     }
 
@@ -849,7 +858,7 @@ export function wechatRoutes(options: WechatRouteOptions): Router {
       senderLinkedIdentity: true,
       connectorAuthority: 'sender',
       actorChannelId: incoming.userId,
-      credentialCurrent: () => options.identityStore!.isWechatReceiptCurrent(receipt),
+      credentialCurrent,
       channelType: 'wechat',
       channelId: peerId,
       sessionChannelId,

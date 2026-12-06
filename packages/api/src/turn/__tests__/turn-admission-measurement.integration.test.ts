@@ -24,7 +24,9 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import type { LLMProvider, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 
 // Passthrough: record each request ledger identity the web adapter opens.
-const ledgers = vi.hoisted(() => ({ ids: [] as string[], deliveries: [] as { type: string; admissions: number; kernelAdmissions: number; hostSinkAudienceChecks: number }[] }))
+const ledgers = vi.hoisted(() => ({ ids: [] as string[], deliveries: [] as {
+  type: string; admissions: number; kernelAdmissions: number; hostSinkAudienceChecks: number; destinationStatements: number
+}[] }))
 vi.mock('../kernel.js', async original => {
   const actual = await original<typeof import('../kernel.js')>()
   return { ...actual,
@@ -33,15 +35,21 @@ vi.mock('../kernel.js', async original => {
       const owner = await actual.openAssistantTurn(...args), run = owner.run.bind(owner)
       owner.run = params => {
         let admissions = 0
+        let previousStatements = 0
         const sink = params.sink
         return run({ ...params, sink: { ...sink,
           onOutputAuthorityTiming: ms => { admissions++; sink.onOutputAuthorityTiming?.(ms) },
-          onEvent: async (event, provenance) => {
+          onEvent: async (event, provenance, acknowledgePresentedText) => {
             const kernelAdmissions = admissions, beforeSink = audience.calls.length
             admissions = 0
-            await sink.onEvent?.(event, provenance)
+            await sink.onEvent?.(event, provenance, acknowledgePresentedText)
             const hostSinkAudienceChecks = audience.calls.slice(beforeSink).filter(call => call.kind === 'adapter_check' && call.frame === 'output_admission').length
-            ledgers.deliveries.push({ type: event.type, admissions: kernelAdmissions + hostSinkAudienceChecks, kernelAdmissions, hostSinkAudienceChecks })
+            const ledger = readTurnSqlLedger(ledgers.ids[0]!)
+            const currentStatements = ledger?.statements.filter(statement => statement.frameId === 'output_admission'
+              && statement.shape.includes('admit_native_turn_conversation_records')).length ?? 0
+            ledgers.deliveries.push({ type: event.type, admissions: kernelAdmissions + hostSinkAudienceChecks, kernelAdmissions,
+              hostSinkAudienceChecks, destinationStatements: currentStatements - previousStatements })
+            previousStatements = currentStatements
           },
         } })
       }
@@ -153,11 +161,16 @@ describe.sequential('[COMP:api/turn-kernel] one-request admission measurement', 
       const outputFrames = String(response.body).split(/\r?\n\r?\n/).filter(frame => /^event: text_delta\r?$/m.test(frame)).length
       const textDeliveries = ledgers.deliveries.filter(event => event.type === 'text_delta')
       expect(outputFrames).toBeGreaterThan(0)
-      expect(textDeliveries).toHaveLength(outputFrames)
-      // Each received text frame is dispatched immediately after exactly one
-      // real admission. Other protected engine events and finalization retain
-      // their own checks and are reported separately rather than subtracted.
+      const deliveredText = String(response.body).split(/\r?\n\r?\n/)
+        .filter(frame => /^event: text_delta\r?$/m.test(frame))
+        .map(frame => JSON.parse(frame.match(/^data: (.*)$/m)![1]!).text).join('')
+      expect(deliveredText).toBe(reply)
+      // Kernel frames are staged separately from the protected wire release.
+      // Unchanged subsequent chunks retain their local fence and use no SQL
+      // checkout to verify the original destination.
+      expect(textDeliveries.length).toBeGreaterThan(0)
       expect(textDeliveries.every(event => event.admissions === 1)).toBe(true)
+      expect(textDeliveries.slice(1).every(event => event.destinationStatements === 0)).toBe(true)
       expect(ledgers.ids).toHaveLength(1)
       const ledger = readTurnSqlLedger(ledgers.ids[0]!)!
       expect(ledger).toBeDefined()

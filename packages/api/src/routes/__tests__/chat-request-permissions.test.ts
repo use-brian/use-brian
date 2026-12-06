@@ -7,15 +7,15 @@ describe('chat request permission ownership', () => {
   it('binds delivery to the original resolved execution without a snapshot provider', () => {
     expect(source).toContain('const executionInput: ResolveExecutionContextInput = {')
     expect(source).toContain('resolveExecutionContextSystem(executionInput)')
-    expect(source).toMatch(/createTurnDeliveryAdmission\(executionContext, scopeAccumulator, session,\s*pageBoundTurn && conversationWriteFloor \? readLegacyDeliveryAudience : undefined\)/)
+    expect(source).toMatch(/createTurnDeliveryAdmission\(executionContext, scopeAccumulator, session,\s*pageBoundTurn && conversationWriteFloor \? readPinnedEvidence : undefined\)/)
     expect(source).not.toContain('createExecutionPermissionSnapshots')
   })
 
-  it('uses only the request owner for fresh native delivery, retaining fallback boundaries', () => {
-    expect(source).toContain('permissionContext, admitOutput: permissionContext.authorizeDelivery')
+  it('uses the request owner for native delivery and binds attended fallback replies', () => {
+    expect(source).toContain('admitOutput: permissionContext.authorizeDelivery')
     expect(source).not.toContain('responsePermissionSnapshot')
     expect(source).not.toContain('nativeOutputBoundary')
-    expect(source).toContain('admitOutput:() => assertDeliveryAudience()')
+    expect(source).toContain('originalReply: true as const, admitOutput: permissionContext.authorizeBufferedDelivery')
   })
 
   it('registers the owner for cleanup immediately and disposes before awaited finalization', () => {

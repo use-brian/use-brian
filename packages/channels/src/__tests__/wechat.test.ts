@@ -219,6 +219,16 @@ describe('[COMP:channels/wechat-adapter] WeChat adapter', () => {
       }
     })
 
+    it('stops before the next chunk when the original staff binding is revoked', async () => {
+      const refusal = new Error('Staff binding revoked')
+      const assertSendCredential = vi.fn<(peer: string) => Promise<void>>()
+        .mockResolvedValueOnce(undefined).mockRejectedValueOnce(refusal)
+      const adapter = createWechatAdapter({ baseUrl: 'https://ilink.example', botToken: 'tok', assertSendCredential })
+      await expect(adapter.sendMessage('peer', { text: 'A long fictional message. '.repeat(350) })).rejects.toBe(refusal)
+      expect(calls).toHaveLength(1)
+      expect(assertSendCredential.mock.calls).toEqual([['peer'], ['peer']])
+    })
+
     it('throws on a non-zero ret', async () => {
       vi.stubGlobal(
         'fetch',

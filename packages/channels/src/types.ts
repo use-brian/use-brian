@@ -125,7 +125,11 @@ export type OutgoingMessage = {
   actions?: OutgoingAction[]
 }
 
-export type TelegramDispatchScope = { assertCurrent?: () => Promise<void> }
+export type TelegramDispatchScope = {
+  assertCurrent?: () => Promise<void>
+  /** Revalidate independently protected source data after a failed provider attempt. */
+  assertRetryCurrent?: () => Promise<void>
+}
 
 // ── Adapter interface ──────────────────────────────────────────
 
@@ -142,7 +146,7 @@ export type ChannelAdapter = {
   sendMessage(channelId: string, response: OutgoingMessage, opts?: { threadTs?: string }): Promise<string>
   editMessage(channelId: string, messageId: string, response: OutgoingMessage, opts?: { threadTs?: string }): Promise<void>
   sendTypingIndicator(channelId: string): Promise<void>
-  sendStatus(channelId: string, status: string, opts?: { threadTs?: string; messageId?: string }): Promise<string>
+  sendStatus(channelId: string, status: string, opts?: { threadTs?: string; messageId?: string; telegramDispatch?: TelegramDispatchScope }): Promise<string>
   /** Clear any platform-native status indicator (e.g. Slack assistant thread status). */
   clearStatus?(channelId: string, opts?: { messageId?: string }): Promise<void>
   reactToMessage?(channelId: string, messageId: string, emoji: string): Promise<void>

@@ -7,7 +7,7 @@ import {z} from 'zod'
 const mocks = vi.hoisted(() => ({
   assistant:vi.fn(), session:vi.fn(), freshSession:vi.fn(), query:vi.fn(), add:vi.fn(), history:vi.fn(), truncate:vi.fn(),
   claim:vi.fn(), touch:vi.fn(), release:vi.fn(), wait:vi.fn(), accrue:vi.fn(), resolve:vi.fn(), custom:vi.fn(),
-  inject:vi.fn(), compact:vi.fn(), usage:vi.fn(), audience:vi.fn(), capabilities:vi.fn(),
+  inject:vi.fn(), compact:vi.fn(), usage:vi.fn(), audience:vi.fn(), bindRecipient:vi.fn(), capabilities:vi.fn(),
 }))
 vi.mock('../../db/client.js', () => ({query:mocks.query,queryWithRLS:mocks.query,
   runWithAgentAccess:(_access:unknown,run:()=>unknown)=>run(),currentAgentAccess:()=>undefined}))
@@ -33,10 +33,10 @@ vi.mock('../../db/sessions.js', () => ({findOrCreateSession:mocks.session,findSe
 vi.mock('../../turn/lease.js', async original => ({...await original<typeof import('../../turn/lease.js')>(),waitForTurnSlot:mocks.wait}))
 vi.mock('../../context-scope/execution-context.js', () => ({resolveExecutionContextSystem:mocks.resolve}))
 vi.mock('../../context-scope/delivery-authority.js', async original => ({
-  ...await original<typeof import('../../context-scope/delivery-authority.js')>(),createDeliveryAudienceAuthorizer:() => mocks.audience,
+  ...await original<typeof import('../../context-scope/delivery-authority.js')>(),pinOriginalReplyRecipients:mocks.bindRecipient,
 }))
 vi.mock('../../context-scope/attended-audience.js', async original => ({
-  ...await original<typeof import('../../context-scope/attended-audience.js')>(),createAttendedDeliveryAudienceAuthorizer:() => mocks.audience,
+  ...await original<typeof import('../../context-scope/attended-audience.js')>(),pinAttendedOriginalChannelRecipient:mocks.bindRecipient,
 }))
 vi.mock('../route-helpers.js', () => ({checkUsageBudget:async () => ({status:'ok'}),applyMcpInjection:mocks.inject,
   buildUnavailableCapabilitiesPrompt:() => '',injectSkills:vi.fn()}))
@@ -76,6 +76,7 @@ let held:string|null=null,nextToken=0,waiters:Array<()=>void>=[],current=true,ef
 let requests:Array<string|null>=[]
 let toolRequested=false
 let finalProviderText: string
+let providerChunkSize: number
 let providerGate:Promise<void>|null=null
 let afterSpend:(()=>void|Promise<void>)|undefined
 let extraTools:Array<ReturnType<typeof buildTool>>=[]
@@ -96,7 +97,9 @@ const provider:LLMProvider={name:'fixture-public',models:['fixture'],stream(){th
       yield {type:'tool_use_end' as const,id:'public-call'}
       yield {type:'message_end' as const,stopReason:'tool_use' as const,usage:{inputTokens:2,outputTokens:3}}
     }else{
-      yield {type:'text_delta' as const,text:finalProviderText}
+      for (let i=0;i<finalProviderText.length;i+=providerChunkSize) {
+        yield {type:'text_delta' as const,text:finalProviderText.slice(i,i+providerChunkSize)}
+      }
       yield {type:'message_end' as const,stopReason:'end_turn' as const,usage:{inputTokens:2,outputTokens:3}}
     }
     await afterSpend?.()
@@ -122,6 +125,7 @@ function start(options:Partial<PublicTurnInput>={}) {
 beforeEach(()=>{
   vi.clearAllMocks();held=null;nextToken=0;waiters=[];current=true;effects=0;requests=[];toolRequested=false;providerFailure=undefined;providerGate=null;afterSpend=undefined;extraTools=[];offeredTools=[]
   finalProviderText = 'Fictional public answer'
+  providerChunkSize = Infinity
   mocks.assistant.mockResolvedValue(assistant);mocks.session.mockResolvedValue(session);mocks.freshSession.mockResolvedValue(session)
   mocks.query.mockImplementation(async () => {expect(held).not.toBeNull();return {rows:[]}})
   mocks.add.mockImplementation(async row => {expect(held).not.toBeNull();return {id:`public-${row.role}`,role:row.role,content:row.content,sequenceNum:1}})
@@ -136,7 +140,8 @@ beforeEach(()=>{
   mocks.compact.mockImplementation(async args=>{expect(held).not.toBeNull();expect(args.modelContext.execution.lifecycle.abortSignal.aborted).toBe(false);return {messages:args.sessionMessages}})
   mocks.usage.mockImplementation(async ()=>{expect(held).not.toBeNull()})
   mocks.capabilities.mockResolvedValue([])
-  mocks.audience.mockResolvedValue({allowed:true,evidence:{sensitivity:'public',compartments:[],projectIds:[]}})
+  mocks.audience.mockImplementation(async evidence => evidence)
+  mocks.bindRecipient.mockResolvedValue(mocks.audience)
   mocks.resolve.mockImplementation(async args=>{
     const authority=createAuthorityLease(access,async()=>current&&(!args.credentialCurrent||await args.credentialCurrent())?access:null)
     const resolvedAccess={...access,assistantId:assistant.id,assistantKind:assistant.kind}
@@ -165,6 +170,49 @@ describe('[COMP:api/public-turn] complete public operation ownership',()=>{
     expect(events).toEqual([{kind:'turn_completed',sessionId:session.id,payload:{senderUserId:null,turnId:'e'.repeat(64),reason:'stalled_reclaimed'}}])
     // Adapter work before the owner and the owner's own phases share one request ledger.
     expect(frames).toEqual([{at:'adapter',turnId:expect.any(String),frameId:'adapter'},{at:'owner',turnId:frames[0]!.turnId,frameId:'preparation'}])
+  })
+  it('returns an availability error when a recipient proof cannot obtain its database connection',async()=>{
+    const { DeliveryAudienceUnverifiedError } = await import('../../context-scope/delivery-authority.js')
+    mocks.bindRecipient.mockRejectedValueOnce(new DeliveryAudienceUnverifiedError(undefined, 'verification_error',
+      { verificationPhase: 'pool_checkout' }))
+    const run=start()
+    await run.promise
+    expect(run.res.statusCode).toBe(503)
+    expect(run.res.body).toMatchObject({ error: 'context_verification_unavailable' })
+    expect(requests).toHaveLength(0)
+  })
+  it.each(['json', 'sse'] as const)('reports a final source checkout failure to the %s caller', async delivery => {
+    const { DeliveryAudienceUnverifiedError } = await import('../../context-scope/delivery-authority.js')
+    mocks.usage.mockImplementationOnce(async () => {
+      mocks.audience.mockRejectedValueOnce(new DeliveryAudienceUnverifiedError(undefined, 'verification_error',
+        { verificationPhase: 'pool_checkout' }))
+    })
+    const run = start({ delivery })
+    await run.promise
+    if (delivery === 'json') {
+      expect(run.res.statusCode).toBe(503)
+      expect(run.res.body).toEqual({ error: 'context_verification_unavailable' })
+    } else {
+      expect(run.res.frames.join('')).toContain('context_verification_unavailable')
+      expect(run.res.frames.join('')).not.toContain('event: turn_complete')
+    }
+    expect(mocks.bindRecipient).toHaveBeenCalledOnce()
+    expect(requests).toHaveLength(1)
+  })
+  it('does the same verification work for one or many internal JSON chunks before delivering the complete answer',async()=>{
+    const one=start()
+    await one.promise
+    expect(one.res.body).toMatchObject({reply:finalProviderText})
+    expect(mocks.bindRecipient).toHaveBeenCalledTimes(1)
+    const checksForOne=mocks.audience.mock.calls.length
+    expect(checksForOne).toBeGreaterThan(0)
+    mocks.audience.mockClear()
+    providerChunkSize=1
+    const many=start()
+    await many.promise
+    expect(many.res.body).toMatchObject({reply:finalProviderText})
+    expect(mocks.bindRecipient).toHaveBeenCalledTimes(2)
+    expect(mocks.audience).toHaveBeenCalledTimes(checksForOne)
   })
   it('never offers a confirmation-required boot tool on the approval-less public surface (D11-10: the strip is kept)',async()=>{
     // The public capability surface indexes no confirmation-required connector

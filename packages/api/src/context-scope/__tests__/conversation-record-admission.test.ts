@@ -6,6 +6,7 @@ import {createExecutionContext} from '@use-brian/agent-runtime/security/executio
 import {ContextScopeAccumulator} from '@use-brian/agent-runtime/security/context-scope.js'
 import type {AccessCeiling} from '@use-brian/agent-runtime/security/access-ceiling.js'
 import {bindSessionTurnAuthority,createSessionAuthorityLease,supportsSessionAuthorityCapture,withCurrentReadAuthority} from '../authority-lease.js'
+import {admitAttendedAudienceEvidence} from '../attended-audience.js'
 import {tryReadTurnConversationRecord} from '../conversation-record-admission.js'
 import {captureTurnHistory,configureTurnHistoryReaders} from '../../turn/history.js'
 
@@ -39,6 +40,18 @@ beforeEach(()=>{vi.clearAllMocks();port.facts.mockResolvedValue(facts);port.reso
 afterEach(()=>configureTurnHistoryReaders(null))
 
 describe('native record capture capability',()=>{
+ it('identifies an unavailable checkout while acquiring new conversation evidence for the recipient',async()=>{
+  const f=fixture(),unbind=bindSessionTurnAuthority(f.authority,{sessionId,assistantId:assistant,token:randomUUID()})
+  const source={workspaceId:workspace,userId:null,assistantId:null,resourceKind:'conversation_record' as const,
+   resourceId:sessionId,version:'1',sensitivity:'internal' as const,compartments:[],projectIds:[]}
+  try{
+   port.query.mockRejectedValueOnce(new Error('timeout exceeded when trying to connect'))
+   await expect(admitAttendedAudienceEvidence(f.execution,{sources:[source]},starting,{turnDestinationSessionId:sessionId}))
+    .rejects.toMatchObject({diagnostic:'verification_error',verificationPhase:'pool_checkout'})
+   expect(port.query).toHaveBeenCalledOnce()
+  }finally{unbind()}
+ })
+
  for(const opaque of ['maximum','credential'] as const){
   it(`keeps attended native ${opaque} callback leases on the existing bounded/classified reader`,async()=>{
    const f=fixture(opaque),native={execution:f.execution,accumulator:new ContextScopeAccumulator()}

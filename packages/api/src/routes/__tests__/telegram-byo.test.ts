@@ -695,8 +695,8 @@ describe('[COMP:api/telegram-byo-route] safe error delivery', () => {
     }
     await startSyntheticTurn()
     await vi.waitFor(() => expect(adapterEditCalls).toHaveLength(4))
-    expect(adapterSendCalls).toEqual([{ channelId: '42', ephemeral: true, text: '⏳ Checking chat history' }])
-    expect(adapterEditCalls.map(call => call[2])).toEqual([
+    expect(adapterSendCalls).toMatchObject([{ channelId: '42', ephemeral: true, text: '⏳ Checking chat history', telegramDispatch: { assertCurrent: expect.any(Function) } }])
+    expect(adapterEditCalls.map(call => call[2])).toMatchObject([
       { ephemeral: true, text: '⏳ Checking available tools' },
       { ephemeral: true, text: '⏳ Checking chat history', collapsibleDetails: 'Watch more\n✓ Checking available tools' },
       { ephemeral: true, text: '✓ Checking available tools', collapsibleDetails: 'Watch more\n✓ Checking chat history' },
@@ -733,7 +733,7 @@ describe('[COMP:api/telegram-byo-route] safe error delivery', () => {
     }
     await startSyntheticTurn()
     await vi.waitFor(() => expect(finished).toBe(true))
-    expect(adapterEditCalls[0]?.[2]).toEqual({ ephemeral: true, text: '⏳ Searching the web' })
+    expect(adapterEditCalls[0]?.[2]).toMatchObject({ ephemeral: true, text: '⏳ Searching the web', telegramDispatch: { assertCurrent: expect.any(Function) } })
     expect(adapterDeleteCalls).toEqual([['42', 'status_stub']])
     expect(adapterSendCalls.map(call => call.text)).toEqual([channelUserErrorText(refusal)])
     expect(JSON.stringify(adapterEditCalls)).not.toContain('private observation')
@@ -4014,11 +4014,16 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
     }))
     vi.mocked(resolveLiveAccessCeilingSystem).mockResolvedValue({ ...inputCeiling, userId: 'owner_1' })
     let revokeDuringInference = false
+    let revokeDuringModelLookup = false
     const stream = vi.fn(async function* () {
       if (revokeDuringInference) approvalActive = false
       yield { type: 'text_delta', text: revokeDuringInference ? 'Withheld after revocation' : 'Answered safely.' }
     })
     const instance = createTestApp('/webhook/telegram-byo', telegramByoRoutes({ provider: { stream } as never,
+      resolveWorkspaceCustomLlm: async () => {
+        if (revokeDuringModelLookup) approvalActive = false
+        return null
+      },
       systemPrompt: '', tools: new Map(), memoryStore: {} as never, capabilityStore: {} as never,
       integrationStore: makeIntegrationStore({ requireMention: false }) as never, apiUrl: 'http://test' }))
     try {
@@ -4039,6 +4044,13 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
         await vi.waitFor(() => expect(adapterSendCalls.length).toBeGreaterThan(before))
         expect(stream).toHaveBeenCalledTimes(2)
         expect(adapterSendCalls.some(c => c.text === 'Withheld after revocation')).toBe(false)
+        approvalActive = true
+        revokeDuringInference = false
+        revokeDuringModelLookup = true
+        const previousWrites = adapterSendCalls.length
+        await postUpdate(instance, { message: message({ date: 5, message_id: 6603, text: 'Check new classification' }) })
+        await vi.waitFor(() => expect(adapterSendCalls.length).toBeGreaterThan(previousWrites))
+        expect(stream).toHaveBeenCalledTimes(2)
       }
     } finally {
       vi.mocked(findAssistantById).mockResolvedValue(previous)

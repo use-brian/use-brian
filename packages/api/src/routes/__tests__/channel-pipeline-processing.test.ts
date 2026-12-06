@@ -48,10 +48,15 @@ vi.mock('../../context-scope/execution-context.js', async original => ({
     }),
   })),
 }))
-vi.mock('../../context-scope/delivery-authority.js', async original => ({
-  ...(await original<typeof import('../../context-scope/delivery-authority.js')>()),
-  createDeliveryAudienceAuthorizer: () => mocks.audience,
-}))
+vi.mock('../../context-scope/delivery-authority.js', async original => {
+  const actual = await original<typeof import('../../context-scope/delivery-authority.js')>()
+  const pinOriginalReplyRecipients: typeof actual.pinOriginalReplyRecipients = async input => async scopeEvidence => {
+    const decision = await mocks.audience({ ...input, scopeEvidence })
+    if (!decision.allowed) throw new actual.DeliveryAudienceUnverifiedError(decision.detail, decision.diagnostic, decision)
+    return decision.evidence
+  }
+  return { ...actual, createDeliveryAudienceAuthorizer: () => mocks.audience, pinOriginalReplyRecipients }
+})
 vi.mock('../route-helpers.js', async original => ({
   ...(await original<typeof import('../route-helpers.js')>()), checkUsageBudget: mocks.budget,
 }))
@@ -173,7 +178,7 @@ describe('[COMP:api/channel-pipeline-audience-refusal] processing feedback lifet
     const outcome = running.then(() => null, error => error)
     await vi.waitFor(() => expect(mocks.persist).toHaveBeenCalledOnce())
     expect(hooks.onProcessingStart).toHaveBeenCalledOnce()
-    expect(mocks.audience).toHaveBeenCalledTimes(2) // admission before and after claiming the lease
+    expect(mocks.audience).toHaveBeenCalledOnce() // The slot wait preserves the original recipient.
     expect(mocks.history).not.toHaveBeenCalled()
     expect(hooks.onCleanup).not.toHaveBeenCalled()
     rejectAppend(failure)

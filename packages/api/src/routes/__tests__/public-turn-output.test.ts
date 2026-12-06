@@ -22,8 +22,9 @@ describe('[COMP:api/public-turn-output] final JSON reply', () => {
   it('keeps SSE delta delivery separate and preserves publication authority and derivation checks', () => {
     expect(source).toContain('formatPublicTurnReply(turnLoopResult)')
     expect(source).not.toContain('createTurnOutputCollector')
+    expect(source).toContain("eventKind === 'text_delta' && sendEvent ? assertReplyDisclosureCurrent() : stageReply()")
     expect(source).toMatch(/event\.type === 'text_delta'[\s\S]*?sendEvent\?\.\('text_delta'/)
-    expect(source).toMatch(/await assertDeliveryAudience\(\)[\s\S]*?res\.json\(/)
+    expect(source).toMatch(/await assertReplyDisclosureCurrent\(\)[\s\S]*?res\.json\(/)
     // The reply publishes through the original owner with the turn's derivation
     // write and native transcript authority (turn-kernel.md "Reply publication").
     expect(source).toContain("turnOwner!.publish({ disposition: 'reply', write: publicationWrite(), native: nativeTranscriptAuthority,")

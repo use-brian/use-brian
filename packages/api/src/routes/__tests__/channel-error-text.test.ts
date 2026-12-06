@@ -52,6 +52,13 @@ describe('[COMP:api/channel-error-text] channel sendError text', () => {
     },
   )
 
+  it('keeps a failed recipient-proof checkout distinct from an access denial on messaging channels', () => {
+    const checkout = new DeliveryAudienceUnverifiedError(undefined, 'verification_error', { verificationPhase: 'pool_checkout' })
+    expect(channelUserErrorText(checkout)).toMatch(/^We couldn’t finish checking the context for this reply\./)
+    expect(channelUserErrorText(new DeliveryAudienceUnverifiedError(undefined, 'clearance', checkout)))
+      .toContain("I can't show the result in this chat")
+  })
+
   it('does not classify arbitrary vendor wording as a typed audience refusal', () => {
     const error = new Error('The current destination is not authorized for this response.')
     error.name = 'DeliveryAudienceUnverifiedError'

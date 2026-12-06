@@ -52,6 +52,7 @@ import { createDbConnectorActionStore } from '../db/connector-actions-store.js'
 import { createDbEpisodesStore } from '../db/episodes-store.js'
 import { telegramByoRoutes } from '../routes/telegram-byo.js'
 import { channelQuestions } from '../routes/channel-questions.js'
+import { findTelegramConversationContext } from '../telegram-conversation-context.js'
 import * as turnHistory from '../turn/history.js'
 import * as mailboxTransport from '../mailbox/mailbox-api.js'
 import { historyWorkloads, historyWorkloadScenarios } from './fixtures/telegram-history-workloads.js'
@@ -69,7 +70,8 @@ const calibrationRecordReader = buildTool({
   execute: async () => ({ data: 'The calibration record confirms the instrument is ready.' }),
 })
 const chat = -1000000300
-const topic = 27
+const defaultTopic = 27
+const topic = defaultTopic
 const conversationId = `${chat}:topic:${topic}`
 const botId = '987650300'
 const token = botId + ':fictional-dispatch-bot'
@@ -445,6 +447,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { title: 'reports that no action ran on topic failure', phase: 'history-topic-failure', incomingId: 2013 },
     { title: 'keeps action-check guidance for sibling tool', phase: 'history-sibling-tool', incomingId: 2011 },
     { title: 'keeps action-check guidance after prior tool', phase: 'history-after-tool', incomingId: 2012 },
+    { title: 'withholds a standalone topic reply when the current input is held during model composition', phase: 'conversation-context-response-held', incomingId: 4309 },
     { title: 'withholds the physical request when the current Telegram input is held after admission', phase: 'headers', incomingId: 2001 },
     { title: 'withholds the answer when the current Telegram input is held after model dispatch', phase: 'response', incomingId: 2002 },
     { title: 'resolves an unquoted numeric question choice through authenticated context discovery', phase: 'choice', incomingId: 2003 },
@@ -476,8 +479,12 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const { phase, incomingId } = scenario
     const workload = 'workload' in scenario ? scenario.workload : undefined
     const prefix = workload ? historyWorkloads[workload] : undefined
-    const { pool, workspaceId, sessionId, channelId, integrationId, config, ownerId, secondId, assistantId,
+    const { pool, workspaceId, channelId, integrationId, config, ownerId, secondId, assistantId,
       linkedAccountStore, integrationStore, stats } = recording
+    const standaloneRoom = phase === 'conversation-context-response-held'
+    const topic = standaloneRoom ? defaultTopic + 1 : defaultTopic
+    const conversationId = `${chat}:topic:${topic}`
+    let sessionId = recording.sessionId
     const isFullReply = phase === 'full-reply'
     const mixedUrlTimeout = phase === 'history-web-timeout'
     const mixedThenFull = phase === 'history-web-full'
@@ -700,7 +707,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       : phase === 'recent-page-foreign' ? cursorRefused : isPagination ? paginationReply
       : needsCompleteChartDecision ? chartDecisionDetail
       : recentThenFull ? `${recentReply} The calibration record confirms the instrument is ready.` : isRecent ? recentReply : reply
-    const hold = phase === 'headers' || phase === 'response' || phase === 'member' || phase === 'audience'
+    const hold = standaloneRoom || phase === 'headers' || phase === 'response' || phase === 'member' || phase === 'audience'
     const telegramSender = phase === 'member' || unlinkBeforeNextPage ? otherMember
       : phase === 'unlinked' || phase === 'lookup-guest' || standaloneGuest ? unlinkedSender : sender
     const choice = 'Use our earlier calibration decision'
@@ -883,7 +890,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
             parts = [{ text: quotedPhotoReply }]
           }
         } else if (hold) {
-          if (phase === 'response' && !heldInputId) await holdPersistedInput()
+          if ((phase === 'response' || standaloneRoom) && !heldInputId) await holdPersistedInput()
           if (phase === 'member' && !memberRevoked) {
             const input = await pool.query<{sender_user_id: string}>(
               "SELECT sender_user_id FROM session_messages WHERE session_id=$1 AND channel_message_id=$2 AND role='user'",
@@ -1367,6 +1374,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const linkRead = vi.spyOn(linkedAccountStore, 'findByProvider')
     configureTelegramTextDeliveryObserver(recordDeliveredTelegramMessage)
     try {
+      if (standaloneRoom) {
+        await changeConfig({ ...config, requireMentionOverrides: [{ chatId: String(chat), topicId: topic }] })
+        const room = await findTelegramConversationContext({ integrationId, workspaceId, assistantId, userId: ownerId, conversationId })
+        expect(room?.providerContextIdentity?.integrationId).toBe(integrationId)
+        expect(room?.id).not.toBe(recording.sessionId)
+        sessionId = room!.id
+      }
       if (phase === 'recent-quote-held') {
         await holdRecent(quotedRowId!)
         quotedRowHeld = true
@@ -2852,12 +2866,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { destination: 'direct chat after workspace membership withdrawal', phase: 'nonmember', incomingId: 5304 },
     { destination: 'direct chat after account unlink', phase: 'unlink', incomingId: 5305 },
     { destination: 'direct Telegram delivery retry after account unlink', phase: 'retry', incomingId: 5306 },
+    { destination: 'direct Telegram delivery retry after bot generation changed', phase: 'retry', incomingId: 5309, rotateBot: true },
     { destination: 'direct chat after the same account is routed to another assistant', phase: 'reroute', incomingId: 5308 },
   ].map(scenario => [
     `limits initial personal archive reads in a ${scenario.destination}` +
-      (dispatchAcceptance && scenario.phase === 'retry' ? ' [scenario:archive-delivery-retry-unlink]' : ''),
+      (dispatchAcceptance && scenario.phase === 'retry' ? (scenario.rotateBot ? ' [scenario:archive-delivery-retry-bot-change]' : ' [scenario:archive-delivery-retry-unlink]') : ''),
     scenario,
-  ] as const))('%s', async (_title, { phase, incomingId }) => {
+  ] as const))('%s', async (_title, { phase, incomingId, rotateBot }) => {
     const { pool, workspaceId, assistantId, ownerId, secondId, config, channelId, integrationId, integrationStore, linkedAccountStore } = recording
     const revoked = phase === 'nonmember' || phase === 'unlink' || phase === 'retry' || phase === 'reroute'
     const useArchive = phase === 'direct' || revoked
@@ -2979,7 +2994,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       if (body.text === replyText) {
         finalAttempts.push(String(body.chat_id))
         if (phase === 'retry' && finalAttempts.length === 1) {
-          await withdrawLink()
+          if (rotateBot) await pool.query('UPDATE channel_integrations SET identity_generation=identity_generation+1 WHERE id=$1', [integrationId])
+          else await withdrawLink()
           throw new TypeError('fetch failed', { cause: Object.assign(new Error('Fictional Telegram connection reset'), { code: 'ECONNRESET' }) })
         }
       }
@@ -3068,7 +3084,8 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     } finally {
       if (phase === 'nonmember') await pool.query(`INSERT INTO workspace_members(workspace_id,user_id,role,clearance)
         VALUES($1,$2,'member','confidential') ON CONFLICT DO NOTHING`, [workspaceId, secondId])
-      if (phase === 'unlink' || phase === 'retry' || phase === 'reroute') {
+      if (rotateBot && finalAttempts.length) await pool.query('UPDATE channel_integrations SET identity_generation=identity_generation-1 WHERE id=$1', [integrationId])
+      if (phase === 'unlink' || phase === 'retry' && !rotateBot || phase === 'reroute') {
         await linkedAccountStore.upsert({ userId: secondId, assistantId, provider: 'telegram', providerId: String(speaker) })
       }
       if (configureAccess) await pool.query('UPDATE channel_integrations SET config=$2 WHERE id=$1', [integrationId, config])

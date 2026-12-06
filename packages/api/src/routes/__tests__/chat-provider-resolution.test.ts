@@ -113,6 +113,18 @@ describe('[COMP:api/chat-route] post-SSE turn refusals', () => {
     })
   })
 
+  it('distinguishes an interrupted recipient proof from an access denial and preserves an uncertain action', () => {
+    const pooled = new DeliveryAudienceUnverifiedError(undefined, 'verification_error', { verificationPhase: 'pool_checkout' })
+    expect(chatTurnErrorEvent(pooled, { sharedAudience: true })).toEqual({ code: 'context_verification_unavailable',
+      error: 'We couldn’t finish checking the context for this reply.', retrySafe: false })
+    expect(chatTurnErrorEvent(pooled, { operationMayHaveExecuted: true })).toMatchObject({
+      code: 'context_verification_unavailable', operationMayHaveExecuted: true, retrySafe: false,
+      error: expect.stringContaining('check whether it went through'),
+    })
+    expect(chatTurnErrorEvent(new DeliveryAudienceUnverifiedError(undefined, 'clearance', pooled)))
+      .toMatchObject({ code: 'delivery_audience_unverified' })
+  })
+
   it('distinguishes interrupted context verification from a genuine source change', () => {
     const timeout = new ContextVerificationUnavailableError('statement_timeout', new Error('PRIVATE SQL'), 'native_proof')
     expect(chatTurnErrorEvent(timeout)).toEqual({ code: 'context_verification_unavailable',

@@ -282,8 +282,9 @@ function receiptFor(b: Bot, version = 1): WechatIdentityReceipt {
 function inboundWorld(fleet: Bot[], opts: { bindings?: Map<string, WechatIdentityReceipt | 'conflict' | 'error'> } = {}) {
   const byChannel = new Map(fleet.map((b) => [b.channelId, b]))
   const sent: Array<{ channelId: string; peer: string; text: string }> = []
-  vi.mocked(createWechatAdapter).mockImplementation(((config: { botToken: string }) => ({
+  vi.mocked(createWechatAdapter).mockImplementation(((config: { botToken: string; assertSendCredential?: (peer: string) => Promise<void> }) => ({
     sendMessage: vi.fn(async (peer: string, msg: { text: string }) => {
+      await config.assertSendCredential?.(peer)
       sent.push({ channelId: config.botToken.replace('token-', ''), peer, text: msg.text })
       return 'mid'
     }),
@@ -363,6 +364,17 @@ describe('[COMP:api/wechat-inbound] staff execution, isolation and fixed refusal
     await calls[0].credentialCurrent!()
     expect(w.identityStore.isWechatReceiptCurrent).toHaveBeenCalledWith(
       receiptFor(fleet.find((b) => b.sender === calls[0].channelId)!))
+  })
+
+  it('withholds a prepared reply after the original staff receipt is revoked', async () => {
+    const [bot] = bots(1)
+    const world = inboundWorld([bot])
+    await world.send(bot, 'Review this fictional case.')
+    await vi.waitFor(() => expect(processChannelMessage).toHaveBeenCalledOnce())
+    world.identityStore.isWechatReceiptCurrent.mockResolvedValue(false)
+    await expect(pipelineCalls()[0].hooks.sendResponse('Fictional private result')).rejects.toThrow()
+    expect(world.identityStore.isWechatReceiptCurrent).toHaveBeenCalledWith(receiptFor(bot))
+    expect(world.sent).toEqual([])
   })
 
   it('A5: legacy/unbound bots, unknown or missing senders, store failure and duplicates make zero model calls', async () => {

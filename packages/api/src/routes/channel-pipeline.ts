@@ -6,9 +6,9 @@ import { createTurnTiming } from './turn-timings.js'
 import { isInputAuthorityError } from '@use-brian/agent-runtime/providers/input-authority.js'
 import { admitCurrentAuthoredInput } from './attended-session-context.js'
 import { routeAttendedTurn } from './attended-turn-routing.js'
-import { createAttendedDeliveryAudienceAuthorizer } from '../context-scope/attended-audience.js'
+import { createAttendedDeliveryAudienceAuthorizer, pinAttendedOriginalChannelRecipient } from '../context-scope/attended-audience.js'
 import { bindVerifiedTelegramEvidence, bindVerifiedThreadRoomEvidence } from '../context-scope/native-invocation-evidence.js'
-import { bindTelegramKnowledgeGroup, telegramKnowledgeGroup, telegramKnowledgeUsed } from '../context-scope/telegram-knowledge-audience.js'
+import { bindTelegramKnowledgeGroup, telegramKnowledgeGroup } from '../context-scope/telegram-knowledge-audience.js'
 import { bindScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { resourceScopeKey } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { TurnCapabilityRequest } from '../turn/capabilities.js'
@@ -17,7 +17,8 @@ import type { BoundTelegramHistorySelection, TurnRunPreparationInput } from '../
 import { channelConnectorDisplayName } from '../db/channel-connector-provider.js'
 import { CapabilityCatalogUnavailableError } from '../mcp/discovery-diagnostics.js'
 import { prepareChannelWorkspaceArchiveGrants, type SurfaceCapabilities, type SurfaceCapabilityOptions } from '../mcp/surface.js'
-import { assertInitialReadEvidenceCurrent, hasInitialReadEvidence, retainInitialReadEvidence } from '../turn/initial-read-authority.js'
+import { createOriginalReplyAdmission } from '../turn/original-reply-admission.js'
+import { assertOriginalReplyInitialReadsCurrent, assertInitialReadEvidenceCurrent, retainInitialReadEvidence } from '../turn/initial-read-authority.js'
 import { runTurnSessionStateDiff } from '../turn/session-state.js'
 import { withTurnInference } from '../turn/runtime.js'
 import { PER_TURN_FILES_INDEX_CAP, PER_TURN_INDEX_CAP } from '../turn/index-caps.js'
@@ -91,7 +92,7 @@ import {
   scopeEvidenceFromRows,
 } from '@use-brian/agent-runtime/security/context-scope.js'
 import { EvidenceAccumulator } from '@use-brian/agent-runtime/security/evidence.js'
-import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { executionToolContext, type ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { isSensitivity, SensitivityAccumulator } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { formatAssistantQuestion } from '@use-brian/agent-runtime/tools/base/ask-question.js'
@@ -198,7 +199,7 @@ import { resolveExecutionContextSystem } from '../context-scope/execution-contex
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import {
   createDeliveryAudienceAuthorizer,
-  admitCurrentDeliveryEvidence,
+  admitCurrentDeliveryEvidence, pinOriginalReplyRecipients,
   createDeliveryAudienceEnvelopeResolver,
   DeliveryAudienceUnverifiedError,
   isDeliveryAudienceUnverifiedError,
@@ -284,10 +285,14 @@ type DispatchChannelToolProgress = (write: (telegramDispatch?: TelegramDispatchS
 export type ChannelDeliveryAuthority = {
   assertCurrent(): Promise<void>
   assertRecipientCurrent(): Promise<void>
+  assertActionCurrent(): Promise<void>
+  assertRetryCurrent(): Promise<void>
 }
 
 export type ChannelHooks = {
-  /** Lease for transports that check authority on each physical provider request. */
+  /** Admit the captured provider account and addressed thread before starting the reply. */
+  admitOriginalReplyTransport?(): Promise<void>
+  /** Bind the original reply and independent action checks to the transport. */
   bindDeliveryAuthority?(authority: ChannelDeliveryAuthority): void
 
   /** Fixed acknowledgement of an explicit Stop, after cancellation took effect. */
@@ -1459,7 +1464,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     useAssistantConnectorAuthority = false
   }
   let dataTurnScope
-  let executionContext
+  let executionContext: ExecutionContext
   const privateFeishuMaximum: AccessCeiling | undefined = channelType === 'feishu' && !isGroupChat && !room
     && assistant.workspaceId && session.contextGroupId && isSensitivity(session.effectiveClearance)
     ? { ...roomAudienceCeiling(assistant.workspaceId, session), userId }
@@ -1598,7 +1603,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     if (checkLease) await authority.assertCurrent()
     if ((recordEnvelope || currentGroupInput || recentTextSelection) && !await recordCurrent()) throw new AuthorityChangedError(false)
   }
-  const assertDeliveryAudience = (): Promise<void> => timing.time('audience_check', async () => {
+  const assertActionAudience = (): Promise<void> => timing.time('audience_check', async () => {
     await admitCurrentDeliveryEvidence(scopeAccumulator, async evidence => {
       abortController.signal.throwIfAborted()
       await assertLiveDestination()
@@ -1615,34 +1620,91 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       }
     })
   })
-  let initialChatArchiveUsed = false
+  const originalChannel = executionContext.lifecycle.channelId
+  const originalSession = executionContext.lifecycle.sessionId
+  const originalIntegration = params.channelIntegrationId
+  const originalMessage = params.incomingMessage?.messageId
+  const originalProviderChannel = params.incomingMessage?.channelId
+  function assertReplyBinding() {
+    if (executionContext.security.authority !== authority || executionContext.identity !== originalIdentity
+      || executionContext.ownership !== originalOwnership || executionContext.lifecycle.channelId !== originalChannel
+      || executionContext.lifecycle.sessionId !== originalSession || params.channelIntegrationId !== originalIntegration
+      || (params.sessionChannelId ?? params.channelId) !== sessionChannelId || params.incomingMessage?.messageId !== originalMessage
+      || params.incomingMessage?.channelId !== originalProviderChannel
+      || params.channelId !== channelId || params.channelType !== channelType || params.hooks.sendResponse !== deliverResponse) {
+      throw new AuthorityChangedError(false)
+    }
+  }
+  let proveReplySources: ((evidence: ScopeEvidence) => Promise<ScopeEvidence>) | undefined
+  const assertDeliveryAudience = createOriginalReplyAdmission({
+    accumulator: scopeAccumulator,
+    assertBound() {
+      abortController.signal.throwIfAborted()
+      assertReplyBinding()
+    },
+    admitEvidence: evidence => timing.time('audience_check', async () => {
+      if (recordEnvelope && !channelEvidenceFitsEnvelope(recordEnvelope, evidence)) {
+        throw new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable')
+      }
+      if (!proveReplySources) {
+        await assertLiveDestination(true)
+        await hooks.admitOriginalReplyTransport?.()
+        const dependencies = { integrationStore: params.channelIntegrationStore }
+        proveReplySources = nativeTranscriptAuthority
+          ? await pinAttendedOriginalChannelRecipient(executionContext, audienceInput, dependencies)
+          : await pinOriginalReplyRecipients(audienceInput, dependencies)
+      }
+      return proveReplySources(evidence)
+    }),
+  })
   const archiveRecipientCurrent = params.initialChatArchiveRecipientCurrent
   const assertArchiveRecipientCurrent = async () => {
     if (!archiveRecipientCurrent || !await archiveRecipientCurrent()
       || executionContext.security.authority !== authority || executionContext.identity !== originalIdentity
       || executionContext.ownership !== originalOwnership) throw new AuthorityChangedError(false)
   }
+  const assertSelectedSourcesCurrent = async () => {
+    if (currentGroupInput && !await currentGroupInput() || recentTextSelection && !await recentTextSelection.isCurrent()) {
+      throw new AuthorityChangedError(false)
+    }
+  }
+  const assertRetainedSourceEvidenceCurrent = async () => {
+    if (proveReplySources && scopeAccumulator.evidence.sources?.length) {
+      await admitCurrentDeliveryEvidence(scopeAccumulator, proveReplySources)
+    }
+  }
   const checkTelegramDispatch = async () => {
     await assertDeliveryAudience()
-    if (initialChatArchiveUsed) await authority.assertCurrent()
+    await assertOriginalReplyInitialReadsCurrent(executionContext)
+    abortController.signal.throwIfAborted()
+  }
+  const assertReplyRetryCurrent = async () => {
+    await assertDeliveryAudience()
+    await assertSelectedSourcesCurrent()
+    await assertRetainedSourceEvidenceCurrent()
     await assertInitialReadEvidenceCurrent(executionContext)
     abortController.signal.throwIfAborted()
   }
   hooks.bindDeliveryAuthority?.({
     async assertCurrent() {
       abortController.signal.throwIfAborted()
-      await assertInitialReadEvidenceCurrent(executionContext)
+      await assertOriginalReplyInitialReadsCurrent(executionContext)
       await assertDeliveryAudience()
       abortController.signal.throwIfAborted()
     },
-    assertRecipientCurrent: () => assertLiveDestination(true),
+    async assertRecipientCurrent() {
+      assertReplyBinding()
+      if (!proveReplySources) await assertLiveDestination(true)
+    },
+    assertActionCurrent: assertActionAudience,
+    assertRetryCurrent: assertReplyRetryCurrent,
   })
   const telegramDispatch = (): TelegramDispatchScope | undefined => {
-    if (recentTextSelection || (channelType === 'telegram' && hasInitialReadEvidence(executionContext))) {
-      return { assertCurrent: checkTelegramDispatch }
+    if (channelType !== 'telegram') return
+    return {
+      assertCurrent: checkTelegramDispatch,
+      assertRetryCurrent: assertReplyRetryCurrent,
     }
-    if (!telegramKnowledgeGroup(executionContext)) return
-    return telegramKnowledgeUsed(executionContext) ? { assertCurrent: checkTelegramDispatch } : {}
   }
   const emitStatus = (message: string) => {
     const check = telegramDispatch()
@@ -2277,7 +2339,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   let terminalDeliveryStarted = false
   let terminalDeliveryFailed = false
   const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[], attachReceipt = true): Promise<void> => {
+    // A connector can revoke its own grant while the model composes the final reply.
     await assertInitialReadEvidenceCurrent(executionContext)
+    await assertSelectedSourcesCurrent()
+    if (params.recording || params.conversationContext) await assertRetainedSourceEvidenceCurrent()
     const telegram = telegramDispatch()
     if (!telegram?.assertCurrent) await assertDeliveryAudience()
     abortController.signal.throwIfAborted()
@@ -3484,7 +3549,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       initialChatArchiveReads: channelType === 'telegram' && !isGroupChat && isIdentified
         && params.senderLinkedIdentity === true && incoming?.userId === channelId && session.userId === userId
         && turnPolicy.deliveryCeiling.recipientType === 'individual' && archiveRecipientCurrent
-        ? { assertRecipientCurrent: assertArchiveRecipientCurrent, onRead: () => { initialChatArchiveUsed = true } } : undefined,
+        ? { assertRecipientCurrent: assertArchiveRecipientCurrent, onRead: assertReplyBinding } : undefined,
       initialMailboxCapabilities: createConnectorCapabilityRequest && isIdentified && !isolatedAudience
         ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
         : undefined,
@@ -3567,7 +3632,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         ? { maxTurns: tierBudget.maxTurns, maxToolCalls: tierBudget.maxToolCalls }
         : {}),
       },
-      sink: { kind: 'adapter', ...(nativeTranscriptAuthority ? { admitOutput: async (_context, eventKind) => {
+      sink: { kind: 'adapter', originalReply: true, admitOutput: async (_context, eventKind) => {
         // The managed recorder suppresses the live mirror and keeps these
         // events inside the turn. A guarded timeline independently admits its
         // physical writes; other progress hooks use this admission. The final
@@ -3579,11 +3644,12 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
             || (eventKind === 'tool_start' && (!hooks.onToolStart || hooks.onToolProgress))
             || (eventKind === 'tool_input' && (!hooks.onToolInput || hooks.onToolProgress))
             || (eventKind === 'tool_result' && hooks.onToolProgress))) {
-          await authority.assertCurrent()
+          assertReplyBinding()
+          abortController.signal.throwIfAborted()
           return
         }
         await assertDeliveryAudience()
-      } } : {}), afterLoop: async () => {
+      }, afterLoop: async () => {
         await flushBufferedTurns('[Tool did not return a result. Treat as failed and do not retry.]')
         if (yieldedProviderError || !sessionStateStore || !isIdentified || isolatedAudience) return
         try {
@@ -3627,7 +3693,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           console.debug(`[${channelType}] session-state diff unavailable`)
         }
       }, onEvent: async (event) => {
-      if (!nativeTranscriptAuthority) await assertDeliveryAudience()
       researchObserver?.observe(event)
       switch (event.type) {
         case 'question':
@@ -3734,12 +3799,12 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         case 'tool_confirmation_required':
           // A confirmation is a capability handed to the recipient: create it
           // only while the turn's authority and destination are current.
-          await assertDeliveryAudience()
+          await assertActionAudience()
           if (params.interactionScope) {
             channelConfirmations.register(params.interactionScope, event.request, confirmationResolver, abortController.signal)
           }
           {
-            const check = telegramDispatch()
+            const check: TelegramDispatchScope | undefined = channelType === 'telegram' ? { assertCurrent: assertActionAudience } : undefined
             if (check) await hooks.onConfirmationRequired(event.request, confirmationResolver, check)
             else await hooks.onConfirmationRequired(event.request, confirmationResolver)
           }

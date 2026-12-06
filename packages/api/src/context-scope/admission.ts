@@ -21,6 +21,7 @@ import { classifySession, policyFor } from '../session-kind.js'
 import { roomAudienceCeiling } from '../routes/_room-binding.js'
 import { admitAttendedAudienceEvidence } from './attended-audience.js'
 import { assertScopeEvidenceFitsCeiling } from './caller-evidence.js'
+import { createOriginalReplyAdmission } from '../turn/original-reply-admission.js'
 import { recordEvidenceParts } from './conversation-record-admission.js'
 import { tryAdmitNativePageTurnDelivery, tryReadNativePageTurnAnchor } from './native-page-delivery.js'
 
@@ -28,6 +29,8 @@ const deliveryBrand:unique symbol=Symbol('turn-delivery-admission')
 export type TurnDeliveryAdmission={
  readonly [deliveryBrand]:true
  readonly authorizeDelivery:(context:ToolContext)=>Promise<void>
+ /** In-memory staging only. A fresh authenticated publication owns physical release. */
+ readonly authorizeBufferedDelivery:(context:ToolContext)=>Promise<void>
  readonly authorizePageModelInput?:(context:ToolContext)=>Promise<boolean>
  readonly readPageAnchor?:(context:ToolContext,pageId:string)=>Promise<DocPageRead|null>
  readonly checkRecordPublicationFloor:(context:ToolContext)=>boolean
@@ -94,6 +97,14 @@ export function createTurnDeliveryAdmission(
       || execution.lifecycle.channelType !== destination.channelType
       || context.abortSignal?.aborted || execution.lifecycle.abortSignal.aborted) refuse()
   }
+  const checkEvidence = (evidence: ScopeEvidence): Promise<ScopeEvidence> => page && pageRecipient
+    ? tryAdmitNativePageTurnDelivery(execution, evidence, pageRecipient, 'frame').then(result => result ?? page(evidence))
+    : admitAttendedAudienceEvidence(execution, evidence, recipient,
+        { directHumanSource: !shared, turnDestinationSessionId: destination.sessionId })
+  const admitBuffered = createOriginalReplyAdmission({
+    accumulator, admitEvidence: checkEvidence,
+    assertBound: () => { if (closed || invalid || execution.lifecycle.abortSignal.aborted) refuse() },
+  })
   const superseded = (footprint: string, admitted?: ScopeEvidence) => {
     if (JSON.stringify(accumulator.evidence) === footprint) return false
     if (admitted) {
@@ -156,15 +167,22 @@ export function createTurnDeliveryAdmission(
           : Object.assign(new DeliveryAudienceUnverifiedError(undefined,'source_unverifiable',error),{cause:error})
       }
     },
+    async authorizeBufferedDelivery(context: ToolContext) {
+      try {
+        assertIdentity(context)
+        await admitBuffered()
+        assertIdentity(context)
+      } catch (error) {
+        invalid = true
+        throw error
+      }
+    },
     async authorizeDelivery(context: ToolContext) {
       try {
         for (let candidate = 0; candidate < 32; candidate++) {
         assertIdentity(context)
         const evidence = accumulator.evidence, footprint = JSON.stringify(evidence)
-        const admitted = page && pageRecipient
-          ? (await tryAdmitNativePageTurnDelivery(execution, evidence, pageRecipient, 'frame') ?? await page(evidence))
-          : await admitAttendedAudienceEvidence(execution, evidence, recipient,
-            { directHumanSource: !shared,turnDestinationSessionId:destination.sessionId })
+        const admitted = await checkEvidence(evidence)
         assertIdentity(context)
         if (superseded(footprint, admitted)) continue
         accumulator.note(admitted)

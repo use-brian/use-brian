@@ -1269,7 +1269,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
       // cause Step 2 to re-run and (in a private chat) incorrectly redirect
       // the owner to the shared @use_brian_bot.
       let foundLinked = false
-      let linkedIdentity: Pick<LinkedAccount, 'id' | 'assistantId'> | undefined
+      let linkedIdentity: Pick<LinkedAccount, 'id' | 'assistantId' | 'linkedAtGeneration' | 'linkedAt'> | undefined
       let foundLinkedOwner = false
       const telegramUserId = incoming.userId
 
@@ -1310,7 +1310,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
               channelUserId = found.id
               isIdentified = true
               foundLinked = true
-              linkedIdentity = { id: linked.id, assistantId: linked.assistantId }
+              linkedIdentity = { id: linked.id, assistantId: linked.assistantId, linkedAt: linked.linkedAt, linkedAtGeneration: linked.linkedAtGeneration }
               foundLinkedOwner = found.id === ownerId
             }
           }
@@ -1503,7 +1503,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
           questionStore: options.questionStore,
           integrationId: boundIntegration.id,
           ...(boundIntegration.identityGeneration != null && boundIntegration.botUserId != null
-            ? { providerIdentity: { integrationId: boundIntegration.id, botId: boundIntegration.botUserId, generation: boundIntegration.identityGeneration } } : {}),
+            ? { providerIdentity: { integrationId: boundIntegration.id, botId: boundIntegration.botUserId, generation: boundIntegration.identityGeneration }, providerWorkspaceId: chatChannel?.workspaceId } : {}),
           discussionStore: !incoming.isGroupChat && conversationOwned ? discussionStore : { ...discussionStore, read: async () => null, saveRoot: async () => {}, savePost: async () => {} },
         })
       })
@@ -1661,6 +1661,7 @@ type ProcessMessageParams = {
   questionStore?: ChannelQuestionStore
   integrationId: string
   providerIdentity?: { integrationId: string; botId: string; generation: number }
+  providerWorkspaceId?: string
   integrationStore: ChannelIntegrationStore
   /** Servable background-lane model, threaded from the route options. */
   backgroundModel?: string
@@ -1673,7 +1674,7 @@ type ProcessMessageParams = {
   isIdentified: boolean
   /** Sender came in through their own linked Telegram account (`foundLinked`). */
   senderLinkedIdentity: boolean
-  linkedIdentity?: Pick<LinkedAccount, 'id' | 'assistantId'>
+  linkedIdentity?: Pick<LinkedAccount, 'id' | 'assistantId' | 'linkedAtGeneration' | 'linkedAt'>
   /** Explicitly allowlisted, unlinked private sender: conversation-only lane. */
   externalGuest: boolean
   /** Explicit per-integration opt-in for connector tools on that guest lane. */
@@ -1753,16 +1754,20 @@ const unreadableGroupContext = 'This assistant cannot read this group context.'
 
 /** Current-only turns have no native session lease to pin their provider
  * route. Renew the original bot epoch and exact topic assignment before use. */
-async function telegramInputRouteCurrent(params: ProcessMessageParams): Promise<boolean> {
-  const { providerIdentity, assistant, incoming, integrationId, interactionScope } = params
+async function telegramInputConnectionCurrent(params: ProcessMessageParams): Promise<boolean> {
+  const { providerIdentity, assistant, integrationId, interactionScope } = params
   if (providerIdentity && providerIdentity.integrationId !== integrationId) return false
   const active = await query(`SELECT 1 FROM channel_integrations ci JOIN channels c ON c.id=ci.channel_id
     WHERE ci.id=$1 AND c.workspace_id=$2 AND c.id=$3 AND ci.channel_type='telegram' AND c.channel_type='telegram'
       AND ci.status='active' AND c.status='active' AND 'chat'=ANY(c.enabled_capabilities)
       AND ($4::text IS NULL OR ci.bot_user_id=$4 AND ci.identity_generation=$5)`,
-  [integrationId, assistant.workspaceId, interactionScope.integrationId, providerIdentity?.botId ?? null, providerIdentity?.generation ?? null])
+  [integrationId, params.providerWorkspaceId ?? assistant.workspaceId, interactionScope.integrationId, providerIdentity?.botId ?? null, providerIdentity?.generation ?? null])
   return !!active.rows.length
-    && (await resolveTelegramRoutingForSurface(interactionScope.integrationId, incoming.channelId))?.assistantId === assistant.id
+}
+
+async function telegramInputRouteCurrent(params: ProcessMessageParams): Promise<boolean> {
+  return await telegramInputConnectionCurrent(params)
+    && (await resolveTelegramRoutingForSurface(params.interactionScope.integrationId, params.incoming.channelId))?.assistantId === params.assistant.id
 }
 
 /** A paused recorder does not mute an addressed group. Only this verified
@@ -1772,8 +1777,7 @@ async function replyWithoutRecording(params: ProcessMessageParams): Promise<void
   const { assistant,incoming,adapter } = params
   if (!assistant.workspaceId) return
   const workspaceId = assistant.workspaceId
-  const resolveAudience = () => resolveTelegramGroupAudience(params, workspaceId)
-  const audience = await resolveAudience()
+  const audience = await resolveTelegramGroupAudience(params, workspaceId)
   const authoredInput = params.conversationalAnswer || params.workflowCallback ? undefined : incoming
   const input = audience.allowed ? telegramRoomInput(audience, authoredInput) : null
   const readable = async (current: typeof audience) => {
@@ -1791,13 +1795,15 @@ async function replyWithoutRecording(params: ProcessMessageParams): Promise<void
     await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
     return
   }
-  const current = async () => {
-    if (!await telegramInputRouteCurrent(params) || !await readable(await resolveAudience())) throw new AuthorityChangedError()
+  if (!await telegramInputRouteCurrent(params)) throw new AuthorityChangedError()
+  const originalChannelId = incoming.channelId
+  const checkConnection = async () => {
+    if (incoming.channelId !== originalChannelId || !await telegramInputConnectionCurrent(params)) throw new AuthorityChangedError()
   }
   const plan = await getWorkspacePlan(assistant.workspaceId)
   const budget = await checkUsageBudget(assistant.workspaceId,plan,params.checkCreditBudget)
   if (budget.status === 'blocked') {
-    await adapter.sendMessage(incoming.channelId,{ text: 'This workspace has no available message budget.' }); return
+    await adapter.sendMessage(originalChannelId,{ text: 'This workspace has no available message budget.', telegramDispatch: { assertCurrent: checkConnection } }); return
   }
   const selected = resolveChatModelSelection(assistant.defaultModelAlias,plan,budget.status,params.configuredProviders)
   const custom = await params.resolveWorkspaceCustomLlm?.({ workspaceId: assistant.workspaceId,requestedTier: selected.logicalTier,allowDefault: true })
@@ -1805,7 +1811,13 @@ async function replyWithoutRecording(params: ProcessMessageParams): Promise<void
   let model = custom?.selector ?? selected.servingModel
   let reply = '', toolUse = false
   let usage: TokenUsage | undefined
-  await current()
+  const checkRetainedInput = async () => {
+    if (input?.classification && !await readable(await resolveTelegramGroupAudience(params, workspaceId))) {
+      throw new AuthorityChangedError()
+    }
+  }
+  await checkRetainedInput()
+  await checkConnection()
   for await (const chunk of provider.stream({ model, systemPrompt: 'You are a helpful assistant replying to a group message. Use only the current message and general knowledge. You have no tools, stored history, private memories or connected account access. Group recording is paused.',
     messages: [{ role: 'user',content: incoming.text || 'The message contains an attachment whose contents are unavailable.' }],
     maxTokens: 2048,signal: AbortSignal.timeout(60_000) })) {
@@ -1820,9 +1832,12 @@ async function replyWithoutRecording(params: ProcessMessageParams): Promise<void
       sessionId: null,model,modelTier: selected.logicalTier,...usage,source: 'telegram',
       providerKeySource: custom?.providerKeySource ?? 'platform',actualCostUsd: custom?.providerKeySource === 'user' ? 0 : calculateCost(model,usage) })
   }
-  await current()
-  await adapter.sendMessage(incoming.channelId,{ text: !toolUse && reply.trim() ? sanitizeDeliveryText(reply) : 'I could not produce a reply. Please try again.', format: 'markdown',
-    telegramDispatch: { assertCurrent: current } })
+  await checkRetainedInput()
+  await adapter.sendMessage(originalChannelId,{ text: !toolUse && reply.trim() ? sanitizeDeliveryText(reply) : 'I could not produce a reply. Please try again.', format: 'markdown',
+    telegramDispatch: { assertCurrent: checkConnection, async assertRetryCurrent() {
+      await checkConnection()
+      await checkRetainedInput()
+    } } })
 }
 
 async function processMessage(params: ProcessMessageParams): Promise<void> {
@@ -2373,7 +2388,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
       await dispatch(async (telegramDispatch) => {
         if (statusClosed) return
         lastStatusUpdate = Date.now()
-        const guarded = telegramDispatch ? { ...response, telegramDispatch } : response
+        const guarded = { ...response, telegramDispatch: replyDispatch(telegramDispatch) }
         try {
           if (statusMessageId) {
             await adapter.editMessage(incoming.channelId, statusMessageId, guarded)
@@ -2410,13 +2425,14 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
   const linkedIdentity = params.linkedIdentity
   const speakerAddress = incoming.userId
   // Retain the exact account link that identified the speaker at intake.
-  const speakerLinkCurrent = linkedAccountStore && linkedIdentity && isIdentified
+  const readOriginalLink = linkedAccountStore && linkedIdentity && isIdentified ? async () => {
+    const current = await linkedAccountStore.findByProvider('telegram', speakerAddress)
+    return current?.id === linkedIdentity.id && current.userId === channelUserId
+      && current.assistantId === linkedIdentity.assistantId && current.linkedAtGeneration === linkedIdentity.linkedAtGeneration
+      && current.linkedAt?.getTime() === linkedIdentity.linkedAt?.getTime() ? current : null
+  } : undefined
+  const speakerLinkCurrent = readOriginalLink
     ? async () => {
-      const readOriginalLink = async () => {
-        const current = await linkedAccountStore.findByProvider('telegram', speakerAddress)
-        return current?.id === linkedIdentity.id && current.userId === channelUserId
-          && current.assistantId === linkedIdentity.assistantId ? current : null
-      }
       const current = await readOriginalLink()
       return telegramLinkBindsHere(current, assistant.id, ownerId, assistant.workspaceId, async (userId, workspaceId) => {
         const role = await getWorkspaceRoleSystem(userId, workspaceId)
@@ -2425,6 +2441,24 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
       })
     } : undefined
   const directRecipientCurrent = !incoming.isGroupChat && speakerAddress === incoming.channelId ? speakerLinkCurrent : undefined
+  // The captured bot and linked account can be revoked independently of
+  // the admitted chat. Never select a replacement route on a physical write.
+  const replyDispatch = (scope?: TelegramDispatchScope, terminal = false): TelegramDispatchScope => {
+    let admittedAttempt = false
+    const verify = async (retry: boolean) => {
+      try {
+        const check = retry ? scope?.assertRetryCurrent ?? scope?.assertCurrent : scope?.assertCurrent
+        await check?.()
+        if (params.providerIdentity && !await telegramInputConnectionCurrent(params)
+          || readOriginalLink && !await readOriginalLink()) throw new AuthorityChangedError(false)
+        admittedAttempt = true
+      } catch (error) {
+        if (terminal && !admittedAttempt) throw new ChannelReplyWithheldError(error)
+        throw error
+      }
+    }
+    return { assertCurrent: () => verify(false), assertRetryCurrent: () => verify(true) }
+  }
   await processChannelMessage({
     admittedAnswerContext: admission,
     interactionScope: params.interactionScope,
@@ -2521,8 +2555,8 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
       async onStatus(message, telegramDispatch) {
         await queueStatus(async () => {
           if (!statusMessageId) statusMessageId = telegramDispatch
-            ? await adapter.sendMessage(incoming.channelId, { text: message, ephemeral: true, telegramDispatch })
-            : await adapter.sendStatus(incoming.channelId, message)
+            ? await adapter.sendMessage(incoming.channelId, { text: message, ephemeral: true, telegramDispatch: replyDispatch(telegramDispatch) })
+            : await adapter.sendStatus(incoming.channelId, message, { telegramDispatch: replyDispatch() })
         })
       },
       onCleanup: cleanupStatus,
@@ -2545,17 +2579,13 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
         await updateToolStatus(dispatch)
       },
       async onGoalAccepted(message, _goalId, telegramDispatch) {
-        await adapter.sendMessage(incoming.channelId, { text: message, ...(telegramDispatch ? {telegramDispatch} : {}) })
+        await adapter.sendMessage(incoming.channelId, { text: message, telegramDispatch: replyDispatch(telegramDispatch) })
       },
       async onConfirmationRequired(req, _resolver, telegramDispatch) {
         const response = confirmationMessage(req, { compactDetails: true })
-        await adapter.sendMessage(incoming.channelId, telegramDispatch ? {...response, telegramDispatch} : response)
+        await adapter.sendMessage(incoming.channelId, { ...response, telegramDispatch: replyDispatch(telegramDispatch) })
       },
       async sendResponse(text, documents, _question, actions, telegramDispatch) {
-        if (conversationContext) {
-          try { await assertTelegramConversationCurrent(conversationContext) }
-          catch (error) { throw new ChannelReplyWithheldError(error) }
-        }
         await cleanupStatus()
         // Strip zero-width spaces (U+200B, U+FEFF) that some models emit as "empty" responses
         const cleaned = text.replace(/[\u200B\uFEFF]/g, '').trim()
@@ -2569,7 +2599,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
             format: 'markdown',
             documents,
             actions,
-            ...(telegramDispatch ? { telegramDispatch } : {}),
+            telegramDispatch: replyDispatch(telegramDispatch, true),
           })
           return { channelMessageId }
         } else {
@@ -2577,7 +2607,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
           // See telegram.ts comment + docs/architecture/engine/query-loop.md.
           await adapter.sendMessage(incoming.channelId, {
             text: "I couldn't generate a reply — please rephrase or try again.",
-            ...(telegramDispatch ? { telegramDispatch } : {}),
+            telegramDispatch: replyDispatch(telegramDispatch, true),
           })
         }
       },
@@ -2617,6 +2647,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
           text: isDeliveryAudienceUnverifiedError(err)
             ? telegramIncomingFailureText(incoming.channelId, err)
             : channelUserErrorText(err),
+          telegramDispatch: {},
         })
       },
     },

@@ -38,6 +38,8 @@ export type WechatAdapterOptions = {
   /** Per-bot API base from QR-login confirm (falls back to the fixed base). */
   baseUrl: string
   botToken: string
+  /** The original staff binding must still own this peer at each physical write. */
+  assertSendCredential?: (peer: string) => Promise<void>
   /**
    * Resolve the `context_token` to echo when sending to a user. Absent or
    * returning undefined, sends go out without context (iLink accepts it but
@@ -227,6 +229,7 @@ export function createWechatAdapter(options: WechatAdapterOptions): ChannelAdapt
       let lastClientId = ''
       for (const chunk of chunks) {
         if (!chunk.trim()) continue
+        await options.assertSendCredential?.(channelId)
         lastClientId = generateClientId()
         await client.sendMessage({
           from_user_id: '',

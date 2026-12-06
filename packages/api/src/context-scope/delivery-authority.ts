@@ -7,7 +7,7 @@ import {
   intersectAccessCeilings,
   type AccessCeiling,
 } from '@use-brian/agent-runtime/security/access-ceiling.js'
-import type { ContextScopeAccumulator, ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
+import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import { canRead, isSensitivity, maxSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { parseTopicChannelId } from '@use-brian/channels'
 import { getGroupAudienceBindingsSystem, type ChannelIntegrationStore, type DeliveryAudienceBinding } from '../db/channel-integrations.js'
@@ -597,5 +597,33 @@ export function createDeliveryAudienceAuthorizer(dependencies: Dependencies = {}
       ? envelope.source === 'public' ? 'unbound' : 'evidence_exceeds_audience'
       : undefined
     return denied(detail, decision.diagnostic, decision)
+  }
+}
+
+/** Capture the origin session and transport constraints of an interactive reply.
+ * A new destination, relay or workflow must establish its own permission. */
+export async function pinOriginalReplyRecipients(
+  input: Omit<DeliveryAudienceInput, 'scopeEvidence'>,
+  dependencies: Omit<Dependencies, 'verifyTelegramWorkflowRecipient'> = {},
+): Promise<(evidence: ScopeEvidence) => Promise<ScopeEvidence>> {
+  const recipients: AccessCeiling[] = []
+  const decision = await createDeliveryAudienceAuthorizer({
+    ...dependencies,
+    validateEvidence: async (empty, ceiling) => {
+      recipients.push(structuredClone(ceiling))
+      return empty
+    },
+  })({ ...structuredClone(input), scopeEvidence: {} })
+  if (!decision.allowed) throw new DeliveryAudienceUnverifiedError(decision.detail, decision.diagnostic, decision)
+  if (!recipients.length) throw new DeliveryAudienceUnverifiedError(undefined, 'verification_error')
+  const validateEvidence = dependencies.validateEvidence ?? validateAudienceScopeEvidence
+  return async evidence => {
+    const result = new ContextScopeAccumulator(evidence)
+    for (const recipient of recipients) {
+      const proof = await validate(result.evidence, recipient, validateEvidence)
+      if (!proof.allowed) throw new DeliveryAudienceUnverifiedError(proof.detail, proof.diagnostic, proof)
+      result.note(proof.evidence)
+    }
+    return result.evidence
   }
 }

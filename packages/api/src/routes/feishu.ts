@@ -907,19 +907,20 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     }
     const currentIncoming = incoming
     const physicalCredentials = credentialsForApi(credentials)
-    const assertDestinationCurrent = async () => {
+    const assertDestinationCurrent = async (pinnedConnectionOnly = false) => {
       const [currentChannel, currentIntegration] = await Promise.all([
         getChannelForWebhook(channelRowId),
-        options.integrationStore.getCredentialsForAssistantIntegrationSystem(
-          channel.workspaceId, assistant.id, integration.id, 'feishu', currentIncoming.channelId,
-        ),
+        pinnedConnectionOnly ? options.integrationStore.getByChannelForWebhook(channelRowId, 'feishu')
+          : options.integrationStore.getCredentialsForAssistantIntegrationSystem(
+            channel.workspaceId, assistant.id, integration.id, 'feishu', currentIncoming.channelId,
+          ),
       ])
       if (currentChannel?.status !== 'active' || currentChannel.workspaceId !== channel.workspaceId
         || !currentChannel.enabledCapabilities.includes('chat') || currentIntegration?.status !== 'active'
         || currentIntegration.id !== integration.id || currentIntegration.channelId !== channelRowId
         || currentIntegration.botUserId !== integration.botUserId
         || currentIntegration.identityGeneration !== integration.identityGeneration
-        || !feishuUserAllowed(currentIntegration.config, senderId)) throw new AuthorityChangedError(false)
+        || (!pinnedConnectionOnly && !feishuUserAllowed(currentIntegration.config, senderId))) throw new AuthorityChangedError(false)
       const current = currentIntegration.credentials as FeishuCredentials
       if (current.app_id !== physicalCredentials.appId || current.app_secret !== physicalCredentials.appSecret
         || current.brand !== physicalCredentials.brand) throw new AuthorityChangedError(false)
@@ -1026,7 +1027,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     workflowCallback?: { data: string; messageId: string }
     conversationalAnswer?: boolean
     credentials: FeishuAppCredentialsInput
-    assertDestinationCurrent: () => Promise<void>
+    assertDestinationCurrent: (pinnedConnectionOnly?: boolean) => Promise<void>
     inboundApi: ReturnType<typeof createFeishuApi>
     incoming: IncomingMessage
     assistant: NonNullable<Awaited<ReturnType<typeof findAssistantById>>>
@@ -1195,26 +1196,55 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     const replyOptions = { threadTs: replyTarget }
     const abortController = new AbortController()
     let deliveryAuthority: ChannelDeliveryAuthority | undefined
-    type DeliveryAttempt = { started: boolean; refusal?: { error: unknown } }
-    const deliveryScope = new AsyncLocalStorage<DeliveryAttempt | 'recipient'>()
+    type DeliveryAttempt = { started: boolean; retry?: boolean; refusal?: { error: unknown } }
+    const deliveryScope = new AsyncLocalStorage<DeliveryAttempt | 'recipient' | 'action'>()
+    let originalTransport: Promise<void> | undefined
+    const admitOriginalReplyTransport = () => originalTransport ??= params.assertDestinationCurrent()
+    const checkReplyTransport = async () => {
+      if (!deliveryAuthority) return params.assertDestinationCurrent()
+      if (!originalTransport) return admitOriginalReplyTransport()
+      await originalTransport
+      await params.assertDestinationCurrent(true)
+    }
     const assertRecipientCurrent = async () => {
       if (deliveryAuthority) await deliveryAuthority.assertRecipientCurrent()
       else if (params.credentialCurrent && !await params.credentialCurrent()) throw new AuthorityChangedError(false)
     }
+    const checkCredential = async () => {
+      if (params.credentialCurrent && !await params.credentialCurrent()) throw new AuthorityChangedError(false)
+    }
     const api = createFeishuApi(params.credentials, undefined, {
       replyTo: replyTarget, replyInThread: params.replyInThread,
+      onProviderFailure() {
+        const attempt = deliveryScope.getStore()
+        if (typeof attempt === 'object') attempt.retry = true
+      },
       async assertCurrent() {
         const scope = deliveryScope.getStore()
+        if (scope === 'action') {
+          abortController.signal.throwIfAborted()
+          if (deliveryAuthority) await deliveryAuthority.assertActionCurrent()
+          else await assertRecipientCurrent()
+          await params.assertDestinationCurrent()
+          await checkCredential()
+          abortController.signal.throwIfAborted()
+          return
+        }
         if (scope === 'recipient') {
           await assertRecipientCurrent()
-          return params.assertDestinationCurrent()
+          await checkReplyTransport()
+          return checkCredential()
         }
         if (scope?.refusal) throw scope.refusal.error
         try {
           abortController.signal.throwIfAborted()
-          if (deliveryAuthority) await deliveryAuthority.assertCurrent()
+          if (scope?.retry && deliveryAuthority) {
+            await deliveryAuthority.assertRetryCurrent()
+            scope.retry = false
+          } else if (deliveryAuthority) await deliveryAuthority.assertCurrent()
           else await assertRecipientCurrent() // Pre-turn workflow replies own their admission.
-          await params.assertDestinationCurrent()
+          await checkReplyTransport()
+          await checkCredential()
           abortController.signal.throwIfAborted()
         } catch (error) {
           if (scope) scope.refusal = { error }
@@ -1225,7 +1255,10 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     })
     const adapter = createFeishuAdapter({ api, config: { replyInThread: params.replyInThread } })
     const turnTools = new Map(options.tools)
-    turnTools.set('reactToMessage', createFeishuReactToMessageTool({ adapter, channelId: incoming.channelId, messageId: replyTarget }))
+    const reaction = createFeishuReactToMessageTool({ adapter, channelId: incoming.channelId, messageId: replyTarget })
+    turnTools.set(reaction.name, { ...reaction,
+      execute: (input, context) => deliveryScope.run('action', () => reaction.execute(input, context)),
+    })
 
     let turnCard: FeishuTurnCard | undefined
     let cardAttempted = false
@@ -1404,6 +1437,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       crmEmailDraftStore: options.crmEmailDraftStore,
       capabilityStore: options.capabilityStore,
       hooks: {
+        admitOriginalReplyTransport,
         bindDeliveryAuthority(authority) { deliveryAuthority = authority },
         sendStopped: () => sendNotice('Stopped.'),
         async onProcessingStart() {
@@ -1438,14 +1472,14 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
             replyTarget ? { threadTs: replyTarget } : undefined,
           )
         },
-        async onConfirmationRequired(request) {
+        onConfirmationRequired: request => deliveryScope.run('action', async () => {
           const messageId = await adapter.sendMessage(incoming.channelId, confirmationMessage(request), replyTarget ? { threadTs: replyTarget } : undefined)
           channelConfirmations.bindMessage(params.scope, request.toolCallId, messageId)
           pendingConfirmation = true
           await replaceStatus('Waiting for your decision below.').catch(() => {})
           cardAttempted = false
           statusClosed = false
-        },
+        }),
         sendResponse: (text, documents, _question, actions) => sendTrackedResponse(async () => {
           const reply = text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()
             || (documents?.length || actions?.length ? '' : "I couldn't generate a reply. Please rephrase or try again.")

@@ -160,7 +160,7 @@ function setup(over: {
       botUserId: 'ou_bot',
       credentials: { app_id: 'cli_a', app_secret: 'secret', brand: 'feishu' },
     }]),
-    getByChannelForWebhook: vi.fn(async () => integration),
+    getByChannelForWebhook: vi.fn(async (): Promise<typeof integration | null> => integration),
     getCredentialsForAssistantIntegrationSystem: vi.fn(async (): Promise<typeof integration | null> => integration),
     mergeConfigSystem: vi.fn(async (
       _id: string,
@@ -259,9 +259,13 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     const { createFeishuApi } = await vi.importActual<typeof import('../../feishu/client.js')>('../../feishu/client.js')
     mocks.createFeishuApi.mockImplementation((credentials, _, dispatch) => dispatch
       ? createFeishuApi(credentials, factory, dispatch) : mocks.api)
-    const { app } = setup({ config: { replyInThread: false } })
+    const { app, integrationStore } = setup({ config: { replyInThread: false } })
     let delivery: unknown
     mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      hooks.bindDeliveryAuthority({ assertCurrent: async () => {}, assertRecipientCurrent: async () => {} })
+      await hooks.admitOriginalReplyTransport()
+      // A new route applies to future turns. This reply already has an addressee.
+      integrationStore.getCredentialsForAssistantIntegrationSystem.mockResolvedValue(null)
       delivery = await hooks.sendResponse('Fictional answer')
     })
     const message = normalizedMessage({ messageId: 'om_current', chatType: 'group', mentionedBot: true,
@@ -274,13 +278,14 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
       sessionChannelId: nested ? 'oc_chat:thread:om_root' : 'oc_chat',
     }))
+    expect(integrationStore.getCredentialsForAssistantIntegrationSystem).toHaveBeenCalledOnce()
     expect(providerRequest).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       url: expect.stringMatching(/\/open-apis\/im\/v1\/messages\/om_current\/reply$/),
       data: expect.objectContaining({ reply_in_thread: nested }),
     }))
   })
 
-  it.each(['source', 'sender', 'route', 'app credentials'])('checks the current %s before delivering protected text or a notice', async (changed) => {
+  it.each(['source', 'sender', 'link', 'connection', 'app credentials'])('checks the current %s before delivering protected text or a notice', async (changed) => {
     const { factory, request: providerRequest } = sdkTransport()
     providerRequest.mockResolvedValueOnce({ code: 0, data: { card_id: 'card_progress' } })
     const { createFeishuApi } = await vi.importActual<typeof import('../../feishu/client.js')>('../../feishu/client.js')
@@ -291,14 +296,18 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     const assertRecipientCurrent = vi.fn(async () => {
       if (changed === 'sender') throw denied
     })
-    const { app, integration, integrationStore } = setup()
+    const link = { id: 'link-original', userId: 'linked-user-1', assistantId: ASSISTANT_ID,
+      linkedAt: new Date(0), linkedAtGeneration: '1', providerMetadata: { reason: 'link-code' } }
+    const linkedAccountStore = { findByProvider: vi.fn<() => Promise<typeof link | null>>().mockResolvedValue(link) }
+    const { app, integration, integrationStore } = setup(changed === 'link' ? { route: { linkedAccountStore } as never } : {})
     let terminated = false
     mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
-      hooks.bindDeliveryAuthority({ assertCurrent, assertRecipientCurrent })
+      hooks.bindDeliveryAuthority({ assertCurrent, assertRecipientCurrent, assertRetryCurrent: assertCurrent })
       await hooks.onProcessingStart()
       if (changed === 'source' || changed === 'sender') assertCurrent.mockRejectedValue(denied)
-      if (changed === 'route') integrationStore.getCredentialsForAssistantIntegrationSystem.mockResolvedValue(null)
-      if (changed === 'app credentials') integrationStore.getCredentialsForAssistantIntegrationSystem.mockResolvedValue({
+      if (changed === 'link') linkedAccountStore.findByProvider.mockResolvedValue(null)
+      if (changed === 'connection') integrationStore.getByChannelForWebhook.mockResolvedValue(null)
+      if (changed === 'app credentials') integrationStore.getByChannelForWebhook.mockResolvedValue({
         ...integration, credentials: { ...integration.credentials, app_secret: 'rotated' },
       })
       await expect(hooks.sendResponse('Sensitive content '.repeat(300))).rejects.toBeInstanceOf(ChannelReplyWithheldError)
@@ -331,6 +340,32 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     if (changed === 'source') expect(JSON.stringify(physicalRequests.at(-1)?.data)).toContain('show the result in this chat')
   })
 
+  it('withholds a terminal fallback after its independent source grant is revoked', async () => {
+    const { factory, request: providerRequest } = sdkTransport()
+    providerRequest
+      .mockResolvedValueOnce({ code: 230001 })
+      .mockResolvedValueOnce({ code: 0, data: { message_id: 'om_status' } })
+      .mockResolvedValueOnce({ code: 230001 }) // The provider rejected the terminal edit.
+    const { createFeishuApi } = await vi.importActual<typeof import('../../feishu/client.js')>('../../feishu/client.js')
+    mocks.createFeishuApi.mockImplementation((credentials, _, dispatch) => dispatch
+      ? createFeishuApi(credentials, factory, dispatch) : mocks.api)
+    const refusal = new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable')
+    const assertRetryCurrent = vi.fn(async () => { throw refusal })
+    let withheld = false
+    mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      hooks.bindDeliveryAuthority({ assertCurrent: async () => {}, assertRecipientCurrent: async () => {}, assertRetryCurrent })
+      await hooks.onProcessingStart()
+      await expect(hooks.sendResponse('Fictional protected result')).rejects.toBe(refusal)
+      withheld = true
+    })
+    const { app } = setup()
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
+    await vi.waitFor(() => expect(withheld).toBe(true))
+    expect(assertRetryCurrent).toHaveBeenCalledOnce()
+    expect(providerRequest).toHaveBeenCalledTimes(3)
+  })
+
   it('keeps the actual fallback receipt when source permission changes before progress cleanup', async () => {
     const { factory, request: providerRequest } = sdkTransport()
     const assertCurrent = vi.fn(async () => {})
@@ -348,7 +383,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
       ? createFeishuApi(credentials, factory, dispatch) : mocks.api)
     let delivery: unknown
     mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
-      hooks.bindDeliveryAuthority({ assertCurrent, assertRecipientCurrent })
+      hooks.bindDeliveryAuthority({ assertCurrent, assertRecipientCurrent, assertRetryCurrent: assertCurrent })
       await hooks.onProcessingStart()
       delivery = await hooks.sendResponse('Complete reply')
       await hooks.onCleanup()

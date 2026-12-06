@@ -245,24 +245,22 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
    return {proposals: []}
   }})
 
-  // Leave the original successful audience proof in flight while the real
-  // tool executor enrolls the returned rows. Both proofs still read the DB.
-  const authorize = attendedAudience.createAttendedDeliveryAudienceAuthorizer
+  const pin = attendedAudience.pinAttendedOriginalChannelRecipient
   let overlapped = false
   let resultAdmitted: boolean | undefined
-  const proof = vi.spyOn(attendedAudience, 'createAttendedDeliveryAudienceAuthorizer').mockImplementation((...args) => {
-   const check = authorize(...args)
-   return async input => {
-    const result = await check(input)
-    if (input.scopeEvidence?.sources?.some(source => source.resourceId === task.id)) resultAdmitted = result.allowed
-    if (reading && result.allowed && !overlapped) {
-     overlapped = true
-     expect(input.scopeEvidence?.sources?.some(source => source.resourceId === task.id)).toBeFalsy()
-     finishRead()
-     await vi.waitFor(() => expect(reading?.evidence.sources?.some(source => source.resourceId === task.id)).toBe(true))
-     if (access === 'held') await pool.query('UPDATE tasks SET scope_held=true WHERE id=$1',[task.id])
+  const proof = vi.spyOn(attendedAudience, 'pinAttendedOriginalChannelRecipient').mockImplementation(async (...args) => {
+   const check = await pin(...args)
+   return async evidence => {
+    if (!evidence.sources?.some(source => source.resourceId === task.id)) return check(evidence)
+    if (access === 'held') await pool.query('UPDATE tasks SET scope_held=true WHERE id=$1',[task.id])
+    try {
+     const admitted = await check(evidence)
+     resultAdmitted = true
+     return admitted
+    } catch (error) {
+     resultAdmitted = false
+     throw error
     }
-    return result
    }
   })
   const reply = 'The task is fictional telescope calibration.'
@@ -299,11 +297,17 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
      async onToolInput(_id,name) {
       if(name === 'listTasks') {
        await rowsObserved
+       // The in-flight tool has observed the rows. Its result joins the reply
+       // only after this already-admitted progress event has completed.
+       expect(reading?.evidence.sources?.some(source => source.resourceId === task.id)).toBeFalsy()
        await delivery.assertCurrent()
+       overlapped = true
+       finishRead()
       }
      },
      async sendResponse(text){delivered.push(text);return {channelMessageId:'om_tasks_reply'}}}})
    expect(overlapped).toBe(true)
+   expect(proof).toHaveBeenCalledOnce()
    expect(reads).toBe(1)
    const receipts = await pool.query('SELECT role FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionRef.id,'om_tasks_reply'])
    if (access === 'current') {

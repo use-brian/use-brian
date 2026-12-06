@@ -7,7 +7,7 @@ export type TelegramApiOptions = {
   baseUrl?: string
 }
 
-type BeforeTelegramAttempt = () => Promise<void>
+type BeforeTelegramAttempt = (retry: boolean) => Promise<void>
 
 /**
  * Telegram Bot API hard limit on `getFile` downloads: a bot can only download
@@ -168,7 +168,7 @@ export function createTelegramApi(options: TelegramApiOptions) {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       const init = makeInit()
       // Authority travels with the effect and can change during backoff.
-      if (beforeAttempt) await beforeAttempt()
+      if (beforeAttempt) await beforeAttempt(attempt > 1)
       let res: Response
       try {
         res = await fetch(`${base}/${method}`, init)
