@@ -1,13 +1,15 @@
 /** Ordinary shared web/chat creation provenance, including ready v2 workspaces.
  * Generic shared writers lack human provenance and fail closed in ready mode;
  * only the classic rollback model supplies access-mode defaults. */
-import { classifySession } from '../session-kind.js'
+import { classifySession, sessionKindSql } from '../session-kind.js'
 import type { PoolClient } from 'pg'
 import { scopeGrantContains } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { query } from '../db/client.js'
+import { resolveRoutingForSurface } from '../db/channels-store.js'
+import { providerChannelIdFromSession } from '../db/session-channel-id.js'
 import { createDbContextScopeStore } from '../db/context-scope-store.js'
 import { resolveOperationCeilingsSystem } from '../db/workspace-store.js'
-import { resolveTurnScopeSystem, type TurnScopeAssistant } from '../context-scope/resolve-turn-scope.js'
+import { ContextNotAvailableError, resolveTurnScopeSystem, type TurnScopeAssistant } from '../context-scope/resolve-turn-scope.js'
 import { readAdmissionPolicy, usesClassicModeAdmission } from './admission-policy-read.js'
 import { admitWorkspaceResource } from './resource-admission.js'
 import { WorkspaceAccessError } from './policy.js'
@@ -237,6 +239,65 @@ export async function admitChannelRoom(client: PoolClient, params: {
 /** Constructed from verified transport claims, passed separately from input. */
 export type PersonalWebSessionPrincipal = {
   actorUserId: string; authSessionId: string; authVersion: number
+}
+
+/** Only the verified Feishu DM adapter supplies this receipt. */
+export type LinkedFeishuSessionPrincipal = {
+  accountLinkId: string; linkedAtGeneration: string; linkedAssistantId: string | null; providerUserId: string; integrationId: string
+}
+
+/** Choose the linked member's existing Home Department for a fresh DM. The
+ * caller writes the personal session in this same transaction. */
+export async function admitLinkedFeishuSession<T extends Input>(client: PoolClient, params: T, principal: LinkedFeishuSessionPrincipal): Promise<T> {
+  const { workspaceId, userId, assistantId } = params
+  if (params.channelType !== 'feishu' || !workspaceId) throw new ContextNotAvailableError('workspace', 'not_found')
+  const workspace = (await client.query<{ departmentReadV2: boolean }>(
+    'SELECT department_read_v2 AS "departmentReadV2" FROM workspaces WHERE id=$1 FOR SHARE', [workspaceId])).rows[0]
+  const assistant = (await client.query<TurnScopeAssistant>(`SELECT id,workspace_id AS "workspaceId",kind,clearance,compartments,
+    default_compartments AS "defaultCompartments",team_scope_mode AS "teamScopeMode",project_scope_mode AS "projectScopeMode",
+    default_project_id AS "defaultProjectId" FROM assistants WHERE id=$1 AND workspace_id=$2 FOR SHARE`, [assistantId, workspaceId])).rows[0]
+  if (!workspace || !assistant) throw new ContextNotAvailableError('workspace', 'not_found')
+  const link = (await client.query<{ channelId: string }>(`SELECT c.id AS "channelId"
+    FROM linked_identities l CROSS JOIN channel_integrations ci JOIN channels c ON c.id=ci.channel_id
+    WHERE l.id=$1 AND l.provider='feishu' AND l.provider_id=$2 AND l.user_id=$3
+      AND l.metadata->>'reason' IS DISTINCT FROM 'email-discovery'
+      AND extract(epoch FROM l.linked_at)::text=$6
+      AND (SELECT cr.assistant_id FROM channel_routes cr WHERE cr.provider=l.provider AND cr.provider_id=l.provider_id FOR SHARE)
+        IS NOT DISTINCT FROM $7::uuid
+      AND ci.id=$4 AND ci.channel_type='feishu' AND ci.status='active'
+      AND c.workspace_id=$5 AND c.channel_type='feishu' AND c.status='active' FOR UPDATE OF c FOR SHARE OF l,ci`,
+  [principal.accountLinkId, principal.providerUserId, userId, principal.integrationId, workspaceId, principal.linkedAtGeneration, principal.linkedAssistantId])).rows[0]
+  if (!link) throw new ContextNotAvailableError('workspace', 'not_a_member')
+  const routing = await resolveRoutingForSurface(link.channelId, providerChannelIdFromSession('feishu', params.channelId), client)
+  if (routing?.assistantId !== assistantId) throw new ContextNotAvailableError('workspace', 'not_found')
+  const existing = (await client.query(`SELECT workspace_id AS "workspaceId",effective_clearance AS "effectiveClearance",
+    context_group_id AS "contextGroupId",context_project_id AS "contextProjectId",context_compartments AS "contextCompartments"
+    FROM sessions s WHERE assistant_id=$1 AND user_id=$2 AND channel_type='feishu' AND channel_id=$3 AND app_id=$4
+      AND ${sessionKindSql.privateEnvelope('s')} FOR UPDATE`,
+  [assistantId, userId, params.channelId, params.appId ?? 'Use Brian'])).rows[0]
+  if (existing) {
+    if (existing.workspaceId && existing.workspaceId !== workspaceId) throw new ContextNotAvailableError('workspace', 'not_found')
+    return { ...params, ...existing, workspaceId }
+  }
+  const member = (await client.query<{ homeDepartmentId: string | null }>(
+    'SELECT home_department_id AS "homeDepartmentId" FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 FOR SHARE', [workspaceId, userId])).rows[0]
+  if (!member) return { ...params, contextGroupId: null, contextProjectId: null, contextCompartments: [] }
+  if (!workspace.departmentReadV2 || !member.homeDepartmentId) return params
+  const binding = { contextGroupId: member.homeDepartmentId, contextProjectId: assistant.defaultProjectId ?? null }
+  const execute: typeof query = (sql, values) => client.query(sql, values)
+  const scope = await resolveTurnScopeSystem({ userId, workspaceId, assistant, memberMode: 'member', session: binding }, {
+    store: createDbContextScopeStore(client),
+    resolveReadCeilings: (uid, wid, clearance, compartments) => resolveOperationCeilingsSystem(uid, wid, clearance, compartments, true, execute),
+  })
+  const clearance = scope.access.departmentRead?.departments[member.homeDepartmentId]
+  if (!scope.activeTeam || !clearance) throw new ContextNotAvailableError('team', 'outside_grant')
+  const selectedProject = scope.activeProjectId
+  // The receiving record includes readable labels. Live mutation authority
+  // still comes from the turn resolver, whose write labels exclude oversight.
+  const contextCompartments = selectedProject && scope.access.departmentRead?.projects?.[selectedProject] === 'oversight'
+    ? [...scope.writeCompartments, `project:${selectedProject}`].sort()
+    : scope.writeCompartments
+  return { ...params, ...binding, effectiveClearance: clearance, contextCompartments }
 }
 
 /** Personal web roots are private, not ordinary shared work. No mode or

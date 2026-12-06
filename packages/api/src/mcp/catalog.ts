@@ -467,6 +467,7 @@ function localDescriptor(descriptor: CatalogDescriptor): LocalToolDescriptor {
   return {
     name: descriptor.name,
     description: descriptor.description,
+    ...(descriptor.instanceId ? { connectorInstanceId: descriptor.instanceId } : {}),
     // Static descriptors carry the factory's JSON Schema, so a search hit shows
     // real parameters without activating the family.
     ...(descriptor.inputSchema.schema ? { inputSchema: descriptor.inputSchema.schema } : {}),
@@ -515,6 +516,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
     try {
       runtimeAuthority = await (input.createRuntimeAuthority ?? createConnectorRuntimeAuthority)({
         workspaceId, assistantId, initiatingUserId: runtimeActorId, identityUserId: input.actorUserId,
+        ...(contextScope ? { contextScope } : {}),
       })
     } catch {
       note(CONNECTOR_SCOPE_RESTRICTION)

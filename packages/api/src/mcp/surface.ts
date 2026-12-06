@@ -535,6 +535,7 @@ export async function applySurfaceCapabilities(tools: Map<string, Tool>, compose
       hooks: options.hooks,
       exposeLocalReadTools: profile.exposeLocalReadTools && !profile.keepDynamicToolsDirect,
       discoveryQuery: options.discoveryQuery,
+      catalogIncomplete: catalog.incomplete,
     }).filter((tool) => PAIR.has(tool.name) || !tools.has(tool.name))
     const gcalEntries = new Set(index.entries.filter((entry) => entry.kind === 'local' && entry.server === 'gcal').map((entry) => entry.toolName))
     if (routineRead) {

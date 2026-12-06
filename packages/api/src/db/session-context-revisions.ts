@@ -348,6 +348,21 @@ export function readRetainedContextFrame<T>(authority:SessionContextAuthority,so
  return transaction(authority,structuredClone(sources),'context',capture)
 }
 
+/** Model-bound dialogue reports a current source refusal without replaying the read. */
+export function readRetainedConversationTextFrame<T>(authority: SessionContextAuthority, sources: readonly ScopeSource[],
+  capture: (client: PoolClient) => Promise<T>): Promise<T> {
+  return readRetainedContextFrame(authority, sources, capture).catch(rethrowRetainedSourceRefusal)
+}
+
+function rethrowRetainedSourceRefusal(error: unknown): never {
+  // Persisted-entry lifecycle readers still receive the ordinary holding error.
+  const cause = error instanceof DerivedScopeError && error.code === 'scope_source_changed' ? error.cause : undefined
+  if (cause instanceof SourceProtocolError && cause.code === 'source_access_denied') {
+    throw Object.assign(cause, { reason: 'authority_changed' as const, retrySafe: false })
+  }
+  throw error
+}
+
 /** Optional identity-only native acquisition. Its SQL reader proves the whole
  * closed source set before selecting payloads; the original caller validator
  * checks that same proof inside this frame. Null leaves the full retained path
@@ -565,13 +580,7 @@ async function sessionQueryFrame<T>(authority:SessionContextAuthority,rawRoots:r
  const value=captured.value
  return value
  }catch(error){
-  // Stored-entry transactions keep their holding normalization. A query
-  // caller still receives the authentic current source protocol refusal.
-  const cause=error instanceof DerivedScopeError&&error.code==='scope_source_changed'&&'cause'in error?error.cause:undefined
-  if(cause instanceof SourceProtocolError&&cause.code==='source_access_denied'){
-   throw Object.assign(cause,{reason:'authority_changed' as const,retrySafe:false})
-  }
-  throw error
+  rethrowRetainedSourceRefusal(error)
  }
 }
 

@@ -23,7 +23,7 @@ import {classifySession,isWebTransport,policyFor} from '../session-kind.js'
 import {readSessionById} from '../db/sessions.js'
 import {hasWorkspaceMcpRetainedAuthority} from '../db/session-context-revisions.js'
 import {findAssistantById} from '../db/users.js'
-import {deliveryFailureMetadata,type DeliveryVerificationPhase} from './delivery-failure.js'
+import {deliveryFailureMetadata,projectDeliveryFailureMetadata,type DeliveryVerificationPhase} from './delivery-failure.js'
 import {yieldOptionalEvidence} from './optional-evidence.js'
 import {beginClosureAdmission} from './admission-closure.js'
 import {admitTurnConversationRecords,assertConversationFloor,recordEvidenceParts} from './conversation-record-admission.js'
@@ -237,7 +237,7 @@ export function createAttendedDeliveryAudienceAuthorizer(execution:ExecutionCont
    await assertOutputOperationAuthority({...executionToolContext(execution,{appId:'attended-delivery'}),scopeAccumulator:accumulator,
     admitModelOutput:async()=>{decision=await resolve();if(decision.allowed)accumulator.note(decision.evidence)}})
    return decision!
-  }catch(error){return{allowed:false,reason:'delivery_audience_unverified',diagnostic:scopeEvidenceFailureOf(error)??'verification_error',...deliveryFailureMetadata(error)}}
+  }catch(error){return projectDeliveryFailureMetadata({allowed:false,reason:'delivery_audience_unverified',diagnostic:scopeEvidenceFailureOf(error)??'verification_error'} as const,error)}
  }
 }
 

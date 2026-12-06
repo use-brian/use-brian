@@ -5,7 +5,7 @@ import type {LLMProvider, Message, StreamChunk} from '@use-brian/agent-runtime/p
 import type {ScopeSource} from '@use-brian/agent-runtime/security/derived-scope.js'
 import {boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
 import {buildTool} from '@use-brian/agent-runtime/tools/types.js'
-import {getAppPool,getPool,queryWithRLS} from '../../db/client.js'
+import {applyRLSGucs,getAppPool,getPool,queryWithRLS} from '../../db/client.js'
 import {conversationAnchorWriteAdmissionActive,initializeConversationVisibility} from '../../db/conversation-visibility.js'
 import {findAssistantById} from '../../db/users.js'
 import {createDbCapabilityStore} from '../../db/capability-store.js'
@@ -169,6 +169,50 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   expect(current.errors).toEqual([])
   expect(current.responses).toEqual(['Fictional admitted channel response'])
  })
+ it('delivers a linked Feishu member reply in their new Home Department thread at its receiving cap',async()=>{
+  fixture=await persistentContextFixture()
+  const {pool,workspaceId,ownerId,assistantId,secondId:actor}=fixture
+  const department=randomUUID(),compartment=`team:${department}`
+  await pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1',[workspaceId])
+  await pool.query("INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key) VALUES($1::uuid,$2,'Fixture Department',$3,'team',$1::text,$4)",[department,workspaceId,ownerId,compartment])
+  await pool.query("INSERT INTO workspace_compartments(workspace_id,key,label,created_by,managed_by,managed_ref_id) VALUES($1,$2,'Fixture Department',$3,'team',$4)",[workspaceId,compartment,ownerId,department])
+  await pool.query("INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin) VALUES($1,$2,'user',$3,'internal','store')",[workspaceId,department,actor])
+  const tx=await pool.connect()
+  try{
+   await tx.query('BEGIN');await applyRLSGucs(tx,actor)
+   await tx.query("SELECT department_set_home($1,'user',$2,$3)",[workspaceId,actor,department])
+   await tx.query('COMMIT')
+  }finally{await tx.query('ROLLBACK');tx.release()}
+  const channel=(await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'feishu','Fixture bot') RETURNING id",[workspaceId])).rows[0].id
+  const integration=(await pool.query("INSERT INTO channel_integrations(channel_id,channel_type,credentials) VALUES($1,'feishu',decode('00','hex')) RETURNING id",[channel])).rows[0].id
+  await pool.query('INSERT INTO channel_assistants(channel_id,assistant_id) VALUES($1,$2)',[channel,assistantId])
+  const sender=`ou_${randomUUID()}`
+  const link=(await pool.query(`INSERT INTO linked_identities(user_id,provider,provider_id) VALUES($1,'feishu',$2)
+   RETURNING id,extract(epoch FROM linked_at)::text AS generation`,[actor,sender])).rows[0]
+  const assistant=(await findAssistantById(assistantId))!,sessionRef:{id?:string}={}
+  const responses:string[]=[],errors:Error[]=[]
+  const reply='Fictional admitted Feishu reply.'
+  async function* stream():AsyncGenerator<StreamChunk>{
+   yield{type:'message_start',model:'fixture'};yield{type:'text_delta',text:reply}
+   yield{type:'message_end',stopReason:'end_turn',usage:{inputTokens:3,outputTokens:2}}
+  }
+  await processChannelMessage({userId:actor,ownerId,assistant,isIdentified:true,channelType:'feishu',channelId:'oc_fixture',
+   sessionChannelId:'oc_fixture:thread:om_fixture',isGroupChat:false,actorChannelId:sender,channelIntegrationId:integration,
+   linkedFeishuAccountId:link.id,linkedFeishuAccountGeneration:link.generation,linkedFeishuAccountAssistantId:null,
+   credentialCurrent:async()=>true,incomingChannelMessageId:'om_fixture',messageText:'Fictional Feishu input',
+   userContentBlocks:[{type:'text',text:'Fictional Feishu input'}],abortController:new AbortController(),
+   provider:{name:'fictional-feishu',models:['fixture'],stream,createSession:()=>({send:stream})},systemPrompt:'Fictional Feishu fixture',tools:new Map(),
+   memoryStore:createDbMemoryStore(),capabilityStore:createDbCapabilityStore(),sessionRef,modelAlias:undefined,
+   hooks:{async onConfirmationRequired(){throw new Error('Unexpected confirmation')},async sendError(error){errors.push(error)},
+    async sendResponse(text){responses.push(text);return{channelMessageId:'om_fixture_reply'}}}})
+  expect(errors).toEqual([])
+  expect(responses).toEqual([reply])
+  expect((await pool.query('SELECT context_group_id,effective_clearance FROM sessions WHERE id=$1',[sessionRef.id])).rows)
+   .toEqual([{context_group_id:department,effective_clearance:'internal'}])
+  expect((await pool.query('SELECT role,sensitivity,compartments,channel_message_id FROM session_messages WHERE session_id=$1 ORDER BY sequence_num',[sessionRef.id])).rows)
+   .toMatchObject([{role:'user',sensitivity:'internal',compartments:[compartment],channel_message_id:'om_fixture'},
+    {role:'assistant',sensitivity:'internal',compartments:[compartment],channel_message_id:'om_fixture_reply'}])
+ })
  it('receives a new verified guest direct message only at the Public General record floor',async()=>{
   const current=await setup({guest:true});await current.run()
   expect(current.errors).toEqual([])
@@ -189,7 +233,7 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   expect(current.assessmentInputs).toHaveLength(1)
   expect(current.assessmentInputs[0]).toContain('Fictional previously delivered history.')
   expect(current.assessmentInputs[0]).not.toContain('Fictional quarantined history.')
-  expect(current.providerMessages[0]).not.toContain('Fictional previously delivered history.')
+  expect(current.providerMessages[0]).toContain('Fictional previously delivered history.')
   expect(current.providerMessages[1]).toContain('Fictional previously delivered history.')
   expect(current.providerMessages.join('\n')).not.toContain('Fictional quarantined history.')
   expect(current.responses.join(' ')).toContain('Fictional admitted channel response')

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import { DeliveryAudienceUnverifiedError } from '../../context-scope/delivery-authority.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
 import {
@@ -21,6 +22,16 @@ describe('[COMP:api/channel-error-text] channel sendError text', () => {
     const error = new Error('Vendor failure')
     error.name = 'AuthorityChangedError'
     expect(channelUserErrorText(error)).toBe('Something went wrong. Please try again.')
+  })
+
+  it.each([
+    ['source_access_denied', 'This chat does not have access to the source needed for this reply.'],
+    ['source_unavailable', 'Could not verify the source needed for this reply.'],
+    ['source_protocol_invalid', 'Could not verify the source needed for this reply.'],
+    ['source_effect_uncertain', 'Could not verify the source needed for this reply. If you asked me to take an action, check whether it went through before asking again.'],
+  ] as const)('uses a truthful source refusal for %s before generic authority copy', (code, expected) => {
+    const error = Object.assign(new SourceProtocolError(code), { reason: 'authority_changed', message: 'PRIVATE source payload' })
+    expect(channelUserErrorText(error)).toBe(expected)
   })
 
   it('explains a delivery refusal and asks users to check saved changes before repeating a request', () => {

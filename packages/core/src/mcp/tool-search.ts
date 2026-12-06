@@ -116,6 +116,8 @@ export type LocalSource = {
 export type LocalToolDescriptor = {
   name: string
   description: string
+  /** Host-selected instance for discovery. The operation keeps its invocation route. */
+  connectorInstanceId?: string
   /** JSON Schema for search display and lazy adapters. Absent: shown once resolved. */
   inputSchema?: Record<string, unknown>
   /** Show the full discovered JSON Schema line in search results (dynamic sources). */
@@ -152,6 +154,7 @@ function mintConfirmId(): string {
 type IndexedToolBase = {
   /** Connector grouping name — `server` in `mcp_call` invocations. */
   server: string
+  connectorInstanceId?: string
   /** Canonical tool name as the model sees it after a `mcp_search` hit. */
   toolName: string
   description: string
@@ -222,6 +225,37 @@ export type McpToolIndex = {
   serverSummaries: Map<string, string>
   /** Dynamic sources advertised by name and discovered when a search names them. */
   undiscovered?: UndiscoveredSource[]
+}
+
+const connectorInstanceUuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
+
+/** A source selector is never ranked as a keyword or matched by label. */
+export function parseExactConnectorSearch(query: string): { server: string; keywords: string } | undefined {
+  const trimmed = query.trim()
+  const prefix = /^connector:([a-z0-9][a-z0-9-]{0,127})(?:\s+|$)/i.exec(trimmed)
+  if (prefix) {
+    const id = prefix[1]
+    return { server: `connector:${connectorInstanceUuid.test(id) ? id.toLowerCase() : id}`, keywords: trimmed.slice(prefix[0].length) }
+  }
+  if (connectorInstanceUuid.test(trimmed)) return { server: `connector:${trimmed.toLowerCase()}`, keywords: '' }
+}
+
+function matchesConnectorSelector(entry: IndexedToolBase, selector: string): boolean {
+  const id = entry.connectorInstanceId
+  return entry.server === selector
+    || (id !== undefined && `connector:${connectorInstanceUuid.test(id) ? id.toLowerCase() : id}` === selector)
+}
+
+const exactConnectorNotices = {
+  connector_unavailable: 'This connector is unavailable for instance-specific lookup in this chat. Repeating the search will not change that.',
+  connector_unverified: 'The requested connector’s tools could not be verified. Treat access as unverified and stop repeating this search.',
+  connector_discovery_required: 'Prepare the permitted tools to verify this connector’s operations.',
+} as const
+
+export function exactConnectorSearchResult(status: keyof typeof exactConnectorNotices) {
+  return { data: { status, operations: [], message: exactConnectorNotices[status] },
+    meta: { recoveryPreparationOnly: true, exactConnectorSearchStatus: status },
+    ...(status === 'connector_unverified' ? { isError: true } : {}) }
 }
 
 /** Tokenize a tool name + description for the keyword search index. */
@@ -352,6 +386,7 @@ function lazyLocalEntry(
   return {
     kind: 'local',
     server,
+    ...(descriptor.connectorInstanceId ? { connectorInstanceId: descriptor.connectorInstanceId } : {}),
     ...(label ? { label } : {}),
     toolName: descriptor.name,
     description: descriptor.description,
@@ -615,10 +650,12 @@ export function createMcpSearchTools(params: {
   exposeLocalReadTools?: boolean
   /** Newest authored request, used only for bounded read-only schema discovery. */
   discoveryQuery?: string
+  /** A required caller-side roster read failed before this index was built. */
+  catalogIncomplete?: boolean
 }): Tool[] {
   const {
     index, settingsStore, assistantId, appLevelAssistantId, userId,
-    hooks, keepDynamicToolsDirect = false, exposeLocalReadTools = false, discoveryQuery,
+    hooks, keepDynamicToolsDirect = false, exposeLocalReadTools = false, discoveryQuery, catalogIncomplete = false,
   } = params
 
   // ── Lookup: server:toolName → IndexedTool ─────────────────────
@@ -638,10 +675,11 @@ export function createMcpSearchTools(params: {
   // Undiscovered dynamic sources load only when a search names them. Each
   // source is discovered at most once per index; a failure stays honest.
   const discoveryNotes = new Map<string, string>()
-  async function discoverNamedSources(query: string): Promise<void> {
+  const unverifiedSources = new Set<string>()
+  async function discoverNamedSources(query: string, exactServer?: string): Promise<void> {
     const normalized = query.toLowerCase()
     const targeted = (index.undiscovered ?? []).filter((source) =>
-      source.terms.some((term) => normalized.includes(term)))
+      exactServer ? source.server === exactServer : source.terms.some((term) => normalized.includes(term)))
     await Promise.all(targeted.map(async (source) => {
       const pending = source.pending ??= source.discover().catch((error) => {
         console.warn(`[mcp_search] discovery failed for ${source.label ?? source.server}:`, error)
@@ -652,6 +690,7 @@ export function createMcpSearchTools(params: {
       index.undiscovered.splice(index.undiscovered.indexOf(source), 1)
       const label = source.label ?? source.server
       if (!descriptors || !source.resolve) {
+        unverifiedSources.add(source.server)
         index.serverSummaries.set(source.server, `${label}: tools could not be loaded right now`)
         discoveryNotes.set(source.server, `Could not load the tools from ${label} right now.`)
         return
@@ -730,7 +769,7 @@ export function createMcpSearchTools(params: {
     name: 'mcp_search',
     description: `Search all tool capabilities admitted to the current model turn: native Brian tools plus tools from ${searchScope}. This searches tool capabilities, not the underlying user data. Returns parameter schemas and exact invocation routes. Use an empty query and offset to page through the complete current inventory; a keyword search is not an inventory. Set limit=1 for an exact capability. The connected-source index contributes ${totalTools} tools before current visibility filtering; this is NOT the total Brian tool count. Indexed sources: ${connectorList}. Outside a model turn, only the supplied source index is searched.`,
     inputSchema: z.object({
-      query: z.string().default('').describe(`${queryGuidance} Empty string lists the current tool inventory.`),
+      query: z.string().default('').describe(`${queryGuidance} Use connector:<instance-id> with optional operation keywords to select indexed operations for one connector instance. Search shared, account-agnostic operations by capability. Empty string lists the current tool inventory.`),
       limit: z.number().int().min(1).max(8).optional().describe('Maximum matching tools to return (1-8, default 8). Use 1 for an exact capability.'),
       offset: z.number().int().min(0).max(100_000).optional().describe('Pagination offset from nextOffset in the previous result; default 0. Keep the same query.'),
     }),
@@ -742,12 +781,13 @@ export function createMcpSearchTools(params: {
     async execute(input, context) {
       const { query = '', limit = 8, offset = 0 } = input as { query?: string; limit?: number; offset?: number }
       const meta = { recoveryPreparationOnly: true }
+      const exact = parseExactConnectorSearch(query)
       const catalog = context.admittedToolCatalog
       const admittedNames = catalog ? new Set(catalog.definitions.map(tool => tool.name)) : undefined
       const proxy = context.requestTools?.get('mcp_call')
       const directOnly = context.requestTools != null && (!proxy || proxy.hiddenFromModel === true)
-      if (!catalog?.metadataOnly && !directOnly && index.undiscovered?.length) await discoverNamedSources(query)
-      const notes = [...discoveryNotes.values()]
+      if (!catalog?.metadataOnly && !directOnly && index.undiscovered?.length) await discoverNamedSources(query, exact?.server)
+      const notes = exact ? [] : [...discoveryNotes.values()]
       discoveryNotes.clear()
       const noteText = notes.length ? `\n\n${notes.join(' ')}` : ''
       // The installed binding, not the canonical spelling, determines whether
@@ -780,8 +820,15 @@ export function createMcpSearchTools(params: {
           description: definition.description, inputSchema: definition.parameters,
           tokens: tokenize(definition.name, definition.description), sourceTokens: ['brian'] }]
       })
-      const entries: SearchEntry[] = [...nativeEntries, ...sourceEntries]
-      const matches = rankToolEntries(entries, query)
+      const entries: SearchEntry[] = exact ? sourceEntries.filter(entry => matchesConnectorSelector(entry, exact.server)) : [...nativeEntries, ...sourceEntries]
+      if (exact && !entries.length) {
+        if (catalogIncomplete || unverifiedSources.has(exact.server)) return exactConnectorSearchResult('connector_unverified')
+        if (!directOnly && index.undiscovered?.some(source => source.server === exact.server)) {
+          return exactConnectorSearchResult('connector_discovery_required')
+        }
+        return exactConnectorSearchResult('connector_unavailable')
+      }
+      const matches = rankToolEntries(entries, exact?.keywords ?? query)
       const results = matches.slice(offset, offset + limit)
       if (catalog?.metadataOnly) {
         return { meta, data: {
@@ -790,13 +837,16 @@ export function createMcpSearchTools(params: {
             source: entry.server, description: entry.description,
           })),
           moreMatches: offset + results.length < matches.length,
-          ...(index.undiscovered?.length ? { coverage: 'Some connected operations require full tool discovery.' } : {}),
+          ...(!exact && index.undiscovered?.length ? { coverage: 'Some connected operations require full tool discovery.' } : {}),
         } }
       }
       const nextOffset = offset + results.length < matches.length ? offset + results.length : null
       const scope = catalog ? 'admitted Brian tools and indexed sources' : 'supplied source index only (no Brian turn catalog)'
-      const summary = `Catalog scope: ${scope}. Searchable operations: ${entries.length} (${nativeEntries.length} native, ${sourceEntries.length} indexed). totalMatches=${matches.length}; offset=${offset}; nextOffset=${nextOffset ?? 'null'}. Discovery/proxy helpers are not operations. Only this page is shown; use the same query and nextOffset for the next page. A keyword result is not the complete inventory. Discovery is metadata, not permission to execute.`
+      const summary = exact
+        ? `Catalog scope: this connector. totalMatches=${matches.length}; offset=${offset}; nextOffset=${nextOffset ?? 'null'}. Use the same query and nextOffset for another page.`
+        : `Catalog scope: ${scope}. Searchable operations: ${entries.length} (${nativeEntries.length} native, ${sourceEntries.length} indexed). totalMatches=${matches.length}; offset=${offset}; nextOffset=${nextOffset ?? 'null'}. Discovery/proxy helpers are not operations. Only this page is shown; use the same query and nextOffset for the next page. A keyword result is not the complete inventory. Discovery is metadata, not permission to execute.`
       if (results.length === 0) {
+        if (exact) return { meta, data: `No matching operations from this connector on this page. ${summary} Use the connector route alone to list its operations.` }
         const sources = [...new Set(entries.map(entry => entry.server))]
         return { meta, data: `No tools found matching "${query}" on this page. ${summary} Try broader terms or an empty query for the paginated inventory. This searches tool capabilities, not user data.\n\nSearchable sources in this run: ${sources.join(', ') || '(none)'}${noteText}` }
       }
@@ -840,11 +890,14 @@ export function createMcpSearchTools(params: {
     'can', 'could', 'would', 'you', 'please', 'help', 'check', 'now', 'the', 'and',
     'for', 'with', 'this', 'that', 'have', 'does', 'what', 'are', 'show', 'tell',
   ])
-  const discoveryTerms = (discoveryQuery ?? '').slice(0, 500).toLowerCase()
+  const newestRequest = (discoveryQuery ?? '').slice(0, 500)
+  const requestedConnector = parseExactConnectorSearch(newestRequest)
+  const discoveryTerms = (requestedConnector?.keywords ?? newestRequest).toLowerCase()
     .replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
     .filter(term => term.length > 2 && !conversationalWords.has(term)).join(' ')
   const preloadedSchemas = discoveryTerms ? searchIndex(index, discoveryTerms, 4, entry =>
     entry.kind === 'local' && entry.tool.isReadOnly === true && !entry.tool.hiddenFromModel
+    && (!requestedConnector || matchesConnectorSelector(entry, requestedConnector.server))
     && !missingToolCapability(entry.tool)
     && !ambiguousEntryKeys.has(`${entry.server}:${entry.toolName}`),
   ).map(entry => `${formatToolResult(entry)}\n  Invocation: ${indexedInvocationRoute(entry)}`).reduce<string[]>((schemas, schema) =>

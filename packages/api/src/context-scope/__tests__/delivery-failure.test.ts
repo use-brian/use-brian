@@ -1,7 +1,19 @@
 import { describe, expect, it } from 'vitest'
-import { contextVerificationUnavailable, deliveryAudienceFailureKind, deliveryFailureAnalytics, deliveryFailureMetadata } from '../delivery-failure.js'
+import { SourceProtocolError } from '@use-brian/brian-app/connector'
+import { ContextVerificationUnavailableError, recordSourceVerificationFailure, contextVerificationUnavailable, deliveryAudienceFailureKind, deliveryFailureAnalytics, deliveryFailureMetadata } from '../delivery-failure.js'
 
 describe('[COMP:api/delivery-authority] safe failure diagnostics', () => {
+  it('keeps source protocol details internal when a verification read is interrupted', () => {
+    const source = new SourceProtocolError('source_unavailable')
+    recordSourceVerificationFailure(source, 'source_prepare', 'context')
+    const interrupted = new ContextVerificationUnavailableError('pool_timeout', source, 'pool_checkout')
+    expect(interrupted).not.toHaveProperty('sourceProtocolCode')
+    expect(interrupted).not.toHaveProperty('sourceVerificationAction')
+    expect(deliveryFailureAnalytics(interrupted)).toMatchObject({
+      source_protocol_code: 'source_unavailable', source_verification_action: 'context', verification_phase: 'source_prepare',
+    })
+  })
+
   it.each([
     ['57014', 'canceling statement due to statement timeout', 'statement_timeout', '57', 'native_proof'],
     ['57014', 'canceling statement due to user request', 'statement_canceled', '57', 'native_proof'],
@@ -39,6 +51,16 @@ describe('[COMP:api/delivery-authority] safe failure diagnostics', () => {
     expect(deliveryFailureMetadata(outer)).toEqual({ verificationPhase: 'native_proof', verificationSqlstateClass: '57' })
     expect(deliveryFailureAnalytics(outer)).toEqual({ verification_phase: 'native_proof', verification_sqlstate_class: '57' })
     expect(JSON.stringify(deliveryFailureAnalytics(outer))).not.toContain('PRIVATE')
+  })
+
+  it('reports the first authentic source protocol classification through safe causes', () => {
+    const untrusted = Object.assign(new Error('PRIVATE transport response'), { code: 'source_access_denied' })
+    expect(deliveryFailureAnalytics(untrusted)).toEqual({})
+    const genuine = new SourceProtocolError('source_unavailable')
+    genuine.cause = untrusted
+    expect(deliveryFailureAnalytics(new Error('PRIVATE wrapper', { cause: genuine }))).toEqual({
+      source_protocol_code: 'source_unavailable',
+    })
   })
 
   it.each(['PRIVATE', '57ABC', 'source_unverifiable', '57014 SELECT PRIVATE', 'private:57014'])(

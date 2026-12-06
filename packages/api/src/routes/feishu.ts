@@ -13,6 +13,7 @@ import { resolveChannelQuestion } from './channel-questions.js'
  * [COMP:api/feishu-route]
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { timingSafeEqual } from 'node:crypto'
 import { Router } from 'express'
 import { z } from 'zod'
@@ -41,7 +42,7 @@ import {
   humanizeToolName,
 } from '@use-brian/shared'
 import type { DiscordRouteOptions } from './discord.js'
-import { createFeishuApi } from '../feishu/client.js'
+import { FEISHU_PERMISSION_DENIED, createFeishuApi, feishuProviderErrorCode, type FeishuAppCredentialsInput } from '../feishu/client.js'
 import { claimChannelEvent } from '../db/channel-event-dedup.js'
 import {
   type ChannelIntegrationConfig,
@@ -54,14 +55,15 @@ import {
   ensureAssistantMember,
   resolveChannelUser,
 } from '../db/channel-user-store.js'
-import type { LinkedAccountStore } from '../db/linked-accounts.js'
+import type { LinkedAccount, LinkedAccountStore } from '../db/linked-accounts.js'
 import { completeLinkClaim } from './link-claim.js'
 import type { LinkCodeStore } from '../db/link-codes.js'
 import { findAssistantById, findUserById } from '../db/users.js'
 import { withChatLock } from '../db/chat-lock.js'
 import { buildThreadSessionChannelId } from '../db/sessions.js'
 import { billingPartyForAssistant } from '../billing-party.js'
-import { processChannelMessage } from './channel-pipeline.js'
+import { ChannelReplyWithheldError, processChannelMessage, type ChannelDeliveryAuthority } from './channel-pipeline.js'
+import { AuthorityChangedError } from '../context-scope/authority-lease.js'
 import { channelUserErrorText } from './_channel-error-text.js'
 import { cacheInboundImageTag } from './channel-file-cache.js'
 import { archiveMediaRef, type ChatArchiveLiveMedia, type ChatArchiveMediaKind } from '../chat-archive/live-media.js'
@@ -137,6 +139,18 @@ export function resolveFeishuThreadScope(
     sessionChannelId: buildThreadSessionChannelId(message.chatId, threadRoot),
     threadRoot,
   }
+}
+
+/** Match the physical provider reply to the admitted session. A quote alone
+ * can name a session root, but it does not prove that the target is in a topic. */
+function feishuReplyInThread(message: FeishuNormalizedMessage, sessionChannelId: string): boolean | null {
+  if (!/^om_[\w-]+$/.test(message.messageId)) return null
+  const existingRoot = message.rootId ?? message.threadId
+  if (existingRoot) return buildThreadSessionChannelId(message.chatId, existingRoot) === sessionChannelId ? true : null
+  if (message.chatMode === 'topic') return null
+  if (message.chatId === sessionChannelId) return false
+  return !message.replyToMessageId && buildThreadSessionChannelId(message.chatId, message.messageId) === sessionChannelId
+    ? true : null
 }
 
 const inboundSchema = z.object({
@@ -688,12 +702,17 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     const credentials = integration.credentials as FeishuCredentials
     const api = createFeishuApi(credentialsForApi(credentials))
     const replyInThread = config.replyInThread ?? true
+    const { sessionChannelId } = resolveFeishuThreadScope(eventMessage, replyInThread)
+    // Workflow card callbacks have their own durable address admission. The
+    // synthetic callback message is not a source for conversational topic proof.
+    const inboundReplyMode = workflowCallback ? replyInThread : feishuReplyInThread(eventMessage, sessionChannelId)
+    if (!actionData && inboundReplyMode === null) return
     const adapter = createFeishuAdapter({
       api,
       botOpenId: integration.botUserId ?? undefined,
       config: {
         requireMention: config.requireMention,
-        replyInThread,
+        replyInThread: inboundReplyMode ?? replyInThread,
       },
       deferMentionGate: true,
     })
@@ -702,7 +721,6 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     // The parser needs text for a synthetic callback envelope; its opaque data
     // belongs only in workflowCallback, never in the conversational turn.
     if (workflowCallback) incoming = { ...incoming, text: '' }
-    const { sessionChannelId } = resolveFeishuThreadScope(eventMessage, replyInThread)
 
     // An unbound group keeps the mention gate; a group bound to the workspace
     // keeps un-mentioned messages as room posts (unified-sessions D4).
@@ -785,7 +803,8 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
 
     let resolvedUserId: string | null = null
     let isIdentified = false
-    let foundLinked = false
+    let claimedLink: LinkedAccount | undefined
+    let credentialCurrent: (() => Promise<boolean>) | undefined
     // One provider lookup per inbound turn, shared with email resolution.
     const senderId = incoming.userId
     const senderName = incoming.senderDisplay?.trim() || null
@@ -794,9 +813,10 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       api, senderId, senderName,
       { integrationId: channelRowId, userId: ownerId, assistantId: assistant.id, analytics: options.analytics },
     )
-    if (options.linkedAccountStore) {
+    const linkStore = options.linkedAccountStore
+    if (linkStore) {
       try {
-        const linked = await options.linkedAccountStore.findByProvider('feishu', incoming.userId)
+        const linked = await linkStore.findByProvider('feishu', senderId)
         if (
           linked?.userId
           // An automatic email heal is profile-derived, not a claimed link.
@@ -813,14 +833,21 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
             await ensureAssistantMember(routing.assistantId, user.id)
             resolvedUserId = user.id
             isIdentified = true
-            foundLinked = true
+            claimedLink = linked
+            credentialCurrent = async () => {
+              const current = await linkStore.findByProvider('feishu', senderId)
+              return current !== null && current.id === linked.id && current.userId === linked.userId
+                && current.assistantId === linked.assistantId && current.providerMetadata?.reason !== 'email-discovery'
+                && current.linkedAtGeneration === linked.linkedAtGeneration
+                && current.linkedAt.getTime() === linked.linkedAt.getTime()
+            }
           }
         }
       } catch (error) {
         console.error('[feishu] linked-identity lookup failed, falling back to shadow resolution:', error)
       }
     }
-    if (!foundLinked && options.channelUserStore) {
+    if (!resolvedUserId && options.channelUserStore) {
       try {
         const resolved = await resolveChannelUser(
           options.channelUserStore,
@@ -837,7 +864,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     }
 
     if (!resolvedUserId) {
-      if (!unaddressed) await adapter.sendMessage(incoming.channelId, { text: 'Your identity could not be verified. Please try again shortly.' },
+      if (!unaddressed && !actionData) await adapter.sendMessage(incoming.channelId, { text: 'Your identity could not be verified. Please try again shortly.' },
         incoming.messageId ? { threadTs: incoming.messageId } : undefined).catch(() => {})
       return
     }
@@ -879,26 +906,57 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       return
     }
     const currentIncoming = incoming
+    const physicalCredentials = credentialsForApi(credentials)
+    const assertDestinationCurrent = async () => {
+      const [currentChannel, currentIntegration] = await Promise.all([
+        getChannelForWebhook(channelRowId),
+        options.integrationStore.getCredentialsForAssistantIntegrationSystem(
+          channel.workspaceId, assistant.id, integration.id, 'feishu', currentIncoming.channelId,
+        ),
+      ])
+      if (currentChannel?.status !== 'active' || currentChannel.workspaceId !== channel.workspaceId
+        || !currentChannel.enabledCapabilities.includes('chat') || currentIntegration?.status !== 'active'
+        || currentIntegration.id !== integration.id || currentIntegration.channelId !== channelRowId
+        || currentIntegration.botUserId !== integration.botUserId
+        || currentIntegration.identityGeneration !== integration.identityGeneration
+        || !feishuUserAllowed(currentIntegration.config, senderId)) throw new AuthorityChangedError(false)
+      const current = currentIntegration.credentials as FeishuCredentials
+      if (current.app_id !== physicalCredentials.appId || current.app_secret !== physicalCredentials.appSecret
+        || current.brand !== physicalCredentials.brand) throw new AuthorityChangedError(false)
+    }
     await withChatLock(`feishu:${sessionChannelId}`, async () => {
       const answer = actionData ? resolveChannelQuestion({ integrationId: channelRowId, assistantId: assistant.id, userId: channelUserId, incoming: currentIncoming }, actionData) : null
       if (answer && answer.kind !== 'answer') return
-      // Resume the question's native topic, not a new session rooted at its card.
-      const questionSource = answer?.kind === 'answer' ? workflowEventMessage(answer.binding.incoming.raw) : null
-      const targetSession = (answer?.kind === 'answer' ? answer.binding.sessionId : undefined)
-        ?? (questionSource ? resolveFeishuThreadScope(questionSource, replyInThread).sessionChannelId : sessionChannelId)
+      // The callback card ID has no provider ancestry. The verified question
+      // token restores its original addressed message, session, and audience.
+      const questionAnswer = answer?.kind === 'answer' ? answer : null
+      const replySource = questionAnswer ? workflowEventMessage(questionAnswer.binding.incoming.raw) : eventMessage
+      if (!replySource || replySource.chatId !== currentIncoming.channelId || replySource.senderId !== senderId) return
+      const targetSession = questionAnswer?.binding.sessionId ?? resolveFeishuThreadScope(replySource, replyInThread).sessionChannelId
+      const targetReplyMode = workflowCallback ? inboundReplyMode : feishuReplyInThread(replySource, targetSession)
+      if (targetReplyMode === null) return
+      const targetIncoming = questionAnswer
+        // Keep the current event ID and carry forward the verified topic proof
+        // if the continuation itself asks another conversational question.
+        ? { ...questionAnswer.incoming, isGroupChat: replySource.chatType === 'group', raw: replySource }
+        : currentIncoming
       const run = () => runTurn({
-        replyInThread: config.replyInThread ?? true,
-        scope: { ...scope, sessionId: targetSession },
+        replyInThread: targetReplyMode,
+        replyTarget: replySource.messageId,
+        scope: { ...(targetIncoming.isGroupChat ? scope : senderScope), sessionId: targetSession },
         questionIntegrationId: integration.id,
         workflowCallback,
         conversationalAnswer: answer?.kind === 'answer',
-        adapter,
-        api,
-        incoming: answer?.incoming ?? currentIncoming,
+        credentials: physicalCredentials,
+        assertDestinationCurrent,
+        inboundApi: api,
+        incoming: targetIncoming,
         assistant,
         ownerId,
         channelUserId,
         isIdentified,
+        claimedLink,
+        credentialCurrent,
         sessionChannelId: targetSession,
         connectorAuthority: config.allowAssistantConnectorTools === false ? 'disabled' : 'assistant',
         routing,
@@ -962,24 +1020,28 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
 
   async function runTurn(params: {
     replyInThread: boolean
+    replyTarget: string
     scope: ChannelInteractionScope
     questionIntegrationId: string
     workflowCallback?: { data: string; messageId: string }
     conversationalAnswer?: boolean
-    adapter: ReturnType<typeof createFeishuAdapter>
-    api: ReturnType<typeof createFeishuApi>
+    credentials: FeishuAppCredentialsInput
+    assertDestinationCurrent: () => Promise<void>
+    inboundApi: ReturnType<typeof createFeishuApi>
     incoming: IncomingMessage
     assistant: NonNullable<Awaited<ReturnType<typeof findAssistantById>>>
     ownerId: string
     channelUserId: string
     isIdentified: boolean
+    claimedLink?: LinkedAccount
+    credentialCurrent?: () => Promise<boolean>
     sessionChannelId: string
     connectorAuthority: 'assistant' | 'disabled'
     routing: { assistantId: string; modelAlias: string }
     integrationId: string
     connectorInstanceId: string | null
   }): Promise<void> {
-    const { adapter, api, incoming, assistant, ownerId, channelUserId, isIdentified, sessionChannelId, connectorAuthority, routing, connectorInstanceId } = params
+    const { incoming, replyTarget, assistant, ownerId, channelUserId, isIdentified, sessionChannelId, connectorAuthority, routing, connectorInstanceId } = params
     const userContentBlocks: ContentBlock[] = []
     let voiceTranscriptionUsage:
       | { usage: TokenUsage | null; model: string; audioSeconds?: number }
@@ -990,7 +1052,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       const ref = parseFeishuResourceRef(file.url)
       if (!ref) continue
       try {
-        const downloaded = await api.downloadResource(
+        const downloaded = await params.inboundApi.downloadResource(
           ref.messageId,
           ref.fileKey,
           ref.type === 'image' || ref.type === 'sticker' ? 'image' : 'file',
@@ -1126,22 +1188,51 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     if (incoming.text.trim()) userContentBlocks.unshift({ type: 'text', text: incoming.text })
     if (userContentBlocks.length === 0 && !params.workflowCallback) return
 
-    const turnTools = new Map(options.tools)
-    turnTools.set('reactToMessage', createFeishuReactToMessageTool({
-      adapter,
-      channelId: incoming.channelId,
-      messageId: incoming.messageId,
-    }))
-
     // The reply endpoint requires an om_ message id. Feishu's threadId is an
     // omt_ topic id, while rootId/replyToMessageId describe ancestry; none is
     // a valid substitute for the current inbound messageId. replyInThread is
     // carried by the adapter so replies still land in the existing topic.
-    const replyTarget = incoming.messageId
+    const replyOptions = { threadTs: replyTarget }
+    const abortController = new AbortController()
+    let deliveryAuthority: ChannelDeliveryAuthority | undefined
+    type DeliveryAttempt = { started: boolean; refusal?: { error: unknown } }
+    const deliveryScope = new AsyncLocalStorage<DeliveryAttempt | 'recipient'>()
+    const assertRecipientCurrent = async () => {
+      if (deliveryAuthority) await deliveryAuthority.assertRecipientCurrent()
+      else if (params.credentialCurrent && !await params.credentialCurrent()) throw new AuthorityChangedError(false)
+    }
+    const api = createFeishuApi(params.credentials, undefined, {
+      replyTo: replyTarget, replyInThread: params.replyInThread,
+      async assertCurrent() {
+        const scope = deliveryScope.getStore()
+        if (scope === 'recipient') {
+          await assertRecipientCurrent()
+          return params.assertDestinationCurrent()
+        }
+        if (scope?.refusal) throw scope.refusal.error
+        try {
+          abortController.signal.throwIfAborted()
+          if (deliveryAuthority) await deliveryAuthority.assertCurrent()
+          else await assertRecipientCurrent() // Pre-turn workflow replies own their admission.
+          await params.assertDestinationCurrent()
+          abortController.signal.throwIfAborted()
+        } catch (error) {
+          if (scope) scope.refusal = { error }
+          throw error
+        }
+        if (scope) scope.started = true
+      },
+    })
+    const adapter = createFeishuAdapter({ api, config: { replyInThread: params.replyInThread } })
+    const turnTools = new Map(options.tools)
+    turnTools.set('reactToMessage', createFeishuReactToMessageTool({ adapter, channelId: incoming.channelId, messageId: replyTarget }))
+
     let turnCard: FeishuTurnCard | undefined
     let cardAttempted = false
+    let cardPermissionDenied = false
     let statusClosed = false
     let statusMessageId: string | undefined
+    let postProgressFailed = false
     let fallbackReplySent = false
     let pendingConfirmation = false
     let lastStatusUpdate = 0
@@ -1155,13 +1246,31 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       }).join('\n\n')
     }
 
+    async function editStatusPost(messageId: string, text: string, phase: 'progress' | 'terminal'): Promise<void> {
+      try {
+        await adapter.editMessage(incoming.channelId, messageId, { text, format: 'markdown' },
+          replyTarget ? { threadTs: replyTarget } : undefined)
+      } catch (error) {
+        postProgressFailed = true
+        const code = feishuProviderErrorCode(error)
+        if (code === FEISHU_PERMISSION_DENIED) statusMessageId = undefined
+        console.warn(`[feishu] ${phase} post edit failed (code=${code ?? 'unavailable'})`)
+        throw error
+      }
+    }
+
     async function setStatus(text: string, force = false): Promise<void> {
-      if (statusClosed) return
+      if (statusClosed || cardPermissionDenied || postProgressFailed) return
       if (!cardAttempted && !statusMessageId && !turnCard) {
         cardAttempted = true
-        turnCard = await FeishuTurnCard.open(api, incoming.channelId, text, {
+        const opened = await FeishuTurnCard.open(api, incoming.channelId, text, {
           replyTo: replyTarget, replyInThread: params.replyInThread,
         })
+        turnCard = opened.card
+        if (opened.permissionDenied) {
+          cardPermissionDenied = true
+          return
+        }
       }
       if (turnCard) {
         turnCard.status(text)
@@ -1170,21 +1279,18 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       const now = Date.now()
       if (!force && now - lastStatusUpdate < STATUS_THROTTLE_MS) return
       lastStatusUpdate = now
+      if (statusMessageId) {
+        await editStatusPost(statusMessageId, text, 'progress').catch(() => {})
+        return
+      }
       try {
-        if (!statusMessageId) {
-          statusMessageId = await adapter.sendStatus(
-            incoming.channelId,
-            text,
-            replyTarget ? { threadTs: replyTarget } : undefined,
-          )
-        } else {
-          await adapter.editMessage(incoming.channelId, statusMessageId, {
-            text,
-            format: 'markdown',
-          })
-        }
-      } catch {
-        // Progress is best-effort; the final send remains authoritative.
+        statusMessageId = await adapter.sendStatus(
+          incoming.channelId, text, replyTarget ? { threadTs: replyTarget } : undefined,
+        )
+      } catch (error) {
+        postProgressFailed = true
+        const code = feishuProviderErrorCode(error) ?? 'unavailable'
+        console.warn(`[feishu] progress post send failed (code=${code})`)
       }
     }
 
@@ -1197,13 +1303,30 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       }
       if (!statusMessageId) return undefined
       const messageId = statusMessageId
-      await adapter.editMessage(incoming.channelId, messageId, {
-        text,
-        format: 'markdown',
-      }, replyTarget ? { threadTs: replyTarget } : undefined)
+      await editStatusPost(messageId, text, 'terminal')
       statusMessageId = undefined
       statusClosed = true
       return messageId
+    }
+
+    async function sendNotice(text: string): Promise<void> {
+      await deliveryScope.run('recipient', async () => {
+        if (await replaceStatus(text).catch(() => undefined)) return
+        await adapter.sendMessage(incoming.channelId, { text }, replyOptions)
+        fallbackReplySent = true
+      })
+    }
+
+    async function sendTrackedResponse<T>(send: () => Promise<T>): Promise<T> {
+      const attempt: DeliveryAttempt = { started: false }
+      try {
+        const receipt = await deliveryScope.run(attempt, send)
+        if (attempt.refusal) throw attempt.refusal.error
+        return receipt
+      } catch (error) {
+        if (attempt.refusal && !attempt.started) throw new ChannelReplyWithheldError(attempt.refusal.error)
+        throw attempt.refusal?.error ?? error
+      }
     }
 
     await processChannelMessage({
@@ -1219,6 +1342,11 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       ownerId,
       assistant: { ...assistant, ownerUserId: ownerId },
       isIdentified,
+      linkedFeishuAccountId: params.claimedLink?.id,
+      linkedFeishuAccountGeneration: params.claimedLink?.linkedAtGeneration,
+      linkedFeishuAccountAssistantId: params.claimedLink?.assistantId,
+      senderLinkedIdentity: !incoming.isGroupChat && Boolean(params.claimedLink),
+      credentialCurrent: params.credentialCurrent,
       channelType: 'feishu',
       channelId: incoming.channelId,
       channelIntegrationId: params.integrationId,
@@ -1240,7 +1368,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       archiveConnectorInstanceId: connectorInstanceId,
       modelAlias: routing.modelAlias,
       adaptiveResearchEnabled: true,
-      abortController: new AbortController(),
+      abortController,
       provider: options.provider,
       configuredProviders: options.configuredProviders,
       resolveWorkspaceCustomLlm: options.resolveWorkspaceCustomLlm,
@@ -1276,6 +1404,8 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       crmEmailDraftStore: options.crmEmailDraftStore,
       capabilityStore: options.capabilityStore,
       hooks: {
+        bindDeliveryAuthority(authority) { deliveryAuthority = authority },
+        sendStopped: () => sendNotice('Stopped.'),
         async onProcessingStart() {
           statusClosed = false
           cardAttempted = false
@@ -1316,19 +1446,13 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
           cardAttempted = false
           statusClosed = false
         },
-        async sendResponse(text, documents, _question, actions) {
+        sendResponse: (text, documents, _question, actions) => sendTrackedResponse(async () => {
           const reply = text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()
             || (documents?.length || actions?.length ? '' : "I couldn't generate a reply. Please rephrase or try again.")
-          const replyOptions = replyTarget ? { threadTs: replyTarget } : undefined
-          const statusAnswer = reply || (actions?.length
-            ? 'Choose an option below.'
-            : 'Attachments follow below.')
           let editedMessageId: string | undefined
-          if (turnCard && statusAnswer.length > 4000) {
-            await replaceStatus('Response follows below.').catch(() => {})
-          } else if (turnCard || statusMessageId) {
+          if (reply && (statusMessageId || (turnCard && reply.length <= 4000))) {
             // Finalize the card, or replace the rich-text fallback in place.
-            editedMessageId = await replaceStatus(statusAnswer).catch(() => undefined)
+            editedMessageId = await replaceStatus(reply).catch(() => undefined)
           }
           if (editedMessageId) {
             if (documents?.length || actions?.length) {
@@ -1344,9 +1468,9 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
             replyOptions,
           )
           fallbackReplySent = true
-          await replaceStatus('Response sent below.').catch(() => {})
+          await deliveryScope.run('recipient', () => replaceStatus('Response sent below.')).catch(() => {})
           return { channelMessageId }
-        },
+        }),
         async onDowngraded(resetsAt) {
           const reset = resetsAt ? ` Resets ${new Date(resetsAt).toLocaleString()}.` : ''
           await adapter.sendMessage(incoming.channelId, {
@@ -1354,16 +1478,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
           }, replyTarget ? { threadTs: replyTarget } : undefined)
           return null
         },
-        async sendError(error) {
-          const errorText = channelUserErrorText(error)
-          if (await replaceStatus(errorText).catch(() => undefined)) return
-          await adapter.sendMessage(
-            incoming.channelId,
-            { text: errorText },
-            replyTarget ? { threadTs: replyTarget } : undefined,
-          )
-          fallbackReplySent = true
-        },
+        sendError: (error) => sendNotice(channelUserErrorText(error)),
         async onCleanup() {
           if (turnCard || statusMessageId) {
             const text = pendingConfirmation
@@ -1371,7 +1486,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
               : fallbackReplySent
                 ? 'Response sent below.'
                 : "I couldn't complete this reply. Please try again."
-            await replaceStatus(text).catch(() => {})
+            await deliveryScope.run('recipient', () => replaceStatus(text)).catch(() => {})
           }
         },
       },
@@ -1380,7 +1495,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
         const notice = fallbackReplySent ? 'Response sent below.'
           : pendingConfirmation ? 'Waiting for your decision below.'
             : "I couldn't complete this reply. Please try again."
-        await replaceStatus(notice).catch(() => {})
+        await deliveryScope.run('recipient', () => replaceStatus(notice)).catch(() => {})
       }
     })
   }

@@ -4,7 +4,7 @@ import { pinAccessCeiling, type AccessCeiling } from '@use-brian/agent-runtime/s
 import { findAssistantById } from '../db/users.js'
 import { currentAgentAccess } from '../db/agent-access-context.js'
 import { getWorkspaceRoleSystem } from '../db/workspace-store.js'
-import { connectorExposureAllowed, resolveConnectorNativeTurnScopeSystem, type ConnectorContextBinding } from '../context-scope/connector-exposure.js'
+import { connectorExposureAllowed, resolveConnectorNativeTurnScopeSystem, type ConnectorContextBinding, type ConnectorTurnGrant } from '../context-scope/connector-exposure.js'
 import { resolveTurnScopeMetadataSystem, withinExecutingCaller, type ResolvedTurnScope } from '../context-scope/resolve-turn-scope.js'
 import { AuthorityChangedError, createAuthorityLease } from '../context-scope/authority-lease.js'
 
@@ -15,6 +15,8 @@ export type ConnectorRuntimeActorFacts = {
   initiatingUserId?: string
   /** An independently supplied host identity, when emitted. Conflicts refuse. */
   identityUserId?: string
+  /** Original host-resolved invocation scope, when the caller has one. */
+  contextScope?: ConnectorTurnGrant
 }
 /** `scope` is the actor's native floor without any executing caller's ambient projection. */
 type NativeActorState = { scope: ResolvedTurnScope | null }
@@ -31,13 +33,14 @@ async function readNativeActorSystem(facts: Readonly<ConnectorRuntimeActorFacts>
   if (role === null) return { scope: null }
   // Metadata resolution: the same facts whether the check runs at admission or
   // inside a narrower tool projection (a shared room's audience).
-  return { scope: await resolveConnectorNativeTurnScopeSystem({ workspaceId: facts.workspaceId, userId: facts.initiatingUserId, assistant },
-    resolveTurnScopeMetadataSystem) }
+  return { scope: await resolveConnectorNativeTurnScopeSystem({ workspaceId: facts.workspaceId, userId: facts.initiatingUserId, assistant,
+    ignoreSessionBinding: facts.contextScope !== undefined,
+  }, resolveTurnScopeMetadataSystem) }
 }
 
 /** The reader port is host composition, never connector config/model data. Acceptance uses the canonical reader. */
 export async function createConnectorRuntimeAuthority(rawFacts: ConnectorRuntimeActorFacts, read: ConnectorNativeActorReader = readNativeActorSystem) {
-  const facts = Object.freeze({ ...rawFacts })
+  const facts = Object.freeze(structuredClone(rawFacts))
   const hasActor = Boolean(facts.initiatingUserId)
   const conflicting = Boolean(facts.identityUserId && facts.identityUserId !== facts.initiatingUserId)
   const validBinding = (binding: ConnectorContextBinding) => Array.isArray(binding.compartments) && Array.isArray(binding.projectIds)
@@ -81,7 +84,8 @@ export async function createConnectorRuntimeAuthority(rawFacts: ConnectorRuntime
     cacheKey: createHash('sha256').update(JSON.stringify([facts.workspaceId,actorFacts.initiatingUserId,facts.assistantId,
       scope ? pinAccessCeiling(scope.access) : pinned])).digest('hex'),
     allows: (binding: ConnectorContextBinding) => validBinding(binding) && (scope
-      ? connectorExposureAllowed(scope, binding) : isGeneral(binding)),
+      ? connectorExposureAllowed(scope, binding) && connectorExposureAllowed(facts.contextScope, binding)
+      : isGeneral(binding)),
     assertCurrent: () => lease.assertCurrent(),
     execute: <T>(operation: () => Promise<T>) => lease.execute(operation),
   }

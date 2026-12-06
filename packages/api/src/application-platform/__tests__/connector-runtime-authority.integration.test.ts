@@ -8,12 +8,14 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { getAppPool, getPool } from '../../db/client.js'
+import { findOrCreateSession } from '../../db/sessions.js'
 import { createConnectorInstanceStore } from '../../db/connector-instance-store.js'
 import { createDbConnectorStore } from '../../db/connector-store.js'
 import { createConnectorGrantStore } from '../../db/connector-grant-store.js'
 import { createDbMcpSettingsStore } from '../../db/mcp-settings-store.js'
 import { findAssistantById } from '../../db/users.js'
 import { resolveExecutionContextSystem } from '../../context-scope/execution-context.js'
+import { createDeliveryAudienceAuthorizer } from '../../context-scope/delivery-authority.js'
 import { createConnectorSourceRuntimeFactory, configureConnectorSourceRuntimeFactory } from '../source-runtime.js'
 import { composeSurfaceCapabilities } from '../../mcp/surface.js'
 
@@ -67,15 +69,29 @@ describe('[COMP:api/connector-context] real common injector native admission', (
         : await instances.createUserInstance({ ...common, userId: owner })
       let exposure = lane === 'exposed' ? await grants.create({ actingUserId: owner, connectorInstanceId: instance.id,
         targetType: 'workspace', targetId: workspace, compartments: [`team:${departments[0]}`], projectIds: [] }) : null
+      const address = { assistantId: assistant, userId: member, channelType: 'feishu', channelId: 'oc_fixture' }
+      const session = await findOrCreateSession({ ...address, channelId: `${address.channelId}:thread:om_fixture_root`,
+        contextGroupId: departments[0] })
+      await pool.query("INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin) VALUES($1,$2,'user',$3,'confidential','store') ON CONFLICT DO NOTHING", [workspace,departments[1],member])
+      await pool.query('UPDATE assistants SET default_workspace_group_id=$2 WHERE id=$1', [assistant,departments[1]])
+      const authorizeReply = createDeliveryAudienceAuthorizer()
+      const reply = { ...address, workspaceId: workspace, sessionChannelId: session.channelId, recipientType: 'individual' as const,
+        scopeEvidence: { sensitivity: 'internal' as const, compartments: [`team:${departments[0]}`] } }
+      await expect.soft(authorizeReply(reply)).resolves.toMatchObject({ allowed: true })
+      await expect(authorizeReply({ ...reply, sessionChannelId: undefined })).resolves.toMatchObject({ allowed: false })
       const inject = async (actor: string) => {
         const abort = new AbortController()
+        const selectedSession = actor === member ? session : undefined
         const resolved = await resolveExecutionContextSystem({ userId: actor, workspaceId: workspace, assistant: (await findAssistantById(assistant))!, memberMode: 'member',
-          identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: actor } }, ownership: { kind: 'workspace', workspaceId: workspace },
-          lifecycle: { sessionId: randomUUID(), sessionPersisted: false, channelType: 'test', channelId: 'fixture', abortSignal: abort.signal } })
+          ...(selectedSession ? { session: selectedSession } : {}),
+          identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: actor, authenticationKind: 'verified_channel' } },
+          ownership: { kind: 'workspace', workspaceId: workspace },
+          lifecycle: { sessionId: selectedSession?.id ?? randomUUID(), sessionPersisted: Boolean(selectedSession), channelType: address.channelType,
+            channelId: selectedSession?.channelId ?? address.channelId, abortSignal: abort.signal } })
         const tools = new Map<string, Tool>()
         const result = await composeSurfaceCapabilities('callee', { userId: owner, assistantId: assistant, assistantTeamId: workspace, tools,
           connectorStore: createDbConnectorStore(encryptionKey), connectorInstanceStore: instances, connectorGrantStore: grants, settingsStore: createDbMcpSettingsStore(),
-          contextScope: resolved.turnScope, actorIdentity: { channel: 'test', userId: actor }, keepDynamicToolsDirect: true })
+          contextScope: resolved.turnScope, actorIdentity: { channel: address.channelType, userId: actor }, keepDynamicToolsDirect: true })
         return { tools, result, abort, context: executionToolContext(resolved.executionContext, { appId: 'Fixture' }) }
       }
       const denied = await inject(other)
@@ -90,6 +106,7 @@ describe('[COMP:api/connector-context] real common injector native admission', (
       const revoke = () => pool.query('DELETE FROM department_edges WHERE workspace_id=$1 AND user_id=$2 AND department_id=$3', [workspace,member,departments[0]])
       const restore = () => pool.query("INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin) VALUES($1,$2,'user',$3,'confidential','store')", [workspace,departments[0],member])
       await revoke()
+      await expect(authorizeReply(reply)).resolves.toMatchObject({ allowed: false })
       await expect(allowed.tools.get('mcp_call')!.execute({ server: 'Native admission fixture', tool: 'readFixture', args: {} }, allowed.context))
         .rejects.toMatchObject({ reason: 'authority_changed' })
       expect(reads).toBe(1)

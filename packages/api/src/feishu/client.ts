@@ -8,7 +8,7 @@
  * [COMP:channels/feishu]
  */
 
-import { createLarkChannel } from '@larksuite/channel'
+import { createLarkChannel, LarkChannelError } from '@larksuite/channel'
 import type {
   FeishuApi,
   FeishuBrand,
@@ -45,11 +45,73 @@ type SdkChannel = {
     type: 'image' | 'file',
   ): Promise<{ buffer: Buffer; contentType?: string }>
   rawClient: {
+    httpInstance?: FeishuHttpInstance
     im: { v1: { message: { update(input: {
       path: { message_id: string }
       data: { msg_type: 'post'; content: string }
     }): Promise<{ code?: number; msg?: string; log_id?: string }> } } }
     request(input: { url: string; method: 'GET' | 'POST' | 'PUT'; data?: unknown }): Promise<unknown>
+  }
+}
+
+type FeishuHttpInstance = NonNullable<Parameters<typeof createLarkChannel>[0]['httpInstance']>
+
+export type FeishuReplyDispatch = {
+  replyTo: string
+  replyInThread: boolean
+  assertCurrent(): Promise<void>
+}
+
+/** The SDK treats this as non-retryable. Preserve the original reason for Brian. */
+class FeishuDispatchRefused extends LarkChannelError {
+  readonly #refusal: unknown
+
+  constructor(refusal: unknown) {
+    super('permission_denied', 'Feishu delivery refused before provider dispatch')
+    this.#refusal = refusal
+  }
+
+  get refusal(): unknown { return this.#refusal }
+}
+
+function guardReplyDispatch(channel: SdkChannel, domain: string, dispatch: FeishuReplyDispatch): void {
+  const http = channel.rawClient.httpInstance
+  if (!http) throw new Error('Feishu SDK REST transport is unavailable')
+  const replyIds = new Set([dispatch.replyTo])
+  const request: FeishuHttpInstance['request'] = async options => {
+    const method = options.method?.toUpperCase() ?? 'GET'
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return http.request(options)
+    const url = new URL(options.url ?? '', domain)
+    const replyId = /^\/open-apis\/im\/v1\/messages\/([^/]+)\/reply$/.exec(url.pathname)?.[1]
+    const isMessageCreate = method === 'POST' && url.pathname === '/open-apis/im/v1/messages'
+    if (url.origin !== domain || isMessageCreate || replyId && (
+      !replyIds.has(replyId) || asRecord(options.data)?.reply_in_thread !== dispatch.replyInThread
+    )) throw new FeishuDispatchRefused(new Error('Feishu reply target changed'))
+
+    try {
+      await dispatch.assertCurrent()
+    } catch (error) {
+      throw new FeishuDispatchRefused(error)
+    }
+    const response = await http.request(options)
+    const body = asRecord(response)
+    const messageId = asRecord(body?.data)?.message_id
+    // The SDK chains split messages from the accepted previous reply. Every
+    // chain member still starts at the exact inbound message for this turn.
+    if (replyId && body?.code === 0 && typeof messageId === 'string') replyIds.add(messageId)
+    return response
+  }
+  // The official SDK's handwritten and generated APIs share this per-client
+  // transport. Delegate to the existing HTTP instance for timeouts and uploads.
+  channel.rawClient.httpInstance = {
+    request,
+    get: (url, options) => http.get(url, options),
+    head: (url, options) => http.head(url, options),
+    options: (url, options) => http.options(url, options),
+    post: (url, data, options) => request({ ...options, url, data, method: 'POST' }),
+    put: (url, data, options) => request({ ...options, url, data, method: 'PUT' }),
+    patch: (url, data, options) => request({ ...options, url, data, method: 'PATCH' }),
+    delete: (url, options) => request({ ...options, url, method: 'DELETE' }),
   }
 }
 
@@ -203,6 +265,15 @@ export class FeishuApiError extends Error {
   }
 }
 
+export const FEISHU_PERMISSION_DENIED = '99991672'
+
+/** Provider codes can be logged without including the SDK's message or request. */
+export function feishuProviderErrorCode(error: unknown): string | undefined {
+  if (!(error instanceof FeishuApiError) || error.providerCode === undefined) return undefined
+  const code = String(error.providerCode)
+  return /^[a-z0-9_-]{1,40}$/i.test(code) ? code : undefined
+}
+
 async function callFeishuSdk<T>(
   operation: string,
   endpoint: string,
@@ -211,6 +282,8 @@ async function callFeishuSdk<T>(
   try {
     return await call()
   } catch (error) {
+    const refusal = errorChain(error).find(item => item instanceof FeishuDispatchRefused)
+    if (refusal instanceof FeishuDispatchRefused) throw refusal.refusal
     if (error instanceof FeishuApiError) throw error
     throw new FeishuApiError(error, operation, endpoint)
   }
@@ -252,8 +325,10 @@ function turnCard(text: string, streaming: boolean): object {
 export function createFeishuApi(
   credentials: FeishuAppCredentialsInput,
   factory: FeishuChannelFactory = defaultFactory,
+  dispatch?: FeishuReplyDispatch,
 ): FeishuApi {
   const channel = makeChannel(credentials, factory)
+  if (dispatch) guardReplyDispatch(channel, feishuDomainForBrand(credentials.brand), dispatch)
   async function cardRequest(operation: string, endpoint: string, url: string, method: 'POST' | 'PUT', data: unknown) {
     return callFeishuSdk(operation, endpoint, async () => {
       const result = await channel.rawClient.request({ url, method, data }) as {

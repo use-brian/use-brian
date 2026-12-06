@@ -195,6 +195,7 @@ import {
   CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_REJECTION,
+  sourceProtocolErrorText,
 } from './_channel-error-text.js'
 import { decideImageTurnRoute, turnHasInlineImage } from '../custom-llm-runtime.js'
 import { resolveUser, buildBrowserEscalationPrompt, buildUnavailableCapabilitiesPrompt, injectSkills, isSkillOfferable, checkUsageBudget, type CreditBudgetGate } from './route-helpers.js'
@@ -1673,10 +1674,7 @@ export function chatTurnErrorEvent(
 ): Record<string, unknown> {
   if (err instanceof SourceProtocolError) {
     const operationMayHaveExecuted = turn.operationMayHaveExecuted === true || err.code === 'source_effect_uncertain'
-    const message = err.code === 'source_access_denied'
-      ? 'This chat does not have access to the source needed for this reply.'
-      : 'Could not verify the source needed for this reply.'
-    return { code: err.code, error: operationMayHaveExecuted ? `${message} ${CHECK_TURN_ACTION_OUTCOME}` : message,
+    return { code: err.code, error: sourceProtocolErrorText(err, operationMayHaveExecuted),
       retrySafe: false, operationMayHaveExecuted }
   }
   if (isAuthorityChangedError(err)) {

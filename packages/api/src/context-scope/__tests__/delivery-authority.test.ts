@@ -735,7 +735,7 @@ describe('[COMP:api/delivery-authority] thread-scoped channel DM', () => {
   // while delivery targets the bare chat. The member's personal session lives
   // under the thread key only.
   const threadKey = 'oc_chat:thread:om_root'
-  const threadSession = session({ channelType: 'feishu', channelId: threadKey, visibility: 'owner' })
+  const threadSession = session({ channelType: 'feishu', channelId: threadKey, visibility: 'owner', contextGroupId: 'saved-department' })
   const findChannelSession = vi.fn(async (query: { channelId: string }) =>
     query.channelId === threadKey ? threadSession : null)
   const dependencies = {
@@ -760,6 +760,9 @@ describe('[COMP:api/delivery-authority] thread-scoped channel DM', () => {
   it('resolves the member envelope under the personal thread key', async () => {
     await expect(resolve({ ...input, sessionChannelId: threadKey })).resolves.toMatchObject({ allowed: true })
     expect(findChannelSession).toHaveBeenLastCalledWith(expect.objectContaining({ channelId: threadKey }))
+    expect(dependencies.resolveLiveAccess).toHaveBeenLastCalledWith(expect.objectContaining({
+      session: expect.objectContaining({ contextGroupId: 'saved-department' }),
+    }))
   })
 
   it('judges the member as anonymous when only the bare chat is looked up', async () => {

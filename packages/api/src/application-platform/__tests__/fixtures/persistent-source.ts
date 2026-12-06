@@ -108,12 +108,12 @@ export async function persistentSourceFixture(f: Awaited<ReturnType<typeof persi
       } catch (error) { await tx.query('ROLLBACK'); throw error }
       finally { tx.release() }
     }
-    async function writeTranscript() {
+    async function writeTranscript(options: Pick<Parameters<typeof addSessionMessage>[0], 'derivationTarget' | 'channelMessageId'> = {}) {
       const proof = await coordinator.prepare(execution, [root], 'retain'), tx = await f.pool.connect()
       try {
         await tx.query('BEGIN'); await applyRLSGucs(tx, f.ownerId)
         await pinPreparedExternalSourceAuthority(tx, execution, proof)
-        const row = await addSessionMessage({ sessionId: f.session.id, role: 'assistant',
+        const row = await addSessionMessage({ ...options, sessionId: f.session.id, role: 'assistant',
           content: 'Fictional independently sourced reply', derivation: { producer: 'fixture:retained-transcript', sources: [root] } }, tx)
         await tx.query('COMMIT')
         return row

@@ -243,9 +243,11 @@ export function pickRoutingForEmail(
 export async function resolveRoutingForSurface(
   channelId: string,
   externalSurfaceId: string | null,
+  transaction?: Pick<import('pg').PoolClient, 'query'>,
 ): Promise<ChannelAssistant | null> {
-  const result = await query<ChannelAssistant>(
-    `SELECT ${CHANNEL_ASSISTANT_COLS} FROM channel_assistants WHERE channel_id = $1`,
+  const execute: typeof query = transaction ? (sql, values) => transaction.query(sql, values) : query
+  const result = await execute<ChannelAssistant>(
+    `SELECT ${CHANNEL_ASSISTANT_COLS} FROM channel_assistants WHERE channel_id = $1${transaction ? ' FOR SHARE' : ''}`,
     [channelId],
   )
   return pickRoutingForSurface(result.rows, externalSurfaceId)

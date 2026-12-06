@@ -99,6 +99,30 @@ describe('[COMP:core/tool-search-lazy] descriptor-only local entries', () => {
     expect(resolve).not.toHaveBeenCalled()
   })
 
+  it('reports an exact connector discovery failure as unverified on repeated lookups', async () => {
+    const serverName = 'connector:00000000-0000-4000-8000-000000000020'
+    const discover = vi.fn(async () => { throw new Error('Temporary descriptor outage') })
+    const { search } = searchPair([lazySource(async () => null, { serverName, descriptors: [], discover })])
+    for (let index = 0; index < 2; index++) {
+      const result = await search.execute({ query: serverName }, context())
+      expect(result.data).toMatchObject({ status: 'connector_unverified', operations: [] })
+      expect(JSON.stringify(result.data)).not.toMatch(/Temporary descriptor outage|broader terms/i)
+    }
+    expect(discover).toHaveBeenCalledOnce()
+  })
+
+  it('separates an incomplete catalog from a verified exact miss', async () => {
+    const query = 'connector:00000000-0000-4000-8000-000000000021'
+    const sources = [lazySource(async () => null)]
+    const complete = searchPair(sources)
+    const incomplete = searchPair(sources, { catalogIncomplete: true })
+    expect((await complete.search.execute({ query }, context())).data).toMatchObject({ status: 'connector_unavailable' })
+    expect(await incomplete.search.execute({ query }, context())).toMatchObject({
+      data: { status: 'connector_unverified' }, isError: true,
+    })
+    expect((await incomplete.search.execute({ query: 'calendar events' }, context())).data).toContain('calendarListEvents')
+  })
+
   it('awaits resolve before the confirmation path and runs the resolved hooks under the canonical name', async () => {
     const write = writeTool()
     const order: string[] = []

@@ -352,7 +352,7 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
   if (assistantTeamId && !runtimeAuthority) {
     try {
       runtimeAuthority = await createConnectorRuntimeAuthority({ workspaceId: assistantTeamId, assistantId,
-        initiatingUserId: runtimeActorId, identityUserId: actorIdentity?.userId })
+        initiatingUserId: runtimeActorId, identityUserId: actorIdentity?.userId, contextScope })
     } catch {
       return null
     }
