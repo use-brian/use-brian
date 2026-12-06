@@ -5,7 +5,7 @@ import {ContextScopeAccumulator} from '@use-brian/agent-runtime/security/context
 import type {ExecutionContext} from '@use-brian/agent-runtime/security/execution-context.js'
 import {boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
 import {applyRLSGucs,getAppPool,getPool,rollbackAndRelease,runWithAgentAccess} from '../../db/client.js'
-import {captureConversationQuery,publishNativeSessionMessage,readAdmittedSessionQuery} from '../../db/conversation-store.js'
+import {captureConversationQuery,captureSessionTopics,publishNativeSessionMessage,readAdmittedSessionQuery} from '../../db/conversation-store.js'
 import {writeSessionContextRevision} from '../../db/session-context-revisions.js'
 import {addSessionMessage,readSessionMessageScopeSource} from '../../db/sessions.js'
 import {createWorkspaceFile} from '../../db/workspace-files.js'
@@ -60,10 +60,6 @@ describe.sequential('[COMP:api/native-turn-frame] lossless graph representation'
    `CREATE FUNCTION ${names.port}(w uuid,action text,payload jsonb) RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $fixture$
     BEGIN
      IF action='read' THEN RETURN capture_conversation_evidence(w,payload->'roots');
-     ELSIF action='topics' THEN
-      RETURN (SELECT jsonb_build_object('ids',coalesce(jsonb_agg(key::jsonb->>1 ORDER BY key::jsonb->>1),'[]'))
-       FROM jsonb_each(conversation_dag(w,'[]',payload->'selectors')->'points')
-       WHERE value#>>'{values,topicLabel}' IS NOT NULL);
      ELSIF action='cycle' THEN UPDATE workspace_files SET superseded_by=CASE id WHEN (payload->>0)::uuid THEN (payload->>1)::uuid ELSE (payload->>0)::uuid END WHERE workspace_id=w AND id IN((payload->>0)::uuid,(payload->>1)::uuid);
      ELSIF action='hold' THEN UPDATE session_messages SET scope_held=true WHERE workspace_id=w AND id=(payload->>'id')::uuid;
      ELSIF action='body' THEN UPDATE session_messages SET content='[{"type":"text","text":"Fictional changed graph body"}]' WHERE workspace_id=w AND id=(payload->>'id')::uuid;
@@ -228,10 +224,11 @@ describe.sequential('[COMP:api/native-turn-frame] lossless graph representation'
    expect(edges).toBeGreaterThan(39_000)
    expect(edges).toBeLessThan(65_536)
    expect(bytes).toBeGreaterThan(16*1024*1024)
-   const selectors=[{type:'session_message_annotation',through:historySize,sessionId:dense.session.id}]
-   const captureTopics=()=>frame(async client=>(await operation(client,'topics',{selectors},dense.workspaceId)).ids,
-    'READ COMMITTED',denseExecution)
-   expect(await captureTopics()).toEqual(targets.map(row=>row.id).sort())
+   const captureTopics=()=>frame(async client=>{
+    const topics=await captureSessionTopics(client,dense.workspaceId,dense.session.id,historySize)
+    return topics.map(row=>row.id)
+   },'READ COMMITTED',denseExecution)
+   expect(await captureTopics()).toEqual(targets.map(row=>row.id))
    await dense.pool.query('UPDATE session_messages SET scope_held=true WHERE id=$1',[messages[0].id])
    expect(await captureTopics()).toEqual([])
   }finally{await dense.cleanup()}
