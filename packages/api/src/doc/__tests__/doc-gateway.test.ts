@@ -14,10 +14,11 @@ describe('[COMP:api/doc-model-gateway] DocGateway', () => {
     expect(createDocGateway({ syncUrl: undefined, syncSecret: 's' })).toBeUndefined()
   })
 
-  it('in production, defaults the url to the convention host so only the secret is required', async () => {
-    // No explicit url opt and no DOC_SYNC_URL env: the prod default applies.
-    const prevUrl = process.env.DOC_SYNC_URL
-    delete process.env.DOC_SYNC_URL
+  it.each([
+    [undefined, 'https://doc-sync.usebrian.ai/internal/apply'],
+    ['wss://sync.example/', 'https://sync.example/internal/apply'],
+  ])('routes production writes with DOC_SYNC_URL=%s to %s', async (configuredUrl, expectedUrl) => {
+    vi.stubEnv('DOC_SYNC_URL', configuredUrl)
     vi.stubEnv('NODE_ENV', 'production')
     try {
       const fetchImpl = vi.fn(async () =>
@@ -33,11 +34,9 @@ describe('[COMP:api/doc-model-gateway] DocGateway', () => {
       expect(gw).toBeDefined()
       await gw!.applyOps({ userId: 'u1', pageId: 'p1', ops: OPS })
       const [url] = fetchImpl.mock.calls[0] as unknown as [string]
-      // REBRAND-CUTOVER: flips to doc-sync.usebrian.ai with the doc-gateway default
-      expect(url).toBe('https://doc-sync.sidan.ai/internal/apply')
+      expect(url).toBe(expectedUrl)
     } finally {
       vi.unstubAllEnvs()
-      if (prevUrl !== undefined) process.env.DOC_SYNC_URL = prevUrl
     }
   })
 

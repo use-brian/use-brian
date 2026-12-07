@@ -318,6 +318,7 @@ export async function registerChannels(scope: ChannelsScope) {
     // Inbound webhooks — self-authenticating (per-integration secrets), so no
     // JWT guard. All gated on the integration store (CHANNEL_CREDENTIAL_KEY).
     if (integrationStore) {
+      const uploadUrl = env.AUTHED_APP_URL ?? env.APP_URL
       app.use('/webhook/telegram', telegramByoRoutes({
         archiveMedia: chatArchiveLiveMedia,
         questionStore: channelQuestionStore,
@@ -325,7 +326,7 @@ export async function registerChannels(scope: ChannelsScope) {
         decisionRuntime,
         provider, configuredProviders, resolveWorkspaceCustomLlm, createTurnConnectorAudit, publishSessionEvent, systemPrompt: LAYER_1_SYSTEM_PROMPT, tools: allTools, capabilityStore,
         memoryStore, usageStore, checkCreditBudget: ports.checkCreditBudget,
-        appUrl: env.APP_URL, apiUrl: env.API_URL, integrationStore,
+        appUrl: env.APP_URL, uploadUrl, apiUrl: env.API_URL, integrationStore,
         linkedAccountStore, ownerPairing: {
           enabled: true,
           standaloneOnboarding: isOssEdition(),
@@ -343,6 +344,7 @@ export async function registerChannels(scope: ChannelsScope) {
         artifactPromoter, fileStore,
       }))
       app.use('/webhook/slack', slackRoutes({
+        appUrl: uploadUrl,
         backgroundModel,
         decisionRuntime,
         ingestChannelMediaRef: channelHosts.slackIngestChannelMediaRef,
@@ -390,7 +392,8 @@ export async function registerChannels(scope: ChannelsScope) {
       }))
       if (env.DISCORD_CONNECTOR_SECRET) {
         app.use('/internal/discord', discordRoutes({
-        backgroundModel,
+          appUrl: uploadUrl,
+          backgroundModel,
           decisionRuntime,
           ingestChannelMediaRef: channelHosts.discordIngestChannelMediaRef,
           artifactPromoter,

@@ -2,7 +2,6 @@ import { claimChannelEvent } from '../db/channel-event-dedup.js'
 import { dispatchIncomingMessageEvent } from '../message-events.js'
 import { roomInteractionScope, channelConfirmations, confirmationMessage, type ChannelInteractionScope } from './channel-interactions.js'
 import { isWorkspaceAdmin, postPassiveChannelMessage, resolveRoomBinding } from '../channel-room/room.js'
-// REBRAND-CUTOVER: this file contains sidan.ai runtime values that must flip to usebrian.ai when DNS + Vercel domains + OAuth consoles + webhooks are cut over. Grep REBRAND-CUTOVER.
 /**
  * Slack webhook route — per-channel BYO credentials.
  *
@@ -133,6 +132,7 @@ export type SlackWebhookIngestor = {
 }
 
 type SlackRouteOptions = {
+  appUrl?: string
   /** Servable background-lane model, resolved at boot; forwarded to the
    * channel pipeline so its background calls work without a Google key. */
   backgroundModel?: string
@@ -765,7 +765,7 @@ export function slackRoutes(options: SlackRouteOptions): Router {
     if (channelConfirmations.handleStop(interactionScope, incoming.text)) return
 
     // 5a-link. Link-code claim — a 6-char alphanumeric code in a Slack
-    //          message binds this Slack user to the sidan web user that
+    //          message binds this Slack user to the Use Brian user that
     //          generated the code. Merges sessions/memories. See
     //          docs/architecture/platform/identity-healing.md.
     if (
@@ -1232,6 +1232,7 @@ async function dispatchSlackReactionFeedback(params: {
 // ── Per-message handler (mirrors the Telegram route) ──────────
 
 type ProcessMessageParams = {
+  appUrl?: string
   /** Servable background-lane model, threaded from the route options. */
   backgroundModel?: string
   decisionRuntime?: import('@use-brian/core/decisions/hydra.js').DecisionExecutionPort
@@ -1659,7 +1660,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
           await adapter.sendMessage(
             incoming.channelId,
             {
-              text: buildOversizeDocReply('https://app.sidan.ai', result.limitMb ?? 25, result.sizeMb ?? 0),
+              text: buildOversizeDocReply(params.appUrl, result.limitMb ?? 25, result.sizeMb ?? 0),
               format: 'markdown',
             },
             threadOpts,
@@ -1906,7 +1907,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     channelIntegrationStore: params.integrationStore,
     sessionChannelId: params.sessionChannelId,
     realtimeThreadTarget: params.realtimeThreadTarget,
-    actorChannelId: incoming.userId, // Slack user id (e.g. U0123) → X-Sidanclaw-Actor-Id
+    actorChannelId: incoming.userId, // Slack user id (e.g. U0123) → X-UseBrian-Actor-Id
     messageText: incoming.text,
     userContentBlocks,
     providerVisibleContext,

@@ -1133,6 +1133,8 @@ describe('[COMP:api/telegram-byo-route] recording intake', () => {
           integrationStore: makeIntegrationStore({ requireMention: false }) as never,
           capabilityStore: {} as never,
           apiUrl: 'http://test',
+          appUrl: 'https://portal.example',
+          uploadUrl: 'https://workspace.example',
           recordingIngest: recordingIngest as never,
           ingestChannelMediaRef,
           questionStore: admissionOptions?.questionStore,
@@ -1211,6 +1213,15 @@ describe('[COMP:api/telegram-byo-route] recording intake', () => {
     expect(recording.run).not.toHaveBeenCalled()
     expect(ingest).not.toHaveBeenCalled()
     expect(pipelineCalls).toHaveLength(0)
+  })
+
+  it('directs an oversized document to this installation’s authenticated web app', async () => {
+    const recording = { surchargeCredits: vi.fn(), run: vi.fn() }
+    const ingest = vi.fn(async () => ({
+      status: 'rejected' as const, reason: 'doc_too_large' as const, limitMb: 25, sizeMb: 30,
+    }))
+    await runAudioIntake(recording, 'Please file this', 'document', ingest)
+    expect(adapterSendCalls.some(call => call.text?.includes('Upload it at https://workspace.example'))).toBe(true)
   })
 
   it('keeps ordinary document captions on the media intake path', async () => {
