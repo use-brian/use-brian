@@ -149,7 +149,7 @@ describe("[COMP:app-web/channel-delivery-audiences] Delivery audience", () => {
   it("saves a topic input level independently of its reply limit and keeps sibling policies", async () => {
     const sibling = { ...first, inputClearance: "public" as const };
     await render(channel([sibling, second])); await add(); await fill("channelId", "-100333:topic:7");
-    expect(host.querySelector("form")?.textContent).toContain(copy.inheritReply);
+    expect(host.querySelector("form")?.textContent).toContain(copy.automaticInput);
     await select(1, en.studioPage.channels.clearance.confidential);
     await select(2, en.studioPage.channels.clearance.internal);
     await click(copy.save);
@@ -164,7 +164,7 @@ describe("[COMP:app-web/channel-delivery-audiences] Delivery audience", () => {
     expect(host.querySelector('[aria-invalid="true"]')?.textContent).toContain(en.studioPage.channels.clearance.internal);
     expect(host.textContent).toContain(copy.inputOverLimit);
     expect(confirmDialog).not.toHaveBeenCalled();
-    await select(2, copy.inheritReply); await click(copy.save);
+    await select(2, copy.automaticInput); await click(copy.save);
     expectWrite([{ ...input(group), clearance: "public", inputClearance: null }]);
   });
   it("shows both group levels to a member and limits the input control to Telegram groups", async () => {

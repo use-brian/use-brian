@@ -31,7 +31,8 @@ export async function assertChannelConversationCurrent(db: Client, sessionId: st
   [sessionId,expected.identity,expected.generation])
   if(!result.rows.length)throw new Error('provider_context_unavailable')
   if (inputClassification) {
-    const current = await resolveGroupAudienceSystem({ ...result.rows[0]!, channelType: 'telegram' }, db, { lockApproval: true })
+    const current = await resolveGroupAudienceSystem({ ...result.rows[0]!, channelType: 'telegram',
+      channelIntegrationId: expected.identity.integrationId }, db, { lockApproval: true })
     if (!telegramInputClassificationCurrent(inputClassification, current)) throw new Error('provider_context_unavailable')
   }
   await db.query("SELECT set_config('app.provider_conversation_context_check',$1,true)",[previous??''])

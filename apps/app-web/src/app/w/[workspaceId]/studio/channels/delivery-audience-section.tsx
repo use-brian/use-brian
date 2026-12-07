@@ -287,8 +287,8 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
           if (value !== null) setDraft({ ...draft, inputClearance: value });
         }}>
           <SelectTrigger aria-labelledby={`${id}-input-clearance`} aria-describedby={`${id}-input-hint`} aria-invalid={invalidInput}
-            className="w-full"><SelectValue>{inputClearance ? t.studioPage.channels.clearance[inputClearance] : copy.inheritReply}</SelectValue></SelectTrigger>
-          <SelectContent><SelectItem value="inherit">{copy.inheritReply}</SelectItem>
+            className="w-full"><SelectValue>{inputClearance ? t.studioPage.channels.clearance[inputClearance] : copy.automaticInput}</SelectValue></SelectTrigger>
+          <SelectContent><SelectItem value="inherit">{copy.automaticInput}</SelectItem>
             {clearanceLevels.map((value, index) => <SelectItem key={value} value={value} disabled={index > clearanceLevels.indexOf(draft.clearance)}>{t.studioPage.channels.clearance[value]}</SelectItem>)}
           </SelectContent>
         </Select>
@@ -371,7 +371,7 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
           </div>
           {groupPolicy && <dl className="grid gap-2 text-sm sm:grid-cols-2">
             <div><dt className="text-muted-foreground">{copy.replyClearance}</dt><dd>{t.studioPage.channels.clearance[binding.clearance]}</dd></div>
-            <div><dt className="text-muted-foreground">{copy.inputClearance}</dt><dd>{binding.inputClearance ? t.studioPage.channels.clearance[binding.inputClearance] : copy.inheritReply}</dd></div>
+            <div><dt className="text-muted-foreground">{copy.inputClearance}</dt><dd>{binding.inputClearance ? t.studioPage.channels.clearance[binding.inputClearance] : copy.automaticInput}</dd></div>
           </dl>}
           <p className="text-sm text-muted-foreground">{expired ? copy.expiredHelp : binding.audienceType === "individual" ? copy.individualHelp : binding.companyWide ? copy.connectedAvailable : copy.searchAvailable}</p>
           {canManage && <div className="flex flex-wrap gap-2">

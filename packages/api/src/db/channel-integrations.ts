@@ -229,12 +229,17 @@ export type SeenChat = {
   lastSeenAt: string
 }
 
+/** Read-only metadata projected by the system query, never accepted from configuration. */
+export const recoveredTelegramInputAt = Symbol('recoveredTelegramInputAt')
+type GroupInputOrigin = { assistantId: string; channelIntegrationId?: string }
+
 /** Server-approved output audience for one exact provider conversation. */
 export type DeliveryAudienceBinding = {
   version: 1
   channelId: string
   audienceType: 'individual' | 'group'
   clearance: Sensitivity
+  [recoveredTelegramInputAt]?: number
   /** Optional classification for newly received Telegram group text. */
   inputClearance?: Sensitivity
   compartments: string[]
@@ -512,7 +517,7 @@ export type ChannelIntegrationStore = {
   ): Promise<ChannelIntegrationWithCredentials | null>
 
   /** Current approvals for one shared provider audience, across active bot installations. */
-  getGroupAudienceBindingsSystem?(workspaceId: string, channelType: string, channelId: string): Promise<DeliveryAudienceBinding[]>
+  getGroupAudienceBindingsSystem?(workspaceId: string, channelType: string, channelId: string, origin?: GroupInputOrigin): Promise<DeliveryAudienceBinding[]>
 
   /** List integrations for a workspace's channels, RLS-gated via `channels`. */
   listForWorkspace(
@@ -706,10 +711,27 @@ export function pinTrustedTelegramUsernameInConfig(
 
 /** No credentials are read: a provider group has one audience across its bots. */
 export async function getGroupAudienceBindingsSystem(
-  workspaceId: string, channelType: string, channelId: string,
+  workspaceId: string, channelType: string, channelId: string, origin?: GroupInputOrigin,
   execute: typeof query = query,
 ): Promise<DeliveryAudienceBinding[]> {
   const parent = parseTopicChannelId(providerChannelIdFromSession(channelType,channelId)).chatId
+  if (channelType === 'telegram' && origin?.channelIntegrationId) {
+    const result = await execute<{ binding: DeliveryAudienceBinding; activatedAt: Date | null }>(
+      `WITH audience AS MATERIALIZED (SELECT public.telegram_group_input_approval_set($1,$2,$3) AS approvals)
+       SELECT item->3 AS binding, recovered.activated_at AS "activatedAt" FROM audience
+       CROSS JOIN LATERAL jsonb_array_elements(audience.approvals) item
+       LEFT JOIN public.telegram_group_input_continuity recovered ON recovered.workspace_id=$1
+         AND recovered.conversation_id=$2 AND recovered.assistant_id=$4 AND recovered.integration_id=$5
+         AND recovered.approvals=audience.approvals AND recovered.route_id=(
+           SELECT ca.id FROM channel_assistants ca JOIN channel_integrations ci ON ci.channel_id=ca.channel_id
+           JOIN channels c ON c.id=ca.channel_id AND c.channel_type='telegram' AND c.status='active' AND 'chat'=ANY(c.enabled_capabilities)
+           WHERE ci.id=recovered.integration_id AND (ca.external_surface_id IN ($2,$3) OR ca.external_surface_id IS NULL)
+           ORDER BY CASE WHEN ca.external_surface_id=$2 THEN 1 WHEN ca.external_surface_id=$3 THEN 2 ELSE 3 END LIMIT 1)
+         AND EXISTS(SELECT 1 FROM channel_assistants ca WHERE ca.id=recovered.route_id AND ca.assistant_id=$4)`,
+      [workspaceId, channelId, parent, origin.assistantId, origin.channelIntegrationId])
+    return result.rows.map(({ binding, activatedAt }) => activatedAt
+      ? { ...binding, [recoveredTelegramInputAt]: activatedAt.getTime() } : binding)
+  }
   const result = await execute<{ binding: DeliveryAudienceBinding }>(
     `SELECT b AS binding FROM channel_integrations ci JOIN channels c ON c.id=ci.channel_id
        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(ci.config->'deliveryAudienceBindings','[]'::jsonb)) b
@@ -739,7 +761,7 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
            (connector_instance_id, identity_generation) = (
              SELECT CASE WHEN same_account THEN current.connector_instance_id END,
                     current.identity_generation + CASE
-                      WHEN $9 AND (same_account IS NOT TRUE OR current.status <> 'active') THEN 1 ELSE 0 END
+                      WHEN ($9 OR EXCLUDED.channel_type='telegram') AND (same_account IS NOT TRUE OR current.status <> 'active') THEN 1 ELSE 0 END
              FROM (SELECT CASE
                WHEN current.channel_type <> EXCLUDED.channel_type THEN false
                WHEN NOT $9 THEN true
@@ -757,6 +779,9 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
            credentials  = EXCLUDED.credentials,
            status       = 'active',
            updated_at   = now()
+         WHERE (current.channel_type <> 'telegram' AND EXCLUDED.channel_type <> 'telegram')
+            OR (current.channel_type = 'telegram' AND EXCLUDED.channel_type = 'telegram'
+                AND current.bot_user_id = EXCLUDED.bot_user_id)
          RETURNING ${CI_PUBLIC_COLS}`,
         [
           params.channelId,
@@ -771,6 +796,7 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
           /^\d{5,15}$/.test(phoneDigits) ? phoneDigits : null,
         ],
       )
+      if (!result.rows.length) throw new Error('Telegram bot identity does not match this channel')
       // Invalidate channel_user_cache for every assistant routed via this
       // channel. Re-OAuth often changes the granted scope set (e.g. adding
       // users:read.email to Slack); without this, identity resolution keeps
@@ -1263,7 +1289,7 @@ export function createDbChannelIntegrationStore(key: Buffer): ChannelIntegration
              WHEN $4 AND status <> 'active' AND $3 = 'active' THEN 1 ELSE 0 END
          WHERE channel_id = $1 AND channel_type = $2
            AND ($5::uuid IS NULL OR (id = $5 AND identity_generation = $6::bigint))`,
-        [channelId, channelType, status, isChannelConnectorProvider(channelType), expected?.id ?? null, expected?.identityGeneration ?? null],
+        [channelId, channelType, status, isChannelConnectorProvider(channelType) || channelType === 'telegram', expected?.id ?? null, expected?.identityGeneration ?? null],
       )
       return (result.rowCount ?? 0) > 0
     },
