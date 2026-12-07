@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { matchedOidcWorkspaceIds, parseOidcEnrollmentConfig, parseStrictBoolean, validateOutpostAuthConfig } from '../outpost-auth-config.js'
+import { isOutpostEmailDomainAllowed, matchedOidcWorkspaceIds, parseOidcEnrollmentConfig, parseStrictBoolean, validateOutpostAuthConfig } from '../outpost-auth-config.js'
 
 const smtp = {
   SMTP_USER: 'mailer@example.com',
@@ -16,6 +16,30 @@ const oidc = {
 }
 
 describe('[COMP:app/outpost-auth] Outpost auth configuration', () => {
+  it('matches only complete mailboxes on exact configured domains', () => {
+    const domains = validateOutpostAuthConfig('outpost', 'production', {
+      ...smtp, OUTPOST_AUTH_ALLOWED_EMAIL_DOMAINS: 'Team.Example, bücher.example',
+    })?.allowedEmailDomains
+    expect([...domains!]).toEqual(['team.example', 'xn--bcher-kva.example'])
+    expect(isOutpostEmailDomainAllowed(domains, 'member+office@TEAM.EXAMPLE')).toBe(true)
+    expect(isOutpostEmailDomainAllowed(domains, 'member@bücher.example')).toBe(true)
+    for (const mailbox of [undefined, 'team.example', 'a@sub.team.example', 'a@team.example.other',
+      'a@team.example/path', 'a@team.example:443', 'a@team.example#x', 'a@%74eam.example',
+      'a@team.example@team.example', 'bad,other@team.example', 'a..b@team.example']) {
+      expect(isOutpostEmailDomainAllowed(domains, mailbox)).toBe(false)
+    }
+    expect(isOutpostEmailDomainAllowed(undefined, undefined)).toBe(true)
+  })
+
+  it('rejects invalid or empty domain settings before starting Outpost', () => {
+    for (const value of ['', ' ', 'team.example,', '*.team.example', '@team.example', 'team.example/path', 'team.example:443']) {
+      expect(() => validateOutpostAuthConfig('outpost', 'production', {
+        ...smtp, OUTPOST_AUTH_ALLOWED_EMAIL_DOMAINS: value,
+      })).toThrow(/OUTPOST_AUTH_ALLOWED_EMAIL_DOMAINS/)
+    }
+    expect(validateOutpostAuthConfig('hosted', 'production', { OUTPOST_AUTH_ALLOWED_EMAIL_DOMAINS: '' })).toBeUndefined()
+  })
+
   it('requires explicit paired owner adoption configuration in email-only Outpost', () => {
     const adoption = { OUTPOST_LOCAL_OWNER_USER_ID: '10000000-0000-4000-a000-000000000001', OUTPOST_LOCAL_OWNER_EMAIL: ' Owner@Example.com ' }
     expect(validateOutpostAuthConfig('outpost', 'production', { ...smtp, ...adoption })?.localOwner)

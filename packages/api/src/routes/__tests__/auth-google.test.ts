@@ -79,10 +79,10 @@ function stubTokeninfo(payload: Record<string, unknown>) {
   )
 }
 
-function makeApp() {
+function makeApp(allowedEmailDomains?: ReadonlySet<string>, googleClientId?: string) {
   const app = express()
   app.use(express.json())
-  app.use('/auth', authRoutes(JWT_SECRET, undefined, undefined, undefined, undefined, undefined, undefined, sessions))
+  app.use('/auth', authRoutes(JWT_SECRET, googleClientId, undefined, undefined, undefined, undefined, undefined, sessions, undefined, allowedEmailDomains))
   return app
 }
 
@@ -96,6 +96,20 @@ beforeEach(() => {
 })
 
 describe('[COMP:api/auth] POST /auth/google account resolution', () => {
+  it('requires a configured client and a verified allowed mailbox when Outpost restricts domains', async () => {
+    const domains = new Set(['example.com'])
+    const signIn = (client?: string) => request(makeApp(domains, client)).post('/auth/google').send({ idToken: 'tok' })
+    expect((await signIn()).status).toBe(404)
+    for (const claims of [{ email: 'member@other.example', email_verified: true }, { email: 'member@example.com', email_verified: false }]) {
+      stubTokeninfo({ sub: 'member-sub', aud: 'client-id', ...claims })
+      expect((await signIn('client-id')).status).toBe(403)
+    }
+    expect(findUserByEmail).not.toHaveBeenCalled()
+    stubTokeninfo({ sub: 'member-sub', aud: 'client-id', email: 'member@example.com', email_verified: true })
+    findUserByEmail.mockResolvedValue(makeUser({ email: 'member@example.com' }))
+    expect((await signIn('client-id')).status).toBe(200)
+  })
+
   it('signs an existing email-provider user into the same row (alternate method, no provider switch)', async () => {
     stubTokeninfo({
       sub: 'google-sub-1',

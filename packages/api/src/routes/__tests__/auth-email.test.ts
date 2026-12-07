@@ -80,6 +80,7 @@ function makeApp(
     linkedAccountStore?: LinkedAccountStore
     notifyTelegramLinked?: NotifyTelegramLinked
   },
+  allowedEmailDomains?: ReadonlySet<string>,
 ) {
   const app = express()
   app.use(express.json())
@@ -94,10 +95,46 @@ function makeApp(
       undefined,
       undefined,
       sessions,
+      undefined,
+      allowedEmailDomains,
     ),
   )
   return app
 }
+
+describe('[COMP:app/outpost-auth] email domain restriction', () => {
+  it('enforces the domain at delivery and at both redemptions during application onboarding', async () => {
+    const onboarding = await import('../../application-platform/onboarding.js')
+    const spy = vi.spyOn(onboarding, 'applicationOnboardingFromNextPath').mockResolvedValue('application')
+    try {
+      const email = 'user@other.example'
+      const smtp = makeSmtp()
+      const create = vi.fn(makeStore().create)
+      const store = makeStore({ create, consumeByToken: async () => ({ email, nextPath: null, locale: 'en' }),
+        consumeByCode: async () => ({ status: 'ok', email, nextPath: null, locale: 'en' }) })
+      const app = makeApp({ magicLinkStore: store, smtpClient: smtp.client, appUrl: 'https://auth.example',
+        canSignInEmail: async () => true }, undefined, new Set(['team.example']))
+      expect((await request(app).post('/auth/email/request-link').send({ email })).body).toEqual({ ok: true })
+      expect(create).not.toHaveBeenCalled()
+      expect(smtp.sent).toHaveLength(0)
+      expect((await request(app).post('/auth/email/verify').send({ token: 'valid' })).status).toBe(403)
+      expect((await request(app).post('/auth/email/verify-code').send({ email, code: '123456' })).status).toBe(403)
+      expect(findUserByEmailMock).not.toHaveBeenCalled()
+      expect(findOrCreateUserMock).not.toHaveBeenCalled()
+    } finally { spy.mockRestore() }
+  })
+
+  it('preserves invitation checks for requests inside an allowed domain', async () => {
+    const smtp = makeSmtp()
+    const canSignInEmail = vi.fn(async (email: string) => email === 'invited@team.example')
+    const app = makeApp({ magicLinkStore: makeStore(), smtpClient: smtp.client, appUrl: 'https://auth.example',
+      canSignInEmail }, undefined, new Set(['team.example']))
+    for (const email of ['unknown@team.example', 'invited@team.example']) {
+      expect((await request(app).post('/auth/email/request-link').send({ email })).body).toEqual({ ok: true })
+    }
+    expect(smtp.sent.map((mail) => mail.to)).toEqual(['invited@team.example'])
+  })
+})
 
 function stubLinkedAccountStore(overrides?: Partial<LinkedAccountStore>): LinkedAccountStore {
   return {

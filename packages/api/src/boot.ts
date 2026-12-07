@@ -209,6 +209,7 @@ export interface OpenApiEnv {
   CAMPAIGN_DKIM_PRIVATE_KEY?: string
   /** Dedicated Outpost auth portal; falls back to APP_URL in other profiles. */
   AUTH_PORTAL_URL?: string
+  OUTPOST_AUTH_ALLOWED_EMAIL_DOMAINS?: string
   OUTPOST_AUTH_EMAIL_ENABLED?: boolean
   OUTPOST_LOCAL_OWNER_USER_ID?: string
   OUTPOST_LOCAL_OWNER_EMAIL?: string

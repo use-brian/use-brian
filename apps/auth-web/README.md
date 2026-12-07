@@ -62,6 +62,12 @@ OUTPOST_OIDC_WORKSPACE_MAPPINGS=
 OUTPOST_AUTH_BRIDGE_SECRET=<at-least-32-random-characters>
 ```
 
+To restrict sign-in to specific mailbox domains, set
+`OUTPOST_AUTH_ALLOWED_EMAIL_DOMAINS=example.org,example.net` on the API.
+The list matches exact domains. Add each permitted subdomain separately.
+The API checks the domain before sending sign-in mail and again when issuing
+a session. Configure the mail relay to deliver from `EMAIL_FROM_ADDRESS`.
+
 Set `OUTPOST_OIDC_SUBJECT_IDENTITY_ENABLED=true` only when the provider may
 omit email and its stable `(issuer, sub)` identity should be allowed to create
 an account without email-based bootstrap or invitation admission.

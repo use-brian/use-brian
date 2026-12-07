@@ -12,7 +12,7 @@ import { isMobileClient, isS256Challenge, type MobileAuthStore } from '../db/mob
 import type { DesktopAuthStore } from '../db/desktop-auth-store.js'
 import type { SmtpClient } from '../email/smtp-client.js'
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { matchedOidcWorkspaceIds, type OidcEnrollmentConfig } from '../auth/outpost-auth-config.js'
+import { isOutpostEmailDomainAllowed, matchedOidcWorkspaceIds, type OidcEnrollmentConfig } from '../auth/outpost-auth-config.js'
 import {
   authSessionClientInfo,
   authSessionStore,
@@ -89,6 +89,7 @@ export function authRoutes(
   oidcAuth?: OidcAuthDeps,
   sessions: AuthSessionStore = authSessionStore,
   mobileAuthStore?: MobileAuthStore,
+  allowedEmailDomains?: ReadonlySet<string>,
 ): Router {
   const router = Router()
 
@@ -104,6 +105,10 @@ export function authRoutes(
    *   3. We bind Telegram → user via linkedAccountStore.upsert + mergeShadowUser.
    */
   router.post('/google', async (req, res) => {
+    if (allowedEmailDomains && !googleClientId) {
+      res.status(404).json({ error: 'google_signin_unavailable' })
+      return
+    }
     const { idToken, tgLinkToken, timezone: bodyTimezone, applicationRequest } = req.body as {
       idToken?: string
       tgLinkToken?: string
@@ -166,6 +171,10 @@ export function authRoutes(
       // findOrCreateUser, whose INSERT hits idx_users_email (the 2026-07-17
       // duplicate-key 500 behind login's `auth_failed`).
       const emailVerified = String(googleData.email_verified) === 'true'
+      if (!isOutpostEmailDomainAllowed(allowedEmailDomains, emailVerified ? googleData.email : undefined)) {
+        res.status(403).json({ error: 'email_enrollment_required' })
+        return
+      }
       if (applicationOnly && !emailVerified) { res.status(401).json({ error: 'google_email_unverified' }); return }
       let user: User
       let isNew = false
@@ -293,6 +302,10 @@ export function authRoutes(
     }
     if (identity.email && !identity.emailVerified) {
       res.status(401).json({ error: 'oidc_email_unverified' })
+      return
+    }
+    if (!isOutpostEmailDomainAllowed(allowedEmailDomains, identity.email)) {
+      res.status(403).json({ error: 'email_enrollment_required' })
       return
     }
     if (!identity.email && !oidcAuth.config.subjectIdentityEnabled) {
@@ -454,7 +467,7 @@ export function authRoutes(
     }
 
     const emailRaw = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
-    if (!isValidEmail(emailRaw)) {
+    if (!isValidEmail(emailRaw) || !isOutpostEmailDomainAllowed(allowedEmailDomains, emailRaw)) {
       await ok200()
       return
     }
@@ -569,7 +582,8 @@ export function authRoutes(
     }
     const onboarding = await applicationOnboardingFromNextPath(consumed.nextPath, jwtSecret)
     if (onboarding === 'invalid') { res.status(400).json({ error: 'application_signin_unavailable' }); return }
-    if (onboarding !== 'application' && emailAuth.canSignInEmail && !(await emailAuth.canSignInEmail(consumed.email))) {
+    if (!isOutpostEmailDomainAllowed(allowedEmailDomains, consumed.email) ||
+        (onboarding !== 'application' && emailAuth.canSignInEmail && !(await emailAuth.canSignInEmail(consumed.email)))) {
       res.status(403).json({ error: 'email_enrollment_required' })
       return
     }
@@ -641,7 +655,8 @@ export function authRoutes(
     }
     const onboarding = await applicationOnboardingFromNextPath(result.nextPath, jwtSecret)
     if (onboarding === 'invalid') { res.status(400).json({ error: 'application_signin_unavailable' }); return }
-    if (onboarding !== 'application' && emailAuth.canSignInEmail && !(await emailAuth.canSignInEmail(result.email))) {
+    if (!isOutpostEmailDomainAllowed(allowedEmailDomains, result.email) ||
+        (onboarding !== 'application' && emailAuth.canSignInEmail && !(await emailAuth.canSignInEmail(result.email)))) {
       res.status(403).json({ error: 'email_enrollment_required' })
       return
     }
