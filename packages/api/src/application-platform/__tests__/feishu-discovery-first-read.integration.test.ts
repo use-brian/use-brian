@@ -4,6 +4,7 @@ import type { ContentBlock, LLMProvider, StreamChunk } from '@use-brian/agent-ru
 import { getAppPool, getPool } from '../../db/client.js'
 import { initializeConversationVisibility } from '../../db/conversation-visibility.js'
 import { findAssistantById } from '../../db/users.js'
+import { createDbLinkedAccountStore } from '../../db/linked-accounts.js'
 import { createDbMemoryStore } from '../../db/memory-store.js'
 import { createDbCapabilityStore } from '../../db/capability-store.js'
 import { createDbAssistantConnectorStore } from '../../db/assistant-connector-store.js'
@@ -23,13 +24,15 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
   beforeAll(async () => { await initializeConversationVisibility() })
   afterAll(async () => { await getAppPool().end(); await getPool().end() })
 
-  it.each(['current', 'withdrawn'] as const)('requires the current connector binding through first discovery (%s)', async grant => {
+  const scenarios = ['current', 'selected connector disabled', 'unrelated connector disabled', 'recipient unlinked', 'roster unavailable'] as const
+  it.each(scenarios)('uses the selected source and requires the original recipient (%s)', async scenario => {
     const fixture = await persistentContextFixture('internal')
     const key = randomBytes(32)
     const url = 'https://archive.example.invalid/mcp'
     const label = 'Exhibit Archive'
     const operation = 'listExhibits'
     const answer = 'The archive lists 17 exhibits.'
+    const unavailable = 'I could not read the exhibit archive.'
     const usage = { inputTokens: 2, outputTokens: 2 }
     const offeredCalls: string[] = []
     const delivered: string[] = []
@@ -71,6 +74,13 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         [sender, fixture.assistantId])
 
       const instances = createConnectorInstanceStore(key)
+      const listWorkspaceConnectors = vi.spyOn(instances, 'listByWorkspaceSystem')
+      const fullCatalogReads = () => listWorkspaceConnectors.mock.calls.filter(([, providers]) => providers === undefined).length
+      const accounts = createDbLinkedAccountStore()
+      const capabilities = createDbCapabilityStore()
+      const listActive = vi.spyOn(capabilities, 'listActive')
+      const rosterUnavailable = scenario === 'roster unavailable'
+      if (rosterUnavailable) listActive.mockRejectedValueOnce(new Error('Assistant capability store offline'))
       const switches = createDbAssistantConnectorStore()
       // This installation's shared factory can admit a legacy workspace
       // connector with no protected source profile. Use the actual factory
@@ -80,6 +90,10 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
       const archive = await instances.createWorkspaceInstance({
         workspaceId: fixture.workspaceId, provider: 'exhibit-archive', label, createdBy: fixture.ownerId,
         connected: true, custom: true, url, credentials: { type: 'none' },
+      })
+      const otherArchive = scenario === 'unrelated connector disabled' && await instances.createWorkspaceInstance({
+        workspaceId: fixture.workspaceId, provider: 'poster-library', label: 'Poster Library', createdBy: fixture.ownerId,
+        connected: true, custom: true, url: 'https://posters.example.invalid/mcp', credentials: { type: 'none' },
       })
       const search = 'connector:' + archive.id + ' list exhibits'
       const providerText = (text: string): StreamChunk[] => [
@@ -112,30 +126,55 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
             switch (offeredCalls.at(-1)) {
               case undefined:
                 expect(messages).toHaveLength(1)
+                expect(listActive).toHaveBeenCalledOnce()
+                if (rosterUnavailable) {
+                  yield* invoke('loadAvailableTools', { query: search })
+                  return
+                }
+                expect(fullCatalogReads()).toBe(1)
                 expect(offeredTools).toContain('discoverAvailableTools')
                 yield* invoke('discoverAvailableTools', { query: search })
                 return
               case 'discoverAvailableTools':
                 expect(result?.content).toContain('connector_discovery_required')
                 expect(discover).not.toHaveBeenCalled()
-                if (grant === 'withdrawn') {
-                  await switches.setEnabled(fixture.assistantId, connectorInstanceGovernanceId(archive.provider, archive.id), false)
-                  yield* providerText('A stale result must not reach Feishu.')
-                } else {
-                  expect(offeredTools).toContain('loadAvailableTools')
-                  yield* invoke('loadAvailableTools', { query: search })
-                }
+                expect(offeredTools).toContain('loadAvailableTools')
+                yield* invoke('loadAvailableTools', { query: search })
                 return
               case 'loadAvailableTools': {
+                if (rosterUnavailable) {
+                  expect(result?.content).toContain('could not be prepared')
+                  expect(offeredTools).not.toContain('mcp_call')
+                  yield* invoke('readChatHistory', {})
+                  return
+                }
                 expect(offeredTools).toContain('mcp_call')
                 const route = result?.content.match(/Use mcp_call with server="([^"]+)", tool="(listExhibits)"/)
                 expect(route?.[1]).toBe('connector:' + archive.id)
+                const disabled = scenario === 'selected connector disabled' ? archive : otherArchive
+                if (disabled) {
+                  await switches.setEnabled(fixture.assistantId, connectorInstanceGovernanceId(disabled.provider, disabled.id), false)
+                }
                 yield* invoke('mcp_call', { server: route![1], tool: route![2], args: {} })
                 return
               }
+              case 'readChatHistory':
+                expect(result?.isError).not.toBe(true)
+                expect(result?.content).toContain('permitted conversation context')
+                expect(offeredTools).not.toContain('mcp_call')
+                yield* providerText(unavailable)
+                return
               case 'mcp_call':
+                if (scenario === 'selected connector disabled') {
+                  expect(result?.isError).toBe(true)
+                  yield* providerText(unavailable)
+                  return
+                }
                 expect(result?.isError).not.toBe(true)
                 expect(result?.content).toContain('17')
+                if (scenario === 'recipient unlinked') {
+                  expect(await accounts.deleteForUser(fixture.ownerId, link.id)).toBe(true)
+                }
                 yield* providerText(answer)
                 return
               default:
@@ -151,10 +190,13 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         channelType: 'feishu', channelId: chat, sessionChannelId: threadChannelId, isGroupChat: false,
         senderUserId: fixture.ownerId, senderLinkedIdentity: true, actorChannelId: sender, channelIntegrationId: integration,
         linkedFeishuAccountId: link.id, linkedFeishuAccountGeneration: link.generation, linkedFeishuAccountAssistantId: fixture.assistantId,
-        credentialCurrent: async () => true, incomingChannelMessageId: root,
+        credentialCurrent: async () => {
+          const current = await accounts.findByProvider('feishu', sender)
+          return current?.id === link.id && current?.linkedAtGeneration === link.generation
+        }, incomingChannelMessageId: root,
         messageText: prompt, userContentBlocks: [{ type: 'text', text: prompt }], abortController: new AbortController(),
         provider, modelAlias: 'max', systemPrompt: 'Fictional private channel.', tools: new Map(),
-        memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(), sessionRef: {},
+        memoryStore: createDbMemoryStore(), capabilityStore: capabilities, sessionRef: {},
         connectorStore: createDbConnectorStore(key), mcpSettingsStore: createDbMcpSettingsStore(), assistantConnectorStore: switches,
         connectorInstanceStore: instances, connectorGrantStore: createConnectorGrantStore(),
         hooks: {
@@ -174,24 +216,28 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         "SELECT published_reply AS reply,stopped FROM native_turn_completions WHERE session_id=$1 AND input_kind='session_message' AND input_ref=$2",
         [session.id, messages[0].id],
       )
-      const expectedTools = grant === 'current' ? ['discoverAvailableTools', 'loadAvailableTools', 'mcp_call'] : ['discoverAvailableTools']
-      expect(notices.map(error => error.name)).toEqual(grant === 'current' ? [] : ['AuthorityChangedError'])
+      const expectedTools = rosterUnavailable ? ['loadAvailableTools', 'readChatHistory'] : ['discoverAvailableTools', 'loadAvailableTools', 'mcp_call']
       expect(offeredCalls).toEqual(expectedTools)
+      expect(discover).toHaveBeenCalledTimes(rosterUnavailable ? 0 : 1)
+      expect(call).toHaveBeenCalledTimes(rosterUnavailable || scenario === 'selected connector disabled' ? 0 : 1)
+      expect(listActive).toHaveBeenCalledOnce()
+      expect(fullCatalogReads()).toBe(rosterUnavailable ? 0 : 1)
       await vi.waitFor(async () => {
         const { rows } = await fixture.pool.query(
           `SELECT metadata->>'name' AS name, metadata->'hasResult' AS has_result, metadata->'isError' AS is_error
            FROM turn_events WHERE session_id=$1 AND kind='tool_call' ORDER BY step_ordinal`, [session.id],
         )
-        expect(rows).toEqual(expectedTools.map(name => ({ name, has_result: true, is_error: false })))
+        expect(rows).toEqual(expectedTools.map(name => ({
+          name, has_result: true, is_error: name === 'mcp_call' && scenario === 'selected connector disabled',
+        })))
       })
-      if (grant === 'current') {
-        expect(discover).toHaveBeenCalled()
-        expect(call).toHaveBeenCalledOnce()
-        expect(delivered).toEqual([answer])
+      if (scenario !== 'recipient unlinked') {
+        expect(notices).toEqual([])
+        expect(delivered).toEqual([rosterUnavailable || scenario === 'selected connector disabled' ? unavailable : answer])
         expect(messages.at(-1)).toMatchObject({ role: 'assistant', channel_message_id: 'om_fixture_reply' })
         expect(completions).toEqual([{ reply: true, stopped: false }])
       } else {
-        expect(call).not.toHaveBeenCalled()
+        expect(notices).toHaveLength(1)
         expect(delivered).toEqual([])
         expect(messages).toHaveLength(1)
         expect(completions).toEqual([])

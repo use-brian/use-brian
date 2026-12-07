@@ -241,7 +241,7 @@ export interface TurnAuthority extends ActivationAuthority {
   /** Digest of the pins held for one instance; part of the discovery cache key. */
   bindingCacheKey(instanceId: string | null | undefined): string
   /** Runtime-authority wrapper for one activated tool (identity without a runtime authority). */
-  wrapTool(tool: Tool, discoveryBindings?: readonly ConnectorContextBinding[]): Tool
+  wrapTool(tool: Tool, options?: { discoveryBindings?: readonly ConnectorContextBinding[]; preparedSearch?: boolean }): Tool
   /**
    * Wrap every tool in `tools` that is not identical to its `originalTools`
    * entry, keep routine-calendar adapters pointing at the wrapped tool, then
@@ -319,8 +319,8 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
       bindingsInvalid = true; throw new AuthorityChangedError(mayHaveExecuted)
     }
     try {
-      const grants = [...pinnedBindings.values()].some(binding => binding.grant)
-        ? await connectorGrantStore!.listForTargetSystem('workspace', assistantTeamId!) : []
+      const grantIds = [...pinnedBindings].flatMap(([key, binding]) => binding.grant ? [key.slice('grant:'.length)] : [])
+      const grants = grantIds.length ? await connectorGrantStore!.listForTargetSystem('workspace', assistantTeamId!, grantIds) : []
       await Promise.all([...pinnedBindings].map(async ([key, expected]) => {
         const current = await connectorInstanceStore!.getSystem(expected.instanceId)
         if (!current || instanceBindingFingerprint(current as unknown as Record<string, unknown>) !== expected.instance) throw new AuthorityChangedError(mayHaveExecuted)
@@ -391,11 +391,11 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
   // must still be the original invocation's actor/assistant/workspace (and,
   // with protected sources bound, the same execution context and
   // accumulator); pins are re-checked before the effect and after it.
-  function wrapTool(tool: Tool, discoveryBindings: readonly ConnectorContextBinding[] = []): Tool {
-    if (!runtimeAuthority) return tool
+  function wrapTool(tool: Tool, { discoveryBindings = [], preparedSearch = false }: { discoveryBindings?: readonly ConnectorContextBinding[]; preparedSearch?: boolean } = {}): Tool {
+    if (!runtimeAuthority && !executionContext) return tool
     const authority = runtimeAuthority
     const assertActor = (context: ToolContext, mayHaveExecuted = false) => {
-      if (protectedSources.size > 0 && (context.executionContext !== executionContext || context.scopeAccumulator !== scopeAccumulator)) {
+      if ((executionContext || protectedSources.size > 0) && (context.executionContext !== executionContext || context.scopeAccumulator !== scopeAccumulator)) {
         throw new AuthorityChangedError(mayHaveExecuted)
       }
       const canonical = context.executionContext?.security.access
@@ -404,10 +404,18 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
         throw new AuthorityChangedError(mayHaveExecuted)
       }
       if (runtimeActorId && (context.userId !== runtimeActorId || context.assistantId !== assistantId
-        || context.workspaceId !== assistantTeamId)) throw new AuthorityChangedError(mayHaveExecuted)
+        || (context.workspaceId ?? null) !== (assistantTeamId ?? null))) throw new AuthorityChangedError(mayHaveExecuted)
     }
     const invoke = <T>(context: ToolContext, operation: () => Promise<T>): Promise<T> => {
       assertActor(context)
+      if (preparedSearch && executionContext) {
+        context.abortSignal.throwIfAborted()
+        return operation().then(result => {
+          context.abortSignal.throwIfAborted()
+          assertActor(context)
+          return result
+        })
+      }
       const admitted = async () => {
         // Discovery can serve catalog metadata without activating a family.
         // Pin its original bindings at the effect, before returning that metadata.
@@ -419,9 +427,8 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
         assertActor(context, true)
         return result
       }
-      return context.executionContext
-        ? context.executionContext.security.authority.execute(() => authority.execute(admitted))
-        : authority.execute(admitted)
+      const run = () => authority ? authority.execute(admitted) : admitted()
+      return context.executionContext ? context.executionContext.security.authority.execute(run) : run()
     }
     const wrapped: Tool = { ...tool,
       execute: (input, context) => invoke(context, () => tool.execute(input, context)),

@@ -28,6 +28,8 @@ import { openAssistantTurn, type AssistantTurn } from '../kernel.js'
 import { initialCurrentTurnTools } from '../capabilities.js'
 import { CONNECTOR_PREPARATION_UNAVAILABLE } from '../../mcp/discovery-diagnostics.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
+import { DeliveryAudienceUnverifiedError } from '../../context-scope/delivery-authority.js'
+import { ContextVerificationUnavailableError } from '../../context-scope/delivery-failure.js'
 
 const identity = { workspace: '00000000-0000-4000-8000-000000000060', assistant: 'roster-assistant', user: 'roster-user', session: 'roster-session' }
 const provider = { name: 'unused', models: [], stream() { throw new Error('unused') } } as unknown as LLMProvider
@@ -167,11 +169,13 @@ describe('[COMP:api/turn-kernel] owner prepareCapabilities', () => {
     errors.mockRestore()
 
     // Authority loss is never degraded into a connector-less turn.
-    const h = await fixture(); h.bind('web')
-    const changed = new AuthorityChangedError()
-    mocks.surface.mockRejectedValueOnce(changed)
-    await expect(h.owner.prepareCapabilities({ profile: 'web', composition: { kind: 'route-params', params: {
-      scope: 'chat', connectorUserId: identity.user, assistant: { id: identity.assistant }, tools: new Map(), stores: routeStores } } })).rejects.toBe(changed)
+    for (const failure of [new AuthorityChangedError(), new DeliveryAudienceUnverifiedError(),
+      new ContextVerificationUnavailableError('pool_timeout', new Error('Fixture timeout'), 'pool_checkout')]) {
+      const h = await fixture(); h.bind('web')
+      mocks.surface.mockRejectedValueOnce(failure)
+      await expect(h.owner.prepareCapabilities({ profile: 'web', composition: { kind: 'route-params', params: {
+        scope: 'chat', connectorUserId: identity.user, assistant: { id: identity.assistant }, tools: new Map(), stores: routeStores } } })).rejects.toBe(failure)
+    }
   })
 
   it('lets a callee compose before binding, then checks its lane and pre-binds the mutated map', async () => {

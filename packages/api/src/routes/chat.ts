@@ -1,5 +1,5 @@
 import { admitCurrentAuthoredInput, readAttendedSessionHistory } from './attended-session-context.js'
-import type { RouteCapabilityParams, TurnCapabilityRequest } from '../turn/capabilities.js'
+import { unavailableConnectorCapabilities, type RouteCapabilityParams, type TurnCapabilityRequest } from '../turn/capabilities.js'
 import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
 import { readsNativePdf, type DiscoveredTurnFrame } from '../turn/prepare.js'
 import { routeAttendedTurn, type AttendedTurnRoute } from './attended-turn-routing.js'
@@ -5208,18 +5208,22 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           && classifySession(session).surface === 'chat')
         // The roster is prepared by the original turn owner through the M3
         // capability surface (`web` profile, catalog-only until a call).
-        const preparedConnectors = await turnTiming.time('connector_prepare', () => ownedTurn.prepareCapabilities(
-          createConnectorCapabilityRequest(connectorUserId, preparedConnectorTools, {
-            connectorActionAudit,
-            routineCalendarRead: Boolean(options.decisionRuntime) && routineNativeOutput && Boolean(nativeTranscriptAuthority)
-              && !researchMode && !(message && detectOperateSiteIntent(message)),
-          }),
-        ))
+        const request = createConnectorCapabilityRequest(connectorUserId, preparedConnectorTools, {
+          connectorActionAudit,
+          routineCalendarRead: Boolean(options.decisionRuntime) && routineNativeOutput && Boolean(nativeTranscriptAuthority)
+            && !researchMode && !(message && detectOperateSiteIntent(message)),
+        })
+        const preparedConnectors = await turnTiming.time('connector_prepare', () => ownedTurn.prepareCapabilities(request))
 
-        return { connectorActionAudit, connectorUserId, routineNativeOutput, preparedConnectorTools, preparedConnectors }
+        return { connectorActionAudit, connectorUserId, routineNativeOutput, preparedConnectorTools, preparedConnectors, initialReads: { ...request, prepared: preparedConnectors } }
       }
-      let connectorRoster: ReturnType<typeof prepareWebConnectors> | undefined
-      const webConnectorRoster = () => connectorRoster ??= prepareWebConnectors()
+      let connectorRoster: Promise<Awaited<ReturnType<typeof prepareWebConnectors>> | null> | undefined
+      const webConnectorRoster = () => connectorRoster ??= prepareWebConnectors().catch(error => {
+        if (programmatic || abortController.signal.aborted || isAuthorityChangedError(error)
+          || isDeliveryAudienceUnverifiedError(error) || isContextVerificationReadFailure(error)) throw error
+        console.error('[chat] turn capability preparation unavailable:', error)
+        return null
+      })
       const discoverWebContext = async (signal: AbortSignal) => {
         const { backgroundLlmRuntime, backgroundProvider, backgroundModel, backgroundUsageAttribution } = await getBackground()
         let operateSiteIntent = !researchMode && !!message && detectOperateSiteIntent(message)
@@ -5259,7 +5263,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           })
         }
 
-        const { connectorActionAudit, connectorUserId, routineNativeOutput, preparedConnectorTools, preparedConnectors } = await webConnectorRoster()
+        const roster = await webConnectorRoster()
+        const preparedConnectors = roster?.preparedConnectors ?? unavailableConnectorCapabilities()
+        const preparedConnectorTools = roster?.preparedConnectorTools ?? new Map<string, Tool>()
+        const routineNativeOutput = roster?.routineNativeOutput ?? false
 
         // One turn route accounts for the research, topic and split decisions.
         const recordRoutingUsage = (record: import('@use-brian/core/workers/turn-routing.js').TurnRoutingUsageRecord, userMessageId: string) => recordOverheadUsage({
@@ -6678,7 +6685,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // turn for certain assistants (e.g. a publishing app's outbound tools).
         // The injected impl does its own assistant-kind/appType + session
         // gating; the open route stays agnostic. Open default: unset.
-        if (options.injectExtraTools) {
+        if (options.injectExtraTools && roster) {
           try {
             await options.injectExtraTools({
               tools: allTools,
@@ -6696,7 +6703,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               },
               // Connector-action audit — built once above, shared with the MCP
               // inject (Gmail audit). See `connector-actions.md`.
-              connectorActionAudit,
+              connectorActionAudit: roster.connectorActionAudit,
               ...(feedTurnContext ? {feedDraft:{revision:feedTurnContext.reference.revision,wholePost:!feedTurnContext.reference.target||feedTurnContext.reference.target.kind==='post'}} : {}),
             })
           } catch (err) {
@@ -6974,7 +6981,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         }
 
         // Inject skills — budget-aware listing + useSkill tool
-        if (options.skillStore) {
+        if (options.skillStore && roster) {
           // Slash command (`/goal register …` as the whole message): the name is
           // a skill slug, threaded as an enforced slug so the skill's full
           // instructions become mandatory. Governance gates still apply inside
@@ -6989,7 +6996,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             skillStore: options.skillStore,
             executionContext, scopeAccumulator,
             authorizeSkillAudience: executionContext.security.access.sharedAudience ? readLegacyDeliveryAudience : undefined,
-            connectorUserId,
+            connectorUserId: roster.connectorUserId,
             assistantId: assistant.id,
             // §5.5 governance gate: the assistant's own clearance is the
             // use-time ceiling for which workspace skills are offered.
@@ -7609,6 +7616,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           ...(hasExplicitTarget ? [{ name: 'selected_target', content: 'The user selected a conversation or application item. Request its authorized context before responding about it.' }] : []),
           ...(researchMode ? [{name: 'research_mode', content: 'The user selected Research mode. Request conversation context to begin the research turn.'}] : []),
         ]
+        const canLoadConnectors = !programmatic && !hasExplicitTarget && !reuseGroupInput && !researchMode
+          && classifySession(session).surface === 'chat' && !!options.connectorStore && !!options.mcpSettingsStore
+        const attendedConnectors = !programmatic && !!options.connectorStore && !!options.mcpSettingsStore
+          ? await webConnectorRoster() : null
         const preparedRun = await ownedTurn.prepareRun({
           systemPrompt: initialPrompt,
           messages: [initialMessage],
@@ -7634,25 +7645,22 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           trustedContributions: initialContributions,
           loadAvailableTools: !programmatic && classifySession(session).surface === 'chat'
             && !!options.connectorStore && !!options.mcpSettingsStore,
-          loadToolRoster: !programmatic && !hasExplicitTarget && !reuseGroupInput && !researchMode
-            && classifySession(session).surface === 'chat' && options.connectorStore && options.mcpSettingsStore ? async () => {
-              const { preparedConnectorTools, preparedConnectors } = await webConnectorRoster()
+          loadToolRoster: canLoadConnectors ? async () => {
+              if (!attendedConnectors) return { tools: new Map<string, Tool>(), activeCapabilities, catalogIncomplete: true }
+              const { preparedConnectorTools, preparedConnectors } = attendedConnectors
               const tools = new Map([...preparedConnectorTools].filter(([name, tool]) => tool !== options.tools.get(name)))
-              return { tools, discoveryEvidence: preparedConnectors.discoveryEvidence, activeCapabilities,
-                currentCapabilities: () => options.capabilityStore.listActive(assistant.id), guidance: [preparedConnectors.knowledgeCapturePrompt,
+              return { tools, search: preparedConnectors.search, catalogIncomplete: preparedConnectors.catalogIncomplete, activeCapabilities,
+                guidance: [preparedConnectors.knowledgeCapturePrompt,
                 buildUnavailableCapabilitiesPrompt(preparedConnectors.unavailable, tools, preparedConnectors.searchableSources)].filter(Boolean).join('\n') }
             } : undefined,
-          initialMailboxCapabilities: !programmatic && options.connectorStore && options.mcpSettingsStore
-            ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
-            : undefined,
+          initialMailboxCapabilities: attendedConnectors ? async () => attendedConnectors.initialReads : undefined,
           initialKnowledgeCapabilities: !programmatic && !hasExplicitTarget && !reuseGroupInput && !researchMode
             && classifySession(session).surface === 'chat' && !executionContext.security.access.sharedAudience
             && executionContext.ownership.kind === 'workspace' && executionContext.identity.kind === 'attended'
             && executionContext.identity.principal.kind === 'workspace_member'
             && executionContext.identity.principal.authenticationKind === 'native_session'
             && options.knowledgeStore && options.connectorStore && options.mcpSettingsStore
-            ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
-            : undefined,
+            && attendedConnectors ? async () => attendedConnectors.initialReads : undefined,
           contextDiscovery: async signal => {
             discovered = await discoverWebContext(signal)
             return discovered.run

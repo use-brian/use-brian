@@ -403,6 +403,7 @@ export async function countRecentEmailInboxGuestRepliesSystem(
 export async function listAgentmailConnectorInstanceIdsForAssistantSystem(
   workspaceId: string,
   assistantId: string,
+  selectedInstanceId?: string,
 ): Promise<string[]> {
   const result = await query<{ connectorInstanceId: string }>(
     `SELECT ci.connector_instance_id AS "connectorInstanceId"
@@ -417,8 +418,9 @@ export async function listAgentmailConnectorInstanceIdsForAssistantSystem(
         AND c.channel_type = 'email'
         AND ca.assistant_id = $2
         AND ci.connector_instance_id IS NOT NULL
+        ${selectedInstanceId === undefined ? '' : 'AND ci.connector_instance_id = $3'}
       ORDER BY c.created_at ASC, ci.connector_instance_id ASC`,
-    [workspaceId, assistantId],
+    selectedInstanceId === undefined ? [workspaceId, assistantId] : [workspaceId, assistantId, selectedInstanceId],
   )
   return result.rows.map((row) => row.connectorInstanceId)
 }

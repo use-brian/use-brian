@@ -263,7 +263,7 @@ export async function rotateLiveMsGraphCredential(
 }
 
 export type ConnectorStore = {
-  list(userId: string): Promise<McpConnector[]>
+  list(userId: string, instanceId?: string): Promise<McpConnector[]>
 
   upsert(
     userId: string,
@@ -340,7 +340,7 @@ export function editableConnectorConfigSql(parameter: string, provider = 'provid
 
 export function createDbConnectorStore(encryptionKey: Buffer | null): ConnectorStore {
   return {
-    async list(userId) {
+    async list(userId, instanceId) {
       // `connector_instance` exists in every edition: the hosted overlay-v1
       // baseline creates it, and migration 280_oss_connectors creates it for the
       // OSS open schema. (It was previously OSS-stubbed to `[]` because the table
@@ -348,9 +348,9 @@ export function createDbConnectorStore(encryptionKey: Buffer | null): ConnectorS
       const result = await queryWithRLS<ConnectorRow>(
         userId,
         `SELECT ${PUBLIC_COLS} FROM connector_instance
-         WHERE scope = 'user' AND user_id = $1
+         WHERE scope = 'user' AND user_id = $1${instanceId === undefined ? '' : ' AND id = $2'}
          ORDER BY custom ASC, label ASC`,
-        [userId],
+        instanceId === undefined ? [userId] : [userId, instanceId],
       )
       return result.rows
     },

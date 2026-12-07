@@ -1,6 +1,6 @@
 /** Fresh authenticated sidecar checks. No provider ACL vocabulary and no positive cache. [COMP:api/external-source-access] */
 import { randomUUID } from 'node:crypto'
-import type { McpServerConfig } from '@use-brian/agent-runtime/mcp/types.js'
+import type { McpServerConfig, McpToolInfo } from '@use-brian/agent-runtime/mcp/types.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import type { FetchLike } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
@@ -54,7 +54,8 @@ function denied(): never { throw new SourceProtocolError('source_access_denied')
 function unavailable(): never { throw new SourceProtocolError('source_unavailable') }
 
 export function createSourceAccessClient(execution: ExecutionContext, rawProfile: SourceAccessProfile,
-  ports: ConnectorActorMintingPorts, options: { headers: Record<string, string>; fetch?: FetchLike; now?: () => number; authorizeRequest?: (request: SourceAuthorizationRequest) => Promise<void> }): SourceAccessClient {
+  ports: ConnectorActorMintingPorts, options: { headers: Record<string, string>; fetch?: FetchLike; now?: () => number;
+    authorizeRequest?: (request: SourceAuthorizationRequest) => Promise<void>; verifyTool?: (descriptor?: McpToolInfo) => void }): SourceAccessClient {
   const profile = structuredClone(rawProfile), headers = { ...options.headers }, now = options.now ?? Date.now
   const base = new URL(profile.sourceBaseUrl), mcp = new URL(profile.mcpUrl)
   const protectedTransport = (url: URL) => url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1','[::1]'].includes(url.hostname)
@@ -135,6 +136,13 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
       return send(url,init)
     }
   }
+  const listTools = (name: string) => boundary(profile.mcpUrl, send => discoverMcpServer(profile.mcpUrl, name, headers, send))
+  async function verifySelectedTool(name: string, readOnly: boolean) {
+    const catalog = await listTools('Protected source operation')
+    const selected = catalog.tools.find(candidate => candidate.name === name)
+    options.verifyTool?.(selected)
+    if (!selected || (selected.readOnlyHint === true) !== readOnly) denied()
+  }
   const client: SourceAccessClient = {
     async capabilities() {
       const value = parseSourceCapabilities(await post('capabilities', { version: SOURCE_PROTOCOL_VERSION }))
@@ -143,7 +151,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
     },
     async discoverMcp(name) {
       await client.capabilities()
-      return boundary(profile.mcpUrl, send => discoverMcpServer(profile.mcpUrl, name, headers, send))
+      return listTools(name)
     },
     async authorize(raw) {
       const request = parseSourceAuthorizationRequest(raw)
@@ -172,8 +180,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
     async readMcp(tool, input, retentionMode = 'governed') {
       const capabilities = await client.capabilities()
       if (!capabilities.retentionModes.includes(retentionMode)) denied()
-      const catalog=await client.discoverMcp('Protected source read')
-      if(!catalog.tools.some(candidate=>candidate.name===tool&&candidate.readOnlyHint===true))denied()
+      await verifySelectedTool(tool, true)
       const result = await boundary(profile.mcpUrl, send => callRemoteMcpToolEnvelope(profile.mcpUrl, tool, input, headers, intentFetch(send,{intent:'read'})))
       if (result.isError) unavailable()
       // Reserved evidence stays out of display/model input. The trusted binding survives only object identity.
@@ -186,8 +193,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
         || !/^[a-z][a-z0-9_.-]{0,63}\/[a-z][a-z0-9_.-]{0,63}$/.test(metadataKey)) denied()
       const capabilities = await client.capabilities()
       if (!capabilities.reconciliation || capabilities.attendedActions?.idempotencyMetadataKey !== metadataKey) denied()
-      const catalog = await client.discoverMcp('Attended source action')
-      if (!catalog.tools.some(candidate => candidate.name === tool && candidate.readOnlyHint !== true)) denied()
+      await verifySelectedTool(tool, false)
       const result = await boundary(profile.mcpUrl, send => callRemoteMcpToolEnvelope(profile.mcpUrl, tool, input, headers,
         intentFetch(send,{intent:'attended_action'},{[metadataKey]:idempotencyKey})))
       if (result.isError) throw new SourceProtocolError('source_effect_uncertain')

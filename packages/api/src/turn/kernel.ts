@@ -30,6 +30,8 @@
  *
  * [COMP:api/turn-kernel]
  */
+import { CONNECTOR_PREPARATION_UNAVAILABLE } from '../mcp/discovery-diagnostics.js'
+import { filterToolsByCapabilities } from '@use-brian/agent-runtime/tools/capability-gate.js'
 import { z } from 'zod'
 import { NO_TOOL_TIMEOUT } from '@use-brian/agent-runtime/engine/tool-executor.js'
 import type { DiscoveredQueryContext } from '@use-brian/agent-runtime/engine/query-loop.js'
@@ -78,7 +80,7 @@ import { randomUUID } from 'node:crypto'
 import { currentTurnFrame, readTurnSqlLedger, turnSqlRecordingEnabled, withTurnFrame, type TurnSqlLedger } from '../db/turn-sql-accounting.js'
 import type { SessionMessage } from '../db/sessions.js'
 import { writeTurnPublication, type TurnPublicationRequest } from './publication.js'
-import { captureCapabilityComposition, captureCapabilityDiscovery, captureInitialChatArchiveTools, captureInitialKnowledgeSearch, captureInitialMailboxTools, initialCurrentTurnTools, initialWorkspaceChatArchiveTools, prepareConnectorSearch, retainCapabilityGrants, type TurnCapabilityProfile, type TurnCapabilityRequest, type TurnCapabilityResult } from './capabilities.js'
+import { captureCapabilityComposition, captureCapabilityDiscovery, captureInitialChatArchiveTools, captureInitialKnowledgeSearch, captureInitialMailboxTools, initialCurrentTurnTools, initialWorkspaceChatArchiveTools, prepareConnectorSearch, type TurnCapabilityProfile, type TurnCapabilityRequest, type TurnCapabilityResult } from './capabilities.js'
 import { captureTurnHistory, InitialHistoryCaptureInterruptedError, readAutomaticChannelDialogue, readRecentChannelText, recentChannelTextSelectionsCurrent, type CapturedTurnHistory, type RecentChannelTextWitness, type TurnHistoryRequest } from './history.js'
 import type { TelegramTextWindow } from '../db/verified-channel-record.js'
 import {
@@ -406,31 +408,6 @@ class AssistantTurnOwner {
   admissionClosureStats(): AdmissionClosureStats | undefined { return this.admissionClosure?.stats() }
   private capabilityProfile: TurnCapabilityProfile | undefined
   private capabilityTools: Map<string, Tool> | null = null
-  private inspectingCapabilities: ToolContext | undefined
-  /** Scoped catalog metadata only. This cannot reserve or replace the execution roster. */
-  async inspectCapabilities(request: TurnCapabilityRequest): Promise<TurnCapabilityResult> {
-    const context = this.inspectingCapabilities
-    const preparation = this.modelPreparation
-    if (!context?.executionContext || !preparation || preparation.lane !== 'channel' || this.closed
-      || request.profile !== 'channel' || request.composition.kind !== 'surface-options') throw capabilityProfileChanged()
-    const options = request.composition.params
-    if (options.executionContext !== context.executionContext || options.scopeAccumulator !== context.scopeAccumulator
-      || options.assistantId !== context.assistantId || (options.assistantTeamId ?? null) !== (context.workspaceId ?? null)
-      || (options.contextScope?.access?.userId !== undefined && options.contextScope.access.userId !== context.userId)
-      || (options.actorIdentity?.userId !== undefined && options.actorIdentity.userId !== context.userId)) throw new AuthorityChangedError()
-    preparation.assertLoopContext(context)
-    return this.frame('preparation', async () => {
-      context.abortSignal.throwIfAborted()
-      await preparation.assertCurrent()
-      const { inspectChannelCapabilities } = await import('../mcp/surface.js')
-      const result = await inspectChannelCapabilities(options)
-      context.abortSignal.throwIfAborted()
-      await preparation.assertCurrent()
-      preparation.assertLoopContext(context)
-      if (this.closed || this.inspectingCapabilities !== context) throw new AuthorityChangedError()
-      return result
-    })
-  }
   /** The turn's capability roster under the original owner (M3 catalog port).
    * Today it delegates unchanged to the entrypoint's existing composition. */
   prepareCapabilities(request: TurnCapabilityRequest): Promise<TurnCapabilityResult> {
@@ -692,6 +669,7 @@ class AssistantTurnOwner {
       }
       const loadToolRoster = preparation.projectBound ? undefined : input.loadToolRoster
       let loadedTools: Promise<void> | undefined
+      let connectorLoadUnavailable = false
       let searchConnectors: ReturnType<typeof prepareConnectorSearch>
       let quotePending = input.conversationReference === 'message'
       const loadTools = loadToolRoster && (async (context: ToolContext, query?: string) => {
@@ -705,25 +683,26 @@ class AssistantTurnOwner {
           try {
             const current = this.preparedRun!
             const roster = await loadToolRoster()
+            connectorLoadUnavailable = Boolean(roster.catalogIncomplete && !roster.search)
+            const admittedTools = filterToolsByCapabilities(new Map(roster.tools), roster.activeCapabilities)
             signal.throwIfAborted()
             preparation.assertLoopContext(context)
             const run = await preparation.captureRun({
               systemPrompt: current.systemPrompt, messages: current.messages,
-              candidateTools: roster.tools,
+              candidateTools: admittedTools,
               trustedContributions: [{ name: 'runtime', content: current.runtimeSystemContext },
                 ...(roster.guidance ? [{ name: 'tools', content: roster.guidance }] : [])],
             }, model, this.retainedPreparationAccumulator)()
             signal.throwIfAborted()
             preparation.assertLoopContext(context)
-            const readers = preparation.captureWorkerReaders(roster.tools)
+            const readers = preparation.captureWorkerReaders(admittedTools)
             const tools = new Map([...current.tools].filter(([name]) => name !== 'loadAvailableTools' && !roster.tools.has(name)))
             for (const [name, tool] of run.tools) tools.set(name, tool)
-            if (roster.currentCapabilities) retainCapabilityGrants(context, roster.activeCapabilities, roster.currentCapabilities)
-            const search = roster.discoveryEvidence?.search
-            if (search && search === roster.tools.get('mcp_search') && roster.currentCapabilities) {
+            const search = roster.search
+            if (search && search === roster.tools.get('mcp_search')) {
               const bound = preparation.tools(new Map([['mcp_search', search]])).get('mcp_search')!
               if (run.adoptsTool('mcp_search', bound)) searchConnectors = prepareConnectorSearch(run.tools.get('mcp_search'), tools,
-                { ...roster, currentCapabilities: roster.currentCapabilities })
+                roster.activeCapabilities)
             }
             referencedRun = undefined
             this.preparedRun = { ...run, tools }
@@ -737,6 +716,7 @@ class AssistantTurnOwner {
         })
         await loadedTools
         signal.throwIfAborted()
+        if (connectorLoadUnavailable && !loading) return { data: CONNECTOR_PREPARATION_UNAVAILABLE, meta: { recoveryPreparationOnly: true } }
         if (query && !loading) {
           if (!searchConnectors) return { data: 'No authorized connector search is available in this chat.', meta: { recoveryPreparationOnly: true } }
           preparation.assertLoopContext(context)
@@ -882,10 +862,8 @@ class AssistantTurnOwner {
       }
       const capabilityTool = capabilityDiscovery && captureCapabilityDiscovery(async context => {
         preparation.assertLoopContext(context)
-        if (this.inspectingCapabilities || context.scopeAccumulator !== this.retainedPreparationAccumulator) throw new AuthorityChangedError()
-        this.inspectingCapabilities = context
-        try { return await capabilityDiscovery() }
-        finally { this.inspectingCapabilities = undefined }
+        if (context.scopeAccumulator !== this.retainedPreparationAccumulator) throw new AuthorityChangedError()
+        return capabilityDiscovery()
       }, preparation.assertCurrent, preparation.tools)
       if (loadAvailableTools || (loadTools && telegramHistory && !input.conversationReference)) {
         initialToolLoader = { ...discoveryTool, name: 'loadAvailableTools', inputSchema: loadTools

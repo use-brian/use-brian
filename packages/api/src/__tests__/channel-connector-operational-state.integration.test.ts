@@ -270,27 +270,20 @@ describe.sequential('[COMP:api/channel-recording] connector operational progress
   return{mainRequests,sent,errors,notices,publishSessionEvent,onCleanup,onToolStart}
  }
 
- it('delivers after retained history and MCP discovery despite ordinary mailbox status progress',async()=>{
-  const result=await runTurn('operational-positive',false)
+ it.each([['mailbox status progress',false],['a mailbox configuration change',true]] as const)(
+  'delivers the prepared tool metadata after %s without reading the mailbox',async(_change,authorityChange)=>{
+  const id=authorityChange?'catalog-configuration':'catalog-status'
+  const result=await runTurn(id,authorityChange)
   expect(result.errors).toEqual([]);expect(result.notices).toEqual([])
   expect(result.mainRequests).toHaveLength(6)
   expect(result.sent).toEqual([finalText]);expect(result.onCleanup).toHaveBeenCalledOnce()
-  const reply=(await query('SELECT role,content FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionId,'reply-operational-positive'])).rows
+  const reply=(await query('SELECT role,content FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionId,`reply-${id}`])).rows
   expect(reply).toEqual([{role:'assistant',content:[{type:'text',text:finalText}]}])
   const turnId=(await readSessionById(sessionId))?.turnId
   expect(turnId).toMatch(/^[a-f0-9]{64}$/)
   expect(result.publishSessionEvent).toHaveBeenCalledWith({kind:'turn_completed',sessionId,payload:{senderUserId:owner,turnId}})
   expect(await historySnapshot()).toEqual(history);expect(await bindingSnapshot()).toEqual(bindings)
   expect((await query('SELECT status,turn_lease_token FROM sessions WHERE id=$1',[sessionId])).rows[0]).toEqual({status:'idle',turn_lease_token:null})
- },90_000)
- it('refuses a genuine connector configuration change and sends a fixed safe terminal notice',async()=>{
-  const result=await runTurn('authority-negative',true)
-  expect(result.mainRequests).toHaveLength(5)
-  expect(result.sent).toEqual([]);expect(result.errors).toHaveLength(1);expect(result.onCleanup).toHaveBeenCalledOnce()
-  expect(result.errors[0].name).toBe('AuthorityChangedError');expect(result.notices).toEqual([safeNotice])
-  expect((await query('SELECT id FROM session_messages WHERE session_id=$1 AND channel_message_id=$2',[sessionId,'reply-authority-negative'])).rows).toEqual([])
-  expect(await historySnapshot()).toEqual(history);expect(await bindingSnapshot()).toEqual(bindings)
-  expect((await query('SELECT status,turn_lease_token,turn_end_reason FROM sessions WHERE id=$1',[sessionId])).rows[0]).toEqual({status:'failed',turn_lease_token:null,turn_end_reason:'failed'})
  },90_000)
  it('rechecks the original channel credential after native evidence and withholds first dispatch',async()=>{
   const app=getAppPool(),original=app.query.bind(app)

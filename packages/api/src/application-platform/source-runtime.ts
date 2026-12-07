@@ -1,6 +1,7 @@
 /** Attended native read adapter for exact-instance protected MCP dispatch. [COMP:api/external-source-access] */
 import { createHash } from 'node:crypto'
-import type { McpServerConfig } from '@use-brian/agent-runtime/mcp/types.js'
+import { isDeepStrictEqual } from 'node:util'
+import type { McpServerConfig, McpToolInfo } from '@use-brian/agent-runtime/mcp/types.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
@@ -22,7 +23,7 @@ export type ConnectorSourceRuntime = {
   execution: ExecutionContext
   accumulator: ContextScopeAccumulator
   discover: (name: string) => Promise<McpServerConfig>
-  call: (tool: string, input: Record<string, unknown>, overrides?: Record<string, string>) => Promise<unknown>
+  call: (tool: string, input: Record<string, unknown>, overrides?: Record<string, string>, expected?: McpToolInfo) => Promise<unknown>
   assertCurrent: () => Promise<void>
   read?: (tool: string, input: Record<string, unknown>, retentionMode?: 'governed' | 'released_snapshot') => Promise<{ result: import('@modelcontextprotocol/sdk/types.js').CallToolResult; sources: import('@use-brian/agent-runtime/security/derived-scope.js').ScopeSource[] }>
   /** Host-only operation proof; never exposed as a model-callable tool or serialized catalog. */
@@ -132,19 +133,40 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
       subject: sourceServiceSubject(execution) ?? { kind: 'human', id: execution.security.access.userId, executingAssistantId: execution.assistant.id } }
     const ports = { ...keys, admit: async () => { await assertCurrent(); return { bindingRevision: profile.revision,
       actor: service ? {kind:'service' as const,serviceUserId:execution.security.access.userId} : {kind:'human' as const,userId:execution.security.access.userId,authenticationKind:authenticationKind as 'native_session'|'verified_channel'} } } }
-    const client = (overrides?: Record<string, string>,release=false) => createSourceAccessClient(execution, binding, ports, { headers: mergeValidatedHeaders(input.headers, overrides) ?? {},...(service&&!release?{authorizeRequest:(request:import('@use-brian/brian-app/connector').SourceAuthorizationRequest)=>assertSourceServiceRequest(execution,request)}:{}) })
+    function projectTool(tool: McpToolInfo): McpToolInfo | undefined {
+      if (tool.readOnlyHint === true) return tool
+      if (actionConfig?.tools.includes(tool.name)) return attendedActionCatalog(tool)
+    }
+    function verifyPreparedTool(current: McpToolInfo | undefined, expected?: McpToolInfo): asserts current is McpToolInfo {
+      if (!current || expected && (current.name !== expected.name || current.readOnlyHint !== expected.readOnlyHint
+        || !isDeepStrictEqual(current.inputSchema, expected.inputSchema))) unavailable()
+    }
+    const client = (overrides?: Record<string, string>, release = false, expected?: McpToolInfo) =>
+      createSourceAccessClient(execution, binding, ports, {
+        headers: mergeValidatedHeaders(input.headers, overrides) ?? {},
+        authorizeRequest: service && !release ? request => assertSourceServiceRequest(execution, request) : undefined,
+        verifyTool: current => verifyPreparedTool(current && projectTool(current), expected),
+      })
     const discover = async (name: string, overrides?: Record<string, string>) => {
       await assertCurrent()
       if(service?.row.status==='pending')unavailable()
       const catalog = await client(overrides).discoverMcp(name)
       await assertCurrent()
-      return { ...catalog, tools: catalog.tools.flatMap(tool => tool.readOnlyHint === true ? [tool]
-        : actionConfig?.tools.includes(tool.name) ? [attendedActionCatalog(tool)] : []) }
+      return { ...catalog, tools: catalog.tools.map(projectTool).filter((tool): tool is McpToolInfo => !!tool) }
     }
-    const read = async(tool:string,args:Record<string,unknown>,retentionMode:'governed'|'released_snapshot'='governed')=>{
-        const catalog=await discover('Protected source')
-        if(!catalog.tools.some(candidate=>candidate.name===tool))unavailable()
-        const value=await client().readMcp(tool,args,retentionMode);await assertCurrent()
+    const currentAction = async (tool: string, overrides?: Record<string, string>, expected?: McpToolInfo) => {
+      if (!actionConfig?.tools.includes(tool) || expected?.readOnlyHint === true) return false
+      // A reservation or receipt reconciliation also requires the original
+      // actor's current action. Refuse a changed contract before touching either.
+      const selected = (await discover('Protected source', overrides)).tools.find(candidate => candidate.name === tool)
+      verifyPreparedTool(selected, expected)
+      return selected.readOnlyHint !== true
+    }
+    const read = async (tool: string, args: Record<string, unknown>,
+      retentionMode: 'governed' | 'released_snapshot' = 'governed', expected?: McpToolInfo) => {
+        if (service?.row.status === 'pending') unavailable()
+        const value = await client(undefined, false, expected).readMcp(tool, args, retentionMode)
+        await assertCurrent()
         const transaction=await getAppPool().connect()
         try{await transaction.query('BEGIN');const bound=await runWithAgentAccess(execution.security.access,async()=>{await applyRLSGucs(transaction,execution.security.access.userId);await applyApplicationRLSContext(transaction,execution);return bindTrustedSourceRead(transaction,execution,value,accumulator)})
           await assertCurrent();await transaction.query('COMMIT');await assertCurrent();return bound
@@ -164,12 +186,16 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
         await assertCurrent()
         return proof
       },
-      async call(tool, args, overrides) {
-        if(service){if(overrides&&Object.keys(overrides).length)unavailable();return mcpToolDisplayResult((await read(tool,args)).result)}
-        const catalog = await discover('Protected source', overrides)
-        if (!catalog.tools.some(candidate => candidate.name === tool)) unavailable()
-        if(actionConfig?.tools.includes(tool)&&catalog.tools.find(candidate=>candidate.name===tool)?.readOnlyHint!==true){
-          const {read:protectedRead,...receipt}=await executeAttendedSourceAction({execution,profileId:profile.id,config:actionConfig,tool,raw:args,client:client(overrides),assertCurrent})
+      async call(tool, args, overrides, expected) {
+        if (service) {
+          if (overrides && Object.keys(overrides).length) unavailable()
+          return mcpToolDisplayResult((await read(tool, args, 'governed', expected)).result)
+        }
+        const access = client(overrides, false, expected)
+        if (actionConfig && await currentAction(tool, overrides, expected)) {
+          const { read: protectedRead, ...receipt } = await executeAttendedSourceAction({
+            execution, profileId: profile.id, config: actionConfig, tool, raw: args, client: access, assertCurrent,
+          })
           if(!protectedRead)return receipt
           const transaction=await getAppPool().connect()
           try{
@@ -182,7 +208,7 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
             return {...receipt,resultUnavailable:true}
           }finally{releaseApplicationTransactionBinding(transaction);transaction.release()}
         }
-        const nativeRead = await client(overrides).readMcp(tool, args)
+        const nativeRead = await access.readMcp(tool, args)
         await assertCurrent()
         const transaction = await getAppPool().connect()
         try {

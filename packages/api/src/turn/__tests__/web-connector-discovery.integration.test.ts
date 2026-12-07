@@ -17,6 +17,7 @@ const { createDbMemoryStore } = await import('../../db/memory-store.js')
 const { createDbCapabilityStore } = await import('../../db/capability-store.js')
 const { createPendingApprovalsStore } = await import('../../db/pending-approvals-store.js')
 const mcpClient = await import('../../mcp/client.js')
+const workspaceStore = await import('../../db/workspace-store.js')
 const { createDbAssistantConnectorStore } = await import('../../db/assistant-connector-store.js')
 const { createConnectorInstanceStore, connectorInstanceGovernanceId } = await import('../../db/connector-instance-store.js')
 const { createDbConnectorStore } = await import('../../db/connector-store.js')
@@ -52,7 +53,7 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
 
       const requested: string[] = []
       const usage = { inputTokens: 2, outputTokens: 2 }
-      let phase: 'new' | 'follow-up' | 'denied' = 'new'
+      let phase: 'new' | 'follow-up' | 'denied' | 'granted during turn' | 'roster unavailable' = 'new'
       const unavailable = 'I cannot access the exhibits in this chat.'
       const answered = 'The archive lists 17 exhibits.'
       const text = (reply: string): StreamChunk[] => [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: reply },
@@ -69,8 +70,29 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
         createSession(options) {
           const tools = options.tools?.map(tool => tool.name) ?? []
           return { async *send(messages) {
+            if (phase === 'roster unavailable') {
+              const result = messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
+                .filter((block): block is Extract<ContentBlock, { type: 'tool_result' }> =>
+                  block.type === 'tool_result' && block.toolUseId.startsWith(phase + '-')).at(-1)
+              expect(tools).not.toContain('mcp_call')
+              if (!requested.length) { yield* invoke('loadAvailableTools', { query: label }); return }
+              if (requested.at(-1) === 'loadAvailableTools') {
+                expect(result?.content).toContain('could not be prepared')
+                yield* invoke('readChatHistory', {})
+                return
+              }
+              expect(result?.content).toContain('permitted conversation context')
+              expect(JSON.stringify(messages)).toContain('Read the exhibit archive now.')
+              yield* text(unavailable)
+              return
+            }
             if (tools.includes('loadAvailableTools')) {
-              if (requested.length) { yield* text('Tool preparation unavailable.'); return }
+              if (requested.length) { yield* text(unavailable); return }
+              if (phase === 'granted during turn') {
+                await switches.setEnabled(f.assistantId, connectorInstanceGovernanceId(archive.provider, archive.id), true)
+                yield* invoke('loadAvailableTools', { query: label })
+                return
+              }
               if (phase === 'new') yield* invoke('loadAvailableTools', { query: label })
               else yield* invoke(operation, {})
               return
@@ -132,6 +154,35 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
       expect(requested).toEqual([operation])
       expect(discover).not.toHaveBeenCalled()
       expect(call).not.toHaveBeenCalled()
+
+      // A newly opened Personal chat cannot acquire a connector granted after
+      // the first model request. Its next message takes a new admission.
+      const fresh = await createPersonalWebSession({ assistantId: f.assistantId, userId: f.ownerId, workspaceId: f.workspaceId,
+        channelType: 'web', channelId: randomUUID(), appOrigin: 'chat' },
+      { actorUserId: f.ownerId, authSessionId: device.id, authVersion: device.authVersion })
+      phase = 'granted during turn'
+      expect(await ask(fresh.id, 'Read the exhibit archive.')).toContain(unavailable)
+      expect(requested).toEqual(['loadAvailableTools'])
+      expect(discover).not.toHaveBeenCalled()
+      expect(call).not.toHaveBeenCalled()
+
+      phase = 'new'
+      expect(await ask(fresh.id, 'Read the exhibit archive now.')).toContain(answered)
+      expect(requested).toEqual(['loadAvailableTools', 'mcp_call'])
+      expect(call.mock.calls.map(([target, name, args]) => [target, name, args])).toEqual([[url, operation, {}]])
+      phase = 'roster unavailable'
+      const ownerLookup = vi.spyOn(workspaceStore, 'getConnectorUserId').mockRejectedValueOnce(new Error('Credential owner unavailable'))
+      try {
+        discover.mockClear()
+        call.mockClear()
+        expect(await ask(fresh.id, 'Check the earlier request while the archive is unavailable.')).toContain(unavailable)
+        expect(requested).toEqual(['loadAvailableTools', 'readChatHistory'])
+        expect(ownerLookup).toHaveBeenCalledOnce()
+        expect(discover).not.toHaveBeenCalled()
+        expect(call).not.toHaveBeenCalled()
+      } finally {
+        ownerLookup.mockRestore()
+      }
     } finally {
       discover.mockRestore()
       call.mockRestore()

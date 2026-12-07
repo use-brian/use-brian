@@ -31,7 +31,6 @@
  * [COMP:api/mcp-catalog]
  * See docs/architecture/integrations/mcp.md → "Entrypoint surfaces".
  */
-import { createHash } from 'node:crypto'
 import { ownsRoutineCalendarRead } from '@use-brian/core/engine/routine-read-ownership.js'
 import type { CachedFile } from '@use-brian/core/files/types.js'
 import type {
@@ -59,7 +58,7 @@ import type { ConnectorSourceRuntimeFactory } from '../application-platform/sour
 import type { ConnectorActionAudit } from '../connector-action-port.js'
 import type { ConnectorTurnGrant } from '../context-scope/connector-exposure.js'
 import { AuthorityChangedError } from '../context-scope/authority-lease.js'
-import { CapabilityCatalogUnavailableError } from './discovery-diagnostics.js'
+import { CONNECTOR_PREPARATION_UNAVAILABLE } from './discovery-diagnostics.js'
 import { retainInitialReadEvidence } from '../turn/initial-read-authority.js'
 import { captureRetainedToolPolicy, instanceBindingFingerprint } from './activation.js'
 import type { AssistantConnectorStore } from '../db/assistant-connector-store.js'
@@ -67,11 +66,11 @@ import type { ConnectorStore } from '../db/connector-store.js'
 import type { KnowledgeCaptureRuleStore } from '../knowledge/capture-rules.js'
 import type { ActorIdentity } from './auth-headers.js'
 import {
-  CapabilityActivationUnavailableError, prepareWorkspaceArchiveProjection, restrictSources, surfaceProfile,
-  type CapabilitySurface, type CatalogDescriptor, type CatalogPolicyReader, type SurfaceProfile, type WorkspaceChatArchiveGrant,
+  CapabilityActivationUnavailableError, restrictSources, surfaceProfile,
+  type CapabilitySurface, type CatalogPolicyReader, type SurfaceProfile, type WorkspaceChatArchiveGrant,
 } from './catalog.js'
 import { dynamicCapabilityFamilies, prepareComposedCatalog, type ComposedCatalog } from './composition.js'
-import type { DescriptorLifecycle, DescriptorRecord } from './descriptors.js'
+import type { DescriptorLifecycle } from './descriptors.js'
 import type { ConfirmationEnricher } from './providers/google.js'
 import { pluckGoogleMapsTools } from './providers/google-maps.js'
 import { baseToolName } from './tool-names.js'
@@ -163,8 +162,11 @@ export type SurfaceCapabilityOptions = {
 export type SurfaceCapabilities = {
   /** The actual wrapped MCP index installed by this composition. */
   search?: Tool
-  /** Retained admission of the metadata offered by initial channel discovery. */
-  discoveryEvidence?: { capture(): { key: string; assertCurrent(): Promise<void> }; search?: Tool }
+  /** Connector permission preparation was unavailable for this turn. */
+  catalogIncomplete?: boolean
+  /** Build a first-frame read from this same turn's prepared connector accounts. */
+  prepareMailboxRead?: (assertCurrent: () => Promise<void>) => Promise<Tool | undefined>
+  prepareKnowledgeRead?: () => Promise<Tool | undefined>
   /** Connector types with an admitted current native account binding. */
   admittedConnectorIds?: ReadonlySet<string>
   workspaceChatArchive?: ReadonlyMap<string, WorkspaceChatArchiveGrant>
@@ -219,10 +221,6 @@ function surfaceCatalogAccess(surface: CapabilitySurface, options: SurfaceCapabi
   }
 }
 
-export function prepareChannelWorkspaceArchiveGrants(options: SurfaceCapabilityOptions) {
-  return prepareWorkspaceArchiveProjection(surfaceCatalogAccess('channel', options))
-}
-
 /** Prepare the composed catalog for one entrypoint surface. */
 export function prepareSurfaceCatalog(surface: CapabilitySurface, options: SurfaceCapabilityOptions, onlyNativeConnector?: string): Promise<ComposedCatalog> {
   const introspection = !onlyNativeConnector && options.introspectionTools?.length
@@ -271,13 +269,14 @@ export function prepareSurfaceCatalog(surface: CapabilitySurface, options: Surfa
 /** Expose only the canonical dispatcher for the two initial mailbox reads.
  * Their source is catalogued and activated after the model requests mail. */
 export async function prepareMailboxReadDispatcher(surface: 'web' | 'channel' | 'public', options: SurfaceCapabilityOptions,
-  assertCurrent: () => Promise<void>): Promise<Tool | undefined> {
-  const { catalog, composition } = await prepareSurfaceCatalog(surface, options, 'imap')
+  assertCurrent: () => Promise<void>, prepared?: ComposedCatalog): Promise<Tool | undefined> {
+  const { catalog, composition } = prepared ?? await prepareSurfaceCatalog(surface, options, 'imap')
   const mailbox = catalog.sources.find((source): source is LocalSource => source.kind === 'local' && source.serverName === 'imap')
   const resolve = mailbox?.resolve
   if (!mailbox || !resolve) return undefined
   const index = buildToolIndex([{
     ...mailbox,
+    descriptors: mailbox.descriptors?.filter(tool => tool.name === 'imapSearchMessages' || tool.name === 'imapGetMessage'),
     async resolve(name) {
       const resolved = await resolve(name)
       if (!resolved || !('status' in resolved) || resolved.status !== 'ready') return resolved
@@ -307,7 +306,7 @@ export async function prepareMailboxReadDispatcher(surface: 'web' | 'channel' | 
           await assertCurrent()
           if (!result.isError) {
             const assertBindingCurrent = async () => {
-              if (personalBinding === undefined) await composition.assertActivationCurrent(catalog.plan)
+              if (personalBinding === undefined) await composition.assertActivationCurrent(catalog.plan, name)
               else if (await readPersonalBinding() !== personalBinding) throw new AuthorityChangedError()
               if (options.assistantConnectorStore && !await options.assistantConnectorStore.isEnabled(
                 catalog.plan.assistantId, descriptor.governanceId, 'imap')) throw new AuthorityChangedError()
@@ -329,8 +328,8 @@ export async function prepareMailboxReadDispatcher(surface: 'web' | 'channel' | 
 }
 
 /** Activate only the ordinary Knowledge search entry after the model requests it. */
-export async function prepareKnowledgeReadDispatcher(surface: 'web' | 'channel', options: SurfaceCapabilityOptions): Promise<Tool | undefined> {
-  const { catalog, composition } = await prepareSurfaceCatalog(surface, {
+export async function prepareKnowledgeReadDispatcher(surface: 'web' | 'channel', options: SurfaceCapabilityOptions, prepared?: ComposedCatalog): Promise<Tool | undefined> {
+  const { catalog, composition } = prepared ?? await prepareSurfaceCatalog(surface, {
     ...options, allowKnowledgeWrites: false, keepBuiltinsDirect: false, keepDynamicToolsDirect: false,
   }, 'knowledge')
   const knowledge = catalog.sources.find(source => source.serverName === 'knowledge')
@@ -346,120 +345,27 @@ export async function prepareKnowledgeReadDispatcher(surface: 'web' | 'channel',
 
 /** Prepare and register one entrypoint surface's capabilities into `options.tools`. */
 export async function composeSurfaceCapabilities(surface: CapabilitySurface, options: SurfaceCapabilityOptions): Promise<SurfaceCapabilities> {
-  const read = () => prepareSurfaceCatalog(surface, options)
-  const composed = await read()
-  const result = await applySurfaceCapabilities(options.tools, composed, {
+  const composed = await prepareSurfaceCatalog(surface, options)
+  const interactive = surface === 'channel' || surface === 'web'
+  if (interactive && composed.catalog.permissionsUnavailable) {
+    return { catalogIncomplete: true, enrichConfirmation: async (_name, input) => input,
+      unavailable: [CONNECTOR_PREPARATION_UNAVAILABLE], searchableSources: [] }
+  }
+  // Registration can replace native tools and add direct operations before its
+  // final authority wrappers are ready. Publish only a complete roster.
+  const preparedTools = new Map(options.tools)
+  const capabilities = await applySurfaceCapabilities(preparedTools, composed, {
     settingsStore: options.settingsStore,
     hooks: options.engineHooks,
     discoveryQuery: options.discoveryQuery,
     routineCalendarRead: options.routineCalendarRead,
   })
-  if (surface !== 'web' && surface !== 'channel') return result
-  const originalSearch = result.search
-  const search = originalSearch && {
-    ...originalSearch,
-    async execute(input: Record<string, unknown>, context: ToolContext) {
-      const execution = context.executionContext
-      if (options.executionContext && execution !== options.executionContext) throw new AuthorityChangedError()
-      const output = await originalSearch.execute(input, context)
-      if (execution && !output.isError && !context.admittedToolCatalog?.metadataOnly) {
-        const { key, assertCurrent } = evidence.capture()
-        retainInitialReadEvidence(execution, `catalog:${key}`, assertCurrent, 'tool_catalog')
-      }
-      return output
-    },
-  }
-  const evidence = catalogSearchEvidence(composed, read, options.userId, search)
-  if (search) options.tools.set(search.name, search)
-  return { ...result, search, discoveryEvidence: evidence }
-}
-
-/** Pin the local admission independently of dynamic descriptor availability.
- * A live discovery is evidence for this turn only. Verify it with the same
- * source authorization even when the shared cache cannot represent it. */
-function catalogSearchEvidence(composed: ComposedCatalog, read: () => Promise<ComposedCatalog>, userId: string, search?: Tool) {
-  const inFlight = new Map<string, Promise<DescriptorRecord>>()
-  const descriptorIdentity = (tool: CatalogDescriptor) =>
-    [tool.serverName, tool.name, tool.instanceId, tool.effectivePolicy, tool.version]
-  const fingerprint = ({ catalog }: ComposedCatalog) => {
-    if (catalog.incomplete) throw new CapabilityCatalogUnavailableError()
-    const rows = catalog.sources
-      .filter(source => !catalog.dynamicSources.has(source.serverName) && (source.tools.length || source.descriptors?.length))
-      .map(source => JSON.stringify([
-        source.serverName, source.label,
-        source.tools.map(tool => [tool.name, tool.description]).sort(),
-        source.descriptors?.map(tool => [tool.name, tool.description, tool.account?.label, tool.account?.email, tool.version]).sort(),
-      ])).sort()
-    return createHash('sha256').update(JSON.stringify([
-      [...catalog.admittedBindings].sort(),
-      [...catalog.workspaceChatArchive ?? []].map(([name, grant]) => [name, grant.key]).sort(),
-      catalog.plan.admitted.filter(row => row.lane === 'personal')
-        .map(row => [row.instanceId, instanceBindingFingerprint({ ...row, id: row.instanceId, userId })]).sort(),
-      [...catalog.dynamicSources].map(([name, { label, ref }]) => [name, label, ref.bindingKey, ref.protected]).sort(),
-      rows,
-      catalog.descriptors.filter(tool => tool.origin !== 'dynamic').map(descriptorIdentity).sort(),
-    ])).digest('hex')
-  }
-  const descriptorFingerprint = (descriptors: readonly CatalogDescriptor[]) => JSON.stringify(descriptors.map(descriptorIdentity).sort())
-  return { search, capture() {
-    const { catalog, composition } = composed
-    const baseline = fingerprint(composed)
-    const known = [...catalog.dynamicSources].flatMap(([name, source]) => {
-      const descriptors = catalog.descriptors.filter(tool => tool.origin === 'dynamic' && tool.serverName === name)
-      const live = source.discoveredInTurn()
-      return live || source.knownFromCache ? [{ name, expected: descriptorFingerprint(descriptors), live }] : []
-    }).sort((left, right) => left.name.localeCompare(right.name))
-    const live = known.filter(source => source.live)
-    const key = known.length === 0 ? baseline : createHash('sha256').update(JSON.stringify([baseline, known])).digest('hex')
-    let pending: Promise<void> | undefined
-    async function verify() {
-      const current = await read()
-      if (fingerprint(current) !== baseline) throw new AuthorityChangedError()
-      let validated = current.catalog
-      const refreshed = new Map<string, DescriptorRecord>()
-      if (live.length > 0) {
-        await composition.assertActivationCurrent(catalog.plan)
-        for (const { name } of live) {
-          const source = current.catalog.dynamicSources.get(name)
-          if (!source) throw new AuthorityChangedError()
-          let pendingSource = inFlight.get(name)
-          if (!pendingSource) {
-            pendingSource = source.refresh().finally(() => { inFlight.delete(name) })
-            inFlight.set(name, pendingSource)
-          }
-          refreshed.set(name, await pendingSource)
-        }
-        // Policy and binding may change while a source answers tools/list.
-        const after = await read()
-        if (fingerprint(after) !== baseline) throw new AuthorityChangedError()
-        validated = after.catalog
-        await composition.assertActivationCurrent(catalog.plan)
-      }
-      for (const { name, expected } of known) {
-        const record = refreshed.get(name)
-        const source = validated.dynamicSources.get(name)
-        if (!source || (!record && !source.knownFromCache)) throw new AuthorityChangedError()
-        const descriptors = record ? source.describe(record)
-          : validated.descriptors.filter(tool => tool.origin === 'dynamic' && tool.serverName === name)
-        if (descriptorFingerprint(descriptors) !== expected) throw new AuthorityChangedError()
-      }
-    }
-    return { key, assertCurrent() {
-      pending ??= verify().finally(() => { pending = undefined })
-      return pending
-    } }
-  } }
-}
-
-/** Inspect stored descriptors only. An incomplete lookup cannot attest access. */
-export async function inspectChannelCapabilities(options: SurfaceCapabilityOptions): Promise<SurfaceCapabilities> {
-  const read = () => prepareSurfaceCatalog('channel', options)
-  const composed = await read()
-  const { profile } = composed.catalog
-  if (profile.keepBuiltinsDirect || profile.keepDynamicToolsDirect || profile.restrictSearchToToolNames) throw new AuthorityChangedError()
-  if (composed.catalog.incomplete) throw new CapabilityCatalogUnavailableError()
-  const result = await applySurfaceCapabilities(options.tools, composed, { settingsStore: options.settingsStore })
-  return { ...result, discoveryEvidence: catalogSearchEvidence(composed, read, options.userId, result.search) }
+  options.tools.clear()
+  for (const [name, tool] of preparedTools) options.tools.set(name, tool)
+  if (!interactive) return capabilities
+  return { ...capabilities, catalogIncomplete: !!composed.catalog.incomplete,
+    prepareMailboxRead: assertCurrent => prepareMailboxReadDispatcher(surface, options, assertCurrent, composed),
+    prepareKnowledgeRead: () => prepareKnowledgeReadDispatcher(surface, options, composed) }
 }
 
 /**
@@ -479,7 +385,7 @@ export async function composeResumeCapabilities(options: SurfaceCapabilityOption
   const { catalog, composition } = composed
   const result = (): SurfaceCapabilities => ({
     admittedConnectorIds: catalog.admittedConnectorIds,
-    enrichConfirmation: (toolName, input) => composition.enrichConfirmation(toolName, input),
+    enrichConfirmation: (toolName, input) => composition.enrichConfirmation(toolName, input, catalog.plan),
     unavailable: [...new Set([...catalog.unavailable, ...composition.activationUnavailable()])],
     searchableSources: [],
   })
@@ -572,7 +478,7 @@ export async function applySurfaceCapabilities(tools: Map<string, Tool>, compose
     if (maps.length > 0) extraSources.push({ kind: 'local', serverName: 'google-maps', tools: maps })
   }
 
-  // 2. Dynamic direct adapters (workflow-style exact lookups), from one activation per family.
+  // 2. Register exact dynamic aliases for surfaces that expose them directly.
   const dynamicAdapters = profile.keepDynamicToolsDirect && dynamic.length > 0
     ? await unavailableAsEmpty(() => catalog.activate({ families: dynamic })) : []
 
@@ -646,7 +552,7 @@ export async function applySurfaceCapabilities(tools: Map<string, Tool>, compose
       if (catalog.descriptors.some((descriptor) => descriptor.family === 'google' && descriptor.name === toolName)) {
         await catalog.activate({ toolNames: [toolName] }).catch(() => [])
       }
-      return composition.enrichConfirmation(toolName, input)
+      return composition.enrichConfirmation(toolName, input, plan)
     },
     unavailable: [...new Set([...catalog.unavailable, ...composition.activationUnavailable()])],
     searchableSources: [...new Set(sources.map((source) => source.label ?? officialName.get(source.serverName) ?? source.serverName))],

@@ -11,12 +11,12 @@ import { bindVerifiedTelegramEvidence, bindVerifiedThreadRoomEvidence } from '..
 import { bindTelegramKnowledgeGroup, telegramKnowledgeGroup } from '../context-scope/telegram-knowledge-audience.js'
 import { bindScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { resourceScopeKey } from '@use-brian/agent-runtime/security/derived-scope.js'
-import type { TurnCapabilityRequest } from '../turn/capabilities.js'
+import type { InitialReadRequest, TurnCapabilityRequest } from '../turn/capabilities.js'
 import { captureProjectedGroupText, readAutomaticChannelDialogue, readRecentChannelText, readRecentTurnHistory, recentChannelTextSelectionsCurrent, type RecentChannelTextWitness, type TelegramHistorySource } from '../turn/history.js'
 import type { BoundTelegramHistorySelection, TurnRunPreparationInput } from '../turn/prepare.js'
 import { channelConnectorDisplayName } from '../db/channel-connector-provider.js'
-import { CapabilityCatalogUnavailableError } from '../mcp/discovery-diagnostics.js'
-import { prepareChannelWorkspaceArchiveGrants, type SurfaceCapabilities, type SurfaceCapabilityOptions } from '../mcp/surface.js'
+import { CONNECTOR_PREPARATION_UNAVAILABLE } from '../mcp/discovery-diagnostics.js'
+import type { SurfaceCapabilities, SurfaceCapabilityOptions } from '../mcp/surface.js'
 import { createOriginalReplyAdmission } from '../turn/original-reply-admission.js'
 import { assertOriginalReplyInitialReadsCurrent, assertInitialReadEvidenceCurrent, retainInitialReadEvidence } from '../turn/initial-read-authority.js'
 import { runTurnSessionStateDiff } from '../turn/session-state.js'
@@ -204,7 +204,7 @@ import {
   isDeliveryAudienceUnverifiedError,
 } from '../context-scope/delivery-authority.js'
 import { assertScopeEvidenceFitsCeiling, scopeEvidenceFailureOf, validateAudienceScopeEvidence } from '../context-scope/caller-evidence.js'
-import { deliveryFailureAnalytics } from '../context-scope/delivery-failure.js'
+import { deliveryFailureAnalytics, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
 import type { ChannelIntegrationStore } from '../db/channel-integrations.js'
 import { conversationAnchorWriteAdmissionActive, verifiedChannelPublicationActive } from '../db/conversation-visibility.js'
 import { bindVerifiedChannelSelection, channelEvidenceFitsEnvelope, pinVerifiedChannelPublication, readVerifiedChannelEnvelope, readVerifiedChannelRecordIds, type ChannelRecordAddress } from '../db/verified-channel-record.js'
@@ -2533,8 +2533,9 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   const bindWorkspaceArchiveTools = (
     workspaceArchiveCandidates: ReadonlyMap<string, Tool>,
     workspaceChatArchive: SurfaceCapabilities['workspaceChatArchive'],
-  ): Map<string, Tool> => {
+  ) => {
     const bound = new Map<string, Tool>()
+    const disclosures: Array<() => void> = []
     for (const [name, tool] of workspaceArchiveCandidates) {
       const grant = workspaceChatArchive?.get(name)
       if (!grant || !tool.workspaceChatArchiveDescription) continue
@@ -2545,8 +2546,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       }
       // A schema reveals an available connector, even if the reply uses only
       // metadata. Keep its evidence for subsequent provider calls and delivery.
-      scopeAccumulator.note(grant.evidence)
-      retainInitialReadEvidence(executionContext, grant.key, assertCurrent)
+      disclosures.push(() => {
+        scopeAccumulator.note(grant.evidence)
+        retainInitialReadEvidence(executionContext, grant.key, assertCurrent)
+      })
       const providers = [...new Set(instances.map(instance => channelConnectorDisplayName(instance.source)))]
       bound.set(name, { ...tool, requiresPersonalAudience: false, workspaceChatArchiveSources: providers,
         description: tool.workspaceChatArchiveDescription + ` Available sources: ${providers.join(', ')}.`, async execute(input, context) {
@@ -2560,15 +2563,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         return result
       } })
     }
-    return bound
+    return { bound, discloseArchives() { for (const disclose of disclosures) disclose() } }
   }
 
-  // Metadata inspection and full discovery use the same audience-scoped tool
-  // assembly. Full discovery checks grants again before adopting executable tools.
-  const prepareChannelTools = async (purpose: 'inspect' | 'execute') => {
-    const activeCapabilities = isolatedAudience
-      ? new Set<string>()
-      : new Set(await capabilityStore.listActive(assistant.id))
+  // One local admission per turn. Discovery and execution share the original
+  // connector accounts, tool policies and assistant capability ceiling.
+  const prepareChannelTools = async () => {
+    const activeCapabilities = isolatedAudience ? new Set<string>() : new Set(await capabilityStore.listActive(assistant.id))
 
     // ── Tools: capability filter + memory ──
     const { saveMemory, getMemory, deleteMemory } = createMemoryTools(memoryStore, {
@@ -2594,18 +2595,14 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           if (workspaceArchiveAudience && tool.workspaceChatArchiveDescription && tool.isReadOnly) workspaceArchiveCandidates.set(name, tool)
           continue
         }
-        if (purpose === 'inspect') {
+        allTools.set(name, { ...tool, async execute(input, context) {
+          if (context.userId !== userId) throw new AuthorityChangedError()
+          await personalAccess()
           retainInitialReadEvidence(executionContext, 'channel:personal-audience', personalAccess)
-        } else {
-          allTools.set(name, { ...tool, async execute(input, context) {
-            if (context.userId !== userId) throw new AuthorityChangedError()
-            await personalAccess()
-            retainInitialReadEvidence(executionContext, 'channel:personal-audience', personalAccess)
-            const result = await tool.execute(input, { ...context, assertPersonalAudienceCurrent: personalAccess })
-            try { await personalAccess() } catch { throw new AuthorityChangedError(!tool.isReadOnly) }
-            return result
-          } })
-        }
+          const result = await tool.execute(input, { ...context, assertPersonalAudienceCurrent: personalAccess })
+          try { await personalAccess() } catch { throw new AuthorityChangedError(!tool.isReadOnly) }
+          return result
+        } })
       }
     }
     if (!isolatedAudience) {
@@ -2649,7 +2646,9 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     // on the workspace-owned case where `ownerId` is NULL.
     const connectorUserId = await resolveConnectorUserId()
     let unavailableCapabilities: string[] = []
-    let discoveryEvidence: SurfaceCapabilities['discoveryEvidence']
+    let initialReads: InitialReadRequest | null = null
+    let search: Tool | undefined
+    let catalogIncomplete: boolean | undefined
     let workspaceChatArchive: SurfaceCapabilities['workspaceChatArchive']
     let knowledgeCapturePrompt: string | undefined
     let searchableSources: string[] = []
@@ -2676,33 +2675,40 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       })
       try {
         const request = await createConnectorCapabilityRequest(connectorUserId, allTools, knowledgeRepoWriter, workspaceArchiveCandidates.size > 0)
-        const injection = purpose === 'inspect'
-          ? await turnOwner.inspectCapabilities(request)
-          : await turnOwner.prepareCapabilities(request)
+        const injection = await turnOwner.prepareCapabilities(request)
         unavailableCapabilities = injection.unavailable
-        discoveryEvidence = injection.discoveryEvidence
+        initialReads = { ...request, prepared: injection }
+        search = injection.search
+        catalogIncomplete = Boolean(injection.catalogIncomplete)
         workspaceChatArchive = injection.workspaceChatArchive
         searchableSources = injection.searchableSources
         admittedConnectorIds = injection.admittedConnectorIds ?? admittedConnectorIds
         knowledgeCapturePrompt = injection.knowledgeCapturePrompt
       } catch (err) {
-        if (purpose === 'inspect' || isAuthorityChangedError(err) || abortController.signal.aborted) throw err
+        if (isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err) || isContextVerificationReadFailure(err) || abortController.signal.aborted) throw err
+        catalogIncomplete = true
+        unavailableCapabilities = [CONNECTOR_PREPARATION_UNAVAILABLE]
         console.error(`[${channelType}] MCP tool injection failed:`, err)
       }
     }
 
-    const boundArchives = bindWorkspaceArchiveTools(workspaceArchiveCandidates, workspaceChatArchive)
+    const { bound: boundArchives, discloseArchives } = bindWorkspaceArchiveTools(workspaceArchiveCandidates, workspaceChatArchive)
     for (const [name, tool] of boundArchives) if (!allTools.has(name)) allTools.set(name, tool)
     const archiveAudience = sharedArchive ? boundArchives.size
       ? 'This shared conversation can read archived messages from its permitted workspace connectors. Use the matching archive operation here.'
       : personalArchiveLimit : undefined
     const connectorTools = new Map([...allTools].filter(([name, tool]) => beforeConnectors.get(name) !== tool))
     return { allTools, connectorTools, activeCapabilities, connectorUserId, unavailableCapabilities, searchableSources,
-      admittedConnectorIds, knowledgeCapturePrompt, discoveryEvidence, archiveAudience }
+      admittedConnectorIds, knowledgeCapturePrompt, search, catalogIncomplete, archiveAudience, boundArchives, discloseArchives, initialReads }
   }
 
-  let executionRoster: ReturnType<typeof prepareChannelTools> | undefined
-  const executableChannelTools = () => executionRoster ??= prepareChannelTools('execute')
+  let executionRoster: Promise<Awaited<ReturnType<typeof prepareChannelTools>> | null> | undefined
+  const executableChannelTools = () => executionRoster ??= prepareChannelTools().catch(error => {
+    if (isAuthorityChangedError(error) || isDeliveryAudienceUnverifiedError(error)
+      || isContextVerificationReadFailure(error) || abortController.signal.aborted) throw error
+    console.error(`[${channelType}] turn capability preparation unavailable:`, error)
+    return null
+  })
 
   // Further discovery can run tools through preflight after history is ready.
   let discoveryHistoryPrepared = false
@@ -2963,8 +2969,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       }
     }
 
-    const { allTools, activeCapabilities, connectorUserId, unavailableCapabilities, searchableSources,
-      admittedConnectorIds, knowledgeCapturePrompt } = await executableChannelTools()
+    const roster = await executableChannelTools()
+    const allTools = roster?.allTools ?? new Map<string, Tool>()
+    const activeCapabilities = roster?.activeCapabilities ?? new Set<string>()
+    const unavailableCapabilities = roster?.unavailableCapabilities ?? [CONNECTOR_PREPARATION_UNAVAILABLE]
+    const searchableSources = roster?.searchableSources ?? []
+    const knowledgeCapturePrompt = roster?.knowledgeCapturePrompt
+    roster?.discloseArchives()
 
     // ── Workspace files L1 block (Q3 / company-brain §10) ──
     // Built only when the store is wired AND the assistant has the `files`
@@ -3123,7 +3134,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     }
 
     // ── Skills ──
-    if (skillStore && !isolatedAudience) {
+    if (skillStore && !isolatedAudience && roster) {
       // Slash command (`/goal register …` as the whole message) — same seam as
       // the web chat route: the name is threaded as an enforced skill slug, the
       // governance gates apply inside injectSkills, and an unresolved name
@@ -3136,7 +3147,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         enforceSlugs: slashCommand ? [slashCommand.name] : undefined,
         skillStore,
         executionContext, scopeAccumulator,
-        availableConnectorIds: assistant.workspaceId ? admittedConnectorIds : undefined,
+        availableConnectorIds: assistant.workspaceId ? roster.admittedConnectorIds : undefined,
         authorizeSkillAudience: async evidence => {
           const decision = await authorizeDeliveryAudience({ ...audienceInput, scopeEvidence: evidence })
           if (!decision.allowed) throw new DeliveryAudienceUnverifiedError(decision.detail, decision.diagnostic, decision)
@@ -3145,7 +3156,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           }
           return decision.evidence
         },
-        connectorUserId,
+        connectorUserId: roster.connectorUserId,
         assistantId: assistant.id,
         // §5.5 governance gate: assistant clearance bounds which workspace
         // skills are offered for the turn.
@@ -3457,11 +3468,18 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const canDiscoverTools = senderIsWorkspaceMember && isIdentified && !isolatedAudience
       && (!isGroupChat || (audienceEnvelope?.allowed && audienceEnvelope.source === 'binding'))
       && (channelType !== 'telegram' || !params.senderLinkedIdentity || assertCatalogSpeakerCurrent)
-    const channelToolRoster = async (purpose: 'inspect' | 'execute') => {
+    // Finish local preparation before the model can choose or discover an operation.
+    // A failed optional roster remains unavailable to that turn. Plain replies can proceed.
+    const prepareConnectorRoster = canDiscoverTools || Boolean(createConnectorCapabilityRequest && isIdentified && !isolatedAudience)
+    const preparedRoster = prepareConnectorRoster ? await executableChannelTools() : null
+    const channelToolRoster = async () => {
+      const roster = preparedRoster
+      if (!roster) return null
       await assertDeliveryAudience()
-      await assertCatalogSpeakerCurrent?.()
-      const roster = await (purpose === 'inspect' ? prepareChannelTools('inspect') : executableChannelTools())
-      await assertDeliveryAudience()
+      roster.discloseArchives()
+      if (personalAccess && [...roster.allTools.values()].some(tool => tool.requiresPersonalAudience)) {
+        retainInitialReadEvidence(executionContext, 'channel:personal-audience', personalAccess)
+      }
       if (assertCatalogSpeakerCurrent) {
         await assertCatalogSpeakerCurrent()
         retainInitialReadEvidence(executionContext, 'telegram:catalog-speaker-link', assertCatalogSpeakerCurrent)
@@ -3535,26 +3553,17 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       conversationReference,
       trustedContributions: [{ name: 'runtime', content: runtimeSystemContext }],
       userVisibleContributions: [{ name: 'turn', content: userVisibleContext }],
-      initialWorkspaceChatArchiveReads: createConnectorCapabilityRequest && workspaceArchiveAudience
+      initialWorkspaceChatArchiveReads: preparedRoster && workspaceArchiveAudience
         ? async () => {
-            const candidates = new Map([...tools].filter(([, tool]) => tool.requiresPersonalAudience
-              && tool.isReadOnly && tool.workspaceChatArchiveDescription))
-            if (!candidates.size) return []
-            const permitted = filterToolsByCapabilities(candidates, new Set(await capabilityStore.listActive(assistant.id)))
-            if (!permitted.size) return []
-            const request = await createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map(), undefined, true)
-            const grants = await prepareChannelWorkspaceArchiveGrants(request.composition.params).catch(error => {
-              if (error instanceof CapabilityCatalogUnavailableError) return undefined
-              throw error
-            })
-            return [...bindWorkspaceArchiveTools(permitted, grants).values()]
+            preparedRoster.discloseArchives()
+            return [...preparedRoster.boundArchives.values()]
           } : undefined,
       initialChatArchiveReads: channelType === 'telegram' && !isGroupChat && isIdentified
         && params.senderLinkedIdentity === true && incoming?.userId === channelId && session.userId === userId
         && turnPolicy.deliveryCeiling.recipientType === 'individual' && archiveRecipientCurrent
         ? { assertRecipientCurrent: assertArchiveRecipientCurrent, onRead: assertReplyBinding } : undefined,
       initialMailboxCapabilities: createConnectorCapabilityRequest && isIdentified && !isolatedAudience
-        ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
+        ? async () => preparedRoster?.initialReads ?? null
         : undefined,
       initialKnowledgeCapabilities: createConnectorCapabilityRequest && knowledgeStore && senderIsWorkspaceMember
         && isIdentified && !isolatedAudience && !conversationReference
@@ -3562,19 +3571,19 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         && executionContext.identity.principal.kind === 'workspace_member'
         && executionContext.identity.principal.authenticationKind === 'verified_channel'
         && (!isGroupChat || telegramKnowledgeGroup(executionContext))
-        ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
+        ? async () => preparedRoster?.initialReads ?? null
         : undefined,
       capabilityDiscovery: canDiscoverTools ? async () => {
-        const roster = await channelToolRoster('inspect')
+        const roster = await channelToolRoster()
+        if (!roster) return { tools: new Map<string, Tool>(), activeCapabilities: new Set<string>(), unavailable: [CONNECTOR_PREPARATION_UNAVAILABLE], catalogIncomplete: true }
         return { tools: roster.allTools, activeCapabilities: roster.activeCapabilities, unavailable: roster.unavailableCapabilities,
-          discoveryEvidence: roster.discoveryEvidence, archiveAudience: roster.archiveAudience,
-          currentCapabilities: () => capabilityStore.listActive(assistant.id) }
+          search: roster.search, catalogIncomplete: roster.catalogIncomplete, archiveAudience: roster.archiveAudience }
       } : undefined,
       loadAvailableTools: Boolean(canDiscoverTools && !telegramHistory && !conversationReference),
       loadToolRoster: canDiscoverTools && createConnectorCapabilityRequest && conversationReference !== 'context' ? async () => {
-        const roster = await channelToolRoster('execute')
-        return { tools: roster.connectorTools, discoveryEvidence: roster.discoveryEvidence, activeCapabilities: roster.activeCapabilities,
-          currentCapabilities: () => capabilityStore.listActive(assistant.id),
+        const roster = await channelToolRoster()
+        if (!roster) return { tools: new Map<string, Tool>(), activeCapabilities: new Set<string>(), catalogIncomplete: true }
+        return { tools: roster.connectorTools, search: roster.search, catalogIncomplete: roster.catalogIncomplete, activeCapabilities: roster.activeCapabilities,
           guidance: [roster.archiveAudience, roster.knowledgeCapturePrompt,
             buildUnavailableCapabilitiesPrompt(roster.unavailableCapabilities, roster.connectorTools, roster.searchableSources)].filter(Boolean).join('\n') }
       } : undefined,

@@ -5,8 +5,8 @@ import { OFFICIAL_CONNECTORS } from '@use-brian/shared/connector-registry'
  * `prepareComposedCatalog(input)` runs `prepareCapabilityCatalog` with an
  * activator built over `createActivation` (`mcp/activation.ts`) and the
  * provider modules. Nothing is built at preparation time. On the first
- * activation of a turn the composition opens one turn authority over the
- * catalog's runtime authority (no second runtime-authority read) and builds
+ * activation the composition reuses the initial runtime authority. An
+ * attended lookup keeps binding and credential pins for its selected source and builds
  * each selected family's provider input with the lane builder
  * (`createLaneBuilder`, the `instancesFor(family, plan, selection)` port of
  * `createCatalogActivator`).
@@ -42,12 +42,13 @@ import type { GrantWithInstance } from '../db/connector-grant-store.js'
 import { connectorInstanceGovernanceId, type ConnectorInstance } from '../db/connector-instance-store.js'
 import { workspaceConnectorPolicyId, workspacePolicyAsSettingsStore } from '../db/workspace-tool-policy-store.js'
 import type { KnowledgeCaptureRuleStore } from '../knowledge/capture-rules.js'
-import { createActivation, createTurnAuthority, type ProviderRegistry, type TurnAuthority } from './activation.js'
+import { connectorExposureAllowed } from '../context-scope/connector-exposure.js'
+import { connectorBindingFingerprint, createActivation, createTurnAuthority, type ProviderRegistry, type TurnAuthority } from './activation.js'
 import { isImplementationUnavailable } from '@use-brian/agent-runtime/tools/lazy-implementation.js'
 import { preflightHeadersToRecord } from './auth-headers.js'
 import {
   CapabilityActivationUnavailableError, createCatalogActivator, prepareCapabilityCatalog,
-  type AdmittedConnector, type CapabilityCatalog, type CatalogActivationPlan, type CatalogActivator,
+  type AdmittedConnector, type CapabilityCatalog, type CatalogActivationPlan, type CatalogActivator, type CatalogDescriptor,
   type CapabilitySelection, type PrepareCapabilityCatalogInput,
 } from './catalog.js'
 import { createHealthReporter } from './connector-health.js'
@@ -111,22 +112,37 @@ export type CompositionHandle = {
    * late Calendar activation (`mcp/surface.ts`).
    */
   runActivation<T>(plan: CatalogActivationPlan, context: ToolContext, operation: () => Promise<T>): Promise<T>
-  assertActivationCurrent(plan: CatalogActivationPlan): Promise<void>
+  assertActivationCurrent(plan: CatalogActivationPlan, toolName: string): Promise<void>
   /**
    * The winning Google lane's confirmation enricher, inside the turn
    * authority. Identity until a family that supplies one has activated.
    */
-  enrichConfirmation(toolName: string, input: Record<string, unknown>): Promise<Record<string, unknown>>
+  enrichConfirmation(toolName: string, input: Record<string, unknown>, plan?: CatalogActivationPlan): Promise<Record<string, unknown>>
 }
 
 /** Build the composition activator. The turn opens lazily, on the first activation or wrap. */
 function createComposition(ports: CompositionPorts): CompositionHandle {
   const providers = ports.providers ?? PROVIDER_MODULES
   const unavailable: string[] = []
-  let opened: Promise<OpenTurn> | undefined
+  const opened = new Map<string, Promise<OpenTurn>>()
+  const interactive = (plan: CatalogActivationPlan) => plan.profile.surface === 'web' || plan.profile.surface === 'channel'
+  function selectedOwner(plan: CatalogActivationPlan, selection: CapabilitySelection): { key: string; native?: CatalogDescriptor } {
+    if (!interactive(plan)) return { key: 'surface' }
+    // Discovery and dispatch of one remote/CLI source use the same credentials
+    // and pins. Other sources opened in this turn have independent lifetimes.
+    if (selection.sourceKeys?.length === 1) return { key: selection.sourceKeys[0]! }
+    if (selection.toolNames?.length === 1) {
+      const name = selection.toolNames[0]!
+      const descriptor = plan.descriptors.find(tool => tool.name === name && tool.origin !== 'dynamic')
+      if (descriptor) return { key: JSON.stringify([descriptor.family, descriptor.serverName, descriptor.lane, descriptor.instanceId]), native: descriptor }
+    }
+    return { key: 'activation' }
+  }
 
-  function open(plan: CatalogActivationPlan): Promise<OpenTurn> {
-    opened ??= (async () => {
+  function open(plan: CatalogActivationPlan, owner: { key: string; native?: CatalogDescriptor }): Promise<OpenTurn> {
+    const existing = opened.get(owner.key)
+    if (existing) return existing
+    const pending = (async () => {
       const authority = await createTurnAuthority({
         assistantId: plan.assistantId,
         assistantTeamId: plan.assistantTeamId,
@@ -145,6 +161,17 @@ function createComposition(ports: CompositionPorts): CompositionHandle {
       if (!authority) throw new CapabilityActivationUnavailableError()
       const audit = ports.hosted?.connectorActionAudit
       const auditActor = { userId: authority.runtimeActorId ?? plan.connectorUserId, assistantId: plan.assistantId }
+      const native = owner.native
+      const connectorStore = ports.stores.connectorStore
+      // Personal legacy providers normally resolve an unspecified account to
+      // the current primary. Bind reads from this activation to its selected
+      // instance so replacement or reordering cannot redirect a credential.
+      const stores = native?.lane === 'personal' && native.instanceId ? { ...ports.stores,
+        connectorStore: { ...connectorStore, getCredentials(userId: string, connectorId: string, instanceId?: string) {
+          const selectedId = userId === plan.connectorUserId && connectorId === native.serverName ? native.instanceId : undefined
+          return connectorStore.getCredentials(userId, connectorId, instanceId ?? selectedId)
+        } },
+      } : ports.stores
       const ctx: ProviderActivationContext = {
         userId: plan.connectorUserId,
         assistantId: plan.assistantId,
@@ -152,7 +179,7 @@ function createComposition(ports: CompositionPorts): CompositionHandle {
         userTimezone: ports.userTimezone,
         workspaceDomain: ports.workspaceDomain,
         authority,
-        stores: ports.stores,
+        stores,
         attachments: ports.attachments ?? {},
         hosted: {
           ...ports.hosted, mediaToken: ports.hosted?.actorIdentity?.mediaToken,
@@ -163,30 +190,35 @@ function createComposition(ports: CompositionPorts): CompositionHandle {
         confirmationEnrichers: [],
       }
       const activation = createActivation({ ctx, authority, providers })
-      const instancesFor = createLaneBuilder({ ctx, authority, ports })
+      const instancesFor = createLaneBuilder({ ctx, authority, ports, selectedNative: native })
       return { authority, ctx, activator: createCatalogActivator({ activation, instancesFor }) }
     })()
-    return opened
+    opened.set(owner.key, pending)
+    return pending
   }
 
   return {
-    activator: async (plan, selection) => (await open(plan)).activator(plan, selection),
+    activator: async (plan, selection) => (await open(plan, selectedOwner(plan, selection))).activator(plan, selection),
     activationUnavailable: () => unavailable,
     async wrapTools(plan, tools, searchIndex) {
       if (tools.length === 0) return []
-      const { authority } = await open(plan)
-      const indexedNames = new Set(searchIndex?.entries.map(entry => `${entry.server}:${entry.toolName}`))
+      const { authority } = await open(plan, { key: 'surface' })
+      // Interactive index entries were admitted at preparation. A metadata
+      // search must not enroll their bindings into the dispatcher used by the
+      // next, possibly unrelated, call.
+      const indexedNames = new Set(!interactive(plan) && searchIndex ? searchIndex.entries.map(entry => `${entry.server}:${entry.toolName}`) : [])
       const indexedOwners = new Set(plan.descriptors
         .filter(descriptor => descriptor.instanceId && indexedNames.has(`${descriptor.serverName}:${descriptor.name}`))
         .map(descriptor => `${descriptor.lane}:${descriptor.instanceId}`))
       const discoveryBindings = plan.admitted.flatMap(row =>
         row.binding && indexedOwners.has(`${row.lane}:${row.instanceId}`) ? [row.binding] : [])
-      const wrapped = tools.map((tool) => authority.wrapTool(tool, tool.name === 'mcp_search' ? discoveryBindings : undefined))
+      const wrapped = tools.map(tool => authority.wrapTool(tool, tool.name === 'mcp_search'
+        ? { discoveryBindings, preparedSearch: interactive(plan) } : undefined))
       await authority.assertActivationCurrent()
       return wrapped
     },
     async runActivation<T>(plan: CatalogActivationPlan, context: ToolContext, operation: () => Promise<T>): Promise<T> {
-      const { authority } = await open(plan)
+      const { authority } = await open(plan, { key: 'surface' })
       let value: T | undefined
       const carrier = authority.wrapTool({
         name: 'late-activation', description: 'Late capability activation', inputSchema: z.object({}).strict(),
@@ -196,12 +228,13 @@ function createComposition(ports: CompositionPorts): CompositionHandle {
       await carrier.execute({}, context)
       return value as T
     },
-    async assertActivationCurrent(plan) {
-      const { authority } = await open(plan)
+    async assertActivationCurrent(plan, toolName) {
+      const { authority } = await open(plan, selectedOwner(plan, { toolNames: [toolName] }))
       await authority.assertActivationCurrent()
     },
-    async enrichConfirmation(toolName, input) {
-      const turn = opened ? await opened.catch(() => undefined) : undefined
+    async enrichConfirmation(toolName, input, plan) {
+      const targeted = plan && opened.get(selectedOwner(plan, { toolNames: [toolName] }).key)
+      const turn = await (targeted ?? opened.get('activation') ?? opened.get('surface'))?.catch(() => undefined)
       const enricher = turn?.ctx.confirmationEnrichers?.at(-1)
       return enricher ? turn!.authority.wrapEnricher(enricher)(toolName, input) : input
     },
@@ -254,12 +287,15 @@ export function createLaneBuilder(deps: {
   ctx: ProviderActivationContext
   authority: TurnAuthority
   ports: CompositionPorts
+  selectedNative?: CatalogDescriptor
 }): (family: ProviderFamily, plan: CatalogActivationPlan, selection: CapabilitySelection) => Promise<unknown> {
   const { ctx, authority, ports } = deps
   const { stores } = ctx
   const { settingsStore, connectorStore, connectorInstanceStore, assistantConnectorStore, workspaceToolPolicyStore } = stores
   const reportHealth = createHealthReporter(connectorInstanceStore)
-  const pin = (row: AdmittedConnector) => { if (row.binding) authority.pinBinding(row.binding) }
+  const pin = (row: AdmittedConnector) => {
+    if (row.binding && (!deps.selectedNative?.instanceId || row.instanceId === deps.selectedNative.instanceId)) authority.pinBinding(row.binding)
+  }
   const isEnabled = async (governanceId: string, provider: string) => !assistantConnectorStore
     || await assistantConnectorStore.isEnabled(ctx.assistantId, governanceId, provider)
 
@@ -284,11 +320,26 @@ export function createLaneBuilder(deps: {
     const hasCliSource = (id: string) => !selectedSource || selectedSource === cliDescriptorSourceKey(id)
     const userId = plan.connectorUserId
     const teamId = plan.assistantTeamId
-    const personal = plan.admitted.filter((row) => row.lane === 'personal')
+    const selected = deps.selectedNative
+    let admitted = plan.admitted
+    if (selected?.instanceId) {
+      const account = admitted.find(row => row.instanceId === selected.instanceId && row.lane === selected.lane)
+      if (!account) throw new CapabilityActivationUnavailableError()
+      if (selected.name === selected.canonicalName) admitted = [account]
+      else {
+        // The primary gives a secondary adapter its stable suffixed name.
+        // Only the selected account's credentials and authority can be used.
+        const primary = admitted.filter(row => row.lane === account.lane && row.provider === account.provider
+          && row.grantedByUserId === account.grantedByUserId && row.connected && row.healthStatus !== 'auth_failed' && !row.custom)
+          .sort((left, right) => (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0) || left.instanceId.localeCompare(right.instanceId))[0]
+        admitted = primary && primary !== account ? [primary, account] : [account]
+      }
+    }
+    const personal = admitted.filter((row) => row.lane === 'personal')
     const personalRows = personal.flatMap((row) => row.personalRow ? [row.personalRow] : [])
-    const grantRows = plan.admitted.filter((row) => row.lane === 'grant' && row.binding)
+    const grantRows = admitted.filter((row) => row.lane === 'grant' && row.binding)
     const grants = grantRows.map((row) => ({ row, grant: row.binding as unknown as GrantWithInstance }))
-    const workspaceRows = plan.admitted.filter((row) => row.lane === 'workspace' && row.binding)
+    const workspaceRows = admitted.filter((row) => row.lane === 'workspace' && row.binding)
       .map((row) => ({ row, instance: row.binding as unknown as ConnectorInstance }))
       .sort((a, b) => (a.instance.createdAt?.getTime() ?? 0) - (b.instance.createdAt?.getTime() ?? 0)
         || String(a.instance.id).localeCompare(String(b.instance.id)))
@@ -384,28 +435,26 @@ export function createLaneBuilder(deps: {
     async function agentmailLanes() {
       const provider = ports.hosted?.emailInboxProvider ?? getGlobalEmailInboxProvider()
       if (!teamId || !provider || !workspaceToolPolicyStore) return []
-      const currentInboxIds = async () => {
-        const assigned = await listAgentmailConnectorInstanceIdsForAssistantSystem(teamId, ctx.assistantId)
-        const enabled = await Promise.all(assigned.map(id => isEnabled(connectorInstanceGovernanceId('agentmail', id), 'agentmail')))
-        return assigned.filter((_, index) => enabled[index])
-      }
-      const handled = new Set(await currentInboxIds())
-      const inboxes = workspaceRows
-        .filter(({ instance }) => instance.provider === 'agentmail' && instance.connected && instance.healthStatus !== 'auth_failed' && handled.has(instance.id))
-        .sort((a, b) => a.instance.createdAt.getTime() - b.instance.createdAt.getTime())
-      if (inboxes.length === 0 || inboxes.length !== plan.agentmailInboxIds?.length
-        || inboxes.some(({ instance }) => !plan.agentmailInboxIds?.includes(instance.id))) {
-        if (!ctx.unavailable.some((line) => line.startsWith('Assistant Email ('))) {
-          ctx.unavailable.push('Assistant Email (this assistant does not handle an inbox) - assign an inbox to it in Studio → Channels, or create one with Add channel → Email.')
+      const inboxes = workspaceRows.flatMap(({ row, instance }) => {
+        const policies = plan.agentmailPolicies?.get(instance.id)
+        if (!policies || !connectorInstanceStore) return []
+        const governanceId = connectorInstanceGovernanceId('agentmail', instance.id)
+        const address = (instance.connectedEmail ?? instance.label).toLowerCase()
+        const isCurrent = async () => {
+          const [assigned, enabled, current] = await Promise.all([
+            listAgentmailConnectorInstanceIdsForAssistantSystem(teamId, ctx.assistantId, instance.id),
+            isEnabled(governanceId, 'agentmail'),
+            connectorInstanceStore.getSystem(instance.id),
+          ])
+          return assigned.includes(instance.id) && enabled && !!current && connectorBindingFingerprint(current) === row.fingerprint
+            && (current.connectedEmail ?? current.label).toLowerCase() === address
+            && (plan.runtimeAuthority?.allows(current) ?? true) && connectorExposureAllowed(plan.contextScope, current)
         }
-        return []
-      }
-      for (const { row } of inboxes) pin(row)
+        return [{ instanceId: instance.id, address, governanceId, policies, isCurrent }]
+      })
+      if (inboxes.length === 0) return []
       return [{
-        provider,
-        inboxes: inboxes.map(({ instance }) => ({ instanceId: instance.id, address: (instance.connectedEmail ?? instance.label).toLowerCase(),
-          governanceId: connectorInstanceGovernanceId('agentmail', instance.id) })),
-        currentInboxIds,
+        provider, inboxes,
         settingsStore: teamPolicyStore,
         workspaceId: teamId,
         userId,
@@ -423,7 +472,7 @@ export function createLaneBuilder(deps: {
 
     // ── Built-in families ──
     async function nativeLanes(target: ProviderFamily): Promise<unknown[]> {
-      const providerIds = FAMILY_PROVIDERS[target] ?? []
+      const providerIds = (FAMILY_PROVIDERS[target] ?? []).filter(id => !selected || selected.serverName === id)
       const lanes: unknown[] = []
 
       // 1. Personal base load (workspace-less assistants only).

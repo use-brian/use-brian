@@ -1,9 +1,9 @@
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { AuthorityChangedError } from '../context-scope/authority-lease.js'
-import { projectDeliveryFailureMetadata, type DeliveryVerificationPhase } from '../context-scope/delivery-failure.js'
+import { projectDeliveryFailureMetadata } from '../context-scope/delivery-failure.js'
 
 type InitialReadEvidence = {
-  checks: Map<string, { check: () => Promise<void>; phase?: DeliveryVerificationPhase }>
+  checks: Map<string, () => Promise<void>>
   admittedForReply: number
   pendingReply?: Promise<void>
   refused?: AuthorityChangedError
@@ -13,10 +13,10 @@ type InitialReadEvidence = {
 // Model input and retained recipient output share the resulting refusal state.
 const evidenceByExecution = new WeakMap<ExecutionContext, InitialReadEvidence>()
 
-export function retainInitialReadEvidence(execution: ExecutionContext, key: string, check: () => Promise<void>, phase?: DeliveryVerificationPhase): void {
+export function retainInitialReadEvidence(execution: ExecutionContext, key: string, check: () => Promise<void>): void {
   const evidence: InitialReadEvidence = evidenceByExecution.get(execution) ?? { checks: new Map(), admittedForReply: 0 }
   if (evidence.refused) throw evidence.refused
-  if (!evidence.checks.has(key)) evidence.checks.set(key, { check, phase })
+  if (!evidence.checks.has(key)) evidence.checks.set(key, check)
   evidenceByExecution.set(execution, evidence)
 }
 
@@ -26,11 +26,11 @@ export function hasInitialReadEvidence(execution: ExecutionContext): boolean {
 
 async function admitReads(evidence: InitialReadEvidence, from: number): Promise<void> {
   const checks = [...evidence.checks.values()]
-  await Promise.all(checks.slice(from).map(async ({ check, phase }) => {
+  await Promise.all(checks.slice(from).map(async check => {
     try {
       await check()
     } catch (cause) {
-      evidence.refused ??= projectDeliveryFailureMetadata(new AuthorityChangedError(), cause, phase)
+      evidence.refused ??= projectDeliveryFailureMetadata(new AuthorityChangedError(), cause)
       throw evidence.refused
     }
   }))

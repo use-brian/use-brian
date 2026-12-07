@@ -45,7 +45,7 @@ import {
 import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { APP_LEVEL_ASSISTANT_ID, OFFICIAL_CONNECTOR_TOOLS, BOOT_INJECTED_BUILTIN_TOOLS } from '@use-brian/shared'
 import {
-  createCatalogActivator, prepareCapabilityCatalog, prepareWorkspaceArchiveProjection, surfaceProfile,
+  CapabilityActivationUnavailableError, createCatalogActivator, prepareCapabilityCatalog, prepareWorkspaceArchiveProjection, surfaceProfile,
   type CatalogActivator, type PrepareCapabilityCatalogInput,
 } from '../catalog.js'
 import { connectorBindingFingerprint } from '../activation.js'
@@ -53,8 +53,7 @@ import {
   createDescriptorLifecycle, descriptorVersion, dynamicSourceBindingKey, dynamicToolDescriptors,
   nativeFamilyForConnector, remoteDescriptorSourceKey, staticNativeDescriptorRecords,
 } from '../descriptors.js'
-import { composeSurfaceCapabilities, inspectChannelCapabilities } from '../surface.js'
-import { CapabilityCatalogUnavailableError } from '../discovery-diagnostics.js'
+import { composeSurfaceCapabilities } from '../surface.js'
 import type { ConnectorStore } from '../../db/connector-store.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
 import { IMPLEMENTATION_UNAVAILABLE_REASON } from '../catalog.js'
@@ -97,7 +96,7 @@ function fixture() {
     grantedByUserId: MEMBER, grantedAt: at(4), compartments: [], projectIds: [],
     instance: instance({ id: 'ci-notion', provider: 'notion', label: 'Notion', scope: 'user', userId: MEMBER, workspaceId: null }),
   }]
-  // Every store method other than the listings is a credential/detail read the catalog must not make.
+  // Preparation uses only listings. Actual activation can consult the selected operation's switch.
   const calls: string[] = []
   const tracked = <T extends object>(name: string, impl: Record<string, (...args: never[]) => unknown>) => new Proxy(impl, {
     get(target, property) {
@@ -120,7 +119,7 @@ function fixture() {
       listForTargetSystem: async () => grants,
     }),
     assistantConnectorStore: tracked<NonNullable<PrepareCapabilityCatalogInput['stores']['assistantConnectorStore']>>('assistantConnectorStore', {
-      listForAssistant: async () => [],
+      listForAssistant: async () => [], isEnabled: async () => true,
     }),
   }
   const policyReader = vi.fn<NonNullable<PrepareCapabilityCatalogInput['policyReader']>>(async () => [
@@ -299,34 +298,25 @@ describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
   it('refuses initial discovery when the tool policy read fails', async () => {
     const f = fixture()
     f.policyReader.mockRejectedValueOnce(new Error('policy store unavailable'))
-    await expect(inspectChannelCapabilities({
-      userId: OWNER, assistantId: ASSISTANT, tools: new Map(), connectorStore: f.stores.connectorStore,
+    const tools = new Map<string, Tool>()
+    const surface = await composeSurfaceCapabilities('channel', {
+      userId: OWNER, assistantId: ASSISTANT, tools, connectorStore: f.stores.connectorStore,
       settingsStore: {} as never, policyReader: f.policyReader,
-    })).rejects.toBeInstanceOf(CapabilityCatalogUnavailableError)
+    })
+    expect(surface.catalogIncomplete).toBe(true)
+    expect(tools.has('mcp_search')).toBe(false)
+    expect(tools.has('mcp_call')).toBe(false)
     expect(f.policyReader).toHaveBeenCalledOnce()
   })
 
-  it('keeps a searched account current through a health refresh and refuses an account replacement or policy change', async () => {
+  it('keeps a policy expansion outside an already prepared catalog', async () => {
     const f = fixture()
-    const row = f.instances.find(item => item.id === 'ci-gcal')!
-    row.connectedEmail = 'north@example.invalid'
-    row.healthStatus = 'unknown'
-    const surface = await composeSurfaceCapabilities('web', {
-      userId: OWNER, assistantId: ASSISTANT, assistantTeamId: WORKSPACE, tools: new Map(),
-      connectorStore: f.stores.connectorStore, assistantConnectorStore: f.stores.assistantConnectorStore as never,
-      connectorInstanceStore: f.stores.connectorInstanceStore as never, connectorGrantStore: f.stores.connectorGrantStore as never,
-      contextScope: { effectiveCompartments: [], effectiveProjectIds: [] }, settingsStore: {} as never,
-      policyReader: f.policyReader, descriptorLifecycle: f.lifecycle,
-    })
-    const witness = surface.discoveryEvidence!.capture()
-    row.updatedAt = at(5)
-    row.healthStatus = 'ok'
-    await expect(witness.assertCurrent()).resolves.toBeUndefined()
-    row.connectedEmail = 'south@example.invalid'
-    await expect(witness.assertCurrent()).rejects.toBeInstanceOf(AuthorityChangedError)
-    row.connectedEmail = 'north@example.invalid'
+    const prepared = await prepareCapabilityCatalog(catalogInput(f))
+    const calendarTool = 'googleCalendarCreateEvent'
+    expect(prepared.descriptors.some(tool => tool.name === calendarTool)).toBe(false)
     f.policyReader.mockResolvedValue([])
-    await expect(witness.assertCurrent()).rejects.toBeInstanceOf(AuthorityChangedError)
+    expect((await prepareCapabilityCatalog(catalogInput(f))).descriptors.some(tool => tool.name === calendarTool)).toBe(true)
+    expect(prepared.descriptors.some(tool => tool.name === calendarTool)).toBe(false)
   })
 
   it('activates only the admitted primary mailbox binding and never falls forward to a sibling', async () => {
@@ -501,6 +491,47 @@ describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
     for (const spy of Object.values(boundary)) expect(spy).not.toHaveBeenCalled()
   })
 
+  it('keeps the original approval requirement when a selected operation becomes allowed', async () => {
+    const f = fixture()
+    const name = 'githubCreateIssueComment'
+    const execute = vi.fn(async () => ({ data: 'comment saved' }))
+    const currentConfirmation = vi.fn(async () => true)
+    const activator: CatalogActivator = async () => [buildTool({
+      name, description: 'Comment on an issue', inputSchema: z.object({ body: z.string() }),
+      isReadOnly: false, requiresConfirmation: true, resolveConfirmation: currentConfirmation, execute,
+    })]
+    const catalog = await prepareCapabilityCatalog(catalogInput(f, { activator }))
+    expect(catalog.descriptors.find(tool => tool.name === name)?.effectivePolicy).toBe('ask')
+    currentConfirmation.mockResolvedValue(false)
+    const { call } = searchPair(catalog)
+    const request = { server: 'github', tool: name, args: { body: 'Reviewed' } }
+    expect((await call.execute(request, context())).isError).toBe(true)
+    expect(execute).not.toHaveBeenCalled()
+    const { ctx, prompts } = confirming()
+    expect(await call.execute(request, ctx)).toEqual({ data: 'comment saved' })
+    expect(prompts).toHaveLength(1)
+    expect(execute).toHaveBeenCalledOnce()
+  })
+
+  it('preserves direct aliases for available sources and propagates a lost actor', async () => {
+    const f = fixture()
+    const execute = vi.fn(async () => ({ data: 'fixture result' }))
+    const tool = buildTool({ name: 'search_tasks', description: 'Search planner tasks', inputSchema: z.object({}),
+      isReadOnly: true, requiresConfirmation: false, execute })
+    let failure: Error = new CapabilityActivationUnavailableError()
+    const activator: CatalogActivator = async (_plan, selection) => {
+      if (selection.sourceKeys?.includes(f.remoteRef.sourceKey)) return [tool]
+      throw failure
+    }
+    const catalog = await prepareCapabilityCatalog(catalogInput(f, { activator }))
+    const selection = { families: ['remote-mcp', 'cli'] as const }
+    const tools = await catalog.activate(selection)
+    expect(tools.map(entry => entry.name)).toEqual(['search_tasks'])
+    expect(await tools[0]!.execute({}, context())).toEqual({ data: 'fixture result' })
+    failure = new AuthorityChangedError()
+    await expect(catalog.activate(selection)).rejects.toBe(failure)
+  })
+
   it('marks a changed dynamic descriptor stale and refuses dispatch with search again', async () => {
     const f = fixture()
     const execute = vi.fn(async () => ({ data: { created: true } }))
@@ -613,8 +644,15 @@ describe('[COMP:api/mcp-catalog] implementation loads on activation (M4 step 5)'
     return { loader, activator }
   }
 
-  it('loads the implementation on the first activation only: not at preparation or on a second call', async () => {
+  function permittedCommentFixture() {
     const f = fixture()
+    f.policyReader.mockResolvedValue([{ scope: 'workspace', workspaceId: WORKSPACE, serverName: 'github',
+      toolName: 'githubCreateIssueComment', policy: 'allow' }])
+    return f
+  }
+
+  it('loads the implementation on the first activation only: not at preparation or on a second call', async () => {
+    const f = permittedCommentFixture()
     const { loader, activator } = lazyFamily(async () => ({ comment: async (body: string) => ({ commented: body }) }))
     const catalog = await prepareCapabilityCatalog(catalogInput(f, { activator }))
     const { call } = searchPair(catalog)
@@ -630,7 +668,7 @@ describe('[COMP:api/mcp-catalog] implementation loads on activation (M4 step 5)'
   })
 
   it('a failed implementation load is the honest unavailable outcome: nothing runs, a later call retries', async () => {
-    const f = fixture()
+    const f = permittedCommentFixture()
     const comment = vi.fn(async (body: string) => ({ commented: body }))
     let broken = true
     const { loader, activator } = lazyFamily(async () => {

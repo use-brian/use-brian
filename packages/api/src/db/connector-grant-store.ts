@@ -171,7 +171,7 @@ export type ConnectorGrantStore = {
    * and must see grants regardless of the chatting user's role in the
    * grantors' source teams.
    */
-  listForTargetSystem(targetType: ConnectorGrantTarget, targetId: string): Promise<GrantWithInstance[]>
+  listForTargetSystem(targetType: ConnectorGrantTarget, targetId: string, grantIds?: readonly string[]): Promise<GrantWithInstance[]>
 
   /**
    * System-level event fan-out targets for one personal connector instance.
@@ -310,7 +310,8 @@ export function createConnectorGrantStore(): ConnectorGrantStore {
       return (result.rowCount ?? 0) > 0
     },
 
-    async listForTargetSystem(targetType, targetId) {
+    async listForTargetSystem(targetType, targetId, grantIds) {
+      if (grantIds?.length === 0) return []
       // `connector_grant` + `connector_instance` now exist in OSS too
       // (migration 280_oss_connectors), so this no longer needs the edition stub.
       // See connector-store.list.
@@ -324,9 +325,9 @@ export function createConnectorGrantStore(): ConnectorGrantStore {
            ${INSTANCE_COLS_AS}
          FROM connector_grant cg
          JOIN connector_instance ci ON ci.id = cg.connector_instance_id
-         WHERE cg.target_type = $1 AND cg.target_id = $2
+         WHERE cg.target_type = $1 AND cg.target_id = $2${grantIds ? ' AND cg.id = ANY($3::uuid[])' : ''}
          ORDER BY cg.granted_at ASC, ci.created_at ASC, ci.id ASC`,
-        [targetType, targetId],
+        grantIds ? [targetType, targetId, grantIds] : [targetType, targetId],
       )
       return result.rows.map(unflatten)
     },

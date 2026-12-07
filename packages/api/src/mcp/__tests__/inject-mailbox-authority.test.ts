@@ -11,7 +11,7 @@ import { createMailboxSyncWorker, readMailboxSyncState } from '../../mailbox/syn
 import type { ConnectorSourceRuntime } from '../../application-platform/source-runtime.js'
 import { instanceBindingFingerprint } from '../activation.js'
 
-const mocks = vi.hoisted(() => ({ read: vi.fn(), current: vi.fn() }))
+const mocks = vi.hoisted(() => ({ read: vi.fn(), mailboxRead: vi.fn(), current: vi.fn() }))
 vi.mock('../../connector-config.js', () => ({
   getConnectorConfig: () => ({ clientId: 'fictional-client', clientSecret: 'fictional-secret' }),
 }))
@@ -19,6 +19,9 @@ vi.mock('../../google/client.js', async original => ({
   ...await original<typeof import('../../google/client.js')>(),
   refreshGoogleAccessToken: async () => 'fictional-access',
   listCalendarEvents: (...args: unknown[]) => mocks.read(...args),
+}))
+vi.mock('../../mailbox/mailbox-api.js', () => ({
+  createMailboxApi: () => ({ getMessage: mocks.mailboxRead }),
 }))
 // Database admission is the external boundary. Keep the injector's exact
 // execution/accumulator guard and current-source checks real.
@@ -69,7 +72,8 @@ async function setup(options: { config?: Record<string, unknown>; custom?: boole
   }
   const source: ConnectorSourceRuntime = {
     execution, accumulator,
-    discover: vi.fn(async name => ({ name, url: 'https://connector.example/mcp', tools: [] })),
+    discover: vi.fn(async name => ({ name, url: 'https://connector.example/mcp',
+      tools: [{ name: 'readLedger', description: 'Read ledger', inputSchema: { type: 'object' }, readOnlyHint: true }] })),
     call: vi.fn(), assertCurrent: async () => {}, authorize: vi.fn(),
   }
   const tools = new Map<string, Tool>()
@@ -94,12 +98,17 @@ async function setup(options: { config?: Record<string, unknown>; custom?: boole
   if (server) await tools.get('mcp_call')!.execute({ server, tool: 'imapGetMessage', args: { messageId: 42 } }, context)
   await tools.get('mcp_call')!.execute({ server: 'gcal', tool: 'googleCalendarListEvents', args: { calendarId: 42 } }, context)
   expect(tools.has('googleCalendarListEvents')).toBe(true)
-  return { execution, accumulator, tools, rows, mailbox, store, grants, auth, context }
+  const searchCalendar = () => tools.get('mcp_search')!.execute({ query: 'calendar' }, context)
+  const readMailbox = () => tools.get('mcp_call')!.execute({ server: 'imap', tool: 'imapGetMessage', args: { messageId: 'INBOX:7' } }, context)
+  const readCalendar = () => tools.get('googleCalendarListEvents')!.execute({}, context)
+  const readProtected = () => tools.get('mcp_call')!.execute({ server: 'connector:protected-example', tool: 'readLedger', args: {} }, context)
+  return { execution, accumulator, tools, rows, mailbox, store, grants, auth, context, searchCalendar, readMailbox, readCalendar, readProtected, source }
 }
 
 beforeEach(() => {
   mocks.current.mockReset().mockResolvedValue(undefined)
   mocks.read.mockReset().mockResolvedValue({ items: [] })
+  mocks.mailboxRead.mockReset().mockResolvedValue({ subject: 'Example mail' })
 })
 
 
@@ -107,7 +116,7 @@ const imapCredentials = { type: 'imap' as const, email: 'maya@example.org', appP
 
 describe('[COMP:api/mcp-surface] mailbox operational state and current authority', () => {
   it.each([false, true])('retains direct and gateway tools after the IDLE writer updates an owned/granted mailbox (granted=%s)', async granted => {
-    const { context, tools, store, mailbox, rows } = await setup({ granted })
+    const { context, tools, store, mailbox, rows, readMailbox } = await setup({ granted })
     const search = () => tools.get('mcp_search')!.execute({ query: 'calendar' }, context)
     expect((await search()).isError).not.toBe(true)
     const before = structuredClone(rows)
@@ -127,6 +136,8 @@ describe('[COMP:api/mcp-surface] mailbox operational state and current authority
       expect((await tools.get('mcp_call')!.execute({ server: 'gcal', tool: 'googleCalendarListEvents', args: {} }, context)).isError).not.toBe(true)
       expect((await tools.get('googleCalendarListEvents')!.execute({}, context)).isError).not.toBe(true)
       expect(mocks.read).toHaveBeenCalledTimes(2)
+      expect((await readMailbox()).data).toEqual({ subject: 'Example mail' })
+      expect(mocks.mailboxRead).toHaveBeenCalledOnce()
     } finally { await watcher.stop() }
   })
 
@@ -159,9 +170,11 @@ describe('[COMP:api/mcp-surface] mailbox operational state and current authority
     { mailboxSync: { recentSkips: [{ folder: 'INBOX', uid: 1, reason: 'retry', at: '2030-01-01', futureAuthority: true }] } },
     { mailboxSync: { lastError: { unexpected: true } } },
   ])('continues to refuse authority, unknown, and malformed config changes: %j', async config => {
-    const { context, tools, mailbox } = await setup()
+    const { mailbox, searchCalendar, readMailbox } = await setup()
     mailbox.config = config
-    await expect(tools.get('mcp_search')!.execute({ query: 'calendar' }, context)).rejects.toMatchObject({ name: 'AuthorityChangedError', reason: 'authority_changed' })
+    expect((await searchCalendar()).isError).not.toBe(true)
+    await expect(readMailbox()).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(mocks.mailboxRead).not.toHaveBeenCalled()
   })
 
   it.each([{ custom: true }, { provider: 'custom' }, { provider: 'gcal' }])('does not classify other connector configuration as mailbox telemetry: %j', async options => {
@@ -173,9 +186,11 @@ describe('[COMP:api/mcp-surface] mailbox operational state and current authority
   })
 
   it('refuses an effect on a changed Calendar binding the turn already activated', async () => {
-    const { context, tools, rows } = await setup({ provider: 'gcal' })
+    const { searchCalendar, readCalendar, rows } = await setup()
     rows.find(row => row.id === 'calendar-example')!.config = { mailboxIdle: { status: 'connected', since: '2030-01-01', lastEventAt: null } }
-    await expect(tools.get('mcp_search')!.execute({ query: 'calendar' }, context)).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect((await searchCalendar()).isError).not.toBe(true)
+    await expect(readCalendar()).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(mocks.read).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -185,25 +200,31 @@ describe('[COMP:api/mcp-surface] mailbox operational state and current authority
     { mailboxIdle: { status: 'off', since: '2030-01-01' } },
     { mailboxSync: { folders: { INBOX: { uidvalidity: '1', lastUid: 20, serverMessages: 25, backfillLow: 3, backfillDone: false, consecutiveListMisses: 1, retryUids: { '7': { attempts: 2, lastError: 'Fictional transport interruption', lastAttemptAt: '2030-01-01' } } } }, folderDiscoveryMisses: { Archive: 1 }, backfill: { scope: 'all', requestedAt: '2030-01-01', reconcileVersion: 1, status: 'stalled', totalEstimate: 25, estimateComplete: true, consecutiveFailures: 1, lastError: null, lastProgressAt: '2030-01-01' }, lastSyncAt: '2030-01-01', lastError: null, lastFailedSyncAt: null, skippedCount: 1, recentSkips: [{ folder: 'INBOX', uid: 1, reason: 'Fictional interrupted read', at: '2030-01-01' }] } },
   ])('accepts documented operational DTO variants without modifying stored configuration: %j', async config => {
-    const { context, tools, mailbox } = await setup()
+    const { readMailbox, mailbox } = await setup()
     mailbox.config = structuredClone(config)
     const original = structuredClone(mailbox.config)
-    expect((await tools.get('mcp_search')!.execute({ query: 'calendar' }, context)).isError).not.toBe(true)
+    expect((await readMailbox()).data).toEqual({ subject: 'Example mail' })
     expect(mailbox.config).toEqual(original)
   })
 
   it.each(['compartments', 'projectIds', 'sensitivity', 'healthStatus', 'connected'] as const)('still rejects a real %s change', async field => {
-    const { context, tools, mailbox } = await setup()
+    const { mailbox, searchCalendar, readMailbox } = await setup()
     Object.assign(mailbox, { [field]: ({ compartments: ['team:other'], projectIds: ['project-other'], sensitivity: 'confidential', healthStatus: 'auth_failed', connected: false })[field] })
-    await expect(tools.get('mcp_search')!.execute({ query: 'calendar' }, context)).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect((await searchCalendar()).isError).not.toBe(true)
+    await expect(readMailbox()).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(mocks.mailboxRead).not.toHaveBeenCalled()
   })
 
   it('still rejects revoked exposure and changed remote authentication', async () => {
     const granted = await setup({ granted: true })
     granted.grants.length = 0
-    await expect(granted.tools.get('mcp_search')!.execute({ query: 'calendar' }, granted.context)).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect((await granted.searchCalendar()).isError).not.toBe(true)
+    await expect(granted.readMailbox()).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(mocks.mailboxRead).not.toHaveBeenCalled()
     const remote = await setup()
     remote.auth.value = { type: 'bearer', token: 'fictional-replacement' }
-    await expect(remote.tools.get('mcp_search')!.execute({ query: 'calendar' }, remote.context)).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect((await remote.searchCalendar()).isError).not.toBe(true)
+    await expect(remote.readProtected()).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(remote.source.call).not.toHaveBeenCalled()
   })
 })

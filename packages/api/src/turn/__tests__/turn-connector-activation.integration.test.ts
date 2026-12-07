@@ -157,7 +157,8 @@ describe.sequential('[COMP:api/turn-kernel] T1: ordinary chat activates no conne
       expect(response.status).toBe(200)
       expect(String(response.body)).not.toContain('event: error')
       expect(String(response.body)).toContain('Fictional ordinary answer.')
-      expect(surface.calls.filter(call => call.surface === 'web')).toEqual([])
+      const webCatalog = { surface: 'web', routineCalendarRead: false }
+      expect(surface.calls.filter(call => call.surface === 'web')).toEqual([webCatalog])
       expect(offered).toHaveLength(1)
       expect(offered[0]).toContain('loadAvailableTools')
       expect(offered[0]).not.toContain('mcp_search')
@@ -168,8 +169,9 @@ describe.sequential('[COMP:api/turn-kernel] T1: ordinary chat activates no conne
       const loaded = await ask('Which tools can you use to check my calendar?')
       expect(loaded.status).toBe(200)
       expect(String(loaded.body)).toContain('Fictional ordinary answer.')
-      // The explicit load prepares the catalog without activating Calendar.
-      expect(surface.calls.filter(call => call.surface === 'web')).toEqual([{ surface: 'web', routineCalendarRead: false }])
+      // One local preparation per turn, including the turn that explicitly
+      // loads tools. Neither turn activates Calendar.
+      expect(surface.calls.filter(call => call.surface === 'web')).toEqual([webCatalog, webCatalog])
       expect(credentialReads).toEqual([])
       // Calendar is still catalogued: the search pair over it reaches the model.
       expect(offered.at(-1)).toContain('mcp_search')
@@ -196,9 +198,10 @@ describe.sequential('[COMP:api/turn-kernel] T1: ordinary chat activates no conne
           identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: f.ownerId } }, ownership: { kind: 'workspace', workspaceId: f.workspaceId },
           lifecycle: { sessionId: randomUUID(), sessionPersisted: false, channelType: 'test', channelId: 'fixture', abortSignal: new AbortController().signal } })
         const tools = new Map<string, Tool>()
+        const scopeAccumulator = new ContextScopeAccumulator(resolved.executionContext.security.provenance)
         const prepared = await composeSurfaceCapabilities('web', { userId: f.ownerId, assistantId: f.assistantId, assistantTeamId: f.workspaceId, tools,
           connectorStore: stores.connectorStore, settingsStore: stores.mcpSettingsStore, connectorInstanceStore: counted,
-          connectorGrantStore: stores.connectorGrantStore, contextScope: resolved.turnScope, executionContext: resolved.executionContext,
+          connectorGrantStore: stores.connectorGrantStore, contextScope: resolved.turnScope, executionContext: resolved.executionContext, scopeAccumulator,
           exposeLocalReadTools: true, routineCalendarRead: true })
         const preparationReads = credentialReads.length, preparationActivations = activations.selections.length
         const adapters = prepared.routineCalendarTools ?? new Map<string, Tool>()
@@ -211,7 +214,7 @@ describe.sequential('[COMP:api/turn-kernel] T1: ordinary chat activates no conne
         const full = async () => {}
         const context: import('@use-brian/agent-runtime/tools/types.js').ToolContext = {
           ...executionToolContext(resolved.executionContext, { appId: 'fictional-routine-read' }),
-          scopeAccumulator: new ContextScopeAccumulator(resolved.executionContext.security.provenance), admitModelInput: full }
+          scopeAccumulator, admitModelInput: full }
         const runtime = executionFixture({ llm, totalTimeoutMs: 60_000, primaryTimeoutMs: 50_000, primary: fixtureDecisionProvider(async request => {
           const state = request.state as unknown as { targets: Array<{ id: string }>; ranges: Array<{ id: string }> }
           const answers = request.questions.map(question => question.kind === 'boolean'
