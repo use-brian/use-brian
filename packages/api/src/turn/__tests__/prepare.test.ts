@@ -804,6 +804,21 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
         ...(name === 'listExhibits' ? { isError: true } : {}) }] }])
   })
 
+  it('withholds newly loaded schemas when the supporting capability has been withdrawn', async () => {
+    const scripted = capturingProvider(['loadAvailableTools'], undefined, 'tool_use')
+    const f = await fixture({ provider: scripted.provider })
+    const read = buildTool({ ...readToolDefinition('listExhibits', 'exhibits'), execute: vi.fn() })
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'List the exhibitions.' }],
+      candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: vi.fn(),
+      loadToolRoster: async () => ({ tools: new Map([[read.name, read]]), activeCapabilities: new Set(['exhibits']),
+        currentCapabilities: async () => [] }) })
+    await expect(f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })).rejects.toMatchObject({
+      name: 'AuthorityChangedError', verificationPhase: 'capability_grants',
+    })
+    expect(scripted.captured).toHaveLength(1)
+    expect(read.execute).not.toHaveBeenCalled()
+  })
+
   it('loads and searches the exact admitted connector index in the same model call', async () => {
     const scripted = capturingProvider(['loadAvailableTools'], undefined, 'tool_use', ['{"query":"list exhibitions"}'])
     const f = await fixture({ provider: scripted.provider })
@@ -836,7 +851,10 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
       candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: vi.fn(),
       loadToolRoster: async () => ({ tools: new Map<string, Tool>([[search.name, search], [write.name, write]]), activeCapabilities: new Set(['exhibits']),
         discoveryEvidence: { search, capture }, currentCapabilities: async () => !current && change === 'capability' ? [] : ['exhibits'] }) })
-    await expect(f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })).rejects.toThrow()
+    await expect(f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })).rejects.toMatchObject({
+      name: 'AuthorityChangedError',
+      verificationPhase: change === 'account' ? 'tool_catalog' : 'capability_grants',
+    })
     expect(execute).not.toHaveBeenCalled()
     expect(JSON.stringify(scripted.captured.flatMap(call => call.sends))).not.toContain('Exhibit account data')
   })

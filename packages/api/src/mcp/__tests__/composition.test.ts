@@ -23,13 +23,19 @@ vi.mock('../../connector-config.js', () => ({ getConnectorConfig: () => ({ clien
 
 import type { KnowledgeStoreInterface } from '@use-brian/core/knowledge/types.js'
 import type { Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
+import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { createExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
-import { surfaceProfile, type CatalogActivationPlan } from '../catalog.js'
+import * as nativeAuthority from '../../application-platform/connector-runtime-authority.js'
+import type { ConnectorSourceRuntime, ConnectorSourceRuntimeFactory } from '../../application-platform/source-runtime.js'
+import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
+import { surfaceProfile, type CatalogActivationPlan, type CatalogPolicyReader } from '../catalog.js'
 import { applyDirectCapabilities, createLaneBuilder, prepareComposedCatalog } from '../composition.js'
-import { createDescriptorLifecycle, remoteDescriptorSourceKey } from '../descriptors.js'
+import { createDescriptorLifecycle, dynamicSourceBindingKey, remoteDescriptorSourceKey } from '../descriptors.js'
+import { CapabilityCatalogUnavailableError } from '../discovery-diagnostics.js'
 import { resolveResumeOutcomeNote } from '../../routes/session-resume-replay.js'
 import { composeResumeCapabilities, composeSurfaceCapabilities, inspectChannelCapabilities } from '../surface.js'
 import { captureCapabilityDiscovery } from '../../turn/capabilities.js'
+import { assertInitialReadEvidenceCurrent } from '../../turn/initial-read-authority.js'
 import type { ProviderActivationContext } from '../providers/types.js'
 import type { TurnAuthority } from '../activation.js'
 
@@ -123,6 +129,60 @@ function context(): ToolContext {
     channelType: 'workflow', channelId: 'run-example', abortSignal: new AbortController().signal } as ToolContext
 }
 
+function retainedDiscoveryFixture(mode: 'legacy' | 'protected') {
+  const f = fixture()
+  vi.spyOn(nativeAuthority, 'createConnectorRuntimeAuthority').mockImplementation(async facts => {
+    expect(facts.initiatingUserId).toBe(MEMBER)
+    expect(facts.identityUserId).toBe(MEMBER)
+    return { cacheKey: 'fixture-authority', allows: () => true, assertCurrent: async () => {},
+      execute: async operation => operation() }
+  })
+  const scopeAccumulator = new ContextScopeAccumulator()
+  const descriptorLifecycle = createDescriptorLifecycle()
+  const toolContext = { ...context(), userId: MEMBER, channelType: 'feishu' }
+  const executionContext = createExecutionContext({
+    identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: MEMBER, authenticationKind: 'verified_channel' } },
+    ownership: { kind: 'workspace', workspaceId: WORKSPACE },
+    access: { workspaceId: WORKSPACE, assistantId: ASSISTANT, assistantKind: 'standard', userId: MEMBER, clearance: 'internal',
+      compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: [ASSISTANT] },
+    authority: { assertCurrent: async () => {}, execute: async operation => operation() },
+    writeDefaults: { compartments: [], projectIds: [] },
+    lifecycle: { sessionId: toolContext.sessionId, channelType: 'feishu', channelId: toolContext.channelId, abortSignal: toolContext.abortSignal },
+  })
+  const original = { ...toolContext, executionContext, scopeAccumulator }
+  const list = vi.fn<ConnectorSourceRuntime['discover']>(async () => ({ name: 'Team Planner', url: 'https://planner.example/mcp',
+    tools: [{ ...remoteTools[0]!, readOnlyHint: true }] }))
+  const call = vi.fn()
+  const authorize = vi.fn<ConnectorSourceRuntime['assertCurrent']>(async () => {})
+  const sourceFactory = vi.fn<ConnectorSourceRuntimeFactory>(async (input) => {
+    expect(input.execution).toBe(executionContext)
+    expect(input.accumulator).toBe(scopeAccumulator)
+    expect(input.instanceId).toBe('ci-remote')
+    if (mode === 'legacy') {
+      input.onLegacyAdmission?.(authorize)
+      return null
+    }
+    return { execution: executionContext, accumulator: scopeAccumulator, assertCurrent: authorize,
+      discover: list, call, authorize: vi.fn() }
+  })
+  const policyReader = vi.fn<CatalogPolicyReader>(async () => [])
+  const options = {
+    userId: OWNER, assistantId: ASSISTANT, assistantTeamId: WORKSPACE, executionContext, scopeAccumulator,
+    actorIdentity: { channel: 'feishu' as const, id: null, email: null, userId: MEMBER },
+    connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never,
+    assistantConnectorStore: f.assistantConnectorStore as never, connectorGrantStore: f.connectorGrantStore as never,
+    connectorInstanceStore: f.connectorInstanceStore as never, contextScope: { effectiveCompartments: [], effectiveProjectIds: [] },
+    connectorSourceRuntimeFactory: sourceFactory, policyReader, descriptorLifecycle,
+  }
+  async function searchSurface() {
+    const tools = new Map<string, Tool>()
+    const surface = await composeSurfaceCapabilities('channel', { ...options, tools })
+    const search = tools.get('mcp_search')!
+    return { ...surface, find: () => search.execute({ query: 'Team Planner' }, original) }
+  }
+  return { f, original, options, descriptorLifecycle, list, call, authorize, policyReader, searchSurface }
+}
+
 beforeEach(() => {
   for (const spy of Object.values(boundary)) spy.mockReset()
   boundary.discoverMcpServer.mockImplementation(async (url: string, name: string) => ({ name, url, tools: remoteTools }))
@@ -136,6 +196,117 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('[COMP:api/mcp-catalog] capability composition', () => {
+  it.each(['legacy', 'protected'] as const)('rechecks a %s descriptor discovered after metadata inspection', async (mode) => {
+    const f = retainedDiscoveryFixture(mode)
+    const options = { ...f.options, tools: new Map<string, Tool>() }
+    const inspected = await inspectChannelCapabilities(options)
+    const unknown = inspected.discoveryEvidence!.capture()
+    await unknown.assertCurrent()
+    expect(boundary.discoverMcpServer).not.toHaveBeenCalled()
+    expect(f.list).not.toHaveBeenCalled()
+
+    const loaded = await f.searchSurface()
+    const result = await loaded.find()
+    expect(result.data).toContain('search_tasks')
+    await expect(unknown.assertCurrent()).resolves.toBeUndefined()
+    const witness = loaded.discoveryEvidence!.capture()
+    await expect(Promise.all([witness.assertCurrent(), witness.assertCurrent()])).resolves.toEqual([undefined, undefined])
+    expect(f.list).toHaveBeenCalledTimes(mode === 'protected' ? 2 : 0)
+    expect(boundary.discoverMcpServer).toHaveBeenCalledTimes(mode === 'legacy' ? 1 : 0)
+    expect(f.descriptorLifecycle.size()).toBe(mode === 'legacy' ? 1 : 0)
+    expect(f.call).not.toHaveBeenCalled()
+    expect(boundary.callRemoteMcpTool).not.toHaveBeenCalled()
+  })
+
+  it('ignores an unrelated cache population without consulting that connector', async () => {
+    const f = retainedDiscoveryFixture('protected')
+    const options = { ...f.options, tools: new Map<string, Tool>(), connectorSourceRuntimeFactory: undefined }
+    const initial = await inspectChannelCapabilities(options)
+    const witness = initial.discoveryEvidence!.capture()
+    const tools = new Map<string, Tool>()
+    await composeSurfaceCapabilities('channel', { ...options, tools })
+    await tools.get('mcp_search')!.execute({ query: 'Team Planner' }, f.original)
+
+    await expect(witness.assertCurrent()).resolves.toBeUndefined()
+    expect(boundary.discoverMcpServer).toHaveBeenCalledTimes(1)
+    expect(f.descriptorLifecycle.size()).toBe(1)
+  })
+
+  it('distinguishes an empty cached listing from a missing observation', async () => {
+    const f = retainedDiscoveryFixture('legacy')
+    const options = { ...f.options, tools: new Map<string, Tool>(), connectorSourceRuntimeFactory: undefined }
+    boundary.discoverMcpServer.mockResolvedValueOnce({ name: 'Team Planner', url: 'https://planner.example/mcp', tools: [] })
+    await composeSurfaceCapabilities('channel', options)
+    await options.tools.get('mcp_search')!.execute({ query: 'Team Planner' }, f.original)
+
+    const inspected = await inspectChannelCapabilities({ ...options, tools: new Map() })
+    const witness = inspected.discoveryEvidence!.capture()
+    await expect(witness.assertCurrent()).resolves.toBeUndefined()
+    f.descriptorLifecycle.invalidate(remoteDescriptorSourceKey('ci-remote'))
+    await expect(witness.assertCurrent()).rejects.toBeInstanceOf(AuthorityChangedError)
+    expect(boundary.discoverMcpServer).toHaveBeenCalledTimes(1)
+  })
+
+  it('rechecks a model-facing search even when no loader callback captured its result', async () => {
+    const f = retainedDiscoveryFixture('protected')
+    const surface = await f.searchSurface()
+    expect((await surface.find()).data).toContain('search_tasks')
+    await expect(assertInitialReadEvidenceCurrent(f.original.executionContext)).resolves.toBeUndefined()
+    expect(f.list).toHaveBeenCalledTimes(2)
+
+    f.list.mockResolvedValue({ name: 'Team Planner', url: 'https://planner.example/mcp', tools: [] })
+    await expect(assertInitialReadEvidenceCurrent(f.original.executionContext)).rejects.toBeInstanceOf(AuthorityChangedError)
+    expect(f.call).not.toHaveBeenCalled()
+  })
+
+  it.each(['schema', 'annotation', 'policy', 'block', 'binding', 'credential', 'source authorization'] as const)(
+    'refuses retained protected descriptors after a %s change', async (change) => {
+      const f = retainedDiscoveryFixture('protected')
+      const surface = await f.searchSurface()
+      const result = await surface.find()
+      expect(result.data).toContain('search_tasks')
+      const witness = surface.discoveryEvidence!.capture()
+      if (change === 'schema' || change === 'annotation') {
+        const staged = await f.list('Team Planner')
+        const tool = staged.tools[0]!
+        if (change === 'schema') tool.inputSchema = { ...tool.inputSchema, required: ['query'] }
+        else tool.readOnlyHint = false
+        f.list.mockResolvedValue(staged)
+      }
+      if (change === 'policy' || change === 'block') {
+        f.policyReader.mockResolvedValue([{ scope: 'workspace', workspaceId: WORKSPACE, serverName: 'custom-planner',
+          toolName: 'search_tasks', policy: change === 'block' ? 'block' : 'ask' }])
+      }
+      if (change === 'binding') f.f.instances.find(row => row.id === 'ci-remote')!.url = 'https://new-planner.example/mcp'
+      if (change === 'credential') f.f.connectorInstanceStore.getAuthCredentialsSystem.mockResolvedValue(
+        { type: 'bearer', token: 'fictional replacement credential' } as never,
+      )
+      if (change === 'source authorization') f.authorize.mockRejectedValue(new AuthorityChangedError())
+
+      await expect(witness.assertCurrent()).rejects.toBeInstanceOf(AuthorityChangedError)
+      expect(f.call).not.toHaveBeenCalled()
+      expect(boundary.callRemoteMcpTool).not.toHaveBeenCalled()
+    },
+  )
+
+  it.each(['empty', 'filtered'] as const)('retains a successful %s protected listing and refuses an unavailable recheck', async (mode) => {
+    const f = retainedDiscoveryFixture('protected')
+    if (mode === 'empty') f.list.mockResolvedValue({ name: 'Team Planner', url: 'https://planner.example/mcp', tools: [] })
+    else f.policyReader.mockResolvedValue([{ scope: 'workspace', workspaceId: WORKSPACE, serverName: 'custom-planner',
+      toolName: 'search_tasks', policy: 'block' }])
+    const surface = await f.searchSurface()
+    expect((await surface.find()).data).not.toContain('search_tasks')
+    expect(f.list).toHaveBeenCalledTimes(1)
+    const witness = surface.discoveryEvidence!.capture()
+    await expect(witness.assertCurrent()).resolves.toBeUndefined()
+    expect(f.list).toHaveBeenCalledTimes(2)
+
+    f.list.mockRejectedValue(new Error('fixture listing unavailable'))
+    await expect(witness.assertCurrent()).rejects.toBeInstanceOf(CapabilityCatalogUnavailableError)
+    expect(f.list).toHaveBeenCalledTimes(3)
+    expect(f.call).not.toHaveBeenCalled()
+  })
+
   it('registers the direct workflow surface with its approval flags', async () => {
     const composed = await viaComposition(fixture())
     // The pair names every dynamic source by its stable `connector:<instanceId>` identity.
@@ -161,8 +332,9 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
     const composed = await viaComposition(f)
     expect(boundary.discoverMcpServer).toHaveBeenCalledOnce()
     expect(boundary.discoverCliServer).toHaveBeenCalledOnce()
+    const remote = f.instances.find(row => row.id === 'ci-remote')!
     const record = composed.lifecycle.read({ sourceKey: remoteDescriptorSourceKey('ci-remote'), family: 'remote-mcp',
-      connectorId: 'custom-planner', bindingKey: 'any' })
+      connectorId: 'custom-planner', bindingKey: dynamicSourceBindingKey(remote) })
     expect(record.tools.map((tool) => tool.name)).toEqual(['search_tasks', 'create_task'])
     // A second preparation over the same lifecycle reads the record fresh and does not rediscover.
     const again = await prepareComposedCatalog({

@@ -78,17 +78,22 @@ export type CapabilityDiscoveryRoster = {
 
 type RosterAdmission = Pick<CapabilityDiscoveryRoster, 'activeCapabilities' | 'currentCapabilities' | 'discoveryEvidence'>
 
+export function retainCapabilityGrants(context: ToolContext, active: ReadonlySet<string>, current: RosterAdmission['currentCapabilities']) {
+  if (!context.executionContext) throw new AuthorityChangedError()
+  const grants = JSON.stringify([...active].sort())
+  retainInitialReadEvidence(context.executionContext, `catalog-grants:${grants}`, async () => {
+    if (JSON.stringify([...(await current())].sort()) !== grants) throw new AuthorityChangedError()
+  }, 'capability_grants')
+}
+
 function retainCatalogAdmission(context: ToolContext, roster: RosterAdmission) {
   const execution = context.executionContext
   if (!execution) throw new AuthorityChangedError()
   if (roster.discoveryEvidence) {
     const { key, assertCurrent } = roster.discoveryEvidence.capture()
-    retainInitialReadEvidence(execution, `catalog:${key}`, assertCurrent)
+    retainInitialReadEvidence(execution, `catalog:${key}`, assertCurrent, 'tool_catalog')
   }
-  const grants = JSON.stringify([...roster.activeCapabilities].sort())
-  retainInitialReadEvidence(execution, `catalog-grants:${grants}`, async () => {
-    if (JSON.stringify([...(await roster.currentCapabilities())].sort()) !== grants) throw new AuthorityChangedError()
-  })
+  retainCapabilityGrants(context, roster.activeCapabilities, roster.currentCapabilities)
 }
 
 /** Discover metadata while retaining the initial transcript and execution roster.

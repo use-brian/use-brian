@@ -1,8 +1,9 @@
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { AuthorityChangedError } from '../context-scope/authority-lease.js'
+import { projectDeliveryFailureMetadata, type DeliveryVerificationPhase } from '../context-scope/delivery-failure.js'
 
 type InitialReadEvidence = {
-  checks: Map<string, () => Promise<void>>
+  checks: Map<string, { check: () => Promise<void>; phase?: DeliveryVerificationPhase }>
   admittedForReply: number
   pendingReply?: Promise<void>
   refused?: AuthorityChangedError
@@ -12,10 +13,10 @@ type InitialReadEvidence = {
 // Model input and retained recipient output share the resulting refusal state.
 const evidenceByExecution = new WeakMap<ExecutionContext, InitialReadEvidence>()
 
-export function retainInitialReadEvidence(execution: ExecutionContext, key: string, check: () => Promise<void>): void {
+export function retainInitialReadEvidence(execution: ExecutionContext, key: string, check: () => Promise<void>, phase?: DeliveryVerificationPhase): void {
   const evidence: InitialReadEvidence = evidenceByExecution.get(execution) ?? { checks: new Map(), admittedForReply: 0 }
   if (evidence.refused) throw evidence.refused
-  if (!evidence.checks.has(key)) evidence.checks.set(key, check)
+  if (!evidence.checks.has(key)) evidence.checks.set(key, { check, phase })
   evidenceByExecution.set(execution, evidence)
 }
 
@@ -23,18 +24,25 @@ export function hasInitialReadEvidence(execution: ExecutionContext): boolean {
   return evidenceByExecution.has(execution)
 }
 
+async function admitReads(evidence: InitialReadEvidence, from: number): Promise<void> {
+  const checks = [...evidence.checks.values()]
+  await Promise.all(checks.slice(from).map(async ({ check, phase }) => {
+    try {
+      await check()
+    } catch (cause) {
+      evidence.refused ??= projectDeliveryFailureMetadata(new AuthorityChangedError(), cause, phase)
+      throw evidence.refused
+    }
+  }))
+  if (evidence.refused) throw evidence.refused
+  evidence.admittedForReply = Math.max(evidence.admittedForReply, checks.length)
+}
+
 export async function assertInitialReadEvidenceCurrent(execution: ExecutionContext | undefined): Promise<void> {
   const evidence = execution && evidenceByExecution.get(execution)
   if (!evidence) return
   if (evidence.refused) throw evidence.refused
-  try {
-    const checks = [...evidence.checks.values()]
-    await Promise.all(checks.map(check => check()))
-    evidence.admittedForReply = Math.max(evidence.admittedForReply, checks.length)
-  } catch {
-    evidence.refused ??= new AuthorityChangedError()
-  }
-  if (evidence.refused) throw evidence.refused
+  await admitReads(evidence, 0)
 }
 
 /** A separately admitted initial read is valid for the rest of this original
@@ -43,17 +51,8 @@ export async function assertOriginalReplyInitialReadsCurrent(execution: Executio
   const evidence = execution && evidenceByExecution.get(execution)
   if (!evidence) return
   if (evidence.refused) throw evidence.refused
-  const admitNew = async () => {
-    const checks = [...evidence.checks.values()]
-    try {
-      await Promise.all(checks.slice(evidence.admittedForReply).map(check => check()))
-      evidence.admittedForReply = Math.max(evidence.admittedForReply, checks.length)
-    } catch {
-      evidence.refused ??= new AuthorityChangedError()
-    }
-  }
   while (!evidence.refused && evidence.admittedForReply < evidence.checks.size) {
-    evidence.pendingReply ??= admitNew().finally(() => { evidence.pendingReply = undefined })
+    evidence.pendingReply ??= admitReads(evidence, evidence.admittedForReply).finally(() => { evidence.pendingReply = undefined })
     await evidence.pendingReply
   }
   if (evidence.refused) throw evidence.refused

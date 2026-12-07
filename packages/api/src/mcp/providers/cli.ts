@@ -88,7 +88,8 @@ export async function discoverCliSources(
         const cached = lifecycle.read(ref)
         let server: McpServerConfig
         if (cached.availability === 'fresh' && !options.refreshDescriptors) {
-          server = { name: inst.name, url: '', tools: cached.tools.map((tool) => ({ name: tool.name, description: tool.description,
+          options.records?.push(cached)
+          server = { name: inst.name, url: '', tools: cached.tools.map((tool) => ({ name: tool.name, description: tool.description, readOnlyHint: tool.readOnlyHint,
             inputSchema: tool.inputSchema.kind === 'json-schema' ? tool.inputSchema.schema : { type: 'object' } })) }
         } else {
           try {

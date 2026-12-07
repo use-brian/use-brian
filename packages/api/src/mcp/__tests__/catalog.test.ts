@@ -673,7 +673,9 @@ describe('[COMP:api/mcp-catalog] descriptor lifecycle', () => {
     const first = lifecycle.record(ref, tools)
     expect(first).toMatchObject({ changed: false, stored: true, record: { availability: 'fresh', discoveredAt: new Date(0) } })
     expect(lifecycle.read(ref).availability).toBe('fresh')
-    expect(lifecycle.read({ ...ref, bindingKey: 'binding-2' }).availability).toBe('stale')
+    expect(lifecycle.read({ ...ref, bindingKey: 'binding-2' })).toMatchObject({
+      availability: 'undiscovered', tools: [], version: null, discoveredAt: null,
+    })
     now = 1001
     expect(lifecycle.read(ref).availability).toBe('stale')
     const second = lifecycle.record(ref, [tools[0]!])
@@ -692,6 +694,20 @@ describe('[COMP:api/mcp-catalog] descriptor lifecycle', () => {
     expect(result.stored).toBe(false)
     expect(lifecycle.size()).toBe(0)
     expect(lifecycle.read({ ...ref, protected: true }).availability).toBe('undiscovered')
+  })
+
+  it('requires discovery under the new speaker before indexing actor-bound operations', async () => {
+    const f = fixture()
+    const remote = { ...remoteRow, config: { sendActorIdentity: true } }
+    f.instances[f.instances.indexOf(remoteRow)] = remote
+    f.lifecycle.record({ ...f.remoteRef, bindingKey: dynamicSourceBindingKey(remote, OWNER) }, tools)
+    const catalogFor = (actorUserId: string) => prepareCapabilityCatalog(catalogInput(f, { actorUserId }))
+    const owner = await catalogFor(OWNER)
+    expect(owner.descriptors.some(tool => tool.name === 'search_tasks')).toBe(true)
+    const member = await catalogFor(MEMBER)
+    expect(member.descriptors.some(tool => tool.name === 'search_tasks')).toBe(false)
+    expect(member.sources.find(source => source.serverName === 'connector:ci-remote')?.discover).toBeTypeOf('function')
+    expect(boundary.discoverMcpServer).not.toHaveBeenCalled()
   })
 
   it('derives a static native record for every registry connector with tools', () => {

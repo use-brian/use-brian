@@ -413,6 +413,14 @@ export type CapabilityCatalog = {
   searchOptions: { keepDynamicToolsDirect: boolean; exposeLocalReadTools: boolean }
   /** Every admitted capability, indexed or direct. Feeds routing (`toolNames`). */
   descriptors: readonly CatalogDescriptor[]
+  dynamicSources: ReadonlyMap<string, {
+    ref: DynamicSourceRef
+    label: string
+    knownFromCache: boolean
+    discoveredInTurn(): boolean
+    refresh(): Promise<DescriptorRecord>
+    describe(record: DescriptorRecord): CatalogDescriptor[]
+  }>
   /** Direct-surface capabilities (`keepBuiltinsDirect`): activate by name, then register. */
   direct: { descriptors: readonly CatalogDescriptor[]; tools: readonly Tool[] }
   /** Computed once: not connected, reconnect, scope restriction, read-only KB destinations. */
@@ -507,7 +515,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
     const plan: CatalogActivationPlan = { profile, assistantId, assistantTeamId: workspaceId, connectorUserId,
       admitted: [], bindingFingerprints: new Map(), descriptors: [], descriptorLifecycle: lifecycle }
     return { profile, incomplete: true, sources: [], searchOptions: { keepDynamicToolsDirect: profile.keepDynamicToolsDirect, exposeLocalReadTools: profile.exposeLocalReadTools },
-      descriptors: [], direct: { descriptors: [], tools: [] }, unavailable, searchableSources: [],
+      descriptors: [], dynamicSources: new Map(), direct: { descriptors: [], tools: [] }, unavailable, searchableSources: [],
       admittedConnectorIds: new Set(), admittedBindings: new Map(), plan,
       activate: async () => { throw new CapabilityActivationUnavailableError() },
       resolveSuspendedDynamicTool: async () => undefined }
@@ -1056,11 +1064,18 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     return resolved.status === 'ready' && resolved.version === tool.version ? resolved.tool : undefined
   }
 
-  const discoverDynamic = async (source: DynamicSource): Promise<LocalToolDescriptor[]> => {
+  async function readDynamicRecord(source: DynamicSource): Promise<DescriptorRecord> {
     const result = await activateWithRecords({ sourceKeys: [source.ref.sourceKey] })
-    const record = currentRecord(source, result.records)
-    if (!record.version) throw new Error(`${source.label}: discovery returned no descriptors`)
+    const record = result.records.find(candidate => candidate.sourceKey === source.ref.sourceKey)
+    if (!record?.version || record.availability !== 'fresh') throw new CapabilityCatalogUnavailableError()
+    return record
+  }
+
+  const discoveredDynamicSources = new Set<string>()
+  const discoverDynamic = async (source: DynamicSource): Promise<LocalToolDescriptor[]> => {
+    const record = await readDynamicRecord(source)
     const found = dynamicDescriptors(source, record.tools)
+    discoveredDynamicSources.add(source.serverName)
     descriptors.push(...found.filter((descriptor) => !descriptors.some((existing) =>
       existing.sourceKey === descriptor.sourceKey && existing.name === descriptor.name)))
     return found.map(localDescriptor)
@@ -1125,6 +1140,14 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     sources: indexed,
     searchOptions: { keepDynamicToolsDirect: profile.keepDynamicToolsDirect, exposeLocalReadTools: profile.exposeLocalReadTools },
     descriptors,
+    dynamicSources: new Map(dynamicSources.map(source => [source.serverName, {
+      ref: source.ref,
+      label: source.label,
+      knownFromCache: source.record.availability === 'fresh' || source.record.availability === 'stale',
+      discoveredInTurn: () => discoveredDynamicSources.has(source.serverName),
+      refresh: () => readDynamicRecord(source),
+      describe: record => dynamicDescriptors(source, record.tools),
+    }])),
     direct: { descriptors: directDescriptors, tools: directTools },
     unavailable,
     searchableSources,

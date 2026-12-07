@@ -78,7 +78,7 @@ import { randomUUID } from 'node:crypto'
 import { currentTurnFrame, readTurnSqlLedger, turnSqlRecordingEnabled, withTurnFrame, type TurnSqlLedger } from '../db/turn-sql-accounting.js'
 import type { SessionMessage } from '../db/sessions.js'
 import { writeTurnPublication, type TurnPublicationRequest } from './publication.js'
-import { captureCapabilityComposition, captureCapabilityDiscovery, captureInitialChatArchiveTools, captureInitialKnowledgeSearch, captureInitialMailboxTools, initialCurrentTurnTools, initialWorkspaceChatArchiveTools, prepareConnectorSearch, type TurnCapabilityProfile, type TurnCapabilityRequest, type TurnCapabilityResult } from './capabilities.js'
+import { captureCapabilityComposition, captureCapabilityDiscovery, captureInitialChatArchiveTools, captureInitialKnowledgeSearch, captureInitialMailboxTools, initialCurrentTurnTools, initialWorkspaceChatArchiveTools, prepareConnectorSearch, retainCapabilityGrants, type TurnCapabilityProfile, type TurnCapabilityRequest, type TurnCapabilityResult } from './capabilities.js'
 import { captureTurnHistory, InitialHistoryCaptureInterruptedError, readAutomaticChannelDialogue, readRecentChannelText, recentChannelTextSelectionsCurrent, type CapturedTurnHistory, type RecentChannelTextWitness, type TurnHistoryRequest } from './history.js'
 import type { TelegramTextWindow } from '../db/verified-channel-record.js'
 import {
@@ -718,6 +718,7 @@ class AssistantTurnOwner {
             const readers = preparation.captureWorkerReaders(roster.tools)
             const tools = new Map([...current.tools].filter(([name]) => name !== 'loadAvailableTools' && !roster.tools.has(name)))
             for (const [name, tool] of run.tools) tools.set(name, tool)
+            if (roster.currentCapabilities) retainCapabilityGrants(context, roster.activeCapabilities, roster.currentCapabilities)
             const search = roster.discoveryEvidence?.search
             if (search && search === roster.tools.get('mcp_search') && roster.currentCapabilities) {
               const bound = preparation.tools(new Map([['mcp_search', search]])).get('mcp_search')!

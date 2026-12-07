@@ -24,6 +24,8 @@ import { bindSessionContextRetainedAuthority } from '../../db/session-context-re
 import { readApplicationFieldAncestors } from '../field-evidence.js'
 import { validateAudienceScopeEvidence, validateCallerScopeEvidence } from '../../context-scope/caller-evidence.js'
 import { runPersistedFixtureTurn as runAssistantTurn } from '../../turn/__tests__/fixtures/owned-turn.js'
+import { prepareConnectorSearch } from '../../turn/capabilities.js'
+import { assertInitialReadEvidenceCurrent } from '../../turn/initial-read-authority.js'
 import { readCurrentScopeSources, validateDerivedWriteInputs, validateDerivedMemoryInputs, validateDerivedEntityInputs, recordDerivedResource } from '../../db/derived-scope-store.js'
 import { activatePinnedExternalSourceOperation, bindTrustedSourceRead, pinExternalSourceOperation } from '../source-store.js'
 import { createConnectorSourceRuntimeFactory, configureConnectorSourceRuntimeFactory } from '../source-runtime.js'
@@ -93,7 +95,8 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
   it.each(['owner reviewed connector admission','source receipt currentness','retained derivation authority',
     ...Array.from({length:8},(_,index)=>`canonical ancestry cohort ${index+1}`),
     'bounded ancestry and immutable metadata','compound and personal model audiences','live model context and delivery',
-    'revoked model identities','physical model retry','RPC history admission','discovery effects and source lifecycle'])(
+    'revoked model identities','physical model retry','RPC history admission','retained catalog uses current signed speaker permission',
+    'discovery effects and source lifecycle'])(
     '%s',async step => {
       protocol ??= sourceScenario()
       expect((await protocol.next()).value).toBe(step)
@@ -157,9 +160,14 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
         consumeReplay: independentSourceReplayConsumer(sourcePool), trustedKey: async kid => { const jwk = (await keys.publicJwks(issuer)).keys.find(key => key.kid === kid)
           return jwk ? { key: createPublicKey({ key: jwk, format: 'jwk' }) } : null } })
       let verifiedAuthentication: string | undefined
+      const catalogActors: string[] = []
       source = await startIndependentSource({ pool: sourcePool, tenant: 'fixture-tenant', transportToken, pathPrefix: '/api', verifyActor: async (assertion, request) => {
         const actor = await verify(assertion, request)
         verifiedAuthentication = actor.actor.kind === 'human' ? actor.actor.authenticationKind : undefined
+        if (actor.actor.kind === 'human' && request.target === '/api/mcp'
+          && request.body.byteLength && JSON.parse(Buffer.from(request.body).toString()).method === 'tools/list') {
+          catalogActors.push(actor.actor.userId)
+        }
         return actor
       },
         uiSessions: new Map([['first-ui-session',{ kind: 'human', id: first, executingAssistantId: assistant }],['second-ui-session',{ kind: 'human', id: second, executingAssistantId: assistant }]]) })
@@ -749,6 +757,71 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
         expect(unwired.counts()).toEqual({ sessions: 0,requests: 0 }); expect(source.counters.authorizations).toBe(beforeUnwired)
       } finally { configureConnectorSourceRuntimeFactory(undefined) }
       yield 'RPC history admission'
+
+      const searchCatalog = async (userId: string) => {
+        const { execution } = await client(userId, 'verified_channel')
+        const scopeAccumulator = new ContextScopeAccumulator()
+        const tools = new Map<string, Tool>()
+        const { discoveryEvidence } = await composeSurfaceCapabilities('channel', {
+          userId: owner, assistantId: assistant, assistantTeamId: workspace, tools,
+          connectorStore: createDbConnectorStore(encryptionKey), connectorInstanceStore: instances,
+          connectorGrantStore: createConnectorGrantStore(), settingsStore: createDbMcpSettingsStore(),
+          connectorSourceRuntimeFactory: sourceRuntimeFactory, executionContext: execution, scopeAccumulator,
+          contextScope: { effectiveCompartments: execution.security.ceiling.compartments,
+            effectiveProjectIds: execution.security.ceiling.projectIds, access: execution.security.access },
+          actorIdentity: { channel: 'feishu', userId },
+        })
+        const search = prepareConnectorSearch(discoveryEvidence?.search, tools, {
+          discoveryEvidence, activeCapabilities: new Set(), currentCapabilities: async () => [],
+        })!
+        const result = await search(`connector:${instance.id} readRecord`, {
+          ...executionToolContext(execution, { appId: 'Fixture' }), scopeAccumulator,
+        })
+        expect(result.isError).not.toBe(true)
+        expect(result.data).toEqual(expect.stringContaining('readRecord'))
+        expect(scopeAccumulator.evidence.sources ?? []).toEqual([])
+        return { result: String(result.data), recheck: () => assertInitialReadEvidenceCurrent(execution) }
+      }
+      const { reads, effects, authorizations, reconciliations } = source.counters
+      const firstList = catalogActors.length
+      const retainedCatalog = await searchCatalog(first)
+      expect(retainedCatalog.result).toContain('"cost"')
+      const afterDiscovery = catalogActors.length
+      expect(afterDiscovery).toBeGreaterThan(firstList)
+      await expect(retainedCatalog.recheck()).resolves.toBeUndefined()
+      const afterRecheck = catalogActors.length
+      expect(afterRecheck).toBeGreaterThan(afterDiscovery)
+      expect(new Set(catalogActors.slice(firstList, afterRecheck))).toEqual(new Set([first]))
+      expect(verifiedAuthentication).toBe('verified_channel')
+      try {
+        await sourcePool.query("UPDATE grants SET fields=ARRAY['description'] WHERE account_id=$1 AND record_id='order-1'", [first])
+        await expect(retainedCatalog.recheck()).rejects.toMatchObject({ reason: 'authority_changed' })
+        expect(new Set(catalogActors.slice(afterRecheck))).toEqual(new Set([first]))
+        const changedCatalog = await searchCatalog(first)
+        expect(changedCatalog.result).not.toContain('"cost"')
+        await expect(changedCatalog.recheck()).resolves.toBeUndefined()
+
+        await sourcePool.query("DELETE FROM grants WHERE account_id=$1 AND record_id='order-1'", [first])
+        await expect(changedCatalog.recheck()).rejects.toMatchObject({ reason: 'authority_changed' })
+        const secondCatalog = await searchCatalog(second)
+        await expect(secondCatalog.recheck()).resolves.toBeUndefined()
+        expect(secondCatalog.result).not.toContain('"cost"')
+      } finally {
+        await sourcePool.query("DELETE FROM grants WHERE account_id=$1 AND record_id='order-1'", [first])
+        await sourcePool.query("INSERT INTO grants(kind,account_id,record_id,fields,actions) VALUES('human',$1,'order-1',$2,$3)", [first,['description','cost'],actions])
+      }
+      await expect(retainedCatalog.recheck()).rejects.toMatchObject({ reason: 'authority_changed' })
+      const beforeRotation = await searchCatalog(first)
+      const signedBeforeRotation = catalogActors.length
+      try {
+        await instances.updateCredentialsSystem(instance.id, { type: 'bearer', token: 'fictional-rotated-credential' })
+        await expect(beforeRotation.recheck()).rejects.toMatchObject({ reason: 'authority_changed' })
+        expect(catalogActors).toHaveLength(signedBeforeRotation)
+      } finally {
+        await instances.updateCredentialsSystem(instance.id, { type: 'bearer', token: transportToken })
+      }
+      expect(source.counters).toMatchObject({ reads, effects, authorizations, reconciliations })
+      yield 'retained catalog uses current signed speaker permission'
 
       const inject = async (userId: string, includeExecution = true, authenticationKind: 'native_session' | 'verified_channel' = 'native_session', includeFactory = true) => {
         const actor = await client(userId, authenticationKind), scopeAccumulator = new ContextScopeAccumulator(), tools = new Map<string, Tool>()

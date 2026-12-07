@@ -4,6 +4,7 @@ import { SOURCE_ACTIONS, SourceProtocolError, type SourceAction } from '@use-bri
 const sourcePhases = ['source_prepare', 'source_pin', 'source_freshness'] as const
 const phases = ['native_proof', 'ancestry', 'anonymous_field_proof', 'current_source', 'ancestry_recheck', 'delivery_evidence_stability',
   'retained_context', 'conversation_history_capture', 'prompt_memory_metadata', 'prompt_memory_capture', 'prompt_memory_projection', 'pool_checkout',
+  'tool_catalog', 'capability_grants',
   ...sourcePhases] as const
 export type DeliveryVerificationPhase = typeof phases[number]
 export type DeliveryFailureMetadata = {

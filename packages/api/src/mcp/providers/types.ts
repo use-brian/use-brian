@@ -100,6 +100,8 @@ export type ToolDescriptor = {
   group?: BuiltinToolGroupId
   /** Static confirmation flag before policy; policy may only make it stricter. */
   requiresConfirmation: boolean
+  /** Authenticated annotation retained for dynamic source version checks. */
+  readOnlyHint?: boolean
   inputSchema: ToolInputSchemaRef
   /** `static`: built from code with no discovery. `dynamic`: from remote/CLI discovery. */
   origin: 'static' | 'dynamic'

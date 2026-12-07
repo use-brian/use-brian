@@ -68,10 +68,10 @@ import type { KnowledgeCaptureRuleStore } from '../knowledge/capture-rules.js'
 import type { ActorIdentity } from './auth-headers.js'
 import {
   CapabilityActivationUnavailableError, prepareWorkspaceArchiveProjection, restrictSources, surfaceProfile,
-  type CapabilitySurface, type CatalogPolicyReader, type SurfaceProfile, type WorkspaceChatArchiveGrant,
+  type CapabilitySurface, type CatalogDescriptor, type CatalogPolicyReader, type SurfaceProfile, type WorkspaceChatArchiveGrant,
 } from './catalog.js'
 import { dynamicCapabilityFamilies, prepareComposedCatalog, type ComposedCatalog } from './composition.js'
-import type { DescriptorLifecycle } from './descriptors.js'
+import type { DescriptorLifecycle, DescriptorRecord } from './descriptors.js'
 import type { ConfirmationEnricher } from './providers/google.js'
 import { pluckGoogleMapsTools } from './providers/google-maps.js'
 import { baseToolName } from './tool-names.js'
@@ -354,33 +354,99 @@ export async function composeSurfaceCapabilities(surface: CapabilitySurface, opt
     discoveryQuery: options.discoveryQuery,
     routineCalendarRead: options.routineCalendarRead,
   })
-  return surface === 'web' || surface === 'channel'
-    ? { ...result, discoveryEvidence: catalogSearchEvidence(composed, read, options.userId, result.search) } : result
+  if (surface !== 'web' && surface !== 'channel') return result
+  const originalSearch = result.search
+  const search = originalSearch && {
+    ...originalSearch,
+    async execute(input: Record<string, unknown>, context: ToolContext) {
+      const execution = context.executionContext
+      if (options.executionContext && execution !== options.executionContext) throw new AuthorityChangedError()
+      const output = await originalSearch.execute(input, context)
+      if (execution && !output.isError && !context.admittedToolCatalog?.metadataOnly) {
+        const { key, assertCurrent } = evidence.capture()
+        retainInitialReadEvidence(execution, `catalog:${key}`, assertCurrent, 'tool_catalog')
+      }
+      return output
+    },
+  }
+  const evidence = catalogSearchEvidence(composed, read, options.userId, search)
+  if (search) options.tools.set(search.name, search)
+  return { ...result, search, discoveryEvidence: evidence }
 }
 
-/** An actual search pins the catalog projection it inspected. Rechecks read
- * only local authority and metadata, including after a permitted lazy discovery. */
+/** Pin the local admission independently of dynamic descriptor availability.
+ * A live discovery is evidence for this turn only. Verify it with the same
+ * source authorization even when the shared cache cannot represent it. */
 function catalogSearchEvidence(composed: ComposedCatalog, read: () => Promise<ComposedCatalog>, userId: string, search?: Tool) {
+  const inFlight = new Map<string, Promise<DescriptorRecord>>()
+  const descriptorIdentity = (tool: CatalogDescriptor) =>
+    [tool.serverName, tool.name, tool.instanceId, tool.effectivePolicy, tool.version]
   const fingerprint = ({ catalog }: ComposedCatalog) => {
     if (catalog.incomplete) throw new CapabilityCatalogUnavailableError()
-    const rows = catalog.sources.filter(source => source.discover || source.tools.length || source.descriptors?.length).map(source => JSON.stringify([
-      source.serverName, source.label, !!source.discover,
-      source.tools.map(tool => [tool.name, tool.description]).sort(),
-      source.descriptors?.map(tool => [tool.name, tool.description, tool.account?.label, tool.account?.email, tool.version]).sort(),
-    ])).sort()
+    const rows = catalog.sources
+      .filter(source => !catalog.dynamicSources.has(source.serverName) && (source.tools.length || source.descriptors?.length))
+      .map(source => JSON.stringify([
+        source.serverName, source.label,
+        source.tools.map(tool => [tool.name, tool.description]).sort(),
+        source.descriptors?.map(tool => [tool.name, tool.description, tool.account?.label, tool.account?.email, tool.version]).sort(),
+      ])).sort()
     return createHash('sha256').update(JSON.stringify([
       [...catalog.admittedBindings].sort(),
       [...catalog.workspaceChatArchive ?? []].map(([name, grant]) => [name, grant.key]).sort(),
       catalog.plan.admitted.filter(row => row.lane === 'personal')
         .map(row => [row.instanceId, instanceBindingFingerprint({ ...row, id: row.instanceId, userId })]).sort(),
+      [...catalog.dynamicSources].map(([name, { label, ref }]) => [name, label, ref.bindingKey, ref.protected]).sort(),
       rows,
-      catalog.descriptors.map(tool => [tool.serverName, tool.name, tool.instanceId, tool.effectivePolicy, tool.version]).sort(),
+      catalog.descriptors.filter(tool => tool.origin !== 'dynamic').map(descriptorIdentity).sort(),
     ])).digest('hex')
   }
+  const descriptorFingerprint = (descriptors: readonly CatalogDescriptor[]) => JSON.stringify(descriptors.map(descriptorIdentity).sort())
   return { search, capture() {
-    const key = fingerprint(composed)
-    return { key, async assertCurrent() {
-      if (fingerprint(await read()) !== key) throw new AuthorityChangedError()
+    const { catalog, composition } = composed
+    const baseline = fingerprint(composed)
+    const known = [...catalog.dynamicSources].flatMap(([name, source]) => {
+      const descriptors = catalog.descriptors.filter(tool => tool.origin === 'dynamic' && tool.serverName === name)
+      const live = source.discoveredInTurn()
+      return live || source.knownFromCache ? [{ name, expected: descriptorFingerprint(descriptors), live }] : []
+    }).sort((left, right) => left.name.localeCompare(right.name))
+    const live = known.filter(source => source.live)
+    const key = known.length === 0 ? baseline : createHash('sha256').update(JSON.stringify([baseline, known])).digest('hex')
+    let pending: Promise<void> | undefined
+    async function verify() {
+      const current = await read()
+      if (fingerprint(current) !== baseline) throw new AuthorityChangedError()
+      let validated = current.catalog
+      const refreshed = new Map<string, DescriptorRecord>()
+      if (live.length > 0) {
+        await composition.assertActivationCurrent(catalog.plan)
+        for (const { name } of live) {
+          const source = current.catalog.dynamicSources.get(name)
+          if (!source) throw new AuthorityChangedError()
+          let pendingSource = inFlight.get(name)
+          if (!pendingSource) {
+            pendingSource = source.refresh().finally(() => { inFlight.delete(name) })
+            inFlight.set(name, pendingSource)
+          }
+          refreshed.set(name, await pendingSource)
+        }
+        // Policy and binding may change while a source answers tools/list.
+        const after = await read()
+        if (fingerprint(after) !== baseline) throw new AuthorityChangedError()
+        validated = after.catalog
+        await composition.assertActivationCurrent(catalog.plan)
+      }
+      for (const { name, expected } of known) {
+        const record = refreshed.get(name)
+        const source = validated.dynamicSources.get(name)
+        if (!source || (!record && !source.knownFromCache)) throw new AuthorityChangedError()
+        const descriptors = record ? source.describe(record)
+          : validated.descriptors.filter(tool => tool.origin === 'dynamic' && tool.serverName === name)
+        if (descriptorFingerprint(descriptors) !== expected) throw new AuthorityChangedError()
+      }
+    }
+    return { key, assertCurrent() {
+      pending ??= verify().finally(() => { pending = undefined })
+      return pending
     } }
   } }
 }

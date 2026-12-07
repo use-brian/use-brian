@@ -126,7 +126,7 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
     // The catalog may treat this source as protected (and so never read the
     // shared lifecycle for it); the record travels with the activation either way.
     records.push(record)
-    return { name, url, tools: record.tools.map((tool) => ({ name: tool.name, description: tool.description,
+    return { name, url, tools: record.tools.map((tool) => ({ name: tool.name, description: tool.description, readOnlyHint: tool.readOnlyHint,
       inputSchema: tool.inputSchema.kind === 'json-schema' ? tool.inputSchema.schema : { type: 'object' } })) }
   }
   function recordDiscovery(ref: DynamicSourceRef | null, server: McpServerConfig): void {
@@ -141,15 +141,10 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
 
   async function loadAuthHeaders(instanceId: string | null | undefined): Promise<Record<string, string>> {
     if (!instanceId || !connectorInstanceStore) return {}
-    try {
-      const creds = await connectorInstanceStore.getAuthCredentialsSystem(instanceId)
-      const headers = buildConnectorAuthHeaders(creds)
-      authority.pinAuth(instanceId, headers)
-      return headers
-    } catch (err) {
-      console.error('[mcp-inject] auth-header resolution failed:', err)
-      return {}
-    }
+    const creds = await connectorInstanceStore.getAuthCredentialsSystem(instanceId)
+    const headers = buildConnectorAuthHeaders(creds)
+    authority.pinAuth(instanceId, headers)
+    return headers
   }
 
   async function invokeRemoteMcp(url: string, tool: string, input: Record<string, unknown>, headers?: Record<string, string>, instanceId?: string | null) {
@@ -176,9 +171,6 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
         }
       : null
   async function discover(active: RemoteMcpInstance[]): Promise<void> {
-    // Each discovered source owns its transport. Equal URLs do not share credentials.
-    const headersByConnector = new Map<RemoteMcpInstance, Record<string, string>>()
-
     const discoveredServers: Array<{
       server: McpServerConfig
       connectorUrl: string
@@ -187,28 +179,17 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
       policy: NonNullable<RemoteSource['policy']>
     }> = []
 
-    // Resolve per-instance headers once, keeping the same selected identity on
-    // discovery and invocation even when different instances share an endpoint.
-    const resolvedHeaders = await Promise.all(active.map((c) => loadAuthHeaders(c.instanceId)))
-    active.forEach((c, i) => {
-      // Layer the connector's static preflight headers (config) over its auth
-      // headers (credentials) — preflight wins on a name clash, both validated
-      // and deduped in mergeValidatedHeaders. The merged set travels on
-      // discovery + every mcp_call; a runtime preToolUse hook can still override
-      // it per call. See docs/architecture/engine/tool-hooks.md.
-      let merged = mergeValidatedHeaders(resolvedHeaders[i], c.preflightHeaders)
-      if (actorHeaders && c.sendActorIdentity) {
-        merged = mergeHostConnectorIdentityHeaders(merged, actorHeaders)
-      }
-      if (mediaTokenHeader && c.sendMediaToken) {
-        merged = mergeHostConnectorIdentityHeaders(merged, mediaTokenHeader)
-      }
-      headersByConnector.set(c, { ...merged })
-    })
-
     const discoveries = await Promise.allSettled(
       active.map(async (connector) => {
-        const authHeaders = headersByConnector.get(connector) ?? {}
+        // Resolve this instance's credentials before using either its cached or live list.
+        const resolvedHeaders = await loadAuthHeaders(connector.instanceId)
+        let authHeaders = mergeValidatedHeaders(resolvedHeaders, connector.preflightHeaders) ?? {}
+        if (actorHeaders && connector.sendActorIdentity) {
+          authHeaders = mergeHostConnectorIdentityHeaders(authHeaders, actorHeaders)
+        }
+        if (mediaTokenHeader && connector.sendMediaToken) {
+          authHeaders = mergeHostConnectorIdentityHeaders(authHeaders, mediaTokenHeader)
+        }
 
         await runtimeAuthority?.assertCurrent()
         await assertBindingsCurrent()

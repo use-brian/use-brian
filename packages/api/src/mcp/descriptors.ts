@@ -8,9 +8,8 @@
  * tools)`, `discoveredAt` and an availability:
  *
  * - `fresh`: static, or discovered under the current binding key within TTL;
- * - `stale`: TTL expired or the binding key changed; still advertised from the
- *   last record, re-discovered at activation, refused on a version change;
- * - `undiscovered`: never discovered, invalidated, or protected;
+ * - `stale`: same binding, TTL expired. Activation checks the version again.
+ * - `undiscovered`: no record for this binding, invalidated, or protected;
  * - `unavailable`: the last discovery failed or the source was disconnected.
  *
  * A protected source (behind the connector source runtime) is never
@@ -50,7 +49,7 @@ export type DynamicSourceRef = {
   connectorId: string
   /**
    * Everything a discovery depends on (URL, `updatedAt`, binding fingerprint).
-   * A record discovered under another key reads as `stale`.
+   * Only a matching binding can read the discovered tools.
    */
   bindingKey: string
   /** Behind the protected connector source runtime: never positively cached. */
@@ -104,6 +103,7 @@ export function normalizeDescriptorTools(tools: readonly ToolDescriptor[]): unkn
       classification: tool.classification,
       defaultPolicy: tool.defaultPolicy,
       requiresConfirmation: tool.requiresConfirmation,
+      readOnlyHint: tool.readOnlyHint,
       inputSchema: tool.inputSchema.kind === 'json-schema'
         ? { kind: 'json-schema', schema: tool.inputSchema.schema }
         : { kind: 'static', family: tool.inputSchema.family, toolName: tool.inputSchema.toolName },
@@ -203,7 +203,7 @@ export function staticNativeDescriptorRecords(providers: readonly Pick<ProviderM
 export function dynamicToolDescriptors(input: {
   family: DynamicSourceRef['family']
   connectorId: string
-  tools: ReadonlyArray<{ name: string; description: string; inputSchema?: Record<string, unknown> }>
+  tools: ReadonlyArray<{ name: string; description: string; inputSchema?: Record<string, unknown>; readOnlyHint?: boolean }>
 }): ToolDescriptor[] {
   return input.tools.map((tool) => {
     const classified = classifyTool(tool.name, tool.description)
@@ -218,6 +218,7 @@ export function dynamicToolDescriptors(input: {
       classification,
       defaultPolicy: fallback,
       requiresConfirmation: fallback !== 'allow',
+      readOnlyHint: tool.readOnlyHint,
       inputSchema: { kind: 'json-schema', schema: tool.inputSchema ?? { type: 'object' } },
       origin: 'dynamic',
     }
@@ -263,9 +264,10 @@ export function createDescriptorLifecycle(options: {
       if (stored.reason !== undefined) {
         return { ...base, tools: [], version: null, discoveredAt: stored.discoveredAt, availability: 'unavailable', reason: stored.reason }
       }
+      if (stored.bindingKey !== ref.bindingKey) return undiscovered(ref)
       const expired = stored.discoveredAt === null || now() - stored.discoveredAt.getTime() > ttlMs
       return { ...base, tools: stored.tools, version: stored.version, discoveredAt: stored.discoveredAt,
-        availability: expired || stored.bindingKey !== ref.bindingKey ? 'stale' : 'fresh' }
+        availability: expired ? 'stale' : 'fresh' }
     },
 
     record(ref, tools) {

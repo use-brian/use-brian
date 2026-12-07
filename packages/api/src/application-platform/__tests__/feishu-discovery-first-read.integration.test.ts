@@ -1,0 +1,207 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import type { ContentBlock, LLMProvider, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
+import { getAppPool, getPool } from '../../db/client.js'
+import { initializeConversationVisibility } from '../../db/conversation-visibility.js'
+import { findAssistantById } from '../../db/users.js'
+import { createDbMemoryStore } from '../../db/memory-store.js'
+import { createDbCapabilityStore } from '../../db/capability-store.js'
+import { createDbAssistantConnectorStore } from '../../db/assistant-connector-store.js'
+import { createConnectorInstanceStore, connectorInstanceGovernanceId } from '../../db/connector-instance-store.js'
+import { createDbConnectorStore } from '../../db/connector-store.js'
+import { createConnectorGrantStore } from '../../db/connector-grant-store.js'
+import { createDbMcpSettingsStore } from '../../db/mcp-settings-store.js'
+import { processChannelMessage } from '../../routes/channel-pipeline.js'
+import * as mcpClient from '../../mcp/client.js'
+import { configureConnectorSourceRuntimeFactory, createConnectorSourceRuntimeFactory } from '../source-runtime.js'
+import { persistentContextFixture } from './fixtures/persistent-context.js'
+
+const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
+await assertLocalFixture()
+
+describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Feishu thread', () => {
+  beforeAll(async () => { await initializeConversationVisibility() })
+  afterAll(async () => { await getAppPool().end(); await getPool().end() })
+
+  it.each(['current', 'withdrawn'] as const)('requires the current connector binding through first discovery (%s)', async grant => {
+    const fixture = await persistentContextFixture('internal')
+    const key = randomBytes(32)
+    const url = 'https://archive.example.invalid/mcp'
+    const label = 'Exhibit Archive'
+    const operation = 'listExhibits'
+    const answer = 'The archive lists 17 exhibits.'
+    const usage = { inputTokens: 2, outputTokens: 2 }
+    const offeredCalls: string[] = []
+    const delivered: string[] = []
+    const notices: Error[] = []
+    const discover = vi.spyOn(mcpClient, 'discoverMcpServer').mockImplementation(async (target, name) => {
+      expect(target).toBe(url)
+      return {
+        name, url, tools: [{
+          name: operation, description: 'List the exhibits on display.',
+          inputSchema: { type: 'object', properties: {} },
+        }],
+      }
+    })
+    const call = vi.spyOn(mcpClient, 'callRemoteMcpTool').mockImplementation(async (target, tool, args) => {
+      expect([target, tool, args]).toEqual([url, operation, {}])
+      return { count: 17 }
+    })
+    try {
+      await fixture.pool.query("UPDATE workspaces SET plan='pro' WHERE id=$1", [fixture.workspaceId])
+      const channel = (await fixture.pool.query(
+        "INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'feishu','Fictional channel') RETURNING id",
+        [fixture.workspaceId],
+      )).rows[0].id
+      const integration = (await fixture.pool.query(
+        "INSERT INTO channel_integrations(channel_id,channel_type,credentials) VALUES($1,'feishu',decode('00','hex')) RETURNING id",
+        [channel],
+      )).rows[0].id
+      await fixture.pool.query("INSERT INTO channel_assistants(channel_id,assistant_id,model_alias) VALUES($1,$2,'max')",
+        [channel, fixture.assistantId])
+      const sender = 'ou_' + randomUUID()
+      const chat = 'oc_' + randomUUID()
+      const root = 'om_' + randomUUID()
+      const threadChannelId = chat + ':thread:' + root
+      const link = (await fixture.pool.query(
+        "INSERT INTO linked_identities(user_id,provider,provider_id) VALUES($1,'feishu',$2) RETURNING id,extract(epoch FROM linked_at)::text AS generation",
+        [fixture.ownerId, sender],
+      )).rows[0]
+      await fixture.pool.query("INSERT INTO channel_routes(provider,provider_id,assistant_id) VALUES('feishu',$1,$2)",
+        [sender, fixture.assistantId])
+
+      const instances = createConnectorInstanceStore(key)
+      const switches = createDbAssistantConnectorStore()
+      // This installation's shared factory can admit a legacy workspace
+      // connector with no protected source profile. Use the actual factory
+      // and replace only the remote MCP transport, including schema discovery.
+      const sourceFactory = createConnectorSourceRuntimeFactory({ issuer: 'https://fixture.example.invalid', instances })
+      configureConnectorSourceRuntimeFactory(sourceFactory, { instances })
+      const archive = await instances.createWorkspaceInstance({
+        workspaceId: fixture.workspaceId, provider: 'exhibit-archive', label, createdBy: fixture.ownerId,
+        connected: true, custom: true, url, credentials: { type: 'none' },
+      })
+      const search = 'connector:' + archive.id + ' list exhibits'
+      const providerText = (text: string): StreamChunk[] => [
+        { type: 'message_start', model: 'fixture' },
+        { type: 'text_delta', text },
+        { type: 'message_end', stopReason: 'end_turn', usage },
+      ]
+      const invoke = (name: string, input: Record<string, unknown>): StreamChunk[] => {
+        const id = 'fixture-call-' + offeredCalls.length
+        offeredCalls.push(name)
+        return [
+          { type: 'message_start', model: 'fixture' },
+          { type: 'tool_use_start', name, id },
+          { type: 'tool_use_delta', input: JSON.stringify(input), id },
+          { type: 'tool_use_end', id },
+          { type: 'message_end', stopReason: 'tool_use', usage },
+        ]
+      }
+      const provider: LLMProvider = {
+        name: 'fictional-feishu-fixture', models: ['fixture'],
+        async *stream() {
+          yield* providerText('{"research":false,"split":false,"state":"continue","topic_label":"exhibits","confidence":1}')
+        },
+        createSession(options) {
+          const offeredTools = options.tools?.map(tool => tool.name) ?? []
+          return { async *send(messages) {
+            const result = messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
+              .filter((block): block is Extract<ContentBlock, { type: 'tool_result' }> =>
+                block.type === 'tool_result' && block.toolUseId.startsWith('fixture-call-')).at(-1)
+            switch (offeredCalls.at(-1)) {
+              case undefined:
+                expect(messages).toHaveLength(1)
+                expect(offeredTools).toContain('discoverAvailableTools')
+                yield* invoke('discoverAvailableTools', { query: search })
+                return
+              case 'discoverAvailableTools':
+                expect(result?.content).toContain('connector_discovery_required')
+                expect(discover).not.toHaveBeenCalled()
+                if (grant === 'withdrawn') {
+                  await switches.setEnabled(fixture.assistantId, connectorInstanceGovernanceId(archive.provider, archive.id), false)
+                  yield* providerText('A stale result must not reach Feishu.')
+                } else {
+                  expect(offeredTools).toContain('loadAvailableTools')
+                  yield* invoke('loadAvailableTools', { query: search })
+                }
+                return
+              case 'loadAvailableTools': {
+                expect(offeredTools).toContain('mcp_call')
+                const route = result?.content.match(/Use mcp_call with server="([^"]+)", tool="(listExhibits)"/)
+                expect(route?.[1]).toBe('connector:' + archive.id)
+                yield* invoke('mcp_call', { server: route![1], tool: route![2], args: {} })
+                return
+              }
+              case 'mcp_call':
+                expect(result?.isError).not.toBe(true)
+                expect(result?.content).toContain('17')
+                yield* providerText(answer)
+                return
+              default:
+                throw new Error('Unexpected provider frame')
+            }
+          } }
+        },
+      }
+      const prompt = 'How many exhibits are in the archive?'
+      const assistant = (await findAssistantById(fixture.assistantId))!
+      await processChannelMessage({
+        userId: fixture.ownerId, ownerId: fixture.ownerId, assistant, isIdentified: true,
+        channelType: 'feishu', channelId: chat, sessionChannelId: threadChannelId, isGroupChat: false,
+        senderUserId: fixture.ownerId, senderLinkedIdentity: true, actorChannelId: sender, channelIntegrationId: integration,
+        linkedFeishuAccountId: link.id, linkedFeishuAccountGeneration: link.generation, linkedFeishuAccountAssistantId: fixture.assistantId,
+        credentialCurrent: async () => true, incomingChannelMessageId: root,
+        messageText: prompt, userContentBlocks: [{ type: 'text', text: prompt }], abortController: new AbortController(),
+        provider, modelAlias: 'max', systemPrompt: 'Fictional private channel.', tools: new Map(),
+        memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(), sessionRef: {},
+        connectorStore: createDbConnectorStore(key), mcpSettingsStore: createDbMcpSettingsStore(), assistantConnectorStore: switches,
+        connectorInstanceStore: instances, connectorGrantStore: createConnectorGrantStore(),
+        hooks: {
+          async onConfirmationRequired() { throw new Error('Unexpected confirmation') },
+          async sendResponse(reply) { delivered.push(reply); return { channelMessageId: 'om_fixture_reply' } },
+          async sendError(error) { notices.push(error) },
+        },
+      })
+      const { rows: sessions } = await fixture.pool.query('SELECT id,status,turn_end_reason FROM sessions WHERE channel_id=$1', [threadChannelId])
+      expect(sessions).toHaveLength(1)
+      const session = sessions[0]
+      const { rows: messages } = await fixture.pool.query(
+        'SELECT id,role,sequence_num,channel_message_id FROM session_messages WHERE session_id=$1 ORDER BY sequence_num', [session.id],
+      )
+      expect(messages[0]).toMatchObject({ role: 'user', sequence_num: 1, channel_message_id: root })
+      const { rows: completions } = await fixture.pool.query(
+        "SELECT published_reply AS reply,stopped FROM native_turn_completions WHERE session_id=$1 AND input_kind='session_message' AND input_ref=$2",
+        [session.id, messages[0].id],
+      )
+      const expectedTools = grant === 'current' ? ['discoverAvailableTools', 'loadAvailableTools', 'mcp_call'] : ['discoverAvailableTools']
+      expect(notices.map(error => error.name)).toEqual(grant === 'current' ? [] : ['AuthorityChangedError'])
+      expect(offeredCalls).toEqual(expectedTools)
+      await vi.waitFor(async () => {
+        const { rows } = await fixture.pool.query(
+          `SELECT metadata->>'name' AS name, metadata->'hasResult' AS has_result, metadata->'isError' AS is_error
+           FROM turn_events WHERE session_id=$1 AND kind='tool_call' ORDER BY step_ordinal`, [session.id],
+        )
+        expect(rows).toEqual(expectedTools.map(name => ({ name, has_result: true, is_error: false })))
+      })
+      if (grant === 'current') {
+        expect(discover).toHaveBeenCalled()
+        expect(call).toHaveBeenCalledOnce()
+        expect(delivered).toEqual([answer])
+        expect(messages.at(-1)).toMatchObject({ role: 'assistant', channel_message_id: 'om_fixture_reply' })
+        expect(completions).toEqual([{ reply: true, stopped: false }])
+      } else {
+        expect(call).not.toHaveBeenCalled()
+        expect(delivered).toEqual([])
+        expect(messages).toHaveLength(1)
+        expect(completions).toEqual([])
+        expect(session).toMatchObject({ status: 'failed', turn_end_reason: 'failed' })
+      }
+    } finally {
+      configureConnectorSourceRuntimeFactory(undefined)
+      call.mockRestore()
+      discover.mockRestore()
+      await fixture.cleanup()
+    }
+  }, 60_000)
+})
