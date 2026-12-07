@@ -36,7 +36,7 @@ describe('API production build and test typecheck configs', () => {
     assert.equal(typecheck.options.noEmit, true)
     assert.notEqual(build.options.noEmit, true)
     const pkg = JSON.parse(readFileSync(join(api, 'package.json'), 'utf8'))
-    assert.equal(pkg.scripts.build, 'tsc')
+    assert.equal(pkg.scripts.build, 'node scripts/restore-legacy-migrations.mjs && tsc')
     assert.equal(pkg.scripts.typecheck, 'tsc -p tsconfig.typecheck.json')
     assert.equal(pkg.scripts.test, 'vitest run')
     assert.equal(pkg.scripts['test:integration'], 'vitest run --config vitest.integration.config.ts')
