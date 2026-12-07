@@ -44,7 +44,11 @@ describe('[COMP:api/channel-recording] authenticated connector recovery across u
         status text DEFAULT 'active',config jsonb DEFAULT '{}',created_at timestamptz DEFAULT now(),
         updated_at timestamptz DEFAULT now(),last_event_at timestamptz,connector_instance_id uuid,
         recording_owner_user_id uuid REFERENCES users(id) ON DELETE SET NULL);
-      CREATE TABLE channel_recording_policies(integration_id uuid,enabled boolean);
+      CREATE TABLE channel_recording_policies(integration_id uuid,enabled boolean,id uuid,
+        workspace_id uuid,bot_id text,owner_user_id uuid,conversation_id text,destination text,revision int,session_id uuid);
+      CREATE TABLE channel_recording_recovery_receipts(actor_id uuid,policy_id uuid,target_session_id uuid,snapshot jsonb);
+      CREATE TABLE sessions(id uuid,recording_policy_id uuid,recording_revision int,workspace_id uuid,user_id uuid,
+        channel_type text,channel_id text,visibility text,recording_privacy_held boolean,archived_at timestamptz);
       CREATE TABLE channel_user_cache(assistant_id uuid);
       CREATE TABLE channel_assistants(assistant_id uuid,channel_id uuid);`)
     await db.query('INSERT INTO users VALUES($1),($2)',[owner,other])
@@ -54,7 +58,7 @@ describe('[COMP:api/channel-recording] authenticated connector recovery across u
     unknownLegacy = await seed()
     await db.exec('CREATE ROLE recording_test_app; GRANT CREATE ON SCHEMA public TO recording_test_app')
     for (const table of ['users','workspaces','workspace_members','channels','channel_integrations',
-      'channel_recording_policies','channel_user_cache','channel_assistants']) {
+      'channel_recording_policies','channel_recording_recovery_receipts','sessions','channel_user_cache','channel_assistants']) {
       await db.exec(`ALTER TABLE ${table} OWNER TO recording_test_app`)
     }
     await db.exec('SET ROLE recording_test_app')
@@ -67,6 +71,15 @@ describe('[COMP:api/channel-recording] authenticated connector recovery across u
     expect(await row(provenLegacy)).toMatchObject({connected_by_user_id:owner,connected_workspace_id:workspace,connected_bot_user_id:'123456'})
     await recoverTelegramRecordingOwner(unknownLegacy,execute)
     expect(await row(unknownLegacy)).toMatchObject({recording_owner_user_id:null,connected_by_user_id:null})
+  })
+  it('restores the authenticated recorder without opting into Work or creating a history release', async () => {
+    const id = await seed()
+    await db.query(`UPDATE channel_integrations SET connected_by_user_id=$2,connected_workspace_id=$3,
+      connected_bot_user_id=bot_user_id WHERE id=$1`, [id,owner,workspace])
+    await recoverTelegramRecordingOwner(id,execute)
+    expect((await row(id)).recording_owner_user_id).toBe(owner)
+    expect((await db.query('SELECT 1 FROM channel_recording_policies WHERE integration_id=$1', [id])).rows).toEqual([])
+    expect((await db.query("SELECT 1 FROM channel_recording_recovery_receipts WHERE snapshot->>'integrationId'=$1", [id])).rows).toEqual([])
   })
   it('recovers the authenticated connector once, preserving stopped policies and explicit owners',async()=>{
     await db.query('UPDATE channel_integrations SET recording_owner_user_id=NULL WHERE id=$1',[provenLegacy])
@@ -112,6 +125,21 @@ describe('[COMP:api/channel-recording] authenticated connector recovery across u
     expect((await row(created.id)).connected_by_user_id).toBe(owner)
     await recoverTelegramRecordingOwner(created.id,execute)
     expect((await row(created.id)).recording_owner_user_id).toBe(owner)
+  })
+  it('keeps active Telegram refreshes on the same epoch, rejects another bot and renews after deactivation', async () => {
+    const channel = randomUUID()
+    await db.query("INSERT INTO channels VALUES($1,$2,'active')", [channel,workspace])
+    const connect = (botUserId: string, token: string, actingUserId = owner) => store.upsert({
+      channelId: channel, channelType: 'telegram', teamId: null, teamName: null, botUserId, botUsername: null,
+      credentials: { bot_token: token, webhook_secret: token }, actingUserId,
+    })
+    const first = await connect('123456', 'initial-token')
+    expect((await connect('123456', 'refreshed-token', other)).identityGeneration).toBe(first.identityGeneration)
+    await expect(connect('654321', 'replacement-token', other)).rejects.toThrow('bot identity')
+    expect(await row(first.id)).toMatchObject({ recording_owner_user_id: owner, bot_user_id: '123456' })
+    await store.setStatusByChannelSystem(channel, 'telegram', 'revoked')
+    expect((await connect('123456', 'reactivated-token', other)).identityGeneration).toBe(first.identityGeneration! + 1)
+    expect(await row(first.id)).toMatchObject({ recording_owner_user_id: owner, connected_by_user_id: owner })
   })
   it('does not attribute an unknown legacy installation to a reconnecting member',async()=>{
     const id=await seed()

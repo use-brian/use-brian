@@ -1,4 +1,3 @@
-// REBRAND-CUTOVER: this file contains sidan.ai runtime values that must flip to usebrian.ai when DNS + Vercel domains + OAuth consoles + webhooks are cut over. Grep REBRAND-CUTOVER.
 /**
  * `DocGateway` implementation — the API-side bridge that lets the
  * server-side AI page tools write to the *live* collaborative Y.Doc.
@@ -12,7 +11,7 @@
  * a frozen `saved_views.page` the editor never reads.
  *
  * In production the sync URL defaults to the convention host
- * (`doc-sync.sidan.ai`), so `DOC_SYNC_SECRET` is the only env that must
+ * (`doc-sync.usebrian.ai`), so `DOC_SYNC_SECRET` is the only env that must
  * be set there. Returns `undefined` when the secret is absent (or, outside
  * production, when no URL is configured), so `patchPage` falls back to the
  * legacy CAS path and local dev / tests / smoke keep working.
@@ -54,15 +53,11 @@ export type ResolvedDocSync = {
 export function resolveDocSyncHttp(
   opts: DocGatewayOptions = {},
 ): ResolvedDocSync | undefined {
-  // The sync host is a fixed convention (doc-sync.sidan.ai), so in
-  // production we default the URL — DOC_SYNC_SECRET is then the only env
-  // that must be configured for the live-doc write path to activate.
-  // DOC_SYNC_URL stays an optional override (staging / local-against-prod).
   const syncUrl =
     opts.syncUrl ??
     process.env.DOC_SYNC_URL ??
     (process.env.NODE_ENV === 'production'
-      ? 'wss://doc-sync.sidan.ai'
+      ? 'wss://doc-sync.usebrian.ai'
       : undefined)
   const syncSecret = opts.syncSecret ?? process.env.DOC_SYNC_SECRET
   if (!syncUrl || !syncSecret) return undefined

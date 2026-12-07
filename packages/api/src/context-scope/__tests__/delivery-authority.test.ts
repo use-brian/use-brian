@@ -3,7 +3,7 @@ import type { AccessCeiling } from '@use-brian/agent-runtime/security/access-cei
 import { ContextScopeAccumulator, createdRowEvidence, scopeEvidenceFromRows, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { bindScopeSource } from '@use-brian/agent-runtime/security/source-evidence.js'
-import type { ChannelIntegrationStore, DeliveryAudienceBinding } from '../../db/channel-integrations.js'
+import { recoveredTelegramInputAt, type ChannelIntegrationStore, type DeliveryAudienceBinding } from '../../db/channel-integrations.js'
 import type { Session } from '../../db/sessions.js'
 import {
   admitCurrentDeliveryEvidence,
@@ -943,6 +943,21 @@ describe('[COMP:api/delivery-authority] one audience across group bots', () => {
     })
     expect(await resolveGroup([parent, topic])).not.toHaveProperty('inputCeiling')
     expect(await resolveGroup([])).toMatchObject({ allowed: true, source: 'public', ceiling: { clearance: 'public' } })
+  })
+
+  it('restores only the input of an attested legacy conversation and keeps its audience grants', async () => {
+    const activated = Date.parse('2026-12-01T00:00:00Z')
+    const restored = { ...parent, [recoveredTelegramInputAt]: activated }
+    expect(await resolveGroup([restored])).toMatchObject({
+      allowed: true, ceiling: { clearance: 'confidential' },
+      inputCeiling: { clearance: 'internal', userId: '', compartments: ['finance'], projectIds: [PROJECT] },
+      inputApprovedAt: activated,
+    })
+    expect(await resolveGroup([parent])).not.toHaveProperty('inputCeiling')
+    expect(await resolveGroup([restored, { ...parent, channelId: topic.channelId }])).not.toHaveProperty('inputCeiling')
+    expect(await resolveGroup([{ ...restored, inputClearance: 'confidential' }])).toMatchObject({
+      inputCeiling: { clearance: 'confidential' }, inputApprovedAt: Date.parse(parent.approvedAt),
+    })
   })
 
   it('requires every active approval to permit a lower classification, irrespective of order', async () => {

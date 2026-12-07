@@ -37,6 +37,9 @@ COPY packages/office-renderer/src ./packages/office-renderer/src
 COPY packages/core/src ./packages/core/src
 COPY packages/channels/src ./packages/channels/src
 COPY packages/api/src ./packages/api/src
+COPY packages/api/migrations ./packages/api/migrations
+COPY packages/api/scripts/restore-legacy-migrations.mjs ./packages/api/scripts/
+COPY packages/api/scripts/legacy-migrations ./packages/api/scripts/legacy-migrations
 COPY packages/browser-control/src ./packages/browser-control/src
 COPY packages/brian-app/src ./packages/brian-app/src
 COPY packages/doc-model/src ./packages/doc-model/src

@@ -2,8 +2,8 @@
   "format": 1,
   "status": "reviewed contract; fail closed on any unknown table, sequence, trigger, policy or reference",
   "inventory": {
-    "ledgerCount": 848,
-    "ledgerHead": "8372_conversation_selector_evidence.sql"
+    "ledgerCount": 850,
+    "ledgerHead": "8374_telegram_recording_receipt_identity.sql"
   },
   "rules": {
     "D1-ledger": "Migration ledger. The target ledger is produced by the shipped installer; the archived source ledger is retained as original proof and must name the same shipped release.",
@@ -13,6 +13,7 @@
     "D5-display-fingerprints": "Historical display fingerprint owner. Target rows come from the shipped installer; archived rows are original proof only; signatures must match, fingerprints are never blanket repinned.",
     "D6-enrollment-maintenance": "Conversion enrollment queue. Maintenance state the shipped enrollment trigger re-derives while restored units are imported; archived keys must be a subset of the re-derived keys and the generation counter is installation-local. Re-enrolled units are reconverted idempotently.",
     "D-import-csv-index": "Rebuildable CSV record offsets and private chunk staging. The target recreates these from the authorized source on next use.",
+    "D-telegram-input-continuity": "Input recovery records bind the original installation, bot, topic and approval. Source records are not imported into a different installation.",
     "D-mailbox-oauth": "Short-lived mailbox verification grants expire at the issuing deployment. The target starts with an empty grant table.",
     "D-teams-subscription": "Microsoft Graph callbacks, client-state verifiers and maintenance leases belong to the installation that registered the callback. The target reconciles its own subscriptions from the restored selections.",
     "D9-envelope-scan": "Derived historical envelope scan cursor. The target restarts its bounded inventory scan after restoring durable envelopes.",
@@ -292,9 +293,9 @@
     "native_conversation_conversion_pending": "D6-enrollment-maintenance"
   },
   "counts": {
-    "tables": 612,
+    "tables": 613,
     "durable": 585,
-    "derived": 24,
+    "derived": 25,
     "rebound": 2,
     "rederived": 1,
     "durableOrRebound": 587,
@@ -2527,6 +2528,10 @@
     "telegram_discussion_roots": {
       "class": "durable",
       "rule": "F1-durable-fact"
+    },
+    "telegram_group_input_continuity": {
+      "class": "derived",
+      "rule": "D-telegram-input-continuity"
     },
     "telegram_link_codes": {
       "class": "durable",

@@ -87,6 +87,15 @@ exists, reference a versioned copy instead of pasting its full text into each
 successor. The size check recognizes historical oversized files by their exact
 path and content.
 
+The 77 historical files above the limit ship together in
+`packages/api/scripts/legacy-migrations/`. The build restores them into
+`packages/api/migrations/` and verifies their checksums. To inspect them in a
+fresh checkout or downloaded source tree, run
+`node packages/api/scripts/restore-legacy-migrations.mjs` from the repository
+root. The manifest lists SHA-256, byte length, and filename in archive order.
+The archive contains the concatenated SQL bytes compressed with Brotli
+(quality 7, window 24). Add each new migration as a plain SQL file.
+
 The project editor hooks reject oversized file additions before a Codex patch
 or Claude Write runs. They also check files after edits and shell commands.
 Run `pnpm check:migration-size` to check the working tree, including generated

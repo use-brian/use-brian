@@ -14,6 +14,7 @@ import { PGlite } from '@electric-sql/pglite'
 import { vector } from '@electric-sql/pglite-pgvector'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { PGLiteSocketServer } from '@electric-sql/pglite-socket'
+import { restoreLegacyMigrations } from '@use-brian/api/scripts/restore-legacy-migrations.mjs'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -42,6 +43,7 @@ const port = parseInt(process.env.PGLITE_PORT || '54329', 10)
 const here = dirname(fileURLToPath(import.meta.url))
 const migrationsDir = resolve(here, '../../../packages/api/migrations')
 
+restoreLegacyMigrations(migrationsDir)
 const db = new PGlite(dataDir, { extensions: { vector, pg_trgm } })
 await db.waitReady
 await preparePgliteRuntimeRole(db)

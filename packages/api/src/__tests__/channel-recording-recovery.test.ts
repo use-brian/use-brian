@@ -3,7 +3,9 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { PGlite } from '@electric-sql/pglite'
+import type { PoolClient } from 'pg'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { recoverTelegramRecordingOwner } from '../channel-recording-owner.js'
 
 const ids = Object.fromEntries(['actor','other','member','workspace','assistant','channel','integration','session','privateSession'].map(key=>[key,randomUUID()])) as Record<string,string>
 const conversation = '-1000000123:topic:9'
@@ -27,14 +29,15 @@ async function schema() {
     CREATE TABLE assistants(id uuid PRIMARY KEY,workspace_id uuid,clearance text,name text DEFAULT 'Fictional assistant',compartments text[]);
     CREATE TABLE channels(id uuid PRIMARY KEY,workspace_id uuid,channel_type text,status text DEFAULT 'active');
     CREATE TABLE channel_integrations(id uuid PRIMARY KEY,channel_id uuid,channel_type text,status text DEFAULT 'active',bot_user_id text,
-      recording_owner_user_id uuid,connected_by_user_id uuid,connected_workspace_id uuid,connected_bot_user_id text,config jsonb DEFAULT '{}');
+      recording_owner_user_id uuid,connected_by_user_id uuid,connected_workspace_id uuid,connected_bot_user_id text,
+      identity_generation bigint DEFAULT 1, config jsonb DEFAULT '{}');
     CREATE TABLE channel_assistants(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),channel_id uuid,assistant_id uuid,external_surface_id text);
     CREATE TABLE workspace_projects(id uuid PRIMARY KEY,workspace_id uuid,status text,name text); CREATE TABLE project_shared_scopes(project_id uuid,status text);
     CREATE TABLE sessions(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),workspace_id uuid,user_id uuid,assistant_id uuid,channel_type text,channel_id text,
       visibility text,anchor_kind text,anchor_ref text,effective_clearance text,context_compartments text[] DEFAULT '{}',context_project_id uuid,
       context_group_id uuid,recording_policy_id uuid,recording_revision integer,recording_privacy_held boolean DEFAULT false,
       room_capture boolean DEFAULT false,app_id text,app_origin text,clearance_source text,title text,created_at timestamptz DEFAULT now(),
-      last_active_at timestamptz DEFAULT now(),compact_summary text,compact_boundary_sequence integer);
+      last_active_at timestamptz DEFAULT now(),archived_at timestamptz,compact_summary text,compact_boundary_sequence integer);
     CREATE TABLE session_messages(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),session_id uuid,role text,content jsonb,sequence_num integer,
       channel_message_id text,sender_user_id uuid,sender_assistant_id uuid,published_sender_name text,workspace_id uuid,user_id uuid,
       assistant_id uuid,sensitivity text DEFAULT 'internal',compartments text[] DEFAULT '{}',project_ids uuid[] DEFAULT '{}',
@@ -189,5 +192,23 @@ describe.sequential('[COMP:api/channel-recording] reviewed legacy group text rec
     expect((await sql('SELECT to_jsonb(m) AS value FROM session_messages m WHERE session_id=$1 ORDER BY sequence_num',[ids.session])).rows).toEqual(originalMessages)
     expect((await apply(review)).value).toEqual(result)
     await expect(sql("UPDATE channel_recording_recovery_receipts SET snapshot_token='tampered'")).rejects.toThrow('recording_recovery_receipt_immutable')
+  })
+  it.each([
+    ['an explicit stop', 'UPDATE channel_recording_policies SET enabled=false', []],
+    ['a new Personal destination', "UPDATE channel_recording_policies SET destination='personal',revision=revision+1,session_id=NULL", []],
+    ['a replacement bot', "UPDATE channel_integrations SET bot_user_id='987654322'", []],
+    ['a bot restored after replacement', 'UPDATE channel_integrations SET identity_generation=3', []],
+    ['partial connector evidence', 'UPDATE channel_integrations SET connected_by_user_id=$1', [ids.other]],
+    ['a departed recorder', 'DELETE FROM workspace_members WHERE user_id=$1', [ids.actor]],
+    ['a conflicting prior recorder', `INSERT INTO channel_recording_recovery_receipts(actor_id,source_session_id,target_session_id,policy_id,snapshot_token,snapshot)
+      SELECT $1,gen_random_uuid(),gen_random_uuid(),gen_random_uuid(),'fixture',snapshot FROM channel_recording_recovery_receipts`, [ids.other]],
+  ] as const)('keeps the recorder unresolved after %s', async (_change, statement, values) => {
+    await db.exec('BEGIN')
+    try {
+      await sql('UPDATE channel_integrations SET recording_owner_user_id=NULL')
+      await sql(statement,[...values])
+      await recoverTelegramRecordingOwner(ids.integration, db as unknown as Pick<PoolClient,'query'>)
+      expect((await sql('SELECT recording_owner_user_id FROM channel_integrations')).rows).toEqual([{recording_owner_user_id:null}])
+    } finally { await db.exec('ROLLBACK') }
   })
 })

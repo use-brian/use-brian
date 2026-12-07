@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
-import { basename, dirname, relative, resolve, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 
 const limit = 64 * 1024
 const dirs = ['packages/api/migrations', 'packages/api-platform/migrations']
@@ -104,9 +104,15 @@ function checkProposedWrite(event) {
   }
 }
 
-function checkFiles() {
+async function checkFiles() {
   const roots = existsSync('use-brian/packages/api/migrations') ? ['', 'use-brian/'] : ['']
   for (const root of roots) {
+    const api = join(root, 'packages/api')
+    const archive = join(api, 'scripts/legacy-migrations')
+    if (existsSync(archive) || existsSync(join(api, 'scripts/restore-legacy-migrations.mjs'))) {
+      const { restoreLegacyMigrations } = await import('../../packages/api/scripts/restore-legacy-migrations.mjs')
+      restoreLegacyMigrations(join(api, 'migrations'), archive)
+    }
     for (const dir of dirs) {
       if (!existsSync(root + dir)) continue
       for (const name of readdirSync(root + dir)) {
@@ -120,7 +126,7 @@ try {
   const [mode, ...extra] = process.argv.slice(2)
   if (extra.length || !['--staged', '--edits', '--files', '--before-write'].includes(mode)) throw new Error('Expected --staged, --edits, --files or --before-write')
   if (mode === '--files') {
-    checkFiles()
+    await checkFiles()
   } else {
     process.chdir(git(['rev-parse', '--show-toplevel']).trimEnd())
     if (mode === '--staged') checkIndex()

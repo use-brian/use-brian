@@ -1,4 +1,4 @@
-// [COMP:app-web/channel-recordings] Real controls and styles with synthetic recovery endpoints.
+// [COMP:app-web/channel-recordings] Real controls and styles with synthetic recording endpoints.
 import { createServer } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwind from '@tailwindcss/vite';
@@ -37,45 +37,41 @@ try {
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await page.goto(url);
-    const review = page.getByRole('button', { name: 'Review group context', exact: true });
-    await review.waitFor();
-    assert.equal(await page.evaluate(() => window.recoveryFixture.requests.some(r => r.path.endsWith('/legacy-recovery'))), false);
-    await review.click();
-    await page.getByText('Weekly team planning', { exact: true }).waitFor();
+    const settings = page.getByRole('button', { name: 'Group recording', exact: true });
+    await settings.waitFor();
+    assert.deepEqual(await page.evaluate(() => window.recoveryFixture.requests), []);
+    assert.equal(await page.getByRole('alert').count(), 0);
+    if (width === 390) assert.ok((await settings.boundingBox()).height >= 44);
+    await settings.click();
+    const stop = page.getByRole('button', { name: 'Stop recording', exact: true });
+    await stop.waitFor();
+    assert.equal(await page.getByRole('link', { name: 'Open saved chat' }).getAttribute('href'),
+      '/w/fictional-workspace/chat?s=saved-chat');
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
-    await page.screenshot({ path: join(output, `preview-${width}.png`), fullPage: true });
-    const restore = page.getByRole('button', { name: 'Restore group context', exact: true });
-    if (width === 390) assert.ok((await restore.boundingBox()).height >= 44);
-    await restore.click();
+    await page.screenshot({ path: join(output, `settings-${width}.png`), fullPage: true });
+    await stop.click();
     let dialog = page.getByRole('alertdialog');
-    await dialog.waitFor();
-    await page.waitForFunction(() => [...document.querySelectorAll('[role="alertdialog"]')].some(el => getComputedStyle(el).opacity === "1"));
-    await page.screenshot({ path: join(output, `confirm-${width}.png`), fullPage: true });
-    assert.equal(await dialog.evaluate(el => el.scrollWidth > el.clientWidth), false);
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
-    assert.equal(await page.evaluate(() => window.recoveryFixture.requests.filter(r => r.method === 'POST').length), 0);
-    await page.evaluate(() => { window.recoveryFixture.fixture.pending = true; });
-    await restore.click();
+    assert.equal(await page.evaluate(() => window.recoveryFixture.requests.filter(r => r.method === 'PATCH').length), 0);
+    await stop.click();
     dialog = page.getByRole('alertdialog');
-    await dialog.getByRole('button', { name: 'Restore group context', exact: true }).click();
-    assert.equal(await review.isDisabled(), true);
-    await page.getByRole('status').getByText(/Group context restored/).waitFor();
-    assert.deepEqual(await page.evaluate(() => window.recoveryFixture.requests.find(r => r.method === 'POST').body), { sessionId: 'original-session', snapshotToken: 'reviewed-snapshot', confirmConnectedByMe: true, confirmHistoryReview: true });
-    await review.click();
-    await page.getByText('No earlier shared group context is available to restore.', { exact: true }).waitFor();
-    results.push({ width, reviewedMetadata: true, explicitConfirmation: true, restored: true, refreshed: true });
+    await dialog.getByRole('button', { name: 'Stop recording', exact: true }).click();
+    await page.getByText('Stopped', { exact: true }).waitFor();
+    const requests = await page.evaluate(() => window.recoveryFixture.requests);
+    assert.deepEqual(requests.find(r => r.method === 'PATCH').body,
+      { revision: 3, enabled: false, destination: 'personal', projectId: null });
+    assert.ok(requests.every(r => !r.path.includes('legacy-recovery') && !r.path.includes('recording-owner')));
+    results.push({ width, openedOnDemand: true, paused: true });
   }
   await page.reload();
-  await page.getByRole('button', { name: 'Review group context', exact: true }).click();
-  await page.evaluate(() => { window.recoveryFixture.fixture.fail = true; });
-  await page.getByRole('button', { name: 'Restore group context', exact: true }).click();
-  await page.getByRole('alertdialog').getByRole('button', { name: 'Restore group context', exact: true }).click();
-  await page.getByRole('alert').getByText(/Could not confirm recovery/).waitFor();
-  assert.equal(await page.getByRole('button', { name: 'Restore group context', exact: true }).count(), 0);
-  await page.screenshot({ path: join(output, 'stale-390.png'), fullPage: true });
+  await page.evaluate(() => { window.recoveryFixture.fixture.ownership = 'needs_confirmation'; });
+  await page.getByRole('button', { name: 'Group recording' }).click();
+  await page.getByText('No group recordings are available to manage with this account.').waitFor();
+  assert.equal(await page.getByRole('button').count(), 1);
+  assert.equal(await page.getByRole('alert').count(), 0);
   assert.deepEqual(errors, []);
-  await writeFile(join(output, 'results.json'), JSON.stringify({ results, staleRecovery: true, errors }, null, 2));
-  console.log(JSON.stringify({ output, results, staleRecovery: true }));
+  await writeFile(join(output, 'results.json'), JSON.stringify({ results, errors }, null, 2));
+  console.log(JSON.stringify({ output, results }));
 } finally {
   await browser?.close(); await server.close(); await rm(cache, { recursive: true, force: true });
 }

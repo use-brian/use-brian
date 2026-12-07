@@ -16,7 +16,7 @@ import {wrapProvider} from '@use-brian/agent-runtime/providers/wrappers.js'
 import type {ScopeSource} from '@use-brian/agent-runtime/security/derived-scope.js'
 import type {ExecutionContext} from '@use-brian/agent-runtime/security/execution-context.js'
 import {buildTool} from '@use-brian/agent-runtime/tools/types.js'
-import {admitTelegramRecording,recordDeliveredTelegramMessage} from '../channel-recording.js'
+import {admitTelegramRecording,recordDeliveredTelegramMessage,telegramRecordingEnabled} from '../channel-recording.js'
 import {createDbChannelIntegrationStore,encryptCredentials} from '../db/channel-integrations.js'
 import {applyTelegramRecordingRecovery} from '../channel-recording-recovery.js'
 import {processChannelMessage,type ChannelPipelineParams} from '../routes/channel-pipeline.js'
@@ -146,6 +146,15 @@ describe.sequential('[COMP:api/channel-recording] recovered public history reach
   expect(recovered).not.toBe(source)
   expect((await query('SELECT recording_privacy_held FROM sessions WHERE id=$1',[source])).rows[0]).toEqual({recording_privacy_held:true})
   expect((await query('SELECT count(*)::int AS count FROM session_messages WHERE session_id=$1',[recovered])).rows[0].count).toBe(publicHistoryRows)
+ })
+ it('recovers the approved recorder and existing history on inbound admission without a settings visit', async () => {
+  await query('UPDATE channel_integrations SET recording_owner_user_id=NULL WHERE id=$1',[integration])
+  expect(await telegramRecordingEnabled(integration,conversation)).toBe(true)
+  expect(await telegramRecordingEnabled(integration,conversation)).toBe(true)
+  const policy=await query(`SELECT ci.connected_by_user_id,ci.recording_owner_user_id,p.session_id,p.revision
+    FROM channel_integrations ci JOIN channel_recording_policies p ON p.integration_id=ci.id
+    WHERE ci.id=$1 AND p.conversation_id=$2`,[integration,conversation])
+  expect(policy.rows).toEqual([{connected_by_user_id:null,recording_owner_user_id:owner,session_id:recovered,revision:1}])
  })
  async function createChannelHarness(kernel=false,options:{actorId?:string;replyToMessageId?:string;timeoutTopic?:boolean}={}){
   const actorId=options.actorId??other

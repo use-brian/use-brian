@@ -13,7 +13,6 @@ import { isWorkspaceAdmin, postPassiveChannelMessage, resolveRoomBinding } from 
 import { channelQuestions, resolveChannelQuestion } from './channel-questions.js'
 import { createTelegramDiscussionStore, observeTelegramDiscussion, telegramDiscussionContext, type TelegramDiscussionStore, type DiscussionMessage } from '../telegram-discussion-context.js'
 import type { ChannelQuestionStore } from '../workflow/channel-questions.js'
-// REBRAND-CUTOVER: this file contains sidan.ai runtime values that must flip to usebrian.ai when DNS + Vercel domains + OAuth consoles + webhooks are cut over. Grep REBRAND-CUTOVER.
 /**
  * Telegram BYO webhook route — per-channel BYO credentials.
  *
@@ -63,7 +62,7 @@ import { type LinkedAccount, type LinkedAccountStore } from '../db/linked-accoun
 import { completeLinkClaim } from './link-claim.js'
 import type { LinkCodeStore } from '../db/link-codes.js'
 import { withChatLock } from '../db/chat-lock.js'
-import { buildAlbumFiledReply, buildDocumentFiledReply, buildOversizeDocReply, classifyMedia, summarizeAlbumIntake } from '../ingest/channel-media-intake.js'
+import { DEFAULT_CHANNEL_WEB_APP_URL, buildAlbumFiledReply, buildDocumentFiledReply, buildOversizeDocReply, classifyMedia, summarizeAlbumIntake } from '../ingest/channel-media-intake.js'
 import type { ContentBlock } from '@use-brian/agent-runtime/providers/types.js'
 import { calculateCost } from '@use-brian/agent-runtime/billing/cost-tracker.js'
 import { sanitizeDeliveryText } from '@use-brian/shared'
@@ -168,6 +167,8 @@ type TelegramByoRouteOptions = {
   checkCreditBudget?: import('./route-helpers.js').CreditBudgetGate
   /** Absolute base URL for the web app; used by the /connect Mini App button. */
   appUrl?: string
+  /** Authenticated web app for uploads when the Mini App uses a separate origin. */
+  uploadUrl?: string
   /**
    * Absolute base URL for this API service. Used to re-register Telegram
    * webhooks when a legacy assistant-id URL is detected (channel-integrations
@@ -320,6 +321,7 @@ function telegramEventMentions(raw: unknown, botUsername?: string | null, botUse
 
 export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
   const router = Router()
+  const uploadUrl = options.uploadUrl ?? options.appUrl ?? DEFAULT_CHANNEL_WEB_APP_URL
 
   // Pending recording-surcharge confirmations — keyed by a short token embedded
   // in the inline-button callback data (`rec_confirm:<token>:<yes|no>`). The
@@ -1011,7 +1013,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
         const mb = Math.round(incoming.mediaSizeBytes / (1024 * 1024))
         const limitMb = Math.floor(TELEGRAM_BOT_DOWNLOAD_LIMIT_BYTES / (1024 * 1024))
         await adapter.sendMessage(incoming.channelId, {
-          text: `This recording is about ${mb} MB, over the ${limitMb} MB limit I can pull through Telegram. Upload it in the web app at app.sidan.ai and I'll transcribe the whole thing.`,
+          text: `This recording is about ${mb} MB, over the ${limitMb} MB limit I can pull through Telegram. Upload it in the web app at ${uploadUrl} and I'll transcribe the whole thing.`,
         }).catch(() => {})
         return
       }
@@ -1491,6 +1493,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
             && integrationConfig.allowGuestConnectorTools === true,
           archiveConnectorInstanceId: boundIntegration.connectorInstanceId,
           ...options,
+          uploadUrl,
           mediaDownloads: preparedDownloads,
           archiveInboundAlreadyPersisted: inboundArchived,
           recordingMembers,
@@ -1739,7 +1742,7 @@ type ProcessMessageParams = {
   ingestChannelMediaRef?: TelegramByoRouteOptions['ingestChannelMediaRef']
   recordingIngest?: ChannelRecordingIngest
   /** Web app origin for the oversize-document handoff copy. */
-  appUrl?: string
+  uploadUrl: string
 }
 
 function resolveTelegramGroupAudience(params: ProcessMessageParams, workspaceId: string) {
@@ -1954,7 +1957,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     const mb = Math.round(incoming.mediaSizeBytes / (1024 * 1024))
     const limitMb = Math.floor(TELEGRAM_BOT_DOWNLOAD_LIMIT_BYTES / (1024 * 1024))
     await adapter.sendMessage(incoming.channelId, {
-      text: `This file is about ${mb} MB, over the ${limitMb} MB limit I can pull through Telegram, so I can't read the copy you sent here. To bring in a file this large, upload it in the web app at app.sidan.ai and I'll process the whole thing.`,
+      text: `This file is about ${mb} MB, over the ${limitMb} MB limit I can pull through Telegram, so I can't read the copy you sent here. To bring in a file this large, upload it in the web app at ${params.uploadUrl} and I'll process the whole thing.`,
     }).catch((err) => {
       console.error('[telegram-byo] over-limit media notice failed:', err)
     })
@@ -1976,7 +1979,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
       const names = overLimit.map((f) => f.name).join(', ')
       const plural = overLimit.length > 1
       await adapter.sendMessage(incoming.channelId, {
-        text: `${names} ${plural ? 'are' : 'is'} over the ${limitMb} MB limit I can pull through Telegram, so I skipped ${plural ? 'them' : 'it'}. Upload ${plural ? 'them' : 'it'} in the web app at ${params.appUrl ?? 'https://app.sidan.ai'} and I'll process the whole thing.`,
+        text: `${names} ${plural ? 'are' : 'is'} over the ${limitMb} MB limit I can pull through Telegram, so I skipped ${plural ? 'them' : 'it'}. Upload ${plural ? 'them' : 'it'} in the web app at ${params.uploadUrl} and I'll process the whole thing.`,
       }).catch((err) => {
         console.error('[telegram-byo] album over-limit notice failed:', err)
       })
@@ -2003,7 +2006,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
       }
       if (result?.status === 'rejected' && result.reason === 'doc_too_large') {
         await adapter.sendMessage(incoming.channelId, {
-          text: buildOversizeDocReply(params.appUrl ?? 'https://app.sidan.ai', result.limitMb ?? 25, result.sizeMb ?? 0),
+          text: buildOversizeDocReply(params.uploadUrl, result.limitMb ?? 25, result.sizeMb ?? 0),
         })
       }
     }
@@ -2023,7 +2026,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
       }
       for (const item of summary.oversize) {
         await adapter.sendMessage(incoming.channelId, {
-          text: buildOversizeDocReply(params.appUrl ?? 'https://app.sidan.ai', item.limitMb, item.sizeMb),
+          text: buildOversizeDocReply(params.uploadUrl, item.limitMb, item.sizeMb),
         })
       }
       if (summary.filed > 0 || summary.failed > 0) {
@@ -2410,7 +2413,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     userContentBlocks.push({ type: 'text', text: '' })
   }
 
-  // Telegram @handle from the inbound update → X-Sidanclaw-Actor-Id (absent for
+  // Telegram @handle from the inbound update → X-UseBrian-Actor-Id (absent for
   // users with no @username). Same raw access as the allowlist check above.
   const sender = incoming.raw as { from?: { username?: string }; sender_chat?: unknown; chat?: { type?: string } }
   const byoUsername = sender.sender_chat || sender.chat?.type === 'channel' ? undefined : sender.from?.username

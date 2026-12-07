@@ -3,7 +3,6 @@ import type { ChannelQuestionStore } from '../workflow/channel-questions.js'
 import { channelConfirmations, confirmationMessage, roomInteractionScope, type ChannelInteractionScope } from './channel-interactions.js'
 import { formatProviderHistory, isWorkspaceAdmin, postPassiveChannelMessage, resolveRoomBinding } from '../channel-room/room.js'
 import { resolveChannelQuestion } from './channel-questions.js'
-// REBRAND-CUTOVER: this file contains sidan.ai runtime values that must flip to usebrian.ai when DNS + Vercel domains + OAuth consoles + webhooks are cut over. Grep REBRAND-CUTOVER.
 /**
  * Discord internal route — Gateway connector seam.
  *
@@ -53,6 +52,7 @@ import { billingPartyForAssistant } from '../billing-party.js'
 import { classifyMedia, buildDocumentFiledReply, buildOversizeDocReply } from '../ingest/channel-media-intake.js'
 
 export type DiscordRouteOptions = {
+  appUrl?: string
   questionStore?: ChannelQuestionStore
   /** Servable background-lane model, resolved at boot; forwarded to the
    * channel pipeline so its background calls work without a Google key. */
@@ -603,7 +603,7 @@ export function discordRoutes(options: DiscordRouteOptions): Router {
           }
           if (result?.status === 'rejected' && result.reason === 'doc_too_large') {
             await adapter.sendMessage(channelId, {
-              text: buildOversizeDocReply('https://app.sidan.ai', result.limitMb ?? 25, result.sizeMb ?? 0),
+              text: buildOversizeDocReply(options.appUrl, result.limitMb ?? 25, result.sizeMb ?? 0),
             })
           }
         })

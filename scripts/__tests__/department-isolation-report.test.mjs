@@ -93,6 +93,7 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
       ['packages/api/migrations/000.sql', 'edited migration'], ['packages/api/migrations/001.sql', 'new migration'],
       ['scripts/rig-admin-role.sql', 'different role setup'], ['packages/api/src/migrations/execution-sql.ts', 'different adapter'],
       ['packages/api/scripts/migrate.ts', 'different installer'], ['bin/postgres', 'different server'],
+      ['packages/api/scripts/legacy-migrations/manifest.txt', 'different frozen migration set'],
       ['bin/extension/vector--1.sql', 'different extension SQL'], ['pnpm-lock.yaml', 'new dependencies'],
     ]) {
       const previous = key()
@@ -126,12 +127,15 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
       assert.deepEqual(fixtureChecksForSuites(suitesForShard(null, profile)), [clones, locks, retries])
     }
   })
-  it('merges verified receipts in a checkout without installed packages', t => {
+  it('merges receipts that include frozen SQL in a clean checkout without installed packages', t => {
     const root = mkdtempSync(join(tmpdir(), 'ci-report-merge-'))
     t.after(() => rmSync(root, { recursive: true, force: true }))
     const cli = 'scripts/test-department-isolation.mjs'
+    const migrationDirectory = 'packages/api/migrations'
+    const manifest = 'packages/api/scripts/legacy-migrations/manifest.txt'
     const sources = [cli, 'scripts/testing/calendar-isolation.mjs', 'scripts/testing/department-isolation-report.mjs', 'scripts/crm/local-fixture.mjs', 'scripts/crm/pristine-fixture.mjs',
-      'scripts/crm/runtime-role.mjs', 'packages/shared/src/department-isolation-coverage.ts']
+      'scripts/crm/runtime-role.mjs', 'packages/shared/src/department-isolation-coverage.ts',
+      'packages/api/scripts/restore-legacy-migrations.mjs', 'packages/api/scripts/legacy-migrations/migrations.br', manifest]
     const sourceHashes = {}
     for (const path of sources) {
       const data = readFileSync(new URL(`../../${path}`, import.meta.url))
@@ -144,7 +148,13 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
     mkdirSync(dirname(join(root, baseTool)), { recursive: true })
     writeFileSync(join(root, baseTool), baseToolContent)
     sourceHashes[baseTool] = createHash('sha256').update(baseToolContent).digest('hex')
-    mkdirSync(join(root, 'packages/api/migrations'), { recursive: true })
+    const archivedMigrations = readFileSync(join(root, manifest), 'utf8').trimEnd().split('\n').map(row => {
+      const [digest, , filename] = row.split(' ')
+      sourceHashes[`${migrationDirectory}/${filename}`] = digest
+      return filename
+    })
+    mkdirSync(join(root, migrationDirectory), { recursive: true })
+    writeFileSync(join(root, '.gitignore'), readFileSync(new URL('../../.gitignore', import.meta.url)))
     const options = { cwd: root, env: cleanRuntimeEnvironment(process.env), encoding: 'utf8' }
     const git = args => execFileSync('git', args, options).trim()
     git(['init', '--quiet'])
@@ -161,11 +171,19 @@ describe('[COMP:ci/execution-topology] complete acceptance across isolated runne
     const report = join(root, 'merged.json')
     const args = [cli, '--profile', 'current', '--merge', directory, '--report', report]
     options.env.GITHUB_EVENT_NAME = 'push'
+    assert.deepEqual(readdirSync(join(root, migrationDirectory)), [])
     execFileSync(process.execPath, args, options)
+    assert.deepEqual(readdirSync(join(root, migrationDirectory)).sort(), archivedMigrations.toSorted())
     const merged = JSON.parse(readFileSync(report, 'utf8'))
     assert.equal(merged.calendarWorkload, 'compact')
     assert.equal(merged.profileAccepted, true)
     assert.deepEqual(merged.shardTimings, acceptanceShards('current').map(shard => ({ shard, ...timing })))
+    const archivedFile = join(root, migrationDirectory, archivedMigrations[0])
+    writeFileSync(archivedFile, 'modified frozen migration\n')
+    const changedMigration = spawnSync(process.execPath, args, options)
+    assert.equal(changedMigration.status, 1)
+    assert.match(changedMigration.stderr, /Invalid restored migration/)
+    rmSync(archivedFile)
     writeFileSync(join(root, baseTool), 'export const fixtureReader = false\n')
     const changedTool = spawnSync(process.execPath, args, options)
     assert.equal(changedTool.status, 1)

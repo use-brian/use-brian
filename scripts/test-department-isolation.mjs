@@ -12,6 +12,7 @@ import {
   TELEGRAM_DISPATCH_ACCEPTANCE,
   departmentIsolationManifestCoverage,
 } from '../packages/shared/src/department-isolation-coverage.ts'
+import { restoreLegacyMigrations } from '../packages/api/scripts/restore-legacy-migrations.mjs'
 import { runCalendarIsolation } from './testing/calendar-isolation.mjs'
 import { createLocalFixture, runCommand, cleanRuntimeEnvironment, validateAmbientDatabase } from './crm/local-fixture.mjs'
 
@@ -52,8 +53,11 @@ const relevantPaths = new Set([
   'apps/api/src/migrate-pglite.ts',
   'packages/api/src/migrations/execution-sql.ts',
   'packages/api/src/migrations/pglite-sql.ts',
+  'packages/api/scripts/legacy-migrations/manifest.txt',
+  'packages/api/scripts/legacy-migrations/migrations.br',
   'packages/api/scripts/migrate.ts',
   'packages/api/scripts/migration-diagnostics.ts',
+  'packages/api/scripts/restore-legacy-migrations.mjs',
   'scripts/__tests__/migration-diagnostics.integration.test.mjs',
   'scripts/__tests__/prepared-fixture.integration.test.mjs',
   'packages/shared/src/department-isolation-coverage.ts',
@@ -165,6 +169,7 @@ async function run() {
   validateAmbientDatabase(process.env)
   const manifestCoverage=departmentIsolationManifestCoverage()
   if(!manifestCoverage.complete)throw new Error(`Department isolation manifest is incomplete: ${JSON.stringify(manifestCoverage)}`)
+  restoreLegacyMigrations()
   const metadata = await currentMetadata(cleanRuntimeEnvironment(process.env))
   if (mergeDirectory) {
     const paths = (await readdir(mergeDirectory)).filter(path => /^department-isolation-\d+\.json$/.test(path)).sort()

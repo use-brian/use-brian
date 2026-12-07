@@ -12,6 +12,7 @@ const root = fileURLToPath(new URL('../../', import.meta.url))
 export const pristineThrough = '8338_native_workspace_skill_receipts.sql'
 const inputs = [
   'packages/api/migrations', 'packages/api/scripts/migrat*.ts', 'packages/api/src/migrations',
+  'packages/api/scripts/legacy-migrations', 'packages/api/scripts/restore-legacy-migrations.mjs',
   'scripts/crm/local-fixture.mjs', 'scripts/crm/pristine-fixture.mjs', 'scripts/crm/runtime-role.mjs',
   'scripts/rig-admin-role.sql', 'package.json', 'packages/api/package.json', 'packages/api/tsconfig*.json',
   'tsconfig*.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'patches', '.npmrc',

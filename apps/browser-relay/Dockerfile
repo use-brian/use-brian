@@ -42,6 +42,8 @@ COPY packages/core/scripts ./packages/core/scripts
 COPY packages/api/src ./packages/api/src
 COPY packages/browser-control/src ./packages/browser-control/src
 COPY packages/api/migrations ./packages/api/migrations
+COPY packages/api/scripts/restore-legacy-migrations.mjs ./packages/api/scripts/
+COPY packages/api/scripts/legacy-migrations ./packages/api/scripts/legacy-migrations
 # Source only: copying the whole package dir would clobber the node_modules
 # symlinks pnpm created in the deps stage, breaking a clean build.
 COPY packages/brian-kb/src ./packages/brian-kb/src

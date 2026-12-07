@@ -275,11 +275,13 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (848 entries, `8372_conversation_selector_evidence.sql`).
+head (850 entries, `8374_telegram_recording_receipt_identity.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8372 classification successor; it never adopts
+roster through the registered 8374 classification successor; it never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
+
+Migrations 8373 and 8374 authenticate the Telegram approval-set function, installation-bound input continuity and the index for reviewed recorder identity. Input continuity stays on its originating installation. Reviewed recording receipts remain durable.
 
 Migration 8371 excludes transient OAuth grants and verified mailbox evidence from transfer.
 

@@ -419,14 +419,16 @@ export async function ingestChannelMedia(
   }
 }
 
+export const DEFAULT_CHANNEL_WEB_APP_URL = 'https://app.usebrian.ai'
+
 /**
  * A document over the parse cap (`DOC_PARSE_MAX_BYTES`): same web-upload
  * handoff, but names the size so the sender understands why. Replaces the old
  * silent drop (large-content-artifacts §Phase 0.1). Lives open with the intake
  * (channels open-core move) — the closed acquirers re-export it.
  */
-export function buildOversizeDocReply(uploadUrl: string, limitMb: number, sizeMb: number): string {
-  return `That document is about ${sizeMb} MB, over the ${limitMb} MB I can process from chat. Upload it at ${uploadUrl} and I'll take in the whole thing.`
+export function buildOversizeDocReply(uploadUrl: string | undefined, limitMb: number, sizeMb: number): string {
+  return `That document is about ${sizeMb} MB, over the ${limitMb} MB I can process from chat. Upload it at ${uploadUrl ?? DEFAULT_CHANNEL_WEB_APP_URL} and I'll take in the whole thing.`
 }
 
 /** Confirmation that an inbound channel document was saved + queued for indexing. */

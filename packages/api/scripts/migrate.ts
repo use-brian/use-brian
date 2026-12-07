@@ -15,6 +15,7 @@ import { projectHarnessCandidateBoundarySql } from '../src/migrations/project-ha
 import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { MigrationDiagnostics, migrationLockKeySql } from './migration-diagnostics.js'
+import { restoreLegacyMigrations } from './restore-legacy-migrations.mjs'
 
 export type MigrationOptions = {
   databaseUrl: string
@@ -25,6 +26,7 @@ export type MigrationOptions = {
 /** Trusted orchestration hook: callback returns cannot suppress a migration. */
 export async function runMigrations({ databaseUrl, migrationDirs = [], beforeApply }: MigrationOptions) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required')
+  restoreLegacyMigrations()
   const client = new pg.Client({ connectionString: databaseUrl })
   let connectionError: Error | undefined
   // node-postgres emits a connection error as well as rejecting active queries.

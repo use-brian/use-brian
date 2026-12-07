@@ -10,11 +10,13 @@ import { tsImport } from 'tsx/esm/api'
 import { createLocalFixture } from '../crm/local-fixture.mjs'
 import { authenticateConversationInstallation } from '../../packages/api/scripts/conversation-store/installation-release.mjs'
 import { schemaFingerprint } from '../../packages/api/scripts/conversation-store/portable-restore.mjs'
+import { restoreLegacyMigrations } from '../../packages/api/scripts/restore-legacy-migrations.mjs'
 
 const { runMigrations } = await tsImport('../../packages/api/scripts/migrate.ts', import.meta.url)
 const { installFreshBaseline } = await tsImport('../../packages/api/scripts/fresh-baseline.ts', import.meta.url)
 const pgBin = process.env.BRIAN_TEST_PG_BIN
 const baselineEnd = '8368_recent_native_dialogue.sql'
+restoreLegacyMigrations()
 const files = (await readdir(new URL('../../packages/api/migrations/', import.meta.url))).filter(file => file.endsWith('.sql')).sort()
 
 test('[COMP:api/migration-order] historical fallback requires a confirmed rollback after resource exhaustion', async () => {

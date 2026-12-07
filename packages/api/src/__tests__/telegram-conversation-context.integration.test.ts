@@ -2,6 +2,7 @@ import * as dbClient from '../db/client.js'
 /** [COMP:api/telegram-conversation-context] Durable approved topic history,
  * actual provider requests/delivery, privacy holds and executed stop guards. */
 import { randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import { spawnSync } from 'node:child_process'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { configureTelegramTextDeliveryObserver, createTelegramAdapter } from '@use-brian/channels'
@@ -53,6 +54,59 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     await s.f.pool.query("UPDATE channel_integrations SET config=jsonb_set(config,'{deliveryAudienceBindings}',$2::jsonb) WHERE id=$1",
       [s.integrationId,JSON.stringify([binding])])
     await s.f.pool.query("UPDATE assistants SET clearance='internal' WHERE id=$1",[s.f.assistantId])
+  }
+
+  async function recoverLegacyTopic(s: Awaited<ReturnType<typeof setup>>) {
+    const db = await s.f.pool.connect()
+    try {
+      await db.query('BEGIN')
+      const cutoff = (await db.query<{ applied_at: Date }>(
+        "SELECT applied_at FROM public._migrations WHERE name='772_channel_media_receipts.sql'")).rows[0]!.applied_at.getTime()
+      const approved = new Date(cutoff - 86_400_000), sent = new Date(cutoff - 60_000)
+      const binding = { ...s.binding, approvedAt: approved.toISOString() }
+      await db.query("UPDATE assistants SET clearance='internal' WHERE id=$1", [s.f.assistantId])
+      await db.query("UPDATE channels SET enabled_capabilities=ARRAY['chat'] WHERE id=$1",[s.channelId])
+      await db.query("UPDATE channel_integrations SET created_at=$2, config=jsonb_set(config,'{deliveryAudienceBindings}',$3) WHERE id=$1",
+        [s.integrationId, approved, JSON.stringify([binding])])
+      await db.query('UPDATE channel_assistants SET created_at=$2 WHERE channel_id=$1', [s.channelId, approved])
+      const legacy = (await db.query<{id: string}>(`INSERT INTO sessions(assistant_id,user_id,workspace_id,channel_type,channel_id,
+        visibility,anchor_kind,anchor_ref,effective_clearance,clearance_source,room_capture,created_at)
+        VALUES($1,$2,$3,'telegram',$4,'workspace','channel',$4,'internal','assistant',true,$5) RETURNING id`,
+      [s.f.assistantId,s.f.ownerId,s.f.workspaceId,s.conversationId,sent])).rows[0]!
+      // Simulate the writer predating the privacy hold, inside this isolated
+      // transaction. All contemporary admission/hold triggers run in the turn.
+      await db.query('ALTER TABLE session_messages DISABLE TRIGGER aaab_recording_privacy_message')
+      await db.query(`INSERT INTO session_messages(session_id,workspace_id,role,sequence_num,channel_message_id,
+        sender_user_id,content,sensitivity,compartments,project_ids,scope_version,scope_held,created_at)
+        VALUES($1,$2,'user',1,'7',$3,'[{"type":"text","text":"Earlier held text"}]','internal','{}','{}',1,false,$4),
+              ($1,$2,'assistant',2,'8',NULL,'[{"type":"text","text":"Earlier held answer"}]','internal','{}','{}',1,false,$4)`,
+      [legacy.id,s.f.workspaceId,s.f.ownerId,sent])
+      await db.query('ALTER TABLE session_messages ENABLE TRIGGER aaab_recording_privacy_message')
+      // Replay the immutable migration's data step against the pre-upgrade
+      // exchange. The ordinary migration runner already installed its DDL.
+      const migration = await readFile(new URL('../../migrations/8373_telegram_group_input_continuity.sql',import.meta.url),'utf8')
+      await db.query(migration.slice(migration.indexOf('CREATE FUNCTION pg_temp.'),migration.indexOf('WITH legacy AS (')))
+      const upgrade = migration.slice(migration.indexOf('WITH legacy AS ('),migration.lastIndexOf('COMMIT;'))
+      for (const ineligible of [
+        [{...binding,approvedAt:'2026-99-99T00:00:00Z'}], {malformed:true}, [{...binding,inputClearance:'confidential'}],
+        [binding,{...binding,channelId:s.conversationId,inputClearance:'confidential'}],
+      ]) {
+        await db.query("UPDATE channel_integrations SET config=jsonb_set(config,'{deliveryAudienceBindings}',$2) WHERE id=$1",
+          [s.integrationId,JSON.stringify(ineligible)])
+        await db.query(upgrade)
+        expect((await db.query('SELECT 1 FROM telegram_group_input_continuity WHERE workspace_id=$1',[s.f.workspaceId])).rowCount).toBe(0)
+      }
+      await db.query("UPDATE channel_integrations SET config=jsonb_set(config,'{deliveryAudienceBindings}',$2) WHERE id=$1",
+        [s.integrationId,JSON.stringify([binding])])
+      await db.query(upgrade)
+      const recovered = await db.query('SELECT conversation_id FROM telegram_group_input_continuity WHERE workspace_id=$1',[s.f.workspaceId])
+      expect(recovered.rows).toEqual([{conversation_id:s.conversationId}])
+      expect((await db.query('SELECT recording_privacy_held FROM sessions WHERE id=$1',[legacy.id])).rows[0].recording_privacy_held).toBe(true)
+      await db.query('COMMIT')
+    } catch (error) {
+      await db.query('ROLLBACK')
+      throw error
+    } finally { db.release() }
   }
 
   async function linkedSender(f: Awaited<ReturnType<typeof persistentContextFixture>>, userId: string) {
@@ -123,16 +177,17 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     await expect(readVerifiedChannelRecordIds(address, version, [])).resolves.toBeNull()
   })
 
-  it.each(['legacy', 'split'] as const)('sends only readable topic messages to the provider and delivers the reply after reconstruction (%s)',async(policy)=>{
+  it.each(['legacy', 'split', 'recovered'] as const)('sends only readable topic messages to the provider and delivers the reply after reconstruction (%s)',async(policy)=>{
     const s=await setup(), room=await findTelegramConversationContext(s.input)
     expect(room).not.toBeNull()
-    if (policy === 'split') {
+    if (policy !== 'legacy') {
       await appendChannelRoomMessage({
         sessionId: room!.id, role: 'user', content: [{type:'text',text:'Restricted earlier budget discussion'}],
         channelMessageId:'41', senderUserId:s.f.ownerId, scope:roomInputScope(room!,s.f.workspaceId),
         providerContext:{identity:room!.providerContextIdentity!,generation:room!.providerContextGeneration!},
       })
-      await enableInternalText(s)
+      if (policy === 'recovered') await recoverLegacyTopic(s)
+      else await enableInternalText(s)
     }
     const sibling=(await findTelegramConversationContext({...s.input,conversationId:'-1000000019:topic:8'}))!
     const siblingRow=await appendChannelRoomMessage({
@@ -189,7 +244,7 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
       const adapter=createTelegramAdapter({token:s.botId+':fictional',botUsername:'fictional_bot',config:{requireMention:false},deliveryOrigin:{integrationId:s.integrationId,generation:context.providerContextGeneration!}})
       const linked=await linkedSender(s.f,userId)
       const providerMessageId=String(messageId++)
-      const message = {message_id:Number(providerMessageId),date:Math.floor(Date.now()/1000),
+      const message = {message_id:Number(providerMessageId),date:Math.ceil(Date.now()/1000),
         chat:{id:-1000000019,type:'supergroup',is_forum:true},from:{id:Number(linked.actorChannelId),is_bot:false},
         message_thread_id:7,is_topic_message:true,text}
       const incomingMessage = adapter.parseIncoming({update_id:Number(providerMessageId),message})!
@@ -222,8 +277,8 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     })
     expect(reopened.status,reopened.stderr).toBe(0)
     const restored=JSON.parse(reopened.stdout.split('REOPEN_RESULT ')[1].trim())
-    expect(restored).toEqual({id:room!.id,roles:policy === 'split' ? ['user','user','assistant'] : ['user','assistant']})
-    await s.f.pool.query('UPDATE channel_integrations SET identity_generation=identity_generation+1 WHERE id=$1',[s.integrationId])
+    expect(restored).toEqual({id:room!.id,roles:policy !== 'legacy' ? ['user','user','assistant'] : ['user','assistant']})
+    if (policy !== 'recovered') await s.f.pool.query('UPDATE channel_integrations SET identity_generation=identity_generation+1 WHERE id=$1',[s.integrationId])
     reply='Yes, that schedule makes sense.'
     await turn('Does this make sense?',s.f.secondId,policy === 'legacy')
     expect(errors).toEqual([])
@@ -231,6 +286,7 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     expect(requests[1]).toContain('Does this make sense?')
     if (policy === 'legacy') expect(requests[1]).toContain('RklDVElPTkFMX0lNQUdF')
     expect(requests.join(' ')).not.toContain('Restricted earlier budget discussion')
+    expect(requests.join(' ')).not.toContain('Earlier held')
     expect(requests[1]).toContain('I run four times a week')
     if (policy === 'legacy') expect(requests[1]).toContain('Four sessions leave about one rest day')
     expect(requests[1]).not.toContain('Private fixture fact')
@@ -241,13 +297,45 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     expect(capture).not.toHaveBeenCalled()
     expect((await s.f.pool.query(`SELECT id FROM sessions s WHERE s.id=$1 AND ${sessionKindSql.surfacesBeyondAnchor('s')}`,[room!.id])).rows).toHaveLength(0)
     const messages=await getSessionMessages(room!.id,{excludeHeld:true})
-    const turns = policy === 'split' ? messages.slice(1) : messages
+    const turns = policy !== 'legacy' ? messages.slice(1) : messages
     expect(turns.map(m=>m.role)).toEqual(['user','assistant','user','assistant'])
     expect(turns[2].senderUserId).toBe(s.f.secondId)
     expect(JSON.stringify(turns[2].content)).not.toContain('RklDVElPTkFMX0lNQUdF')
-    if (policy === 'split') {
+    if (policy !== 'legacy') {
       const rows = await s.f.pool.query("SELECT sensitivity FROM session_messages WHERE session_id=$1 AND role='user' ORDER BY sequence_num",[room!.id])
       expect(rows.rows.map(row=>row.sensitivity)).toEqual(['confidential','internal','internal'])
+    }
+    if (policy === 'recovered') {
+      const integrationStore = createDbChannelIntegrationStore(s.key)
+      const { createDeliveryAudienceEnvelopeResolver } = await import('../context-scope/delivery-authority.js')
+      const resolve = createDeliveryAudienceEnvelopeResolver({integrationStore})
+      const input = {workspaceId:s.f.workspaceId,assistantId:s.f.assistantId,userId:s.f.ownerId,channelType:'telegram',
+        channelId:s.conversationId,channelIntegrationId:s.integrationId,recipientType:'group' as const}
+      expect(await resolve({...input,channelId:sibling.channelId})).not.toHaveProperty('inputCeiling')
+      expect(await resolve({...input,channelId:'-1000000019'})).not.toHaveProperty('inputCeiling')
+      const recovered = await resolve(input)
+      expect(recovered).toMatchObject({inputCeiling:{clearance:'internal'}})
+      if (!recovered.allowed || !recovered.inputApprovedAt) throw new Error('Expected the recovered approval time')
+      const adapter = createTelegramAdapter({token:s.botId+':fictional',botUsername:'fictional_bot',config:{requireMention:false}})
+      const update = {message_id:300,date:Math.floor(recovered.inputApprovedAt/1000)-1,chat:{id:-1000000019,type:'supergroup'},
+        from:{id:91000082731,is_bot:false},message_thread_id:7,is_topic_message:true,text:'Delayed'}
+      const { telegramRoomInput } = await import('../channel-room/turn.js')
+      for (const message of [update,{...update,date:Math.ceil(Date.now()/1000),forward_date:update.date}]) {
+        const incoming = adapter.parseIncoming({update_id:300,message})!
+        expect(telegramRoomInput(recovered,incoming)).toMatchObject({ceiling:{clearance:'confidential'}})
+      }
+      await s.f.pool.query("UPDATE channels SET enabled_capabilities='{}' WHERE id=$1",[s.channelId])
+      expect(await resolve(input)).not.toHaveProperty('inputCeiling')
+      await s.f.pool.query("UPDATE channels SET enabled_capabilities=ARRAY['chat'] WHERE id=$1",[s.channelId])
+      await s.f.pool.query('INSERT INTO channel_assistants(channel_id,assistant_id,external_surface_id) VALUES ($1,$2,$3)',[s.channelId,s.f.assistantId,s.conversationId])
+      expect(await resolve(input)).not.toHaveProperty('inputCeiling')
+      await s.f.pool.query('DELETE FROM channel_assistants WHERE channel_id=$1 AND external_surface_id=$2',[s.channelId,s.conversationId])
+      expect(await resolve(input)).toMatchObject({inputCeiling:{clearance:'internal'}})
+      const original = (await s.f.pool.query('SELECT config FROM channel_integrations WHERE id=$1',[s.integrationId])).rows[0].config
+      await s.f.pool.query("UPDATE channel_integrations SET config=jsonb_set(config,'{deliveryAudienceBindings,0,approvedAt}',to_jsonb(now())) WHERE id=$1",[s.integrationId])
+      expect(await resolve(input)).not.toHaveProperty('inputCeiling')
+      await s.f.pool.query('UPDATE channel_integrations SET config=$2,identity_generation=identity_generation+1 WHERE id=$1',[s.integrationId,original])
+      expect(await resolve(input)).not.toHaveProperty('inputCeiling')
     }
     expect((await s.f.pool.query("SELECT 1 FROM memories WHERE workspace_id=$1 AND summary<>'Private fixture fact must never reach the group'",[s.f.workspaceId])).rows).toHaveLength(0)
   },90_000)
@@ -411,7 +499,11 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     await recordDeliveredTelegramConversation({...receipt,providerMessageId:'unscoped',origin:undefined})
     await recordDeliveredTelegramConversation({...receipt,providerMessageId:'wrong-installation',origin:{...receipt.origin,integrationId:randomUUID()}})
     expect(await getSessionMessages(room.id)).toHaveLength(1)
-    await s.f.pool.query('UPDATE channel_integrations SET identity_generation=identity_generation+1 WHERE id=$1',[s.integrationId])
+    const store = createDbChannelIntegrationStore(s.key)
+    const previousEpoch = { id: s.integrationId, identityGeneration: room.providerContextGeneration! }
+    expect(await store.setStatusByChannelSystem(s.channelId,'telegram','revoked',previousEpoch)).toBe(true)
+    expect(await store.setStatusByChannelSystem(s.channelId,'telegram','active',previousEpoch)).toBe(true)
+    expect(await store.setStatusByChannelSystem(s.channelId,'telegram','revoked',previousEpoch)).toBe(false)
     await expect(recordDeliveredTelegramConversation({...receipt,providerMessageId:'stale-before-renewal'})).rejects.toThrow('provider_context_unavailable')
     await expect(findTelegramConversationContext({...s.input,expectedIdentity:room.providerContextIdentity!})).rejects.toThrow('provider_context_unavailable')
     const renewed=(await findTelegramConversationContext(s.input))!

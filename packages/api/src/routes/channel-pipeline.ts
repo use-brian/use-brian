@@ -33,7 +33,6 @@ import { openAssistantTurn, openTurnSqlScope, PreActionConversationHistoryUnavai
 /** The reply when a channel message waited out another turn on its session. */
 const CHANNEL_TURN_BUSY_NOTICE = "I'm still finishing your previous message. Send this one again once I've replied."
 import { renderSystemContext } from '@use-brian/agent-runtime/providers/system-context.js'
-// REBRAND-CUTOVER: this file contains sidan.ai runtime values that must flip to usebrian.ai when DNS + Vercel domains + OAuth consoles + webhooks are cut over. Grep REBRAND-CUTOVER.
 /**
  * Shared channel message processing pipeline.
  *
@@ -593,7 +592,7 @@ export type ChannelPipelineParams = AdmittedChannelMessage & {
   /**
    * The acting user's channel-native id captured from the inbound webhook —
    * WhatsApp phone, Telegram `@handle`, Slack user id, or Feishu/Lark open id. Forwarded to
-   * the channel capability surface as the `X-Sidanclaw-Actor-Id` for opted-in connectors.
+   * the channel capability surface as the `X-UseBrian-Actor-Id` for opted-in connectors.
    * Optional: absent (or a Telegram user with no @username) ⇒ no native id is
    * sent (channel + email + userId still are). See tool-hooks.md.
    */

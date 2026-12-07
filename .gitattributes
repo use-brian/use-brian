@@ -1,1 +1,3 @@
 packages/api/migrations/*.sql text eol=lf
+packages/api/scripts/legacy-migrations/manifest.txt text eol=lf
+packages/api/scripts/legacy-migrations/migrations.br binary
