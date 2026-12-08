@@ -423,7 +423,8 @@ it.skipIf(process.env.BRIAN_CONTEXT_CHAT_LOAD !== '1')('reopens concurrent worke
               files: !turn.inputs[0]?.includes(reference) && Boolean(turn.inputs[1]?.includes(reference)),
               skill: !turn.inputs[0]?.includes(sharedSkill) && Boolean(turn.inputs[1]?.includes(sharedSkill)),
               attachment: turn.inputs[0]?.includes(turn.attachmentId) && turn.inputs[2]?.includes(attachments[index].content) || false,
-              retainedHistory: phase === 'first' || (!turn.inputs[0]?.includes(prior.get(turn.slot)!) && Boolean(turn.inputs[1]?.includes(prior.get(turn.slot)!))),
+              retainedHistory: phase === 'first' || [turn.inputs[0], turn.inputs[1]].every(input =>
+                input?.includes(prior.get(turn.slot)!)),
               isolation: turn.inputs.every(input => actors.every((actor, other) => other === index || !input.includes(actor.fact))
                 && attachments.every((attachment, other) => other === index || !input.includes(attachment.content))),
             }
