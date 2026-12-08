@@ -1098,15 +1098,6 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   );
 
   // ── Assistant resolution ────────────────────────────────────────────
-  // Sessions are assistant-bound (`/api/chat` rejects a send whose
-  // `assistantId` doesn't match the session's), so "which assistant am I
-  // talking to" is a property of the THREAD: a new chat picks its
-  // interlocutor in the composer chip and the session sticks to it; an open
-  // thread resolves its bound assistant and never switches mid-thread.
-  // A room binds the assistant picked at creation (default the primary).
-  // The roster itself is `assistants` from the cached `chat-roster:` key
-  // above; nothing fetches it here.
-
   useEffect(() => {
     let cancelled = false;
     // Keep archived Projects available for immutable historical-session chips;
@@ -1132,7 +1123,12 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   const [pickingFor, setPickingFor] = useState<string | null>(null);
   const checkingPick = pickingFor === rosterIdentity;
   const [rejectedPickFor, setRejectedPickFor] = useState<string | null>(null);
-  useEffect(() => { setRejectedPickFor(null); }, [rosterIdentity]);
+  const pickEpoch = useRef(0);
+  useLayoutEffect(() => {
+    setPickingFor(null);
+    setRejectedPickFor(null);
+    return () => { pickEpoch.current++; };
+  }, [rosterIdentity]);
 
   /** The assistant the CURRENT pane talks to. Open thread → its bound
    *  assistant when still eligible. A fresh chat may default to primary. */
@@ -1174,6 +1170,8 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   const pickAssistant = useCallback(
     async (assistantId: string) => {
       const sessionId = activeSessionId;
+      const attempt = ++pickEpoch.current;
+      const isCurrent = () => pickEpoch.current === attempt && currentRosterIdentity.current === rosterIdentity;
       // A selection that loses eligibility must not silently send the draft to
       // the previous voice. Wait for the current roster and the shared write.
       setPickingFor(rosterIdentity);
@@ -1183,7 +1181,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       else setPickedAssistantId(assistantId);
       try {
         const rows = await refreshChatRoster();
-        if (rosterIdentity !== currentRosterIdentity.current) return;
+        if (!isCurrent()) return;
         if (!rows?.some(row => row.id === assistantId)) {
           setRejectedPickFor(rosterIdentity);
           setError(rows ? t.draftAssistantChanged : t.roomAssistantChangeFailed);
@@ -1191,20 +1189,25 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         }
         if (sessionId && panePolicy.post) {
           await rebindWorkspaceSessionAssistant(sessionId, assistantId);
+          if (!isCurrent()) {
+            dispatchChatSessionsRefresh(workspaceId);
+            return;
+          }
           patchSharedChatSessions(workspaceId, rows =>
             rows.map(row => row.id === sessionId ? { ...row, assistantId } : row));
           dispatchChatSessionsRefresh(workspaceId);
-          if (currentRosterIdentity.current === rosterIdentity) await refreshSessionBinding();
+          await refreshSessionBinding();
         }
-        if (sessionId) sessionAssistantRef.current.set(sessionId, assistantId);
+        if (sessionId && isCurrent()) sessionAssistantRef.current.set(sessionId, assistantId);
       } catch {
-        if (currentRosterIdentity.current === rosterIdentity) {
-          setRejectedPickFor(rosterIdentity);
-          setError(t.roomAssistantChangeFailed);
-          void refreshChatRoster();
-        }
+        if (!isCurrent()) return;
+        const rows = await refreshChatRoster().catch(() => undefined);
+        if (!isCurrent()) return;
+        setRejectedPickFor(rosterIdentity);
+        setError(rows && !rows.some(row => row.id === assistantId)
+          ? t.draftAssistantChanged : t.roomAssistantChangeFailed);
       } finally {
-        setPickingFor(current => current === rosterIdentity ? null : current);
+        if (isCurrent()) setPickingFor(null);
       }
     },
     [activeSessionId, panePolicy.post, t, workspaceId, rosterIdentity, refreshChatRoster, refreshSessionBinding],

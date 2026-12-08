@@ -65,6 +65,57 @@ function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
+describe("[COMP:app-web/chat-surface] room picker write refusal", () => {
+  function picker() {
+    const scope = {
+      activeSessionId: "room", rosterIdentity: "room", currentRosterIdentity: { current: "room" },
+      pickEpoch: { current: 0 }, workspaceId: "work", panePolicy: { post: true },
+      sessionAssistantRef: { current: new Map() }, setPickingFor: vi.fn(), setRejectedPickFor: vi.fn(),
+      setError: vi.fn(), refreshChatRoster: vi.fn(), rebindWorkspaceSessionAssistant: vi.fn(),
+      patchSharedChatSessions: vi.fn(), dispatchChatSessionsRefresh: vi.fn(), refreshSessionBinding: vi.fn(),
+      t: { roomAssistantChangeFailed: "write failed", draftAssistantChanged: "update recipient" },
+    };
+    const pick = evaluate<(id: string) => Promise<void>>(callback("pickAssistant"), scope);
+    return { ...scope, pick };
+  }
+
+  it.each([
+    { refreshed: [], message: "update recipient" },
+    { refreshed: [{ id: "voice" }], message: "write failed" },
+    { refreshed: undefined, message: "write failed" },
+  ])("explains a failed write using only the confirmed roster ($message)", async ({ refreshed, message }) => {
+    const host = picker();
+    host.refreshChatRoster.mockResolvedValueOnce([{ id: "voice" }]).mockResolvedValueOnce(refreshed);
+    host.rebindWorkspaceSessionAssistant.mockRejectedValue(new Error("refused"));
+    await host.pick("voice");
+    expect(host.rebindWorkspaceSessionAssistant).toHaveBeenCalledWith("room", "voice");
+    expect(host.refreshChatRoster).toHaveBeenCalledTimes(2);
+    expect(host.setError).toHaveBeenLastCalledWith(message);
+    expect(host.sessionAssistantRef.current.get("room")).toBeNull();
+  });
+
+  it.each(["navigate", "reselect"])("drops a late rejection refresh after %s", async (action) => {
+    const host = picker();
+    const checking = deferred<void>();
+    const oldRoster = deferred<{ id: string }[]>();
+    host.refreshChatRoster.mockResolvedValueOnce([{ id: "voice" }])
+      .mockImplementationOnce(() => { checking.resolve(); return oldRoster.promise; })
+      .mockResolvedValueOnce([{ id: "other" }]);
+    host.rebindWorkspaceSessionAssistant.mockRejectedValueOnce(new Error("refused")).mockResolvedValueOnce(undefined);
+    const old = host.pick("voice");
+    await checking.promise;
+    if (action === "navigate") host.currentRosterIdentity.current = "another room";
+    else await host.pick("other");
+    host.setError.mockClear();
+    host.setPickingFor.mockClear();
+    oldRoster.resolve([]);
+    await old;
+    expect(host.setError).not.toHaveBeenCalled();
+    expect(host.setPickingFor).not.toHaveBeenCalled();
+    if (action === "reselect") expect(host.sessionAssistantRef.current.get("room")).toBe("other");
+  });
+});
+
 function base() {
   const sessionIdRef = { current: "A" as string | null };
   const sessionEpochRef = { current: 1 };
