@@ -38,6 +38,7 @@ import { currentAgentAccess } from '../db/agent-access-context.js'
 import { getWorkspaceRoleSystem, resolveOperationCeilingsSystem } from '../db/workspace-store.js'
 import { query as systemQuery } from '../db/client.js'
 import { loadDepartmentSnapshot, resolveDepartmentReadGrant } from './department-resolver.js'
+import { classifySession, sessionPolicy, type SessionKindRow } from '../session-kind.js'
 
 export type TurnScopeAssistant = {
   id: string
@@ -62,6 +63,27 @@ export type TurnScopeBinding = {
 export type ResolvedTurnScope = TurnScope & {
   activeTeam: Pick<ContextTeam, 'id' | 'name' | 'key' | 'compartmentKey' | 'status'> | null
   activeProject: Pick<WorkspaceProject, 'id' | 'name' | 'status'> | null
+}
+
+/** Native transcript stamps follow the conversation's hard boundaries. A
+ * Project selected for work grouping is still available to tools as context. */
+export function nativeTranscriptWriteScope(
+  scope: ResolvedTurnScope,
+  session: SessionKindRow & { contextProjectId?: string | null; contextCompartments?: string[] | null },
+): ResolvedTurnScope {
+  const projectId = session.contextProjectId
+  if (!projectId) return scope
+  const label = `project:${projectId}`
+  if (session.contextCompartments?.includes(label)) return scope
+  const kind = classifySession(session)
+  const policy = sessionPolicy(kind)
+  // A room can predate conversion of its Project to shared access. Keep a
+  // currently required label even when that older room has no such boundary.
+  if (policy.read.rule !== 'owner' && (policy.crossAssistantSend !== 'room'
+    || kind.lane !== 'conversation' || !session.contextCompartments
+    || scope.access.departmentRead?.projects?.[projectId] || scope.writeCompartments.includes(label))) return scope
+  return { ...scope, writeProjectIds: scope.writeProjectIds.filter(id => id !== projectId),
+    writeCompartments: scope.writeCompartments.filter(value => value !== label) }
 }
 
 export class ContextNotAvailableError extends Error {

@@ -19,7 +19,8 @@ import {migration as workflowScheduleReviewMigration} from './installation-authe
 import {privateTranscriptRecentWindowRelease,recentNativeDialogueRelease} from './installation-authentication-8368.mjs'
 import {migration as departmentOwnerEdgeMigration} from './installation-authentication-8369.mjs'
 import {migration as selectorEvidenceMigration} from './installation-authentication-8372.mjs'
-import {workerStatusClassification,migration as workerStatusMigration} from './installation-authentication-8376.mjs'
+import {projectFloorClassification,migration as projectFloorMigration} from './installation-authentication-8377.mjs'
+import {migration as workerStatusMigration} from './installation-authentication-8376.mjs'
 import {migration as assistantVisibilityMigration} from './installation-authentication-8375.mjs'
 import {inputContinuityRelease,recorderIdentityRelease} from './installation-authentication-8374.mjs'
 import {migration as mailboxMigration} from './installation-authentication-8371.mjs'
@@ -69,8 +70,8 @@ try{
  const owner=new pg.Client({connectionString:fixture.adminUrl});await owner.connect()
  try{
   const successors=(await owner.query('SELECT name FROM public._migrations WHERE name>$1 ORDER BY name COLLATE "C"',['8354_conversation_evidence_collect.sql'])).rows.map(row=>row.name)
-  if(JSON.stringify(successors)!==JSON.stringify([...lineageDispatchSuccessors,connectorCredentialsMigration,recordingAuthorityMigration,personalPageMigration,workspaceFilePageAncestryMigration,archiveChatsRelease.migration,archiveSubscriptionsRelease.migration,workflowScheduleReviewMigration,privateTranscriptRecentWindowRelease.migration,recentNativeDialogueRelease.migration,departmentOwnerEdgeMigration,projectMemberSignalMigration,mailboxMigration,selectorEvidenceMigration,inputContinuityRelease.migration,recorderIdentityRelease.migration,assistantVisibilityMigration,workerStatusMigration]))throw Error('portable_recording_authority_successor_chain_changed')
-  const roster=await buildRoster(owner,workerStatusClassification(classification))
+  if(JSON.stringify(successors)!==JSON.stringify([...lineageDispatchSuccessors,connectorCredentialsMigration,recordingAuthorityMigration,personalPageMigration,workspaceFilePageAncestryMigration,archiveChatsRelease.migration,archiveSubscriptionsRelease.migration,workflowScheduleReviewMigration,privateTranscriptRecentWindowRelease.migration,recentNativeDialogueRelease.migration,departmentOwnerEdgeMigration,projectMemberSignalMigration,mailboxMigration,selectorEvidenceMigration,inputContinuityRelease.migration,recorderIdentityRelease.migration,assistantVisibilityMigration,workerStatusMigration,projectFloorMigration]))throw Error('portable_recording_authority_successor_chain_changed')
+  const roster=await buildRoster(owner,projectFloorClassification(classification))
   // Compute everything before changing either committed output.
   for(const [name,value] of [['portable-harness-catalog-8337.json',artifact],['portable-restore-roster.json',roster]]){
    const text=JSON.stringify(value,null,name.includes('catalog')?1:2)+'\n',path=new URL(name,here)

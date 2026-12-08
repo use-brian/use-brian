@@ -36,6 +36,7 @@ import { classifySession, clientSessionPolicy, feedAnchoredRead, policyFor, sess
 import { canRead, type Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import {
   ContextNotAvailableError,
+  nativeTranscriptWriteScope,
   resolveTurnScopeSystem,
   sessionMessageInputScope,
   type TurnScopeAssistant,
@@ -1591,19 +1592,16 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       )
       const scopedAssistant = assistantResult.rows[0]
       const workspaceId = scopedAssistant?.workspaceId ?? null
-      const messageScope = scopedAssistant && workspaceId
-        ? sessionMessageInputScope({
-            scope: await resolveTurnScopeSystem({
-              userId: user.id,
-              assistant: scopedAssistant,
-              workspaceId,
-              session,
-            }),
-            workspaceId,
-            userId: user.id,
-            sharedAudience: true,
-          })
-        : undefined
+      const turnScope = scopedAssistant && workspaceId
+        ? await resolveTurnScopeSystem({ userId: user.id, assistant: scopedAssistant, workspaceId, session })
+        : null
+      const messageScope = turnScope ? sessionMessageInputScope({
+        scope: conversationReadersActive() && session.workspaceId === workspaceId
+          ? nativeTranscriptWriteScope(turnScope, session) : turnScope,
+        workspaceId,
+        userId: user.id,
+        sharedAudience: true,
+      }) : undefined
 
       const stored = await addSessionMessage({
         sessionId: session.id,

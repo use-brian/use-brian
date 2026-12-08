@@ -4,7 +4,8 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { applyRLSGucs, getAppPool, getPool, rollbackAndRelease, runWithAgentAccess } from '../../db/client.js'
 import { admitTelegramRecording, changeChannelRecording, confirmChannelRecordingOwner } from '../../channel-recording.js'
 import { createDbCommentThreadStore } from '../../db/comment-thread-store.js'
-import { readSessionById, type Session } from '../../db/sessions.js'
+import { createWorkspaceChatSession, readSessionById, type Session } from '../../db/sessions.js'
+import { createProjectSharedStore } from '../../db/project-shared-store.js'
 import { persistentContextFixture } from './fixtures/persistent-context.js'
 
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
@@ -86,6 +87,32 @@ describe.sequential('[COMP:api/native-chat-read-cost] canonical session parent a
     const { session } = await pageThread()
     expect(session.anchorKind).toBe('doc_thread')
     expect(await parent(session)).toMatchObject({ workspaceId: fixture.workspaceId, userId: null })
+  })
+
+  it('uses a focus-only Project for grouping and preserves the parent floor after conversion to a shared Project', async () => {
+    const { pool, workspaceId, ownerId, assistantId } = fixture
+    const projectId = randomUUID()
+    await pool.query('UPDATE workspaces SET department_read_v2=true,project_shared_spaces=true WHERE id=$1', [workspaceId])
+    await pool.query(`INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by)
+      VALUES($1,$2,'Field Review','field review',$3)`, [projectId, workspaceId, ownerId])
+    await pool.query("INSERT INTO workspace_project_members(project_id,user_id,role) VALUES($1,$2,'lead')", [projectId, ownerId])
+    const createRoom = () => createWorkspaceChatSession({ assistantId, workspaceId, starterUserId: ownerId,
+      effectiveClearance: 'confidential', contextProjectId: projectId, authenticatedHuman: true })
+    const original = await createRoom()
+    expect(await parent(original)).toMatchObject({ compartments: [], projectIds: [] })
+
+    const projects = createProjectSharedStore()
+    const participants = { userIds: [], assistantIds: [assistantId] }
+    const review = await projects.previewConversion(ownerId, workspaceId, projectId, participants)
+    await projects.applyConversion(ownerId, workspaceId, projectId, { ...participants, idempotencyKey: randomUUID(), requestHash: review.requestHash })
+    try {
+      expect(await parent(original)).toMatchObject({ compartments: [], projectIds: [projectId] })
+      const shared = await createRoom()
+      expect(await parent(shared)).toMatchObject({ compartments: [`project:${projectId}`], projectIds: [projectId] })
+    } finally {
+      // Remove the shared scope before the fixture's workspace teardown cascades into its owner edges.
+      await pool.query('DELETE FROM project_shared_scopes WHERE project_id=$1 AND workspace_id=$2', [projectId, workspaceId])
+    }
   })
 
   it('refuses an orphaned Page thread even for the workspace owner', async () => {

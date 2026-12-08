@@ -306,10 +306,10 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,expect.objectContaining({
    scope:{functions:['advance_admission_authority_policy'],tables:[],types:[],triggers:['department_assistant_audience_changed','workspace_admission_authority']},
   })])
-  expect(roster.inventory).toMatchObject({ledgerCount:852,ledgerHead:'8376_member_worker_run_status.sql'})
+  expect(roster.inventory).toMatchObject({ledgerCount:853,ledgerHead:'8377_workspace_chat_project_floor.sql'})
   expect(roster.tables.verified_email_oauth_grants.rule).toBe('D-mailbox-oauth')
   expect(roster.tables.auth_sessions.stripOnTransfer).toContain('verified_mailbox')
-  expect(classification.ledgerCount).toBe(852)
+  expect(classification.ledgerCount).toBe(853)
  })
  it('authenticates the Telegram continuity and receipt index releases without transferring recovered input authority', { timeout: pairedProfileTimeout }, async () => {
   const releases=await import(new URL('installation-release.mjs',directory).href)

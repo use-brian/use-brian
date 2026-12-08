@@ -275,11 +275,14 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (852 entries, `8376_member_worker_run_status.sql`).
+head (853 entries, `8377_workspace_chat_project_floor.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8376 classification successor; it never adopts
+roster through the registered 8377 classification successor; it never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
+
+Migration 8377 verifies the parent and ordinary and fused message snapshots
+used to publish and read native workspace chats linked to focus-only Projects.
 
 Migration 8375 authenticates the assistant visibility helper, the shared Project principal guard, and the row-level policies on assistants and channel bindings. Migration 8376 authenticates the definition, ownership and grants of the member-visible worker status reader. Transfer keeps the existing table classifications.
 

@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import express from 'express'
 import request from 'supertest'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { LLMProvider, Message, SessionOptions, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
@@ -628,6 +628,114 @@ describe.sequential('[COMP:api/chat-route] attachment-only input is stored as se
       expect(history.find(row => row.role === 'user')!.content.map(block => block.text).join('').trim()).toBe('[voice] Please summarise the fictional plan.')
       expect(h.calls[0]!.runtime).not.toContain(GUARD)
       expect(JSON.stringify(h.calls[0]!.messages)).not.toContain(GUARD)
+    } finally { await h.f.cleanup() }
+  })
+})
+
+// Boot switches conversation visibility for the process. Run these production-mode replays last.
+describe.sequential('[COMP:api/chat-route] native project transcript', () => {
+  beforeAll(async () => {
+    const { initializeConversationVisibility, conversationReadersActive } = await import('../../db/conversation-visibility.js')
+    await initializeConversationVisibility()
+    expect(conversationReadersActive()).toBe(true)
+  })
+
+  async function createProjectRoom(h: Awaited<ReturnType<typeof harness>>) {
+    const { pool, workspaceId, ownerId, assistantId } = h.f
+    const projectId = randomUUID()
+    await pool.query('UPDATE workspaces SET department_read_v2=true, project_shared_spaces=false WHERE id=$1', [workspaceId])
+    await pool.query(`INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by)
+      VALUES($1,$2,'Field Review','field review',$3)`, [projectId, workspaceId, ownerId])
+    await pool.query("INSERT INTO workspace_project_members(project_id,user_id,role) VALUES($1,$2,'lead')", [projectId, ownerId])
+    const create = await request(h.app).post('/sessions/workspace').send({ workspaceId, assistantId, contextProjectId: projectId })
+    expect(create.status, JSON.stringify(create.body)).toBe(201)
+    expect(create.body.contextProjectId).toBe(projectId)
+    return { sessionId: create.body.id as string, projectId }
+  }
+
+  it('delivers and saves a reply in a project-bound workspace chat', async () => {
+    const note = 'The field review is scheduled.'
+    const message = 'Summarise our field review.'
+    const reply = 'The field review is ready.'
+    const h = await harness(() => text(reply), [], undefined, 'workspace')
+    const { pool, workspaceId } = h.f
+    try {
+      const { sessionId, projectId } = await createProjectRoom(h)
+      const { addSessionMessage } = await import('../../db/sessions.js')
+      const withheldText = 'Earlier restricted field notes.'
+      const prior = await addSessionMessage({
+        sessionId, role: 'user', content: [{ type: 'text', text: withheldText }], senderUserId: h.f.ownerId,
+        scope: { ...h.f.envelope, projectIds: [projectId] },
+      })
+      const quarantined = await pool.query('SELECT reason FROM conversation_message_quarantine WHERE message_id=$1', [prior.id])
+      expect(quarantined.rows).toEqual([{ reason: 'outside_boundary' }])
+
+      const limitedAssistant = randomUUID()
+      await pool.query(`INSERT INTO assistants(id,workspace_id,name,clearance) VALUES($1,$2,'Field helper','internal')`,
+        [limitedAssistant, workspaceId])
+      await pool.query('INSERT INTO assistant_project_grants(assistant_id,project_id) VALUES($1,$2)', [limitedAssistant, projectId])
+      const refused = await h.send({ sessionId, assistantId: limitedAssistant, message })
+      expect(frames(refused, 'error')).toMatchObject([{ code: 'assistant_clearance_below_conversation' }])
+      expect(h.calls).toHaveLength(0)
+
+      const raw = await h.send({ sessionId, message })
+      expect(frames(raw, 'error')).toEqual([])
+      expect(frames(raw, 'text_delta').map(delta => delta.text).join('')).toBe(reply)
+      const posted = await request(h.app).post(`/sessions/${sessionId}/messages`).send({ message: note })
+      expect(posted.status, JSON.stringify(posted.body)).toBe(201)
+      const history = await request(h.app).get(`/sessions/${sessionId}/messages`)
+      expect(history.status).toBe(200)
+      expect(JSON.stringify(h.calls)).not.toContain(withheldText)
+      expect(JSON.stringify(history.body)).not.toContain(withheldText)
+      expect(history.body).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: 'user', content: [{ type: 'text', text: message }] }),
+        expect.objectContaining({ role: 'assistant', content: [{ type: 'text', text: reply }] }),
+        expect.objectContaining({ role: 'user', content: [{ type: 'text', text: note }] }),
+      ]))
+      const saved = await pool.query(`SELECT role,content,project_ids FROM session_messages
+        WHERE session_id=$1 ORDER BY sequence_num`, [sessionId])
+      expect(saved.rows).toMatchObject([
+        { role: 'user', content: [{ type: 'text', text: withheldText }], project_ids: [projectId] },
+        { role: 'user', content: [{ type: 'text', text: message }], project_ids: [] },
+        { role: 'assistant', content: [{ type: 'text', text: reply }], project_ids: [] },
+        { role: 'user', content: [{ type: 'text', text: note }], project_ids: [] },
+      ])
+    } finally { await h.f.cleanup() }
+  })
+
+  it('delivers the resumed reply in a project-bound workspace chat', async () => {
+    const h = await harness(() => [
+      { type: 'message_start', model: 'fixture' },
+      { type: 'tool_use_start', id: 'confirm_colour', name: 'askQuestion' },
+      { type: 'tool_use_delta', id: 'confirm_colour', input: JSON.stringify({ question: QUESTION, options: OPTIONS }) },
+      { type: 'tool_use_end', id: 'confirm_colour' },
+      { type: 'message_end', stopReason: 'tool_use', usage },
+    ], [askQuestionTool], undefined, 'workspace')
+    try {
+      const { sessionId } = await createProjectRoom(h)
+      const raw = await h.send({ sessionId, message: 'Ask which colour to use for the field review.' })
+      expect(frames(raw, 'error')).toEqual([])
+      expect(frames(raw, 'tool_confirmation_required')).toMatchObject([{ toolName: 'askQuestion' }])
+
+      const store = createDbSessionResumeStore()
+      const checkpoint = await store.getBySessionId(sessionId)
+      expect(checkpoint).toMatchObject({ suspendedToolName: 'askQuestion' })
+      const approvalId = checkpoint!.approvalId
+      const answer = await request(h.app).post(`/sessions/${sessionId}/answer/${approvalId}`).send({ answer: 'Blue' })
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200)
+      expect(answer.body.resume.kind).toBe('enqueued')
+
+      const reply = 'Blue is selected for the field review.'
+      const replay = createSessionResumeReplay({ sessionResumeStore: store, provider: provider(() => text(reply), []),
+        tools: new Map(), systemPrompt: 'Fictional field review.', resolveWorkspaceCustomLlm: null,
+        resolveWorkspaceByoGeminiKey: null, buildWorkspaceProvider: null })
+      const result = await runSessionResume({ sessionResumeStore: store, pendingApprovalsStore: createPendingApprovalsStore(), replay },
+        { sessionId, approvalId })
+      expect(result).toMatchObject({ status: 'completed' })
+      const history = await request(h.app).get(`/sessions/${sessionId}/messages`).expect(200)
+      expect(history.body).toContainEqual(expect.objectContaining({
+        role: 'assistant', content: expect.arrayContaining([{ type: 'text', text: reply }]),
+      }))
     } finally { await h.f.cleanup() }
   })
 })

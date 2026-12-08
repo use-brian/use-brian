@@ -76,10 +76,12 @@ import {
 import { roomAudienceCeiling } from './_room-binding.js'
 import { admitVerifiedPersonalResumeAudience, admitVerifiedSharedRoomResumeEvidence } from '../context-scope/native-invocation-evidence.js'
 import { findAssistantById } from '../db/users.js'
+import { conversationReadersActive } from '../db/conversation-visibility.js'
 import type { SessionResumeReplay, ResumeReplayParams } from './chat.js'
 import { MODEL_MAP, chatTierBudget, tierForModel } from '../model-resolution.js'
 import {
   formatActiveWorkspaceContext,
+  nativeTranscriptWriteScope,
   resolveLiveAccessCeilingSystem,
   resolveTurnScopeSystem,
   sessionMessageInputScope,
@@ -547,15 +549,17 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
         await assertCurrentAuthority()
         abortController.signal.throwIfAborted()
       }
+      const transcriptScope = conversationReadersActive() && session.workspaceId === assistant.workspaceId
+        ? nativeTranscriptWriteScope(turnScope, session) : turnScope
       const resumeEnvelope = sessionMessageInputScope({
-        scope: turnScope,
+        scope: transcriptScope,
         workspaceId: assistant.workspaceId,
         userId: session.userId,
         sharedAudience: !policyFor(session).context.personalMemory,
       })
       const execution = resumeExecution(session, { ...assistant, workspaceId: assistant.workspaceId! }, params.approvalId,
         turnScope, bounded, lease, abortController.signal)
-      const context = buildContext(session, turnScope, execution)
+      const context = buildContext(session, transcriptScope, execution)
       const allowance = params.webSearchAllowance ?? (params.selectedTier === 'research' ? 'research' : 0)
       if (allowance !== 'research') {
         const store = deps.sessionResumeStore

@@ -215,6 +215,7 @@ import {
   ContextNotAvailableError,
   formatActiveWorkspaceContext,
   noteAutomaticScopeEvidence,
+  nativeTranscriptWriteScope,
   turnOutputWrite,
   resolveTurnScopeSystem,
   sessionMessageInputScope,
@@ -3092,12 +3093,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         && session.workspaceId === assistant.workspaceId && !!session.workspaceId
         && executionContext.identity.kind === 'attended' && executionContext.identity.principal.kind === 'workspace_member'
         && executionContext.identity.principal.authenticationKind === 'native_session'
-      const associatedProject = conversationWriteFloor && policyFor(session).read.rule === 'owner'
-        && session.contextProjectId && !session.contextCompartments?.includes(`project:${session.contextProjectId}`)
-        ? session.contextProjectId : null
-      const writeProjectIds = associatedProject ? turnScope.writeProjectIds.filter(id => id !== associatedProject) : turnScope.writeProjectIds
-      const writeCompartments = associatedProject ? turnScope.writeCompartments.filter(label => label !== `project:${associatedProject}`)
-        : turnScope.writeCompartments
+      const transcriptScope = conversationWriteFloor ? nativeTranscriptWriteScope(turnScope, session) : turnScope
+      const { writeProjectIds, writeCompartments } = transcriptScope
+      const artifactScope = policyFor(session).read.rule === 'owner' ? transcriptScope : turnScope
       const sessionCap = isSensitivity(session.effectiveClearance) ? session.effectiveClearance : 'public'
       if (programmatic) {
         bindWorkspaceMcpPublication(executionContext)
@@ -3115,8 +3113,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           workspaceId: assistant.workspaceId,
           actingUserId: user.id,
           assistantId: assistant.id,
-          compartments: writeCompartments,
-          projectIds: writeProjectIds,
+          compartments: artifactScope.writeCompartments,
+          projectIds: artifactScope.writeProjectIds,
           promote: options.artifactPromoter,
         }).catch((err) => {
           console.error('[chat] paste promotion failed (keeping original text):', err)
@@ -3166,7 +3164,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         projectIds: writeProjectIds,
       })
       const inputMessageScope = sessionMessageInputScope({
-        scope: conversationWriteFloor ? { ...turnScope, writeProjectIds, writeCompartments,
+        scope: conversationWriteFloor ? { ...transcriptScope,
           access: { ...turnScope.access, clearance: minSensitivity(turnScope.access.clearance ?? 'internal', sessionCap) } } : turnScope,
         workspaceId: assistant.workspaceId,
         userId: user.id,
@@ -5448,8 +5446,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           // the compacted window. Both gate on a workspace-scoped assistant.
           workspaceId: assistant.workspaceId ?? undefined,
           chatEpisodeIngestor: options.chatEpisodeIngestor,
-          compartments: writeCompartments,
-          projectIds: writeProjectIds,
+          compartments: artifactScope.writeCompartments,
+          projectIds: artifactScope.writeProjectIds,
           authority,
         }))
         let messages: Message[] = compactionResult.messages
