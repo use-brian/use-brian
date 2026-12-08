@@ -206,21 +206,13 @@ export function nearestScrollParent(el: HTMLElement | null): HTMLElement | null 
 }
 
 /**
- * The viewport-y bottom edge of the doc page chrome — the top bar
- * (`doc-topbar.tsx`) + breadcrumb/action navbar (`page-header.tsx`), each
- * tagged `data-doc-chrome`. This is the ceiling the fixed, body-portaled
- * comment surfaces — this popover **and** the margin rail (`comment-rail.tsx`)
- * — must stay below so they never overlap the bars. Measured straight from the
- * live chrome rows (their real rendered `bottom`, summing both rows + any
- * banner between them) — *not* by walking the anchor's ancestor chain, which
- * could match an inner horizontal scroller (a code block's `overflow-x:auto`
- * makes its computed `overflow-y` `auto` too) and yield a bogus inset. Returns
- * 0 when no chrome is mounted → the panel falls back to the plain margin.
+ * Bottom edge of the horizontal headers above the document. The broader
+ * data-doc-chrome marker also covers the full-height navigation rail.
  */
 export function chromeBottom(): number {
   if (typeof document === "undefined") return 0;
   let bottom = 0;
-  for (const el of document.querySelectorAll("[data-doc-chrome]")) {
+  for (const el of document.querySelectorAll("[data-workspace-topbar-host], [data-doc-topbar], [data-page-header]")) {
     bottom = Math.max(bottom, el.getBoundingClientRect().bottom);
   }
   return bottom;
