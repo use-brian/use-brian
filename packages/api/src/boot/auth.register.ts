@@ -240,10 +240,11 @@ export async function registerAuth(scope: AuthScope) {
         : undefined,
       undefined, // default human session store
       createDbMobileAuthStore(),
+      outpostAuthConfig?.allowedEmailDomains,
     ),
   )
 
-  if (isLocalDevEnv()) {
+  if (isLocalDevEnv() && !outpostAuthConfig?.allowedEmailDomains) {
     app.use('/auth', devAuthRoutes({ jwtSecret: env.JWT_SECRET }))
     console.warn('[dev-auth] LOCAL /auth/dev-login enabled — debug-only bypass.')
   }

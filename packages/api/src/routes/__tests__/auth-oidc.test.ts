@@ -74,7 +74,7 @@ function identity(overrides: Record<string, unknown> = {}) {
   }
 }
 
-function makeApp(overrides: Partial<OidcAuthDeps> = {}) {
+function makeApp(overrides: Partial<OidcAuthDeps> = {}, allowedEmailDomains?: ReadonlySet<string>) {
   const deps: OidcAuthDeps = {
     config: { issuer: ISSUER, bridgeSecret: BRIDGE_SECRET, subjectIdentityEnabled: false, enrollment: { mode: 'invite_only' } },
     canSignInEmail: vi.fn(async () => true),
@@ -85,7 +85,7 @@ function makeApp(overrides: Partial<OidcAuthDeps> = {}) {
   }
   const app = express()
   app.use(express.json())
-  app.use('/auth', authRoutes(JWT_SECRET, undefined, undefined, undefined, undefined, undefined, deps, sessions))
+  app.use('/auth', authRoutes(JWT_SECRET, undefined, undefined, undefined, undefined, undefined, deps, sessions, undefined, allowedEmailDomains))
   return app
 }
 
@@ -107,6 +107,20 @@ beforeEach(() => {
 })
 
 describe('[COMP:api/auth] POST /auth/oidc/session', () => {
+  it('gates linked subjects, missing mailboxes and mapped identities on the proven mailbox domain', async () => {
+    const findUserBySubject = vi.fn(async () => user())
+    const app = makeApp({
+      config: { issuer: ISSUER, bridgeSecret: BRIDGE_SECRET, subjectIdentityEnabled: true,
+        enrollment: { mode: 'mapped', rules: [{ emailDomain: 'other.example', workspaceId: WORKSPACE_ONE }], additionalScopes: [] } },
+      findUserBySubject,
+    }, new Set(['example.com']))
+    for (const claims of [{ email: 'member@other.example' }, { email: undefined, emailVerified: undefined }]) {
+      expect((await post(app, identity(claims))).status).toBe(403)
+    }
+    expect(findUserBySubject).not.toHaveBeenCalled()
+    expect((await post(app)).status).toBe(200)
+  })
+
   it('is unavailable without enabled Outpost OIDC dependencies', async () => {
     const app = express()
     app.use(express.json())
