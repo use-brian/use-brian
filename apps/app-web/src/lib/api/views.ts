@@ -1679,9 +1679,11 @@ export async function listWorkspaceAssistants(
   if (!res.ok) {
     throw Object.assign(new Error(`Failed to list workspace assistants: ${res.status}`), { status: res.status });
   }
-  const data = (await res.json()) as { assistants?: WorkspaceAssistantSummary[]; purpose?: string; audience?: string };
+  const data = (await res.json()) as { assistants?: WorkspaceAssistantSummary[]; purpose?: string; eligibility?: string; workspaceId?: string; audience?: string; contextGroupId?: string | null; contextProjectId?: string | null };
   if (!purpose) return readAssistantDirectory(data);
-  if (data?.purpose !== purpose || (context.audience && data.audience !== context.audience) || !Array.isArray(data.assistants)) {
+  if (data?.purpose !== purpose || data.eligibility !== "creation" || data.workspaceId !== workspaceId ||
+      data.audience !== (context.audience ?? "personal") || data.contextGroupId !== (context.contextGroupId ?? null) ||
+      data.contextProjectId !== (context.contextProjectId ?? null) || !Array.isArray(data.assistants)) {
     throw new Error("Chat assistant roster unavailable");
   }
   return data.assistants ?? [];

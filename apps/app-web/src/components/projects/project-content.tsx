@@ -32,7 +32,7 @@ export function ProjectContent({ project }: {
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
   const [offset, setOffset] = useState(0);
-  const [pickedAssistant, setPickedAssistant] = useState("");
+  const [pickedAssistant, setPickedAssistant] = useState<string | null>(null);
   // D24: a new chat in a shared Project defaults to the Project's participants.
   const shared = project.shared ?? null;
   const canShare = shared?.myRole === "owner" || shared?.myRole === "participant";
@@ -40,7 +40,8 @@ export function ProjectContent({ project }: {
   const privateChat = !shared || !canShare || audience === "private";
   const roster = useChatAssistantRoster(project.workspaceId, { contextProjectId: project.id, audience: privateChat ? undefined : "workspace" });
   const assistants = roster.data ?? [];
-  const assistantId = assistants.some(row => row.id === pickedAssistant) ? pickedAssistant : assistants[0]?.id ?? "";
+  const requestedAssistant = pickedAssistant ?? assistants[0]?.id;
+  const assistantId = assistants.find(row => row.id === requestedAssistant)?.id ?? "";
   useEffect(() => {
     const timer = setTimeout(() => { setQuery(input.trim()); setOffset(0); }, 250);
     return () => clearTimeout(timer);

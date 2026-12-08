@@ -451,7 +451,7 @@ function frameObserver(overrides: Record<string, unknown> = {}) {
     controllerRef: { current: { getSnapshot: () => ({ turnId: TURN_A }) } },
     followSeenRef: { current: { running: false, completed: false } }, resetRemoteLog: vi.fn(), markRoomSeen: vi.fn(),
     remoteLogRef: { current: EMPTY_LOG as EventLog }, remoteSeq: 0, mintRemoteId: () => `rev-${scope.remoteSeq++}`, setRemoteEvents: vi.fn(),
-    remoteToolIdsRef: { current: new Set() }, remoteNarratedRef: { current: new Set() }, patchSharedChatSessions: vi.fn(),
+    remoteToolIdsRef: { current: new Set() }, remoteNarratedRef: { current: new Set() }, patchSharedChatSessions: vi.fn(), refreshSessionBinding: vi.fn(),
     reloadShared: vi.fn(), panePolicy: { post: false }, refreshPendingInput: vi.fn(),
     window: { dispatchEvent: vi.fn() }, CustomEvent: class { constructor(public type: string, public init: unknown) {} },
     ...overrides,
@@ -636,6 +636,10 @@ describe("[COMP:app-web/chat-sessions-cache] stream completion ownership", () =>
     frame("follow", "assistant_changed", { assistantId: "assistant-2" });
     expect(scope.sessionAssistantRef.current.get("A")).toBe("assistant-2");
     expect(scope.patchSharedChatSessions).toHaveBeenCalledOnce();
+    frame("follow", "assistant_changed", { assistantId: null });
+    expect(scope.sessionAssistantRef.current.has("A")).toBe(true);
+    expect(scope.sessionAssistantRef.current.get("A")).toBeNull();
+    expect(scope.refreshSessionBinding).toHaveBeenCalledTimes(2);
   });
 
   it("A to B to A mid-turn: the turn keeps running in its own conversation and is shown again on return", async () => {
@@ -752,7 +756,7 @@ function hydrationScope(overrides: Record<string, unknown> = {}) {
     setStartingShared: vi.fn(), resetEventLog: vi.fn(), resetRemoteLog: vi.fn(),
     controllerRef: { current: leaving as { getSessionId: () => string; getSnapshot: () => { transcript: { messages: unknown[] } }; stop: unknown; dispose: unknown } },
     chat: { state: { sessionId: "A", messages: [] as unknown[] }, loadMessages: vi.fn() },
-    att: { clear: vi.fn() }, setError: vi.fn(), setReplyTo: vi.fn(), setSelectionQuote: vi.fn(),
+    att: { clear: vi.fn() }, setError: vi.fn(), setReplyTo: vi.fn(), setSelectionQuote: vi.fn(), setAskedAssistantId: vi.fn(),
     freshChannelIdRef: { current: null }, setFreshPaneKey: vi.fn(), setPickedAssistantId: vi.fn(), handoffAssistantRef: { current: null },
     readCachedTranscript: vi.fn().mockReturnValue(undefined), writeTranscriptCache: vi.fn(),
     loadTranscript: vi.fn(() => new Promise(() => {})),

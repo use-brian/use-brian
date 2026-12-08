@@ -9,6 +9,7 @@ import {
   mentionNavigationDelta,
   nextMentionSelectionIndex,
   partitionRoomMentions,
+  draftAssistantMentions,
   resolveMentionQuery,
   resolveWorkBenchAssistant,
   trailingMentionQuery,
@@ -173,6 +174,16 @@ describe("[COMP:app-web/multi-assistant-response] room mention partition", () =>
     { id: "m-jane-doe", name: "Jane Doe", mentionKind: "member" },
     { id: "m-bob", name: "Bob Smith", mentionKind: "member" },
   ];
+
+  it("keeps an explicitly addressed identity through roster replacement until its mention is removed", () => {
+    const first = { id: "a", name: "Willow", mentionKind: "assistant" } as const;
+    const newVoice = { ...first, id: "b" };
+    const draft = "@Willow please review";
+    expect(draftAssistantMentions(draft, [], [first])).toEqual([first]);
+    expect(draftAssistantMentions(draft, [first], [newVoice])).toEqual([first]);
+    expect(draftAssistantMentions("please review", [first], [newVoice])).toEqual([]);
+    expect(draftAssistantMentions(draft, [], [newVoice])).toEqual([newVoice]);
+  });
 
   it("a member-only message resolves no assistant — the silent-post path", () => {
     const result = partitionRoomMentions("@Jane Doe, can you review this?", merged);

@@ -36,11 +36,11 @@ export function ProjectChatLauncher({ workspaceId, projectId, assistantId, audie
   const effective = canShare ? audience : "private";
 
   async function startShared() {
-    if (busy || disabled) return;
+    if (busy || disabled || !assistantId) return;
     setBusy(true);
     setError(null);
     try {
-      const created = await createWorkspaceSession(workspaceId, assistantId || undefined, { contextGroupId: null, contextProjectId: projectId });
+      const created = await createWorkspaceSession(workspaceId, assistantId, { contextGroupId: null, contextProjectId: projectId });
       patchSharedChatSessions(workspaceId, rows => [created, ...rows.filter(r => r.id !== created.id)], { seed: true });
       dispatchChatSessionsRefresh(workspaceId);
       router.push(`/w/${workspaceId}/chat?v=workspace&s=${encodeURIComponent(created.id)}`);
@@ -58,7 +58,7 @@ export function ProjectChatLauncher({ workspaceId, projectId, assistantId, audie
         className="max-sm:min-h-11" onClick={() => onAudience("private")} disabled={busy}>{t.chatPrivate}</Button>
     </div>
     <p className="text-sm text-muted-foreground">{effective === "shared" ? t.chatSharedHint : t.chatPrivateHint}</p>
-    {effective === "shared" ? <Button className="max-sm:min-h-11" disabled={busy || disabled} onClick={() => void startShared()}>{t.chatShared}</Button> : null}
+    {effective === "shared" ? <Button className="max-sm:min-h-11" disabled={busy || disabled || !assistantId} onClick={() => void startShared()}>{t.chatShared}</Button> : null}
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
   </div>;
 }

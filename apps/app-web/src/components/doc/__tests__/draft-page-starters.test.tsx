@@ -6,7 +6,8 @@ import { describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "@/lib/i18n/client";
 import { en } from "@/lib/i18n/dictionaries/en";
 vi.mock("@/lib/auth-fetch", () => ({
-  authFetch: async () => Response.json({ purpose: "chat", audience: "personal", assistants: [
+  authFetch: async () => Response.json({ purpose: "chat", eligibility: "creation", workspaceId: "ws_1",
+    audience: "personal", contextGroupId: null, contextProjectId: null, assistants: [
     { id: "eligible-assistant", name: "Draft helper", kind: "standard", appType: null, iconSeed: 0 },
   ] }),
 }));

@@ -652,7 +652,7 @@ describe("[COMP:app-web/chat-sessions-cache] IndexedDB tier", () => {
 
   it("drops the painted session roster on a denied revalidation", async () => {
     const key = `${chatRosterCacheKey("w1")}:room:r1`;
-    await loadSurfaceCache(key, async () => ({ assistants: ROSTER, members: [] }));
+    await loadSurfaceCache(key, async () => ({ assistantId: ROSTER[0].id, assistants: ROSTER, members: [] }));
     function Room() {
       const roster = useChatSessionRoster("w1", "r1");
       return <span data-testid="voices">{roster.data?.assistants.map(row => row.name).join(",")}</span>;
@@ -661,7 +661,7 @@ describe("[COMP:app-web/chat-sessions-cache] IndexedDB tier", () => {
     mount(<Room />);
     expect(text("voices")).toBe("Brian");
     await act(async () => { markSurfaceCacheStale(key); await settle(); });
-    expect(api.fetchMentionableRoster).toHaveBeenCalledWith("r1");
+    expect(api.fetchMentionableRoster).toHaveBeenCalledWith("w1", "r1");
     expect(text("voices")).toBe("");
     expect(readSurfaceCache(key).data).toBeUndefined();
   });

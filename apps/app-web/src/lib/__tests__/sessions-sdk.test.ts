@@ -1,5 +1,5 @@
 import { authFetch } from "../auth-fetch";
-import { readChatTurnStatus, stopTurn, fetchLatestSession, fetchSessionMessages, listWorkspaceSessions, listAuditSessions, getChatSessionSummary, listPersonalSessions, setSessionArchived, inspectChatRecovery, recoverChat, isSessionHistoryUnavailable, chatRecoveryFailure, updateConversationVisibility } from "../api/sessions";
+import { fetchMentionableRoster, readChatTurnStatus, stopTurn, fetchLatestSession, fetchSessionMessages, listWorkspaceSessions, listAuditSessions, getChatSessionSummary, listPersonalSessions, setSessionArchived, inspectChatRecovery, recoverChat, isSessionHistoryUnavailable, chatRecoveryFailure, updateConversationVisibility } from "../api/sessions";
 import { PERSONAL_CHAT_POLICY } from "../chat-session-policy";
 vi.mock("../auth-fetch", () => ({ authFetch: vi.fn() }));
 /**
@@ -19,6 +19,18 @@ import {
   stripCommentThreadReplyTag,
   parseMessageAttachments,
 } from "../api/sessions";
+
+describe("[COMP:app-web/sessions-sdk] session assistant eligibility", () => {
+  it("requires the requested room's complete eligibility receipt before exposing choices", async () => {
+    const room = { purpose: "chat", eligibility: "session", workspaceId: "w", sessionId: "s", assistantId: null, assistants: [], members: [] };
+    for (const mismatch of [{ eligibility: undefined }, { assistantId: "not-admitted" }, { assistantId: undefined }, { purpose: "directory" }, { sessionId: "elsewhere" }, { workspaceId: "other" }]) {
+      vi.mocked(authFetch).mockResolvedValueOnce(Response.json({ ...room, ...mismatch }));
+      await expect(fetchMentionableRoster("w", "s")).rejects.toThrow("Chat assistant roster unavailable");
+    }
+    vi.mocked(authFetch).mockResolvedValueOnce(Response.json(room));
+    await expect(fetchMentionableRoster("w", "s")).resolves.toEqual(room);
+  });
+});
 
 describe("[COMP:app-web/sessions-sdk] conversation settings receipts", () => {
   const sessionId = "11111111-1111-4111-8111-111111111111";

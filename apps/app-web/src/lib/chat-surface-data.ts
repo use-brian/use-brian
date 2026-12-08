@@ -498,7 +498,7 @@ export type ChatSessionsData = {
   /** The roster fetch has settled (with rows or with an error). */
   assistantsLoaded: boolean;
   rosterConfirmed: boolean;
-  refreshChatRoster: () => Promise<unknown>;
+  refreshChatRoster: () => Promise<WorkspaceAssistantSummary[] | undefined>;
   /** `null` only when NOTHING is cached in memory or on disk - the one state
    *  that paints the rail skeleton. */
   personal: DocSession[] | null;
@@ -515,9 +515,14 @@ export type ChatSessionsData = {
 const EMPTY_ASSISTANTS: WorkspaceAssistantSummary[] = [];
 
 export function useChatSessionRoster(workspaceId: string, sessionId: string | null) {
-  return useLeasedResource(sessionId ? `${chatRosterCacheKey(workspaceId)}:room:${sessionId}` : null, () =>
-    readChatResource(() => fetchMentionableRoster(sessionId!)),
-  );
+  const key = sessionId ? `${chatRosterCacheKey(workspaceId)}:room:${sessionId}` : null;
+  const resource = useLeasedResource(key, () => readChatResource(() => fetchMentionableRoster(workspaceId, sessionId!)));
+  const refresh = resource.refresh;
+  const refreshBinding = useCallback(() => {
+    if (key) evictSurfaceCacheKey(key);
+    return refresh();
+  }, [key, refresh]);
+  return { ...resource, refreshBinding };
 }
 
 export function useChatAssistantRoster(workspaceId: string | null, context: ChatRosterContext = {}) {

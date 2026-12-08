@@ -1,3 +1,4 @@
+import type { WorkspaceAssistantSummary } from "./views";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { parseHostObservation, type ConversationSettingsResult as SettingsResult, type ConversationVisibilityMetadata, type ConversationVisibilityMutation } from "@use-brian/shared";
 /**
@@ -783,9 +784,11 @@ export async function postRoomMessage(
  * result (D-H4).
  */
 export async function fetchMentionableRoster(
+  workspaceId: string,
   sessionId: string,
 ): Promise<{
-  assistants: { id: string; name: string }[];
+  assistantId: string | null;
+  assistants: WorkspaceAssistantSummary[];
   members: { id: string; name: string }[];
 }> {
   const res = await authFetch(
@@ -796,7 +799,10 @@ export async function fetchMentionableRoster(
     throw Object.assign(new Error(body.error ?? `Mentionable roster failed: ${res.status}`), { status: res.status });
   }
   const roster = await res.json();
-  if (roster?.purpose !== "chat" || !Array.isArray(roster.assistants) || !Array.isArray(roster.members)) {
+  if (roster?.purpose !== "chat" || roster.eligibility !== "session" || roster.workspaceId !== workspaceId ||
+      roster.sessionId !== sessionId || !Array.isArray(roster.assistants) || !Array.isArray(roster.members) ||
+      (roster.assistantId !== null && (typeof roster.assistantId !== "string" ||
+        !roster.assistants.some((row: WorkspaceAssistantSummary) => row?.id === roster.assistantId)))) {
     throw new Error("Chat assistant roster unavailable");
   }
   return roster;

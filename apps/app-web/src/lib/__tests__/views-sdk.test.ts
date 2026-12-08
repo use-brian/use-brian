@@ -156,13 +156,18 @@ describe("[COMP:app-web/views-sdk] chat assistant directory", () => {
     await expect(listWorkspaceAssistants("work")).rejects.toThrow("Cached surface access denied");
     authFetchMock.mockResolvedValueOnce(Response.json({ purpose: "directory", assistants: rows }));
     await expect(listWorkspaceAssistants("work")).resolves.toEqual(rows);
-    authFetchMock.mockResolvedValueOnce(Response.json({ purpose: "chat", assistants: [] }));
+    const scoped = { purpose: "chat", eligibility: "creation", workspaceId: "work", audience: "personal", contextGroupId: "team", contextProjectId: "project", assistants: [] };
+    for (const mismatch of [{ workspaceId: "other" }, { contextGroupId: null }, { contextProjectId: null }, { eligibility: undefined }]) {
+      authFetchMock.mockResolvedValueOnce(Response.json({ ...scoped, ...mismatch }));
+      await expect(listWorkspaceAssistants("work", "chat", { contextGroupId: "team", contextProjectId: "project" })).rejects.toThrow("Chat assistant roster unavailable");
+    }
+    authFetchMock.mockResolvedValueOnce(Response.json(scoped));
     await expect(listWorkspaceAssistants("work", "chat", { contextGroupId: "team", contextProjectId: "project" })).resolves.toEqual([]);
     const url = new URL(authFetchMock.mock.lastCall![0], "http://localhost");
     expect(Object.fromEntries(url.searchParams)).toEqual({ workspaceId: "work", purpose: "chat", contextGroupId: "team", contextProjectId: "project" });
     authFetchMock.mockResolvedValueOnce(Response.json({ purpose: "chat", audience: "personal", assistants: rows }));
     await expect(listWorkspaceAssistants("work", "chat", { audience: "workspace" })).rejects.toThrow("Chat assistant roster unavailable");
-    authFetchMock.mockResolvedValueOnce(Response.json({ purpose: "chat", audience: "workspace", assistants: [] }));
+    authFetchMock.mockResolvedValueOnce(Response.json({ ...scoped, audience: "workspace", contextGroupId: null, contextProjectId: null }));
     await expect(listWorkspaceAssistants("work", "chat", { audience: "workspace" })).resolves.toEqual([]);
     expect(new URL(authFetchMock.mock.lastCall![0], "http://localhost").searchParams.get("audience")).toBe("workspace");
   });
