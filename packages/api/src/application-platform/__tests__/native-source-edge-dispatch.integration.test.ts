@@ -31,7 +31,7 @@ async function transaction<T>(read: (client: PoolClient) => Promise<T>) {
   try { await client.query('BEGIN'); await client.query(reference); return await read(client) }
   finally { await rollbackAndRelease(client) }
 }
-async function outcome(client: PoolClient, sql: string, args: unknown[]) {
+async function outcome(client: Pick<PoolClient, 'query'>, sql: string, args: unknown[]) {
   await client.query('SAVEPOINT edge_outcome')
   try { return { rows: (await client.query(sql, args)).rows } }
   catch (error) { const e = error as { code: string; message: string }; return { code: e.code, message: e.message } }
