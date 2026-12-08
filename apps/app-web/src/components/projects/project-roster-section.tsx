@@ -86,7 +86,7 @@ export function ProjectRosterSection({ kind, assigned, candidates, onAssign, onR
     </ul> : <p className="px-1 py-2 text-sm text-muted-foreground">
       {people ? t.projectDetailEmptyPeople : t.projectDetailEmptyAssistants}
     </p>}
-    {showPicker && <div className="relative mt-1 w-fit max-w-full"
+    {showPicker && <div className="relative mt-1"
       title={candidates && !options.length ? (people ? t.projectRosterNoPeopleToAdd : t.projectRosterNoAssistantsToAdd) : undefined}>
       <AddIcon aria-hidden className={`pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground ${AddIcon === LoaderCircle ? "motion-safe:animate-spin" : ""}`} />
       <SearchableSelect id={pickerId} value="" items={saving ? [] : options} align="start"
@@ -95,8 +95,8 @@ export function ProjectRosterSection({ kind, assigned, candidates, onAssign, onR
         searchPlaceholder={people ? t.projectRosterSearchPeople : t.projectRosterSearchAssistants}
         emptyMessage={saving ? t.projectRosterSaving : t.projectRosterNoMatches}
         disabled={!options.length}
-        className="h-8 w-auto max-w-full gap-1.5 border-transparent bg-transparent pl-7 pr-2 text-sm font-medium hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring max-md:min-h-11"
-        popupClassName="w-72 max-w-(--available-width) max-md:[&_input]:text-base max-md:[&_[role=option]]:min-h-11" />
+        className="h-8 w-full border-0 bg-transparent pl-7 pr-2 text-sm font-medium hover:bg-muted focus-visible:bg-muted focus-visible:underline focus-visible:underline-offset-4 data-[popup-open]:bg-muted max-md:min-h-11"
+        popupClassName="w-(--anchor-width) min-w-0 max-w-(--available-width) max-md:[&_input]:text-base max-md:[&_[role=option]]:min-h-11" />
     </div>}
     {showPicker && candidates === null && <div role="alert" className="flex items-center gap-2 px-1 text-sm text-muted-foreground">
       {t.loadFailed}<Button size="sm" variant="ghost" onClick={onRetry}>{t.retryProjects}</Button>
