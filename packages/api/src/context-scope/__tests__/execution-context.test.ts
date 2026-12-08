@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { pinAccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import { readdir, readFile } from 'node:fs/promises'
 import { resolveExecutionContextSystem as resolveContext } from '../execution-context.js'
 import type { ResolvedTurnScope } from '../resolve-turn-scope.js'
 import type { AuthorityLease } from '../authority-lease.js'
+import { rlsGucSettings, runWithAgentAccess } from '../../db/client.js'
 
 // Unit scope/identity tests inject only metadata and assistant ports. The real
 // PostgreSQL matrix exercises production factories with no authority substitutes.
@@ -91,6 +93,45 @@ describe('[COMP:api/execution-context] trusted execution resolution', () => {
     expect(resolveScope).toHaveBeenCalledOnce()
     expect(result.executionContext.security.ceiling.compartments).toEqual([])
     expect(result.executionContext.security.authority).toBe(authority)
+  })
+
+  it('bounds the native SQL reader as well as flat tool access to the verified destination', async () => {
+    const department = 'department-1', project = 'project-1'
+    const access = { ...scope.access, clearance: 'confidential' as const, compartments: null,
+      mutationCompartments: null, projectIds: null, departmentRead: {
+        workspaceId: scope.access.workspaceId, userId: scope.access.userId, assistantId: scope.access.assistantId,
+        base: 'confidential' as const, departments: { [department]: 'confidential' as const },
+        contextDepartment: null, binding: null, cap: null, projects: { [project]: 'member' as const },
+      } }
+    const destination = { clearance: 'public' as const, compartments: [], projectIds: [] }
+    const { executionContext } = await resolveExecutionContextSystem({ ...base(), destination }, {
+      resolveScope: async () => ({ ...scope, access, effectiveCompartments: null, effectiveProjectIds: null }),
+      createLease: () => authority,
+    })
+    expect(executionContext.security.destination).toEqual(destination)
+    expect(executionContext.security.access).toMatchObject({ userId: access.userId, assistantId: access.assistantId,
+      clearance: 'public', compartments: [], projectIds: [], departmentRead: {
+        base: 'public', departments: {}, binding: [], cap: 'public',
+      } })
+    expect(executionContext.security.access.departmentRead?.projects).toBeUndefined()
+    const settings = runWithAgentAccess(executionContext.security.access, () => new Map(rlsGucSettings(access.userId)))
+    expect(settings.get('app.agent_compartments')).toBe('[]')
+    expect(settings.get('app.agent_project_ids')).toBe('[]')
+    expect(settings.get('app.v2_binding')).toBe('[]')
+    expect(settings.get('app.v2_cap')).toBe('public')
+  })
+
+  it('invalidates a pinned destination lease even when the actor keeps every grant', async () => {
+    let present = true
+    const { executionContext } = await resolveExecutionContextSystem({ ...base(),
+      destination: { clearance: 'internal', compartments: [], projectIds: [] },
+      destinationCurrent: async () => present,
+    }, { resolveScope: async () => scope, resolveLive: async () => pinAccessCeiling(scope.access) })
+    await expect(executionContext.security.authority.assertCurrent()).resolves.toBeUndefined()
+    present = false
+    await expect(executionContext.security.authority.assertCurrent()).rejects.toMatchObject({ reason: 'authority_changed' })
+    present = true
+    await expect(executionContext.security.authority.assertCurrent()).rejects.toMatchObject({ reason: 'authority_changed' })
   })
 
   it('intersects a recipient ceiling before constructing prompt and tool authority', async () => {

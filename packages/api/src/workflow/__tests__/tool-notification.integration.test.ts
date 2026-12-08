@@ -11,6 +11,7 @@ import { getGroupAudienceBindingsSystem, type ChannelIntegrationStore } from '..
 import { captureAuthoringAuthoritySystem, resolveWorkflowRunScope } from '../../context-scope/workflow-authority.js'
 import { persistentContextFixture } from '../../application-platform/__tests__/fixtures/persistent-context.js'
 import { createWorkflowChannelDelivery } from '../channel-delivery.js'
+import { createWorkflowToolDeliveryAuthority } from '../tool-delivery-authority.js'
 
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 await assertLocalFixture()
@@ -77,13 +78,19 @@ describe.sequential('[COMP:workflow/tool-delivery] native CRM tool notification'
     }))
     const deps = { workflowStore: workflows, runStore: runs, resolvePrimary: async () => f.assistantId,
       resolveRunScope: resolveWorkflowRunScope, buildToolRegistry: async () => new Map([[tool.name, tool]]),
-      consultTransport: { send: consult }, deliverToChannel: createWorkflowChannelDelivery({ integrationStore }) }
-    expect(await advanceWorkflowRun(deps, run.id)).toMatchObject({ kind: 'completed' })
+      consultTransport: { send: consult }, deliverToChannel: createWorkflowChannelDelivery({ integrationStore }),
+      prepareToolDelivery: createWorkflowToolDeliveryAuthority(integrationStore) }
+    const outcome = await advanceWorkflowRun(deps, run.id)
+    expect(outcome, outcome.kind === 'failed' ? JSON.stringify(outcome.error) : undefined)
+      .toMatchObject({ kind: label === 'internal' ? 'completed' : 'failed' })
     const steps = await runs.listStepRuns(f.ownerId, run.id)
     expect(steps).toHaveLength(1)
-    expect((steps[0].output as { __delivery: unknown }).__delivery).toMatchObject(label === 'internal'
-      ? { status: 'delivered', messageId: '1700000000.000001' }
-      : { status: 'skipped', reason: 'delivery_audience_unverified', detail: 'evidence_exceeds_audience' })
+    if (label === 'internal') expect((steps[0].output as { __delivery: unknown }).__delivery)
+      .toMatchObject({ status: 'delivered', messageId: '1700000000.000001' })
+    else {
+      expect(steps[0]).toMatchObject({ status: 'failed', error: { reason: 'delivery_audience_unverified' } })
+      expect(JSON.stringify(steps[0].output)).not.toContain(entity.id)
+    }
     expect(providerCalls).toBe(label === 'internal' ? 1 : 0)
     if (label !== 'internal') expect((await f.pool.query(`SELECT m.id FROM session_messages m JOIN sessions s ON s.id=m.session_id
       WHERE s.workspace_id=$1 AND s.channel_type='slack' AND s.channel_id=$2`, [f.workspaceId, channelId])).rows).toEqual([])

@@ -10,6 +10,7 @@ import { createAuthorityLease, createSessionAuthorityLease } from '../context-sc
 import { resolveLiveAccessCeilingSystem } from '../context-scope/resolve-turn-scope.js'
 import { findAssistantById } from '../db/users.js'
 import { query } from '../db/client.js'
+import { conversationReadersActive } from '../db/conversation-visibility.js'
 import { resolveRetainedWorkflowSource } from '../context-scope/workflow-authority.js'
 import { gateSessionRead } from '../session-read-authority.js'
 import { normalizeSessionVisibility } from '../session-kind.js'
@@ -61,14 +62,16 @@ export async function resolveBrowserTaskExecutionAuthority(task: Pick<SandboxTas
   if (transaction) throw unavailable()
   if (source?.kind === 'session') {
     if (source.authorityUserId !== task.userId || source.workspaceId !== task.workspaceId
-      || source.executingAssistantId !== frozen.assistantId) throw unavailable()
+      || source.executingAssistantId !== frozen.assistantId
+      || conversationReadersActive() && !source.recordDestination) throw unavailable()
     const sessionLease = createSessionAuthorityLease({
       starting: frozen.ceiling,
       session: { id: source.id, assistantId: source.assistantId, userId: source.userId,
         contextGroupId: source.contextGroupId, contextProjectId: source.contextProjectId,
-        contextLockedAt: new Date(source.contextLockedAt) },
+        contextLockedAt: new Date(source.contextLockedAt), ...source.recordDestination },
       executingAssistantId: source.executingAssistantId, userId: source.authorityUserId,
       nativeSessionCredential:source.nativeCredential,
+      recordDestination:source.recordDestination,
       memberMode: source.memberMode, ignoreSessionBinding: source.ignoreSessionBinding, systemRead: source.systemRead,
     })
     return bounded(createAuthorityLease(frozen.ceiling, async () => {

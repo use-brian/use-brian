@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
   addSessionMessage: vi.fn(),
   toStampedMessages: vi.fn((messages: unknown[]) => messages),
   findAssistantById: vi.fn(),
+  getWorkspaceRoleSystem: vi.fn(async (_userId: string, _workspaceId: string) => 'admin'),
   resolveLiveAccessCeilingSystem: vi.fn(),
   resolveTurnScopeSystem: vi.fn(),
   queryLoop: vi.fn(),
@@ -39,6 +40,9 @@ vi.mock('../../db/sessions.js', () => ({
 
 vi.mock('../../db/users.js', () => ({
   findAssistantById: mocks.findAssistantById,
+}))
+vi.mock('../../db/workspace-store.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../db/workspace-store.js')>(), getWorkspaceRoleSystem: mocks.getWorkspaceRoleSystem,
 }))
 
 vi.mock('../resolve-turn-scope.js', async (importOriginal) => ({
@@ -73,6 +77,7 @@ import { AuthorityChangedError, isAuthorityChangedError } from '../authority-lea
 import { createSessionResumeReplay } from '../../routes/session-resume-replay.js'
 import type { ResumeReplayParams } from '../../routes/chat.js'
 
+const PROJECT = 'c7077152-5bbf-4bb4-bf6e-929b9104b888'
 const SESSION = {
   id: 'session-1',
   userId: 'user-1',
@@ -80,8 +85,10 @@ const SESSION = {
   channelType: 'web',
   channelId: 'web-1',
   contextGroupId: null,
-  contextProjectId: null,
+  contextProjectId: PROJECT,
   contextLockedAt: null,
+  effectiveClearance: 'confidential',
+  contextCompartments: ['product', `project:${PROJECT}`],
 }
 
 const ASSISTANT = {
@@ -99,7 +106,7 @@ function ceiling(overrides: Partial<AccessCeiling> = {}): AccessCeiling {
     clearance: 'confidential',
     compartments: ['product'],
     mutationCompartments: ['product'],
-    projectIds: ['project-1'],
+    projectIds: [PROJECT],
     visibilityAssistantIds: ['assistant-1'],
     ...overrides,
   }
@@ -116,7 +123,7 @@ function turnScope(access: AccessCeiling) {
     effectiveProjectIds: access.projectIds,
     // The resolver's write defaults are concrete labels, never an unbounded grant.
     writeCompartments: access.mutationCompartments ?? ['product'],
-    writeProjectIds: access.projectIds ?? ['project-1'],
+    writeProjectIds: access.projectIds ?? [PROJECT],
     activeGroupId: null,
     activeProjectId: null,
     activeTeam: null,
@@ -221,13 +228,13 @@ describe('[COMP:api/scope-delivery-replay] persisted replay authority', () => {
     expect(executionAccess).toMatchObject({
       compartments: ['product'],
       mutationCompartments: ['product'],
-      projectIds: ['project-1'],
+      projectIds: [PROJECT],
       visibilityAssistantIds: ['assistant-1'],
     })
     expect(mocks.queryLoop.mock.calls[0]?.[0].context).toMatchObject({
       compartments: ['product'],
       mutationCompartments: ['product'],
-      projectIds: ['project-1'],
+      projectIds: [PROJECT],
     })
   })
 
@@ -252,6 +259,20 @@ describe('[COMP:api/scope-delivery-replay] persisted replay authority', () => {
     expect(mocks.getSessionMessages).not.toHaveBeenCalled()
     expect(mocks.queryLoop).not.toHaveBeenCalled()
     expect(mocks.addSessionMessage).not.toHaveBeenCalled()
+  })
+
+  it('keeps the original actor and uses the separately verified admin approval on replay', async () => {
+    const execute = vi.fn(async (_input, context: import('@use-brian/agent-runtime/tools/types.js').ToolContext) => {
+      expect(context.userId).toBe('user-1')
+      expect(context.approvedToolInvocation).toEqual({ approvalId: 'approval-1', approverUserId: 'admin-1', toolName: 'sendThing' })
+      return { data: 'sent' }
+    })
+    const tool = buildTool({ name: 'sendThing', description: 'test operation', inputSchema: z.object({ value: z.string() }),
+      isReadOnly: false, isConcurrencySafe: false, execute })
+    await expect(replay([tool])(params({ startingResponderAssistantId:'assistant-1',approvalAssistantId:'assistant-1',
+      approvalActorUserId:'admin-1' }))).resolves.toBe('completed')
+    expect(execute).toHaveBeenCalledOnce()
+    expect(mocks.getWorkspaceRoleSystem).toHaveBeenCalledWith('admin-1', 'workspace-1')
   })
 
   it('withholds a possibly executed tool result after mid-operation revocation', async () => {

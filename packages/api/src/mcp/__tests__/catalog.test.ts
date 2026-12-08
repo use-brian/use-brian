@@ -43,6 +43,8 @@ import {
   type ToolConfirmationRequest,
 } from '@use-brian/agent-runtime/mcp/types.js'
 import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
+import type { ExecutionDestinationScope } from '@use-brian/agent-runtime/security/destination-scope.js'
+import { createExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { APP_LEVEL_ASSISTANT_ID, OFFICIAL_CONNECTOR_TOOLS, BOOT_INJECTED_BUILTIN_TOOLS } from '@use-brian/shared'
 import {
   CapabilityActivationUnavailableError, createCatalogActivator, prepareCapabilityCatalog, prepareWorkspaceArchiveProjection, surfaceProfile,
@@ -71,7 +73,7 @@ function instance(row: { id: string; provider: string } & Record<string, unknown
   return {
     scope: 'workspace', userId: null as string | null, workspaceId: WORKSPACE as string | null, connectedEmail: null as string | null,
     url: null as string | null, custom: false,
-    config: {}, sensitivity: 'internal', connected: true, healthStatus: 'ok', compartments: [], projectIds: [],
+    config: {}, sensitivity: 'internal', connected: true, healthStatus: 'ok', compartments: [] as string[], projectIds: [] as string[],
     createdAt: at(1), updatedAt: at(2), label: String(row.provider), ...row,
   }
 }
@@ -93,7 +95,7 @@ function fixture() {
   ]
   const grants = [{
     id: 'grant-notion', connectorInstanceId: 'ci-notion', targetType: 'workspace', targetId: WORKSPACE,
-    grantedByUserId: MEMBER, grantedAt: at(4), compartments: [], projectIds: [],
+    grantedByUserId: MEMBER, grantedAt: at(4), compartments: [] as string[], projectIds: [] as string[],
     instance: instance({ id: 'ci-notion', provider: 'notion', label: 'Notion', scope: 'user', userId: MEMBER, workspaceId: null }),
   }]
   // Preparation uses only listings. Actual activation can consult the selected operation's switch.
@@ -202,6 +204,46 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks() })
 
 describe('[COMP:api/mcp-catalog] catalog-only preparation', () => {
+  it.each(['department', 'project', 'sensitivity'] as const)(
+    'excludes an exact cached source whose configured %s exceeds the destination', async axis => {
+      const f = fixture()
+      const workspaceRow = { ...remoteRow }
+      f.instances.splice(f.instances.indexOf(remoteRow), 1)
+      // A personal owner may apply a different departmental label to their own
+      // credential. Workspace dispatch is governed by the exposure grant.
+      const grant = { ...f.grants[0]!, id: 'grant-remote', connectorInstanceId: workspaceRow.id,
+        instance: { ...workspaceRow, scope: 'user', userId: MEMBER, workspaceId: null, compartments: ['team:personal-credential'] },
+        compartments: axis === 'department' ? ['team:fixture'] : [], projectIds: axis === 'project' ? ['fixture-project'] : [] }
+      if (axis === 'sensitivity') grant.instance.sensitivity = 'confidential'
+      f.grants.push(grant)
+      const executionFor = (destination: ExecutionDestinationScope) => createExecutionContext({
+        identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: OWNER, authenticationKind: 'native_session' } },
+        ownership: { kind: 'workspace', workspaceId: WORKSPACE },
+        access: { workspaceId: WORKSPACE, userId: OWNER, assistantId: ASSISTANT, assistantKind: 'standard', clearance: 'confidential',
+          compartments: null, mutationCompartments: null, projectIds: null, visibilityAssistantIds: [ASSISTANT] },
+        writeDefaults: { compartments: [], projectIds: [] },
+        destination,
+        authority: { assertCurrent: f.authority.assertCurrent, execute: operation => operation() },
+        lifecycle: { sessionId: 'session-example', channelType: 'web', channelId: 'channel-example', abortSignal: new AbortController().signal },
+      })
+      const activate = vi.fn<CatalogActivator>(async () => [])
+      const executionContext = executionFor({ clearance: 'internal', compartments: [], projectIds: [] })
+      const prepared = await prepareCapabilityCatalog(catalogInput(f, { executionContext, activator: activate }))
+      const { call, search } = searchPair(prepared)
+      expect(prepared.sources.map(source => source.serverName)).not.toContain('connector:ci-remote')
+      expect(String((await search.execute({ query: 'Team Planner' }, context())).data)).not.toContain('search_tasks')
+      expect((await call.execute({ server: 'connector:ci-remote', tool: 'search_tasks', args: {} }, context())).isError).toBe(true)
+      expect(activate).not.toHaveBeenCalled()
+      expect(boundary.discoverMcpServer).not.toHaveBeenCalled()
+      expect(boundary.callRemoteMcpTool).not.toHaveBeenCalled()
+
+      const compatible = await prepareCapabilityCatalog(catalogInput(f, {
+        executionContext: executionFor({ clearance: 'confidential', compartments: ['team:fixture'], projectIds: ['fixture-project'] }),
+      }))
+      expect(compatible.descriptors.some(descriptor => descriptor.instanceId === 'ci-remote' && descriptor.name === 'search_tasks')).toBe(true)
+    },
+  )
+
   it('identifies three admitted Calendar accounts alongside their distinct callable routes', async () => {
     const f = fixture()
     f.instances.find(row => row.id === 'ci-gcal')!.connectedEmail = 'north@example.invalid'

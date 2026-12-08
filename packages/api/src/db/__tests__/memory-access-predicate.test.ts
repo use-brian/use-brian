@@ -53,6 +53,21 @@ describe('[COMP:brain/client-self-memory] memory access predicate', () => {
       clientSelfMemory: { compartment: 'sales' },
     })).toThrow(/client:/)
   })
+
+  it('uses ordinary reads when the verified conversation excludes the client label', () => {
+    const result = buildMemoryAccessPredicate({ ...ordinary,
+      clientSelfMemory: { compartment: 'client:fixture', destination: { clearance: 'internal', compartments: [], projectIds: [] } },
+    })
+    expect(result).toEqual(buildMemoryAccessPredicate(ordinary))
+  })
+
+  it('caps the exact self branch and intersects its Project labels with the verified conversation', () => {
+    const result = buildMemoryAccessPredicate({ ...ordinary,
+      clientSelfMemory: { compartment: 'client:fixture', destination: { clearance: 'public', compartments: ['client:fixture'], projectIds: [] } },
+    })
+    expect(result.sql).toContain('AND project_ids <@')
+    expect(result.params.slice(-6)).toEqual(['ws-1', 'user-a', 'assistant-studio', 'public', 'client:fixture', []])
+  })
 })
 
 

@@ -22,6 +22,7 @@
  * "Custom connector auth".
  */
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
+import { McpGovernedOperationError } from '@use-brian/core/mcp/errors.js'
 import { buildToolIndex, createMcpSearchTools, type RemoteSource } from '@use-brian/core/mcp/tool-search.js'
 import type { McpSettingsStore, McpServerConfig } from '@use-brian/agent-runtime/mcp/types.js'
 import { discoverMcpServer, callRemoteMcpTool } from '../client.js'
@@ -162,7 +163,12 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
     if (!source) return callRemoteMcpTool(url, tool, input, headers)
     const expected = server.tools.find(candidate => candidate.name === tool)
     if (!expected) throw new Error('The requested connector operation was not prepared.')
-    return source.call(tool, input, headers, expected)
+    try {
+      return await source.call(tool, input, headers, expected)
+    } catch (error) {
+      if (source.execution.security.destination) throw new McpGovernedOperationError(expected.readOnlyHint === true ? 'read' : 'action', error)
+      throw error
+    }
   }
 
   // Reserved-namespace identity headers, built once per turn (the actor is

@@ -127,7 +127,7 @@ import { query } from '../db/client.js'
 import { publicConversationScope, readPublicConversationFloor, readPublicConversationHistory,
   type PublicConversationCredential, type PublicTurnConversationAddress } from '../db/public-conversation.js'
 import { withPublicConversationWrite } from '../db/conversation-store.js'
-import { ConversationVisibilityError, publicConversationHistoryActive } from '../db/conversation-visibility.js'
+import { ConversationVisibilityError, legacySessionDestination, publicConversationHistoryActive } from '../db/conversation-visibility.js'
 import type { ProviderAvailability } from '@use-brian/shared/model-registry'
 import {
   applyPublicResearchToolCeiling,
@@ -790,11 +790,10 @@ async function executePublicTurnInScope(
         } : input.credentialCurrent,
         ...(publicRecord?.floor.workspaceId ? {
           sharedAudience: hasWorkspaceConversationAudience(publicRecord.floor.visibility),
-          maximumAccess: { workspaceId: publicRecord.floor.workspaceId, userId: user.id, clearance: publicRecord.floor.cap,
-            compartments: publicRecord.floor.compartments, mutationCompartments: publicRecord.floor.compartments,
-            projectIds: publicRecord.floor.projectIds, visibilityAssistantIds: null },
+          destination: { clearance: publicRecord.floor.cap, compartments: publicRecord.floor.compartments,
+            projectIds: publicRecord.floor.projectIds },
           pinnedWriteDefaults: { compartments: publicRecord.floor.compartments, projectIds: publicRecord.floor.projectIds },
-        } : {}),
+        } : assistant.workspaceId ? { destination: legacySessionDestination(session) } : {}),
       })
       turnScope = resolved.turnScope
       executionContext = resolved.executionContext
@@ -846,7 +845,6 @@ async function executePublicTurnInScope(
       })
     }
     await assertTurnCurrent()
-    const readClearance = turnScope.access.clearance ?? assistant.clearance
     const readCompartments = turnScope.effectiveCompartments
     const scopeAccumulator = new ContextScopeAccumulator({
       compartments: turnScope.writeCompartments,
@@ -1061,7 +1059,7 @@ async function executePublicTurnInScope(
 
     const memoryViewerCtx = {
       ...automaticContextAccess(turnScope.access, turnScope.activeProjectId),
-      clientSelfMemory: clientSelfMemory ?? undefined,
+      clientSelfMemory: executionContext.security.access.clientSelfMemory,
     }
     if (body.clientMemory && clientSelfMemory) {
       await withCurrentTurn(() => upsertClientMemory({
@@ -1282,8 +1280,7 @@ async function executePublicTurnInScope(
       // independently optional and failure-tolerant: a store that is not wired in
       // (OSS, or a caller that never passes it) simply omits its block. The
       // internal lane gets them member-bounded: the files index reads through
-      // `readClearance`/`readCompartments`, which for a member is min(member,
-      // assistant) rather than the assistant override full scope uses.
+      // the execution context's exact member, assistant and destination bounds.
       let workspaceFilesContext: string | null = null
       let brandContext: string | null = null
       let sessionStateBlock: string | null = null
@@ -1292,17 +1289,7 @@ async function executePublicTurnInScope(
         if (deps.workspaceFilesStore && assistant.workspaceId && activeCapabilities.has('files')) {
           try {
             const indexed = await deps.workspaceFilesStore.listIndexRanked(
-              {
-                workspaceId: assistant.workspaceId,
-                userId: user.id,
-                assistantId: assistant.id,
-                assistantKind: assistant.kind,
-                clearance: readClearance,
-                compartments: readCompartments,
-                mutationCompartments: turnScope.access.mutationCompartments,
-                projectIds: turnScope.effectiveProjectIds,
-                systemRead: laneReadsSystemSide(input.contextScope) || undefined,
-              },
+              executionContext.security.access,
               PER_TURN_FILES_INDEX_CAP,
             )
             const rows = selectWorkspaceFilesContextRows(indexed, PER_TURN_FILES_INDEX_CAP)
@@ -1315,10 +1302,13 @@ async function executePublicTurnInScope(
         }
 
         brandContext = await resolveBrandContext({
-          userId: ownerId,
+          userId: user.id,
           workspaceId: assistant.workspaceId,
           hasCapability: activeCapabilities.has('brand'),
           logLabel: 'public-turn',
+          executionContext,
+          scopeAccumulator,
+          ...(fullScope && input.credential && input.credentialCurrent ? { publishApproved: true } : {}),
         })
 
         if (deps.sessionStateStore) {
@@ -1387,6 +1377,7 @@ async function executePublicTurnInScope(
         assistantId: assistant.id,
         actorUserId: user.id,
         externalPrincipal,
+        invocation: { execution: executionContext, accumulator: scopeAccumulator },
         operationKind: 'public_turn',
         operationId: storedUserMsg.id,
         sourceKind: 'session_message',
@@ -1662,7 +1653,7 @@ async function executePublicTurnInScope(
           // lane raised the application ceiling and left the database gate shut,
           // which is why a chat link read an empty brain (2026-08-07). Reads go
           // system-side with `buildAccessPredicate` as the whole gate; the pinned
-          // `readClearance` above is the containment.
+          // The execution context above is the containment.
           //
           // Reads ONLY. Writes stay on `queryWithRLS` under this same synthetic
           // principal and the database still refuses them, which is what keeps

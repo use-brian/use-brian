@@ -116,7 +116,7 @@ export async function applyAttendedSourceSetup(client: PoolClient, execution: Ex
   if (!capabilities.retentionModes.includes('governed')) denied()
   if (row.proposal.actions) {
     if (!capabilities.reconciliation || capabilities.attendedActions?.idempotencyMetadataKey !== row.proposal.actions.idempotencyMetadataKey) denied()
-    const catalog = await source.discoverMcp('Attended action setup')
+    const catalog = await source.discoverMcp('Attended action setup', row.proposal.actions.idempotencyMetadataKey)
     if (row.proposal.actions.tools.some(name => !catalog.tools.some(tool => tool.name === name && tool.readOnlyHint !== true))) denied()
   }
   const read = await source.readMcp(row.proposal.probeTool, row.proposal.probeInput)

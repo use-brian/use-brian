@@ -285,6 +285,7 @@ export async function resolveRetainedTaskGoalAuthority(goal:Pick<GoalRecord,'id'
   if(!sessionId)throw denied()
   const execution=createExecutionContext({identity:restored?.context.executionContext!.identity??{kind:'attended',principal:{kind:'workspace_member',userId:proof.userId,authenticationKind:'native_session'}},ownership:{kind:'workspace',workspaceId:proof.workspaceId},
     access:{...proof.authority.ceiling,...(parent?{sharedAudience:true}:{}),assistantId:proof.assistantId,assistantKind:proof.retained.assistantKind},authority:lease,
+    destination:proof.retained.sourceAuthority.kind==='session'?proof.retained.sourceAuthority.recordDestination?.scope:restored?.context.executionContext?.security.destination,
     provenance:{sources:proof.retained.sources},writeDefaults:{compartments:[],projectIds:[]},
     lifecycle:{sessionId,channelType:'goal',channelId:goal.id,abortSignal:new AbortController().signal,sessionPersisted:true}})
   if(parent){bindWorkspaceCredentialDelegation(execution,parent);bindWorkspaceMcpPublication(execution)}

@@ -81,7 +81,7 @@ describe('[COMP:api/mcp-surface] Approved Shopify image attachment', () => {
       filesApi: { readBytes, writeBytes } as never, readCachedFile, policyReader: async () => [],
     })
     expect([...tools.keys()]).toEqual(['shopifyAddProductImage'])
-    const outcome = await resolveResumeOutcomeNote(tools, { approvalId: 'approval', approvalKind: 'tool_invocation',
+    const outcome = await resolveResumeOutcomeNote(tools, { approvalId: 'approval', approvalActorUserId: 'user', approvalKind: 'tool_invocation',
       approvalStatus: 'approved', suspendedToolName: 'shopifyAddProductImage', rejectReason: null, answerText: null,
       suspendedToolInput: { productId: 'fictional-product', file: cached.id } },
     { userId: 'user', assistantId: 'assistant', workspaceId: 'workspace' } as ToolContext)

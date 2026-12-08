@@ -7,10 +7,8 @@ import type { LoopDetector, LoopAction } from './loop-detector.js'
 import { FAIL_STREAK_LIMIT } from './loop-detector.js'
 import type { AwaitingApprovalEvent, ConfirmationResolver, ToolConfirmationRequest } from '../mcp/types.js'
 import { alreadyDeclinedToolResult, declinedToolResult, timedOutToolResult } from './decline-copy.js'
-import { canRead, isSensitivity } from '../security/sensitivity.js'
+import { admitToolResultScope, toolInputScopeRefusal } from '../security/tool-scope.js'
 import { describeScopeRefusal } from '../security/derived-scope.js'
-import { subsetCompartments } from '../security/compartments.js'
-import { scopeGrantContains } from '../security/context-scope.js'
 import { capToolResultTokens } from '../providers/context-budget.js'
 
 // ── Constants ──────────────────────────────────────────────────
@@ -453,6 +451,22 @@ export function createToolExecutor(options: ToolExecutorOptions) {
       return
     }
 
+    const parsed = toolDef.inputSchema.safeParse(t.input)
+    if (!parsed.success) {
+      t.preExecutionFeedback = true
+      throw parsed.error
+    }
+    const validated = parsed.data
+    const scopeRefusal = toolInputScopeRefusal(toolDef, options.context, validated)
+    if (scopeRefusal) {
+      t.preExecutionFeedback = true
+      t.result = { type: 'tool_result', toolUseId: t.id, name: t.name, isError: true,
+        content: scopeRefusal }
+      t.status = 'completed'
+      wake()
+      return
+    }
+
     let needsConfirmation = toolDef.resolveConfirmation
       ? await toolDef.resolveConfirmation(options.context, t.input)
       : toolDef.requiresConfirmation
@@ -782,83 +796,6 @@ export function createToolExecutor(options: ToolExecutorOptions) {
     const abandonSignal = AbortSignal.any([options.context.abortSignal, siblingAbort.signal])
 
     try {
-      const parsed = toolDef.inputSchema.safeParse(t.input)
-      if (!parsed.success) {
-        t.preExecutionFeedback = true
-        throw parsed.error
-      }
-      const validated = parsed.data
-
-      // WU-4.3 — write-time clearance gate (Q8 lock).
-      // If the validated input declares a `sensitivity` tier, reject when it
-      // exceeds the assistant's clearance — those writes would create rows
-      // the same assistant cannot read back. System callers (clearance
-      // undefined) pass through, per ToolContext docs.
-      //
-      // Gate on `assistantClearance` (the assistant's OWN tier), NOT the
-      // read ceiling `clearance` (which a workspace turn lowers to
-      // min(member, assistant) — incident 2026-06-01). This keeps writes
-      // authorable at the assistant's clearance even when the acting member
-      // reads at a lower tier. Falls back to `clearance` when unsplit.
-      const requested = (validated as { sensitivity?: unknown } | null)?.sensitivity
-      const clearance = options.context.assistantClearance ?? options.context.clearance
-      if (clearance !== undefined && isSensitivity(requested) && !canRead(clearance, requested)) {
-        if (timer) clearTimeout(timer)
-        t.result = {
-          type: 'tool_result',
-          toolUseId: t.id,
-          name: t.name,
-          content: `ERROR: sensitivity_exceeds_clearance — "${t.name}" requested sensitivity '${requested}' but the assistant's clearance is '${clearance}'. Lower the requested sensitivity to '${clearance}' or below.`,
-          isError: true,
-        }
-        t.status = 'completed'
-        wake()
-        return
-      }
-
-      // Compartment write-gate (the MLS category axis). If the validated input
-      // declares `compartments`, reject any key outside the assistant's grant —
-      // you cannot author into a compartment you are not cleared for. Universe
-      // grant (`assistantCompartments` null/undefined) → no gate, exactly like
-      // the clearance gate's system-caller passthrough. See compartment-axis.md.
-      const requestedCompartments = (validated as { compartments?: unknown } | null)?.compartments
-      if (
-        Array.isArray(requestedCompartments) &&
-        requestedCompartments.every((c): c is string => typeof c === 'string') &&
-        !subsetCompartments(options.context.assistantCompartments, requestedCompartments)
-      ) {
-        if (timer) clearTimeout(timer)
-        t.result = {
-          type: 'tool_result',
-          toolUseId: t.id,
-          name: t.name,
-          content: `ERROR: compartment_not_granted — "${t.name}" requested compartments [${requestedCompartments.join(', ')}] but the assistant is granted [${(options.context.assistantCompartments ?? []).join(', ')}]. Use a compartment within the assistant's grant.`,
-          isError: true,
-        }
-        t.status = 'completed'
-        wake()
-        return
-      }
-
-      const requestedProjectIds = (validated as { projectIds?: unknown } | null)?.projectIds
-      if (
-        Array.isArray(requestedProjectIds) &&
-        requestedProjectIds.every((id): id is string => typeof id === 'string') &&
-        !scopeGrantContains(options.context.assistantProjectIds, requestedProjectIds)
-      ) {
-        if (timer) clearTimeout(timer)
-        t.result = {
-          type: 'tool_result',
-          toolUseId: t.id,
-          name: t.name,
-          content: `ERROR: project_not_granted — "${t.name}" requested Projects [${requestedProjectIds.join(', ')}] outside the assistant's Project grant.`,
-          isError: true,
-        }
-        t.status = 'completed'
-        wake()
-        return
-      }
-
       // Identifier-provenance write-gate (the mechanical half of the
       // workflow anti-fabrication guard). When the run's owner threaded an
       // EvidenceAccumulator and gated this tool, every identifier-shaped
@@ -969,11 +906,12 @@ export function createToolExecutor(options: ToolExecutorOptions) {
         abandonSignal,
         t.name,
       )
-      const result = options.context.authority
+      let result = options.context.authority
         ? await options.context.authority.execute(invoke)
         : await invoke()
 
       if (timer) clearTimeout(timer)
+      result = admitToolResultScope(options.context, result, toolDef.isReadOnly)
       options.onToolEnd?.(t.id, t.name, result)
       options.context.progress?.touch(`tool_end:${t.name}`)
 

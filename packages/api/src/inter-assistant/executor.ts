@@ -54,7 +54,8 @@ import {
 } from '@use-brian/core/memory/session-state-context.js'
 import { createMemoryTools } from '@use-brian/core/memory/tools.js'
 import { createRetrievalTools } from '@use-brian/core/retrieval/tools.js'
-import { runPreflight, buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { runTurnPreflight } from '../turn/preflight.js'
 import { calculateCost } from '@use-brian/agent-runtime/billing/cost-tracker.js'
 import {
   DEFAULT_STALL_IDLE_MS,
@@ -75,6 +76,7 @@ import { boundScopeSource } from '@use-brian/agent-runtime/security/source-evide
 import { formatAssistantQuestion } from '@use-brian/agent-runtime/tools/base/ask-question.js'
 import { filterToolsByCapabilities } from '@use-brian/agent-runtime/tools/capability-gate.js'
 import type { SavedViewStore } from '@use-brian/core/views/types.js'
+import type { ConsultRequest, ConsultResponse } from '@use-brian/core/a2a/types.js'
 import type { EngineHooks } from '@use-brian/agent-runtime/engine/hooks.js'
 import type { ResearchSynthesizeFn } from '../synthesis/research-synthesizer.js'
 import {
@@ -104,7 +106,7 @@ import { isConversationEvidenceRoot } from '../application-platform/conversation
 import { currentAgentAccess } from '../db/agent-access-context.js'
 import { assertScopeEvidenceFitsCeiling, validateCallerScopeEvidence } from '../context-scope/caller-evidence.js'
 import { resourceScopeKey } from '@use-brian/agent-runtime/security/derived-scope.js'
-import { assertCurrentAuthority, AuthorityChangedError, createAuthorityLease, createSessionAuthorityLease, currentLockedSourceEvidence, executeWithCurrentAuthority, runWithAuthorityLease, withLockedSourceEvidence } from '../context-scope/authority-lease.js'
+import { assertCurrentAuthority, AuthorityChangedError, createAuthorityLease, createSessionAuthorityLease, currentLockedSourceEvidence, executeWithCurrentAuthority, isAuthorityChangedError, runWithAuthorityLease, withLockedSourceEvidence } from '../context-scope/authority-lease.js'
 import {
   formatActiveWorkspaceContext,
   noteAutomaticScopeEvidence,
@@ -114,7 +116,9 @@ import {
   turnOutputWrite,
   automaticContextAccess,
 } from '../context-scope/resolve-turn-scope.js'
-import { resolveExecutionContextSystem } from '../context-scope/execution-context.js'
+import { boundExecutionCeilingToDestination, boundTurnScopeToDestination, intersectExecutionDestinations,
+  resolveExecutionContextSystem } from '../context-scope/execution-context.js'
+import type { ExecutionDestinationScope } from '@use-brian/agent-runtime/security/destination-scope.js'
 import { normalizeSessionVisibility, policyFor, sessionAuthorityDestinationMatches } from '../session-kind.js'
 import { openAssistantTurn, openTurnSqlScope, TurnRefusal, type TurnLoopResult, type TurnSqlScope } from '../turn/kernel.js'
 import { waitForTurnSlot } from '../turn/lease.js'
@@ -140,6 +144,7 @@ import {
   type AuthorizeDeliveryAudience,
 } from '../context-scope/delivery-authority.js'
 import { createWorkflowPublicationAuthorizer, type AuthorizeWorkflowPublication } from '../workflow/publication-consent.js'
+import { resolveWorkflowDeliveryChannelId, resolveWorkflowDeliveryDestination, workflowDeliverySessionChannelId } from '../workflow/channel-delivery.js'
 import { loadDecisionPlaybookContext } from '../decision-learning/playbook-context.js'
 import { renderCharterBlock, resolveCharter, sanitizeDeliveryText } from '@use-brian/shared'
 import {
@@ -257,6 +262,7 @@ export type CalleeExecutorOptions = {
   /** Pre-generation and deferred-prompt destination policy. */
   authorizeDeliveryAudience?: AuthorizeDeliveryAudience
   authorizeWorkflowPublication?: AuthorizeWorkflowPublication
+  resolveDeliveryDestination?: typeof resolveWorkflowDeliveryDestination
   defaultTelegramBotToken?: string
   waConnectorUrl?: string
   waConnectorSecret?: string
@@ -344,6 +350,8 @@ export type CalleeQueryParams = {
   /** Verified initiating actor, never the billing or credential owner. */
   callerUserId?: string | null
   callerAccessCeiling?: import('@use-brian/agent-runtime/security/access-ceiling.js').AccessCeiling
+  callerDestination?: ExecutionDestinationScope
+  callerSharedAudience?: boolean
   callerScopeEvidence?: import('@use-brian/agent-runtime/security/context-scope.js').ScopeEvidence
   callerWorkspaceDelegation?: WorkspaceMcpDelegation
   calleeAssistantId: string
@@ -413,12 +421,7 @@ export type CalleeQueryParams = {
    * to this channel and waits in-process (5-min timeout). Absent → ordinary
    * A2A; confirmations are stripped (the approval was already granted).
    */
-  deliverTarget?: {
-    channelType: 'web' | 'telegram' | 'slack' | 'whatsapp' | 'msteams' | 'custom' | 'feishu'
-    channelId: string
-    channelIntegrationId?: string
-    threadRef?: string
-  }
+  deliverTarget?: ConsultRequest['deliver']
   /**
    * Page anchor — a concrete `saved_views` id resolved by the workflow
    * executor from the step's `page` binding. When set, the callee runs
@@ -486,6 +489,7 @@ export type CalleeQueryParams = {
   onQuestion?: (question: import('@use-brian/agent-runtime/tools/base/ask-question.js').AssistantQuestion) => void
   /** In-process only: returns internal high-water evidence to the caller. */
   onScopeEvidence?: (evidence: import('@use-brian/agent-runtime/security/context-scope.js').ScopeEvidence) => void
+  onDeliveryDestination?: (target: NonNullable<ConsultResponse['deliveryDestination']>) => void
   /**
    * In-process live observability for a goal-owned workflow run. The boot
    * composition only supplies it after resolving `workflowRunId` back to a
@@ -520,8 +524,8 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
     return sqlScope.run(() => executeCalleeQueryInScope(sqlScope, params))
   }
   async function executeCalleeQueryInScope(sqlScope: TurnSqlScope, params: CalleeQueryParams, inheritedEvidence?: import('@use-brian/agent-runtime/security/context-scope.js').ScopeEvidence, workspaceConsent?: WorkspaceMcpConsent, workspaceParent?: WorkspaceMcpDelegation): Promise<string> {
-    const { onDecisionApplication, onQuestion, onScopeEvidence, onActivity, ...request } = params
-    params = { ...structuredClone(request), onDecisionApplication, onQuestion, onScopeEvidence, onActivity }
+    const { onDecisionApplication, onQuestion, onScopeEvidence, onDeliveryDestination, onActivity, ...request } = params
+    params = { ...structuredClone(request), onDecisionApplication, onQuestion, onScopeEvidence, onDeliveryDestination, onActivity }
     if (params.callerWorkspaceDelegation) {
       const { callerWorkspaceDelegation: parent, ...child } = params
       if (parent.userId !== params.callerUserId || parent.assistantId !== params.callerAssistantId
@@ -600,7 +604,9 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       // The intersection preserves the first Department grant's assistant ID.
       // Bind the SQL recheck to the verified receiver, while retaining the
       // caller's ceiling as an upper bound and its separate live lease.
-      const receiverStarting = intersectAccessCeilings(receiverLive, starting)
+      const receiverCeiling = intersectAccessCeilings(receiverLive, starting)
+      const receiverStarting = params.callerDestination
+        ? boundExecutionCeilingToDestination(receiverCeiling, params.callerDestination) : receiverCeiling
       const validateReceiverEvidence = (evidence: NonNullable<CalleeQueryParams['callerScopeEvidence']>, ceiling: typeof receiverStarting) => {
         if (!receiver.workspaceId || !evidence.sources?.some(isConversationEvidenceRoot)) {
           return validateCallerScopeEvidence(evidence, ceiling)
@@ -665,7 +671,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       }
       if (
         params.sessionKey
-        || params.deliverTarget
+        || (params.deliverTarget && !params.deliverTarget.replyToTrigger)
         || params.pageAnchorId
         || params.skills?.length
         || params.enforcedSkills?.length
@@ -711,36 +717,59 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
           }
         : undefined,
     })
+    let destination = params.callerDestination
+    let destinationCurrent: (() => Promise<boolean>) | undefined
+    let deliveryDestination: ConsultResponse['deliveryDestination']
+    let sharedAudience = !!params.callerSharedAudience || !!currentAgentAccess()?.sharedAudience
 
     // Refuse an incompatible unattended destination before creating a
     // session or spending a model token. The final workflow delivery repeats
     // this check with the full post-tool high-water evidence.
-    if (params.deliverTarget && calleeAssistant.workspaceId) {
-      const destination = await authorizeAudience({
+    if (params.deliverTarget && calleeAssistant.workspaceId && params.deliverTarget.channelType !== 'web') {
+      const publicationAuthority = options.authorizeWorkflowPublication
+        ?? createWorkflowPublicationAuthorizer({ integrationStore: options.integrationStore })
+      const triggerReply = params.deliverTarget.replyToTrigger
+      const deliveryUserId = externalClient && triggerReply ? params.callerUserId : calleeActorUserId
+      if (!deliveryUserId || triggerReply && (params.callerChannelType !== 'workflow' || !params.workflowRunId || !params.workflowStepId))
+        throw new AuthorityChangedError()
+      const deliveryInput = {
         workspaceId: calleeAssistant.workspaceId,
         assistantId: calleeAssistant.id,
-        userId: calleeActorUserId,
+        userId: deliveryUserId,
         channelType: params.deliverTarget.channelType,
         channelId: params.deliverTarget.channelId,
         channelIntegrationId: params.deliverTarget.channelIntegrationId,
+        recipientType: triggerReply?.recipientType,
         scopeEvidence: inheritedEvidence ?? params.callerScopeEvidence ?? {},
-      })
-      const publication = !destination.allowed && params.callerChannelType === 'workflow'
+      }
+      const channelId = await resolveWorkflowDeliveryChannelId(deliveryInput, !!triggerReply)
+      const exact = channelId ? { ...deliveryInput, channelId,
+        sessionChannelId: workflowDeliverySessionChannelId(deliveryInput.channelType, channelId, params.deliverTarget.threadRef) } : undefined
+      const decision = exact ? await authorizeAudience(exact) : null
+      const publicationInput = exact && !decision?.allowed && !triggerReply && params.callerChannelType === 'workflow'
         && params.workflowRunId && params.workflowStepId && !externalClient
-        ? await (options.authorizeWorkflowPublication ?? createWorkflowPublicationAuthorizer({ integrationStore: options.integrationStore }))({
-            workspaceId: calleeAssistant.workspaceId, assistantId: calleeAssistant.id, userId: calleeActorUserId,
-            channelType: params.deliverTarget.channelType, channelId: params.deliverTarget.channelId,
-            channelIntegrationId: params.deliverTarget.channelIntegrationId,
-            scopeEvidence: inheritedEvidence ?? params.callerScopeEvidence ?? {},
-            publication: { runId: params.workflowRunId, stepId: params.workflowStepId },
-          }) : null
-      if (!destination.allowed && !publication?.allowed) {
+        ? { ...exact, publication: { runId: params.workflowRunId, stepId: params.workflowStepId } } : null
+      const publication = publicationInput ? await publicationAuthority(publicationInput) : null
+      const verified = decision?.allowed || publication?.allowed
+        ? await (options.resolveDeliveryDestination ?? resolveWorkflowDeliveryDestination)(deliveryInput, options.integrationStore,
+          { replyToTrigger: triggerReply, threadRef: params.deliverTarget.threadRef }) : null
+      if (!verified || verified.channelId !== channelId) {
         throw Object.assign(
           new Error('The destination audience cannot receive this scoped output.'),
           { reason: 'delivery_audience_unverified', retrySafe: false },
         )
       }
+      destination = destination ? intersectExecutionDestinations(destination, verified.scope) : verified.scope
+      deliveryDestination = { channelId: verified.channelId, binding: verified.binding }
+      sharedAudience ||= verified.sharedAudience && !publication?.allowed
+      destinationCurrent = async () => {
+        if (!await verified.isCurrent()) return false
+        if (!publicationInput || !publication?.allowed) return true
+        const current = await publicationAuthority(publicationInput)
+        return current.allowed && current.approvalId === publication.approvalId
+      }
     }
+    if (destination) turnScope = boundTurnScopeToDestination(turnScope, destination)
 
     const callerAssistant = await findAssistantById(params.callerAssistantId)
     const callerName = callerAssistant?.name ?? 'Unknown assistant'
@@ -763,11 +792,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       // the acting human account's teamspace memberships (teamspaces.md →
       // "Agent access"; the 2026-08-07 anchor incident).
       const anchoredPage = await runWithAgentAccess(
-        {
-          clearance: turnScope.access.clearance,
-          compartments: turnScope.effectiveCompartments,
-          mutationCompartments: turnScope.access.mutationCompartments,
-        },
+        { ...pinAccessCeiling(turnScope.access), sharedAudience },
         () => options.savedViewStore!.getById(calleeActorUserId, params.pageAnchorId!),
       )
       if (!anchoredPage) {
@@ -864,12 +889,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       session,
     })
 
-    const deferredConfirmations = params.deliverTarget != null
-    const scopeAccumulator = new ContextScopeAccumulator({
-      compartments: turnScope.writeCompartments,
-      projectIds: turnScope.writeProjectIds,
-    })
-    scopeAccumulator.note(inheritedEvidence)
+    const deferredConfirmations = params.deliverTarget != null && !params.deliverTarget.replyToTrigger
     const abortController = new AbortController()
     // The delegated turn's own invocation is the source a browser task (or
     // any other source-bound child) is pinned to. Without it the task has no
@@ -905,7 +925,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       },
       snapshotSource: () => ({ version: 1 as const, kind: 'invocation' as const, invocationId: ambientInvocationId }),
     }
-    const { executionContext } = await resolveExecutionContextSystem({
+    const resolvedExecution = await resolveExecutionContextSystem({
       userId: calleeActorUserId,
       assistant: calleeAssistant,
       workspaceId: calleeAssistant.workspaceId,
@@ -943,6 +963,9 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
         ...(externalClient ? { credentialOwnerUserId: calleeOwnerUserId } : {}),
       },
       sessionAuthority: session,
+      destination,
+      destinationCurrent,
+      sharedAudience,
       credentialCurrent: externalClient ? async () => {
         const key = await options.apiKeyStore!.getByIdSystem(externalClient!.key.id)
         return !!key && key.status === 'active' && key.assistantId === externalClient!.key.assistantId
@@ -956,6 +979,13 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
         return ambientAuthority
       },
     })
+    const { executionContext } = resolvedExecution
+    turnScope = resolvedExecution.turnScope
+    const scopeAccumulator = new ContextScopeAccumulator({
+      compartments: turnScope.writeCompartments,
+      projectIds: turnScope.writeProjectIds,
+    })
+    scopeAccumulator.note(inheritedEvidence)
     if (workspaceParent) bindWorkspaceCredentialDelegation(executionContext,workspaceParent)
 
 
@@ -1047,12 +1077,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       if (anchoredPage?.state === 'draft') {
         try {
           await assertOperationCurrent()
-          await runWithAgentAccess({
-            clearance: turnScope.access.clearance,
-            compartments: turnScope.effectiveCompartments,
-            mutationCompartments: turnScope.access.mutationCompartments,
-            projectIds: turnScope.effectiveProjectIds,
-          }, () =>
+          await runWithAgentAccess(executionContext.security.access, () =>
             options.savedViewStore!.setAutoPruneAt(
               calleeActorUserId,
               params.pageAnchorId!,
@@ -1086,6 +1111,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       let searchableSources: string[] = []
       /** Pinned custom/CLI names retained behind the restricted MCP gateway. */
       let restrictedSearchToolNames: string[] = []
+      let admittedConnectorIds: ReadonlySet<string> = new Set()
 
       if (!limitedPublicResearch && options.connectorStore && options.mcpSettingsStore) {
         try {
@@ -1100,6 +1126,8 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
             userId: connectorUserId,
             assistantId: params.calleeAssistantId,
             tools: calleeTools,
+            executionContext,
+            scopeAccumulator,
             // A PINNED allow-list must be able to name a built-in connector tool.
             // By default the folded surface removes every built-in (github*, gmail*,
             // notion*, …) from the map and folds it behind `mcp_search`/`mcp_call`
@@ -1158,6 +1186,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
           unavailableCapabilities = mcpInjection.unavailable
           searchableSources = mcpInjection.searchableSources
           restrictedSearchToolNames = mcpInjection.restrictedSearchToolNames ?? []
+          admittedConnectorIds = mcpInjection.admittedConnectorIds ?? admittedConnectorIds
         } catch (err) {
           console.error('[inter-assistant] MCP injection failed for callee:', err)
           // MCP failure is non-fatal; continue with base + capability-filtered tools.
@@ -1607,9 +1636,12 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
           const { injectSkills } = await import('../routes/route-helpers.js')
           const { promptFragment, enforcedPromptFragment } = await injectSkills({
             skillStore: options.skillStore,
+            executionContext,
+            scopeAccumulator,
+            availableConnectorIds: calleeAssistant.workspaceId ? admittedConnectorIds : undefined,
             connectorUserId: skillConnectorUserId,
             assistantId: params.calleeAssistantId,
-            assistantClearance: calleeAssistant.clearance,
+            assistantClearance: executionContext.security.access.clearance,
             tools: finalTools,
             connectorStore: options.connectorStore,
             unavailableCapabilities: [],
@@ -1692,7 +1724,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
             ...(params.decisionContext.applicability.key ? {operationKey:params.decisionContext.applicability.key} : {}),
           } : {}),
         },
-        clientSelfMemory: externalClient?.clientSelfMemory,
+        clientSelfMemory: executionContext.security.access.clientSelfMemory,
       }
       const [soulContext, identityMemories, rankedIndex] = await Promise.all([
         (options.memoryStore.getSoulContext?.(calleeCtx, 'Use Brian') ?? Promise.resolve({ content: null, evidence: {} })),
@@ -1903,15 +1935,12 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
 
       let decisionPlaybookBlock = ''
       if (params.decisionContext) {
-        let scopedActorUserId: string | null = null
-        if (!params.decisionContext.externalPrincipal && params.decisionContext.actorUserId) {
+        const actorUserId = executionContext.security.access.userId
+        let hasMemberGuidance = false
+        if (!params.decisionContext.externalPrincipal && params.decisionContext.actorUserId === actorUserId) {
           try {
-            const access = await resolveAssistantAccess(
-              params.decisionContext.actorUserId,
-              calleeAssistant.id,
-            )
-            if (access) scopedActorUserId = params.decisionContext.actorUserId
-            else console.error('[inter-assistant] decision playbook actor is not a callee member')
+            hasMemberGuidance = !!await resolveAssistantAccess(actorUserId, calleeAssistant.id)
+            if (!hasMemberGuidance) console.error('[inter-assistant] decision playbook actor is not a callee member')
           } catch (err) {
             console.error('[inter-assistant] decision playbook actor resolution failed:', err)
           }
@@ -1919,8 +1948,9 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
         const playbook = await loadDecisionPlaybookContext({
           workspaceId: calleeAssistant.workspaceId ?? null,
           assistantId: calleeAssistant.id,
-          actorUserId: scopedActorUserId ?? params.decisionContext.actorUserId,
-          externalPrincipal: params.decisionContext.externalPrincipal || scopedActorUserId === null,
+          actorUserId,
+          externalPrincipal: !hasMemberGuidance,
+          invocation: { execution: executionContext, accumulator: scopeAccumulator },
           operationKind: 'workflow_assistant_call',
           operationId: params.decisionContext.operationId,
           applicability: params.decisionContext.applicability,
@@ -2083,7 +2113,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       if (isResearchFanout) {
         try {
           await assertOperationCurrent()
-          const pre = await runPreflight({
+          const pre = await runTurnPreflight({
             provider: preflightLlmRuntime?.provider ?? options.provider,
             model: preflightLlmRuntime?.selector ?? model,
             message: params.question,
@@ -2109,6 +2139,8 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
             } : undefined,
             context: {
               ...executionToolContext(executionContext, { appId: 'Use Brian' }),
+              executionContext,
+              scopeAccumulator,
               userId: calleeActorUserId,
               assistantId: params.calleeAssistantId,
               sessionId: session.id,
@@ -2164,6 +2196,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
               .catch((err) => console.error('[inter-assistant] splitter usage tracking failed:', err))
           }
         } catch (err) {
+          if (isAuthorityChangedError(err)) throw err
           console.error('[inter-assistant] research fan-out failed; continuing with in-loop tools:', err)
         }
       }
@@ -2178,6 +2211,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       let synthesisHandled = false
       let synthesisOutput: string | undefined
       if (isBlueprintResearch && researchContext && options.researchSynthesize) {
+        const invocation = executionContext.security.destination ? { execution: executionContext, accumulator: scopeAccumulator } : undefined
         try {
           const result = await ambientAuthority.execute(() => options.researchSynthesize!({
             blueprintSlug: params.blueprintId!,
@@ -2186,11 +2220,12 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
             workspaceId: calleeAssistant.workspaceId!,
             userId: calleeActorUserId,
             assistantId: params.calleeAssistantId,
-            sensitivity: calleeAssistant.clearance ?? 'internal',
-            compartments: turnScope.writeCompartments,
-            projectIds: turnScope.writeProjectIds,
+            sensitivity: invocation ? scopeAccumulator.sensitivity : calleeAssistant.clearance ?? 'internal',
+            compartments: invocation ? scopeAccumulator.compartments : turnScope.writeCompartments,
+            projectIds: invocation ? scopeAccumulator.projectIds : turnScope.writeProjectIds,
             compartmentGrant: turnScope.effectiveCompartments,
             projectGrant: turnScope.effectiveProjectIds,
+            invocation,
             // The RUN id when available — blueprint records stamp it as
             // source_id, which `{{lastRun.output.*}}` joins on next run.
             sourceRef:
@@ -2199,10 +2234,14 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
           }))
           if (result) {
             synthesisHandled = true
-            // The page IS the deliverable; the step's text output is a short receipt.
-            synthesisOutput = 'Filled the blueprint into the anchored page from the gathered research.'
+            synthesisOutput = result.pageId
+              ? 'Filled the blueprint into the anchored page from the gathered research.'
+              : 'Saved the research in the blueprint record. The Page could not receive the findings.'
+          } else if (invocation) {
+            throw Object.assign(new Error('The research blueprint is unavailable.'), { reason: 'research_blueprint_unavailable' })
           }
         } catch (err) {
+          if (invocation || isAuthorityChangedError(err)) throw err
           console.error(
             '[inter-assistant] blueprint research synthesis failed; falling back to authoring:',
             err,
@@ -2594,6 +2633,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
       await assertOperationCurrent()
       if (surfacedQuestion) params.onQuestion?.(surfacedQuestion)
       params.onScopeEvidence?.(scopeAccumulator.evidence)
+      if (deliveryDestination) params.onDeliveryDestination?.(deliveryDestination)
       completed = true
       return finalText
     } catch (err) {

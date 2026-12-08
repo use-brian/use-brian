@@ -1,4 +1,5 @@
 import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { runWithAgentAccess } from '../db/client.js'
 import type { IncomingMessage } from '@use-brian/channels'
 import type { ChannelPipelineParams } from './channel-pipeline.js'
@@ -7,6 +8,7 @@ import { createChannelQuestionStore, type ChannelQuestionStore } from '../workfl
 import { getWorkspaceRoleSystem } from '../db/workspace-store.js'
 import { resolveExecutionContextSystem } from '../context-scope/execution-context.js'
 import { buildWorkflowToolRegistry } from '../workflow/mcp-bridge.js'
+import { resolveWorkflowDeliveryDestination } from '../workflow/channel-delivery.js'
 import { createDeferredConfirmationStore, type DeferredConfirmationStore } from '../db/deferred-confirmation-store.js'
 import { maybeHandleChannelDeferredConfirmation } from './channel-deferred-confirmations.js'
 import { maybeHandleChannelWorkflowReply } from './channel-workflow-replies.js'
@@ -22,7 +24,7 @@ export type ChannelWorkflowContextParams = Pick<ChannelPipelineParams,
   'userId' | 'assistant' | 'isIdentified' | 'externalGuest' | 'connectorAuthority'
   | 'channelType' | 'channelId' | 'messageText' | 'connectorStore' | 'mcpSettingsStore'
   | 'assistantConnectorStore' | 'connectorGrantStore' | 'connectorInstanceStore'
-  | 'workspaceToolPolicyStore' | 'sessionChannelId' | 'replyToMessageId' | 'replyRaw' | 'incomingChannelMessageId'> & Partial<Pick<ChannelPipelineParams, 'abortController'>> & {
+  | 'workspaceToolPolicyStore' | 'sessionChannelId' | 'replyToMessageId' | 'replyRaw' | 'incomingChannelMessageId'> & Partial<Pick<ChannelPipelineParams, 'abortController' | 'channelIntegrationStore'>> & {
   /** Verified integration UUID from route authentication, never webhook text. */
   integrationId?: string
   incoming?: Pick<IncomingMessage, 'text' | 'messageId' | 'replyToMessageId' | 'raw'> & Partial<Pick<IncomingMessage, 'userId'>>
@@ -110,32 +112,42 @@ export async function maybeHandleChannelWorkflowContext(params: ChannelWorkflowC
     authorized, abortSignal,
     loadResponseContext: async (binding) => {
       const { connectorStore, mcpSettingsStore } = params
-      if (!connectorStore || !mcpSettingsStore || params.connectorAuthority === 'disabled') {
+      if (!connectorStore || !mcpSettingsStore || params.connectorAuthority === 'disabled'
+        || binding.integrationId !== params.integrationId || binding.channelId !== params.channelId
+        || binding.workspaceId !== workspaceId || binding.assistantId !== params.assistant.id || binding.userId !== params.userId) {
         throw new Error('Response action service unavailable')
       }
       // Always sender scope, even if conversational connectorAuthority is assistant.
       abortSignal?.throwIfAborted()
+      if (!await authorized()) throw new Error('Response action service unavailable')
+      const destination = await resolveWorkflowDeliveryDestination({
+        workspaceId, assistantId: binding.assistantId, userId: binding.userId,
+        channelType: params.channelType, channelId: binding.channelId, channelIntegrationId: binding.integrationId,
+      }, params.channelIntegrationStore, { existingOnly: true })
+      if (!destination || destination.channelId !== binding.channelId) throw new Error('Response action destination unavailable')
       const { turnScope: scope, executionContext } = await resolveExecutionContextSystem({ userId: params.userId, assistant: { ...params.assistant,
         compartments: params.assistant.compartments === undefined ? [] : params.assistant.compartments,
       }, workspaceId,
         identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: params.userId, authenticationKind: 'verified_channel' } },
         ownership: { kind: 'workspace', workspaceId },
+        sharedAudience: destination.sharedAudience, destination: destination.scope, destinationCurrent: destination.isCurrent,
         // Synthetic correlation ID only: no conversational session is created.
         lifecycle: { sessionId: `question:${binding.token}`, channelType: params.channelType,
-          channelId: binding.channelId, abortSignal: abortSignal ?? new AbortController().signal },
+          channelId: binding.channelId, sessionPersisted: false, abortSignal: abortSignal ?? new AbortController().signal },
       })
-      const tools = await runWithAgentAccess(executionContext.security.ceiling, () =>
+      const scopeAccumulator = new ContextScopeAccumulator(executionContext.security.provenance)
+      const tools = await runWithAgentAccess(executionContext.security.access, () =>
         executionContext.security.authority.execute(async () => {
           executionContext.lifecycle.abortSignal.throwIfAborted()
           return buildWorkflowToolRegistry({
             firstParty: new Map(), connectorStore, settingsStore: mcpSettingsStore,
             assistantConnectorStore: params.assistantConnectorStore, connectorGrantStore: params.connectorGrantStore,
             connectorInstanceStore: params.connectorInstanceStore, workspaceToolPolicyStore: params.workspaceToolPolicyStore,
-          }, { workspaceId, assistantId: params.assistant.id, userId: params.userId, turnScope: scope })
+          }, { workspaceId, assistantId: params.assistant.id, userId: params.userId, turnScope: scope, executionContext, scopeAccumulator })
         }))
       return { tools, context: {
         ...executionToolContext(executionContext, { appId: 'Use Brian' }),
-        activeGroupId: scope.activeGroupId, activeProjectId: scope.activeProjectId,
+        activeGroupId: scope.activeGroupId, activeProjectId: scope.activeProjectId, scopeAccumulator,
       } }
     },
   })

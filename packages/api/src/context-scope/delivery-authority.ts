@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg'
+import { createHash } from 'node:crypto'
 import { withRLSTransaction, type query } from '../db/client.js'
 import { runWithVerifiedReceiverAccess } from '../db/agent-access-context.js'
 /** Current destination-audience authorization for restricted output. [COMP:api/delivery-authority] */
@@ -107,6 +108,8 @@ export type DeliveryAudienceEnvelopeDecision =
       inputCeiling?: AccessCeiling
       /** Latest applicable approval, in milliseconds since the epoch. */
       inputApprovedAt?: number
+      /** Fingerprint of the applicable approved bindings, for in-flight rechecks. */
+      bindingRevision?: string
       source: 'member' | 'binding' | 'public'
     }
   | Denial
@@ -188,6 +191,8 @@ type Dependencies = {
   validateEvidence?: typeof validateAudienceScopeEvidence
   /** The workflow sender must confirm the live Telegram identity for scoped DMs. */
   verifyTelegramWorkflowRecipient?: (input: DeliveryAudienceInput) => Promise<boolean>
+  /** A workflow-created record cannot establish that its user owns a provider address. */
+  verifyStoredWorkflowRecipient?: (input: DeliveryAudienceInput, session: Session) => Promise<boolean>
   isWechatRecipientCurrent?: typeof isWechatRecipientCurrentSystem
 }
 
@@ -324,6 +329,7 @@ function resolvedDependencies(dependencies: Dependencies) {
     getWorkspaceRole: dependencies.getWorkspaceRole ?? getWorkspaceRoleSystem,
     resolveLiveAccess: dependencies.resolveLiveAccess ?? resolveLiveAccessCeilingSystem,
     validateEvidence: dependencies.validateEvidence ?? validateAudienceScopeEvidence,
+    verifyStoredWorkflowRecipient: dependencies.verifyStoredWorkflowRecipient,
     isWechatRecipientCurrent: dependencies.isWechatRecipientCurrent ?? isWechatRecipientCurrentSystem,
     integrationStore: dependencies.integrationStore,
   }
@@ -367,6 +373,22 @@ async function resolveEnvelope(
   }
 
   const inferredType = input.recipientType ?? externalAudienceType(input.channelType, input.channelId)
+  const loadBindings = async () => {
+    const integration = await integrationForTarget(input, deps.integrationStore)
+    const addressedGroup = inferredType==='group' && input.sessionChannelId
+      && providerChannelIdFromSession(input.channelType,input.sessionChannelId)===input.channelId
+      ? input.sessionChannelId : input.channelId
+    const parent = parseTopicChannelId(providerChannelIdFromSession(input.channelType,addressedGroup)).chatId
+    const candidates = integration && inferredType === 'group' && deps.integrationStore?.getGroupAudienceBindingsSystem
+      ? await deps.integrationStore.getGroupAudienceBindingsSystem(input.workspaceId, input.channelType, addressedGroup, input)
+      : integration?.config?.deliveryAudienceBindings
+    return candidates?.filter(candidate => candidate.version === 1
+      && (candidate.channelId === addressedGroup || candidate.channelId === parent)) ?? []
+  }
+  // An explicit workflow approval remains the authority as the first output
+  // creates its record. A new row cannot replace the approved recipient.
+  const workflowBindings = deps.verifyStoredWorkflowRecipient && inferredType === 'individual' ? await loadBindings() : undefined
+  if (workflowBindings?.length) return resolveApprovedBindings(input, deps, workflowBindings)
   if (inferredType === 'individual' && input.recipientType !== 'group') {
     const personalSession = await deps.findChannelSession({
       assistantId: input.assistantId,
@@ -375,25 +397,14 @@ async function resolveEnvelope(
       channelId: input.sessionChannelId ?? input.channelId,
     })
     if (personalSession && (!personalSession.workspaceId || personalSession.workspaceId === input.workspaceId)
-      && policyFor(personalSession).deliveryCeiling.ceiling === 'owner') {
+      && policyFor(personalSession).deliveryCeiling.ceiling === 'owner'
+      && (!deps.verifyStoredWorkflowRecipient || await deps.verifyStoredWorkflowRecipient(input, personalSession))) {
       const member = await memberCeiling(input.workspaceId, input.assistantId, input.userId, deps, input.recipientMode, personalSession)
       if (member.ceiling) return { allowed: true, ceiling: member.ceiling, source: 'member' }
     }
   }
 
-  const integration = await integrationForTarget(input, deps.integrationStore)
-  const addressedGroup = inferredType==='group' && input.sessionChannelId
-    && providerChannelIdFromSession(input.channelType,input.sessionChannelId)===input.channelId
-    ? input.sessionChannelId : input.channelId
-  const parent = parseTopicChannelId(providerChannelIdFromSession(input.channelType,addressedGroup)).chatId
-  const candidates = integration && inferredType === 'group' && deps.integrationStore?.getGroupAudienceBindingsSystem
-    ? await deps.integrationStore.getGroupAudienceBindingsSystem(input.workspaceId, input.channelType, addressedGroup, input)
-    : integration?.config?.deliveryAudienceBindings
-  const bindings = candidates?.filter((candidate) =>
-    candidate.version === 1
-    && (candidate.channelId === addressedGroup || candidate.channelId === parent),
-  ) ?? []
-  return resolveApprovedBindings(input, deps, bindings)
+  return resolveApprovedBindings(input, deps, workflowBindings ?? await loadBindings())
 }
 
 /** Shared with room admission: never derive the group audience from a bot. */
@@ -474,6 +485,10 @@ async function resolveApprovedBindings(input: DeliveryAudienceInput, deps: Retur
     ceiling = ceiling ? intersectAccessCeilings(ceiling, candidate) : candidate
   }
   if (!ceiling) return envelopeDenied(undefined, 'no_binding_ceiling')
+  const revisions = bindings.map(binding => JSON.stringify([binding.version, binding.channelId, binding.audienceType,
+    binding.clearance, binding.inputClearance, [...binding.compartments].sort(), [...binding.projectIds].sort(),
+    binding.companyWide ?? false, binding.recipientUserId, binding.expiresAt, binding.approvedByUserId, binding.approvedAt])).sort()
+  const bindingRevision = createHash('sha256').update(JSON.stringify(revisions)).digest('hex')
   if (inferredType === 'group' && !ceiling.userId) {
     // Every bot sees the same provider message. A lower input tier on one
     // approval cannot relax the sensitivity required by another approval.
@@ -493,9 +508,9 @@ async function resolveApprovedBindings(input: DeliveryAudienceInput, deps: Retur
       inputScope = { inputCeiling: { ...ceiling, clearance: 'internal' as const }, inputApprovedAt }
     }
     const speaker = await groupSpeakerCeiling(input, ceiling, deps)
-    return { allowed: true, ceiling: speaker ?? ceiling, ...inputScope, source: 'binding' }
+    return { allowed: true, ceiling: speaker ?? ceiling, ...inputScope, source: 'binding', bindingRevision }
   }
-  return { allowed: true, ceiling, source: 'binding' }
+  return { allowed: true, ceiling, source: 'binding', bindingRevision }
 }
 
 /**

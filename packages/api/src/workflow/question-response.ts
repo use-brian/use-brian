@@ -15,7 +15,7 @@ export async function dispatchQuestionResponse(
 ): Promise<string> {
   const operation = () => dispatchScopedQuestionResponse(binding, answer, tools, context, claim)
   return context.executionContext
-    ? runWithAgentAccess(context.executionContext.security.ceiling, operation)
+    ? runWithAgentAccess(context.executionContext.security.access, operation)
     : operation()
 }
 

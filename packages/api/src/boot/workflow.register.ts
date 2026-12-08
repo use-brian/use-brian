@@ -72,6 +72,7 @@ import { reviewOnCreate, configureApprovalReviewConsumers } from '../approval-re
 import { consumeDelegatedReceipt } from '../approval-review/consumption.js'
 import { createApprovalDeliveryDispatcher } from '../workflow/approval-deliveries.js'
 import { createWorkflowChannelDelivery } from '../workflow/channel-delivery.js'
+import { createWorkflowToolDeliveryAuthority } from '../workflow/tool-delivery-authority.js'
 import { createWorkflowDependencyPreflight } from '../workflow/dependency-preflight.js'
 import { createDeliveryTargetResolver } from '../scheduling/delivery-target.js'
 import { createGoalBriefBoundary } from '../briefs/context.js'
@@ -181,7 +182,7 @@ export function registerWorkflow(scope: WorkflowScope) {
     sendPage: sendPagePort,
     resolveVerifiedClientEmail: ({ apiKeyId, assistantId, email }) =>
       linkedIdentityStore.findUniqueVerifiedApiClientByEmail({ apiKeyId, assistantId, email }),
-    buildToolRegistry: async ({ workspaceId, assistantId, userId, turnScope, workspaceDelegation }) => {
+    buildToolRegistry: async ({ workspaceId, assistantId, userId, turnScope, workspaceDelegation, executionContext, scopeAccumulator }) => {
       const parent = workspaceDelegation ? await restoreWorkspaceMcpDelegation(workspaceDelegation,capabilityStore) : undefined
       return buildWorkflowToolRegistry(
       {
@@ -203,7 +204,7 @@ export function registerWorkflow(scope: WorkflowScope) {
         filesApi: late.filesApi ?? undefined,
         engineHooks: ports.engineHooks,
       },
-      { workspaceId, assistantId, userId, turnScope, workspaceConsent: parent?.consent },
+      { workspaceId, assistantId, userId, turnScope, executionContext, scopeAccumulator, workspaceConsent: parent?.consent },
     )
     },
     pauseRunForWait: params => pauseWorkflowRunForWait(params,{jobStore,runStore:workflowRunStore,resolvePrimary:resolvePrimaryAssistantForWorkspace}),
@@ -238,6 +239,7 @@ export function registerWorkflow(scope: WorkflowScope) {
         details,
       })
     },
+    prepareToolDelivery: createWorkflowToolDeliveryAuthority(integrationStore ?? undefined),
     deliverToChannel: createWorkflowChannelDelivery({
       questionStore: channelQuestionStore,
       integrationStore: integrationStore ?? undefined,

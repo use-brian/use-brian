@@ -5,8 +5,8 @@
  *
  * Every case runs on one pooled app connection (`PG_POOL_MAX=1`) in two states
  * of the same backend: fresh (the setting was never set, so the default-true
- * form read it as true) and after the product's own `readAdmissionPolicy`
- * committed a transaction-local elevation (the setting then reads `''`). A
+ * form read it as true) and after a fixture transaction-local elevation
+ * commits (the setting then reads `''`). A
  * non-member is refused and a current member is admitted in both states, so
  * the outcome no longer depends on which pooled connection a request reaches.
  *
@@ -16,15 +16,17 @@
  */
 import { randomUUID } from 'node:crypto'
 import { afterAll, describe, expect, it, vi } from 'vitest'
+import type { PoolClient } from 'pg'
 
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 await assertLocalFixture()
 process.env.PG_POOL_MAX = '1'
 const { getAppPool, getPool } = await import('../client.js')
-const { readAdmissionPolicy } = await import('../../workspace-access/admission-policy-read.js')
 const { createRealtimeThreadTargetStore } = await import('../realtime-thread-target-store.js')
 const { createBrandStore } = await import('../brand-store.js')
 const { resolveBrandContext } = await import('../../brand/prompt-context.js')
+const { createExecutionContext } = await import('@use-brian/agent-runtime/security/execution-context.js')
+const { ContextScopeAccumulator } = await import('@use-brian/agent-runtime/security/context-scope.js')
 const { createDbSkillStore } = await import('../skill-store.js')
 const { boundScopeSource } = await import('@use-brian/agent-runtime/security/source-evidence.js')
 const { createDbCrmEmailDraftStore, CrmEmailDraftAnchorConflictError } = await import('../crm-email-drafts.js')
@@ -40,14 +42,29 @@ const STATES: readonly State[] = ['fresh', 'elevated']
 const appPid = async () => (await app.query('SELECT pg_backend_pid() AS pid')).rows[0].pid as number
 const sessionBypass = async () => (await app.query("SELECT current_setting('app.system_bypass',true) AS v")).rows[0].v as string | null
 
+/** Admission policy no longer uses the setting. Reproduce the old pool state on
+ * the fixture connection without making an application reader elevate again. */
+async function commitLocalBypass(client: PoolClient): Promise<void> {
+  await client.query('BEGIN')
+  try {
+    const set = await client.query<{ value: string }>("SELECT set_config('app.system_bypass','true',true) AS value")
+    expect(set.rows[0].value).toBe('true')
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK')
+    throw error
+  }
+  expect((await client.query("SELECT current_setting('app.system_bypass',true) AS v")).rows[0].v).toBe('')
+}
+
 /** Put the single pooled app connection into `state` and prove which state it is in. */
-async function enter(state: State, workspaceId: string): Promise<number> {
+async function enter(state: State): Promise<number> {
   if (state === 'fresh') {
     const c = await app.connect(); await c.query('SELECT 1'); c.release(true)
     expect(await sessionBypass()).toBeNull()
   } else {
     const c = await app.connect()
-    try { await c.query('BEGIN'); await readAdmissionPolicy(c, workspaceId); await c.query('COMMIT') } finally { c.release() }
+    try { await commitLocalBypass(c) } finally { c.release() }
     expect(await sessionBypass()).toBe('')
   }
   return appPid()
@@ -75,7 +92,7 @@ describe('[COMP:api/realtime-thread-target-store] membership predicate on set, l
       conversationRef: 'C-fixture', threadRef, taskIds: [], contextText: 'Fictional context', expiresAt, createdByUserId: userId })
     const pids = new Set<number>()
     for (const state of STATES) {
-      pids.add(await enter(state, f.workspaceId))
+      pids.add(await enter(state))
       expect(await store.list(f.outsider, { workspaceId: f.workspaceId, assistantId: f.assistantId, includeExpired: true }), state).toEqual([])
       expect(await store.remove(f.outsider, { id: seeded, workspaceId: f.workspaceId, assistantId: f.assistantId }), state).toBe(false)
       await expect(store.set(f.outsider, input(f.outsider, `T-outsider-${state}`)), state).rejects.toThrow(/not a current member/)
@@ -92,7 +109,7 @@ describe('[COMP:api/realtime-thread-target-store] membership predicate on set, l
   })
 })
 
-describe('[COMP:brand/store] membership predicate on get and saveDraft, including the public-turn owner principal', () => {
+describe('[COMP:brand/store] membership predicate on get and saveDraft', () => {
   it('returns no brand to a non-member and the brand to the member on a fresh and an elevated connection', async () => {
     const f = await workspaceFixture(), store = createBrandStore()
     const created = await store.create(f.owner, f.workspaceId, { slug: 'fictional-brand', name: 'Fictional Brand' })
@@ -100,24 +117,50 @@ describe('[COMP:brand/store] membership predicate on get and saveDraft, includin
     const draftOf = async () => (await pool.query('SELECT draft FROM workspace_brands WHERE id=$1', [created.id])).rows[0].draft
     const pids = new Set<number>()
     for (const state of STATES) {
-      pids.add(await enter(state, f.workspaceId))
+      pids.add(await enter(state))
       expect(await store.get(f.outsider, f.workspaceId), state).toBeNull()
       expect(await store.get(f.outsider, f.workspaceId, { id: created.id }), state).toBeNull()
       const before = await draftOf()
       expect(await store.saveDraft(f.outsider, f.workspaceId, created.id, created.draft!), state).toBeNull()
       expect(await draftOf(), state).toEqual(before)
-      // routes/public-turn.ts binds workspaces.owner_user_id through resolveBrandContext.
       expect(await resolveBrandContext({ userId: f.outsider, workspaceId: f.workspaceId, hasCapability: true, logLabel: 'fixture' }), state).toBeNull()
       expect(await resolveBrandContext({ userId: f.owner, workspaceId: f.workspaceId, hasCapability: true, logLabel: 'fixture' }), state).toContain('Fictional Brand')
       expect(await store.get(f.owner, f.workspaceId), state).toMatchObject({ id: created.id, activeVersion: 1 })
     }
     expect(pids.size).toBe(1)
-    // A departed owner, the public-turn proxy principal, is refused the same way on both states.
+    // A departed owner is refused the same way on both states.
     await pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [f.workspaceId, f.owner])
     for (const state of STATES) {
-      await enter(state, f.workspaceId)
+      await enter(state)
       expect(await resolveBrandContext({ userId: f.owner, workspaceId: f.workspaceId, hasCapability: true, logLabel: 'fixture' }), state).toBeNull()
     }
+    await dropWorkspaces(f.workspaceId)
+  })
+})
+
+describe('[COMP:brand/prompt-context] conversation clearance on ambient brand reads', () => {
+  it('selects the approved record only for a matching execution and destination', async () => {
+    const f = await workspaceFixture(), store = createBrandStore()
+    const brand = await store.create(f.owner, f.workspaceId, { slug: 'fictional-brand', name: 'Fictional Brand', sensitivity: 'internal' })
+    await store.approve(f.owner, f.workspaceId, brand.id, f.owner)
+    const scopeAccumulator = new ContextScopeAccumulator()
+    const makeExecution = (clearance: 'public' | 'internal') => createExecutionContext({
+      identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: f.owner } },
+      ownership: { kind: 'workspace', workspaceId: f.workspaceId },
+      access: { userId: f.owner, workspaceId: f.workspaceId, assistantId: f.assistantId, assistantKind: 'standard',
+        clearance: 'confidential', compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: [f.assistantId] },
+      authority: { assertCurrent: async () => {}, execute: async operation => operation() },
+      destination: { clearance, compartments: [], projectIds: [] },
+      writeDefaults: { compartments: [], projectIds: [] },
+      lifecycle: { sessionId: f.sessionId, channelId: 'fixture', channelType: 'web', abortSignal: new AbortController().signal },
+    })
+    const params = { userId: f.owner, workspaceId: f.workspaceId, hasCapability: true, logLabel: 'fixture', store, scopeAccumulator }
+    await expect(store.get(f.owner, f.workspaceId, { id: brand.id }, 'public')).resolves.toBeNull()
+    await expect(resolveBrandContext({ ...params, executionContext: makeExecution('public') })).resolves.toBeNull()
+    expect(scopeAccumulator.sensitivity).toBe('public')
+    await expect(resolveBrandContext({ ...params, userId: f.outsider, executionContext: makeExecution('internal') })).resolves.toBeNull()
+    await expect(resolveBrandContext({ ...params, executionContext: makeExecution('internal') })).resolves.toContain('Fictional Brand')
+    expect(scopeAccumulator.sensitivity).toBe('internal')
     await dropWorkspaces(f.workspaceId)
   })
 })
@@ -140,7 +183,7 @@ describe('[COMP:api/skill-store] runtime source receipt only for a current membe
     const read = async (userId: string) => new Map((await store.listForWorkspaceContent(f.workspaceId, userId)).map(s => [s.id, s]))
     const pids = new Set<number>()
     for (const state of STATES) {
-      pids.add(await enter(state, f.workspaceId))
+      pids.add(await enter(state))
       const outsider = await read(f.outsider)
       // The community row without a receipt stays readable across workspaces and binds no source.
       expect(outsider.get(plain), state).toBeDefined()
@@ -169,7 +212,7 @@ describe('[COMP:crm/email-drafts] membership row FOR SHARE, member reads and sam
     const pids = new Set<number>()
     const own: string[] = []
     for (const state of STATES) {
-      pids.add(await enter(state, f.workspaceId))
+      pids.add(await enter(state))
       const before = await written()
       expect(await store.saveRevision(draftInput(f, f.outsider)), state).toBeNull()
       expect(await written(), state).toEqual(before)
@@ -192,12 +235,12 @@ describe('[COMP:crm/email-drafts] membership row FOR SHARE, member reads and sam
     await pool.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Bypass caller target',$2)", [target, left.owner])
     await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,'member'),($3,$2,'member'),($3,$4,'owner')",
       [left.workspaceId, left.outsider, target, left.owner])
-    await enter('fresh', left.workspaceId)
+    await enter('fresh')
     expect(await store.saveRevision(draftInput(left, left.outsider))).toMatchObject({ workspaceId: left.workspaceId })
     const anchor = async () => (await pool.query('SELECT workspace_id FROM crm_email_draft_session_anchors WHERE session_id=$1', [left.sessionId])).rows
     const targetDrafts = async () => (await pool.query('SELECT count(*)::int AS n FROM crm_email_drafts WHERE workspace_id=$1', [target])).rows[0].n
     for (const state of STATES) {
-      await enter(state, target)
+      await enter(state)
       // A member of both workspaces: the anchor stays and the whole save rolls back.
       await expect(store.saveRevision(draftInput(left, left.owner, target)), state).rejects.toBeInstanceOf(CrmEmailDraftAnchorConflictError)
       expect(await anchor(), state).toEqual([{ workspace_id: left.workspaceId }])
@@ -205,7 +248,7 @@ describe('[COMP:crm/email-drafts] membership row FOR SHARE, member reads and sam
     }
     await pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [left.workspaceId, left.outsider])
     for (const state of STATES) {
-      await enter(state, target)
+      await enter(state)
       // Departed from the anchor's workspace, still a member of the target: refused, not moved.
       await expect(store.saveRevision(draftInput(left, left.outsider, target)), state).rejects.toBeInstanceOf(CrmEmailDraftAnchorConflictError)
       expect(await anchor(), state).toEqual([{ workspace_id: left.workspaceId }])
@@ -215,30 +258,31 @@ describe('[COMP:crm/email-drafts] membership row FOR SHARE, member reads and sam
   })
 })
 
-describe('[COMP:crm/operations-store] the system transaction elevates only an owner connection', () => {
+describe('[COMP:crm/operations-store] the system transaction uses only an owner connection', () => {
   it('refuses an app-pool construction before any statement and admits the owner pool, before and after an elevation', async () => {
     const f = await workspaceFixture()
     const context = { workspaceId: f.workspaceId, actor: { kind: 'user' as const, userId: f.owner },
       authority: { role: 'owner' as const, canWrite: true, canConfigure: true, trustedIdentitySources: [] } }
-    const ownerPid = async () => (await pool.query('SELECT pg_backend_pid() AS pid')).rows[0].pid as number
+    type OwnerFacts = { role: string; pid: number; bypass: string | null }
+    const readOwnerFacts = `SELECT current_user AS role, pg_backend_pid() AS pid, current_setting('app.system_bypass',true) AS bypass`
     for (const state of STATES) {
-      await enter(state, f.workspaceId)
+      await enter(state)
       const fn = vi.fn(async () => 'ran')
       await expect(createDbCrmOperationsStore(app).transaction(context as never, fn), state).rejects.toMatchObject({ code: 'not_authorized' })
       expect(fn, state).not.toHaveBeenCalled()
       expect(await sessionBypass(), state).toBe(state === 'fresh' ? null : '')
+      const ownerConnection = await pool.connect()
+      let ownerFacts: OwnerFacts
+      try {
+        if (state === 'elevated') await commitLocalBypass(ownerConnection)
+        ownerFacts = (await ownerConnection.query<OwnerFacts>(readOwnerFacts)).rows[0]
+      } finally { ownerConnection.release() }
       const seen = await createDbCrmOperationsStore(pool).transaction(context as never, async (tx) => {
         const { client } = tx.commercial()
-        return (await client.query("SELECT current_setting('app.system_bypass',true) AS v")).rows[0].v
+        return (await client.query<OwnerFacts>(readOwnerFacts)).rows[0]
       })
-      expect(seen, state).toBe('true')
-      if (state === 'elevated') {
-        // The owner connection after its own committed elevation is admitted the same way.
-        const c = await pool.connect()
-        try { await c.query('BEGIN'); await readAdmissionPolicy(c, f.workspaceId); await c.query('COMMIT') } finally { c.release() }
-        expect(await ownerPid()).toBeGreaterThan(0)
-        expect(await createDbCrmOperationsStore(pool).transaction(context as never, async () => 'ran')).toBe('ran')
-      }
+      expect(seen, state).toEqual(ownerFacts)
+      expect(seen.role, state).not.toBe((await app.query('SELECT current_user AS role')).rows[0].role)
     }
     await dropWorkspaces(f.workspaceId)
   })
@@ -262,7 +306,7 @@ describe('[COMP:crm/invoice-preparation] the issue attempt lease elevates only a
       for (const state of STATES) {
         const c = await swappedClient.getAppPool().connect()
         try {
-          if (state === 'elevated') { await c.query('BEGIN'); await readAdmissionPolicy(c, f.workspaceId); await c.query('COMMIT') }
+          if (state === 'elevated') await commitLocalBypass(c)
           expect((await c.query("SELECT current_user AS role")).rows[0].role).not.toBe((await pool.query('SELECT current_user AS role')).rows[0].role)
         } finally { c.release() }
         await expect(swapped.processCrmIssueAttempts({} as never, {} as never, { attemptId: randomUUID(), limit: 1 }), state)

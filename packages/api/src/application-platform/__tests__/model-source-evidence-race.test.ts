@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import { createExecutionContext, executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import type { ExecutionDestinationScope } from '@use-brian/agent-runtime/security/destination-scope.js'
 import { buildTool } from '@use-brian/agent-runtime/tools/types.js'
 import { queryLoop, type QueryEvent } from '@use-brian/agent-runtime/engine/query-loop.js'
 import { NOOP_TURN_LEDGER } from '@use-brian/agent-runtime/engine/turn-ledger.js'
@@ -8,6 +9,9 @@ import type { LLMProvider, StreamChunk } from '@use-brian/agent-runtime/provider
 import { z } from 'zod'
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import { tryNativeInvocationEvidence } from '../../context-scope/native-invocation-evidence.js'
+import { runTurnPreflight } from '../../turn/preflight.js'
+import { synthesizeFromSource } from '../../synthesis/synthesize.js'
+import { runWithAgentAccess } from '../../db/client.js'
 import { admitModelSourceEvidence } from '../model-source-authority.js'
 const assertSourceModelInputAuthority = (context: Parameters<typeof admitModelSourceEvidence>[0]) => admitModelSourceEvidence(context, 'context')
 const assertSourceModelOutputAuthority = (context: Parameters<typeof admitModelSourceEvidence>[0]) => admitModelSourceEvidence(context, 'deliver')
@@ -24,10 +28,14 @@ vi.mock('../../context-scope/conversation-record-admission.js', async importOrig
 vi.mock('../../context-scope/native-invocation-evidence.js', () => ({ tryNativeInvocationEvidence: vi.fn() }))
 // None of these unrelated paths should be reached by a successful native proof.
 vi.mock('../../db/client.js', () => ({ getAppPool: () => { throw new Error('Unexpected DB access') },
-  applyRLSGucs: vi.fn(), rollbackAndRelease: vi.fn(), runWithAgentAccess: vi.fn() }))
+  applyRLSGucs: vi.fn(), rollbackAndRelease: vi.fn(), runWithAgentAccess: vi.fn(), currentAgentAccess: vi.fn() }))
+vi.mock('../../ledger/recorder.js', () => ({ createTurnLedger: () => ({ ledger: NOOP_TURN_LEDGER }) }))
 vi.mock('../../db/session-context-revisions.js', () => ({ hasWorkspaceMcpRetainedAuthority: vi.fn() }))
 vi.mock('../../db/session-context-ancestry.js', () => ({ readPersistentSessionContextAncestors: vi.fn() }))
-vi.mock('../../context-scope/caller-evidence.js', () => ({ validateCallerScopeEvidence: vi.fn(), validateAudienceScopeEvidence: vi.fn() }))
+vi.mock('../../context-scope/caller-evidence.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../context-scope/caller-evidence.js')>(),
+  validateCallerScopeEvidence: vi.fn(), validateAudienceScopeEvidence: vi.fn(),
+}))
 vi.mock('../../context-scope/attended-audience.js', () => ({ createAttendedDeliveryAudienceAuthorizer: vi.fn(),
   tryValidateNativePersonalOutput: vi.fn(), tryResolveNativePersonalRecipient: vi.fn() }))
 vi.mock('../session-query-context.js', () => ({ nativeSessionQueryContextSources: vi.fn() }))
@@ -48,7 +56,7 @@ function observe(promise: Promise<void>) {
 }
 const floor = { projectIds: ['project-added'], compartments: ['compartment-added'] }
 const native = vi.mocked(tryNativeInvocationEvidence)
-function fixture(canonicalLabelsAllowed = false, independent = false) {
+function fixture(canonicalLabelsAllowed = false, independent = false, destination?: ExecutionDestinationScope) {
   const userId = 'user-race', workspaceId = 'workspace-race', assistantId = 'assistant-race'
   const assertCurrent = vi.fn(async () => {})
   const execution = createExecutionContext({
@@ -57,6 +65,7 @@ function fixture(canonicalLabelsAllowed = false, independent = false) {
     access: { workspaceId, userId, assistantId, assistantKind: 'primary', clearance: canonicalLabelsAllowed ? 'confidential' : 'internal',
       compartments: [...floor.compartments, ...(canonicalLabelsAllowed ? ['canonical-private'] : [])], mutationCompartments: [], projectIds: [...floor.projectIds], visibilityAssistantIds: [] },
     authority: { assertCurrent, execute: async operation => operation() },
+    destination,
     writeDefaults: { compartments: [], projectIds: [] },
     lifecycle: { sessionId: 'session-race', channelId: 'fixture', channelType: 'web', abortSignal: new AbortController().signal },
   })
@@ -68,6 +77,149 @@ function fixture(canonicalLabelsAllowed = false, independent = false) {
 }
 
 beforeEach(() => { vi.resetAllMocks() })
+
+describe('[COMP:api/external-source-access] destination evidence floors', () => {
+  it.each([
+    { sensitivity: 'confidential' as const },
+    { compartments: ['team:restricted'] },
+    { projectIds: ['restricted-project'] },
+  ])('rejects explicit labels with no source pointers before provider input (%j)', async evidence => {
+    const f = fixture(true, false, { clearance: 'internal', compartments: [], projectIds: [] })
+    const context = { ...f.context, scopeAccumulator: new ContextScopeAccumulator(evidence) }
+    await expect(assertSourceModelInputAuthority(context)).rejects.toMatchObject({ code: 'source_access_denied', retrySafe: false })
+    expect(native).not.toHaveBeenCalled()
+  })
+
+  it('checks a newly raised source floor before sharing it with model input', async () => {
+    const f = fixture(true, false, { clearance: 'internal', compartments: [], projectIds: [] })
+    native.mockResolvedValueOnce({ ...f.accumulator.evidence, sensitivity: 'confidential' })
+    await expect(assertSourceModelInputAuthority(f.context)).rejects.toMatchObject({ code: 'source_access_denied', retrySafe: false })
+    expect(f.accumulator.sensitivity).toBe('internal')
+  })
+
+  it('does not borrow clearance from a destination for label-only model input', async () => {
+    const f = fixture(false, false, { clearance: 'confidential', compartments: [], projectIds: [] })
+    const context = { ...f.context, scopeAccumulator: new ContextScopeAccumulator({ sensitivity: 'confidential' }) }
+    await expect(assertSourceModelInputAuthority(context)).rejects.toMatchObject({ reason: 'authority_changed', retrySafe: false })
+    expect(f.assertCurrent).not.toHaveBeenCalled()
+  })
+})
+
+describe('[COMP:workers/preflight] destination evidence at the receiving worker', () => {
+  it.each([false, true])('admits the next provider request only when the source still fits (reclassified=%s)', async reclassify => {
+    const f = fixture(true, false, { clearance: 'internal', compartments: [], projectIds: [] })
+    let reclassified = false
+    native.mockImplementation(async (_execution, evidence) => reclassified
+      ? { ...evidence, sensitivity: 'confidential' }
+      : evidence)
+    const read = buildTool({ name: 'readFictionalRecord', description: 'Read one fictional record.', inputSchema: z.object({}),
+      isReadOnly: true, isConcurrencySafe: true, requiresConfirmation: false,
+      execute: async () => ({ data: 'fictional record received' }) })
+    const requests: string[] = []
+    const provider: LLMProvider = {
+      name: 'fixture', models: ['fixture'], createSession() { throw new Error('Expected stateless worker') },
+      async *stream(request): AsyncIterable<StreamChunk> {
+        requests.push(JSON.stringify(request.messages))
+        yield { type: 'message_start', model: 'fixture' }
+        if (requests.length === 1) {
+          yield { type: 'tool_use_start', id: 'fictional-read', name: read.name }
+          yield { type: 'tool_use_delta', id: 'fictional-read', input: '{}' }
+          yield { type: 'tool_use_end', id: 'fictional-read' }
+          yield { type: 'message_end', stopReason: 'tool_use', usage: { inputTokens: 1, outputTokens: 1 } }
+        } else {
+          yield { type: 'text_delta', text: 'Fictional summary' }
+          yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }
+        }
+      },
+    }
+    let readDelivered = false
+    await runTurnPreflight({ provider, model: 'fixture', message: 'Read a fictional record.', tools: new Map([[read.name, read]]),
+      context: { ...f.context, executionContext: f.execution }, maxWorkerTurns: 2,
+      classify: async () => ({ tasks: ['Read a fictional record.'], usage: null, model: null }),
+      onEvent(event) {
+        if (event.type === 'tool_result') {
+          readDelivered = true
+          reclassified = reclassify
+        }
+      },
+    })
+
+    expect(readDelivered).toBe(true)
+    expect(requests).toHaveLength(reclassify ? 1 : 2)
+    if (!reclassify) expect(requests[1]).toContain('fictional record received')
+  })
+})
+
+describe('[COMP:api/synthesize] destination evidence at the receiving synthesis model', () => {
+  it.each([
+    { label: 'stable', sensitivity: 'public', cap: 'internal', reclassify: false, dispatches: 2, protectedSource: null },
+    { label: 'above the open artifact floor', sensitivity: 'public', cap: 'confidential', reclassify: true, dispatches: 1, protectedSource: null },
+    { label: 'classified above the conversation at opening', sensitivity: 'confidential', cap: 'internal', reclassify: false, dispatches: 0, protectedSource: null },
+    { label: 'actor-private evidence', sensitivity: 'public', cap: 'internal', reclassify: false, dispatches: 0, protectedSource: 'private' },
+    { label: 'independently governed ancestry', sensitivity: 'public', cap: 'internal', reclassify: false, dispatches: 0, protectedSource: 'external' },
+  ] as const)('applies the original execution to a research fill ($label)', async ({ sensitivity, cap, reclassify, dispatches, protectedSource }) => {
+    const base = fixture(true, false, { clearance: cap, compartments: [], projectIds: [] })
+    const sources = base.accumulator.evidence.sources!.map(source => ({ ...source,
+      userId: protectedSource === 'private' ? source.userId : null, assistantId: null }))
+    const accumulator = new ContextScopeAccumulator({ sources })
+    const f = { ...base, accumulator }
+    vi.mocked(readExternalSourceAncestors).mockResolvedValue(protectedSource === 'external'
+      ? [{ ...sources[0], resourceKind: 'external_source', userId: null, assistantId: null }]
+      : [])
+    vi.mocked(readPersistentSessionContextAncestors).mockResolvedValue([])
+    const { userId, assistantId, workspaceId } = f.execution.security.access
+    let reclassified = false
+    native.mockImplementation(async (_execution, evidence) => reclassified
+      ? { ...evidence, sensitivity: 'confidential' }
+      : evidence)
+    vi.mocked(runWithAgentAccess).mockImplementation((_access, operation) => operation())
+    const read = buildTool({ name: 'readFictionalFindings', description: 'Read the gathered findings.', inputSchema: z.object({}),
+      isReadOnly: true, isConcurrencySafe: true, requiresConfirmation: false,
+      execute: async (_input, context) => {
+        expect(context.executionContext).toBe(f.execution)
+        expect(context.scopeAccumulator).toBe(f.accumulator)
+        reclassified = reclassify
+        return { data: 'fictional findings received' }
+      } })
+    const requests: string[] = []
+    const provider: LLMProvider = {
+      name: 'fixture', models: ['fixture'],
+      createSession() { return { send: messages => this.stream({ model: 'fixture', systemPrompt: '', messages }) } },
+      async *stream(request): AsyncIterable<StreamChunk> {
+        requests.push(JSON.stringify(request.messages))
+        yield { type: 'message_start', model: 'fixture' }
+        if (requests.length === 1) {
+          yield { type: 'tool_use_start', id: 'fictional-findings', name: read.name }
+          yield { type: 'tool_use_delta', id: 'fictional-findings', input: '{}' }
+          yield { type: 'tool_use_end', id: 'fictional-findings' }
+          yield { type: 'message_end', stopReason: 'tool_use', usage: { inputTokens: 1, outputTokens: 1 } }
+        } else {
+          yield { type: 'text_delta', text: 'Fictional blueprint summary' }
+          yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }
+        }
+      },
+    }
+    const ensure = vi.fn().mockResolvedValue({ id: 'fictional-record' })
+    const result = synthesizeFromSource({ kind: 'research', sourceId: 'fictional-run', workspaceId, userId, assistantId,
+      assistantKind: 'primary', sensitivity },
+    { kind: 'document', slug: 'fictional-blueprint', body: 'Summarize the fictional findings.', spec: { fields: [], capture: [] } },
+    { pageId: 'fictional-page', anchorKey: 'fictional-anchor' }, {
+      provider, model: 'fixture', modelTier: 'standard', providerKeySource: 'platform', sourceTool: read,
+      invocation: { execution: f.execution, accumulator: f.accumulator }, buildDocTools: () => new Map(), brainWriteTools: new Map(),
+      savedViewStore: { createDraft: vi.fn(), findIdByAnchorKey: vi.fn() },
+      blueprintRecordStore: { ensure, mergeFields: vi.fn(), finalize: vi.fn() },
+    })
+
+    if (protectedSource === 'external') await expect(result).rejects.toMatchObject({ code: 'source_access_denied' })
+    else if (protectedSource === 'private') await expect(result).rejects.toMatchObject({ reason: 'delivery_audience_unverified' })
+    else if (dispatches < 2) await expect(result).rejects.toMatchObject({ reason: 'authority_changed' })
+    else await expect(result).resolves.toMatchObject({ summary: 'Fictional blueprint summary', toolCallCount: 1 })
+    expect(requests).toHaveLength(dispatches)
+    if (dispatches === 0) expect(ensure).not.toHaveBeenCalled()
+    else expect(ensure).toHaveBeenCalledWith(userId, expect.objectContaining({ sensitivity: 'internal' }))
+    if (dispatches === 2) expect(requests[1]).toContain('fictional findings received')
+  })
+})
 
 for (const [boundary, guard, kind] of [
   ['input', assertSourceModelInputAuthority, 'caller'],

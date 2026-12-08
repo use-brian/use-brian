@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { z } from 'zod'
-import { describeMcpToolError } from '../errors.js'
+import { describeMcpToolError, McpGovernedOperationError } from '../errors.js'
 
 describe('[COMP:mcp/errors] describeMcpToolError', () => {
   it('names the server, the tool, the upstream words, and the retry rule', () => {
@@ -30,4 +30,19 @@ describe('[COMP:mcp/errors] describeMcpToolError', () => {
     expect(text.length).toBeLessThan(1200)
     expect(text).toContain('…')
   })
+
+  it('renders a governed read refusal without source detail or advice to retry', () => {
+    const error = new McpGovernedOperationError('read', new Error('Fictional private result details'))
+    const text = describeMcpToolError('Fictional restricted source', 'readRecord', error)
+    expect(text).toContain('could not be verified for this conversation')
+    expect(text).not.toMatch(/fictional|retry|third.party/i)
+    expect(error.retrySafe).toBe(false)
+  })
+  it('keeps guarded action failures private and directs callers to reconcile the original attempt', () => {
+    const error = new McpGovernedOperationError('action', new Error('Fictional restricted action response'))
+    const text = describeMcpToolError('Fictional source', 'updateRecord', error)
+    expect(text).toContain('original operation ID')
+    expect(text).not.toMatch(/fictional|retry|third.party/i)
+  })
+
 })

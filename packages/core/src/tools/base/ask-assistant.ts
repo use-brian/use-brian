@@ -181,7 +181,9 @@ If unsure whether to call this, do not call it. Answer with your own tools first
         const request: ConsultRequest = {
           callerWorkspaceDelegation: await deps.captureWorkspaceDelegation?.(context),
           callerScopeEvidence: context.scopeAccumulator?.evidence,
-          callerAccessCeiling: pinAccessCeiling({
+          callerDestination: context.executionContext?.security.destination,
+          callerSharedAudience: context.executionContext?.security.access.sharedAudience,
+          callerAccessCeiling: context.executionContext?.security.ceiling ?? pinAccessCeiling({
             workspaceId: context.workspaceId ?? '', userId: context.userId,
             assistantId: context.assistantId, assistantKind: context.assistantKind!,
             clearance: context.clearance, compartments: context.compartments,

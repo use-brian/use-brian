@@ -12,9 +12,9 @@ import { createConnectionStore } from '../../db/connection-store.js'
 import { createDbMemoryStore } from '../../db/memory-store.js'
 import { createOssUsageStore } from '../../db/oss-usage-store.js'
 import { createDbWorkflowRunStore, createDbWorkflowStore } from '../../db/workflow-store.js'
-import { findOrCreateSession } from '../../db/sessions.js'
+import { findOrCreateSession, findSessionByChannel } from '../../db/sessions.js'
 import { conversationAnchorWriteAdmissionActive, initializeConversationVisibility } from '../../db/conversation-visibility.js'
-import { createWorkflowChannelDelivery } from '../channel-delivery.js'
+import { createWorkflowChannelDelivery, resolveWorkflowDeliveryDestination } from '../channel-delivery.js'
 import type { ChannelIntegrationStore } from '../../db/channel-integrations.js'
 import { persistentContextFixture } from '../../application-platform/__tests__/fixtures/persistent-context.js'
 
@@ -25,6 +25,42 @@ await assertLocalFixture()
 
 describe('[COMP:api/inter-assistant-executor] actual workflow and A2A receiving', () => {
   afterAll(async () => { await getAppPool().end(); await getPool().end() })
+
+  it('keeps the first linked workflow DM current when its receiving record is created, and fences a changed approval', async () => {
+    const { pool, workspaceId, ownerId, assistantId, cleanup } = await persistentContextFixture('internal')
+    try {
+      await initializeConversationVisibility()
+      const channelId = '15550001219', channelIntegrationId = randomUUID()
+      const target = { workspaceId, assistantId, userId:ownerId, channelType:'telegram', channelId, channelIntegrationId }
+      await pool.query("INSERT INTO linked_identities(id,user_id,provider,provider_id) VALUES($1,$2,'telegram',$3)",
+        [randomUUID(), ownerId, channelId])
+      expect(await findSessionByChannel(target)).toBeNull()
+      let deliveryAudienceBindings: import('../../db/channel-integrations.js').DeliveryAudienceBinding[] = []
+      const integrationStore = { getCredentialsForAssistantIntegrationSystem: async () => ({ id:channelIntegrationId,
+        config:{ deliveryAudienceBindings }, credentials:{bot_token:'synthetic-delivery-token'} }) } as unknown as ChannelIntegrationStore
+      const first = await resolveWorkflowDeliveryDestination(target, integrationStore)
+      expect(first?.session.id).toBe((await findSessionByChannel(target))?.id)
+      expect(await first?.isCurrent()).toBe(true)
+      expect((await resolveWorkflowDeliveryDestination(target, integrationStore, {existingOnly:true}))?.binding).toBe(first?.binding)
+      const send = vi.fn(async () => Response.json({ ok: true, result: { message_id: 47 } }))
+      vi.stubGlobal('fetch', send)
+      const deliver = createWorkflowChannelDelivery({ integrationStore })
+      const request = { ...target, channelType:'telegram' as const, text:'First verified workflow message.',
+        scopeEvidence:{sensitivity:'public' as const}, destinationBinding:first!.binding }
+      expect(await deliver(request)).toMatchObject({status:'delivered',channelId,messageId:'47'})
+      expect(send).toHaveBeenCalledOnce()
+      deliveryAudienceBindings = [{version:1, channelId,audienceType:'individual',clearance:'public',
+        compartments:[],projectIds:[],recipientUserId:ownerId,expiresAt:null,approvedByUserId:ownerId,approvedAt:new Date().toISOString()}]
+      expect(await first?.isCurrent()).toBe(false)
+      expect(await deliver(request)).toMatchObject({status:'skipped',reason:'delivery_audience_unverified'})
+      expect(send).toHaveBeenCalledOnce()
+      const approved = await resolveWorkflowDeliveryDestination(target, integrationStore, {existingOnly:true})
+      expect(approved?.scope.clearance).toBe('public')
+      expect(await approved?.isCurrent()).toBe(true)
+      deliveryAudienceBindings = []
+      expect(await approved?.isCurrent()).toBe(false)
+    } finally { vi.unstubAllGlobals(); await cleanup() }
+  })
 
   it.each([false, true])('runs both entrypoints through the booted owner (workflow invokes specialist: %s)', async (delegateWorkflow) => {
     const fixture = await persistentContextFixture('confidential')
@@ -132,7 +168,7 @@ describe('[COMP:api/inter-assistant-executor] actual workflow and A2A receiving'
         const { rows: [step] } = await pool.query('SELECT output FROM workflow_step_runs WHERE run_id=$1 AND step_id=$2', [revoked.id, 'collect'])
         expect(step?.output).toMatchObject({ __delivery: { status: 'skipped', reason: 'delivery_audience_unverified' } })
         expect(telegramSend).toHaveBeenCalledOnce()
-        expect(credentials).toHaveBeenCalledTimes(2)
+        expect(credentials.mock.calls.every(args => JSON.stringify(args) === JSON.stringify([workspaceId, specialist, channelIntegrationId, 'telegram', channelId]))).toBe(true)
       }
     } finally { vi.unstubAllGlobals(); await fixture.cleanup() }
   })

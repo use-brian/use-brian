@@ -8,9 +8,9 @@ import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { authorizeConnectorRequest, handleSourceSidecar, sourceSubjectFromActor, sourceSubjectKey, sourceResourceKey,
-  SOURCE_PROTOCOL_VERSION, parseSourceAuthorizationRequest, sourceEffectDigest, ConnectorActorError, SourceProtocolError, type ConnectorReplayConsumer, type ConnectorActorClaims, type SourceSubject, type SourceResourceRef,
+  SOURCE_PROTOCOL_VERSION, parseSourceAuthorizationRequest, parseSourceReadIntent, sourceReadLabelsFit, sourceEffectDigest, ConnectorActorError, SourceProtocolError, type ConnectorReplayConsumer, type ConnectorActorClaims, type SourceSubject, type SourceResourceRef,
   type SourceEnvelope, type SourceRetention, type SourceRetentionMode, type SourceAction, type SourceAuthorizationRequest, type SourceAuthorizationResponse, type SourceCapabilities,
-  type createConnectorActorVerifier } from '@use-brian/brian-app/connector'
+  type SourceReadBound, type createConnectorActorVerifier } from '@use-brian/brian-app/connector'
 
 export const independentSourceSchema = `
  CREATE TABLE accounts(kind text NOT NULL,id uuid NOT NULL,active boolean NOT NULL DEFAULT true,administrative boolean NOT NULL DEFAULT false,PRIMARY KEY(kind,id));
@@ -47,9 +47,9 @@ type Query = Pick<Pool | PoolClient, 'query'>
 type SourceRecord = { id: string; kind: string; content_version: number; policy_version: number; data: Record<string, unknown>; compartments: string[]; withdrawn: boolean }
 export async function startIndependentSource(input: { pool: Pool; tenant: string; transportToken: string;
   verifyActor: ReturnType<typeof createConnectorActorVerifier>; uiSessions: Map<string, SourceSubject>; retentionModes?: SourceRetentionMode[]; pathPrefix?: '/api';
-  attendedActions?: {idempotencyMetadataKey:string} }) {
+  attendedActions?: {idempotencyMetadataKey:string; receiptOnly?: true} }) {
   const { pool, tenant } = input
-  const capabilities: SourceCapabilities = { version: SOURCE_PROTOCOL_VERSION, tenant, retentionModes: input.retentionModes ?? ['governed'], fieldEvidence: true, reconciliation: true, effectBinding: 'command_v1',
+  const capabilities: SourceCapabilities = { version: SOURCE_PROTOCOL_VERSION, tenant, retentionModes: input.retentionModes ?? ['governed'], fieldEvidence: true, reconciliation: true, effectBinding: 'command_v1', boundedReads: 'labels_v1',
     ...(input.attendedActions ? {attendedActions:input.attendedActions} : {}) }
   const counters = { reads: 0, discoveries: 0, authorizations: 0, effects: 0, reconciliations: 0 }
   let afterRead: (() => Promise<void>) | undefined
@@ -74,9 +74,17 @@ export async function startIndependentSource(input: { pool: Pool; tenant: string
       labels: { sensitivity: 'confidential', compartments: record.compartments, projectIds: [] }, subjects: [subject],
       actions, retention, export: { model: true, destinations: retention.mode === 'ephemeral' ? ['private_web'] : [] } }] }
   }
-  async function read(subject: SourceSubject, id: string, fields: string[], mode: SourceRetentionMode = 'governed', releaseId?: string) {
-    const record = await currentRecord(pool, id)
-    if (!capabilities.retentionModes.includes(mode) || !await allowed(pool, subject, record, fields, 'read')) return null
+  async function read(subject: SourceSubject, id: string, fields: string[], mode: SourceRetentionMode = 'governed', releaseId?: string, bound?: SourceReadBound) {
+    if (!capabilities.retentionModes.includes(mode) || bound && (bound.retentionMode !== mode || bound.clearance !== 'confidential')) return null
+    // Require the same current labels in the payload query to handle relabeling
+    // between the metadata check and the payload read.
+    let record: SourceRecord | undefined
+    if (bound) {
+      const labels = (await pool.query<{ compartments: string[] }>('SELECT compartments FROM records WHERE id=$1', [id])).rows[0]
+      if (!labels || !sourceReadLabelsFit({ sensitivity: 'confidential', compartments: labels.compartments, projectIds: [] }, bound)) return null
+      record = (await pool.query<SourceRecord>('SELECT * FROM records WHERE id=$1 AND compartments=$2::text[]', [id,labels.compartments])).rows[0]
+    } else record = await currentRecord(pool, id)
+    if (!record || !await allowed(pool, subject, record, fields, 'read')) return null
     const grant = (await pool.query<{ actions: SourceAction[] }>('SELECT actions FROM grants WHERE kind=$1 AND account_id=$2 AND record_id=$3', [subject.kind,subject.id,id])).rows[0]
     if (!grant) return null
     let retention: SourceRetention = { mode: mode === 'released_snapshot' ? 'governed' : mode }
@@ -88,7 +96,9 @@ export async function startIndependentSource(input: { pool: Pool; tenant: string
       retention = { mode, releaseId, expiresAt: Number(release.expires_at) }
     }
     counters.reads++
-    const output = { data: Object.fromEntries(fields.map(field => [field,record.data[field]])), envelope: evidence(record, subject, fields, grant.actions, retention) }
+    const envelope = evidence(record, subject, fields, grant.actions, retention)
+    if (bound) envelope.readOperationId = bound.operationId
+    const output = { data: Object.fromEntries(fields.map(field => [field,record.data[field]])), envelope }
     await afterRead?.()
     return output
   }
@@ -218,8 +228,11 @@ export async function startIndependentSource(input: { pool: Pool; tenant: string
   app.post(`${input.pathPrefix ?? ''}/http/read`, async (req, res) => {
     try {
       const { value } = await authorizeConnectorRequest({ ...requestAuth(req), authorize: async actor => {
-        const parsed = z.object({ id: z.string(), fields: z.array(z.string()).min(1).max(256) }).strict().parse(req.body)
-        const value = await read(sourceSubjectFromActor(actor), parsed.id, parsed.fields)
+        const body = z.object({ input: z.unknown(), _meta: z.object({ [SOURCE_PROTOCOL_VERSION]: z.unknown() }).strict() }).strict().safeParse(req.body)
+        const bound = body.success ? parseSourceReadIntent(body.data._meta[SOURCE_PROTOCOL_VERSION]).bound : undefined
+        if (body.success && !bound) return { allowed: false }
+        const parsed = z.object({ id: z.string(), fields: z.array(z.string()).min(1).max(256) }).strict().parse(body.success ? body.data.input : req.body)
+        const value = await read(sourceSubjectFromActor(actor), parsed.id, parsed.fields, bound?.retentionMode, undefined, bound)
         return value ? { allowed: true, value } : { allowed: false }
       } }); res.json(value)
     } catch { res.status(403).json({ error: 'source_access_denied' }) }
@@ -227,12 +240,21 @@ export async function startIndependentSource(input: { pool: Pool; tenant: string
   app.all(`${input.pathPrefix ?? ''}/mcp`, async (req, res) => {
     try {
       const { actor } = await authorizeConnectorRequest({ ...requestAuth(req), authorize: async actor => ({ allowed: await actorKnown(pool, sourceSubjectFromActor(actor)), value: null }) })
+      let bound: SourceReadBound | undefined
+      let receiptOnly = false
       if(req.body?.method==='tools/call'){
         const intent=req.body.params?._meta?.[SOURCE_PROTOCOL_VERSION]
         if((actor.actor.kind==='service'||actor.executionKind==='programmatic')&&!['read','mutate'].includes(intent?.intent)){res.status(403).json({error:'source_access_denied'});return}
-        if(intent?.intent==='read'&&req.body.params?.name!=='readRecord'){res.status(403).json({error:'source_access_denied'});return}
+        if (intent?.intent === 'read') {
+          if (req.body.params?.name !== 'readRecord') throw new SourceProtocolError('source_access_denied')
+          bound = parseSourceReadIntent(intent).bound
+        }
         if(intent?.intent==='attended_action'&&(!input.attendedActions||actor.actor.kind!=='human'||actor.executionKind!=='attended'
           ||typeof req.body.params?._meta?.[input.attendedActions.idempotencyMetadataKey]!=='string'))throw new SourceProtocolError('source_access_denied')
+        if (intent?.intent === 'attended_action' && Object.hasOwn(intent, 'receiptOnly')) {
+          if (intent.receiptOnly !== true || capabilities.attendedActions?.receiptOnly !== true) throw new SourceProtocolError('source_access_denied')
+          receiptOnly = true
+        }
         if(intent?.intent==='mutate'){
           const authorization=parseSourceAuthorizationRequest(intent.authorization),actual=req.body.params
           if(!authorization.effect||!effectMatchesRequest(authorization)||authorization.effect.tool!==actual.name
@@ -248,7 +270,7 @@ export async function startIndependentSource(input: { pool: Pool; tenant: string
       const readableFields = (await pool.query<{ field: string }>(`SELECT DISTINCT unnest(g.fields) AS field FROM grants g JOIN records r ON r.id=g.record_id
         WHERE g.kind=$1 AND g.account_id=$2 AND 'read'=ANY(g.actions) AND NOT r.withdrawn ORDER BY field`, [subject.kind,subject.id])).rows.map(row => row.field)
       if (readableFields.length) server.registerTool('readRecord', { inputSchema: { id: z.string(), fields: z.array(z.enum(readableFields as [string,...string[]])).min(1).max(256), retentionMode: z.enum(['governed','released_snapshot','ephemeral']).optional(), releaseId: z.string().optional() }, annotations: { readOnlyHint: true } }, async ({ id, fields, retentionMode, releaseId }) => {
-        const result = await read(sourceSubjectFromActor(actor), id, fields, retentionMode, releaseId)
+        const result = await read(sourceSubjectFromActor(actor), id, fields, retentionMode ?? bound?.retentionMode, releaseId, bound)
         return result ? { content: [{ type: 'text', text: JSON.stringify(result.data) }], _meta: { [SOURCE_PROTOCOL_VERSION]: result.envelope } }
           : { isError: true, content: [{ type: 'text', text: 'source_access_denied' }] }
       })
@@ -258,7 +280,7 @@ export async function startIndependentSource(input: { pool: Pool; tenant: string
           const key=input.attendedActions?extra._meta?.[input.attendedActions.idempotencyMetadataKey]:args.idempotencyKey
           if(typeof key!=='string')throw new Error('idempotency_required')
           const result = await update(actor, args.id, args.expectedVersion, args.values, key,args.expectedPolicyVersion)
-          if(input.attendedActions){
+          if(input.attendedActions && !receiptOnly){
             const projection=await read(subject,args.id,Object.keys(args.values))
             if(projection)return {content:[{type:'text',text:JSON.stringify(projection.data)}],_meta:{[SOURCE_PROTOCOL_VERSION]:projection.envelope}}
           }

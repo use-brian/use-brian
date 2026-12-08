@@ -1479,7 +1479,9 @@ describe('[COMP:workflow/executor] advanceWorkflowRun', () => {
       return
     }
     expect(outcome.kind).toBe('completed')
-    expect(consultDeliveries).toEqual([undefined])
+    expect(consultDeliveries).toEqual([{ channelType: 'whatsapp', channelId, channelIntegrationId: 'ci-wa',
+      replyToTrigger: { actorId: '15551234567', recipientType, providerAccountId: 'phone-1', occurredAt: '2026-08-17T11:00:00.000Z' },
+    }])
     expect(deliveries).toEqual([expect.objectContaining({
       channelType: 'whatsapp',
       channelId,
@@ -3196,6 +3198,19 @@ describe('executor cancellation', () => {
 })
 
 describe('[COMP:workflow/tool-delivery] tool execution and notification settlement', () => {
+  it('checks the exact tool destination before any registry discovery', async () => {
+    const prepareToolDelivery = vi.fn(async () => { throw Object.assign(new Error('Destination unavailable.'), { reason: 'delivery_audience_unverified' }) })
+    const buildToolRegistry = vi.fn(async () => new Map<string, Tool>())
+    const deps = makeDeps({ buildToolRegistry, prepareToolDelivery })
+    const { run } = await seedWorkflowAndRun(deps, { startStepId: 'notify', steps: [{ id: 'notify', type: 'tool_call', toolName: 'readEnquiry',
+      arguments: {}, deliver: { channelType: 'slack', channelId: 'C_APPROVED' }, deliveryText: 'Saved {{prev.reference}}' }] })
+    expect(await advanceWorkflowRun(deps, run.id)).toMatchObject({ kind: 'failed' })
+    expect(prepareToolDelivery).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ stepId: 'notify',
+      deliver: { channelType: 'slack', channelId: 'C_APPROVED' } }))
+    expect(buildToolRegistry).not.toHaveBeenCalled()
+    expect((await deps.runStore.listStepRuns(USER_ID, run.id))[0].error).toMatchObject({ reason: 'delivery_audience_unverified' })
+  })
+
   it.each(['success', 'error', 'ask'] as const)('notifies only after an allowed successful tool (%s)', async state => {
     const source = { workspaceId: WORKSPACE_ID, userId: null, assistantId: null, sensitivity: 'internal' as const,
       compartments: [], projectIds: [], resourceKind: 'entity', resourceId: USER_ID, version: '1' }

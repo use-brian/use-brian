@@ -47,6 +47,7 @@ export type RunConsultResult = {
   /** Optional structured artifacts (restricted-mode capability invocations may surface these). */
   artifacts?: Artifact[]
   scopeEvidence?: ScopeEvidence
+  deliveryDestination?: ConsultResponse['deliveryDestination']
 }
 
 export type InProcessTransportDeps = {
@@ -139,7 +140,7 @@ export function createInProcessTransport(deps: InProcessTransportDeps): ConsultT
         history: isFreeMode && responseMessage ? [responseMessage] : undefined,
       }
 
-      return { task, scopeEvidence: result.scopeEvidence, question: result.question }
+      return { task, scopeEvidence: result.scopeEvidence, question: result.question, deliveryDestination: result.deliveryDestination }
     },
   }
 }

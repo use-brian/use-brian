@@ -56,7 +56,7 @@ import {
   matchKnowledgeCaptureRules,
   type KnowledgeCaptureRuleStore,
 } from '../knowledge/capture-rules.js'
-import { connectorBindingFingerprint, connectorBindingKey, instanceBindingFingerprint, type Activation, type FamilySelection } from './activation.js'
+import { connectorBindingDestinationAllowed, connectorBindingFingerprint, connectorBindingKey, instanceBindingFingerprint, type Activation, type FamilySelection } from './activation.js'
 import { connectorReconnectNotice } from './connector-health.js'
 import {
   cliDescriptorSourceKey,
@@ -73,7 +73,7 @@ import { CHANNEL_CONNECTOR_ACCOUNT_IDENTIFIED_SQL, CHANNEL_CONNECTOR_PROVIDERS, 
 import { getConnectorConfig } from '../connector-config.js'
 import { CHAT_ARCHIVE_REVIEW_TOOL, CHAT_ARCHIVE_SEARCH_TOOL, CHAT_ARCHIVE_TOOLS } from '../chat-archive/tool-catalog.js'
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
-import { CapabilityCatalogUnavailableError, CONNECTOR_SCOPE_RESTRICTION } from './discovery-diagnostics.js'
+import { CapabilityCatalogUnavailableError, CONNECTOR_DESTINATION_RESTRICTION, CONNECTOR_SCOPE_RESTRICTION } from './discovery-diagnostics.js'
 import type { ProviderFamily, ProviderModule, ToolDescriptor } from './providers/types.js'
 import { NOT_CONNECTED_CAPABILITIES, notConnectedNotice } from './providers/notices.js'
 import { instanceToolSuffix, NOT_CONNECTED_DISPLAY_NAME } from './tool-names.js'
@@ -533,6 +533,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
   // 2. One exposure-gated instance and grant listing.
   const admittedBindings = new Map<string, string>()
   const admittedConnectorIds = new Set<string>()
+  const restrictedConnectorIds = new Set<string>()
   const exposureAllowed = (binding: ConnectorContextBinding): boolean => {
     const key = connectorBindingKey(binding)
     const fingerprint = connectorBindingFingerprint(binding)
@@ -541,6 +542,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
     const allowed = (runtimeAuthority?.allows(binding) ?? true) && connectorExposureAllowed(contextScope, binding)
       && (bindingMaximum === undefined || bindingMaximum[key] === fingerprint)
     if (!allowed) {
+      if (typeof instance.provider === 'string' && instance.connected === true) restrictedConnectorIds.add(instance.provider)
       // Report once per turn, without connector identity, scope values or counts.
       if (!unavailable.includes(CONNECTOR_SCOPE_RESTRICTION)) {
         console.info('[mcp-catalog] connector discovery scope restriction', {
@@ -548,6 +550,13 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
         })
       }
       note(CONNECTOR_SCOPE_RESTRICTION)
+      return false
+    }
+    if (!connectorBindingDestinationAllowed(input.executionContext, binding)) {
+      if (typeof instance.provider === 'string' && instance.connected === true) {
+        restrictedConnectorIds.add(instance.provider)
+        note(CONNECTOR_DESTINATION_RESTRICTION)
+      }
       return false
     }
     if (!admittedBindings.has(key)) {
@@ -651,7 +660,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
     : { kind: 'user' as const, userId: row.grantedByUserId ?? connectorUserId }
 
   return { profile, assistantId, workspaceId, connectorUserId, contextScope, onlyNativeConnector, includesConnector, runtimeActorId,
-    lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, admitted, listingFailed, incomplete,
+    lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, restrictedConnectorIds, admitted, listingFailed, incomplete,
     archivePoliciesAvailable: !listingFailed && enablementRows !== null && policyRows !== null,
     assignedAgentmailIds, isEnabled, policyFor, principalOf } as const
 }
@@ -756,7 +765,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   const access = await prepareCatalogAccess(input)
   if (access.empty) return access.empty
   const { profile, assistantId, workspaceId, connectorUserId, contextScope, onlyNativeConnector, includesConnector, runtimeActorId,
-    lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, admitted, listingFailed,
+    lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, restrictedConnectorIds, admitted, listingFailed,
     assignedAgentmailIds, isEnabled, policyFor, principalOf } = access
   let incomplete = access.incomplete
   const workspaceChatArchive = await readWorkspaceArchiveGrants(input, access).catch(error => {
@@ -832,7 +841,8 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     const healthy = chosen.filter((row) => row.healthStatus !== 'auth_failed')
     const bound = MULTI_INSTANCE_CONNECTOR_IDS.has(connectorId) ? healthy : healthy.slice(0, 1)
     if (bound.length === 0) {
-      if (chosen.length === 0 && officialEnabled.has(connectorId) && !listingFailed && announcesNotConnected(connectorId)) note(catalogNotConnectedNotice(connectorId))
+      if (chosen.length === 0 && officialEnabled.has(connectorId) && !listingFailed
+        && !restrictedConnectorIds.has(connectorId) && announcesNotConnected(connectorId)) note(catalogNotConnectedNotice(connectorId))
       continue
     }
     const sourceDescriptors: CatalogDescriptor[] = []

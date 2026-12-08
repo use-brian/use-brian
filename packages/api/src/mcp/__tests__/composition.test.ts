@@ -24,6 +24,7 @@ vi.mock('../../connector-config.js', () => ({ getConnectorConfig: () => ({ clien
 import type { KnowledgeStoreInterface } from '@use-brian/core/knowledge/types.js'
 import type { Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import type { ExecutionDestinationScope } from '@use-brian/agent-runtime/security/destination-scope.js'
 import { createExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import * as nativeAuthority from '../../application-platform/connector-runtime-authority.js'
 import type { ConnectorSourceRuntime, ConnectorSourceRuntimeFactory } from '../../application-platform/source-runtime.js'
@@ -128,7 +129,7 @@ function context(): ToolContext {
     channelType: 'workflow', channelId: 'run-example', abortSignal: new AbortController().signal } as ToolContext
 }
 
-function retainedDiscoveryFixture(mode: 'legacy' | 'protected') {
+function retainedDiscoveryFixture(mode: 'legacy' | 'protected', destination?: ExecutionDestinationScope) {
   const f = fixture()
   vi.spyOn(nativeAuthority, 'createConnectorRuntimeAuthority').mockImplementation(async facts => {
     expect(facts.initiatingUserId).toBe(MEMBER)
@@ -139,12 +140,20 @@ function retainedDiscoveryFixture(mode: 'legacy' | 'protected') {
   const scopeAccumulator = new ContextScopeAccumulator()
   const descriptorLifecycle = createDescriptorLifecycle()
   const toolContext = { ...context(), userId: MEMBER, channelType: 'feishu' }
+  const assertDestinationCurrent = vi.fn(async () => {})
   const executionContext = createExecutionContext({
     identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: MEMBER, authenticationKind: 'verified_channel' } },
     ownership: { kind: 'workspace', workspaceId: WORKSPACE },
     access: { workspaceId: WORKSPACE, assistantId: ASSISTANT, assistantKind: 'standard', userId: MEMBER, clearance: 'internal',
-      compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: [ASSISTANT] },
-    authority: { assertCurrent: async () => {}, execute: async operation => operation() },
+      compartments: destination ? null : [], mutationCompartments: destination ? null : [], projectIds: destination ? null : [],
+      visibilityAssistantIds: [ASSISTANT] },
+    destination,
+    authority: { assertCurrent: assertDestinationCurrent, async execute(operation) {
+      await assertDestinationCurrent()
+      const value = await operation()
+      await assertDestinationCurrent()
+      return value
+    } },
     writeDefaults: { compartments: [], projectIds: [] },
     lifecycle: { sessionId: toolContext.sessionId, channelType: 'feishu', channelId: toolContext.channelId, abortSignal: toolContext.abortSignal },
   })
@@ -170,7 +179,8 @@ function retainedDiscoveryFixture(mode: 'legacy' | 'protected') {
     actorIdentity: { channel: 'feishu' as const, id: null, email: null, userId: MEMBER },
     connectorStore: f.connectorStore as never, settingsStore: f.settingsStore as never,
     assistantConnectorStore: f.assistantConnectorStore as never, connectorGrantStore: f.connectorGrantStore as never,
-    connectorInstanceStore: f.connectorInstanceStore as never, contextScope: { effectiveCompartments: [], effectiveProjectIds: [] },
+    connectorInstanceStore: f.connectorInstanceStore as never,
+    contextScope: { effectiveCompartments: destination ? null : [], effectiveProjectIds: destination ? null : [] },
     connectorSourceRuntimeFactory: sourceFactory, policyReader, descriptorLifecycle,
   }
   async function searchSurface() {
@@ -183,7 +193,7 @@ function retainedDiscoveryFixture(mode: 'legacy' | 'protected') {
       read: () => tools.get('mcp_call')!.execute({ server: 'connector:ci-remote', tool: 'search_tasks', args: { query: 'sample' } }, original),
     }
   }
-  return { f, original, options, descriptorLifecycle, list, call, authorize, policyReader, searchSurface }
+  return { f, original, options, descriptorLifecycle, list, call, authorize, policyReader, searchSurface, assertDestinationCurrent }
 }
 
 beforeEach(() => {
@@ -254,6 +264,28 @@ describe('[COMP:api/mcp-catalog] capability composition', () => {
     expect(JSON.stringify(result)).toContain('selected source answer')
     expect(boundary.callRemoteMcpTool).toHaveBeenCalledOnce()
     expect(boundary.callRemoteMcpTool.mock.calls[0]![0]).toBe('https://planner.example/mcp')
+  })
+
+  it('refuses a previously prepared MCP alias after the destination authority changes', async () => {
+    const f = retainedDiscoveryFixture('legacy', { clearance: 'internal', compartments: [], projectIds: [] })
+    const tools = new Map<string, Tool>()
+    const alias = 'mcp_Team_Planner_search_tasks'
+    await composeSurfaceCapabilities('web', { ...f.options, tools, keepDynamicToolsDirect: true,
+      restrictSearchToToolNames: [alias] })
+    const execute = tools.get(alias)!.execute
+    f.assertDestinationCurrent.mockRejectedValue(new AuthorityChangedError())
+    await expect(execute({ query: 'sample' }, f.original)).rejects.toBeInstanceOf(AuthorityChangedError)
+    expect(boundary.callRemoteMcpTool).not.toHaveBeenCalled()
+  })
+
+  it('does not discover a previously selected connector after its workspace exposure narrows', async () => {
+    const f = retainedDiscoveryFixture('legacy', { clearance: 'internal', compartments: [], projectIds: [] })
+    const surface = await f.searchSurface()
+    expect(surface.searchableSources).toContain('Team Planner')
+    Object.assign(f.f.instances.find(row => row.id === 'ci-remote')!, { compartments: ['team:fixture-department'] })
+    expect(String((await surface.find()).data)).not.toContain('search_tasks')
+    expect(boundary.discoverMcpServer).not.toHaveBeenCalled()
+    expect(boundary.callRemoteMcpTool).not.toHaveBeenCalled()
   })
 
   it.each(['credential', 'binding', 'source authorization'] as const)(

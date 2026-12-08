@@ -25,6 +25,7 @@
  * [COMP:brain/session-resume-worker]
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import { createOrdinaryWebSearchBudget } from '@use-brian/core/tools/base/web-search.js'
 import { withTurnInference } from '../turn/runtime.js'
 import { renderCharterBlock, resolveCharter } from '@use-brian/shared'
@@ -59,6 +60,8 @@ import {
   executionToolContext,
   type ExecutionContext,
 } from '@use-brian/agent-runtime/security/execution-context.js'
+import type { ExecutionDestinationScope } from '@use-brian/agent-runtime/security/destination-scope.js'
+import { admitToolResultScope, toolInputScopeRefusal } from '@use-brian/agent-runtime/security/tool-scope.js'
 import { SensitivityAccumulator } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { boundScopeSource } from '@use-brian/agent-runtime/security/source-evidence.js'
 import type { Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
@@ -76,7 +79,12 @@ import {
 import { roomAudienceCeiling } from './_room-binding.js'
 import { admitVerifiedPersonalResumeAudience, admitVerifiedSharedRoomResumeEvidence } from '../context-scope/native-invocation-evidence.js'
 import { findAssistantById } from '../db/users.js'
-import { conversationReadersActive } from '../db/conversation-visibility.js'
+import { getWorkspaceRoleSystem } from '../db/workspace-store.js'
+import { gateSessionRead } from '../session-read-authority.js'
+import { conversationReadersActive, legacySessionDestination, readWorkspaceConversationDestination } from '../db/conversation-visibility.js'
+import { boundExecutionCeilingToDestination, boundTurnScopeToDestination, intersectExecutionDestinations } from '../context-scope/execution-context.js'
+import { bindOfficeLaneTools, DEFAULT_OFFICE_LANE_DEPS, officeLaneContextBlock, officeLaneExecutionBounds,
+  officeLaneResumeBinding, resolveOfficeLane, type OfficeLane, type OfficeLaneDeps } from './office-chat-lane.js'
 import type { SessionResumeReplay, ResumeReplayParams } from './chat.js'
 import { MODEL_MAP, chatTierBudget, tierForModel } from '../model-resolution.js'
 import {
@@ -99,6 +107,7 @@ import {
 
 export type SessionResumeReplayDeps = {
   provider: LLMProvider
+  officeLane?: OfficeLaneDeps
   sessionResumeStore?: Pick<import('../db/session-resume-store.js').SessionResumeStore, 'reserveWebSearchQueries'>
   /** Resolve the workspace default custom endpoint for the resumed user turn. */
   resolveWorkspaceCustomLlm: import('../custom-llm-runtime.js').WorkspaceCustomLlmResolver | null
@@ -170,6 +179,7 @@ function resumeExecution(
   bounded: AccessCeiling,
   lease: ReturnType<typeof createAuthorityLease>,
   abortSignal: AbortSignal,
+  destination?: ExecutionDestinationScope,
 ): ExecutionContext {
   return createExecutionContext({
     identity: { kind: 'system', purpose: 'session_resume', jobId: approvalId },
@@ -178,7 +188,7 @@ function resumeExecution(
       ...turnScope.access,
       ...bounded,
       workspaceId: assistant.workspaceId,
-      userId: session.userId,
+      userId: bounded.userId,
       assistantId: assistant.id,
       assistantKind: assistant.kind,
       clearance: bounded.clearance,
@@ -193,6 +203,7 @@ function resumeExecution(
     },
     writeDefaults: { compartments: turnScope.writeCompartments, projectIds: turnScope.writeProjectIds },
     authority: lease,
+    destination,
     lifecycle: { abortSignal, sessionId: session.id, channelType: session.channelType, channelId: session.channelId,
       transport: classifySession(session).transport },
   })
@@ -205,7 +216,7 @@ function buildContext(session: Session, turnScope: ResolvedTurnScope, execution:
     ...executionToolContext(execution, { appId: 'Use Brian' }),
     // The session's own human is the actor when the conversation is one a
     // person drives; a machine lane has no workspace actor.
-    workspaceActorUserId: classifySession(session).lane === 'conversation' ? session.userId : undefined,
+    workspaceActorUserId: classifySession(session).lane === 'conversation' ? execution.security.access.userId : undefined,
     activeGroupId: turnScope.activeGroupId,
     activeProjectId: turnScope.activeProjectId,
     sensitivity: new SensitivityAccumulator(),
@@ -255,6 +266,10 @@ async function retryTransientWrite<T>(signal: AbortSignal, sessionId: string, wr
 
 function resumeDestinationCurrent(expected: Session, current: Session): boolean {
   return sessionAuthorityDestinationMatches(expected, current)
+    && current.userId === expected.userId && current.assistantId === expected.assistantId
+    && current.effectiveClearance === expected.effectiveClearance && current.contextGroupId === expected.contextGroupId
+    && current.contextProjectId === expected.contextProjectId
+    && JSON.stringify([...(current.contextCompartments ?? [])].sort()) === JSON.stringify([...(expected.contextCompartments ?? [])].sort())
     && normalizeSessionVisibility(current.visibility) === normalizeSessionVisibility(expected.visibility)
     && current.mode === expected.mode
 }
@@ -289,7 +304,7 @@ export async function resolveResumeOutcomeNote(
     | 'rejectReason'
     | 'answerText'
     | 'approvalKind'
-  > & Partial<Pick<ResumeReplayParams, 'approvalId'>>,
+  > & Partial<Pick<ResumeReplayParams, 'approvalId' | 'approvalActorUserId'>>,
   context: ToolContext,
 ): Promise<string> {
   const {
@@ -359,6 +374,7 @@ export async function resolveResumeOutcomeNote(
       'the tool is no longer available. Tell the user the action did not complete.'
     )
   }
+  const destination = context.executionContext?.security.destination
   let input: unknown
   try {
     input = tool.inputSchema.parse(params.suspendedToolInput)
@@ -370,13 +386,18 @@ export async function resolveResumeOutcomeNote(
     )
   }
   try {
-    const approvedToolInvocation = params.approvalId
-      ? { approvalId: params.approvalId, approverUserId: context.userId, toolName }
+    const scopeRefusal = toolInputScopeRefusal(tool, context, input)
+    if (scopeRefusal) return `[Resumed after approval] ${scopeRefusal}`
+    const approvedToolInvocation = params.approvalId && params.approvalActorUserId
+      ? { approvalId: params.approvalId, approverUserId: params.approvalActorUserId, toolName }
       : undefined
     const result = await tool.execute(input, {
       ...context,
       approvedToolInvocation,
     })
+    const admitted = admitToolResultScope(context, result, tool.isReadOnly)
+    if (admitted !== result) return String(admitted.data)
+    if (!result.isError) context.scopeAccumulator?.note(result.scopeEvidence)
     const resultText =
       typeof result.data === 'string' ? result.data : JSON.stringify(result.data)
     if (result.isError) {
@@ -394,6 +415,7 @@ export async function resolveResumeOutcomeNote(
     // into ordinary prose would feed a possibly executed external action back
     // into the model and could invite an unsafe retry.
     if (err instanceof AuthorityChangedError) throw err
+    if (destination) return 'The tool could not report its outcome. Check its status before trying again.'
     return (
       `[Resumed after approval] The user approved "${toolName}" but it threw an error: ` +
       `${err instanceof Error ? err.message : String(err)}. Tell the user it did not complete.`
@@ -432,12 +454,22 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
       // resume_point is cleaned up rather than retried forever.
       return 'completed'
     }
-    const initialAssistant = await findAssistantById(initialSession.assistantId)
+    const actorUserId = starting.userId
+    const responderId = params.startingResponderAssistantId ?? params.approvalAssistantId ?? initialSession.assistantId
+    if (params.startingResponderAssistantId && params.approvalAssistantId !== params.startingResponderAssistantId) throw authorityUnavailable()
+    const initialAssistant = await findAssistantById(responderId)
     if (!initialAssistant) return 'completed'
 
-    if (!initialAssistant.workspaceId
-      || initialSession.userId !== starting.userId
+    if (!initialAssistant.workspaceId || initialAssistant.id !== responderId
       || initialAssistant.workspaceId !== starting.workspaceId) throw authorityUnavailable()
+    const approvalActorCurrent = async () => {
+      if (params.approvalStatus !== 'approved') return true
+      if (!params.approvalActorUserId) return !params.startingResponderAssistantId
+      if (params.approvalActorUserId === actorUserId) return true
+      const role = await getWorkspaceRoleSystem(params.approvalActorUserId, starting.workspaceId)
+      return role === 'owner' || role === 'admin'
+    }
+    if (!await approvalActorCurrent()) throw authorityUnavailable()
 
     const abortController = new AbortController()
     const resumePolicy = policyFor(initialSession)
@@ -455,7 +487,7 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
       sqlScope,
     })
     // The session's human owns the suspended turn; the bus carries ids only.
-    const senderUserId = initialSession.userId
+    const senderUserId = actorUserId
     publishSessionEvent({ kind: 'turn_started', sessionId,
       payload: { senderUserId, assistantId: initialAssistant.id, turnId: owner.turnId } })
     const turnStream = createTurnStreamPublisher({ sessionId, turnId: () => owner.turnId, publishSessionEvent,
@@ -475,31 +507,67 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
       // obtaining its slot, rather than preparing against its pre-wait snapshot.
       const admittedSession = await findSessionById(sessionId)
       if (!admittedSession) { completed = true; return 'completed' }
-      const admittedAssistant = await findAssistantById(admittedSession.assistantId)
+      const admittedAssistant = await findAssistantById(responderId)
       if (!admittedAssistant) { completed = true; return 'completed' }
-      if (admittedSession.userId !== starting.userId
-        || admittedSession.assistantId !== initialAssistant.id
+      if (admittedAssistant.id !== initialAssistant.id
         || !resumeDestinationCurrent(initialSession, admittedSession)
         || admittedAssistant.workspaceId !== starting.workspaceId) throw authorityUnavailable()
       const session = admittedSession
       const assistant = admittedAssistant
       abortController.signal.throwIfAborted()
+      if (conversationReadersActive() && !params.startingDestinationVersion) throw authorityUnavailable()
+      const destinationAddress = assistant.workspaceId && (conversationReadersActive() || params.startingDestinationVersion)
+        ? { session, workspaceId: assistant.workspaceId, assistantId: assistant.id, userId: actorUserId }
+        : undefined
+      const record = destinationAddress
+        ? await readWorkspaceConversationDestination(destinationAddress, params.startingDestinationVersion) : undefined
+      if (destinationAddress && !record) throw authorityUnavailable()
+      if (!record && session.userId !== actorUserId
+        && (policyFor(session).read.rule === 'owner' || await gateSessionRead(actorUserId, session))) throw authorityUnavailable()
+      let officeLane: OfficeLane | undefined
+      let officeBounds: ReturnType<typeof officeLaneExecutionBounds> | undefined
+      const officeFile = params.startingOfficeFile
+      if (session.anchorKind === 'office_file' || officeFile) {
+        if (!officeFile || session.anchorKind !== 'office_file' || session.anchorRef !== officeFile.artifactId) throw authorityUnavailable()
+        const officeDeps = deps.officeLane ?? DEFAULT_OFFICE_LANE_DEPS
+        const admitted = await resolveOfficeLane({ userId: actorUserId, sessionId }, officeDeps)
+        if ('refused' in admitted || admitted.lane.artifact.workspaceId !== starting.workspaceId
+          || !isDeepStrictEqual(officeLaneResumeBinding(admitted.lane), officeFile)) throw authorityUnavailable()
+        officeLane = admitted.lane
+        officeBounds = officeLaneExecutionBounds(officeLane, actorUserId, {
+          ...officeDeps,
+          async resolveAccess(userId, artifactId) {
+            const access = await officeDeps.resolveAccess(userId, artifactId)
+            return access?.canEdit === officeFile.canEdit ? access : null
+          },
+        }, sessionId)
+      }
+      const fileDestination = officeBounds?.surfaceDestination
+      const destination = record && fileDestination ? intersectExecutionDestinations(record, fileDestination)
+        : record ?? fileDestination ?? legacySessionDestination(session,
+          usesStoredPrivateChat(session) && session.userId === actorUserId ? assistant.clearance : undefined)
       let current: AccessCeiling
       let turnScope: ResolvedTurnScope
       try {
         const live = await resolveLiveAccessCeilingSystem({
-          userId: session.userId,
+          userId: actorUserId,
           assistant,
           workspaceId: assistant.workspaceId,
           session,
         })
-        const resolved = await resolveTurnScopeSystem({
-          userId: session.userId,
+        let resolved = await resolveTurnScopeSystem({
+          userId: actorUserId,
           assistant,
           workspaceId: assistant.workspaceId,
           session,
         })
-        current = intersectAccessCeilings(live, pinAccessCeiling(resolved.access))
+        resolved = boundTurnScopeToDestination(resolved, destination)
+        if (officeBounds) {
+          resolved = { ...resolved, writeCompartments: officeBounds.pinnedWriteDefaults.compartments,
+            writeProjectIds: officeBounds.pinnedWriteDefaults.projectIds }
+        }
+        current = intersectAccessCeilings(boundExecutionCeilingToDestination(live, destination),
+          pinAccessCeiling(resolved.access))
         if (!accessCeilingContains(current, starting)) throw authorityUnavailable()
         const bounded = intersectAccessCeilings(current, starting)
         if (!scopeGrantContains(bounded.mutationCompartments, resolved.writeCompartments)
@@ -508,7 +576,8 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
           ...resolved,
           // A resumed room, doc-thread or draft turn keeps the shared-audience
           // read rule the original turn ran under (decision D4).
-          access: { ...resolved.access, ...bounded, ...(!policyFor(session).context.personalMemory ? { sharedAudience: true } : {}) },
+          access: { ...resolved.access, ...bounded,
+            ...(!policyFor(session).context.personalMemory || record?.sharedAudience ? { sharedAudience: true } : {}) },
           effectiveCompartments: bounded.compartments,
           effectiveProjectIds: bounded.projectIds,
         }
@@ -520,25 +589,29 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
       abortController.signal.throwIfAborted()
       const bounded = pinAccessCeiling(turnScope.access)
       // The bounded ceiling stays inside the saved suspension and its actor/workspace.
-      if (!accessCeilingContains(starting, bounded) || bounded.userId !== session.userId
+      if (!accessCeilingContains(starting, bounded) || bounded.userId !== actorUserId
         || bounded.workspaceId !== assistant.workspaceId) throw authorityUnavailable()
       const lease = createAuthorityLease(bounded, async () => {
         const [freshSession, freshAssistant] = await Promise.all([
           findSessionById(sessionId),
-          findAssistantById(session.assistantId),
+          findAssistantById(responderId),
         ])
         if (!freshSession || !freshAssistant
-          || freshSession.userId !== starting.userId
-          || freshSession.assistantId !== assistant.id
+          || freshAssistant.id !== assistant.id
           || !resumeDestinationCurrent(session, freshSession)
           || freshAssistant.workspaceId !== starting.workspaceId) return null
         try {
-          return await resolveLiveAccessCeilingSystem({
-            userId: freshSession.userId,
+          if (!await approvalActorCurrent()) return null
+          if (destinationAddress && record && !await readWorkspaceConversationDestination(destinationAddress, record.version)) return null
+          if (!record && freshSession.userId !== actorUserId && await gateSessionRead(actorUserId, freshSession)) return null
+          if (officeBounds && !isDeepStrictEqual(await officeBounds.maximumAccessCurrent(), officeBounds.maximumAccess)) return null
+          const live = await resolveLiveAccessCeilingSystem({
+            userId: actorUserId,
             assistant: freshAssistant,
             workspaceId: freshAssistant.workspaceId,
             session: freshSession,
           })
+          return boundExecutionCeilingToDestination(live, destination)
         } catch {
           return null
         }
@@ -554,11 +627,11 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
       const resumeEnvelope = sessionMessageInputScope({
         scope: transcriptScope,
         workspaceId: assistant.workspaceId,
-        userId: session.userId,
+        userId: actorUserId,
         sharedAudience: !policyFor(session).context.personalMemory,
       })
       const execution = resumeExecution(session, { ...assistant, workspaceId: assistant.workspaceId! }, params.approvalId,
-        turnScope, bounded, lease, abortController.signal)
+        turnScope, bounded, lease, abortController.signal, destination)
       const context = buildContext(session, transcriptScope, execution)
       const allowance = params.webSearchAllowance ?? (params.selectedTier === 'research' ? 'research' : 0)
       if (allowance !== 'research') {
@@ -610,6 +683,9 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
             }
           : context
 
+        const candidates = new Map(deps.tools)
+        if (officeLane) bindOfficeLaneTools(candidates, deps.tools, officeLane.artifact.id)
+
         // Phase 3 of askQuestion suspend-resume — rehydrate the worker
         // manager from `worker_runs` before any continuation output.
         if (deps.workerManager && deps.workerRunsStore) {
@@ -623,12 +699,12 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
               deps.workerManager!.rehydrate(
                 sessionId,
                 { ...runtimeContext, workerManager: undefined },
-                deps.tools,
+                candidates,
                 params.workerRunIds,
               ))
             if (respawned > 0 || notificationsReady > 0) {
               deps.analytics?.logEvent({
-                userId: session.userId,
+                userId: actorUserId,
                 sessionId,
                 eventName: 'session_resume_workers_rehydrated',
                 channelType: 'web',
@@ -648,10 +724,9 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
         // ── 1. Resolve the outcome note (runs the approved tool) ──
         // The roster comes from the owner's capability port (profile `resume`,
         // exactly the suspended tool), then binds through the same invocation.
-        const candidates = new Map(deps.tools)
         if (deps.capabilityStores && params.approvalStatus === 'approved' && params.approvalKind !== 'question') {
           await owner.prepareCapabilities({ profile: 'resume', composition: { kind: 'resume', params: {
-            ...deps.capabilityStores, userId: session.userId, assistantId: assistant.id, tools: candidates,
+            ...deps.capabilityStores, userId: actorUserId, assistantId: assistant.id, tools: candidates,
             executionContext: execution, scopeAccumulator: context.scopeAccumulator as ContextScopeAccumulator,
             assistantTeamId: assistant.workspaceId ?? null, contextScope: turnScope, suspendedToolName,
             connectorTarget: params.connectorTarget } } })
@@ -723,7 +798,7 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
         const admitResumeAudience = async () => {
           const audience = await authorizeResumeAudience({
             workspaceId: assistant.workspaceId!, assistantId: assistant.id,
-            userId: session.userId, channelType: session.channelType, channelId: session.channelId,
+            userId: actorUserId, channelType: session.channelType, channelId: session.channelId,
             sessionId, scopeEvidence: scopeAccumulator.evidence,
           })
           if (!audience.allowed) throw new DeliveryAudienceUnverifiedError(audience.detail, audience.diagnostic)
@@ -733,7 +808,7 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
         const resumeBilling = await resolveTurnBilling({
           policy: resumePolicy,
           assistant: { id: assistant.id, ownerUserId: assistant.ownerUserId, workspaceId: assistant.workspaceId },
-          actorUserId: session.userId,
+          actorUserId,
         })
         if (deps.usageStore) owner.registerUsageBilling({
           metadata: {
@@ -748,7 +823,9 @@ export function createSessionResumeReplay(deps: SessionResumeReplayDeps): Sessio
         // Final assembly belongs to the original owner, as on every lane: its
         // canonical execution, captured admission and the accepted Brief. The
         // owner supplies the prompt, messages, adopted tools and model limits.
-        await owner.prepareRun({ systemPrompt, messages, candidateTools: scopedTools })
+        await owner.prepareRun({ systemPrompt, messages, candidateTools: scopedTools,
+          ...(officeLane ? { trustedContributions: [{ name: 'office', content: officeLaneContextBlock(officeLane) }] } : {}),
+        })
         let finalContent: ContentBlock[] | null = null
         await owner.run({
 

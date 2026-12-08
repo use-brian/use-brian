@@ -3,14 +3,10 @@
  * (migration 413).
  *
  * Implements the `BrandStore` port declared in
- * `packages/core/src/brand/types.ts`. Every read and write runs on the app
- * pool under RLS, scoped to the acting user, so a member of one workspace
- * cannot reach another's brand even with a valid uuid. `get` and `saveDraft`
- * are reached from chat tools, the brand prompt context (including the
- * public-turn owner principal), office routes and the template-compile worker
- * without a route membership check, so they also carry an explicit
- * `workspace_members` predicate on the acting user: a principal that is no
- * longer a member gets `null` on every pooled connection (8293).
+ * `packages/core/src/brand/types.ts`. Its member reads and writes run on the
+ * app pool under RLS scoped to the acting user. `get` and `saveDraft` also
+ * require an explicit current `workspace_members` row. The public prompt
+ * projection has its own live credential and conversation scope.
  *
  * ## The one invariant this file exists to hold
  *
@@ -33,6 +29,8 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { minSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import {
   BrandRecordSchema,
   emptyBrandRecord,
@@ -50,7 +48,7 @@ import type {
   BrandSensitivity,
   BrandStatus,
 } from '@use-brian/core/brand/types.js'
-import { getAppPool, queryWithRLS, rollbackAndRelease } from './client.js'
+import { getAppPool, query, queryWithRLS, rollbackAndRelease } from './client.js'
 import { publishBrandLifecycle } from '../brand-event-fanout.js'
 
 type BrandRow = {
@@ -120,6 +118,30 @@ function parseRecord(value: unknown): BrandRecord | null {
   return parsed.data
 }
 
+/** Full-scope public HTTP publication uses only the approved default version. */
+export async function readApprovedBrandForPublication(execution: ExecutionContext) {
+  const { identity, ownership, lifecycle, security, surface } = execution
+  const { destination, ceiling, authority } = security
+  if (ownership.kind !== 'workspace' || lifecycle.channelType !== 'api' || !surface.systemRead || !destination
+    || identity.kind !== 'programmatic' || !['public_share', 'brain_key'].includes(identity.principal.kind)) return null
+  const grant = ceiling.departmentRead
+  const clearance = minSensitivity(grant?.base ?? ceiling.clearance, grant?.cap ?? 'confidential', destination.clearance)
+  const version = await authority.execute(async () => {
+    const result = await query<{ name: string; slug: string; sensitivity: BrandSensitivity; version: number; record: unknown }>(
+      `SELECT b.name,b.slug,b.sensitivity,v.version,v.record
+         FROM workspace_brands b
+         JOIN workspace_brand_versions v ON v.id=b.active_version_id
+           AND v.brand_id=b.id AND v.workspace_id=b.workspace_id
+        WHERE b.workspace_id=$1 AND b.is_default
+          AND sensitivity_rank(b.sensitivity)<=sensitivity_rank($2)`,
+      [ownership.workspaceId, clearance],
+    )
+    return result.rows[0]
+  })
+  const record = version && parseRecord(version.record)
+  return record ? { ...version, record } : null
+}
+
 function toSummary(row: BrandRow): BrandSummary {
   return {
     id: row.id,
@@ -187,7 +209,7 @@ export function createBrandStore(): BrandStore {
       return res.rows.map(toSummary)
     },
 
-    async get(userId, workspaceId, ref?: BrandRef) {
+    async get(userId, workspaceId, ref?: BrandRef, clearance?) {
       // Ref precedence: explicit id, then slug, then the workspace default.
       // The three are mutually exclusive branches rather than an OR-ed
       // WHERE, so passing a slug that belongs to a different brand than the
@@ -200,6 +222,9 @@ export function createBrandStore(): BrandStore {
       } else if (ref?.slug) {
         where = 'b.slug = $3'
         params.push(ref.slug)
+      }
+      if (clearance !== undefined) {
+        where += ` AND sensitivity_rank(b.sensitivity) <= sensitivity_rank($${params.push(clearance)})`
       }
       const res = await queryWithRLS<BrandRow>(
         userId,

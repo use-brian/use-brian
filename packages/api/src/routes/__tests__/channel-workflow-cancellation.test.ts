@@ -24,6 +24,12 @@ vi.mock('../../context-scope/resolve-turn-scope.js', () => {
     resolveLiveAccessCeilingSystem: async (input: Parameters<typeof access>[0]) => access(input),
   }
 })
+vi.mock('../../workflow/channel-delivery.js', () => ({
+  resolveWorkflowDeliveryDestination: async ({ channelId }: { channelId: string }) => ({
+    channelId, binding: 'fixture-binding', session: { id: 'fixture-session', anchorKind: 'none' }, sharedAudience: true,
+    scope: { clearance: 'internal', compartments: [], projectIds: [] }, isCurrent: async () => true,
+  }),
+}))
 vi.mock('../../workflow/mcp-bridge.js', () => ({ buildWorkflowToolRegistry: vi.fn() }))
 import { getWorkspaceRoleSystem } from '../../db/workspace-store.js'
 import { buildWorkflowToolRegistry } from '../../workflow/mcp-bridge.js'

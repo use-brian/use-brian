@@ -37,8 +37,29 @@ import {
   type BrandRecord,
   type BrandRecordGroup,
 } from '@use-brian/shared'
-import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
-import type { BrandDetail, BrandStore } from './types.js'
+import { canRead, minSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
+import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
+import type { BrandDetail, BrandRef, BrandStore } from './types.js'
+
+/** Ambient context and both model tools consume the same actor-bound read. */
+export async function readBrandForExecution(store: BrandStore,
+  context: Pick<ToolContext, 'userId' | 'workspaceId' | 'executionContext'>, ref?: BrandRef,
+): Promise<BrandDetail | null> {
+  const { userId, workspaceId, executionContext } = context
+  if (!workspaceId) return null
+  if (!executionContext) return store.get(userId, workspaceId, ref)
+  const { access, authority, ceiling, destination } = executionContext.security
+  if (userId !== access.userId || workspaceId !== access.workspaceId) return null
+  const grant = ceiling.departmentRead
+  const clearance = minSensitivity(grant?.base ?? ceiling.clearance,
+    grant?.cap ?? 'confidential', destination?.clearance ?? 'confidential')
+  await authority.assertCurrent()
+  const brand = await store.get(userId, workspaceId, ref, clearance)
+  await authority.assertCurrent()
+  return brand && brand.workspaceId === workspaceId && canRead(clearance, brand.sensitivity) ? brand : null
+}
+
+const scopedBrandUnavailable = 'The requested brand is unavailable in this conversation.'
 
 export type BrandToolEvent =
   | { type: 'brand_read'; brandId: string | null; slug: string | null }
@@ -147,20 +168,22 @@ export function createBrandTools(
       const gate = workspaceGate(context.workspaceId)
       if (gate) return gate
 
-      const brand = await store.get(context.userId, context.workspaceId!, input.slug ? { slug: input.slug } : undefined)
+      const brand = await readBrandForExecution(store, context, input.slug ? { slug: input.slug } : undefined)
       opts?.onEvent?.(
         { type: 'brand_read', brandId: brand?.id ?? null, slug: brand?.slug ?? null },
         eventCtx(context),
       )
       if (!brand) {
         return {
-          data: input.slug
+          data: context.executionContext ? scopedBrandUnavailable : input.slug
             ? brandSlugNotFound(input.slug)
             : 'This workspace has no brand record at all yet — not an unapproved draft, not an empty shell. A workspace owner creates the first one in Studio. ' +
               'Do NOT invent colors, fonts, claims, or licences to fill the gap, and do not retry this call: say plainly that the workspace has no brand recorded yet and ask the user for whatever specific value you need.',
           isError: true,
         }
       }
+      context.scopeAccumulator?.note({ sensitivity: brand.sensitivity })
+      context.sensitivity?.note(brand.sensitivity)
 
       if (input.include_draft && brand.draft) {
         return { data: renderBrand(brand, 'draft', brand.draft) }
@@ -236,20 +259,18 @@ export function createBrandTools(
         }
       }
 
-      const brand = await store.get(
-        context.userId,
-        context.workspaceId!,
-        input.slug ? { slug: input.slug } : undefined,
-      )
+      const brand = await readBrandForExecution(store, context, input.slug ? { slug: input.slug } : undefined)
       if (!brand) {
         return {
-          data: input.slug
+          data: context.executionContext ? scopedBrandUnavailable : input.slug
             ? `${brandSlugNotFound(input.slug)} Nothing was saved.`
             : 'This workspace has no brand record yet, so there is no draft to update — a workspace owner creates the first one in Studio before it can be edited. Nothing was saved. ' +
               'Do not retry: tell the user the workspace has no brand recorded yet and that an owner needs to create it first.',
           isError: true,
         }
       }
+      context.scopeAccumulator?.note({ sensitivity: brand.sensitivity })
+      context.sensitivity?.note(brand.sensitivity)
 
       // The base is the draft in flight if there is one, otherwise the
       // approved record — which is exactly D4's "the next edit opens a new

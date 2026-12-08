@@ -7,6 +7,7 @@ import {
   type AccessCeiling,
 } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import {
+  intersectScopeGrants,
   scopeGrantContains,
   type ScopeEvidence,
 } from '@use-brian/agent-runtime/security/context-scope.js'
@@ -16,6 +17,8 @@ import {
   type ExecutionContext,
   type ResolvedExecutionAccess,
 } from '@use-brian/agent-runtime/security/execution-context.js'
+import type { ExecutionDestinationScope } from '@use-brian/agent-runtime/security/destination-scope.js'
+import type { ConversationDestinationSource } from '@use-brian/agent-runtime/security/authority-source.js'
 import type { CurrentAuthorityBoundary } from '@use-brian/agent-runtime/tools/types.js'
 import {
   createAuthorityLease,
@@ -28,6 +31,7 @@ import {
 import { pinPolicyEpoch, policyEpochFromCurrentSnapshot } from './policy-epoch.js'
 import { readSessionAuthorityFacts } from './session-authority-facts.js'
 import { conversationReadersActive } from '../db/conversation-visibility.js'
+import { minSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { usesStoredPrivateChat } from '../session-kind.js'
 import { roomAudienceCeiling } from '../routes/_room-binding.js'
 import { findAssistantById } from '../db/users.js'
@@ -61,6 +65,13 @@ export type ResolveExecutionContextInput = ResolveTurnScopeInput & {
   maximumAccess?: AccessCeiling
   /** Live counterpart to maximumAccess; revocation must stop tool execution. */
   maximumAccessCurrent?: () => Promise<AccessCeiling | null>
+  /** Server-proven limits of the actual receiving surface, independent of the actor. */
+  destination?: ExecutionDestinationScope
+  /** The same record/route must remain authorized at each authority boundary. */
+  destinationCurrent?: () => Promise<boolean>
+  recordDestination?: ConversationDestinationSource
+  /** Independent destination ceiling for an anchored surface, such as Office. */
+  surfaceDestination?: ExecutionDestinationScope
   /**
    * Labels everything this execution persists, replacing the session-derived
    * write defaults. An Office file chat pins the file's labels so nothing it
@@ -142,6 +153,44 @@ function boundTurnScope(
   }
 }
 
+export function intersectExecutionDestinations(
+  first: ExecutionDestinationScope, second: ExecutionDestinationScope,
+): ExecutionDestinationScope {
+  return {
+    clearance: minSensitivity(first.clearance, second.clearance),
+    compartments: intersectScopeGrants(first.compartments, second.compartments),
+    projectIds: intersectScopeGrants(first.projectIds, second.projectIds),
+  }
+}
+
+/** Destination labels narrow the actor's existing grant. They cannot supply a
+ * department edge, assistant visibility, or authority to act as a recipient. */
+export function boundExecutionCeilingToDestination(
+  ceiling: AccessCeiling, destination: ExecutionDestinationScope,
+): AccessCeiling {
+  const bounded = intersectAccessCeilings(ceiling, {
+    workspaceId: ceiling.workspaceId, userId: ceiling.userId,
+    clearance: destination.clearance,
+    compartments: destination.compartments, mutationCompartments: destination.compartments,
+    projectIds: destination.projectIds, visibilityAssistantIds: null,
+  })
+  const read = bounded.departmentRead
+  if (!read) return bounded
+  const projects = Object.fromEntries(Object.entries(read.projects ?? {}).filter(([id]) =>
+    scopeGrantContains(destination.projectIds, [id])))
+  // RLS resolves current v2 edges from cap/binding GUCs. The in-memory tier
+  // and roster maps also serve store predicates and remain narrowed.
+  const destinationBinding = destination.compartments === null && destination.projectIds === null
+    ? null : [...Object.keys(read.departments), ...Object.keys(projects)]
+  const binding = intersectScopeGrants(read.binding === null ? null : [...read.binding], destinationBinding)
+  const cap = minSensitivity(read.cap ?? destination.clearance, destination.clearance)
+  return { ...bounded, departmentRead: { ...read, projects, binding, cap } }
+}
+
+export function boundTurnScopeToDestination(scope: ResolvedTurnScope, destination: ExecutionDestinationScope): ResolvedTurnScope {
+  return boundTurnScope(scope, boundExecutionCeilingToDestination(pinAccessCeiling(scope.access), destination))
+}
+
 /** A finite native start snapshot supplies only scope construction facts;
  * the existing authority lease freshly verifies later effects. */
 async function readPrivateSessionStart(input:ResolveExecutionContextInput, workspaceId:string|null,
@@ -176,6 +225,7 @@ export async function resolveExecutionContextSystem(
   input: ResolveExecutionContextInput,
   deps: ResolveExecutionContextDeps = {},
 ): Promise<ResolvedExecutionContext> {
+  if (input.recordDestination && !input.sessionAuthority) throw new AuthorityChangedError()
   if(input.nativeSessionCredential){
     if(input.nativeSessionCredential.userId!==input.userId)throw new AuthorityChangedError()
     input={...input,nativeSessionCredential:Object.freeze(structuredClone(input.nativeSessionCredential))}
@@ -222,6 +272,11 @@ export async function resolveExecutionContextSystem(
     // Project rooms additionally exclude Department sources under v2.
     bounded = { ...bounded, access: projectRoomAudienceCeiling(bounded.access, room) }
   }
+  const recordDestination = input.recordDestination?.scope ?? input.destination
+  const destination = recordDestination && input.surfaceDestination
+    ? intersectExecutionDestinations(recordDestination, input.surfaceDestination)
+    : recordDestination ?? input.surfaceDestination
+  if (destination) bounded = boundTurnScopeToDestination(bounded, destination)
   const turnScope = input.sharedAudience
     ? { ...bounded, access: { ...bounded.access, sharedAudience: true } }
     : bounded
@@ -264,10 +319,13 @@ export async function resolveExecutionContextSystem(
         nativeSessionCredential: input.nativeSessionCredential,
         credentialCurrent: input.credentialCurrent,
         maximumAccessCurrent: input.maximumAccessCurrent,
+        destinationCurrent: input.destinationCurrent,
+        recordDestination: input.recordDestination,
         policy: policyCurrent,
       })
     : (deps.createLease ?? createAuthorityLease)(starting, async () => {
         if (input.credentialCurrent && !(await input.credentialCurrent())) return null
+        if (input.destinationCurrent && !(await input.destinationCurrent())) return null
       if(input.nativeSessionCredential&&(input.nativeSessionCredential.userId!==input.userId||!await authSessionStore.validateAccess(input.nativeSessionCredential,{touch:false})))return null
         let current = await resolveLive(input, scopeDeps)
         current = input.identity.kind === 'delegated'
@@ -295,6 +353,7 @@ export async function resolveExecutionContextSystem(
           }
         : { compartments: turnScope.writeCompartments, projectIds: turnScope.writeProjectIds },
       provenance: input.provenance,
+      destination,
       authority,
       lifecycle: input.lifecycle,
       surface: input.surface,

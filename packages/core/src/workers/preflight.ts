@@ -12,7 +12,7 @@
 
 import type { LLMProvider, TokenUsage } from '@use-brian/agent-runtime/providers/types.js'
 import type { Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
-import type { QueryEvent } from '@use-brian/agent-runtime/engine/query-loop.js'
+import { assertModelInputAuthority, type QueryEvent } from '@use-brian/agent-runtime/engine/query-loop.js'
 import { createWorkerManager, type WorkerRunsStore, type WorkerOptions } from './worker.js'
 import { classifySplit, type SplitResult } from './splitter.js'
 
@@ -89,7 +89,10 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
 
   // Step 1: Classify — does this message need splitting? Classifier usage is
   // returned on the result so the caller can record it as `overhead:splitter`.
-  const { tasks, usage, model: classifierModel } = await (options.classify ? options.classify() : classifySplit({ provider, message, signal: context.abortSignal }))
+  const { tasks, usage, model: classifierModel } = await (options.classify ? options.classify() : classifySplit({
+    provider, message, signal: context.abortSignal,
+    assertInputAuthority: context.admitModelInput ? () => assertModelInputAuthority(context) : undefined,
+  }))
   const classifierUsage: PreflightClassifierUsage = { usage, model: classifierModel }
   if (context.abortSignal?.aborted) return { type: 'passthrough', ...classifierUsage }
   // A workflow research step always researches: if the splitter declines to

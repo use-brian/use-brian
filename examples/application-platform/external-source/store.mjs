@@ -99,7 +99,7 @@ export function createSourceStore(file,{tenant,now=Date.now,dispatchCommands=fal
  return {
   transaction,
   consumeReplay:entry=>transaction(state=>{for(const[key,expiry]of Object.entries(state.replays))if(expiry<=entry.now)delete state.replays[key];if(state.replays[entry.key]||entry.expiresAt<=entry.now)return false;if(Object.keys(state.replays).length>=10000)throw new SourceStoreError('source_unavailable');state.replays[entry.key]=entry.expiresAt;return true}),
-  capabilities:actor=>transaction(state=>{resolveAccount(state,actorIdentity(actor));return{version:'ub.source.v1',tenant,retentionModes:['governed','released_snapshot','ephemeral'],fieldEvidence:true,reconciliation:true,...(dispatchCommands?{effectBinding:'command_v1'}:{})}}),
+  capabilities:actor=>transaction(state=>{resolveAccount(state,actorIdentity(actor));return{version:'ub.source.v1',tenant,retentionModes:['governed','released_snapshot','ephemeral'],fieldEvidence:true,reconciliation:true,boundedReads:'labels_v1',...(dispatchCommands?{effectBinding:'command_v1'}:{})}}),
   catalog:actor=>transaction(state=>{
    const caller=resolveAccount(state,actorIdentity(actor)),readFields=new Set(),mutateFields=new Set()
    for(const resource of state.records)for(const field of Object.keys(resource.values)){
@@ -116,10 +116,13 @@ export function createSourceStore(file,{tenant,now=Date.now,dispatchCommands=fal
     decisions.push({itemId:item.itemId,recipientId:recipient.recipientId,allowed,...(allowed?{receipt:{id:randomUUID(),issuedAt,expiresAt:issuedAt+5000}}:{})})
    }return{version:'ub.source.v1',tenant,operationId:request.operationId,decisions}
   }),
-  read:(actor,input)=>transaction(state=>{
+  read:(actor,input,bound)=>transaction(state=>{
    const caller=resolveAccount(state,actorIdentity(actor)),matches=state.records.filter(row=>row.id===input.id&&(row.type===input.type||dispatchCommands&&input.type===undefined)),resource=matches.length===1?matches[0]:null;if(!resource)deny()
    const{permission}=authorizeSourceAccount(state,caller.id,resourceRef(resource),input.fields,'read',input.retentionMode,now())
-   return{data:Object.fromEntries(input.fields.map(field=>[field,resource.values[field]])),envelope:{version:'ub.source.v1',tenant,resources:[observation(actor,resource,input.fields,permission,input.retentionMode)]}}
+   const selected=observation(actor,resource,input.fields,permission,input.retentionMode)
+   if(bound && (bound.retentionMode!==input.retentionMode || !sdk.sourceReadLabelsFit(selected.labels,bound)))deny()
+   return {data:Object.fromEntries(input.fields.map(field=>[field,resource.values[field]])),
+    envelope:{version:'ub.source.v1',tenant,resources:[selected],...(bound?{readOperationId:bound.operationId}:{})}}
   }),
   readForAccount:(accountId,input)=>transaction(state=>{const resource=state.records.find(row=>row.type===input.type&&row.id===input.id);if(!resource)deny();authorizeSourceAccount(state,accountId,resourceRef(resource),input.fields,'read','governed',now());return Object.fromEntries(input.fields.map(field=>[field,resource.values[field]]))}),
   command:(actor,key,input)=>transaction(state=>{if(dispatchCommands)deny();return mutateRecord(state,actor,key,input)}),

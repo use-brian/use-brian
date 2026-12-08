@@ -46,8 +46,12 @@ import { CapabilityCatalogUnavailableError, CONNECTOR_PREPARATION_UNAVAILABLE } 
 
 export type TurnCapabilityProfile = 'web' | 'channel' | 'public' | 'callee' | 'workflow' | 'workspace-mcp' | 'home-app' | 'resume'
 
+/** Every conversation roster, including a callee prepared before model binding,
+ * carries the original execution and the accumulator that will receive its reads. */
+type TurnCapabilityAuthority = Required<Pick<SurfaceCapabilityOptions, 'executionContext' | 'scopeAccumulator'>>
+
 /** Resume: the entrypoint's stores and identity plus the exact suspended tool. */
-export type ResumeCapabilityParams = SurfaceCapabilityOptions & {
+export type ResumeCapabilityParams = SurfaceCapabilityOptions & TurnCapabilityAuthority & {
   suspendedToolName: string
   connectorTarget?: ConnectorResumeTarget
 }
@@ -57,12 +61,12 @@ export type ResumeCapabilityParams = SurfaceCapabilityOptions & {
  * for the late-activated canonical Calendar read adapters for the routine read
  * port; the route passes it only when routine planning can be eligible.
  */
-export type RouteCapabilityParams = ApplyMcpInjectionParams & { routineCalendarRead?: boolean }
+export type RouteCapabilityParams = ApplyMcpInjectionParams & TurnCapabilityAuthority & { routineCalendarRead?: boolean }
 
 /** The entrypoint's capability parameters per profile. */
 export type TurnCapabilityRequest =
   | { profile: 'web' | 'public'; composition: { kind: 'route-params'; params: RouteCapabilityParams } }
-  | { profile: 'channel' | 'callee'; composition: { kind: 'surface-options'; params: SurfaceCapabilityOptions } }
+  | { profile: 'channel' | 'callee'; composition: { kind: 'surface-options'; params: SurfaceCapabilityOptions & TurnCapabilityAuthority } }
   | { profile: 'resume'; composition: { kind: 'resume'; params: ResumeCapabilityParams } }
 
 export type TurnCapabilityResult = SurfaceCapabilities

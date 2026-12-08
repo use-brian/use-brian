@@ -18,6 +18,25 @@ supply matching canonical packages; the browser runtime graph contains neither
 root. Deployed registration uses the host's `defineApplicationModules` and the
 canonical service. No uploaded code registration or central ACL edit is required.
 
+### Governed reads in a conversation
+
+For operations that can return fields with different access labels, advertise
+`boundedReads: 'labels_v1'` after implementing source-side filtering. Verify
+the actor assertion over the exact MCP or HTTP request bytes. Parse the signed
+`ub.source.v1` read intent with `parseSourceReadIntent`. For each selected
+resource, check its current labels with `sourceReadLabelsFit(labels, bound)`
+and enforce the source's ordinary actor, assistant, field and retention rules
+before reading values. If any selected field falls outside the bound, refuse
+the read without returning the data. On success echo `bound.operationId` in
+the envelope's `readOperationId`. The bound also carries the actor's General and per-Department clearance in `actorTiers`. Use the SDK predicate for rows with multiple Departments. An empty compartment or Project list permits
+only records with no requirements in that dimension.
+
+MCP carries the intent under `params._meta['ub.source.v1']`. Bounded HTTP
+reads wrap the original business input as `{ input, _meta }` with the same
+signed intent. The [reference source](../../examples/application-platform/external-source/server.mjs)
+implements both transports. A destination-bound turn can use a protected read
+only when the source implements this contract. For attended commands in those turns, advertise `attendedActions.receiptOnly: true` when the command supports reconciliation and can return its outcome without disclosing business fields. Brian returns the operation ID and effect state to the caller. Without receipt-only support, the conversation can only reconcile an earlier command.
+
 From the OSS root, with installed local tooling:
 
 ```sh

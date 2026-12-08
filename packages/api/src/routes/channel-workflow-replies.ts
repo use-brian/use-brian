@@ -62,7 +62,10 @@ export async function maybeHandleChannelWorkflowReply(params: {
     return await handleChannelQuestionReply({
       ...params, referenceToken, store: params.questionStore,
       dispatch: async (binding, answer, claim) => {
-        const { tools, context } = await params.loadResponseContext(binding)
+        const prepared = await params.loadResponseContext(binding).catch(() => null)
+        if (!prepared) return params.abortSignal?.aborted ? 'Stopped. No response action was run.'
+          : 'The response action is unavailable in this channel. No action was run.'
+        const { tools, context } = prepared
         if (context.userId !== binding.userId || context.workspaceId !== binding.workspaceId
           || context.assistantId !== binding.assistantId || context.channelId !== binding.channelId) {
           return 'The response action scope could not be verified. No action was run.'

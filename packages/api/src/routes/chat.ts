@@ -50,7 +50,7 @@ import { renderSystemContext } from '@use-brian/agent-runtime/providers/system-c
 import { Router } from 'express'
 import { z } from 'zod'
 import { getDefaultAssistant, getUserAssistant, getWorkspacePrimaryAssistant, getConversationSpeakerNames, readAttendedChatIdentity, updateUserLastSeenTz, resolveAssistantAccess } from '../db/users.js'
-import { ConversationVisibilityError, conversationReadersActive, promoteNativeConversationLegacyHistory, readConversationMemberTiers, readConversationVisibility } from '../db/conversation-visibility.js'
+import { ConversationVisibilityError, conversationReadersActive, legacySessionDestination, promoteNativeConversationLegacyHistory, readConversationMemberTiers, readConversationVisibility, readWorkspaceConversationDestination } from '../db/conversation-visibility.js'
 import { charterNeedsIntake, CHARTER_INTAKE_ADDENDUM } from '../charter-intake-contract.js'
 import { resolvePresenceTimezone } from '../auth/client-timezone.js'
 import { createPersonalWebSession, findOrCreateSession, findSessionByChannel, findSessionById, findSessionTurnLeaseState, countSessionHumans, addSessionMessage, readSessionMessageScopeSource, toStampedMessages, getSessionMessages, updateSessionTitle, countSessionTurns, truncateMessagesFrom, getPreferredChannel, coalesceConsecutiveUserMessages, touchTurnLease, isTurnLeaseSuperseded, releaseTurnOutcome, captureTurnCancellation, reclaimStaleTurnOutcome, type SessionMessage,type RecoveredTurn } from '../db/sessions.js'
@@ -93,7 +93,8 @@ import { createSkillInvocationBuffer } from '@use-brian/core/skills/invocation-b
 import { prepareSlashCommand, resolveNativeSlashCommand, buildSlashCommandBlock, buildWorkflowSlashCommandBlock } from '@use-brian/core/skills/slash-command.js'
 import { COORDINATOR_BASE_ADDENDUM, COORDINATOR_RESEARCH_ADDENDUM } from '@use-brian/core/system-prompt.js'
 import { parsePresentedDocumentInput, type PresentedDocumentInput } from '@use-brian/core/tools/base/present-document.js'
-import { runPreflight, buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { runTurnPreflight } from '../turn/preflight.js'
 import { createOrdinaryWebSearchBudget } from '@use-brian/core/tools/base/web-search.js'
 import { detectOperateSiteIntent } from '@use-brian/core/workers/research-classifier.js'
 import { latestWorkflowProposalReceipt } from '@use-brian/core/workflow/tools.js'
@@ -245,6 +246,7 @@ import {
   DEFAULT_OFFICE_LANE_DEPS,
   officeLaneContextBlock,
   officeLaneExecutionBounds,
+  officeLaneResumeBinding,
   resolveOfficeLane,
   type OfficeLane,
   type OfficeLaneDeps,
@@ -1921,6 +1923,11 @@ export type ResumeReplayParams = {
   workerRunIds?: string[]
   /** Pinned original authoring/security principal for durable replay. */
   startingAccessCeiling?: import('@use-brian/agent-runtime/security/access-ceiling.js').AccessCeiling
+  startingDestinationVersion?: SessionResumePoint['startingDestinationVersion']
+  startingResponderAssistantId?: string
+  startingOfficeFile?: SessionResumePoint['startingOfficeFile']
+  approvalAssistantId?: string
+  approvalActorUserId?: string
   approvalStatus: ResumeReplayApprovalStatus
   rejectReason: string | null
   /**
@@ -2008,6 +2015,12 @@ export async function runSessionResume(
   if (approval.kind === 'external_action') {
     return { status: 'skipped', reason: 'external_approval_not_resumable' }
   }
+  if (approval.blockingSessionId != null && approval.blockingSessionId !== sessionId
+    || point.startingAccessCeiling && approval.approverUserId !== point.startingAccessCeiling.userId
+    || point.startingResponderAssistantId && (approval.blockingSessionId !== sessionId
+      || approval.originatingAssistantId !== point.startingResponderAssistantId)) {
+    return { status: 'failed', reason: 'session_resume_approval_mismatch' }
+  }
   if (approval.status === 'pending') {
     return { status: 'skipped', reason: 'approval_still_pending' }
   }
@@ -2044,6 +2057,11 @@ export async function runSessionResume(
       ...(point.webSearchAllowance !== undefined ? { webSearchAllowance: point.webSearchAllowance } : {}),
       ...(point.workerRunIds !== undefined ? { workerRunIds: point.workerRunIds } : {}),
       ...(point.startingAccessCeiling ? { startingAccessCeiling: point.startingAccessCeiling } : {}),
+      ...(point.startingDestinationVersion ? { startingDestinationVersion: point.startingDestinationVersion } : {}),
+      ...(point.startingResponderAssistantId ? { startingResponderAssistantId: point.startingResponderAssistantId } : {}),
+      ...(point.startingOfficeFile ? { startingOfficeFile: point.startingOfficeFile } : {}),
+      ...(approval.originatingAssistantId ? { approvalAssistantId: approval.originatingAssistantId } : {}),
+      ...(approval.respondedBy ? { approvalActorUserId: approval.respondedBy } : {}),
       approvalStatus: approval.status,
       rejectReason: approval.rejectReason,
       answerText: approval.answerText,
@@ -3066,12 +3084,19 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         if (programmatic.abortSignal.aborted) abortController.abort()
         else programmatic.abortSignal.addEventListener('abort', () => abortController.abort(), { once: true })
       }
+      const destinationAddress = assistant.workspaceId && conversationReadersActive()
+        ? { session, workspaceId: assistant.workspaceId, assistantId: assistant.id, userId: user.id }
+        : undefined
+      const destination = destinationAddress ? await readWorkspaceConversationDestination(destinationAddress) : undefined
+      if (destinationAddress && !destination) throw new AuthorityChangedError()
+      const legacyOwnerCeiling = !programmatic && usesStoredPrivateChat(session) && session.userId === user.id
+        ? assistant.clearance : undefined
       const executionInput: ResolveExecutionContextInput = {
         userId: user.id,
         assistant,
         // A room, doc comment thread or Feed draft reads only rows the whole
         // audience may see (decision D4).
-        sharedAudience: !policyFor(session).context.personalMemory,
+        sharedAudience: !policyFor(session).context.personalMemory || destination?.sharedAudience === true,
         workspaceId: assistant.workspaceId,
         session: isNewSession
           ? { ...session, contextLockedAt: null }
@@ -3103,7 +3128,13 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             ?authSessionStore.validateAccess(credentialClaims):Promise.resolve(false):undefined}),
         sessionAuthority: session,
         existingAttendedSession: !isNewSession,
-        ...(officeLane ? officeLaneExecutionBounds(officeLane, user.id, officeLaneDeps) : {}),
+        destination: destination ?? (assistant.workspaceId && !officeLane ? legacySessionDestination(session, legacyOwnerCeiling) : undefined),
+        ...(destination ? {
+          recordDestination: { channelType:session.channelType, channelId:session.channelId, anchorKind:session.anchorKind,
+            anchorRef:session.anchorRef, appOrigin:session.appOrigin, version:destination.version,
+            scope:{ clearance:destination.clearance, compartments:destination.compartments, projectIds:destination.projectIds } },
+        } : {}),
+        ...(officeLane ? officeLaneExecutionBounds(officeLane, user.id, officeLaneDeps, session.id) : {}),
       }
       const resolvedExecution = await resolveExecutionContextSystem(executionInput)
       const turnScope = resolvedExecution.turnScope
@@ -3116,7 +3147,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       const transcriptScope = conversationWriteFloor ? nativeTranscriptWriteScope(turnScope, session) : turnScope
       const { writeProjectIds, writeCompartments } = transcriptScope
       const artifactScope = policyFor(session).read.rule === 'owner' ? transcriptScope : turnScope
-      const sessionCap = isSensitivity(session.effectiveClearance) ? session.effectiveClearance : 'public'
+      const sessionCap = destination?.clearance ?? (isSensitivity(session.effectiveClearance) ? session.effectiveClearance : 'public')
       if (programmatic) {
         bindWorkspaceMcpPublication(executionContext)
         const parent = workspaceCredentialDelegation(programmatic.context.executionContext)
@@ -5834,6 +5865,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           workspaceId: assistant.workspaceId,
           hasCapability: activeCapabilities.has('brand'),
           logLabel: 'chat',
+          executionContext,
+          scopeAccumulator,
         })
 
         // Recall logging — TWO separate channels:
@@ -5952,14 +5985,13 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // One scoped loader serves every prompt lane. It returns model-visible
         // rule text separately from the content-free application id used only
         // by an exact frozen approval created later in this turn.
-        const decisionPlaybookContext = turnScope.access.sharedAudience && !feedTurnContext
-          ? { playbookRules: [], appliedRuleIds: [], decisionApplicationId: null, readFailed: false }
-          : await loadDecisionPlaybookContext({
+        const decisionPlaybookContext = await loadDecisionPlaybookContext({
           ...(researchMode ? { research: { projectId: session.contextProjectId ?? null } } : {}),
           workspaceId: assistant.workspaceId ?? null,
           assistantId: assistant.id,
           actorUserId: user.id,
           externalPrincipal: Boolean(programmatic),
+          invocation: { execution: executionContext, accumulator: scopeAccumulator },
           operationKind: 'chat_turn',
           operationId: storedUserMsg.id,
           sourceKind: 'session_message',
@@ -7305,7 +7337,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // snippets instead of the browse the user asked for.
             try {
               const preflightTools = ownedTurn.prepareTools(allTools)
-              const preflight = await runPreflight({
+              const preflight = await runTurnPreflight({
                 provider: backgroundProvider,
                 model: backgroundModel,
                 message,
@@ -7315,6 +7347,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                 tools: preflightTools,
                 context: {
                   ...executionToolContext(executionContext, { appId: 'Use Brian' }),
+                  executionContext,
                   scopeAccumulator,
                   abortSignal: abortController.signal,
                   requestTools: preflightTools,
@@ -7912,6 +7945,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                   ...ownedTurn.checkpointModelSelection(),
                   selectedMeteredModel: meteredTurn?.alias,
                   startingAccessCeiling: pinAccessCeiling(turnScope.access),
+                  startingDestinationVersion: destination?.version,
+                  startingResponderAssistantId: executionContext.assistant.id,
+                  startingOfficeFile: officeLane ? officeLaneResumeBinding(officeLane) : undefined,
                   workerRunIds: options.workerManager?.runIdsForSession(session.id) ?? [],
                   // `mcp_call` is the loop step being executed; replay
                   // re-enters that same step and the dispatcher's fast
@@ -8572,6 +8608,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                   ...ownedTurn.checkpointModelSelection(),
                   selectedMeteredModel: meteredTurn?.alias,
                   startingAccessCeiling: pinAccessCeiling(turnScope.access),
+                  startingDestinationVersion: destination?.version,
+                  startingResponderAssistantId: executionContext.assistant.id,
+                  startingOfficeFile: officeLane ? officeLaneResumeBinding(officeLane) : undefined,
                   workerRunIds: options.workerManager?.runIdsForSession(session.id) ?? [],
                   loopStepIndex: event.loopStepIndex,
                 }))

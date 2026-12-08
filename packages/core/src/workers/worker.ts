@@ -649,6 +649,7 @@ export function createWorkerManager(options: WorkerOptions) {
               access: context.executionContext.security.access,
               writeDefaults: context.executionContext.security.writeDefaults,
               provenance: context.executionContext.security.provenance,
+              destination: context.executionContext.security.destination,
               authority: context.executionContext.security.authority,
               lifecycle: {
                 ...context.executionContext.lifecycle,

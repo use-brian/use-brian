@@ -6,6 +6,13 @@ export async function createReferenceSourceServer({file,tenant,trust,transportTo
  if(!transportToken||transportToken.length<24||!trust||typeof authenticateSourceUser!=='function')throw new Error('Source deployment configuration is required')
  sdk??=await import('@use-brian/brian-app/connector')
  const store=createSourceStore(file,{tenant,dispatchCommands,sdk}),verifyActor=sdk.createConnectorActorVerifier({...trust,consumeReplay:store.consumeReplay})
+ function readHttpRequest(raw){
+  if(!raw || !Object.hasOwn(raw,'_meta'))return {input:raw}
+  if(Object.keys(raw).sort().join(',')!=='_meta,input')throw new Error('invalid_input')
+  const intent=sdk.parseSourceReadIntent(raw._meta?.['ub.source.v1'])
+  if(!intent.bound)throw new Error('invalid_input')
+  return {input:raw.input,bound:intent.bound}
+ }
  const server=createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');res.setHeader('Content-Type','application/json');res.setHeader('X-Content-Type-Options','nosniff')
   let chunks=[],size=0
@@ -28,7 +35,8 @@ export async function createReferenceSourceServer({file,tenant,trust,transportTo
      const intent=body.params?._meta?.['ub.source.v1'],input=body.params?.arguments
      if(body.params?.name==='readRecord'&&intent?.intent==='read'){
       if(!input||Object.keys(input).sort().join(',')!=='fields,id')throw new Error('invalid_input')
-      const read=await store.read(authorized.actor,{...input,retentionMode:'governed'})
+      const {bound}=sdk.parseSourceReadIntent(intent)
+      const read=await store.read(authorized.actor,{...input,retentionMode:bound?.retentionMode??'governed'},bound)
       value={content:[{type:'text',text:JSON.stringify(read.data)}],_meta:{'ub.source.v1':read.envelope}}
      }else if(['dispatchRecord','updateRecord'].includes(body.params?.name)&&intent?.intent==='mutate'){
       if(body.params.name!==intent.authorization?.effect?.tool)throw new Error('source_access_denied')
@@ -40,15 +48,17 @@ export async function createReferenceSourceServer({file,tenant,trust,transportTo
    }
    else if(dispatchCommands&&req.method==='POST'&&req.url==='/http/read'){
     const authorized=await sdk.authorizeConnectorRequest({request,assertion,authenticateTransport,verifyActor,authorize:async actor=>({allowed:true,value:actor})})
-    const body=JSON.parse(request.body.toString('utf8'));if(!body||Object.keys(body).sort().join(',')!=='fields,id')throw new Error('invalid_input')
-    result=await store.read(authorized.actor,{...body,retentionMode:'governed'})
+    const {input,bound}=readHttpRequest(JSON.parse(request.body.toString('utf8')))
+    if(!input||Object.keys(input).sort().join(',')!=='fields,id')throw new Error('invalid_input')
+    result=await store.read(authorized.actor,{...input,retentionMode:bound?.retentionMode??'governed'},bound)
    }
    else if(req.method==='POST'&&['/records/read','/records/command'].includes(req.url)){
     const authorized=await sdk.authorizeConnectorRequest({request,assertion,authenticateTransport,verifyActor,authorize:async actor=>({allowed:true,value:actor})})
     const body=JSON.parse(request.body.toString('utf8'))
     if(req.url==='/records/read'){
-     if(!body||Object.keys(body).sort().join(',')!=='fields,id,retentionMode,type'||!['governed','released_snapshot','ephemeral'].includes(body.retentionMode))throw new Error('invalid_input')
-     result=await store.read(authorized.actor,body)
+     const {input,bound}=readHttpRequest(body)
+     if(!input||Object.keys(input).sort().join(',')!=='fields,id,retentionMode,type'||!['governed','released_snapshot','ephemeral'].includes(input.retentionMode))throw new Error('invalid_input')
+     result=await store.read(authorized.actor,input,bound)
     }else{if(!body||Object.keys(body).sort().join(',')!=='idempotencyKey,input'||typeof body.idempotencyKey!=='string'||!body.idempotencyKey||body.idempotencyKey.length>128)throw new Error('invalid_input');result=await store.command(authorized.actor,body.idempotencyKey,body.input)}
    }else if(req.method==='POST'&&req.url==='/ui/records/read'){
     const user=await authenticateSourceUser(req);if(!user?.accountId)throw new Error('authentication_required')

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { McpServerConfig, McpToolInfo } from '@use-brian/agent-runtime/mcp/types.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import { connectorFloorFits } from '../context-scope/connector-read-limit.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import type { ConnectorInstanceStore } from '../db/connector-instance-store.js'
@@ -10,7 +11,7 @@ import { getAppPool, getPool, applyRLSGucs, runWithAgentAccess } from '../db/cli
 import { getWorkspaceRoleSystem } from '../db/workspace-store.js'
 import { createConnectorRuntimeAuthority } from './connector-runtime-authority.js'
 import type { createConnectorActorKeyStore } from './connector-actor-keys.js'
-import { createSourceAccessClient, type SourceAccessProfile, type SourceAccessClient } from './source-access.js'
+import { createSourceAccessClient, type SourceAccessProfile, type SourceAccessClient, type TrustedSourceRead } from './source-access.js'
 import { createRetainedSourceAuthorityCoordinator } from './retained-source-authority.js'
 import { applyApplicationRLSContext,releaseApplicationTransactionBinding } from './execution-context.js'
 import { getSourceServiceExecutionBinding,assertSourceServiceRequest,assertSourceServiceScope,sourceServiceSubject,getSourceServiceReleaseIntent,type SourceServiceReleaseIntent } from './source-service-binding.js'
@@ -96,12 +97,10 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
         workspaceId:input.workspaceId,initiatingUserId:execution.security.access.userId,assistantId:execution.assistant.id,
         contextScope:{effectiveCompartments:execution.security.ceiling.compartments,effectiveProjectIds:execution.security.ceiling.projectIds,
           access:execution.security.access}}))
-    const initialInstance = await options.instances.getSystem(input.instanceId), credentials = await options.instances.getAuthCredentialsSystem(input.instanceId)
-    if (!initialInstance || initialInstance.url !== profile.mcp_url || !initialInstance.connected || initialInstance.healthStatus === 'auth_failed'
-      || !credentials || !['bearer','custom_header'].includes(credentials.type)) unavailable()
+    const initialInstance = await options.instances.getSystem(input.instanceId)
+    if (!initialInstance || initialInstance.url !== profile.mcp_url || !initialInstance.connected || initialInstance.healthStatus === 'auth_failed') unavailable()
     const instanceState = (row: NonNullable<typeof initialInstance>) => fingerprint([row.id,row.workspaceId,row.userId,row.scope,row.url,row.config,
       row.connected,row.healthStatus === 'auth_failed',row.sensitivity,row.compartments,row.projectIds])
-    const initialState = instanceState(initialInstance), credentialState = fingerprint(credentials), initialProfile = fingerprint(profile)
     const readExposure = async (instance: NonNullable<typeof initialInstance>) => {
       if (instance.scope === 'workspace') return instance.workspaceId === input.workspaceId
         ? { id: instance.id, compartments: instance.compartments, projectIds: instance.projectIds } : null
@@ -110,7 +109,11 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
     }
     const initialExposure = await readExposure(initialInstance), exposureState = fingerprint(initialExposure)
     if (!initialExposure || !native.allows(initialExposure)) unavailable()
+    if (!connectorFloorFits(execution, { ...initialExposure, sensitivity: initialInstance.sensitivity })) unavailable()
     if(service)await assertSourceServiceScope(execution,{sensitivity:initialInstance.sensitivity,compartments:initialExposure.compartments,projectIds:initialExposure.projectIds})
+    const credentials = await options.instances.getAuthCredentialsSystem(input.instanceId)
+    if (!credentials || !['bearer','custom_header'].includes(credentials.type)) unavailable()
+    const initialState = instanceState(initialInstance), credentialState = fingerprint(credentials), initialProfile = fingerprint(profile)
     let invalid = false
     const assertCurrent = async () => {
       if (invalid) unavailable()
@@ -118,12 +121,14 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
         await execution.security.authority.assertCurrent(); await native.assertCurrent()
         const current = (await getPool().query<ProfileRow>(`SELECT attended_profile,attended_actions,source_effect_binding,scoped_app_id,id,revision::text,status,issuer,audience,tenant,source_base_url,mcp_url,http_read_path
           FROM connector_source_profiles WHERE id=$1 AND workspace_id=$2 AND connector_instance_id=$3`, [profile.id,input.workspaceId,input.instanceId])).rows[0]
-        const instance = await options.instances.getSystem(input.instanceId), auth = await options.instances.getAuthCredentialsSystem(input.instanceId)
-        if (!current || fingerprint(current) !== initialProfile || !instance || instanceState(instance) !== initialState || fingerprint(auth) !== credentialState
+        const instance = await options.instances.getSystem(input.instanceId)
+        if (!current || fingerprint(current) !== initialProfile || !instance || instanceState(instance) !== initialState
           || execution.lifecycle.abortSignal.aborted) unavailable()
         // The current exposure carries target labels; personal-instance source labels do not replace that release.
         const binding = await readExposure(instance)
-        if (!binding || fingerprint(binding) !== exposureState || !native.allows(binding)) unavailable()
+        if (!binding || fingerprint(binding) !== exposureState || !native.allows(binding)
+          || !connectorFloorFits(execution, { ...binding, sensitivity: instance.sensitivity })) unavailable()
+        if (fingerprint(await options.instances.getAuthCredentialsSystem(input.instanceId)) !== credentialState) unavailable()
       } catch { invalid = true; unavailable() }
     }
     await assertCurrent()
@@ -133,9 +138,9 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
       subject: sourceServiceSubject(execution) ?? { kind: 'human', id: execution.security.access.userId, executingAssistantId: execution.assistant.id } }
     const ports = { ...keys, admit: async () => { await assertCurrent(); return { bindingRevision: profile.revision,
       actor: service ? {kind:'service' as const,serviceUserId:execution.security.access.userId} : {kind:'human' as const,userId:execution.security.access.userId,authenticationKind:authenticationKind as 'native_session'|'verified_channel'} } } }
-    function projectTool(tool: McpToolInfo): McpToolInfo | undefined {
+    function projectTool(tool: McpToolInfo, reconcileOnly = false): McpToolInfo | undefined {
       if (tool.readOnlyHint === true) return tool
-      if (actionConfig?.tools.includes(tool.name)) return attendedActionCatalog(tool)
+      if (actionConfig?.tools.includes(tool.name)) return attendedActionCatalog(tool, reconcileOnly)
     }
     function verifyPreparedTool(current: McpToolInfo | undefined, expected?: McpToolInfo): asserts current is McpToolInfo {
       if (!current || expected && (current.name !== expected.name || current.readOnlyHint !== expected.readOnlyHint
@@ -150,9 +155,11 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
     const discover = async (name: string, overrides?: Record<string, string>) => {
       await assertCurrent()
       if(service?.row.status==='pending')unavailable()
-      const catalog = await client(overrides).discoverMcp(name)
+      const { reconcileOnly, ...catalog } = await client(overrides).discoverMcp(name, actionConfig?.idempotencyMetadataKey)
       await assertCurrent()
-      return { ...catalog, tools: catalog.tools.map(projectTool).filter((tool): tool is McpToolInfo => !!tool) }
+      const tools = catalog.tools.map(tool => projectTool(tool, reconcileOnly)).filter((tool): tool is McpToolInfo => !!tool)
+      if (execution.security.destination && !tools.length) unavailable()
+      return { ...catalog, tools }
     }
     const currentAction = async (tool: string, overrides?: Record<string, string>, expected?: McpToolInfo) => {
       if (!actionConfig?.tools.includes(tool) || expected?.readOnlyHint === true) return false
@@ -162,16 +169,38 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
       verifyPreparedTool(selected, expected)
       return selected.readOnlyHint !== true
     }
+    const admitRead = async (value: TrustedSourceRead, applicationBinding: boolean) => {
+      await assertCurrent()
+      const transaction = await getAppPool().connect()
+      let bound: Awaited<ReturnType<typeof bindTrustedSourceRead>>
+      try {
+        await transaction.query('BEGIN')
+        bound = await runWithAgentAccess(execution.security.access, async () => {
+          await applyRLSGucs(transaction, execution.security.access.userId)
+          if (applicationBinding) await applyApplicationRLSContext(transaction, execution)
+          return bindTrustedSourceRead(transaction, execution, value)
+        })
+        await assertCurrent()
+        await transaction.query('COMMIT')
+      } catch (error) {
+        await transaction.query('ROLLBACK').catch(() => {})
+        throw error
+      } finally {
+        if (applicationBinding) releaseApplicationTransactionBinding(transaction)
+        transaction.release()
+      }
+      // One fresh check at the tool handoff. The canonical model/delivery
+      // guards reauthorize the accumulated observations at their own boundaries.
+      if (execution.security.destination) await bound.reauthorize()
+      await assertCurrent()
+      accumulator.note({ sources: bound.sources })
+      return bound
+    }
     const read = async (tool: string, args: Record<string, unknown>,
       retentionMode: 'governed' | 'released_snapshot' = 'governed', expected?: McpToolInfo) => {
-        if (service?.row.status === 'pending') unavailable()
-        const value = await client(undefined, false, expected).readMcp(tool, args, retentionMode)
-        await assertCurrent()
-        const transaction=await getAppPool().connect()
-        try{await transaction.query('BEGIN');const bound=await runWithAgentAccess(execution.security.access,async()=>{await applyRLSGucs(transaction,execution.security.access.userId);await applyApplicationRLSContext(transaction,execution);return bindTrustedSourceRead(transaction,execution,value,accumulator)})
-          await assertCurrent();await transaction.query('COMMIT');await assertCurrent();return bound
-        }catch(error){await transaction.query('ROLLBACK').catch(()=>{});throw error}finally{releaseApplicationTransactionBinding(transaction);transaction.release()}
-      }
+      if (service?.row.status === 'pending') unavailable()
+      return admitRead(await client(undefined, false, expected).readMcp(tool, args, retentionMode), true)
+    }
     return { execution, accumulator, assertCurrent, discover,read,
       async authorizeRelease(request,intent){
         if(!service)unavailable();const review=getSourceServiceReleaseIntent(intent,execution,request);if(!review)unavailable()
@@ -197,30 +226,14 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
             execution, profileId: profile.id, config: actionConfig, tool, raw: args, client: access, assertCurrent,
           })
           if(!protectedRead)return receipt
-          const transaction=await getAppPool().connect()
-          try{
-            await transaction.query('BEGIN')
-            const bound=await runWithAgentAccess(execution.security.access,async()=>{await applyRLSGucs(transaction,execution.security.access.userId);await applyApplicationRLSContext(transaction,execution);return bindTrustedSourceRead(transaction,execution,protectedRead,accumulator)})
-            await assertCurrent();await transaction.query('COMMIT');await assertCurrent()
-            return {...receipt,result:mcpToolDisplayResult(bound.result)}
-          }catch{
-            await transaction.query('ROLLBACK');await assertCurrent()
-            return {...receipt,resultUnavailable:true}
-          }finally{releaseApplicationTransactionBinding(transaction);transaction.release()}
+          try {
+            return { ...receipt, result: mcpToolDisplayResult((await admitRead(protectedRead, true)).result) }
+          } catch {
+            await assertCurrent()
+            return { ...receipt, resultUnavailable: true }
+          }
         }
-        const nativeRead = await access.readMcp(tool, args)
-        await assertCurrent()
-        const transaction = await getAppPool().connect()
-        try {
-          await transaction.query('BEGIN')
-          const bound = await runWithAgentAccess(execution.security.access, async () => {
-            await applyRLSGucs(transaction, execution.security.access.userId)
-            return bindTrustedSourceRead(transaction, execution, nativeRead, accumulator)
-          })
-          await assertCurrent(); await transaction.query('COMMIT'); await assertCurrent()
-          return mcpToolDisplayResult(bound.result)
-        } catch (error) { await transaction.query('ROLLBACK').catch(() => {}); throw error }
-        finally { transaction.release() }
+        return mcpToolDisplayResult((await admitRead(await access.readMcp(tool, args), false)).result)
       },
     }
   }

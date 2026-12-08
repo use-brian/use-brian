@@ -43,7 +43,7 @@ import { connectorInstanceGovernanceId, type ConnectorInstance } from '../db/con
 import { workspaceConnectorPolicyId, workspacePolicyAsSettingsStore } from '../db/workspace-tool-policy-store.js'
 import type { KnowledgeCaptureRuleStore } from '../knowledge/capture-rules.js'
 import { connectorExposureAllowed } from '../context-scope/connector-exposure.js'
-import { connectorBindingFingerprint, createActivation, createTurnAuthority, type ProviderRegistry, type TurnAuthority } from './activation.js'
+import { connectorBindingDestinationAllowed, connectorBindingFingerprint, createActivation, createTurnAuthority, type ProviderRegistry, type TurnAuthority } from './activation.js'
 import { isImplementationUnavailable } from '@use-brian/agent-runtime/tools/lazy-implementation.js'
 import { preflightHeadersToRecord } from './auth-headers.js'
 import {
@@ -449,6 +449,7 @@ export function createLaneBuilder(deps: {
           return assigned.includes(instance.id) && enabled && !!current && connectorBindingFingerprint(current) === row.fingerprint
             && (current.connectedEmail ?? current.label).toLowerCase() === address
             && (plan.runtimeAuthority?.allows(current) ?? true) && connectorExposureAllowed(plan.contextScope, current)
+            && connectorBindingDestinationAllowed(plan.executionContext, current)
         }
         return [{ instanceId: instance.id, address, governanceId, policies, isCurrent }]
       })

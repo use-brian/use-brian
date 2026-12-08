@@ -42,6 +42,23 @@ function input(overrides: Partial<CreateExecutionContextInput> = {}): CreateExec
 }
 
 describe('[COMP:security/execution-context] validated execution context', () => {
+  it('projects the immutable receiving scope through the exact client memory branch', () => {
+    const self = { compartment: 'client:fixture' }
+    const destination = { clearance: 'public' as const, compartments: [] as string[], projectIds: [] }
+    const execution = createExecutionContext(input({
+      identity: { kind: 'programmatic', principal: { kind: 'brain_key', credentialId: 'fixture-key', actorUserId: 'actor-1' },
+        credentialOwnerUserId: 'fixture-key-owner' },
+      access: { ...input().access, clientSelfMemory: self },
+      surface: { clientSelfMemory: self },
+      destination,
+    }))
+    destination.compartments.push(self.compartment)
+    expect(execution.security.access.clientSelfMemory).toEqual({
+      ...self, destination: { clearance: 'public', compartments: [], projectIds: [] },
+    })
+    expect(executionToolContext(execution, { appId: 'chat' }).clientSelfMemory).toBe(execution.security.access.clientSelfMemory)
+  })
+
   it('keeps the shared audience on the tool context used by memory reads and writes', () => {
     const execution = createExecutionContext(input({ access: { ...input().access, sharedAudience: true } }))
     expect(executionToolContext(execution, { appId: 'chat' }).sharedAudience).toBe(true)

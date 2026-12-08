@@ -102,6 +102,7 @@ function capturingProvider(script: 'text' | 'tool' | readonly (string | readonly
 async function fixture(options: { projectIds?: string[]; assertCurrent?: () => Promise<void>; lane?: 'web' | 'channel' | 'resume'; provider?: LLMProvider; custom?: boolean; resolver?: WorkspaceCustomLlmResolver; scopeAccumulator?: ContextScopeAccumulator } = {}) {
   const abort = new AbortController(), assertCurrent = vi.fn(options.assertCurrent ?? (async () => {}))
   const authority: CurrentAuthorityBoundary = { assertCurrent, async execute(operation) { return operation() } }
+  const scopeAccumulator = options.scopeAccumulator ?? new ContextScopeAccumulator()
   const lane = options.lane ?? 'web'
   // Durable resume binds its canonical system execution, keyed by its approval.
   const execution = createExecutionContext({ identity: lane === 'resume' ? { kind: 'system', purpose: 'session_resume', jobId: 'fixture-approval' }
@@ -111,7 +112,7 @@ async function fixture(options: { projectIds?: string[]; assertCurrent?: () => P
       compartments: [], mutationCompartments: [], projectIds: options.projectIds ?? [], visibilityAssistantIds: [identity.assistant] },
     writeDefaults: { compartments: [], projectIds: options.projectIds ?? [] }, authority,
     lifecycle: { sessionId: identity.session, channelType: 'web', channelId: 'fixture', abortSignal: abort.signal } })
-  const context = executionToolContext(execution, { appId: 'fixture' })
+  const context = { ...executionToolContext(execution, { appId: 'fixture' }), scopeAccumulator }
   const owner = await openAssistantTurn({ sessionId: identity.session, assistantId: identity.assistant, policy: { admission: 'personal' }, abortController: abort })
   owners.push(owner)
   const { provider, captured } = options.provider ? { provider: options.provider, captured: [] as Captured[] } : capturingProvider()
@@ -122,16 +123,16 @@ async function fixture(options: { projectIds?: string[]; assertCurrent?: () => P
     resolveLegacyByoKey: null, buildLegacyByoProvider: null }
   let main
   if (lane === 'resume') {
-    owner.bindModelPreparation({ kind: 'execution', toolProfile: 'resume', execution, assertCurrent: authority.assertCurrent.bind(authority) }, services)
+    owner.bindModelPreparation({ kind: 'execution', toolProfile: 'resume', execution, scopeAccumulator, assertCurrent: authority.assertCurrent.bind(authority) }, services)
     main = await owner.prepareMainModel({ kind: 'resume', fallbackModel: 'fixture-model', selectedTier: 'pro' })
   } else {
-    owner.bindModelPreparation({ kind: 'execution', toolProfile: lane, execution, scopeAccumulator: options.scopeAccumulator,
+    owner.bindModelPreparation({ kind: 'execution', toolProfile: lane, execution, scopeAccumulator,
       assertCurrent: () => authority.assertCurrent() }, services)
     main = await owner.prepareMainModel(lane === 'web'
       ? { kind: 'web', requestedModel: options.custom ? 'custom:fixture' : 'pro', plan: 'max_5x', budgetStatus: 'ok', researchMode: false, metered: null, hasImage: false }
       : { kind: 'channel', plan: 'max_5x', budgetStatus: 'ok' })
   }
-  return { owner, abort, authority, assertCurrent, execution, context, captured, main }
+  return { owner, abort, authority, assertCurrent, execution, context, captured, main, scopeAccumulator }
 }
 const readCalls: string[] = []
 function readToolDefinition(name: string, label: string) {
@@ -163,7 +164,8 @@ function initialMailbox(f: Awaited<ReturnType<typeof fixture>>, overrides?: Part
     assistantId: identity.assistant, assistantTeamId: identity.workspace, executionContext: f.execution,
     actorIdentity: { channel: 'telegram', id: 'fixture-account', email: null, userId: identity.user },
     ...overrides,
-  } as SurfaceCapabilityOptions } }))
+    scopeAccumulator: f.scopeAccumulator,
+  } as SurfaceCapabilityOptions & { executionContext: typeof f.execution; scopeAccumulator: ContextScopeAccumulator } } }))
 }
 
 describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {

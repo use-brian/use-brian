@@ -1,7 +1,7 @@
 /**
  * Shared storage for existing assistant-wide rules and scoped decision rules.
- * Prompt reads are system reads, and governance routes verify assistant access
- * before the store authorizes an owner or a member acting on their own rule.
+ * Prompt reads project the verified execution. Governance routes verify
+ * assistant access before admitting an owner or a member acting on their rule.
  * The `reflection` source identifies rules written by the former transcript
  * worker. Their provenance remains available for governance and history.
  *
@@ -10,6 +10,9 @@
 import { createHash } from 'node:crypto'
 
 import { countDecisionEvidence } from '@use-brian/core/decision-learning/evidence.js'
+import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { intersectScopeGrants } from '@use-brian/agent-runtime/security/context-scope.js'
+import { minSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { z } from 'zod'
 import type pg from 'pg'
 import type { FeedLearningScope } from '@use-brian/shared'
@@ -18,6 +21,7 @@ import { getPool, query } from './client.js'
 import { excludeExternalPrincipalsSql } from './external-principal.js'
 import { appendDecisionDerivation } from './decision-provenance-store.js'
 import { appendDecisionEvent } from './decision-event-store.js'
+import { buildAccessPredicate } from './access-predicate.js'
 
 export type PlaybookRuleStatus = 'suggested' | 'active' | 'rejected' | 'retired'
 
@@ -128,31 +132,59 @@ export type PlaybookPromptRule = Pick<
   | 'decisionProjectIds'
 >
 
+export type PlaybookPromptScope = { execution: ExecutionContext; sharedAudience: boolean }
+
+/** The prompt readers project row labels as `candidate` before selecting text. */
+export function buildPlaybookPromptPredicate(scope: PlaybookPromptScope | undefined, startIdx: number) {
+  if (!scope) return { sql: 'TRUE', params: [] }
+  const { access, ceiling, destination } = scope.execution.security
+  const predicate = buildAccessPredicate({ ...access, sharedAudience: scope.sharedAudience }, { alias: 'candidate', startIdx })
+  const params: Array<string | readonly string[]> = [...predicate.params]
+  const parameter = (value: string | readonly string[]) => `$${startIdx + params.push(value) - 1}`
+  const limit = minSensitivity(destination?.clearance ?? 'confidential', ceiling.departmentRead?.cap ?? 'confidential')
+  const projectIds = intersectScopeGrants(ceiling.projectIds, destination?.projectIds ?? null)
+  const clauses = [predicate.sql, `candidate.sensitivity IN ('public','internal','confidential')`,
+    `sensitivity_rank(candidate.sensitivity) <= sensitivity_rank(${parameter(limit)})`]
+  if (destination?.compartments) clauses.push(`candidate.compartments <@ ${parameter(destination.compartments)}::text[]`)
+  if (projectIds) clauses.push(`candidate.project_ids <@ ${parameter(projectIds)}::uuid[]`)
+  if (!ceiling.departmentRead) {
+    clauses.push("NOT EXISTS (SELECT 1 FROM unnest(candidate.compartments) AS label WHERE label LIKE 'project:%')")
+  }
+  return { sql: clauses.join(' AND '), params }
+}
+
 /** System read for the shared prompt loader; scope filtering happens in SQL. */
 export async function listActivePlaybookRulesForActor(params: {
   assistantId: string
   actorUserId: string | null
   externalPrincipal: boolean
+  scope?: PlaybookPromptScope
 }): Promise<PlaybookPromptRule[]> {
+  const scope = buildPlaybookPromptPredicate(params.scope, 4)
   const result = await query<PlaybookPromptRule>(
-    `SELECT id, rule, created_by AS "createdBy",
-            applies_to_user_id AS "appliesToUserId",
-            applicability_kind AS "applicabilityKind",
-            applicability_key AS "applicabilityKey",
-            feed_scope AS "feedScope", decision_compartments AS "decisionCompartments", decision_project_ids AS "decisionProjectIds",
-            decision_sensitivity AS "decisionSensitivity"
-       FROM assistant_playbook_rules
-      WHERE assistant_id = $1 AND status = 'active' AND applicability_kind <> 'research'
+    `SELECT r.id, r.rule, r.created_by AS "createdBy",
+            r.applies_to_user_id AS "appliesToUserId",
+            r.applicability_kind AS "applicabilityKind",
+            r.applicability_key AS "applicabilityKey",
+            r.feed_scope AS "feedScope", candidate.compartments AS "decisionCompartments", candidate.project_ids AS "decisionProjectIds",
+            candidate.sensitivity AS "decisionSensitivity"
+       FROM assistant_playbook_rules r
+       JOIN assistants a ON a.id = r.assistant_id
+       CROSS JOIN LATERAL (SELECT a.workspace_id, r.assistant_id, r.applies_to_user_id AS user_id,
+          r.decision_sensitivity AS sensitivity, r.decision_compartments AS compartments,
+          r.decision_project_ids AS project_ids) candidate
+      WHERE r.assistant_id = $1 AND r.status = 'active' AND r.applicability_kind <> 'research'
+        AND (${scope.sql})
         AND (
-          applies_to_user_id IS NULL
+          r.applies_to_user_id IS NULL
           OR (
             $3::boolean = false
             AND $2::uuid IS NOT NULL
-            AND applies_to_user_id = $2
+            AND r.applies_to_user_id = $2
           )
         )
-      ORDER BY decided_at DESC NULLS LAST, created_at DESC`,
-    [params.assistantId, params.actorUserId, params.externalPrincipal],
+      ORDER BY r.decided_at DESC NULLS LAST, r.created_at DESC`,
+    [params.assistantId, params.actorUserId, params.externalPrincipal || !!params.scope?.sharedAudience, ...scope.params],
   )
   return result.rows
 }

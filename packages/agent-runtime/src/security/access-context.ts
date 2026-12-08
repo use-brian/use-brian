@@ -1,4 +1,5 @@
 import type { DepartmentReadGrant } from './department-read.js'
+import type { ExecutionDestinationScope } from './destination-scope.js'
 import type { Sensitivity } from './sensitivity.js'
 
 /**
@@ -126,6 +127,8 @@ export type AccessContext = {
    */
   clientSelfMemory?: {
     compartment: string
+    /** Canonical conversation limit. The separate read must still fit here. */
+    destination?: ExecutionDestinationScope
   }
   /**
    * Permission model v2 read authority, present only when the workspace's v2

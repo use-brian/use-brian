@@ -9,6 +9,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
+import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { createExecutionContext, executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { buildTool, type CurrentAuthorityBoundary, type Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { createBaseTools } from '@use-brian/core/tools/base/index.js'
@@ -107,15 +108,16 @@ async function fixture() {
     lifecycle: { sessionId: identity.session, channelType: 'web', channelId: 'fixture', abortSignal: abort.signal } })
   const owner = await openAssistantTurn({ sessionId: identity.session, assistantId: identity.assistant, policy: { admission: 'personal' }, abortController: abort })
   owners.push(owner)
-  const bind = (toolProfile: 'web' | 'public' | 'callee' | 'channel' | 'resume') => owner.bindModelPreparation({ kind: 'execution', toolProfile, execution, assertCurrent: async () => {} }, services)
-  return { owner, bind, authority, context: executionToolContext(execution, { appId: 'fixture' }) }
+  const capabilityAuthority = { executionContext: execution, scopeAccumulator: new ContextScopeAccumulator() }
+  const bind = (toolProfile: 'web' | 'public' | 'callee' | 'channel' | 'resume') => owner.bindModelPreparation({ kind: 'execution', toolProfile, execution, scopeAccumulator: capabilityAuthority.scopeAccumulator, assertCurrent: async () => {} }, services)
+  return { owner, bind, authority, capabilityAuthority, context: executionToolContext(execution, { appId: 'fixture' }) }
 }
 
 describe('[COMP:api/turn-kernel] owner prepareCapabilities', () => {
   it('prepares the web surface from the route parameter block and pre-binds the composed roster once', async () => {
     const f = await fixture(); f.bind('web')
     const tools = new Map([['baseRead', readTool()]])
-    const params = { scope: 'chat', connectorUserId: identity.user, assistant: { id: identity.assistant }, tools, stores: routeStores,
+    const params = { ...f.capabilityAuthority, scope: 'chat', connectorUserId: identity.user, assistant: { id: identity.assistant }, tools, stores: routeStores,
       userTimezone: 'Asia/Hong_Kong', allowKnowledgeWrites: true, exposeLocalReadTools: true, routineCalendarRead: true }
     const result = await f.owner.prepareCapabilities({ profile: 'web', composition: { kind: 'route-params', params } })
     expect(mocks.surface).toHaveBeenCalledOnce()
@@ -138,6 +140,7 @@ describe('[COMP:api/turn-kernel] owner prepareCapabilities', () => {
     for (const routineCalendarRead of [undefined, false, true]) {
       const f = await fixture(); f.bind('web')
       await f.owner.prepareCapabilities({ profile: 'web', composition: { kind: 'route-params', params: {
+      ...f.capabilityAuthority,
         scope: 'chat', connectorUserId: identity.user, assistant: { id: identity.assistant }, tools: new Map(), stores: routeStores,
         ...(routineCalendarRead === undefined ? {} : { routineCalendarRead }) } } })
       expect(mocks.surface.mock.calls.at(-1)![1]).toMatchObject({ routineCalendarRead: routineCalendarRead === true })
@@ -145,6 +148,7 @@ describe('[COMP:api/turn-kernel] owner prepareCapabilities', () => {
     // The public surface never takes the routine read, even when asked.
     const p = await fixture(); p.bind('public')
     await p.owner.prepareCapabilities({ profile: 'public', composition: { kind: 'route-params', params: {
+      ...p.capabilityAuthority,
       scope: 'public-api', connectorUserId: identity.user, assistant: { id: identity.assistant }, tools: new Map(), stores: routeStores, routineCalendarRead: true } } })
     expect(mocks.surface.mock.calls.at(-1)![1]).toMatchObject({ routineCalendarRead: false })
   })
@@ -152,6 +156,7 @@ describe('[COMP:api/turn-kernel] owner prepareCapabilities', () => {
   it('prepares nothing without connector stores, and reports a public failure instead of a silent no-op', async () => {
     const f = await fixture(); f.bind('public')
     const empty = await f.owner.prepareCapabilities({ profile: 'public', composition: { kind: 'route-params', params: {
+      ...f.capabilityAuthority,
       scope: 'public-api', connectorUserId: identity.user, assistant: { id: identity.assistant, workspaceId: identity.workspace }, tools: new Map(), stores: {} } } })
     expect(mocks.surface).not.toHaveBeenCalled()
     expect(empty).toMatchObject({ unavailable: [], searchableSources: [] })
@@ -161,6 +166,7 @@ describe('[COMP:api/turn-kernel] owner prepareCapabilities', () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
     mocks.surface.mockRejectedValueOnce(new Error('Fictional discovery timeout'))
     const failed = await g.owner.prepareCapabilities({ profile: 'public', composition: { kind: 'route-params', params: {
+      ...g.capabilityAuthority,
       scope: 'public-api', connectorUserId: identity.user, assistant: { id: identity.assistant, workspaceId: identity.workspace }, tools: new Map(), stores: routeStores } } })
     expect(mocks.surface.mock.calls.at(-1)![0]).toBe('public')
     expect(mocks.surface.mock.calls.at(-1)![1]).toMatchObject({ routineCalendarRead: false, assistantTeamId: identity.workspace })
@@ -174,6 +180,7 @@ describe('[COMP:api/turn-kernel] owner prepareCapabilities', () => {
       const h = await fixture(); h.bind('web')
       mocks.surface.mockRejectedValueOnce(failure)
       await expect(h.owner.prepareCapabilities({ profile: 'web', composition: { kind: 'route-params', params: {
+      ...h.capabilityAuthority,
         scope: 'chat', connectorUserId: identity.user, assistant: { id: identity.assistant }, tools: new Map(), stores: routeStores } } })).rejects.toBe(failure)
     }
   })

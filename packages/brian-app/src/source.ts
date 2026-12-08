@@ -21,10 +21,20 @@ export type SourceObservation = {
   retention: SourceRetention
   export: { model: boolean; destinations: string[] }
 }
-export type SourceEnvelope = { version: typeof SOURCE_PROTOCOL_VERSION; tenant: string; resources: SourceObservation[] }
+export type SourceEnvelope = { version: typeof SOURCE_PROTOCOL_VERSION; tenant: string; resources: SourceObservation[]; readOperationId?: string }
 export type SourceCapabilities = { version: typeof SOURCE_PROTOCOL_VERSION; tenant: string;
   retentionModes: SourceRetentionMode[]; fieldEvidence: true; reconciliation: boolean; effectBinding?: 'command_v1';
-  attendedActions?: { idempotencyMetadataKey: string } }
+  boundedReads?: 'labels_v1'; attendedActions?: { idempotencyMetadataKey: string; receiptOnly?: true } }
+export type SourceReadBound = {
+  operationId: string
+  clearance: SourceObservation['labels']['sensitivity']
+  compartments: string[] | null
+  projectIds: string[] | null
+  retentionMode: SourceRetentionMode
+  /** A null department map uses the flat clearance and admits no Project compartment. */
+  actorTiers?: { general: SourceObservation['labels']['sensitivity']; departments: Record<string, SourceObservation['labels']['sensitivity']> | null }
+}
+export type SourceReadIntent = { intent: 'read'; bound?: SourceReadBound }
 export type SourceEffectBinding = { tool: string; input: Record<string, unknown>; idempotencyKey: string }
 export type SourceAuthorizationRequest = { effect?: SourceEffectBinding; version: typeof SOURCE_PROTOCOL_VERSION; operationId: string;
   items: Array<{ itemId: string; resource: SourceResourceRef; fields: string[]; action: SourceAction; retentionMode: SourceRetentionMode; release?: { id: string; expiresAt: number } }>;
@@ -109,19 +119,66 @@ export function sourceEffectDigest(effect: SourceEffectBinding): string {
   text(effect.tool,128);text(effect.idempotencyKey,256)
   return createHash('sha256').update(canonicalSourceEffectInput({tool:effect.tool,input:effect.input,idempotencyKey:effect.idempotencyKey})).digest('base64url')
 }
+const sensitivity = ['public','internal','confidential'] as const
+function compartmentLabels(value: unknown) {
+  strings(value)
+  for (const label of value) {
+    const match = /^(team|project):(.+)$/.exec(label)
+    if (!match) invalid()
+    uuid(match[2])
+  }
+}
+/** Parse only after verifying the actor assertion over the exact tool-call/HTTP request bytes. */
+export function parseSourceReadIntent(value: unknown): SourceReadIntent {
+  bounded(value)
+  const intent = object(value, ['intent'], ['bound'])
+  if (intent.intent !== 'read') invalid()
+  if (Object.hasOwn(intent, 'bound')) {
+    const bound = object(intent.bound, ['operationId','clearance','compartments','projectIds','retentionMode'], ['actorTiers'])
+    uuid(bound.operationId); enumeration(bound.clearance, sensitivity)
+    if (bound.compartments !== null) compartmentLabels(bound.compartments)
+    if (bound.projectIds !== null) { strings(bound.projectIds); bound.projectIds.forEach(uuid) }
+    if (Object.hasOwn(bound, 'actorTiers')) {
+      const tiers = object(bound.actorTiers, ['general','departments'])
+      enumeration(tiers.general, sensitivity)
+      if (tiers.departments !== null) {
+        if (!tiers.departments || typeof tiers.departments !== 'object' || Array.isArray(tiers.departments)) invalid()
+        const entries = Object.entries(tiers.departments)
+        if (entries.length > 256) invalid()
+        for (const [id, tier] of entries) { uuid(id); enumeration(tier, sensitivity) }
+      }
+    }
+    enumeration(bound.retentionMode, ['governed','released_snapshot','ephemeral'])
+  }
+  return detached(value)
+}
+/** Use against current source labels before selecting/projecting payload fields. */
+export function sourceReadLabelsFit(labels: SourceObservation['labels'], bound: Pick<SourceReadBound, 'clearance' | 'compartments' | 'projectIds' | 'actorTiers'>): boolean {
+  const rank = sensitivity.indexOf(labels.sensitivity)
+  const tiers = bound.actorTiers
+  if (tiers) {
+    const departments = labels.compartments.filter(label => label.startsWith('team:'))
+    if (tiers.departments === null) {
+      if (labels.compartments.some(label => label.startsWith('project:'))) return false
+    } else if (departments.some(label => {
+      const tier = tiers.departments?.[label.slice(5)]
+      return tier === undefined || rank > sensitivity.indexOf(tier)
+    })) return false
+    if (!departments.length && rank > sensitivity.indexOf(tiers.general)) return false
+  }
+  return rank >= 0 && rank <= sensitivity.indexOf(bound.clearance)
+    && (bound.compartments === null || labels.compartments.every(label => bound.compartments?.includes(label)))
+    && (bound.projectIds === null || labels.projectIds.every(id => bound.projectIds?.includes(id)))
+}
 export function parseSourceEnvelope(value: unknown): SourceEnvelope {
   bounded(value)
-  const record = object(value, ['version','tenant','resources']); version(record); text(record.tenant); list(record.resources)
+  const record = object(value, ['version','tenant','resources'], ['readOperationId']); version(record); text(record.tenant); list(record.resources)
+  if (Object.hasOwn(record, 'readOperationId')) uuid(record.readOperationId)
   for (const item of record.resources) {
     const entry = object(item, ['resource','fields','labels','subjects','actions','retention','export'])
     resource(entry.resource); strings(entry.fields, 256, true)
     const labels = object(entry.labels, ['sensitivity','compartments','projectIds'])
-    enumeration(labels.sensitivity, ['public','internal','confidential']); strings(labels.compartments); strings(labels.projectIds)
-    for (const label of labels.compartments) {
-      const match = /^(team|project):(.+)$/.exec(label)
-      if (!match) invalid()
-      uuid(match[2])
-    }
+    enumeration(labels.sensitivity, sensitivity); compartmentLabels(labels.compartments); strings(labels.projectIds)
     labels.projectIds.forEach(uuid)
     list(entry.subjects); entry.subjects.forEach(subject); unique(entry.subjects, item => sourceSubjectKey(item as SourceSubject))
     strings(entry.actions, SOURCE_ACTIONS.length, true); entry.actions.forEach(action => enumeration(action, SOURCE_ACTIONS))
@@ -139,13 +196,15 @@ export function parseSourceEnvelope(value: unknown): SourceEnvelope {
 }
 export function parseSourceCapabilities(value: unknown): SourceCapabilities {
   bounded(value)
-  const record = object(value, ['version','tenant','retentionModes','fieldEvidence','reconciliation'], ['effectBinding','attendedActions']); version(record); text(record.tenant)
+  const record = object(value, ['version','tenant','retentionModes','fieldEvidence','reconciliation'], ['effectBinding','attendedActions','boundedReads']); version(record); text(record.tenant)
   strings(record.retentionModes, 3, true); record.retentionModes.forEach(mode => enumeration(mode, ['governed','released_snapshot','ephemeral']))
-  if (record.fieldEvidence !== true || typeof record.reconciliation !== 'boolean' || record.effectBinding !== undefined && record.effectBinding !== 'command_v1') invalid()
+  if (record.fieldEvidence !== true || typeof record.reconciliation !== 'boolean' || record.effectBinding !== undefined && record.effectBinding !== 'command_v1'
+    || Object.hasOwn(record, 'boundedReads') && record.boundedReads !== 'labels_v1') invalid()
   if (record.attendedActions !== undefined) {
-    const action = object(record.attendedActions, ['idempotencyMetadataKey'])
+    const action = object(record.attendedActions, ['idempotencyMetadataKey'], ['receiptOnly'])
     if (record.reconciliation !== true || typeof action.idempotencyMetadataKey !== 'string'
-      || !/^[a-z][a-z0-9_.-]{0,63}\/[a-z][a-z0-9_.-]{0,63}$/.test(action.idempotencyMetadataKey)) invalid()
+      || !/^[a-z][a-z0-9_.-]{0,63}\/[a-z][a-z0-9_.-]{0,63}$/.test(action.idempotencyMetadataKey)
+      || Object.hasOwn(action, 'receiptOnly') && action.receiptOnly !== true) invalid()
   }
   return detached(value)
 }

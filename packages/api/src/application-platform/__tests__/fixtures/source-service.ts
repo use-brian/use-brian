@@ -29,7 +29,7 @@ import { withBootstrap } from '../../../__tests__/fixtures/bootstrap-role.js'
 const pool=getPool()
 export const sourceServiceFixtureCleanups=new Set<()=>Promise<void>>()
 const cleanups=sourceServiceFixtureCleanups
-export async function sourceServiceFixture(options:{readOnly?:boolean;fields?:string[];mutate?:boolean;attendedActions?:{idempotencyMetadataKey:string}}={}){
+export async function sourceServiceFixture(options:{readOnly?:boolean;fields?:string[];mutate?:boolean;attendedActions?:{idempotencyMetadataKey:string;receiptOnly?:true}}={}){
  const workspace=randomUUID(),owner=randomUUID(),reader=randomUUID(),assistant=randomUUID(),department=randomUUID(),app=randomUUID(),parent=randomUUID(),leaf=randomUUID()
  const role='service_source_'+randomBytes(7).toString('hex'),password=randomBytes(24).toString('hex')
  await withBootstrap(client => client.query(`CREATE ROLE ${role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '${password}';

@@ -68,7 +68,8 @@ import {
   buildSlashCommandBlock,
   buildWorkflowSlashCommandBlock,
 } from '@use-brian/core/skills/slash-command.js'
-import { runPreflight, buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { runTurnPreflight } from '../turn/preflight.js'
 import { createOrdinaryWebSearchBudget } from '@use-brian/core/tools/base/web-search.js'
 import { latestWorkflowProposalReceipt } from '@use-brian/core/workflow/tools.js'
 import { AttachmentCollector } from '@use-brian/core/workspace-files/attachments.js'
@@ -92,7 +93,7 @@ import {
 } from '@use-brian/agent-runtime/security/context-scope.js'
 import { EvidenceAccumulator } from '@use-brian/agent-runtime/security/evidence.js'
 import { executionToolContext, type ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
-import { isSensitivity, SensitivityAccumulator } from '@use-brian/agent-runtime/security/sensitivity.js'
+import { SensitivityAccumulator } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { formatAssistantQuestion } from '@use-brian/agent-runtime/tools/base/ask-question.js'
 import { filterToolsByCapabilities } from '@use-brian/agent-runtime/tools/capability-gate.js'
@@ -180,7 +181,6 @@ import { createDbWorkspaceSkillStore } from '../db/skill-store.js'
 import { createDbWorkspaceSkillEnablementStore } from '../db/workspace-skill-enablement-store.js'
 import { createSyncCredentialProvider } from '../knowledge/sync-credentials.js'
 import { buildBrowserEscalationPrompt, buildUnavailableCapabilitiesPrompt, injectSkills, checkUsageBudget } from './route-helpers.js'
-import { roomAudienceCeiling } from './_room-binding.js'
 import type { CreditBudgetGate } from './route-helpers.js'
 import { getConnectorUserId, getWorkspacePurpose, getWorkspacePlan, getWorkspaceRoleSystem } from '../db/workspace-store.js'
 import {
@@ -194,7 +194,7 @@ import {
   type ResolveTurnScopeInput,
   automaticContextAccess,
 } from '../context-scope/resolve-turn-scope.js'
-import { resolveExecutionContextSystem } from '../context-scope/execution-context.js'
+import { intersectExecutionDestinations, resolveExecutionContextSystem } from '../context-scope/execution-context.js'
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import {
   createDeliveryAudienceAuthorizer,
@@ -206,7 +206,7 @@ import {
 import { assertScopeEvidenceFitsCeiling, scopeEvidenceFailureOf, validateAudienceScopeEvidence } from '../context-scope/caller-evidence.js'
 import { deliveryFailureAnalytics, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
 import type { ChannelIntegrationStore } from '../db/channel-integrations.js'
-import { conversationAnchorWriteAdmissionActive, verifiedChannelPublicationActive } from '../db/conversation-visibility.js'
+import { conversationAnchorWriteAdmissionActive, legacySessionDestination, verifiedChannelPublicationActive } from '../db/conversation-visibility.js'
 import { bindVerifiedChannelSelection, channelEvidenceFitsEnvelope, pinVerifiedChannelPublication, readVerifiedChannelEnvelope, readVerifiedChannelRecordIds, type ChannelRecordAddress } from '../db/verified-channel-record.js'
 import { commitTransaction, getPool, rollbackAndRelease } from '../db/client.js'
 import {
@@ -1448,7 +1448,9 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     ? async (): Promise<AccessCeiling | null> => {
         const current = await resolveDeliveryAudienceEnvelope(audienceInput)
         if (groupInput?.classification && !telegramInputClassificationCurrent(groupInput.classification, current)) return null
-        return current.allowed ? { ...current.ceiling, userId } : null
+        return current.allowed && current.source === audienceEnvelope.source
+          && current.ceiling.userId === audienceEnvelope.ceiling.userId
+          && current.bindingRevision === audienceEnvelope.bindingRevision ? { ...current.ceiling, userId } : null
       }
     : undefined
   const isolatedAudience = externalGuest || publicAudienceTurn
@@ -1466,10 +1468,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   }
   let dataTurnScope
   let executionContext: ExecutionContext
-  const privateFeishuMaximum: AccessCeiling | undefined = channelType === 'feishu' && !isGroupChat && !room
-    && assistant.workspaceId && session.contextGroupId && isSensitivity(session.effectiveClearance)
-    ? { ...roomAudienceCeiling(assistant.workspaceId, session), userId }
-    : undefined
+  const storedDestination = recordEnvelope ? {
+    clearance: recordEnvelope.cap, compartments: recordEnvelope.compartments, projectIds: recordEnvelope.projects,
+  } : assistant.workspaceId && !privateRecording ? legacySessionDestination(session) : undefined
+  const approvedDestination = audienceEnvelope?.allowed ? audienceEnvelope.ceiling : undefined
+  const destination = storedDestination && approvedDestination
+    ? intersectExecutionDestinations(storedDestination, approvedDestination)
+    : storedDestination ?? approvedDestination
   try {
     const resolved = await resolveExecutionContextSystem({
       userId,
@@ -1509,6 +1514,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       },
       attribution: { billingUserId },
       sessionAuthority: privateRecording ? undefined : session,
+      destination,
       credentialCurrent: params.conversationContext || recordAddress || isGroupChat && assistant.workspaceId && !privateRecording ? async () => {
         if(params.credentialCurrent && !await params.credentialCurrent())return false
         if (params.conversationContext) await assertTelegramConversationCurrent(params.conversationContext)
@@ -1524,7 +1530,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
             },
             maximumAccessCurrent: currentAudienceMaximum,
           }
-        : { maximumAccess: privateFeishuMaximum }),
+        : {}),
     })
     dataTurnScope = resolved.turnScope
     executionContext = resolved.executionContext
@@ -1542,8 +1548,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     await hooks.onCleanup?.()
     return
   }
-  const clearance = dataTurnScope.access.clearance ?? assistant.clearance
-  const compartments = dataTurnScope.effectiveCompartments
   const scopeAccumulator = new ContextScopeAccumulator({
     compartments: dataTurnScope.writeCompartments,
     projectIds: dataTurnScope.writeProjectIds,
@@ -1558,8 +1562,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       })
   const inputMessageScope = recordAddress && !recordAddress.member && !room && authoredScope
     ? {...authoredScope,userId:null,sensitivity:'public' as const,compartments:[],projectIds:[]} : authoredScope
-  const outputMessageScope = room && !params.recording && assistant.workspaceId && audienceEnvelope?.allowed
-    ? roomInputScope(room, assistant.workspaceId, audienceEnvelope.ceiling) : inputMessageScope
+  const outputMessageScope = room && !params.recording && assistant.workspaceId && audienceEnvelope?.allowed && destination
+    ? roomInputScope(room, assistant.workspaceId, { ...audienceEnvelope.ceiling, ...destination }) : inputMessageScope
   if (room && !params.recording && outputMessageScope) await admitRoomInputScope(room, outputMessageScope)
   // Native history/parent admission keys on sessions.workspace_id. A projected
   // null (legacy personal resume before backfill) must not take that path.
@@ -2893,11 +2897,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       ? coalesceConsecutiveUserMessages(compactionResult.messages)
       : compactionResult.messages
 
-    // Read-side clearance (incident 2026-06-01): the READ ceiling is the acting
-    // channel user's clearance bounded by the assistant's. Channel participants
-    // with no `workspace_members` row (shadow users) resolve to `public` — most
-    // restrictive. Writes keep the assistant's clearance (`assistantClearance`
-    // on the ToolContext below).
     // ── Memory context (identified users only) ──
     // Per-turn callers use the ranked+capped index slice. See
     // docs/architecture/context-engine/memory-system.md → "Index cap".
@@ -2991,17 +2990,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     ) {
       try {
         const indexed = await workspaceFilesStore.listIndexRanked(
-          {
-            workspaceId: assistant.workspaceId,
-            userId,
-            assistantId: assistant.id,
-            assistantKind: assistant.kind,
-            // Read ceiling = min(member, assistant) — see `clearance` above.
-            clearance,
-            compartments,
-            projectIds: dataTurnScope.effectiveProjectIds,
-            sharedAudience: dataTurnScope.access.sharedAudience,
-          },
+          dataTurnScope.access,
           PER_TURN_FILES_INDEX_CAP,
         )
         const rows = selectWorkspaceFilesContextRows(indexed, PER_TURN_FILES_INDEX_CAP)
@@ -3017,13 +3006,15 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     // (capability + an APPROVED default brand) and the store live in
     // `resolveBrandContext`, so every channel shares one chokepoint instead of
     // each webhook factory forwarding a store.
-    const brandContext = isolatedAudience
+    const brandContext = isolatedAudience || executionContext.security.access.sharedAudience
       ? null
       : await resolveBrandContext({
           userId,
           workspaceId: assistant.workspaceId,
           hasCapability: activeCapabilities.has('brand'),
           logLabel: channelType,
+          executionContext,
+          scopeAccumulator,
         })
 
     // ── System prompt assembly (shared builder) ──
@@ -3050,6 +3041,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       assistantId: assistant.id,
       actorUserId: userId,
       externalPrincipal: isolatedAudience,
+      invocation: { execution: executionContext, accumulator: scopeAccumulator, sharedAudience: isGroupChat },
       operationKind: 'channel_turn',
       operationId: userMessageRow.id,
       sourceKind: 'session_message',
@@ -3160,7 +3152,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         assistantId: assistant.id,
         // §5.5 governance gate: assistant clearance bounds which workspace
         // skills are offered for the turn.
-        assistantClearance: assistant.clearance,
+        assistantClearance: executionContext.security.access.clearance,
         tools: allTools,
         connectorStore,
         unavailableCapabilities,
@@ -3249,13 +3241,14 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     if (routing.route.split) {
       try {
         const preflightTools = turnOwner.prepareTools(allTools)
-        const preflight = await timing.time('context_preflight', () => runPreflight({
+        const preflight = await timing.time('context_preflight', () => runTurnPreflight({
           provider: backgroundProvider, model: backgroundLaneModel, message: messageText, tools: preflightTools,
           classify: async () => ({ tasks: await routing.consumeSplit(), usage: null, model: null }),
           // Discovery, a read (and an optional detail read), then synthesis.
           maxWorkerTurns: 4,
           context: {
             ...executionToolContext(executionContext, { appId: 'Use Brian' }),
+            executionContext,
             channelSessionId: sessionChannelId,
             userMessageId: userMessageRow.id,
             userMessageText: messageText,
@@ -3848,18 +3841,9 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           if (pendingAttachments.length > 0 && filesApi) {
             for (const att of pendingAttachments) {
               try {
-                const res = await filesApi.readBytes(
-                  {
-                    workspaceId: att.workspaceId,
-                    userId,
-                    assistantId: assistant.id,
-                    assistantKind: assistant.kind,
-                    // Same read ceiling the sendFile stat ran under.
-                    clearance,
-                    compartments,
-                  },
-                  att.fileId,
-                )
+                const attachmentAccess = executionContext.security.access
+                if (att.workspaceId !== attachmentAccess.workspaceId) throw new AuthorityChangedError()
+                const res = await authority.execute(() => filesApi.readBytes(attachmentAccess, att.fileId))
                 if (!res.ok) throw new Error(res.error.kind)
                 documents.push({
                   filename: att.name,

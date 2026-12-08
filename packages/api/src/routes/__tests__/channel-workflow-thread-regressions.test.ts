@@ -37,6 +37,12 @@ vi.mock('../../context-scope/resolve-turn-scope.js', () => {
     },
   }
 })
+vi.mock('../../workflow/channel-delivery.js', () => ({
+  resolveWorkflowDeliveryDestination: async ({ channelId }: { channelId: string }) => ({
+    channelId, binding: 'fixture-binding', session: { id: 'fixture-session', anchorKind: 'none' }, sharedAudience: true,
+    scope: { clearance: 'internal', compartments: [], projectIds: [] }, isCurrent: async () => true,
+  }),
+}))
 vi.mock('../../workflow/mcp-bridge.js', () => ({ buildWorkflowToolRegistry: mocks.registry }))
 const address = {
   integrationId: '00000000-0000-4000-8000-000000000001', workspaceId: '00000000-0000-4000-8000-000000000002',

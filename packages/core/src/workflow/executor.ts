@@ -125,6 +125,8 @@ export type BuildToolRegistry = (params: {
   userId: string | null
   /** Trusted execution scope, including authoring previews when available. */
   turnScope?: TurnScope
+  executionContext?: ExecutionContext
+  scopeAccumulator?: ContextScopeAccumulator
 }) => Promise<WorkflowToolRegistry>
 
 /**
@@ -233,6 +235,7 @@ export type DeliverToChannel = (params: {
   scopeEvidence?: import('@use-brian/agent-runtime/security/context-scope.js').ScopeEvidence
   /** Engine-owned workflow step identity; never supplied by tool result data. */
   publication?: { runId: string; stepId: string }
+  destinationBinding?: string
   question?: import('@use-brian/agent-runtime/tools/base/ask-question.js').AssistantQuestion
   questionResponse?: { toolName: string; arguments: Record<string, unknown>; answerField: string }
   /**
@@ -365,6 +368,16 @@ export type ToolCallNotification = {
   deliveryText: string
   scope: InterpolationScope
   scopeEvidence: ScopeEvidence
+  destinationBinding?: string
+}
+
+export type WorkflowToolDeliveryAuthority = {
+  channelId: string
+  destinationBinding: string
+  turnScope: TurnScope
+  executionContext: ExecutionContext
+  executeWithAuthority: <T>(operation: () => Promise<T>) => Promise<T>
+  assertEvidence: (evidence: ScopeEvidence) => Promise<void>
 }
 
 export type ExecutorDeps = {
@@ -435,6 +448,19 @@ export type ExecutorDeps = {
    * consult completes. Absent = `deliver` is parsed but inert.
    */
   deliverToChannel?: DeliverToChannel
+  /** Trusted destination and execution ceiling for deterministic outward tool calls. */
+  prepareToolDelivery?: (params: {
+    run: WorkflowRunRecord
+    userId: string
+    assistantId: string
+    stepId: string
+    deliver: NonNullable<ToolCallStep['deliver']>
+    turnScope?: TurnScope
+    executionContext?: ExecutionContext
+    scopeEvidence: ScopeEvidence
+    destinationBinding?: string
+    abortSignal?: AbortSignal
+  }) => Promise<WorkflowToolDeliveryAuthority>
   /**
    * Connector-health surfacing (migration 294). Returns the workspace's
    * connectors whose credentials failed (`health_status = 'auth_failed'`) so a
@@ -909,19 +935,21 @@ export async function advanceWorkflowRun(
     sourceAuthority.snapshotSource = () => ({ ...originalSource, persistedFingerprint: persistedSourceFingerprint! })
   }
 
-  let toolRegistry: WorkflowToolRegistry
-  try {
+  let registryPromise: Promise<WorkflowToolRegistry> | undefined
+  const getToolRegistry = () => {
     const discover = () => deps.buildToolRegistry({
       workspaceDelegation: workspaceCredentialDelegation(runtimeScope?.executionContext),
       workspaceId: run.workspaceId,
       assistantId: toolAssistantId,
-      // Scheduled / wait-wakeup runs have `run.triggeredBy === null`; fall
-      // back to the workflow's creator so RLS-touching tool resolvers have
-      // a real user (matches the pattern used by deliver/consult below).
       userId: run.triggeredBy ?? workflow.createdBy,
       turnScope: runtimeScope?.turnScope,
     })
-    toolRegistry = await (executeWithAuthority ? executeWithAuthority(discover) : discover())
+    return registryPromise ??= executeWithAuthority ? executeWithAuthority(discover) : discover()
+  }
+  try {
+    if (!deps.prepareToolDelivery || !workflow.definition.steps.some(step => step.type === 'tool_call' && step.deliver)) {
+      await getToolRegistry()
+    }
   } catch (err) {
     if (deps.abortSignal?.aborted) return cancelRun()
     const error: ExecutorError = {
@@ -1072,7 +1100,7 @@ export async function advanceWorkflowRun(
         workflow,
         primaryAssistantId,
         toolAssistantId,
-        toolRegistry,
+        getToolRegistry,
         consultTransport: deps.consultTransport,
         externalClientPrincipal,
         runtimeScope,
@@ -1500,7 +1528,7 @@ type DispatchContext = {
   primaryAssistantId: string
   /** Assistant whose grants/connector instances back deterministic tool_call. */
   toolAssistantId: string
-  toolRegistry: WorkflowToolRegistry
+  getToolRegistry: () => Promise<WorkflowToolRegistry>
   consultTransport: ConsultTransport
   externalClientPrincipal?: ResolvedExternalClientWorkflowPrincipal
   runtimeScope?: {
@@ -1880,7 +1908,13 @@ async function dispatchAssistantCall(
     // Delivery target: a `deliver`-carrying step (scheduled-job reminders)
     // rides its channel through so the callee can surface `ask`-policy tool
     // confirmations there. Undefined = ordinary A2A (confirmations stripped).
-    deliver: step.deliver && !('replyToTrigger' in step.deliver) ? {
+    deliver: step.deliver && triggerReplyTarget ? {
+      channelType: step.deliver.channelType,
+      channelId: triggerReplyTarget.channelId,
+      channelIntegrationId: triggerReplyTarget.channelIntegrationId,
+      replyToTrigger: { actorId: triggerReplyTarget.actorId, recipientType: triggerReplyTarget.recipientType,
+        providerAccountId: triggerReplyTarget.providerAccountId, occurredAt: triggerReplyTarget.occurredAt },
+    } : step.deliver && !('replyToTrigger' in step.deliver) ? {
       ...step.deliver,
       threadRef: step.deliver.thread && typeof ctx.scope.vars[`__deliveryMsg_${step.deliver.thread.fromStep}`] === 'string'
         ? ctx.scope.vars[`__deliveryMsg_${step.deliver.thread.fromStep}`] as string : undefined,
@@ -2011,7 +2045,7 @@ async function dispatchAssistantCall(
               assistantId: targetAssistantId,
               userId: ctx.run.triggeredBy ?? ctx.workflow.createdBy,
               channelType,
-              channelId: triggerReplyTarget?.channelId
+              channelId: response.deliveryDestination?.channelId ?? triggerReplyTarget?.channelId
                 ?? ('channelId' in step.deliver ? step.deliver.channelId : ''),
               channelIntegrationId: triggerReplyTarget?.channelIntegrationId
                 ?? ('channelIntegrationId' in step.deliver
@@ -2019,6 +2053,7 @@ async function dispatchAssistantCall(
                   : undefined),
               text: deliveredText,
               scopeEvidence: ctx.scopeAccumulator.evidence,
+              destinationBinding: response.deliveryDestination?.binding,
               publication: !question && !ctx.externalClientPrincipal
                 ? { runId: ctx.run.id, stepId: step.id } : undefined,
               question,
@@ -2111,13 +2146,25 @@ async function dispatchToolCall(
   step: ToolCallStep,
   ctx: DispatchContext,
 ): Promise<StepDispatchResult> {
-  const tool = ctx.toolRegistry.get(step.toolName)
+  const bound = step.deliver && ctx.deps.prepareToolDelivery && await ctx.deps.prepareToolDelivery({
+    run: ctx.run, userId: ctx.run.triggeredBy ?? ctx.workflow.createdBy, assistantId: ctx.toolAssistantId,
+    stepId: step.id, deliver: step.deliver, turnScope: ctx.runtimeScope?.turnScope,
+    executionContext: ctx.runtimeScope?.executionContext, scopeEvidence: ctx.scopeAccumulator.evidence, abortSignal: ctx.deps.abortSignal,
+  })
+  const accumulator = bound ? new ContextScopeAccumulator(ctx.scopeAccumulator.evidence) : ctx.scopeAccumulator
+  const scope = bound?.turnScope ?? ctx.runtimeScope?.turnScope
+  const registry = bound ? await bound.executeWithAuthority(() => ctx.deps.buildToolRegistry({
+    workspaceDelegation: workspaceCredentialDelegation(bound.executionContext),
+    workspaceId: ctx.run.workspaceId, assistantId: ctx.toolAssistantId, userId: ctx.run.triggeredBy ?? ctx.workflow.createdBy,
+    turnScope: bound.turnScope, executionContext: bound.executionContext, scopeAccumulator: accumulator,
+  })) : await ctx.getToolRegistry()
+  const tool = registry.get(step.toolName)
   if (!tool) {
     return {
       kind: 'failed',
       error: {
         message: [`tool_call references unknown / disallowed tool "${step.toolName}".`,
-          ...(ctx.toolRegistry.discoveryWarnings ?? []).map((warning) => `Discovery: ${warning}`),
+          ...(registry.discoveryWarnings ?? []).map((warning) => `Discovery: ${warning}`),
         ].join(' '),
         reason: 'tool_not_found',
       },
@@ -2126,16 +2173,16 @@ async function dispatchToolCall(
 
   const interpolatedArgs = interpolateValue(step.arguments, ctx.scope)
   const execution = ctx.runtimeScope?.executionContext
-  const turnExecution = execution && ctx.deps.abortSignal
+  const turnExecution = bound?.executionContext ?? (execution && ctx.deps.abortSignal
     ? { ...execution, lifecycle: { ...execution.lifecycle,
         abortSignal: AbortSignal.any([execution.lifecycle.abortSignal, ctx.deps.abortSignal]) } }
-    : execution
+    : execution)
   const toolContext: ToolContext = turnExecution
     ? {
         ...executionToolContext(turnExecution, { appId: 'Use Brian' }),
-        activeGroupId: ctx.runtimeScope?.turnScope.activeGroupId,
-        activeProjectId: ctx.runtimeScope?.turnScope.activeProjectId,
-        scopeAccumulator: ctx.scopeAccumulator,
+        activeGroupId: scope?.activeGroupId,
+        activeProjectId: scope?.activeProjectId,
+        scopeAccumulator: accumulator,
       }
     : {
         userId: ctx.run.triggeredBy ?? ctx.workflow.createdBy,
@@ -2169,10 +2216,12 @@ async function dispatchToolCall(
   // (injectMcpTools skips them at build time). First-party tools default to
   // `requiresConfirmation === false` and have no `resolveConfirmation`.
   const forceConfirmation = step.approval?.required === true
+  const runToolOperation = <T>(operation: () => Promise<T>) => bound ? bound.executeWithAuthority(operation) : operation()
   let needsConfirmation = forceConfirmation || !!tool.requiresConfirmation
   if (tool.resolveConfirmation) {
     try {
-      const resolvedConfirmation = await tool.resolveConfirmation(toolContext, interpolatedArgs)
+      const resolve = tool.resolveConfirmation
+      const resolvedConfirmation = await runToolOperation(() => resolve(toolContext, interpolatedArgs))
       needsConfirmation = forceConfirmation || resolvedConfirmation
     } catch {
       // Treat resolver failure as ask-policy (fail-closed).
@@ -2184,14 +2233,16 @@ async function dispatchToolCall(
     let displayLines: string[] | undefined
     if (tool.describeConfirmation) {
       try {
-        const lines = await tool.describeConfirmation(interpolatedArgs, toolContext)
+        const describe = tool.describeConfirmation
+        const lines = await runToolOperation(() => describe(interpolatedArgs, toolContext))
         if (lines?.length) displayLines = lines
       } catch (err) {
         console.debug(`[workflow] describeConfirmation failed for ${step.toolName}:`, err)
       }
     }
     throwIfWorkflowCancelled(ctx.deps.abortSignal)
-    return askPolicyOutcome(step, ctx, interpolatedArgs, displayLines)
+    await bound?.assertEvidence(accumulator.evidence)
+    return askPolicyOutcome(step, ctx, interpolatedArgs, displayLines, bound?.destinationBinding)
   }
   // Phase C activation lives in `dispatchStep` (one level up): when
   // `deps.requestApproval` is set, the executor flips the dispatchResult
@@ -2217,13 +2268,17 @@ async function dispatchToolCall(
   let result
   throwIfWorkflowCancelled(ctx.deps.abortSignal)
   try {
-    result = await tool.execute(validatedInput, toolContext)
+    result = await runToolOperation(() => tool.execute(validatedInput, toolContext))
+    if (bound) {
+      accumulator.note(result.scopeEvidence)
+      await bound.assertEvidence(accumulator.evidence)
+    }
   } catch (err) {
     return {
       kind: 'failed',
       error: {
         message: `tool_call "${step.toolName}" threw: ${err instanceof Error ? err.message : String(err)}`,
-        reason: 'tool_threw',
+        reason: toExecutorError(err)?.reason ?? 'tool_threw',
       },
     }
   }
@@ -2238,10 +2293,16 @@ async function dispatchToolCall(
       },
     }
   }
-  ctx.scopeAccumulator.note(result.scopeEvidence)
+  if (bound) ctx.scopeAccumulator.note(accumulator.evidence)
+  else accumulator.note(result.scopeEvidence)
   const delivery = await deliverToolCallNotification({
-    step, output: result.data, scope: ctx.scope, run: ctx.run, workflow: ctx.workflow,
-    assistantId: ctx.toolAssistantId, scopeEvidence: ctx.scopeAccumulator.evidence, deps: ctx.deps,
+    step: bound ? { ...step, deliver: { ...step.deliver!, channelId: bound.channelId } } : step,
+    output: result.data, scope: ctx.scope, run: ctx.run, workflow: ctx.workflow,
+    assistantId: ctx.toolAssistantId, scopeEvidence: ctx.scopeAccumulator.evidence,
+    deps: bound && ctx.deps.deliverToChannel ? { ...ctx.deps, deliverToChannel: async params => {
+      await bound.assertEvidence(ctx.scopeAccumulator.evidence)
+      return ctx.deps.deliverToChannel!(params)
+    } } : ctx.deps,
   })
   if (delivery) {
     fireAndForgetAudit(ctx.deps, { type: 'workflow.step_delivered', workspaceId: ctx.run.workspaceId,
@@ -2262,6 +2323,7 @@ function askPolicyOutcome(
   ctx: DispatchContext,
   args: Record<string, unknown>,
   displayLines?: string[],
+  destinationBinding?: string,
 ): StepDispatchResult {
   if (ctx.deps.requestApproval) {
     // Resolve the approver: triggered_by user for manual runs, workflow
@@ -2289,6 +2351,7 @@ function askPolicyOutcome(
       ...(step.deliver && step.deliveryText !== undefined ? { toolNotification: {
         stepId: step.id, deliver: structuredClone(step.deliver), deliveryText: step.deliveryText,
         scope: structuredClone(ctx.scope), scopeEvidence: ctx.scopeAccumulator.evidence,
+        ...(destinationBinding && { destinationBinding }),
       } } : {}),
     }
   }

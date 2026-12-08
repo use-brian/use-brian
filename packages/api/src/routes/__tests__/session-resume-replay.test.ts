@@ -1,8 +1,10 @@
 import { resolveDurableResumePolicy } from '../../turn/prepare.js'
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { z } from 'zod'
 import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
-import {  resolveResumeOutcomeNote } from '../session-resume-replay.js'
+import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import { createExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { resolveResumeOutcomeNote } from '../session-resume-replay.js'
 import { MODEL_MAP } from '../../model-resolution.js'
 
 // ─────────────────────────────────────────────────────────────────────
@@ -39,6 +41,90 @@ const okTool = buildTool({
 })
 
 describe('[COMP:brain/session-resume-worker] resolveResumeOutcomeNote', () => {
+  it('applies the receiving conversation scope before replay and before writing its continuation note', async () => {
+    const destination = { clearance: 'internal' as const, compartments: [], projectIds: [] }
+    const scopeAccumulator = new ContextScopeAccumulator()
+    const executionContext = createExecutionContext({
+      identity: { kind: 'system', purpose: 'session_resume', jobId: 'fixture-approval' },
+      ownership: { kind: 'workspace', workspaceId: 'workspace' },
+      access: { userId: context.userId, workspaceId: 'workspace', assistantId: context.assistantId, assistantKind: 'standard',
+        ...destination, mutationCompartments: [], visibilityAssistantIds: [context.assistantId] },
+      writeDefaults: { compartments: [], projectIds: [] }, destination, lifecycle: { ...context },
+      authority: { assertCurrent: async () => {}, execute: run => run() },
+    })
+    const execute = vi.fn(async () => ({ data: 'private response', scopeEvidence: { sensitivity: 'confidential' as const } }))
+    const tool = buildTool({ name: 'sendThing', description: 'Send a thing', inputSchema: z.object({ compartments: z.array(z.string()) }),
+      isReadOnly: false, execute })
+    const replay = (compartments: string[]) => resolveResumeOutcomeNote(toolMap(tool), {
+      suspendedToolName: tool.name, suspendedToolInput: { compartments }, approvalStatus: 'approved',
+      rejectReason: null, answerText: null, approvalKind: 'tool_invocation',
+    }, { ...context, executionContext, scopeAccumulator })
+    expect(await replay(['excluded'])).toContain('did not run')
+    expect(execute).not.toHaveBeenCalled()
+    const withheld = await replay([])
+    expect(withheld).toContain('Check its status')
+    expect(withheld).not.toContain('private response')
+    expect(scopeAccumulator.sensitivity).toBe('public')
+    expect(execute).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks assistant authoring limits on approval and allows writes above the member read clearance', async () => {
+    const execute = vi.fn(async () => ({ data: 'action ran' }))
+    const tool = buildTool({
+      name: 'sendThing', description: 'Send a thing', isReadOnly: false, execute,
+      inputSchema: z.object({
+        sensitivity: z.enum(['internal', 'confidential']),
+        compartments: z.array(z.string()),
+        projectIds: z.array(z.string()),
+      }),
+    })
+    const replay = (suspendedToolInput: unknown) => resolveResumeOutcomeNote(toolMap(tool), {
+      suspendedToolName: tool.name, suspendedToolInput, approvalStatus: 'approved',
+      rejectReason: null, answerText: null, approvalKind: 'tool_invocation',
+    }, { ...context, clearance: 'public', assistantClearance: 'internal',
+      assistantCompartments: ['team:design'], assistantProjectIds: ['project-design'] })
+    const allowed = { sensitivity: 'internal', compartments: ['team:design'], projectIds: ['project-design'] }
+
+    expect(await replay({ ...allowed, sensitivity: 'confidential' })).toContain('sensitivity_exceeds_clearance')
+    expect(await replay({ ...allowed, compartments: ['team:support'] })).toContain('compartment_not_granted')
+    expect(await replay({ ...allowed, projectIds: ['project-support'] })).toContain('project_not_granted')
+    expect(execute).not.toHaveBeenCalled()
+    expect(await replay(allowed)).toContain('action ran')
+    expect(execute).toHaveBeenCalledOnce()
+  })
+
+  it('rechecks the actor Department tier even when the destination would admit the read', async () => {
+    const destination = { clearance: 'confidential' as const, compartments: null, projectIds: null }
+    const executionContext = createExecutionContext({
+      identity: { kind: 'system', purpose: 'session_resume', jobId: 'fixture-approval' },
+      ownership: { kind: 'workspace', workspaceId: 'workspace' },
+      access: { userId: context.userId, workspaceId: 'workspace', assistantId: context.assistantId,
+        assistantKind: 'standard', ...destination, mutationCompartments: [], visibilityAssistantIds: [context.assistantId],
+        departmentRead: { workspaceId: 'workspace', userId: context.userId, assistantId: context.assistantId,
+          base: 'public', departments: { design: 'internal', support: 'public' },
+          contextDepartment: null, binding: null, cap: null },
+      },
+      writeDefaults: { compartments: [], projectIds: [] }, destination, lifecycle: { ...context },
+      authority: { assertCurrent: async () => {}, execute: run => run() },
+    })
+    const execute = vi.fn(async () => ({ data: 'restricted response',
+      scopeEvidence: { sensitivity: 'internal' as const, compartments: ['team:support'] } }))
+    const tool = buildTool({
+      name: 'lookup', description: 'Look up a thing', isReadOnly: true, execute,
+      inputSchema: z.object({ sensitivity: z.literal('internal'), compartments: z.array(z.string()) }),
+    })
+    const replay = (compartment: string) => resolveResumeOutcomeNote(toolMap(tool), {
+      suspendedToolName: tool.name, suspendedToolInput: { sensitivity: 'internal', compartments: [compartment] },
+      approvalStatus: 'approved', rejectReason: null, answerText: null, approvalKind: 'tool_invocation',
+    }, { ...context, executionContext })
+    expect(await replay('team:support')).toContain('did not run')
+    expect(execute).not.toHaveBeenCalled()
+    const withheld = await replay('team:design')
+    expect(withheld).toContain('cannot receive')
+    expect(withheld).not.toContain('restricted response')
+    expect(execute).toHaveBeenCalledOnce()
+  })
+
   it('approved: runs the suspended tool and reports success', async () => {
     const note = await resolveResumeOutcomeNote(
       toolMap(okTool),

@@ -1,4 +1,5 @@
 /** Fresh authenticated sidecar checks. No provider ACL vocabulary and no positive cache. [COMP:api/external-source-access] */
+import { connectorReadLimit } from '../context-scope/connector-read-limit.js'
 import { randomUUID } from 'node:crypto'
 import type { McpServerConfig, McpToolInfo } from '@use-brian/agent-runtime/mcp/types.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
@@ -7,6 +8,7 @@ import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { SOURCE_PROTOCOL_VERSION, SOURCE_TIMEOUT_MS, SourceProtocolError,
   parseSourceEnvelope, parseSourceCapabilities, parseSourceAuthorizationRequest, requireSourceAuthorization,
   parseSourceReconcileRequest, parseSourceReconcileResponse, sourceSubjectKey, sourceAuthorizationDigest,
+  parseSourceReadIntent, sourceReadLabelsFit, type SourceReadIntent,
   type SourceEnvelope, type SourceAuthorizationRequest, type SourceAuthorizationResponse, type SourceCapabilities,
   type SourceReconcileRequest, type SourceReconcileResponse, type SourceRetentionMode, type SourceSubject } from '@use-brian/brian-app/connector'
 import type { ConnectorActorBinding, ConnectorActorMintingPorts } from './connector-actor-context.js'
@@ -26,7 +28,7 @@ export type SourceAccessProfile = ConnectorActorBinding & {
 export type SourceOperationProof = { request: SourceAuthorizationRequest; response: SourceAuthorizationResponse; requestDigest: string }
 export type SourceAccessClient = {
   capabilities: () => Promise<SourceCapabilities>
-  discoverMcp: (name: string) => Promise<McpServerConfig>
+  discoverMcp: (name: string, actionMetadataKey?: string) => Promise<McpServerConfig & { reconcileOnly?: true }>
   authorize: (request: SourceAuthorizationRequest) => Promise<SourceOperationProof>
   reconcile: (request: SourceReconcileRequest) => Promise<SourceReconcileResponse>
   readMcp: (tool: string, input: Record<string, unknown>, retentionMode?: SourceRetentionMode) => Promise<TrustedSourceRead>
@@ -35,7 +37,8 @@ export type SourceAccessClient = {
   actionMcp: (tool: string, input: Record<string, unknown>, metadataKey: string, idempotencyKey: string) => Promise<TrustedSourceRead | undefined>
 }
 export type TrustedSourceRead = { result: CallToolResult }
-const sourceReads = new WeakMap<TrustedSourceRead, { execution: ExecutionContext; envelope: SourceEnvelope; proof: SourceOperationProof }>()
+const sourceReads = new WeakMap<TrustedSourceRead, { execution: ExecutionContext; envelope: SourceEnvelope; proof: SourceOperationProof;
+  reauthorize: () => Promise<void> }>()
 const sourceProofs = new WeakMap<SourceOperationProof, { execution: ExecutionContext; profile: SourceAccessProfile; proof: SourceOperationProof; assertCurrent: () => Promise<void> }>()
 /** Only the exact authenticated operation object can be pinned into a host transaction. */
 export function trustedSourceOperationProof(proof: SourceOperationProof, execution: ExecutionContext) {
@@ -48,7 +51,7 @@ export function trustedSourceEnvelope(read: TrustedSourceRead): SourceEnvelope |
 }
 export function trustedSourceReadBinding(read: TrustedSourceRead, execution: ExecutionContext) {
   const binding = sourceReads.get(read)
-  return binding?.execution === execution ? { envelope: structuredClone(binding.envelope), proof: binding.proof } : undefined
+  return binding?.execution === execution ? { envelope: structuredClone(binding.envelope), proof: binding.proof, reauthorize: binding.reauthorize } : undefined
 }
 function denied(): never { throw new SourceProtocolError('source_access_denied') }
 function unavailable(): never { throw new SourceProtocolError('source_unavailable') }
@@ -57,6 +60,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
   ports: ConnectorActorMintingPorts, options: { headers: Record<string, string>; fetch?: FetchLike; now?: () => number;
     authorizeRequest?: (request: SourceAuthorizationRequest) => Promise<void>; verifyTool?: (descriptor?: McpToolInfo) => void }): SourceAccessClient {
   const profile = structuredClone(rawProfile), headers = { ...options.headers }, now = options.now ?? Date.now
+  const destination = connectorReadLimit(execution)
   const base = new URL(profile.sourceBaseUrl), mcp = new URL(profile.mcpUrl)
   const protectedTransport = (url: URL) => url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1','[::1]'].includes(url.hostname)
   if (!protectedTransport(base) || !protectedTransport(mcp) || base.username || base.password || base.hash || base.search
@@ -108,26 +112,48 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
     })
   }
   const post = (endpoint: 'capabilities' | 'authorize' | 'reconcile', body: unknown) => postJson(`${base.href.replace(/\/$/,'')}/usebrian/source/${endpoint}`, body)
-  async function admittedRead(result: CallToolResult, metadata: unknown, retentionMode: SourceRetentionMode): Promise<TrustedSourceRead> {
+  function readIntent(capabilities: SourceCapabilities, retentionMode: SourceRetentionMode): SourceReadIntent {
+    if (!capabilities.retentionModes.includes(retentionMode) || destination && capabilities.boundedReads !== 'labels_v1') denied()
+    return parseSourceReadIntent({ intent: 'read', ...(destination && { bound: {
+      ...destination,
+      operationId: randomUUID(), retentionMode,
+    } }) })
+  }
+  async function admittedRead(result: CallToolResult, metadata: unknown, retentionMode: SourceRetentionMode, intent?: SourceReadIntent): Promise<TrustedSourceRead> {
     const envelope = parseSourceEnvelope(metadata)
-    if (envelope.tenant !== profile.tenant) denied()
+    const bound = intent?.bound
+    if (envelope.tenant !== profile.tenant || envelope.readOperationId !== bound?.operationId) denied()
+    const releaseStillLive = () => envelope.resources.every(resource =>
+      resource.retention.mode !== 'released_snapshot' || resource.retention.expiresAt > now())
+    if (!releaseStillLive()) denied()
     for (const resource of envelope.resources) {
       if (!resource.subjects.some(subject => sourceSubjectKey(subject) === sourceSubjectKey(profile.subject))
         || !resource.actions.includes('read') || !resource.actions.includes('context') || !resource.export.model
-        || resource.retention.mode !== retentionMode || resource.retention.mode === 'released_snapshot' && resource.retention.expiresAt <= now()) denied()
+        || resource.retention.mode !== retentionMode
+        || bound && !sourceReadLabelsFit(resource.labels, bound)) denied()
     }
-    const proof = await client.authorize({ version: SOURCE_PROTOCOL_VERSION, operationId: randomUUID(),
+    const authorize = () => client.authorize({ version: SOURCE_PROTOCOL_VERSION, operationId: randomUUID(),
       items: envelope.resources.map(item => ({ itemId: randomUUID(), resource: item.resource, fields: item.fields, action: 'context', retentionMode,
         ...(item.retention.mode === 'released_snapshot' ? { release: { id: item.retention.releaseId, expiresAt: item.retention.expiresAt } } : {}) })),
       recipients: [{ recipientId: randomUUID(), subject: profile.subject }] })
+    const proof = await authorize()
     const display = structuredClone(result); delete display._meta
-    const read: TrustedSourceRead = { result: display }; sourceReads.set(read, { execution, envelope, proof })
+    const read: TrustedSourceRead = { result: display }
+    sourceReads.set(read, { execution, envelope, proof, reauthorize: async () => {
+      if (!releaseStillLive()) denied()
+      await authorize()
+      if (!releaseStillLive()) denied()
+    } })
     return read
   }
   function intentFetch(send:FetchLike,intent:Record<string,unknown>,metadata?:Record<string,string>):FetchLike {
     return async(url,init={})=>{
-      if(typeof init.body==='string'){
+      if (init.body != null) {
+        // Do not send a representation in which a call could escape the
+        // host-owned intent. The MCP SDK emits single JSON-RPC messages here.
+        if (typeof init.body !== 'string') unavailable()
         const body=JSON.parse(init.body)
+        if (!body || typeof body !== 'object' || Array.isArray(body)) unavailable()
         if(body.method==='tools/call'){
           body.params={...body.params,_meta:{...body.params?._meta,[SOURCE_PROTOCOL_VERSION]:intent,...metadata}}
           return send(url,{...init,body:JSON.stringify(body)})
@@ -149,9 +175,16 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
       if (value.tenant !== profile.tenant) denied()
       return value
     },
-    async discoverMcp(name) {
-      await client.capabilities()
-      return listTools(name)
+    async discoverMcp(name, actionMetadataKey) {
+      const capabilities = await client.capabilities()
+      if (!destination) return listTools(name)
+      const reads = capabilities.boundedReads === 'labels_v1' && capabilities.retentionModes.includes('governed')
+      const actions = !!actionMetadataKey && capabilities.reconciliation
+        && capabilities.attendedActions?.idempotencyMetadataKey === actionMetadataKey
+      if (!reads && !actions) denied()
+      const catalog = await listTools(name)
+      return { ...catalog, tools: catalog.tools.filter(tool => tool.readOnlyHint === true ? reads : actions),
+        ...(actions && !capabilities.attendedActions?.receiptOnly && { reconcileOnly: true as const }) }
     },
     async authorize(raw) {
       const request = parseSourceAuthorizationRequest(raw)
@@ -178,13 +211,12 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
       catch (error) { if (error instanceof SourceProtocolError && error.code === 'source_access_denied') throw error; throw new SourceProtocolError('source_effect_uncertain') }
     },
     async readMcp(tool, input, retentionMode = 'governed') {
-      const capabilities = await client.capabilities()
-      if (!capabilities.retentionModes.includes(retentionMode)) denied()
+      const intent = readIntent(await client.capabilities(), retentionMode)
       await verifySelectedTool(tool, true)
-      const result = await boundary(profile.mcpUrl, send => callRemoteMcpToolEnvelope(profile.mcpUrl, tool, input, headers, intentFetch(send,{intent:'read'})))
+      const result = await boundary(profile.mcpUrl, send => callRemoteMcpToolEnvelope(profile.mcpUrl, tool, input, headers, intentFetch(send,intent)))
       if (result.isError) unavailable()
       // Reserved evidence stays out of display/model input. The trusted binding survives only object identity.
-      return admittedRead(result, result._meta?.[SOURCE_PROTOCOL_VERSION], retentionMode)
+      return admittedRead(result, result._meta?.[SOURCE_PROTOCOL_VERSION], retentionMode, intent)
     },
     async actionMcp(tool, input, metadataKey, idempotencyKey) {
       const identity = execution.identity
@@ -192,21 +224,25 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
         || !['native_session','verified_channel'].includes(identity.principal.authenticationKind ?? '') || execution.surface.readOnly || execution.security.access.sharedAudience
         || !/^[a-z][a-z0-9_.-]{0,63}\/[a-z][a-z0-9_.-]{0,63}$/.test(metadataKey)) denied()
       const capabilities = await client.capabilities()
-      if (!capabilities.reconciliation || capabilities.attendedActions?.idempotencyMetadataKey !== metadataKey) denied()
+      if (!capabilities.reconciliation || capabilities.attendedActions?.idempotencyMetadataKey !== metadataKey
+        || destination && !capabilities.attendedActions.receiptOnly) denied()
       await verifySelectedTool(tool, false)
       const result = await boundary(profile.mcpUrl, send => callRemoteMcpToolEnvelope(profile.mcpUrl, tool, input, headers,
-        intentFetch(send,{intent:'attended_action'},{[metadataKey]:idempotencyKey})))
+        intentFetch(send,{intent:'attended_action', ...(destination && {receiptOnly: true})},{[metadataKey]:idempotencyKey})))
       if (result.isError) throw new SourceProtocolError('source_effect_uncertain')
+      if (destination) return undefined
       // An acknowledgement without evidence can describe only the command receipt.
       return result._meta?.[SOURCE_PROTOCOL_VERSION] === undefined ? undefined : admittedRead(result,result._meta[SOURCE_PROTOCOL_VERSION],'governed')
     },
     async readHttp(input, retentionMode = 'governed') {
-      if (!profile.httpReadPath || !(await client.capabilities()).retentionModes.includes(retentionMode)) denied()
-      const raw = await postJson(new URL(profile.httpReadPath, base).href, input)
+      if (!profile.httpReadPath) denied()
+      const intent = readIntent(await client.capabilities(), retentionMode)
+      const body = intent.bound ? { input, _meta: { [SOURCE_PROTOCOL_VERSION]: intent } } : input
+      const raw = await postJson(new URL(profile.httpReadPath, base).href, body)
       if (!raw || typeof raw !== 'object' || Array.isArray(raw) || Object.keys(raw).some(key => !['data','envelope'].includes(key))) unavailable()
       const { data, envelope } = raw as { data: unknown; envelope: unknown }
       if (!data || typeof data !== 'object' || Array.isArray(data)) unavailable()
-      return admittedRead({ content: [], structuredContent: data as Record<string, unknown> }, envelope, retentionMode)
+      return admittedRead({ content: [], structuredContent: data as Record<string, unknown> }, envelope, retentionMode, intent)
     },
   }
   return client

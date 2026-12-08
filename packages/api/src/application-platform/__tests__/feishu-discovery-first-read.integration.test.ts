@@ -24,7 +24,8 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
   beforeAll(async () => { await initializeConversationVisibility() })
   afterAll(async () => { await getAppPool().end(); await getPool().end() })
 
-  const scenarios = ['current', 'selected connector disabled', 'unrelated connector disabled', 'recipient unlinked', 'roster unavailable'] as const
+  const scenarios = ['current', 'selected connector disabled', 'unrelated connector disabled', 'recipient unlinked', 'roster unavailable',
+    'connector outside chat department', 'matching chat department'] as const
   it.each(scenarios)('uses the selected source and requires the original recipient (%s)', async scenario => {
     const fixture = await persistentContextFixture('internal')
     const key = randomBytes(32)
@@ -82,6 +83,23 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
       const rosterUnavailable = scenario === 'roster unavailable'
       if (rosterUnavailable) listActive.mockRejectedValueOnce(new Error('Assistant capability store offline'))
       const switches = createDbAssistantConnectorStore()
+      const outsideDestination = scenario === 'connector outside chat department'
+      const hasDepartment = outsideDestination || scenario === 'matching chat department'
+      const department = randomUUID()
+      if (hasDepartment) {
+        await fixture.pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1', [fixture.workspaceId])
+        await fixture.pool.query(`INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key)
+          VALUES($1::uuid,$2,'Exhibitions',$3,'team',$1::text,$4)`, [department, fixture.workspaceId, fixture.ownerId, 'team:' + department])
+        await fixture.pool.query(`INSERT INTO workspace_compartments(workspace_id,key,label,created_by,managed_by,managed_ref_id)
+          VALUES($1,$2,'Exhibitions',$3,'team',$4)`, [fixture.workspaceId, 'team:' + department, fixture.ownerId, department])
+        await fixture.pool.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,assistant_id,clearance,origin)
+          VALUES($1,$2,'user',$3,NULL,'confidential','store'),($1,$2,'assistant',NULL,$4,'confidential','store')
+          ON CONFLICT DO NOTHING`, [fixture.workspaceId, department, fixture.ownerId, fixture.assistantId])
+        if (!outsideDestination) {
+          await fixture.pool.query('UPDATE workspace_members SET home_department_id=$3 WHERE workspace_id=$1 AND user_id=$2',
+            [fixture.workspaceId, fixture.ownerId, department])
+        }
+      }
       // This installation's shared factory can admit a legacy workspace
       // connector with no protected source profile. Use the actual factory
       // and replace only the remote MCP transport, including schema discovery.
@@ -90,6 +108,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
       const archive = await instances.createWorkspaceInstance({
         workspaceId: fixture.workspaceId, provider: 'exhibit-archive', label, createdBy: fixture.ownerId,
         connected: true, custom: true, url, credentials: { type: 'none' },
+        ...(hasDepartment ? { compartments: ['team:' + department] } : {}),
       })
       const otherArchive = scenario === 'unrelated connector disabled' && await instances.createWorkspaceInstance({
         workspaceId: fixture.workspaceId, provider: 'poster-library', label: 'Poster Library', createdBy: fixture.ownerId,
@@ -136,12 +155,24 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
                 yield* invoke('discoverAvailableTools', { query: search })
                 return
               case 'discoverAvailableTools':
+                if (outsideDestination) {
+                  expect(result?.content).not.toContain('connector_discovery_required')
+                  expect(result?.content).not.toContain(label)
+                  yield* invoke('loadAvailableTools', { query: search })
+                  return
+                }
                 expect(result?.content).toContain('connector_discovery_required')
                 expect(discover).not.toHaveBeenCalled()
                 expect(offeredTools).toContain('loadAvailableTools')
                 yield* invoke('loadAvailableTools', { query: search })
                 return
               case 'loadAvailableTools': {
+                if (outsideDestination) {
+                  expect(result?.content).not.toContain(operation)
+                  expect(result?.content).not.toContain(label)
+                  yield* providerText(unavailable)
+                  return
+                }
                 if (rosterUnavailable) {
                   expect(result?.content).toContain('could not be prepared')
                   expect(offeredTools).not.toContain('mcp_call')
@@ -216,10 +247,11 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         "SELECT published_reply AS reply,stopped FROM native_turn_completions WHERE session_id=$1 AND input_kind='session_message' AND input_ref=$2",
         [session.id, messages[0].id],
       )
-      const expectedTools = rosterUnavailable ? ['loadAvailableTools', 'readChatHistory'] : ['discoverAvailableTools', 'loadAvailableTools', 'mcp_call']
+      const expectedTools = rosterUnavailable ? ['loadAvailableTools', 'readChatHistory']
+        : outsideDestination ? ['discoverAvailableTools', 'loadAvailableTools'] : ['discoverAvailableTools', 'loadAvailableTools', 'mcp_call']
       expect(offeredCalls).toEqual(expectedTools)
-      expect(discover).toHaveBeenCalledTimes(rosterUnavailable ? 0 : 1)
-      expect(call).toHaveBeenCalledTimes(rosterUnavailable || scenario === 'selected connector disabled' ? 0 : 1)
+      expect(discover).toHaveBeenCalledTimes(rosterUnavailable || outsideDestination ? 0 : 1)
+      expect(call).toHaveBeenCalledTimes(rosterUnavailable || outsideDestination || scenario === 'selected connector disabled' ? 0 : 1)
       expect(listActive).toHaveBeenCalledOnce()
       expect(fullCatalogReads()).toBe(rosterUnavailable ? 0 : 1)
       await vi.waitFor(async () => {
@@ -233,7 +265,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
       })
       if (scenario !== 'recipient unlinked') {
         expect(notices).toEqual([])
-        expect(delivered).toEqual([rosterUnavailable || scenario === 'selected connector disabled' ? unavailable : answer])
+        expect(delivered).toEqual([rosterUnavailable || outsideDestination || scenario === 'selected connector disabled' ? unavailable : answer])
         expect(messages.at(-1)).toMatchObject({ role: 'assistant', channel_message_id: 'om_fixture_reply' })
         expect(completions).toEqual([{ reply: true, stopped: false }])
       } else {
