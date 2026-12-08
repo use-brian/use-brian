@@ -675,10 +675,16 @@ describe.sequential('[COMP:api/session-display-history] a suspended question sur
   })
 
   it('stores the question round with its text and payload; live frames, /pending and history agree', async () => {
-    const h = await harness(() => [{ type: 'message_start', model: 'fixture' },
-      { type: 'tool_use_start', id: 'call_fictional_ask', name: 'askQuestion' },
-      { type: 'tool_use_delta', id: 'call_fictional_ask', input: JSON.stringify({ question: QUESTION, options: OPTIONS }) },
-      { type: 'tool_use_end', id: 'call_fictional_ask' }, { type: 'message_end', stopReason: 'tool_use', usage }])
+    const h = await harness(round => round === 0
+      ? toolRound('read_question_context', CONVERSATION_CONTEXT_TOOL)
+      : [{ type: 'message_start', model: 'fixture' },
+        { type: 'tool_use_start', id: 'call_fictional_ask', name: 'askQuestion' },
+        { type: 'tool_use_delta', id: 'call_fictional_ask', input: JSON.stringify({ question: QUESTION, options: OPTIONS }) },
+        { type: 'tool_use_end', id: 'call_fictional_ask' }, { type: 'message_end', stopReason: 'tool_use', usage }])
+    const questionRound = (rows: Array<{ role: string; content: unknown }>) => rows
+      .filter(row => row.role === 'assistant' && Array.isArray(row.content))
+      .map(row => row.content as Array<Record<string, unknown>>)
+      .find(blocks => blocks.some(block => block.type === 'tool_use' && block.name === 'askQuestion')) ?? []
     try {
       const raw = await h.send({ message: 'Run the fictional colour check.' })
       // Live: the question streams as text and the confirmation frame carries the payload.
@@ -687,8 +693,7 @@ describe.sequential('[COMP:api/session-display-history] a suspended question sur
       expect(confirmation?.input).toEqual({ question: QUESTION, options: OPTIONS })
 
       // Stored: the suspended round keeps its text block and the full tool input.
-      const rows = await h.stored()
-      const round = rows.find(row => row.role === 'assistant')!.content as Array<Record<string, unknown>>
+      const round = questionRound(await h.stored())
       expect(round).toEqual(expect.arrayContaining([{ type: 'text', text: QUESTION },
         expect.objectContaining({ type: 'tool_use', id: 'call_fictional_ask', name: 'askQuestion', input: { question: QUESTION, options: OPTIONS } })]))
 
@@ -698,7 +703,7 @@ describe.sequential('[COMP:api/session-display-history] a suspended question sur
 
       // History read (the private presentation the page reloads after `done`).
       const history = (await request(h.app).get(`/sessions/${h.session.id}/messages`).expect(200)).body as Array<{ role: string; content: Array<Record<string, unknown>> }>
-      const shown = history.find(row => row.role === 'assistant')!.content
+      const shown = questionRound(history)
       expect(shown.filter(block => block.type === 'text').map(block => block.text)).toEqual([QUESTION])
       expect(shown.find(block => block.type === 'tool_use')).toMatchObject({ name: 'askQuestion', input: { question: QUESTION, options: OPTIONS } })
     } finally { await h.f.cleanup() }

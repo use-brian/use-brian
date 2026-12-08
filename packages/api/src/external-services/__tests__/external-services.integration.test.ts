@@ -35,7 +35,7 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   await pool.query("INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by) VALUES($1,$2,'Fictional project','fictional project',$3)",[project,workspaceId,owner])
   await pool.query("INSERT INTO project_shared_scopes(project_id,workspace_id,origin,status) VALUES($1,$2,'created','active')",[project,workspaceId])
   await pool.query("INSERT INTO project_shared_members(workspace_id,project_id,principal_kind,user_id,origin) VALUES($1,$2,'user',$3,'invited')",[workspaceId,project,member])
-  await pool.query("INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance) VALUES($1,'Fictional canonical assistant',$2,$3,'primary','confidential')",[randomUUID(),owner,workspaceId])
+  await pool.query("INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance) VALUES($1,'Fictional canonical assistant',$2,$3,'primary','internal')",[randomUUID(),owner,workspaceId])
   ownerToken=await native(owner);memberToken=await native(member);outsiderToken=await native(outsider)
  })
  afterAll(async()=>{await pool.query('DELETE FROM workspaces WHERE id=$1',[workspaceId]);if(clients.length)await pool.query('DELETE FROM oauth_clients WHERE client_id=ANY($1::text[])',[clients]);await pool.query('DELETE FROM users WHERE id=ANY($1::uuid[])',[[owner,member,outsider]]);await getAppPool().end();await pool.end()})
