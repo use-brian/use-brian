@@ -23,6 +23,10 @@ import { z } from 'zod'
 import type { LLMProvider, Message, SessionOptions, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
 import { webSearchTool } from '@use-brian/core/tools/base/web-search.js'
+import { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
+import { createDbAnalyticsStore } from '../../db/analytics-store.js'
+import { requireAuth } from '../../auth/middleware.js'
+import { createTokens } from '../../auth/jwt.js'
 import { askQuestionTool } from '@use-brian/agent-runtime/tools/base/ask-question.js'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { FeedCompositionError } from '@use-brian/doc-model/feed.js'
@@ -217,6 +221,60 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
 
 describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
   const privateMarker = 'Fictional private upstream response from restricted.example'
+
+  it('explains a refused first personal chat and delivers the greeting with a permitted assistant', async () => {
+    const f = await persistentContextFixture()
+    const member = f.firstId
+    const permitted = randomUUID()
+    const calls: Calls = []
+    const analytics = new AnalyticsLogger(createDbAnalyticsStore())
+    const reply = 'Hello from the fictional help desk.'
+    const title = vi.fn(async function* () { yield* text('Help desk greeting') })
+    try {
+      await f.pool.query("UPDATE workspaces SET plan='pro', department_read_v2=true WHERE id=$1", [f.workspaceId])
+      await f.pool.query("INSERT INTO assistants(id,name,workspace_id,kind,clearance) VALUES($1,'Help desk',$2,'standard','internal')", [permitted, f.workspaceId])
+      const device = (await authSessionStore.create(member, { deviceLabel: 'Fixture browser', userAgent: null, ipAddress: null }))!
+      const secret = 'fixture-personal-chat-secret'
+      const token = createTokens(member, secret, device).accessToken
+      const app = express()
+      app.use(express.json(), requireAuth(secret))
+      app.use('/api/chat', chatRoutes({ provider: provider(() => text(reply), calls, title),
+        memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(), analytics,
+        systemPrompt: 'Fictional help desk.', tools: new Map(), pendingApprovalsStore: createPendingApprovalsStore() }))
+      app.use('/api/sessions', sessionRoutes())
+      const send = createInProcessRequester(app)
+      const post = (path: string, body: object) => send(path, { method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const greeting = { workspaceId: f.workspaceId, sessionAudience: 'personal', appOrigin: 'chat', message: 'Hi' }
+      const refused = await (await post('/api/chat', { ...greeting, assistantId: f.assistantId })).text()
+      const error = { code: 'personal_chat_access_denied', error: expect.stringMatching(/choose another assistant or context/i) }
+      expect(frames(refused, 'error')).toEqual([{ ...error, turnId: null }])
+      expect(calls).toHaveLength(0)
+      expect(title).not.toHaveBeenCalled()
+      await analytics.flush()
+      const events = await f.pool.query(`SELECT event_name, metadata->>'reason' AS reason, session_id
+        FROM analytics_events WHERE user_id=$1 AND assistant_id=$2
+          AND event_name IN ('chat_turn_refused','chat_route_error')`, [member, f.assistantId])
+      expect(events.rows).toEqual([{ event_name: 'chat_turn_refused', reason: error.code, session_id: null }])
+
+      const precreate = await post('/api/sessions/personal', { workspaceId: f.workspaceId, assistantId: f.assistantId, channelId: randomUUID() })
+      expect(precreate.status).toBe(404)
+      expect(await precreate.json()).toMatchObject({ error: 'context_not_available', code: error.code, message: error.error })
+      expect((await f.pool.query('SELECT id FROM sessions WHERE workspace_id=$1 AND user_id=$2', [f.workspaceId, member])).rows).toEqual([])
+
+      const accepted = await (await post('/api/chat', { ...greeting, assistantId: permitted })).text()
+      expect(frames(accepted, 'error')).toEqual([])
+      expect(frames(accepted, 'text_delta').map(delta => delta.text).join('')).toBe(reply)
+      expect(calls.length).toBeGreaterThan(0)
+      const saved = await f.pool.query(`SELECT m.role,m.content FROM session_messages m
+        JOIN sessions s ON s.id=m.session_id WHERE s.workspace_id=$1 AND s.user_id=$2 AND s.assistant_id=$3
+        ORDER BY m.sequence_num`, [f.workspaceId, member, permitted])
+      expect(saved.rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: 'user', content: expect.arrayContaining([expect.objectContaining({ text: greeting.message })]) }),
+        expect.objectContaining({ role: 'assistant', content: expect.arrayContaining([expect.objectContaining({ text: reply })]) }),
+      ]))
+    } finally { await analytics.shutdown(); await f.cleanup() }
+  })
 
   it.each([
     { error: new Error(privateMarker), expected: { error: 'Something went wrong' } },

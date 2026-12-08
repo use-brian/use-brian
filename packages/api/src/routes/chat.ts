@@ -235,6 +235,7 @@ import type { CreateSessionResumePointParams, SessionResumePoint, SessionResumeS
 import type { WorkspaceSkillStore } from '../db/skill-store.js'
 import { createUpdateViewedSkillTool, workspaceSkillRevision } from '../skills/update-viewed-skill-tool.js'
 import { deploymentCapabilities } from '../edition.js'
+import { PersonalChatAccessError } from '../workspace-access/policy.js'
 import { buildWorkspaceNativeSlashCommands } from './native-slash-commands.js'
 import { connectorAuthorizationEntry } from '../agent-surface/connector-authorization.js'
 import {
@@ -2784,6 +2785,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           ...(requestedContextProjectId !== undefined
             ? { contextProjectId: requestedContextProjectId }
             : {}),
+        }).catch((error: unknown) => {
+          if (error instanceof PersonalChatAccessError) throw new ChatTurnRefusal(error.refusalCode, error.userMessage)
+          throw error
         })
         isNewSession = true
       }

@@ -91,6 +91,17 @@ describe("[COMP:app-web/file-attachments] hook session adoption", () => {
     expect(latest.fileIds()).toEqual(["file-1", "file-2"]);
   });
 
+  it("keeps a denied first upload as a failed chip without adopting a session", async () => {
+    const onSessionReady = vi.fn();
+    options = { getUploadContext: () => ({ fields: { channelId: "new-chat" }, onSessionReady }) };
+    await render();
+    authFetch.mockResolvedValueOnce(new Response(JSON.stringify({ code: "personal_chat_access_denied", error: "Server fallback." }), { status: 404 }));
+    await act(async () => { await latest.upload([file()]); });
+    expect(onSessionReady).not.toHaveBeenCalled();
+    expect(latest.fileIds()).toEqual([]);
+    expect(latest.attachments).toMatchObject([{ status: "error", error: "personal_chat_access_denied" }]);
+  });
+
   it("keeps concurrent batches on the host's stable channel and reconciles out-of-order responses", async () => {
     const first = deferred<ReturnType<typeof response>>();
     const second = deferred<ReturnType<typeof response>>();

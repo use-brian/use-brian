@@ -8244,6 +8244,7 @@ export const zhCN: Dictionary = {
     turnReconnecting: "连接已中断。助理仍在继续处理，完成后回复会显示在这里。",
     turnReclaimed: "上一个回合停止回应，系统已将它重设并解除聊天阻止。消息都还在，重新发送即可继续。",
     pinnedContext: "钉选",
+    personalChatAccessDenied: "你没有权限开始此聊天。请选择其他助理或上下文，或向工作区管理员申请权限。",
     assistantClearanceBlocked: "该助理的权限层级高于此聊天室，无法在这里回答。",
     clearanceBelowRejectedRoom: "{name} 没有读取这个聊天室的权限，因此无法在这里回答。请移除提及，或请工作区管理员提高它的权限。",
     clearanceBelowRejectedMessage: "{name} 没有读取这条消息的权限，因此无法在这里回答。请移除提及，或请工作区管理员提高它的权限。",

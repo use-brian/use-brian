@@ -742,6 +742,8 @@ export function dockErrorCopy(
   tChatApp: ReturnType<typeof useT>["chatApp"],
 ): string {
   switch (notice.errorCode) {
+    case "personal_chat_access_denied":
+      return tChatApp.personalChatAccessDenied;
     // Dropped provider connection: retrying is safe and usually enough.
     case "upstream_connection_reset":
       return notice.customEndpoint ? tChatApp.upstreamConnectionResetCustom : tChatApp.upstreamConnectionReset;

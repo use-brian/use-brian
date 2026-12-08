@@ -8658,6 +8658,7 @@ export const en = {
     turnReclaimed:
       "The previous turn stopped responding and was reset, so the chat is unblocked. Nothing was lost: your messages are still here. Send again to continue.",
     pinnedContext: "Pins",
+    personalChatAccessDenied: "You don’t have access to start this chat. Choose another assistant or context, or ask a workspace admin for access.",
     assistantClearanceBlocked: "That assistant is cleared above this room and cannot answer here.",
     /** A mentioned assistant cleared below the conversation (never names a clearance level). */
     clearanceBelowRejectedRoom: "{name} is not cleared to read this room, so it cannot answer here. Remove the mention, or ask a workspace admin to raise its clearance.",

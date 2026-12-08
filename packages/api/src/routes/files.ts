@@ -24,6 +24,7 @@ import { MAX_INGEST_PARSE_BYTES, type FileIngestor } from '../files/ingest-port.
 import type { ArtifactPromoter } from '../files/artifact-promote.js'
 import { resolveUser } from './route-helpers.js'
 import { gateSessionRead } from './sessions.js'
+import { PersonalChatAccessError } from '../workspace-access/policy.js'
 import { ContextNotAvailableError, resolveTurnScopeSystem } from '../context-scope/resolve-turn-scope.js'
 import { assertContextActivationReady } from '../context-scope/context-readiness.js'
 import { getFileCachePreviewProjection } from '../db/file-store.js'
@@ -397,6 +398,10 @@ export function fileRoutes(
         files: results,
       })
     } catch (err) {
+      if (err instanceof PersonalChatAccessError) {
+        res.status(err.status).json({ code: err.refusalCode, error: err.userMessage })
+        return
+      }
       console.error('File upload error:', err)
       res.status(500).json({ error: 'Failed to upload files' })
     }

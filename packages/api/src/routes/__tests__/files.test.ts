@@ -57,6 +57,7 @@ import { gateSessionRead } from '../sessions.js'
 import { resolveTurnScopeSystem } from '../../context-scope/resolve-turn-scope.js'
 import { assertContextActivationReady } from '../../context-scope/context-readiness.js'
 import { fileRoutes } from '../files.js'
+import { PersonalChatAccessError } from '../../workspace-access/policy.js'
 import { findOrCreateUser, getDefaultAssistant, getUserAssistant, findUserById, findAssistantById, getWorkspacePrimaryAssistant } from '../../db/users.js'
 import { createPersonalWebSession, findOrCreateSession, findSessionById } from '../../db/sessions.js'
 import { getWorkspaceFileById } from '../../db/workspace-files.js'
@@ -644,6 +645,15 @@ describe('[COMP:api/files-route] upload session routing and authorization', () =
     vi.mocked(createPersonalWebSession).mockRejectedValue(new Error('Fictional admission refusal'))
     const result = await upload({ assistantId: assistant.id, appOrigin: 'chat' })
     expect(result.status).toBe(500)
+    expect(mockFindOrCreateSession).not.toHaveBeenCalled()
+    noWrites()
+  })
+
+  it('returns the personal chat refusal before reading the first attachment', async () => {
+    vi.mocked(createPersonalWebSession).mockRejectedValue(new PersonalChatAccessError())
+    const result = await upload({ assistantId: assistant.id, appOrigin: 'chat' })
+    expect(result.status).toBe(404)
+    expect(result.body).toMatchObject({ code: 'personal_chat_access_denied', error: expect.stringMatching(/another assistant/i) })
     expect(mockFindOrCreateSession).not.toHaveBeenCalled()
     noWrites()
   })

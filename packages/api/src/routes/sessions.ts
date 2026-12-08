@@ -10,7 +10,7 @@ import {readAttendedSessionHistory} from './attended-session-context.js'
 import {admitModelOutput} from '../context-scope/admission.js'
 import {isAuthorityChangedError} from '../context-scope/authority-lease.js'
 import { z } from 'zod'
-import { WorkspaceAccessError } from '../workspace-access/policy.js'
+import { PersonalChatAccessError, WorkspaceAccessError } from '../workspace-access/policy.js'
 import { SSE_MAX_LIFETIME_MS } from './brain-stream.js'
 import { webChatSourcesHandler, WEB_CHAT_SOURCE_SQL, type WebChatSourceSession } from './_web-chat-sources.js'
 import { dispatchPersistedWebInput } from './_incoming-chat-event.js'
@@ -743,6 +743,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         { actorUserId: req.userId, authSessionId: req.authSessionId, authVersion: req.authVersion })
       res.status(201).json({ session })
     } catch (error) {
+      if (error instanceof PersonalChatAccessError) return void res.status(error.status).json({ error: error.code, code: error.refusalCode, message: error.userMessage })
       if (error instanceof WorkspaceAccessError) return void res.status(error.status).json({ error: error.code })
       if (error instanceof ContextNotAvailableError) return void res.status(404).json({ error: error.code })
       throw error

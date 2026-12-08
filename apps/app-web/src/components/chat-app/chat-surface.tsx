@@ -420,7 +420,7 @@ type PageSendContext = {
 type PageNoticeCopy = {
   chatApp: Pick<Dictionary["chatApp"],
     | "turnReconnecting" | "errorGeneric" | "turnReclaimed" | "turnFailed" | "turnStoppedBy" | "turnStopped"
-    | "turnStoppedByYou" | "queuedNotice" | "stopTurnFailed" | "confirmNotAllowed" | "assistantClearanceBlocked"
+    | "turnStoppedByYou" | "queuedNotice" | "stopTurnFailed" | "confirmNotAllowed" | "assistantClearanceBlocked" | "personalChatAccessDenied"
     | "deliveryAudienceBlocked" | "upstreamConnectionReset" | "upstreamConnectionResetCustom" | "upstreamUnreachable"
     | "upstreamUnreachableCustom" | "clearanceBelowRejectedRoom" | "clearanceBelowRejectedMessage"
     | "clearanceBelowSkippedRoom" | "clearanceBelowSkippedMessage">;
@@ -496,6 +496,7 @@ export const pageNoticeCopy = (
       return { slot: "error", text: copy.chatApp.confirmNotAllowed };
     case "error": {
       const custom = notice.customEndpoint === true;
+      if (notice.errorCode === "personal_chat_access_denied") return { slot: "error", text: copy.chatApp.personalChatAccessDenied };
       if (notice.errorCode === "assistant_clearance_exceeds_room") return { slot: "error", text: copy.chatApp.assistantClearanceBlocked };
       if (notice.errorCode === "assistant_clearance_below_conversation") {
         // A mention rejected because that assistant cannot read the chat.
