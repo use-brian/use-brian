@@ -115,6 +115,14 @@ describe('provider-error closing response', () => {
     expect(rows[0]).not.toContain('credentials')
   })
 
+  it('explains when the model stopped before finishing a streamed reply', async () => {
+    const { options, rows } = setup()
+    options.error = Object.assign(new Error('Internal provider detail'), { code: 'incomplete_stream' })
+    options.hasDeliveredText = true
+    expect(await closeProviderError(options)).toBe(true)
+    expect(rows[0]).toBe('The model stopped before it could finish the response. Please try again.')
+  })
+
   it('asks the user to verify an action started before a tool round was recorded', async () => {
     const { options, rows } = setup()
     await closeProviderError({ ...options, operationMayHaveExecuted: true })

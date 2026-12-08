@@ -3132,17 +3132,23 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     return t.typingMany;
   }, [roomTypers, t]);
 
+  /** Keep the exact identity during session adoption while its roster loads. */
+  const replyAuthorFor = (senderAssistantId?: string | null) => {
+    if (!senderAssistantId) return activeAssistant;
+    const roster = activeSessionId && !mentionRoster && sessionRoster.error === undefined
+      ? generalAssistants
+      : assistants;
+    return roster.find((assistant) => assistant.id === senderAssistantId) ?? null;
+  };
+
   /** The answering assistant's display name for a reply-group header. */
   const assistantNameFor = (senderAssistantId?: string | null, publishedSenderName?: string | null) =>
-    publishedSenderName != null ? publishedSenderName || publishedAssistantLabel : (senderAssistantId
-      ? generalAssistants.find((x) => x.id === senderAssistantId)?.name ?? publishedAssistantLabel
-      : activeAssistant?.name ?? null);
+    publishedSenderName != null ? publishedSenderName || publishedAssistantLabel
+      : replyAuthorFor(senderAssistantId)?.name ?? (senderAssistantId ? publishedAssistantLabel : null);
 
-  /** The reply avatar for a given ANSWERING assistant (multi-assistant
-   *  rooms, T9) — falls back to the thread's bound assistant. */
   const avatarFor = (senderAssistantId?: string | null, publishedSenderName?: string | null) => {
-    const a = senderAssistantId ? generalAssistants.find(row => row.id === senderAssistantId) : activeAssistant;
-    if (publishedSenderName != null || !a) return (
+    const a = publishedSenderName == null ? replyAuthorFor(senderAssistantId) : null;
+    if (!a) return (
       <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/15">
         <Sparkles className="size-3.5" aria-hidden />
       </div>

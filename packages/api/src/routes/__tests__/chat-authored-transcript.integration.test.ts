@@ -20,7 +20,7 @@ import express from 'express'
 import request from 'supertest'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import type { LLMProvider, Message, SessionOptions, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
+import type { LLMProvider, Message, SessionOptions, StopReason, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
 import { webSearchTool } from '@use-brian/core/tools/base/web-search.js'
 import { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
@@ -78,8 +78,8 @@ function provider(chunks: ProviderRound, calls: Calls, background?: LLMProvider[
       return (async function* () { yield* turn })()
     } } } }
 }
-const text = (value: string): StreamChunk[] => [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: value },
-  { type: 'message_end', stopReason: 'end_turn', usage }]
+const text = (value: string, stopReason: StopReason = 'end_turn'): StreamChunk[] => [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: value },
+  { type: 'message_end', stopReason, usage }]
 const callTool = (id: string, name: string): StreamChunk[] => [
   { type: 'message_start', model: 'fixture' }, { type: 'tool_use_start', id, name },
   { type: 'tool_use_delta', id, input: '{}' }, { type: 'tool_use_end', id },
@@ -437,7 +437,7 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
     } finally { closing.mockRestore(); await h.f.cleanup() }
   })
 
-  it('answers from a confirmed tool receipt when the main provider fails and reloads the same answer', async () => {
+  it.each(['throws', 'truncates twice'])('answers from confirmed tool receipts when the main provider %s', async (failure) => {
     const receipt = 'The fictional project is green.'
     const execute = vi.fn(async () => ({ data: receipt }))
     const read = buildTool({ name: 'readFictionalProject', description: 'Read the fictional project status.',
@@ -450,20 +450,28 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
     const h = await harness(round => {
       if (round === 0) return toolRound('read_fictional_history', CONVERSATION_CONTEXT_TOOL)
       if (round === 1) return toolRound('read_fictional_project', read.name)
+      if (failure === 'truncates twice') {
+        if (round === 2) return text('First draft stops halfway', 'incomplete')
+        if (round === 3) return toolRound('read_fictional_project_again', read.name)
+        if (round === 4) return text('Second draft stops halfway', 'incomplete')
+      }
       throw new Error(privateMarker)
     }, [read], recover)
     const fallback = vi.spyOn(providerClosing, 'closeProviderError')
     try {
       const raw = await h.send({ message: 'Check the fictional project status.' })
-      expect(execute).toHaveBeenCalledOnce()
+      expect(execute).toHaveBeenCalledTimes(failure === 'throws' ? 1 : 2)
       expect(recover.mock.calls.filter(([options]) => options.systemPrompt?.startsWith('Answer the user'))).toHaveLength(1)
       expect(fallback).not.toHaveBeenCalled()
       expect(frames(raw, 'error')).toEqual([])
       expect(frames(raw, 'done')).toHaveLength(1)
-      expect(frames(raw, 'text_delta').map(frame => frame.text)).toEqual([receipt])
-      expect(raw.lastIndexOf('event: assistant_message_saved')).toBeLessThan(raw.indexOf('event: text_delta'))
+      expect(frames(raw, 'reply_complete')).toEqual([])
+      expect(frames(raw, 'text_delta').at(-1)?.text).toContain(receipt)
+      expect(raw.lastIndexOf('event: assistant_message_saved')).toBeLessThan(raw.lastIndexOf('event: text_delta'))
       const rows = await h.stored()
       expect(rows.filter(row => row.role === 'assistant' && JSON.stringify(row.content).includes(receipt))).toHaveLength(1)
+      const completed = await h.f.pool.query('SELECT 1 FROM native_turn_completions WHERE session_id=$1 AND published_reply', [h.session.id])
+      expect(completed.rowCount).toBe(0)
       expect(raw).not.toContain(privateMarker)
     } finally { fallback.mockRestore(); await h.f.cleanup() }
   })

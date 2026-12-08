@@ -728,6 +728,8 @@ export function createWorkerManager(options: WorkerOptions) {
             // Forward events to the SPAWNING turn's sink (snapshotted at spawn),
             // never the singleton's live options.onEvent — see capture block.
             await ownOnEvent?.(workerId, event)
+            // Worker results are sent to the coordinator. Keep provider diagnostics in the event sink.
+            if (event.type === 'error') throw new Error('The model stopped before finishing the response.')
           }
         } finally {
           // This is producer-observed spend, independent of output admission.

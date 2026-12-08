@@ -26,14 +26,14 @@ export async function closeProviderError(options: {
   const hasTools = options.turns.some((turn) => turn.content.some((b) => b.type === 'tool_use'))
   const text = (category === 'rate_limit'
     ? 'The model provider rate limit was reached before it could compose a final response.'
+    : category === 'incomplete_stream'
+    ? 'The model stopped before it could finish the response.'
     : timedOut
     ? 'The model timed out before it could compose a final response.'
     : 'The model connection failed before it could compose a final response.')
     + (hasTools
       ? ' The tool activity and results already recorded are preserved in this conversation, but the request may be incomplete. No additional tools were run to produce this message. Review the existing results before retrying actions that may already have completed.'
-      : options.operationMayHaveExecuted
-        ? ` The response may be incomplete. ${CHECK_TURN_ACTION_OUTCOME}`
-        : ' The response may be incomplete. Please try again.')
+      : `${category === 'incomplete_stream' ? '' : ' The response may be incomplete.'} ${options.operationMayHaveExecuted ? CHECK_TURN_ACTION_OUTCOME : 'Please try again.'}`)
   await options.persist(text)
   if (!options.signal.aborted) options.deliver(text)
   return true

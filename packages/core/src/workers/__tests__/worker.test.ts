@@ -1,16 +1,16 @@
 import { describe, it, expect } from 'vitest'
 import { createWorkerManager } from '../worker.js'
 import type { WorkerResult, WorkerUsageEvent } from '../worker.js'
-import type { LLMProvider, ProviderSession, SessionOptions, StreamChunk, Message, ProviderRequest } from '@use-brian/agent-runtime/providers/types.js'
+import type { LLMProvider, ProviderSession, SessionOptions, StopReason, StreamChunk, Message, ProviderRequest } from '@use-brian/agent-runtime/providers/types.js'
 
 /** Minimal fake provider that yields a single text message. */
-function makeFakeProvider(responseText: string): LLMProvider {
+function makeFakeProvider(responseText: string, stopReason: StopReason = 'end_turn'): LLMProvider {
   function* chunks(): Generator<StreamChunk> {
     yield { type: 'message_start', model: 'gemini-flash' }
     yield { type: 'text_delta', text: responseText }
     yield {
       type: 'message_end',
-      stopReason: 'end_turn',
+      stopReason,
       usage: { inputTokens: 10, outputTokens: responseText.length },
     }
   }
@@ -600,12 +600,37 @@ describe('[COMP:workers/manager] createWorkerManager', () => {
     await manager.waitForNext()
     const notifications = manager.drainNotifications()
     expect(notifications).toHaveLength(1)
-    // A provider error that produced no text is an empty output, not a
-    // trustworthy "nothing found" completion — surfaced as `failed` (but the
-    // worker still returns gracefully rather than throwing / crashing).
+    // Provider errors settle the worker through the existing failed-result path.
     expect(notifications[0].status).toBe('failed')
-    expect(notifications[0].result).not.toContain('No results found')
+    expect(notifications[0].result).toBe('Error: The model stopped before finishing the response.')
     expect(manager.getStatus(workerId)).toBe('failed')
+  })
+
+  it('fails a worker that streamed partial text before its terminal error', async () => {
+    const prefix = 'The catalog contains records for'
+    const forwarded: string[] = []
+    const usage: WorkerUsageEvent[] = []
+    const manager = createWorkerManager({
+      provider: makeFakeProvider(prefix, 'incomplete'),
+      model: 'gemini-flash',
+      tools: new Map(),
+      maxTurns: 2,
+      onEvent: (_workerId, event) => { forwarded.push(event.type) },
+      onUsage: (event) => { usage.push(event) },
+    })
+    const { workerId } = manager.spawn('Read the catalog', ctx)!
+    await manager.waitForNext(ctx.sessionId)
+
+    expect(forwarded).toContain('text_delta')
+    expect(forwarded.at(-1)).toBe('error')
+    expect(manager.getStatus(workerId)).toBe('failed')
+    expect(manager.drainNotifications(ctx.sessionId)).toMatchObject([{
+      workerId,
+      status: 'failed',
+      result: 'Error: The model stopped before finishing the response.',
+    }])
+    expect(usage).toHaveLength(1)
+    expect(usage[0].usage).toMatchObject({ inputTokens: 20, outputTokens: prefix.length * 2 })
   })
 
   it('formatNotification truncates long worker results to cap coordinator-session bloat', () => {

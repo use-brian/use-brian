@@ -133,6 +133,38 @@ function base() {
 }
 afterEach(() => vi.useRealTimers());
 
+describe("[COMP:app-web/chat-surface] reply attribution", () => {
+  const bound = { id: "bound", name: "Project assistant", iconSeed: 21 };
+  const answering = { id: "answering", name: "Research assistant", iconSeed: 42 };
+  const cases = [
+    { label: "an answerer from the session roster", roster: [bound, answering], general: [], name: answering.name, icon: answering.id },
+    { label: "session adoption while the roster loads", roster: undefined, general: [answering], name: answering.name, icon: answering.id },
+    { label: "a confirmed session roster without the answerer", roster: [bound], general: [answering], name: "Assistant", icon: null },
+    { label: "a denied session roster", roster: undefined, general: [answering], denied: true, name: "Assistant", icon: null },
+    { label: "an externally published reply", roster: [bound, answering], general: [answering], publisher: "External author", name: "External author", icon: null },
+  ];
+
+  it.each(cases)("renders $label", ({ roster, general, denied, publisher, name, icon }) => {
+    const scope = {
+      React, activeAssistant: bound, activeSessionId: "session", assistants: roster ?? [], generalAssistants: general,
+      mentionRoster: roster ? { assistants: roster } : undefined,
+      sessionRoster: { error: denied ? Object.assign(new Error("denied"), { status: 403 }) : undefined },
+      publishedAssistantLabel: "Assistant",
+      AssistantAvatar: ({ id, iconSeed }: { id: string; iconSeed: number }) =>
+        React.createElement("span", { "data-avatar": id, "data-seed": iconSeed }),
+      Sparkles: () => React.createElement("span", { "data-neutral-avatar": true }),
+    };
+    const replyAuthorFor = evaluate(declaration("replyAuthorFor").initializer!.getText(tree), scope);
+    const presentation = { ...scope, replyAuthorFor };
+    const nameFor = evaluate(declaration("assistantNameFor").initializer!.getText(tree), presentation);
+    const avatarFor = evaluate(declaration("avatarFor").initializer!.getText(tree), presentation);
+    const html = renderToString(avatarFor(answering.id, publisher));
+    expect(nameFor(answering.id, publisher)).toBe(name);
+    if (icon) expect(html).toContain(`data-avatar="${icon}" data-seed="${answering.iconSeed}"`);
+    else expect(html).toContain("data-neutral-avatar");
+  });
+});
+
 /** A page-profile conversation over fake transports, as the registry builds it. */
 function pageConversation(opts: { sessionId?: string | null; room?: boolean; onFrame?: (frame: ClassifiedTurnFrame) => void } = {}) {
   const net = fakeTransport();

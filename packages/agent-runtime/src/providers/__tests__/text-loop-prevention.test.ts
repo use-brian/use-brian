@@ -468,6 +468,56 @@ async function passThrough(text: string, chunk = 2): Promise<string> {
   return response.content.filter((b) => b.type === 'text').map((b) => b.type === 'text' ? b.text : '').join('')
 }
 
+describe('[COMP:providers/text-loop] Markdown record lists', () => {
+  const heading = 'Here are the requested service records from the catalog.\n\n'
+
+  it.each([1, 17, 100000])('preserves distinct records with repeated fields across %s-character chunks', async size => {
+    for (const marker of [(i: number) => `${i + 1}.`, (i: number) => [`${i + 1})`, '-'][i % 2]]) {
+      const records = ['Comet', 'Plover', 'Lantern', 'Cedar'].map((name, i) =>
+        `${marker(i)} **Client account name:** ${name} | **Active service request code:** \`SR-${103 + i}\`\n` +
+        `   **Service type and level:** Financial review and annual filing\n`,
+      )
+      const text = heading + records.join('\n') + '\nThe review dates are available separately.'
+      expect(await passThrough(text, size)).toBe(text)
+    }
+  })
+
+  it('preserves a list that begins with the same long field header in each record', async () => {
+    const marker = '1. **Original requesting organization and service account name:** '
+    const text = marker + 'Plover, an account with two active quarterly requests in the west region.\n' +
+      marker + 'Cedar, an account with one active annual request in the east region.'
+    expect(await passThrough(text, 1)).toBe(text)
+  })
+
+  it.each([1, 17, 100000])('keeps guarding against loops across %s-character chunks', async size => {
+    const phraseLoop = 'the same phrase again '.repeat(8)
+    const item = '**Current work item:** Routine monthly accounting review'
+    const block = [item, '**Current work item:** Annual compliance check']
+    const cases = [
+      `${heading}1. ${phraseLoop}`,
+      `${heading}1. Distinct work item\n\n${phraseLoop}`,
+      heading + Array(8).fill(item).map((body, i) => `${i + 1}. ${body}`).join('\n'),
+      heading + Array(4).fill(block).flat().map((body, i) => `${i + 1}. ${body}`).join('\n'),
+    ]
+    for (const text of cases) {
+      const chunks = [heading, ...charChunks(text.slice(heading.length), size)]
+      const stream = composeWrappers(mockStream(textChunks(chunks)), wrapTextLoopPrevention())
+      const response = await collectStream(stream({ model: 'test', messages: [], systemPrompt: '' }))
+      const output = response.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('')
+      expect(response.stopReason).toBe('incomplete')
+      expect(output.startsWith(heading)).toBe(true)
+      expect(output.length).toBeLessThan(text.length)
+    }
+  })
+
+  it('checks a repeated final item even without a trailing newline', async () => {
+    const text = '1. Repeated\n2. Repeated\n3. Repeated'
+    const stream = composeWrappers(mockStream(textChunks([...text])), wrapTextLoopPrevention())
+    const response = await collectStream(stream({ model: 'test', messages: [], systemPrompt: '' }))
+    expect(response.stopReason).toBe('incomplete')
+  })
+})
+
 describe('[COMP:providers/text-loop] Layout runs of rule characters are not loops', () => {
   it('passes a markdown table with wide delimiter cells through untouched on token-sized deltas', async () => {
     const table =

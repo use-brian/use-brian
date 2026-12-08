@@ -1994,8 +1994,15 @@ async function* queryLoopCore(
     // than two.
     const responseWasTruncated = response.stopReason === 'max_tokens'
       || response.stopReason === 'incomplete'
-    if (responseWasTruncated && !hasToolUse
-        && truncationContinuations < 1) {
+    if (responseWasTruncated && !hasToolUse) {
+      if (truncationContinuations >= 1 || turn + 1 >= maxTurns) {
+        // The prefix was already streamed, but it cannot qualify as a final reply.
+        yield {
+          type: 'error',
+          error: Object.assign(new Error('The model stopped before finishing the response.'), { code: 'incomplete_stream' }),
+        }
+        return
+      }
       truncationContinuations++
       nextMessages = [{ role: 'user', content: 'Continue from where you left off.' }]
       if (options.stateless) {

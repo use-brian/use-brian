@@ -934,7 +934,7 @@ class AssistantTurnOwner {
   private usageSettlement: Promise<TurnUsageSettlement> | undefined
   private running: Promise<TurnLoopResult> | undefined
   private runDrained = false
-  private producerTerminal = false
+  private producerOutcome: 'completed' | 'failed' | undefined
   registerUsageBilling(registration: TurnUsageBilling): void {
     if (this.billing || this.ran || this.closed) throw new Error('Turn billing must be registered once before running.')
     // Main selection binds once. Read only that original producer's live key
@@ -942,7 +942,7 @@ class AssistantTurnOwner {
     this.billing = captureTurnUsageBilling(registration, () => this.preparedMainModel?.providerKeySource)
   }
   settleUsage(): Promise<TurnUsageSettlement> {
-    if ((this.ran && !this.runDrained && !this.producerTerminal) || (!this.ran && !this.closed)) {
+    if ((this.ran && !this.runDrained && this.producerOutcome !== 'completed') || (!this.ran && !this.closed)) {
       return Promise.reject(new Error('Turn usage is not terminal yet.'))
     }
     return this.usageSettlement ??= Promise.resolve().then(() => this.billing?.(this.usage, this.priorSpend) ?? { status: this.usage ? 'not_configured' as const : 'no_usage' as const })
@@ -1021,10 +1021,11 @@ class AssistantTurnOwner {
       policy: this.params.policy, abortController: this.params.abortController },
       result => { this.results.add(result); this.lastResult = result }, snapshot => { this.usageSnapshot = structuredClone(snapshot) },
       outcome => {
-        if (outcome === 'completed') this.producerTerminal = true
-        else if (interactiveSink) this.interactiveToolDispatchClosed = true
+        this.producerOutcome = outcome
+        if (outcome === 'failed' && interactiveSink) this.interactiveToolDispatchClosed = true
       }, this.frame, interactiveSink ? observeInteractiveEvent : undefined))
       .catch(error => {
+        this.producerOutcome = 'failed'
         if (interactiveSink) this.interactiveToolDispatchClosed = true
         throw error
       }).finally(() => { this.runDrained = true })
@@ -1103,7 +1104,7 @@ class AssistantTurnOwner {
   }
   beginFinalization(result: TurnLoopResult, providerFailed: boolean): boolean {
     this.finalizationBegun = true
-    this.finalizingReply = result.selection.kind === 'text' && !result.aborted && !providerFailed
+    this.finalizingReply = result.selection.kind === 'text' && !result.aborted && !providerFailed && this.producerOutcome !== 'failed'
     const actual=finalizedOutputs.get(result)
     this.terminal.finalize(this.finalizingReply&&this.results.has(result)&&actual&&actual.signal===this.params.abortController.signal&&!actual.signal.aborted?actual.output:null)
     return this.finalizingReply && !this.params.abortController.signal.aborted
@@ -1136,11 +1137,13 @@ class AssistantTurnOwner {
     // A final-only or persisted-only sink delivered nothing; a stopped buffer is
     // never published for it. A streaming sink finalizes under the stopped token.
     if (signal.aborted && this.sinkKind && this.sinkKind !== 'sse') signal.throwIfAborted()
+    // Keep interrupted transcript rows and receipts without certifying a completed reply.
+    const publication = this.producerOutcome === 'failed' ? { ...request, completion: undefined } : request
     const write = async () => {
       await assertInitialReadEvidenceCurrent(this.recoveryContext?.executionContext)
       return writeTurnPublication({ sessionId: this.params.sessionId, token: this.token, stopped: signal.aborted,
         operationId: this.publicationOperationId,
-        bindTerminal: (root, authority, values, ordinals) => this.terminal.bind(root, authority.execution, values, ordinals) }, request)
+        bindTerminal: (root, authority, values, ordinals) => this.terminal.bind(root, authority.execution, values, ordinals) }, publication)
     }
     const inPublication = () => { const frame = currentTurnFrame(); return frame?.turnId === this.sqlTurnId && frame.frameId === 'publication' }
     let rows: SessionMessage[]
@@ -1155,7 +1158,7 @@ class AssistantTurnOwner {
     if (request.disposition !== 'reply') return rows
     this.publicationState = 'committed'
     // The 8277 header committed with these rows: the identity is now durable.
-    if (request.completion && rows.length) this.completionRecorded = true
+    if (publication.completion && rows.length) this.completionRecorded = true
     if (rows.length && request.afterCommit) {
       if (request.measure) await request.measure('publication_after_commit_delivery', () => request.afterCommit!(rows))
       else await request.afterCommit(rows)
@@ -1311,6 +1314,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
   let deliveredRoundText = ''
   let offeredRoundLength = 0
   let roundNumber = 0
+  let producerFailed = false
   const result = await frame('provider_loop', async (): Promise<TurnLoopResult> => {
     if (params.budget) await params.budget()
     // Loop and sink failures propagate unchanged: the runner's own error path
@@ -1368,7 +1372,10 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
         await assertInitialReadEvidenceCurrent(current.executionContext)
       }),admitModelOutput: admitOutput }
     const deliver = (current: ToolContext, event?: QueryEvent, provenance?: QueryOutputProvenance): Promise<void> => frame('output_admission', async () => {
-      if (event?.type === 'error') onProducerTerminal?.('failed')
+      if (event?.type === 'error') {
+        producerFailed = true
+        onProducerTerminal?.('failed')
+      }
       if (params.abortController.signal.aborted) return
       const callback = params.sink.admitOutput
       const sink = params.sink.onEvent
@@ -1452,7 +1459,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       if (turnAbortKind(params.abortController.signal) !== 'stop' || uncertain) throw error
     }
     const selection = collector.select()
-    const finalText = FINAL_ONLY_SINKS.has(params.sink.kind) && selection.kind === 'text'
+    const finalText = !producerFailed && FINAL_ONLY_SINKS.has(params.sink.kind) && selection.kind === 'text'
       ? sanitizeDeliveryText(selection.text) || null
       : null
     const result: TurnLoopResult = { selection, finalText, aborted: params.abortController.signal.aborted }

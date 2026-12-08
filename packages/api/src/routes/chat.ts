@@ -4985,7 +4985,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               // this connection. Earlier admitted batches have been consumed.
               presentation.releasePublished()
               holdingModelOutput = false
-              ownedTurn.announceTextCompletion(() => sendActivityEvent('reply_text_complete', {}))
+              if (!queryLoopError) ownedTurn.announceTextCompletion(() => sendActivityEvent('reply_text_complete', {}))
             } else {
               await assertDeliveryAudience()
             }
@@ -8753,6 +8753,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // flushed and the deterministic closing response has had a chance
             // to be persisted/delivered; never stream an invisible reply after it.
             queryLoopError = event.error
+            turnTimingOutcome = 'error'
             const errorCode = streamErrorCode(event.error)
             console.error('[chat] query loop failed', { sessionId: session.id, ...summarizeProviderError(event.error) })
             options.analytics?.logEvent({
