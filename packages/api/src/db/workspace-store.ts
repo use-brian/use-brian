@@ -298,7 +298,7 @@ export type WorkspaceStore = {
    */
   setDefaultRecordingBlueprint(userId: string, workspaceId: string, templateId: string | null): Promise<Workspace | null>
   delete(userId: string, workspaceId: string): Promise<boolean>
-  listMembers(userId: string, workspaceId: string): Promise<WorkspaceMember[]>
+  listMembers(userId: string, workspaceId: string, memberUserIds?: readonly string[]): Promise<WorkspaceMember[]>
   addMember(userId: string, workspaceId: string, memberUserId: string, role?: 'admin' | 'member'): Promise<WorkspaceMember>
   /** System-only JIT enrollment. Existing roles are preserved and fan-out is healed. */
   ensureMemberSystem(workspaceId: string, memberUserId: string): Promise<WorkspaceMember>
@@ -1460,19 +1460,18 @@ export function createWorkspaceStore(cascades: WorkspaceStoreCascades = {}): Wor
       return (result.rowCount ?? 0) > 0
     },
 
-    async listMembers(_userId, workspaceId) {
-      // Lists EVERY member of the workspace, so it must NOT be confined by the
-      // per-user RLS on `workspace_members`/`users` (each policy exposes only
-      // the caller's own row). It is a system read: it runs on the system pool
-      // (the owner role), which bypasses RLS — full-member visibility with no
-      // GUC to set or leak.
+    async listMembers(_userId, workspaceId, memberUserIds) {
+      // After caller admission, read the workspace roster on the system pool.
+      // Per-user RLS on workspace_members and users only shows the caller.
+      // Page grant refs are stored as text, so stale refs simply fail to match.
       const result = await query<WorkspaceMember>(
         `SELECT ${MEMBER_COLUMNS}
            FROM workspace_members wm
            JOIN users u ON u.id = wm.user_id
           WHERE wm.workspace_id = $1
+            ${memberUserIds ? 'AND wm.user_id::text = ANY($2::text[])' : ''}
           ORDER BY wm.joined_at ASC`,
-        [workspaceId],
+        memberUserIds ? [workspaceId, memberUserIds] : [workspaceId],
       )
       return result.rows
     },

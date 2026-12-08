@@ -2860,6 +2860,7 @@ export const en = {
       invitePlaceholder: "Email or group, separated by commas",
       invite: "Invite",
       inviteNotFound: "Couldn't find: {names}",
+      memberUnavailable: "Member unavailable",
       groupSubtitle: "Teamspace · {count} people",
       youLabel: "{name} (You)",
       everyoneAt: "Everyone at {workspace}",

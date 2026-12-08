@@ -2722,6 +2722,7 @@ export const zhCN: Dictionary = {
       invitePlaceholder: "电子邮件或群组，以逗号分隔",
       invite: "邀请",
       inviteNotFound: "找不到：{names}",
+      memberUnavailable: "无法识别的成员",
       groupSubtitle: "团队空间 · {count} 人",
       youLabel: "{name}（你）",
       everyoneAt: "{workspace} 的所有成员",

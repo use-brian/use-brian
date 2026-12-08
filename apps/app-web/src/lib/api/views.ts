@@ -910,7 +910,11 @@ export async function revokeGrant(viewId: string, grantId: string): Promise<void
 // ── Phase 3: member/group grants ──────────────────────────────────────
 
 export type GrantRole = "view" | "comment" | "edit" | "full";
-export type IdentityGrant = PageGrant & { principalRef: string | null; principalLabel: string | null };
+export type IdentityGrant = PageGrant & {
+  principalRef: string | null;
+  principalLabel: string | null;
+  principalAvatarUrl: string | null;
+};
 export type ShareMember = { userId: string; name: string | null; email: string | null; avatarUrl: string | null };
 export type WorkspaceGroup = { id: string; workspaceId: string; name: string; memberCount: number; createdAt: string };
 

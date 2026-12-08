@@ -2751,6 +2751,7 @@ export const ja: Dictionary = {
       invitePlaceholder: "メールアドレスまたはグループ（カンマ区切り）",
       invite: "招待",
       inviteNotFound: "見つかりませんでした：{names}",
+      memberUnavailable: "不明なメンバー",
       groupSubtitle: "チームスペース · {count}人",
       youLabel: "{name}（あなた）",
       everyoneAt: "{workspace}のメンバー全員",

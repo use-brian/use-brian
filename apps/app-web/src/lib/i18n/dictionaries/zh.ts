@@ -2739,6 +2739,7 @@ export const zh: Dictionary = {
       invitePlaceholder: "電子郵件或群組，以逗號分隔",
       invite: "邀請",
       inviteNotFound: "找不到：{names}",
+      memberUnavailable: "無法辨識的成員",
       groupSubtitle: "團隊空間 · {count} 人",
       youLabel: "{name}（你）",
       everyoneAt: "{workspace} 的所有成員",

@@ -59,6 +59,44 @@ async function fixture() {
 
 afterAll(async () => { await getAppPool().end(); await pool.end() })
 
+describe('[COMP:doc/page-grants] member identities in the Page Share dialog', () => {
+  it('returns the current workspace profile when the owner reloads grants after inviting a member', async () => {
+    const f = await fixture(), id = await f.makePage()
+    const path = `/api/views/${id}/grants`
+    const email = `dana+${f.member}@example.test`
+    const avatarUrl = 'https://example.test/member.png'
+    await pool.query('UPDATE users SET name=$2,email=$3,avatar_url=$4 WHERE id=$1', [
+      f.member, 'Dana Morgan', email, avatarUrl,
+    ])
+    await pool.query("UPDATE users SET name='Outside workspace' WHERE id=$1", [f.outsider])
+
+    const owner = request(f.app(f.owner))
+    const invite = await owner.post(path).send({ principalType: 'user', principalRef: f.member, role: 'edit' })
+    expect(invite.status).toBe(201)
+    const existingGrantId = await f.grant(id, 'view', 'user', f.outsider)
+
+    const reload = await owner.get(path)
+    expect(reload.status).toBe(200)
+    expect(reload.body.identityGrants).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        id: invite.body.grant.id, principalRef: f.member, role: 'edit',
+        principalLabel: 'Dana Morgan', principalAvatarUrl: avatarUrl,
+      }),
+      expect.objectContaining({
+        id: existingGrantId, principalRef: f.outsider, role: 'view',
+        principalLabel: null, principalAvatarUrl: null,
+      }),
+    ]))
+
+    await pool.query("UPDATE users SET name=' ',avatar_url=NULL WHERE id=$1", [f.member])
+    const reopen = await owner.get(path)
+    expect(reopen.body.identityGrants).toContainEqual(expect.objectContaining({
+      id: invite.body.grant.id, principalLabel: email, principalAvatarUrl: null,
+    }))
+    expect((await request(f.app(f.outsider)).get(path)).status).toBe(404)
+  })
+})
+
 describe('[COMP:api/saved-views-store] authenticated Page edit roles (PG18)', () => {
   it('uses the nonowner non-bypass app login for actor-bound statements', async () => {
     const role = (await getAppPool().query(`SELECT session_user,current_user,r.rolsuper,r.rolbypassrls,
