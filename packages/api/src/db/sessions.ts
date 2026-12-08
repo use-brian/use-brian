@@ -1,4 +1,5 @@
 import { listSessionChatAssistants } from '../workspace-access/chat-assistants.js'
+import { gateLegacySessionRead } from '../session-read-authority.js'
 import { conversationReadersActive } from './conversation-visibility.js'
 import { introspectionSessionScope, introspectionSessionPredicate } from './introspection-session-authority.js'
 import {z} from 'zod'
@@ -1149,7 +1150,7 @@ export async function rebindSessionAssistant(sessionId: string, assistantId: str
     if (!workspaceId) { await client.query('ROLLBACK'); return false }
     const allowed = conversationReadersActive()
       ? (await client.query("SELECT 1 FROM public.read_conversation_member_tiers(ARRAY[$1::uuid],false) WHERE tier='full'", [sessionId])).rowCount
-      : (await client.query('SELECT 1 WHERE session_recording_read_allowed($1)', [sessionId])).rowCount
+      : !(await gateLegacySessionRead(actorUserId, session, (sql, values) => client.query(sql, values)))
     const candidates = allowed && await listSessionChatAssistants(actorUserId, workspaceId, session,
       session.effectiveClearance, [assistantId], false, client)
     if (!candidates || !candidates.length) { await client.query('ROLLBACK'); return false }

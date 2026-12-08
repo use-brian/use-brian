@@ -12,6 +12,7 @@ import { requireAuth } from '../../auth/middleware.js'
 import { createTokens } from '../../auth/jwt.js'
 import { authSessionStore } from '../../db/auth-session-store.js'
 import { getPool, getAppPool, applyRLSGucs, queryWithRLS, runWithAgentAccess } from '../../db/client.js'
+import { rebindSessionAssistant } from '../../db/sessions.js'
 import { findAssistantById } from '../../db/users.js'
 import { resolveTurnScopeSystem } from '../../context-scope/resolve-turn-scope.js'
 import { createDeliveryAudienceAuthorizer } from '../../context-scope/delivery-authority.js'
@@ -140,6 +141,22 @@ describe('shared Project room native HTTP creation admission', () => {
     expect(roster.body.assistants).toContainEqual(expect.objectContaining({id:peer}))
     await request(app).patch(`/api/sessions/${id}/assistant`).set('Authorization', `Bearer ${f.token}`).send({assistantId:peer}).expect(200)
     expect((await pool.query('SELECT assistant_id FROM sessions WHERE id=$1',[id])).rows[0]).toEqual({assistant_id:peer})
+  })
+
+  it('rechecks access to the original room inside the binding writer when a placement grant changes', async () => {
+    const f = await fixture(), team = randomUUID(), placed = randomUUID(), id = randomUUID()
+    await pool.query("UPDATE workspace_access_policies SET setup_state='legacy' WHERE workspace_id=$1",[f.workspaceId])
+    await pool.query("INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key) VALUES($1,$2,'Review team',$3,'team',$1::uuid::text,'team:'||$1::uuid::text)",[team,f.workspaceId,f.owner])
+    await pool.query("INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin) VALUES($1,$2,'user',$3,'internal','store')",[f.workspaceId,team,f.userId])
+    await pool.query("INSERT INTO assistants(id,name,workspace_id,kind,clearance,placement_department_id) VALUES($1,'Review helper',$2,'standard','internal',$3)",[placed,f.workspaceId,team])
+    await pool.query("INSERT INTO sessions(id,assistant_id,user_id,channel_type,channel_id,workspace_id,visibility,app_origin,context_group_id,context_compartments) VALUES($1,$2,$3,'web',$1::uuid::text,$4,'workspace','chat',$5,ARRAY['team:'||$5::uuid::text])",[id,placed,f.userId,f.workspaceId,team])
+    const roster = await request(app).get(`/api/sessions/${id}/mentionable`).set('Authorization', `Bearer ${f.token}`).expect(200)
+    expect(roster.body.assistants).toContainEqual(expect.objectContaining({id:f.assistantId}))
+    await pool.query('DELETE FROM department_edges WHERE department_id=$1 AND user_id=$2',[team,f.userId])
+    // A caller who already passed the route gate cannot write after the
+    // original audience grant disappears, even though the new voice is eligible.
+    expect(await rebindSessionAssistant(id, f.assistantId, f.userId)).toBe(false)
+    expect((await pool.query('SELECT assistant_id FROM sessions WHERE id=$1',[id])).rows[0]).toEqual({assistant_id:placed})
   })
 
   it.each(['user', 'assistant'] as const)('denies workspace membership alone without the Project %s participant', async kind => {

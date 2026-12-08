@@ -456,6 +456,7 @@ export async function getWorkspaceMembershipWithClearanceSystem(
 export async function getWorkspaceMembershipWithReadScopeSystem(
   userId: string,
   workspaceId: string,
+  execute: typeof query = query,
 ): Promise<{
   role: 'owner' | 'admin' | 'member'
   clearance: 'public' | 'internal' | 'confidential'
@@ -464,7 +465,7 @@ export async function getWorkspaceMembershipWithReadScopeSystem(
   departmentAccess?: ReturnType<typeof decodeDepartmentSnapshot>
 } | null> {
   try {
-    const result = await query<{
+    const result = await execute<{
       departmentReadV2: boolean
       role: 'owner' | 'admin' | 'member'
       clearance: 'public' | 'internal' | 'confidential'
