@@ -632,6 +632,53 @@ describe.sequential('[COMP:api/chat-route] attachment-only input is stored as se
   })
 })
 
+describe.sequential('[COMP:api/chat-route] bound private responder below the conversation cap', () => {
+  it.each(['internal', 'public'])('delivers and persists replies from the bound %s assistant', async clearance => {
+    const { initializeConversationVisibility, conversationReadersActive, promptMemorySectionsActive } = await import('../../db/conversation-visibility.js')
+    await initializeConversationVisibility()
+    expect(conversationReadersActive()).toBe(true)
+    expect(promptMemorySectionsActive()).toBe(true)
+
+    const firstMessage = 'The east gallery opens tomorrow.'
+    const firstReply = 'I will remember the gallery opening.'
+    const followUp = 'Which gallery opens tomorrow?'
+    const followUpReply = 'The east gallery opens tomorrow.'
+    const title = 'East Gallery Opening'
+    const h = await harness(round => round === 0 ? toolRound('read_gallery_context', CONVERSATION_CONTEXT_TOOL)
+      : text(round === 1 ? firstReply : followUpReply), [], async function* (options) {
+      if (options.systemPrompt?.startsWith('Summarize this conversation')) yield* text(title)
+    })
+    const { pool, workspaceId } = h.f
+    const assistantId = randomUUID()
+    try {
+      await pool.query(`INSERT INTO assistants(id, name, workspace_id, clearance, kind)
+        VALUES($1, 'Gallery helper', $2, $3, 'standard')`, [assistantId, workspaceId, clearance])
+      const created = await request(h.app).post('/sessions/personal').send({ workspaceId, assistantId, channelId: randomUUID() }).expect(201)
+      const sessionId = created.body.session.id as string
+      const cap = async () => (await pool.query('SELECT cap FROM conversation_envelopes WHERE session_id=$1', [sessionId])).rows
+      expect(await cap()).toEqual([{ cap: 'confidential' }])
+
+      for (const [message, reply] of [[firstMessage, firstReply], [followUp, followUpReply]]) {
+        const turn = await h.send({ sessionId, assistantId, message })
+        expect(frames(turn, 'error')).toEqual([])
+        expect(frames(turn, 'text_delta').map(frame => frame.text).join('')).toBe(reply)
+        expect(frames(turn, 'done')).toHaveLength(1)
+        if (message === firstMessage) expect(frames(turn, 'title_update')).toEqual([{ sessionId, title }])
+      }
+
+      expect(JSON.stringify(h.calls.at(-1)?.messages)).toContain(firstReply)
+      const history = await request(h.app).get(`/sessions/${sessionId}/messages`).expect(200)
+      const dialogue = history.body.flatMap((row: { role: string; content: Array<{ type: string; text?: string }> }) =>
+        row.content.filter(block => block.type === 'text').map(block => [row.role, block.text]))
+      expect(dialogue).toEqual([
+        ['user', firstMessage], ['assistant', firstReply],
+        ['user', followUp], ['assistant', followUpReply],
+      ])
+      expect(await cap()).toEqual([{ cap: 'confidential' }])
+    } finally { await h.f.cleanup() }
+  })
+})
+
 describe.sequential('[COMP:api/chat-route] selected shared Project responder', () => {
   it('delivers and persists a reply with the selected eligible Project participant', async () => {
     const { initializeConversationVisibility } = await import('../../db/conversation-visibility.js')

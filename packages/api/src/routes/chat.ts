@@ -3181,9 +3181,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       if (!programmatic && !requestedRoomResponseGroup && turnPolicy.read.rule === 'owner'
         && classifySession(session).surface === 'chat' && session.channelType === 'web'
         && session.workspaceId === assistant.workspaceId && session.workspaceId
-        && session.userId === user.id && session.assistantId !== assistant.id) {
-        // A single private responder keeps its own reader floor. The room record
-        // admission continues to govern every group and workspace response.
+        && session.userId === user.id && !executionContext.security.access.sharedAudience) {
+        // A single private responder keeps its own reader floor, including the
+        // assistant already bound to the conversation.
         const envelope = (await query<{cap: Sensitivity}>(`SELECT cap FROM conversation_envelopes
           WHERE workspace_id=$1 AND session_id=$2 AND starter_user_id=$3
             AND visibility IN ('configured_private','private_by_kind')`, [session.workspaceId,session.id,user.id])).rows[0]

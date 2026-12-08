@@ -275,7 +275,7 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (853 entries, `8377_workspace_chat_project_floor.sql`).
+head (854 entries, `8378_private_transcript_scope_floor.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
 roster through the registered 8377 classification successor; it never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and

@@ -33,6 +33,7 @@ import { buildMemoryAccessPredicate } from './memory-access-predicate.js'
 import { assertAuthorshipPresent } from './authorship-guard.js'
 import { applyRLSGucs, commitTransaction, getAppPool, getPool, query, queryGated, rlsGucSettings, rollbackAndRelease } from './client.js'
 import { conversationReadersActive, promptMemorySectionsActive, promptMemorySectionsV2Active, retainedConversationOutputFilter } from './conversation-visibility.js'
+import { usesPrivateResponderTranscript } from './private-transcript.js'
 import { emitMentionedEdges } from './edge-hooks.js'
 import { excludeExternalPrincipalsSql } from './external-principal.js'
 import { backgroundWorkspaceFilter } from '../background-inference-policy.js'
@@ -2588,8 +2589,10 @@ export async function getNativePromptMemoryContext(ctx:AccessContext,limit:numbe
   selfEntityId?:string|null
 }|null> {
   const execution=authority.execution, access=execution.security.access
+  // The packed reader requires the entire conversation envelope. An owner-only
+  // responder with a narrower transcript uses the ordinary scoped Memory reads.
   if (!promptMemorySectionsActive() || !ctx.userId || !ctx.workspaceId || ctx.systemRead || currentApplicationReadTransaction(ctx)
-    || ctx.sharedAudience || access.sharedAudience || execution.identity.kind!=='attended'
+    || ctx.sharedAudience || access.sharedAudience || usesPrivateResponderTranscript(execution) || execution.identity.kind!=='attended'
     || execution.identity.principal.kind!=='workspace_member' || execution.identity.principal.authenticationKind!=='native_session'
     || execution.lifecycle.channelType!=='web' || execution.surface.systemRead || execution.surface.clientSelfMemory
     || execution.ownership.kind!=='workspace' || getApplicationExecutionBinding(execution)
