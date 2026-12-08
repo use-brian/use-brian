@@ -6,30 +6,21 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
  * Phase 2 media block — `kind: 'file'`.
  *
- * Generic file attachment. Same durable upload + ref shape as
- * `block-image.tsx` but accepts any MIME and renders the filled state as a
- * pill (icon + name + size + download). No inline preview in v1 — PDF and
- * audio previews land in Phase 2 v2.
- *
- * Durable storage: uploads write to the permanent `workspace_files`
- * GCS-backed store via `POST /api/doc-files/:workspaceId/upload`; the ref
- * is `{ bucket: 'workspace_files', path: <fileId>, … }`.
- *
- * Download flow: the filled-state pill is an anchor pointing at the resolved
- * read URL with the `download` attribute set. A `workspace_files` ref
- * resolves through authenticated bytes with a server-bounded display lifetime.
- * The shared surface cache owns and revokes its object URL. Legacy file_cache
- * previews remain a separately audited transport.
+ * The original and any requested Office rendition use protected, cache-owned
+ * object URLs. Expanding the card is local UI state in the reader's Page.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { ChevronDown, Download, File as FileIcon } from "lucide-react";
 import { useT, format } from "@/lib/i18n/client";
 import { authFetch } from "@/lib/auth-fetch";
 import { hasPendingMediaUpload, takeMediaUpload } from "./doc-media-uploads";
 import {
   type FileRef,
 } from "./doc-file-url";
-import { useFileRefSrc } from "@/lib/use-doc-media";
+import { useFileRefMedia } from "@/lib/use-doc-media";
+import { hasConvertiblePdfPreview } from "@/lib/convertible-preview";
+import { PdfFrame } from "./file-preview";
 import { UploadSpinner } from "./upload-spinner";
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
@@ -57,44 +48,6 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-function FileIcon() {
-  return (
-    <svg
-      width="18"
-      height="18"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-      className="shrink-0 text-muted-foreground"
-    >
-      <path d="M3 2.5h6L13 6.5v7a1 1 0 01-1 1H3a1 1 0 01-1-1v-10a1 1 0 011-1z" />
-      <path d="M9 2.5V6.5h4" />
-    </svg>
-  );
-}
-
-function DownloadIcon() {
-  return (
-    <svg
-      width="14"
-      height="14"
-      viewBox="0 0 16 16"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.3"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden
-    >
-      <path d="M8 2v8M4.5 7L8 10.5 11.5 7M3 13h10" />
-    </svg>
-  );
-}
-
 export function BlockFile({ block, workspaceId, readOnly, onChange }: Props) {
   const t = useT().docPage;
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -103,7 +56,6 @@ export function BlockFile({ block, workspaceId, readOnly, onChange }: Props) {
   const [uploading, setUploading] = useState(() => hasPendingMediaUpload(block.id));
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const resolvedUrl = useFileRefSrc(block.ref, workspaceId);
 
   // Drag-drop / paste hand-off: `doc-media-paste.ts` inserts this empty block
   // and stashes the dropped file under `block.id`. Claim it on mount and run
@@ -203,41 +155,119 @@ export function BlockFile({ block, workspaceId, readOnly, onChange }: Props) {
     );
   }
 
-  const url = resolvedUrl;
-  const meta = format(t.mediaBlock.fileMeta, {
-    size: formatBytes(block.ref.sizeBytes),
-  });
+  return (
+    <FileAttachment
+      key={JSON.stringify([workspaceId, block.ref.bucket, block.ref.path])}
+      file={block.ref}
+      workspaceId={workspaceId}
+    />
+  );
+}
+
+function previewKind(mimeType: string, name: string) {
+  const mime = mimeType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+  if (mime === "application/pdf") return "pdf";
+  if (mime.startsWith("image/")) return "image";
+  if (mime.startsWith("audio/")) return "audio";
+  if (mime.startsWith("video/")) return "video";
+  if ((mime === "application/octet-stream" || !mime) && name.toLowerCase().endsWith(".pdf")) return "pdfRendition";
+  if (hasConvertiblePdfPreview(mime, name)) return "pdfRendition";
+  if (mime === "text/plain") return "text";
+  return null;
+}
+
+function FileAttachment({ file, workspaceId }: { file: FileRef; workspaceId: string }) {
+  const t = useT().docPage.mediaBlock;
+  const [expanded, setExpanded] = useState(false);
+  const previewId = useId();
+  const original = useFileRefMedia(file, workspaceId);
+  const kind = previewKind(original.mimeType ?? file.mimeType, file.name);
+  const label = format(expanded ? t.hideFilePreview : t.previewFile, { name: file.name });
+  const details = (
+    <>
+      <FileIcon className="size-[18px] shrink-0 text-muted-foreground" aria-hidden />
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-sm text-foreground" title={file.name}>{file.name}</span>
+        <span className="block text-xs text-muted-foreground">{format(t.fileMeta, { size: formatBytes(file.sizeBytes) })}</span>
+      </span>
+    </>
+  );
 
   return (
-    <div className="flex items-center gap-3 rounded-md border border-border bg-muted/20 px-3 py-2">
-      <FileIcon />
-      <div className="min-w-0 flex-1">
-        <div className="truncate text-sm text-foreground" title={block.ref.name}>
-          {block.ref.name}
-        </div>
-        <div className="text-xs text-muted-foreground">{meta}</div>
+    <div className="rounded-md border border-border bg-muted/20">
+      <div className="flex items-center gap-1 px-1">
+        {kind ? (
+          <button
+            type="button"
+            aria-label={label}
+            aria-expanded={expanded}
+            aria-controls={previewId}
+            onClick={() => setExpanded(current => !current)}
+            className="flex min-h-11 min-w-0 flex-1 md:min-h-8 items-center gap-3 rounded px-2 py-2 text-left hover:bg-muted focus-visible:outline-auto"
+          >
+            {details}
+            <ChevronDown aria-hidden className={expanded ? "size-4 rotate-180 text-muted-foreground" : "size-4 text-muted-foreground"} />
+          </button>
+        ) : (
+          <div className="flex min-w-0 flex-1 items-center gap-3 px-2 py-2">{details}</div>
+        )}
+        {original.url ? (
+          <a href={original.url} download={file.name} aria-label={t.downloadAria} title={t.downloadAria}
+            className="grid size-11 shrink-0 place-items-center rounded text-muted-foreground hover:bg-muted hover:text-foreground md:size-8">
+            <Download className="size-4" aria-hidden />
+          </a>
+        ) : original.loading || (kind && expanded) ? null : (
+          <span className="px-2 text-xs text-muted-foreground">{t.previewUnavailable}</span>
+        )}
       </div>
-      {url ? (
-        <a
-          href={url}
-          download={block.ref.name}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={t.mediaBlock.downloadAria}
-          title={t.mediaBlock.downloadAria}
-          className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        >
-          <DownloadIcon />
-        </a>
-      ) : (
-        <span
-          aria-disabled
-          className="flex h-7 items-center px-2 text-xs text-muted-foreground"
-          title={t.mediaBlock.previewUnavailable}
-        >
-          {t.mediaBlock.previewUnavailable}
-        </span>
+      {kind && (
+        <div id={previewId} hidden={!expanded} className="border-t border-border bg-background">
+          {expanded && <AttachmentPreview file={file} workspaceId={workspaceId} kind={kind} original={original} />}
+        </div>
       )}
     </div>
   );
+}
+
+function AttachmentPreview({ file, workspaceId, kind, original }: {
+  file: FileRef;
+  workspaceId: string;
+  kind: NonNullable<ReturnType<typeof previewKind>>;
+  original: ReturnType<typeof useFileRefMedia>;
+}) {
+  const t = useT();
+  const rendition = useFileRefMedia(kind === "pdfRendition" && original.url ? file : null, workspaceId, "pdf");
+  const media = kind === "pdfRendition" && original.url ? rendition : original;
+  const pdf = kind === "pdf" || kind === "pdfRendition";
+  // The frame's MIME comes from the admitted response, independently of the Page's file metadata.
+  if (!media.url || (pdf && previewKind(media.mimeType ?? "", "") !== "pdf")) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-3 px-3 py-2 text-sm text-muted-foreground">
+        <span role="status">{media.loading ? t.attachments.preparing : t.docPage.mediaBlock.previewUnavailable}</span>
+        {Boolean(media.error) && (
+          <button type="button" onClick={() => void media.refresh()} className="min-h-8 underline max-md:min-h-11">
+            {t.docPage.mediaBlock.retryPreview}
+          </button>
+        )}
+      </div>
+    );
+  }
+  if (pdf) {
+    return (
+      <div className="flex h-[min(72dvh,48rem)] flex-col">
+        <PdfFrame name={file.name} state={{ kind: "ready", src: media.url }} />
+      </div>
+    );
+  }
+  if (kind === "image") {
+    // eslint-disable-next-line @next/next/no-img-element -- an authenticated object URL
+    return <img src={media.url} alt={file.name} className="mx-auto max-h-[72dvh] max-w-full object-contain" />;
+  }
+  if (kind === "audio") {
+    return <audio src={media.url} aria-label={file.name} controls preload="metadata" className="w-full" />;
+  }
+  if (kind === "video") {
+    return <video src={media.url} aria-label={file.name} controls playsInline preload="metadata" className="mx-auto max-h-[72dvh] max-w-full" />;
+  }
+  return <iframe src={media.url} title={file.name} sandbox="" className="h-[min(50dvh,24rem)] w-full" />;
 }

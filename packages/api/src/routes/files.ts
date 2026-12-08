@@ -1,4 +1,6 @@
+import { createAttachmentPdfRenderer, isGenericPdf } from '../files/attachment-pdf.js'
 import { requiresNativeChatCreation } from '../session-kind.js'
+import { createHash } from 'node:crypto'
 import { Router, type Request, type Response, type NextFunction } from 'express'
 import multer, { MulterError } from 'multer'
 import { z } from 'zod'
@@ -100,6 +102,13 @@ export function isAllowedMime(mime: string, fileName?: string): boolean {
   )
 }
 
+/** The tag identifies the exact response bytes, including converted previews. */
+export function setMediaReadHeaders(res: Response, bytes: Uint8Array, validForMs: number): void {
+  res.setHeader('ETag', `"sha256-${createHash('sha256').update(bytes).digest('hex')}"`)
+  res.setHeader('X-Brian-Media-Valid-For-Ms', String(Math.min(30_000, validForMs)))
+  res.append('Access-Control-Expose-Headers', 'X-Brian-Media-Valid-For-Ms, ETag')
+}
+
 /**
  * File upload routes.
  *
@@ -150,6 +159,7 @@ export function fileRoutes(
   readPreview: typeof getFileCachePreviewProjection = getFileCachePreviewProjection,
 ): Router {
   const router = Router()
+  const renderPdf = createAttachmentPdfRenderer(convertPdf)
 
   router.post('/upload', cacheUpload.array('files', MAX_FILES_PER_REQUEST), async (req, res) => {
     const files = (req.files as Express.Multer.File[] | undefined) ?? []
@@ -954,10 +964,10 @@ export function fileRoutes(
           if (file.mimeType==='application/pdf') bytes=inline(file.content)
           else {
             const format=documentFormatFromMetadata(file.mimeType,file.fileName)
-            if (!format || format==='pdf') { res.status(415).json({error:'This file type has no PDF preview',code:'preview_unsupported'}); return }
-            const original=inline(originalContent)
+            const original=inline(originalContent) ?? (format==='pdf' ? inline(file.content) : null)
+            if (!format || (format==='pdf' && !isGenericPdf(file.mimeType,original))) { res.status(415).json({error:'This file type has no PDF preview',code:'preview_unsupported'}); return }
             if (!original) { unavailable(); return }
-            bytes=await convertPdf(original,{inputName:`attachment.${DOCUMENT_FORMATS[format].extensions[0]!}`,tempPrefix:'brian-attachment-pdf-'})
+            bytes=format==='pdf' ? original : await renderPdf(ctx.workspaceId,original,DOCUMENT_FORMATS[format].extensions[0]!)
           }
         } else {
           bytes=inline(originalContent)??inline(file.content)
@@ -968,8 +978,7 @@ export function fileRoutes(
         const current=await executeWithCurrentAuthority(() => readPreview(ctx,req.params.id))
         const validForMs=Math.floor((current?.validForMs??0)-(performance.now()-started))
         if (!current || current.revision!==source.revision || !Number.isFinite(validForMs) || validForMs<=0) { unavailable(); return }
-        res.setHeader('X-Brian-Media-Valid-For-Ms',String(Math.min(30_000,validForMs)))
-        res.append('Access-Control-Expose-Headers','X-Brian-Media-Valid-For-Ms')
+        setMediaReadHeaders(res, bytes, validForMs)
         res.setHeader('Content-Type',mime)
         res.setHeader('Content-Disposition','inline')
         res.setHeader('Content-Length',String(bytes.length))

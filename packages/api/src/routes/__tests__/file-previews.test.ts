@@ -1,4 +1,5 @@
 import {beforeEach,describe,expect,it,vi} from 'vitest'
+import {createHash} from 'node:crypto'
 import request from 'supertest'
 import {fileRoutes} from '../files.js'
 import {createTestApp} from './helpers.js'
@@ -39,6 +40,8 @@ describe('[COMP:api/files-route] authenticated temporary previews',()=>{
   expect(res.headers['content-type']).toContain('image/png');expect(res.headers['cache-control']).toBe('private, no-store')
   expect(Number(res.headers['x-brian-media-valid-for-ms'])).toBeGreaterThan(0)
   expect(res.headers['access-control-expose-headers']).toContain('X-Brian-Media-Valid-For-Ms')
+  expect(res.headers['access-control-expose-headers']).toContain('ETag')
+  expect(res.headers.etag).toBe(`"sha256-${createHash('sha256').update('image').digest('hex')}"`)
   expect(read).toHaveBeenCalledTimes(2);expect(store.get).not.toHaveBeenCalled()
  })
  it('serves JSON file bytes as content instead of URL instructions',async()=>{
@@ -57,6 +60,7 @@ describe('[COMP:api/files-route] authenticated temporary previews',()=>{
   read.mockResolvedValue(source(DOCX,'Extracted text','data:'+DOCX+';base64,ZG9jeA=='))
   const res=await request(app()).get(path('preview-pdf'))
   expect(res.status).toBe(200);expect(res.body.toString()).toBe('%PDF-converted');expect(res.headers['content-disposition']).toBe('inline')
+  expect(res.headers.etag).toBe(`"sha256-${createHash('sha256').update('%PDF-converted').digest('hex')}"`)
   expect(convert).toHaveBeenCalledWith(Buffer.from('docx'),{inputName:'attachment.docx',tempPrefix:'brian-attachment-pdf-'})
   expect(read).toHaveBeenCalledTimes(2);expect(store.getOriginalContent).not.toHaveBeenCalled()
  })
@@ -66,9 +70,29 @@ describe('[COMP:api/files-route] authenticated temporary previews',()=>{
   const res=await request(app()).get(path('preview-pdf'))
   expect(convert).toHaveBeenCalledOnce();expect(res.status).toBe(404);expect(res.text).not.toContain('%PDF')
  })
+ it('renews a temporary Office preview without reconverting and rechecks the source on every read',async()=>{
+  const server = app()
+  read.mockResolvedValue(source(DOCX,'Extracted text','data:'+DOCX+';base64,ZG9jeA=='))
+  const first = await request(server).get(path('preview-pdf')).expect(200)
+  const renewed = await request(server).get(path('preview-pdf')).expect(200)
+  expect(renewed.headers.etag).toBe(first.headers.etag)
+  expect(convert).toHaveBeenCalledOnce()
+  expect(read).toHaveBeenCalledTimes(4)
+  read.mockResolvedValue(null)
+  await request(server).get(path('preview-pdf')).expect(404)
+ })
  it('streams inline PDFs without conversion',async()=>{
   read.mockResolvedValue(source('application/pdf','data:application/pdf;base64,JVBERi1vcmlnaW5hbA=='))
   const res=await request(app()).get(path('preview-pdf'));expect(res.status).toBe(200);expect(res.body.toString()).toBe('%PDF-original');expect(convert).not.toHaveBeenCalled()
+ })
+ it.each([['%PDF-2.0\nfixture',200],['ordinary binary data',415]] as const)('checks the bytes of a legacy PDF with a generic MIME',async(content,status)=>{
+  const original = 'data:application/octet-stream;base64,' + Buffer.from(content).toString('base64')
+  const row = source('application/octet-stream','Extracted text',original)
+  row.file.fileName = 'attachment.pdf'
+  read.mockResolvedValue(row)
+  const res = await request(app()).get(path('preview-pdf')).expect(status)
+  if (status === 200) expect(res.body).toEqual(Buffer.from(content))
+  expect(convert).not.toHaveBeenCalled()
  })
  it('serves exact original structured-document bytes for a file download',async()=>{
   read.mockResolvedValue(source(DOCX,'Extracted text','data:'+DOCX+';base64,ZG9jeA=='))

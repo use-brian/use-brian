@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {act,type ReactNode} from 'react';
+import { createHash } from 'node:crypto';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {WorkspaceContextProvider} from '@/lib/workspace-context';
@@ -27,6 +28,46 @@ beforeEach(()=>{(globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT
 afterEach(()=>{act(()=>root.unmount());host.remove();resetSurfaceCache();vi.useRealTimers();vi.unstubAllGlobals();});
 async function open(){await act(async()=>host.querySelector<HTMLButtonElement>('button')!.click());}
 describe('[COMP:app-web/message-attachment-card] protected remote PDF',()=>{
+ it('keeps the same viewer and URL through identical renewals, and replaces changed content or MIME', async () => {
+   vi.useFakeTimers();
+   let content = 'first page';
+   let mime = 'application/pdf';
+   http.mockImplementation(async () => ({
+     ok: true,
+     headers: new Headers({
+       'X-Brian-Media-Valid-For-Ms': '30000',
+       'ETag': `"sha256-${createHash('sha256').update(content).digest('hex')}"`,
+     }),
+     blob: async () => new Blob([content], {type: mime}),
+   }));
+   await render(card());
+   await open();
+   const frame = document.querySelector('iframe')!;
+   expect(frame.getAttribute('src')).toBe('blob:fixture-1');
+
+   async function renew() {
+     await act(async () => vi.advanceTimersByTimeAsync(25000));
+   }
+   await renew();
+   expect(http).toHaveBeenCalledTimes(2);
+   expect(document.querySelector('iframe')).toBe(frame);
+   expect(frame.getAttribute('src')).toBe('blob:fixture-1');
+   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:fixture-2');
+   expect(URL.revokeObjectURL).not.toHaveBeenCalledWith('blob:fixture-1');
+
+   content = 'other page';
+   await renew();
+   expect(document.querySelector('iframe')?.getAttribute('src')).toBe('blob:fixture-3');
+   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:fixture-1');
+   mime = 'application/octet-stream';
+   await renew();
+   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:fixture-3');
+
+   http.mockResolvedValue({ok: false, status: 403});
+   await renew();
+   expect(document.querySelector('iframe')).toBeNull();
+   expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:fixture-4');
+ });
  it('fetches only on open and removes the iframe/download after scope invalidation',async()=>{
   await render(card());expect(http).not.toHaveBeenCalled();await open();
   expect(document.querySelector('iframe')?.getAttribute('src')).toBe('blob:fixture-1');

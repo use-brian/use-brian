@@ -83,20 +83,23 @@ type Listener = () => void;
 const store = new Map<string, CacheEntry<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
 const listeners = new Map<string, Set<Listener>>();
-const disposals = new Map<string, () => void>();
+const disposals = new Map<string, (retainResource?: boolean) => void>();
 
 /** Resource values (for example blob URLs) share this cache's ownership. */
 export type CacheLifecycle<T> = {
   dispose?: (value: T) => void;
   expiresInMs?: (value: T) => number;
+  /** If the resources match, transfer the current handle to a fresh admission.
+   * The cache releases the unused incoming resource and replaces the old timer. */
+  renewResource?: (current: T, incoming: T) => T | undefined;
   /** Metadata renewals carry their own deadline; value expiry need not cancel them. */
   keepInflightOnExpiry?: boolean;
 };
 
-function disposeEntry(key: string): void {
+function disposeEntry(key: string, retainResource = false): void {
   const dispose = disposals.get(key);
   disposals.delete(key);
-  dispose?.();
+  dispose?.(retainResource);
 }
 
 const isBrowser = () => typeof window !== "undefined";
@@ -151,17 +154,25 @@ export function loadSurfaceCache<T>(
         lifecycle?.dispose?.(data);
         return undefined;
       }
-      disposeEntry(key);
       const ttl = lifecycle?.expiresInMs?.(data);
       if (ttl !== undefined && (!Number.isFinite(ttl) || ttl <= 0)) {
         lifecycle?.dispose?.(data);
         throw new SurfaceCacheEvictionError(new Error("cache_resource_expired"));
       }
+      const previous = lifecycle?.renewResource ? readSurfaceCache<T>(key).data : undefined;
+      const renewed = previous !== undefined && (lifecycle?.expiresInMs?.(previous) ?? Infinity) > 0
+        ? lifecycle?.renewResource?.(previous, data)
+        : undefined;
+      disposeEntry(key, renewed !== undefined);
+      if (renewed !== undefined) {
+        lifecycle?.dispose?.(data);
+        data = renewed;
+      }
       const timer = ttl === undefined ? undefined : setTimeout(() => evictSurfaceCacheKey(key, {keepInflight: lifecycle?.keepInflightOnExpiry}), Math.ceil(ttl));
       if (timer !== undefined || lifecycle?.dispose) {
-        disposals.set(key, () => {
+        disposals.set(key, (retainResource) => {
           if (timer !== undefined) clearTimeout(timer);
-          lifecycle?.dispose?.(data);
+          if (!retainResource) lifecycle?.dispose?.(data);
         });
       }
       const now = Date.now();
@@ -209,9 +220,9 @@ export function seedSurfaceCache<T>(key: string, data: T, lifecycle?: CacheLifec
   if (ttl !== undefined && (!Number.isFinite(ttl) || ttl <= 0)) return false;
   disposeEntry(key);
   const timer = ttl === undefined ? undefined : setTimeout(() => evictSurfaceCacheKey(key, {keepInflight: lifecycle?.keepInflightOnExpiry}), Math.ceil(ttl));
-  if (timer !== undefined || lifecycle?.dispose) disposals.set(key, () => {
+  if (timer !== undefined || lifecycle?.dispose) disposals.set(key, (retainResource) => {
     if (timer !== undefined) clearTimeout(timer);
-    lifecycle?.dispose?.(data);
+    if (!retainResource) lifecycle?.dispose?.(data);
   });
   put(key, {data, updatedAt: stale ? Number.NEGATIVE_INFINITY : Date.now(), attemptedAt: stale ? Number.NEGATIVE_INFINITY : Date.now()});
   return true;

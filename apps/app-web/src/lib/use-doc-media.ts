@@ -5,27 +5,34 @@ import {useCallback,useLayoutEffect,useMemo,useRef} from 'react';
 import {fetchDocMediaProjection,fetchCachedMediaProjection,fetchOfficeMediaProjection,type FileRef,type DocMediaProjection} from '@/components/doc/doc-file-url';
 import {invalidateSurfaceCache,loadSurfaceCache,readSurfaceCache,useCachedResource,SurfaceCacheEvictionError} from './surface-cache';
 import {docMediaCacheKey,fileCacheMediaCacheKey,officeMediaCacheKey} from './surface-prefetch';
-import {useProtectedProjection} from './use-protected-projection';
+import {projectionRemainingMs,useProtectedProjection} from './use-protected-projection';
 import {useOptionalWorkspaceContext} from './workspace-context';
 
 const lifecycle={
   dispose:(value:DocMediaProjection)=>URL.revokeObjectURL(value.url),
-  expiresInMs:(value:DocMediaProjection)=>Math.min(value.projectionDeadline-Date.now(),value.projectionMonotonicDeadline-performance.now()),
+  expiresInMs:projectionRemainingMs,
+  renewResource:(current:DocMediaProjection,incoming:DocMediaProjection)=>{
+    if (current.digest && current.digest === incoming.digest && current.mimeType === incoming.mimeType) {
+      return {...incoming, url:current.url};
+    }
+  },
 };
 
-function useProtectedMedia(workspaceId:string|null,fileId:string|null,kind:'durable'|'original'|'pdf') {
+function useProtectedMedia(workspaceId:string|null,fileId:string|null,source:'durable'|'cache',representation:'original'|'pdf'='original') {
   const workspace=useOptionalWorkspaceContext();
+  const buildKey = source === 'durable' ? docMediaCacheKey : fileCacheMediaCacheKey;
+  const fetchMedia = source === 'durable' ? fetchDocMediaProjection : fetchCachedMediaProjection;
   const key=workspaceId&&fileId&&workspace?.workspaceId===workspaceId&&workspace.me.id
-    ?kind==='durable'?docMediaCacheKey(workspaceId,workspace.me.id,fileId):fileCacheMediaCacheKey(workspaceId,workspace.me.id,fileId,kind):null;
+    ?buildKey(workspaceId,workspace.me.id,fileId,representation):null;
   const previous=useRef(key);
   useLayoutEffect(()=>{
     if(previous.current&&previous.current!==key)invalidateSurfaceCache(previous.current);
     previous.current=key;
   },[key]);
-  const cache=useCachedResource(key,()=>kind==='durable'?fetchDocMediaProjection(workspaceId!,fileId!):fetchCachedMediaProjection(workspaceId!,fileId!,kind),lifecycle);
+  const cache=useCachedResource(key,()=>fetchMedia(workspaceId!,fileId!,representation),lifecycle);
   const projection=useProtectedProjection(key??'doc-media:disabled',cache.data,()=>{},cache.refresh,{purgeOnForeground:true});
   return {url:projection?.url??null,mimeType:projection?.mimeType??null,
-    loading:!!key&&!projection&&!cache.error,error:cache.error};
+    loading:!!key&&!projection&&(cache.revalidating||!cache.error),error:cache.error,refresh:cache.refresh};
 }
 
 export function useDocMedia(workspaceId:string|null,fileId:string|null) {
@@ -33,7 +40,7 @@ export function useDocMedia(workspaceId:string|null,fileId:string|null) {
 }
 
 export function useFileCacheMedia(workspaceId:string|null,fileId:string|null,representation:'original'|'pdf'='original') {
-  return useProtectedMedia(workspaceId,fileId,representation);
+  return useProtectedMedia(workspaceId,fileId,'cache',representation);
 }
 
 export function useDocMediaSrc(workspaceId:string|null,fileId:string|null):string|null {
@@ -79,9 +86,9 @@ export function useDocMediaDownload(workspaceId:string) {
 }
 
 /** All supported refs share current identity, admission and cache ownership. */
-export function useFileRefSrc(ref:FileRef|null,workspaceId:string):string|null {
+export function useFileRefMedia(ref:FileRef|null,workspaceId:string,representation:'original'|'pdf'='original') {
   const known=ref?.bucket==='workspace_files'||ref?.bucket==='file_cache';
-  return useProtectedMedia(workspaceId,known?ref!.path:null,ref?.bucket==='workspace_files'?'durable':'original').url;
+  return useProtectedMedia(workspaceId,known?ref!.path:null,ref?.bucket==='workspace_files'?'durable':'cache',representation);
 }
 
 /** All Office renderers use cache-owned URLs with the same protected lifetime. */

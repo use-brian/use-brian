@@ -32,7 +32,7 @@ import { hasPendingMediaUpload, takeMediaUpload } from "./doc-media-uploads";
 import {
   type FileRef,
 } from "./doc-file-url";
-import { useFileRefSrc } from "@/lib/use-doc-media";
+import { useFileRefMedia } from "@/lib/use-doc-media";
 import { UploadSpinner } from "./upload-spinner";
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
@@ -63,7 +63,7 @@ export function BlockImage({ block, workspaceId, readOnly, onChange }: Props) {
   const [uploading, setUploading] = useState(() => hasPendingMediaUpload(block.id));
   const [uploadingName, setUploadingName] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const resolvedUrl = useFileRefSrc(block.ref, workspaceId);
+  const { url: resolvedUrl } = useFileRefMedia(block.ref, workspaceId);
 
   // Drag-drop / paste hand-off: `doc-media-paste.ts` inserts this empty block
   // and stashes the dropped file under `block.id`. Claim it on mount and run
@@ -113,7 +113,7 @@ export function BlockImage({ block, workspaceId, readOnly, onChange }: Props) {
         throw new Error(first?.error ?? t.mediaBlock.uploadFailed);
       }
       // The /api/doc-files route writes to the permanent `workspace_files`
-      // GCS-backed store; encode that sink in `bucket` so `useFileRefSrc()`
+      // GCS-backed store; encode that sink in `bucket` so `useFileRefMedia()`
       // resolves it through the protected byte projection.
       onChange?.({
         ref: {

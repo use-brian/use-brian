@@ -1060,8 +1060,8 @@ export function workspaceDepartmentRegistryCacheKey(workspaceId:string,userId:st
   return `${workspaceAccessCacheKey(workspaceId,userId)}:registry`;
 }
 
-export function docMediaCacheKey(workspaceId:string,userId:string,fileId:string):string {
-  return `doc-media:${workspaceId}:${userId}:${fileId}`;
+export function docMediaCacheKey(workspaceId:string,userId:string,fileId:string,representation:'original'|'pdf'='original'):string {
+  return `doc-media:${workspaceId}:${userId}:${fileId}${representation==='pdf'?':pdf':''}`;
 }
 
 

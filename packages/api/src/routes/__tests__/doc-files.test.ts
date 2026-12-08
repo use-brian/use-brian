@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { createHash } from 'node:crypto'
 import request from 'supertest'
 import { createTestApp } from './helpers.js'
 import { docFilesRoutes, type DocFilesDeps } from '../doc-files.js'
+import { LibreOfficeError } from '@use-brian/core/files/libreoffice.js'
 
 /** Durable, authenticated doc media. [COMP:api/doc-files] */
 
@@ -95,6 +97,8 @@ describe('[COMP:api/doc-files] Doc-block media routes', () => {
     expect(Number(res.headers['x-brian-media-valid-for-ms'])).toBeGreaterThan(0)
     expect(Number(res.headers['x-brian-media-valid-for-ms'])).toBeLessThanOrEqual(5000)
     expect(res.headers['access-control-expose-headers']).toContain('X-Brian-Media-Valid-For-Ms')
+    expect(res.headers['access-control-expose-headers']).toContain('ETag')
+    expect(res.headers.etag).toBe(`"sha256-${createHash('sha256').update(Buffer.from([1,2,3])).digest('hex')}"`)
     expect(res.headers.location).toBeUndefined()
     expect(Buffer.from(res.body)).toEqual(Buffer.from([1,2,3]))
     expect(deps.filesApi.readBytes).toHaveBeenCalledWith({workspaceId:'ws_1',userId:'u_1',assistantId:null,clearance:'internal'},'wf_1')
@@ -105,6 +109,86 @@ describe('[COMP:api/doc-files] Doc-block media routes', () => {
     vi.mocked(deps.filesApi.readBytes).mockResolvedValue({ok:true,value:{file:{id:'wf_1',mime:'application/json'},bytes:Buffer.from('{"report":"fixture"}')}} as never)
     const res=await request(createTestApp('/api/doc-files',docFilesRoutes(deps),{userId:'u_1'})).get('/api/doc-files/ws_1/wf_1?redirect=0')
     expect(res.status).toBe(200);expect(res.body).toEqual({report:'fixture'});expect(res.headers.location).toBeUndefined()
+  })
+
+  describe('durable document PDF previews', () => {
+    const file = { id: 'wf_1', name: 'notes.docx', mime: 'application/octet-stream' }
+    const officeBytes = Buffer.from('original')
+    const pdfBytes = Buffer.from('%PDF-rendition')
+    const url = '/api/doc-files/ws_1/wf_1'
+    function setup() {
+      const convertPdf = vi.fn<NonNullable<DocFilesDeps['convertPdf']>>().mockResolvedValue(pdfBytes)
+      const deps = makeDeps({ convertPdf })
+      vi.mocked(deps.filesApi.readBytes).mockResolvedValue({ ok: true, value: { file, bytes: officeBytes } } as never)
+      vi.mocked(deps.readProjection).mockResolvedValue({ file, validForMs: 5000 } as never)
+      const app = createTestApp('/api/doc-files', docFilesRoutes(deps), { userId: 'u_1' })
+      return { app, deps, convertPdf }
+    }
+
+    it('reuses the same rendered PDF on renewal and preserves the original download', async () => {
+      const { app, deps, convertPdf } = setup()
+      const original = await request(app).get(url)
+      expect(original.body).toEqual(officeBytes)
+      expect(convertPdf).not.toHaveBeenCalled()
+      for (let i = 0; i < 2; i++) {
+        const res = await request(app).get(url + '?as=pdf')
+        expect(res.status).toBe(200)
+        expect(res.body).toEqual(pdfBytes)
+        expect(res.headers['content-type']).toBe('application/pdf')
+        expect(res.headers['cache-control']).toBe('private, no-store')
+        expect(Number(res.headers['x-brian-media-valid-for-ms'])).toBeGreaterThan(0)
+      }
+      expect(convertPdf).toHaveBeenCalledOnce()
+      expect(convertPdf).toHaveBeenCalledWith(officeBytes, expect.objectContaining({ inputName: 'attachment.docx' }))
+      expect(deps.readProjection).toHaveBeenCalledTimes(3)
+      vi.mocked(deps.filesApi.readBytes).mockResolvedValue({ ok: true, value: { file, bytes: Buffer.from('revision') } } as never)
+      await request(app).get(url + '?as=pdf').expect(200)
+      expect(convertPdf).toHaveBeenCalledTimes(2)
+    })
+
+    it('withholds converted and reused bytes when the final authority or source has changed', async () => {
+      const { app, deps, convertPdf } = setup()
+      convertPdf.mockImplementationOnce(async () => {
+        vi.mocked(deps.readProjection).mockResolvedValueOnce(null)
+        return pdfBytes
+      })
+      await request(app).get(url + '?as=pdf').expect(404)
+      vi.mocked(deps.readProjection).mockResolvedValueOnce({ file: { ...file, scopeVersion: 2 }, validForMs: 5000 } as never)
+      const res = await request(app).get(url + '?as=pdf').expect(404)
+      expect(res.headers['x-brian-media-valid-for-ms']).toBeUndefined()
+      expect(convertPdf).toHaveBeenCalledOnce()
+    })
+
+    it('reports an unavailable converter while the original stays downloadable', async () => {
+      const { app, convertPdf } = setup()
+      convertPdf.mockRejectedValue(new LibreOfficeError('converter_unavailable'))
+      await request(app).get(url + '?as=pdf').expect(503).expect(res => expect(res.body.code).toBe('pdf_unavailable'))
+      await request(app).get(url).expect(200).expect(res => expect(res.body).toEqual(officeBytes))
+    })
+
+    it('rejects unsupported formats before invoking the converter', async () => {
+      const { app, deps, convertPdf } = setup()
+      vi.mocked(deps.filesApi.readBytes).mockResolvedValue({ ok: true, value: { file: { ...file, name: 'notes.bin' }, bytes: officeBytes } } as never)
+      await request(app).get(url + '?as=pdf').expect(415)
+      expect(convertPdf).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      ['application/octet-stream', '%PDF-1.7\nfixture', 200],
+      ['application/octet-stream', 'ordinary binary data', 415],
+      ['text/html', '%PDF-1.7\nfixture', 415],
+    ] as const)('checks the actual file type for imported PDFs (%s, %s)', async (mime, content, status) => {
+      const { app, deps, convertPdf } = setup()
+      vi.mocked(deps.filesApi.readBytes).mockResolvedValue({ ok: true, value: {
+        file: { ...file, name: 'notes.PDF', mime }, bytes: Buffer.from(content),
+      } } as never)
+      const res = await request(app).get(url + '?as=pdf').expect(status)
+      if (status === 200) {
+        expect(res.headers['content-type']).toBe('application/pdf')
+        expect(res.body).toEqual(Buffer.from(content))
+      }
+      expect(convertPdf).not.toHaveBeenCalled()
+    })
   })
 
   it('404s when current authority or the source changed during byte resolution', async () => {
