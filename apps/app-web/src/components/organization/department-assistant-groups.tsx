@@ -8,7 +8,8 @@ import { useT } from "@/lib/i18n/client";
 import { useWorkspaceContext } from "@/lib/workspace-context";
 import { listAssistants, type StudioAssistantSummary } from "@/lib/api/studio";
 import { DEPARTMENTS_CHANGED_EVENT } from "@/lib/api/departments";
-import { useCachedResource, invalidateSurfaceCache } from "@/lib/surface-cache";
+import { useLeasedResource } from "@/lib/offline/surface-content-cache";
+import { invalidateSurfaceCache } from "@/lib/surface-cache";
 import { assistantsCacheKey } from "@/lib/surface-prefetch";
 
 /** Placement directory, using the authorized Studio roster. [COMP:app-web/department-assistants] */
@@ -16,7 +17,7 @@ export function DepartmentAssistantGroups() {
   const { workspaceId } = useWorkspaceContext();
   const t = useT().studioPage.assistants;
   const cacheKey = assistantsCacheKey(workspaceId);
-  const resource = useCachedResource(cacheKey, () => listAssistants(workspaceId));
+  const resource = useLeasedResource(cacheKey, () => listAssistants(workspaceId));
   useEffect(() => {
     const refresh = (event: Event) => {
       const target = (event as CustomEvent<{ workspaceId?: string }>).detail?.workspaceId;

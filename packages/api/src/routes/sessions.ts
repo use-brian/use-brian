@@ -172,23 +172,27 @@ function nativeSettingsActor(req: { userId?: string; authSessionId?: string; aut
 async function sessionDetail(session: Session, viewer: string, titleClaims: ReturnType<typeof pinSessionTitleClaims>) {
   const kind = classifySession(session)
   const shared = kind.audience === 'workspace'
-  const [humanCount, profiles, title, recovery] = await Promise.all([
+  const [humanCount, profiles, title, binding] = await Promise.all([
     shared ? countSessionHumans([session.id], viewer).then(count => count.get(session.id) ?? null).catch(() => null) : 1,
     shared ? getUserProfilesByIds([session.userId]) : null,
     sessionTitleProjection({ claims: titleClaims, sessionId: session.id }),
-    query<{ sourceId: string }>(`SELECT r.source_session_id AS "sourceId" FROM session_recoveries r
-      JOIN sessions target ON target.id=r.target_session_id JOIN assistants a ON a.id=target.assistant_id
-      WHERE r.target_session_id=$1 AND r.user_id=$2 AND r.workspace_id=target.workspace_id AND a.workspace_id=r.workspace_id`, [session.id, viewer]),
+    query<{ sourceId: string | null; assistantId: string | null }>(`SELECT
+      CASE WHEN public.assistant_visible_to_member($2,a.id) THEN a.id END AS "assistantId",
+      r.source_session_id AS "sourceId" FROM sessions target
+      JOIN assistants a ON a.id=target.assistant_id
+      LEFT JOIN session_recoveries r ON r.target_session_id=target.id AND r.user_id=$2
+        AND r.workspace_id=target.workspace_id AND a.workspace_id=r.workspace_id
+      WHERE target.id=$1`, [session.id, viewer]),
   ])
   const starter = profiles?.get(session.userId)
-  const recoveredFrom = recovery.rows[0]?.sourceId
+  const recoveredFrom = binding.rows[0]?.sourceId
   return {
     id: session.id,
     ...(recoveredFrom ? { recoveredFromSessionId: recoveredFrom } : {}),
     title: title.title ?? 'New Chat', titleRevisionId: title.titleRevisionId,
     channelId: session.channelId, lastActive: session.lastActiveAt,
     status: session.status, turnId: session.turnId ?? null, turnEndReason: session.turnEndReason ?? null,
-    appOrigin: session.appOrigin, assistantId: session.assistantId, transport: kind.transport, audience: kind.audience,
+    appOrigin: session.appOrigin, assistantId: binding.rows[0]?.assistantId ?? null, transport: kind.transport, audience: kind.audience,
     contextGroupId: session.contextGroupId, contextProjectId: session.contextProjectId,
     ...(shared ? { startedByUserId: session.userId, startedByName: starter?.name ?? null, startedByAvatarUrl: starter?.avatarUrl ?? null } : {}),
     humanCount, policy: clientSessionPolicy(sessionPolicy(kind, { humanCount: humanCount ?? undefined })),
@@ -338,12 +342,13 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       //      Back-compat for callers that predate the workspaceId param.
       const requestedAssistantId = req.query.assistantId as string | undefined
       const requestedWorkspaceId = req.query.workspaceId as string | undefined
+      const workspaceScope = req.query.scope === 'workspace' && Boolean(requestedWorkspaceId)
       const assistant = requestedAssistantId
         ? await getUserAssistant(user.id, requestedAssistantId)
-        : requestedWorkspaceId
+        : workspaceScope ? null : requestedWorkspaceId
           ? await getWorkspacePrimaryAssistant(user.id, requestedWorkspaceId)
           : await getDefaultAssistant(user.id)
-      if (!assistant) { res.json([]); return }
+      if ((!workspaceScope || requestedAssistantId) && !assistant) { res.json([]); return }
 
       // Optional surface scope (migration 187, extended by 255). When the
       // chat panel is mounted from a specific app surface (Brain / Studio /
@@ -363,11 +368,8 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       // (chat-app.md → "Choosing an assistant" → the doc-dock bullet), so
       // the thread's BOUND assistant is just whoever founded it and a
       // reload must re-attach the latest doc thread regardless of the
-      // current pick. Requires `workspaceId` (the primary resolution above
-      // is the membership check); every other filter below is unchanged —
-      // still owner-visibility, still the caller's own rows.
-      const workspaceScope =
-        req.query.scope === 'workspace' && Boolean(requestedWorkspaceId)
+      // current pick. Workspace membership and the room's stored audience
+      // authorize history even when the bound assistant is unavailable.
       // `scope=workspace&channels=all` - the chat-audit browser's list: the
       // caller's OWN sessions across every assistant AND every channel
       // (web, Telegram, Slack, ...) in the workspace, newest first. The
@@ -412,7 +414,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         ? [requestedWorkspaceId, user.id]
         : workspaceScope
           ? [requestedWorkspaceId, user.id, DOC_DOCK_RESUME_ROW.channelType, DOC_DOCK_RESUME_ROW.appOrigin]
-          : [assistant.id, user.id, appOrigin]
+          : [assistant!.id, user.id, appOrigin]
       const cursorIndex = listParams.length + 1
       listParams.push(cursor.data.before ?? null, cursor.data.beforeId ?? null)
       const archiveIndex = listParams.length + 1
@@ -420,13 +422,13 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         recoveredFromSessionId: string | null
         id: string; title: string | null; channelId: string;
         lastActiveAt: Date; status: string; turnId?:string|null;turnEndReason?:string|null; appOrigin: string | null
-        assistantId: string; channelType: string
+        assistantId: string | null; channelType: string
         contextGroupId: string | null; contextProjectId: string | null
         userId: string; visibility: string | null; mode: string | null
         effectiveClearance: string | null; contextCompartments: string[] | null
         anchorKind: string | null
       }
-      const listWorkspaceId = workspaceScope ? requestedWorkspaceId! : assistant.workspaceId
+      const listWorkspaceId = workspaceScope ? requestedWorkspaceId! : assistant!.workspaceId
       const membership = listWorkspaceId
         ? await getWorkspaceMembershipWithReadScopeSystem(user.id, listWorkspaceId)
         : null
@@ -446,7 +448,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
                 s.last_active_at as "lastActiveAt", s.status,native_session_public_turn_id(s.workspace_id,s.id,s.last_turn_lease_token) AS "turnId",s.turn_end_reason AS "turnEndReason",
                 s.app_origin as "appOrigin",
                 s.anchor_kind as "anchorKind",
-                s.assistant_id as "assistantId",
+                CASE WHEN public.assistant_visible_to_member($2,s.assistant_id) THEN s.assistant_id END as "assistantId",
                 s.channel_type as "channelType",
                 s.context_group_id as "contextGroupId",
                 s.context_project_id as "contextProjectId",
@@ -603,7 +605,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         id: string; title: string | null; channelId: string
         lastActiveAt: Date; status: string;turnId?:string|null;turnEndReason?:string|null
         starterUserId: string; effectiveClearance: string | null
-        assistantId: string; visibility: string | null; mode: string | null
+        assistantId: string | null; visibility: string | null; mode: string | null
         contextGroupId: string | null; contextProjectId: string | null
         contextCompartments: string[] | null
         channelType: string; anchorKind: string; roomCapture: boolean; recordingRevision: number | null
@@ -624,21 +626,21 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
                 s.last_active_at AS "lastActiveAt", s.status,native_session_public_turn_id(s.workspace_id,s.id,s.last_turn_lease_token) AS "turnId",s.turn_end_reason AS "turnEndReason",
                 s.user_id AS "starterUserId",
                 s.effective_clearance AS "effectiveClearance",
-                s.assistant_id AS "assistantId",
+                CASE WHEN public.assistant_visible_to_member($6,s.assistant_id) THEN s.assistant_id END AS "assistantId",
                 s.visibility, s.mode,
                 s.context_group_id AS "contextGroupId",
                 s.context_project_id AS "contextProjectId",
                 s.context_compartments AS "contextCompartments"
            FROM (SELECT * FROM sessions WHERE session_recording_read_allowed(id) AND feed_draft_audience_allowed(id)) s
            JOIN assistants a ON a.id = s.assistant_id
-          WHERE a.workspace_id = $1
+          WHERE a.workspace_id = $1 AND public.assistant_placement_visible($6,a.id)
             AND ${sessionKindSql.railRoom('s')}
             AND s.id ${archived ? '= ANY' : '<> ALL'}($5::uuid[])
             AND ($2::text IS NULL OR ($2='general' AND s.context_project_id IS NULL) OR s.context_project_id::text=$2)
             AND ($3::timestamptz IS NULL OR (s.last_active_at,s.id)<($3::timestamptz,$4::uuid))
           ORDER BY s.last_active_at DESC,s.id DESC
           LIMIT 100`,
-        [workspaceId, projectFilter ?? null, cursorDate, cursorId, archiveIds],
+        [workspaceId, projectFilter ?? null, cursorDate, cursorId, archiveIds, user.id],
       )
 
       // The list never outruns the read gate (L4): the same decision the
@@ -2115,8 +2117,8 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       const assistantNames = new Map<string, string>()
       if (assistantIds.length > 0) {
         const rows = await query<{ id: string; name: string }>(
-          `SELECT id, name FROM assistants WHERE id = ANY($1::uuid[])`,
-          [assistantIds],
+          `SELECT id, name FROM assistants WHERE id = ANY($1::uuid[]) AND public.assistant_visible_to_member($2, id)`,
+          [assistantIds, gate.userId],
         )
         for (const row of rows.rows) assistantNames.set(row.id, row.name)
       }
@@ -2129,7 +2131,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         label: labels.get(p.id) ?? null,
         position: p.position,
         addedByUserId: p.addedByUserId,
-        addedByAssistantId: p.addedByAssistantId,
+        addedByAssistantId: p.addedByAssistantId && assistantNames.has(p.addedByAssistantId) ? p.addedByAssistantId : null,
         addedByName: p.addedByUserId
           ? profiles.get(p.addedByUserId)?.name ?? null
           : p.addedByAssistantId

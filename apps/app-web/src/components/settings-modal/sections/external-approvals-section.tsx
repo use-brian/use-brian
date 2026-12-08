@@ -35,7 +35,7 @@ function ExternalApprovalsAdmin({ workspaceId, viewerId }: {workspaceId: string;
   const key = externalApprovalSourcesCacheKey(workspaceId, viewerId);
   const resource = useCachedResource(key, async () => {
     const [sources, assistants] = await Promise.all([
-      listExternalApprovalSources(workspaceId), listAssistants(workspaceId, {requireSuccess: true}),
+      listExternalApprovalSources(workspaceId), listAssistants(workspaceId),
     ]);
     return {sources, assistants};
   });

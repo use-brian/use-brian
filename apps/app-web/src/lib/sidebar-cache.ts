@@ -26,51 +26,6 @@ const ACTIVE_ASSISTANT_STORAGE_KEY = "active-assistant-id";
 type AssistantIdListener = (id: string | null) => void;
 const activeAssistantListeners = new Set<AssistantIdListener>();
 
-// ── Assistant list cache ─────────────────────────────────────────
-//
-// Added for the Studio surface migration
-// (docs/architecture/features/doc.md §9 #5): the Studio
-// Assistants rail + <AssistantDetail> mirror apps/web's behaviour of
-// reading and broadcasting the cached assistant list so a rename / icon
-// regenerate / clearance change in the detail flips the rail row without
-// a refetch. Mirrors `apps/web/src/lib/sidebar-cache.ts` so the ported
-// components import the same names unchanged.
-
-export type Assistant = {
-  id: string;
-  name: string;
-  role: "owner" | "admin" | "member";
-  channels: string[];
-  memoryCount: number;
-  lastActive: string;
-  iconSeed?: number;
-  description?: string | null;
-  workspaceId?: string | null;
-  kind?: "primary" | "standard" | "app";
-  clearance?: "public" | "internal" | "confidential";
-};
-
-let cachedAssistants: Assistant[] = [];
-type AssistantListener = (assistants: Assistant[]) => void;
-const assistantListeners = new Set<AssistantListener>();
-
-export function getCachedAssistants(): Assistant[] {
-  return cachedAssistants;
-}
-
-export function setCachedAssistants(assistants: Assistant[]): void {
-  if (!Array.isArray(assistants)) return;
-  cachedAssistants = assistants;
-  assistantListeners.forEach((fn) => fn(assistants));
-}
-
-export function onAssistantsChanged(fn: AssistantListener): () => void {
-  assistantListeners.add(fn);
-  return () => {
-    assistantListeners.delete(fn);
-  };
-}
-
 export function getActiveAssistantId(): string | null {
   if (typeof window === "undefined") return null;
   try {

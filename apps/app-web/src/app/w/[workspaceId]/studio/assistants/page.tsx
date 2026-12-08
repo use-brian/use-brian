@@ -4,7 +4,7 @@
  * Studio -> Assistants (app-web) — master-detail.
  *
  * Ported from `apps/web/src/app/(app)/studio/assistants/page.tsx`
- * (app consolidation §9 #5). Left rail lists every assistant in the active
+ * (app consolidation §9 #5). The rail lists assistants available to the member in the active
  * workspace (this surface is already workspace-scoped via the route) and
  * offers a "New assistant" create modal. The right pane embeds
  * `<AssistantDetail>` for the selected assistant. Selection lives in the
@@ -14,8 +14,6 @@
  *   - `activeId` comes from the app-web `useWorkspaces()` adapter, which
  *     is route-derived (`/w/[workspaceId]`), not a localStorage singleton.
  *   - Selection links are workspace-scoped (`/w/[workspaceId]/studio/...`).
- *   - Otherwise a faithful copy (sidebar-cache sync, optimistic insert,
- *     workspace-change row drop).
  *
  * Rendered inside the Studio full-page layout
  * (apps/app-web/src/app/w/[workspaceId]/studio/layout.tsx), NOT the doc
@@ -36,6 +34,8 @@ import { SensitivityBadge, type Sensitivity } from "@/components/sensitivity-bad
 import { BackButton } from "@/components/ui/back-button";
 import { RailSurfaceSkeleton } from "@/components/chrome/surface-skeleton";
 import { cn } from "@/lib/utils";
+import { EmptyChatAssistants } from "@/components/chat-app/empty-chat-assistants";
+import { useWorkspaceContext } from "@/lib/workspace-context";
 import { CreateAssistantModal } from "./create-assistant-modal";
 import { useAssistantsData } from "./use-assistants-data";
 
@@ -50,6 +50,7 @@ function seedFor(row: StudioAssistantSummary | undefined): AssistantSeed | null 
     id: row.id,
     name: row.name,
     workspaceId: row.workspaceId,
+    role: row.role,
     iconSeed: row.iconSeed ?? undefined,
     clearance: (row.clearance ?? undefined) as Sensitivity | undefined,
   };
@@ -70,11 +71,11 @@ function StudioAssistants() {
   const params = useParams<{ workspaceId: string }>();
   const routeWs = params?.workspaceId ?? "";
   const { activeId } = useWorkspaces();
+  const workspace = useWorkspaceContext();
+  const canCreate = workspace.membershipConfirmed !== false && workspace.workspaceId === activeId && (workspace.role === "owner" || workspace.role === "admin");
   // The rail reads the workspace's cached assistant list (instant-navigation
-  // N1): a revisit paints on the first frame, the spine marks it stale, and
-  // the sidebar-cache merge (rename / icon / clearance edits from the detail)
-  // writes through the same key inside the hook.
-  const { assistants, error: loadError, update } = useAssistantsData(activeId);
+  // N1). Detail edits write through the same viewer-scoped key.
+  const { assistants, error: loadError, refresh, update } = useAssistantsData(activeId);
   const [showCreate, setShowCreate] = useState(false);
   // Phone single-pane (responsive contract M1 / M5): below `md` the rail and
   // the detail are two screens. A deep link (`?assistant=`) lands on the
@@ -97,11 +98,7 @@ function StudioAssistants() {
 
   function handleCreated(created: StudioAssistantSummary) {
     setShowCreate(false);
-    // Optimistic insert so the new row renders before the detail's own fetch
-    // round-trips; the rail only needs id/name/icon.
-    update((prev) =>
-      prev.some((a) => a.id === created.id) ? prev : [...prev, created],
-    );
+    void refresh();
     router.push(assistantHref(created.id));
     revealDetail();
   }
@@ -117,7 +114,7 @@ function StudioAssistants() {
     update((prev) => prev.filter((a) => a.id !== assistantId));
   }
 
-  if (!activeId || assistants === null) {
+  if (!activeId || assistants === null || (assistants.length === 0 && loadError)) {
     // Cold: nothing cached for this workspace yet. A failed first load says
     // so; otherwise the rail skeleton holds the geometry (N4), never a
     // "Loading..." sentence.
@@ -145,14 +142,7 @@ function StudioAssistants() {
           <p className="text-sm text-muted-foreground">
             {t.studioPage.assistants.empty}
           </p>
-          <button
-            type="button"
-            onClick={() => setShowCreate(true)}
-            className="inline-flex items-center gap-1.5 text-sm font-medium px-3 py-1.5 rounded-md bg-action text-action-foreground hover:bg-action/90 transition-colors"
-          >
-            <span aria-hidden>+</span>
-            {t.studioPage.assistants.newCta}
-          </button>
+          <EmptyChatAssistants key={activeId} workspaceId={activeId} onCreated={handleCreated} />
         </div>
       ) : (
         <div className="flex flex-col md:flex-row gap-6">
@@ -195,7 +185,7 @@ function StudioAssistants() {
                   </Link>
                 </li>
               ))}
-              <li>
+              {canCreate && <li>
                 <button
                   type="button"
                   onClick={() => setShowCreate(true)}
@@ -204,7 +194,7 @@ function StudioAssistants() {
                   <span aria-hidden>+</span>
                   <span>{t.studioPage.assistants.newCta}</span>
                 </button>
-              </li>
+              </li>}
             </ul>
           </aside>
 
@@ -234,9 +224,10 @@ function StudioAssistants() {
         </div>
       )}
 
-      {showCreate && (
+      {showCreate && canCreate && (
         <CreateAssistantModal
           workspaceId={activeId}
+          initialClearance={workspace.clearance === "public" ? "public" : "internal"}
           onClose={() => setShowCreate(false)}
           onCreated={handleCreated}
         />

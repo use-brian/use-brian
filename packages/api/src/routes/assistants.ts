@@ -98,7 +98,7 @@ type AssistantRouteOptions = {
    */
   workspaceSkillStore?: Pick<
     WorkspaceSkillStore,
-    'getByIdSystem' | 'listForWorkspace' | 'setAllAssistants'
+    'getByIdForMember' | 'listForWorkspace' | 'setAllAssistants'
   >
   /**
    * Every assistant in a workspace. Needed only to CONVERT a skill that is
@@ -1965,6 +1965,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
    * id they cannot use exists.
    */
   async function resolveWorkspaceSkillForAssistant(
+    userId: string,
     workspaceSkillId: string,
     assistantWorkspaceId: string | null,
     res: import('express').Response,
@@ -1975,7 +1976,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       res.status(501).json({ error: 'Workspace skill access is not available' })
       return null
     }
-    const skill = await options.workspaceSkillStore.getByIdSystem(workspaceSkillId)
+    const skill = await options.workspaceSkillStore.getByIdForMember(userId, workspaceSkillId)
     if (!skill || !assistantWorkspaceId || skill.workspaceId !== assistantWorkspaceId) {
       res.status(404).json({ error: 'Skill not found' })
       return null
@@ -1999,7 +2000,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         assistantId: string; workspaceSkillId: string
       }
       const skill = await resolveWorkspaceSkillForAssistant(
-        workspaceSkillId, member.workspaceId, res,
+        member.userId, workspaceSkillId, member.workspaceId, res,
       )
       if (!skill) return
 
@@ -2036,7 +2037,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         assistantId: string; workspaceSkillId: string
       }
       const skill = await resolveWorkspaceSkillForAssistant(
-        workspaceSkillId, member.workspaceId, res,
+        member.userId, workspaceSkillId, member.workspaceId, res,
       )
       if (!skill) return
 

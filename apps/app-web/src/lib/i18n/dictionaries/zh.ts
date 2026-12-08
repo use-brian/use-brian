@@ -12314,7 +12314,7 @@ export const zh: Dictionary = {
     },
     assistants: {
       newCta: "新增助理",
-      empty: "這個工作空間還沒有助理。",
+      empty: "此工作區沒有你可以使用的助理。",
       createTitle: "建立助理",
       createPlaceholder: "助理名稱",
       createMissionPlaceholder: "使命(選填):這個助理負責的成果",
@@ -12324,7 +12324,7 @@ export const zh: Dictionary = {
       departmentGroupsHint: "展開群組，查看放置於該部門的助理。",
       placementLabel: "放置位置",
       placementWorkspace: "整個工作區",
-      placementWorkspaceHint: "此工作區的所有成員都可以看見及使用此助理。",
+      placementWorkspaceHint: "具備所需工作區權限的成員可以使用此助理。",
       placementDepartmentHint: "只有此部門的現有成員可以看見及使用此助理。你可以選擇自己擁有的部門。",
       placementLoadError: "無法載入部門。點擊重試。",
       placementUnavailable: "此部門已無法使用。請選擇其他位置。",

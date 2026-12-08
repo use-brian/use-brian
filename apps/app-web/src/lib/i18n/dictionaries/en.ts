@@ -12624,7 +12624,7 @@ export const en = {
     },
     assistants: {
       newCta: "New assistant",
-      empty: "No assistants in this workspace yet.",
+      empty: "No assistants are available to you in this workspace.",
       createTitle: "Create assistant",
       createPlaceholder: "Assistant name",
       createMissionPlaceholder: "Mission (optional): the outcome this assistant owns",
@@ -12634,7 +12634,7 @@ export const en = {
       departmentGroupsHint: "Expand a group to see the assistants placed there.",
       placementLabel: "Placement",
       placementWorkspace: "Entire workspace",
-      placementWorkspaceHint: "Everyone in this workspace can see and use this assistant.",
+      placementWorkspaceHint: "Members can use this assistant if their workspace permissions allow it.",
       placementDepartmentHint: "Only current members of this department can see and use this assistant. You can choose departments you own.",
       placementLoadError: "Could not load departments. Click to retry.",
       placementUnavailable: "This department is no longer available. Choose another placement.",

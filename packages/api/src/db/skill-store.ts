@@ -26,6 +26,7 @@
  */
 
 import { query, queryWithRLS } from './client.js'
+import { MEMBER_SKILL_SCOPE } from './member-skill-scope.js'
 import { sha256 } from '@use-brian/core/skills/bundle.js'
 import { skillFilePath, type SkillFileKind } from './workspace-skill-files-store.js'
 import { notifyWorkspaceChange } from '../brain-stream/notify.js'
@@ -391,13 +392,15 @@ export type WorkspaceSkillStore = {
    * `materialiseAllAssistants` (`../skills/all-assistants.js`), which writes
    * the per-assistant rows first and clears the flag second.
    */
-  setAllAssistants(userId: string, workspaceId: string, skillId: string, value: boolean): Promise<void>
+  setAllAssistants(userId: string, workspaceId: string, skillId: string, value: boolean, directoryIds?: readonly string[]): Promise<void>
   /** Bi-temporal close. Sets `valid_to = now()` rather than DELETE. */
   delete(userId: string, workspaceId: string, skillId: string): Promise<boolean>
 
   // ── Lookup ───────────────────────────────────────────────────────
   /** Slug-scoped lookup within a workspace — runtime `useSkill` resolver. */
   getBySlug(workspaceId: string, slug: string): Promise<SkillContent | null>
+  /** Live library row, including the member's classification and revision authority. */
+  getByIdForMember(userId: string, skillId: string): Promise<WorkspaceSkill | null>
   /** Full row by UUID. System-level — used by curator + loader pointer expansion. */
   getByIdSystem(skillId: string): Promise<WorkspaceSkill | null>
 
@@ -468,7 +471,7 @@ export type WorkspaceSkillStore = {
    * activation threshold, activate, and flip provenance to `foreground` (verified
    * skills are immune to auto-curation). Workspace-scoped, RLS-gated.
    */
-  confirmSkill(userId: string, workspaceId: string, skillId: string): Promise<void>
+  confirmSkill(userId: string, workspaceId: string, skillId: string): Promise<boolean>
   /**
    * Record one independent re-derivation (plan §5.2): bump `rederivation_count` +
    * `confidence`; activate when the threshold is reached EXCEPT for
@@ -588,7 +591,7 @@ export function createDbWorkspaceSkillStore(hooks?: WorkspaceSkillStoreHooks): W
         const result = await queryWithRLS<WorkspaceSkillRow>(
           opts.actingUserId,
           `SELECT ${COLS_ALL} FROM workspace_skills
-           WHERE workspace_id = $1 AND valid_to IS NULL
+           WHERE workspace_id = $1 AND valid_to IS NULL AND ${MEMBER_SKILL_SCOPE}
            ORDER BY created_at DESC`,
           [workspaceId],
         )
@@ -787,7 +790,7 @@ export function createDbWorkspaceSkillStore(hooks?: WorkspaceSkillStoreHooks): W
         userId,
         `UPDATE workspace_skills SET ${sets.join(', ')}
          WHERE id = $${idx++} AND workspace_id = $${idx}
-           AND valid_to IS NULL AND state <> 'archived'
+           AND valid_to IS NULL AND state <> 'archived' AND ${MEMBER_SKILL_SCOPE}
            ${expectedClause}
          RETURNING ${COLS_ALL}`,
         values,
@@ -810,11 +813,23 @@ export function createDbWorkspaceSkillStore(hooks?: WorkspaceSkillStoreHooks): W
       if ((result.rowCount ?? 0) > 0) notifyWorkspaceChange(workspaceId, 'skill', 'update', skillId)
     },
 
-    async setAllAssistants(userId, workspaceId, skillId, value) {
+    async setAllAssistants(userId, workspaceId, skillId, value, directoryIds) {
+      if (!value) {
+        if (!directoryIds) throw new Error('Assistant directory required to materialise skill access')
+        // Only the owner pool can preserve recipients outside the member's directory.
+        // The server-supplied directory includes excluded rows, so turning off a
+        // visible assistant cannot be undone here. No recipient IDs leave the store.
+        await query(`INSERT INTO workspace_skill_enablement(workspace_skill_id,assistant_id,enabled_by_user_id)
+          SELECT s.id,a.id,$1 FROM workspace_skills s JOIN assistants a ON a.workspace_id=s.workspace_id
+          WHERE s.id=$2 AND s.workspace_id=$3 AND s.all_assistants AND s.valid_to IS NULL
+            AND EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=s.workspace_id AND m.user_id=$1)
+            AND NOT (a.id=ANY($4::uuid[]))
+          ON CONFLICT (workspace_skill_id,assistant_id) DO NOTHING`, [userId,skillId,workspaceId,directoryIds])
+      }
       const result = await queryWithRLS(
         userId,
         `UPDATE workspace_skills SET all_assistants = $1, updated_at = now()
-          WHERE id = $2 AND workspace_id = $3`,
+          WHERE id = $2 AND workspace_id = $3 AND valid_to IS NULL AND ${MEMBER_SKILL_SCOPE}`,
         [value, skillId, workspaceId],
       )
       if ((result.rowCount ?? 0) > 0) notifyWorkspaceChange(workspaceId, 'skill', 'update', skillId)
@@ -825,7 +840,7 @@ export function createDbWorkspaceSkillStore(hooks?: WorkspaceSkillStoreHooks): W
         userId,
         `UPDATE workspace_skills
          SET valid_to = now(), state = 'archived', state_transitioned_at = now()
-         WHERE id = $1 AND workspace_id = $2 AND valid_to IS NULL
+         WHERE id = $1 AND workspace_id = $2 AND valid_to IS NULL AND ${MEMBER_SKILL_SCOPE}
          RETURNING ${COLS_ALL}`,
         [skillId, workspaceId],
       )
@@ -846,6 +861,13 @@ export function createDbWorkspaceSkillStore(hooks?: WorkspaceSkillStoreHooks): W
         [workspaceId, slug],
       )
       return result.rows[0] ? rowToSkillContent(result.rows[0]) : null
+    },
+
+    async getByIdForMember(userId, skillId) {
+      const result = await queryWithRLS<WorkspaceSkillRow>(userId,
+        `SELECT ${COLS_ALL} FROM workspace_skills
+         WHERE id=$1 AND valid_to IS NULL AND ${MEMBER_SKILL_SCOPE}`, [skillId])
+      return result.rows[0] ? rowToWorkspaceSkill(result.rows[0]) : null
     },
 
     async getByIdSystem(skillId) {
@@ -872,7 +894,7 @@ export function createDbWorkspaceSkillStore(hooks?: WorkspaceSkillStoreHooks): W
         userId,
         `UPDATE workspace_skills
          SET published = true, source = 'community', updated_at = now()
-         WHERE id = $1 AND workspace_id = $2`,
+         WHERE id = $1 AND workspace_id = $2 AND valid_to IS NULL AND ${MEMBER_SKILL_SCOPE}`,
         [skillId, workspaceId],
       )
       if ((result.rowCount ?? 0) > 0) notifyWorkspaceChange(workspaceId, 'skill', 'update', skillId)
@@ -884,7 +906,7 @@ export function createDbWorkspaceSkillStore(hooks?: WorkspaceSkillStoreHooks): W
         userId,
         `UPDATE workspace_skills
          SET published = false, source = 'user', updated_at = now()
-         WHERE id = $1 AND workspace_id = $2`,
+         WHERE id = $1 AND workspace_id = $2 AND valid_to IS NULL AND ${MEMBER_SKILL_SCOPE}`,
         [skillId, workspaceId],
       )
       if ((result.rowCount ?? 0) > 0) notifyWorkspaceChange(workspaceId, 'skill', 'update', skillId)
@@ -1170,7 +1192,7 @@ export function createDbWorkspaceSkillStore(hooks?: WorkspaceSkillStoreHooks): W
     },
 
     async confirmSkill(userId, workspaceId, skillId) {
-      await queryWithRLS(
+      const result = await queryWithRLS(
         userId,
         `UPDATE workspace_skills
          SET verified_by_user_id = $1,
@@ -1179,9 +1201,10 @@ export function createDbWorkspaceSkillStore(hooks?: WorkspaceSkillStoreHooks): W
              activated_at = COALESCE(activated_at, now()),
              write_origin = 'foreground',
              updated_at = now()
-         WHERE id = $3 AND workspace_id = $4`,
+         WHERE id = $3 AND workspace_id = $4 AND ${MEMBER_SKILL_SCOPE}`,
         [userId, SKILL_ACTIVATION_THRESHOLD, skillId, workspaceId],
       )
+      return (result.rowCount ?? 0) > 0
     },
 
     async recordRederivation(skillId) {
@@ -1220,7 +1243,7 @@ export function createDbSkillStore(): SkillStore {
       const result = await queryWithRLS<WorkspaceSkillRow>(
         userId,
         `SELECT ${COLS_ALL}, ${RUNTIME_SOURCE} AS "runtimeSource"${options?.includeResources ? `, ${RUNTIME_FILES}` : ''} FROM workspace_skills
-         WHERE workspace_id = $1 AND author_id = $2 AND valid_to IS NULL
+         WHERE workspace_id = $1 AND author_id = $2 AND valid_to IS NULL AND ${MEMBER_SKILL_SCOPE}
          ORDER BY created_at DESC`,
         [workspaceId, userId],
       )
@@ -1278,13 +1301,11 @@ export function createDbSkillStore(): SkillStore {
     },
 
     async getBySlug(slug) {
-      // Slug is now workspace-scoped; legacy callsite scans every workspace
-      // for the slug. The (workspace_id, slug) UNIQUE means at most one
-      // match per workspace; we surface published rows first.
+      // Catalog detail and draft templates share the publication boundary of listPublished.
       const result = await query<WorkspaceSkillRow>(
         `SELECT ${COLS_ALL} FROM workspace_skills
-         WHERE slug = $1 AND valid_to IS NULL
-         ORDER BY published DESC, created_at DESC
+         WHERE slug = $1 AND published = true AND valid_to IS NULL
+         ORDER BY created_at DESC
          LIMIT 1`,
         [slug],
       )

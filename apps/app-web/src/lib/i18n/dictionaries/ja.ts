@@ -12377,7 +12377,7 @@ export const ja: Dictionary = {
     },
     assistants: {
       newCta: "新しいアシスタント",
-      empty: "このワークスペースにはまだアシスタントがありません。",
+      empty: "このワークスペースには利用できるアシスタントがいません。",
       createTitle: "アシスタントを作成",
       createPlaceholder: "アシスタント名",
       createMissionPlaceholder: "ミッション(任意): このアシスタントが担う成果",
@@ -12387,7 +12387,7 @@ export const ja: Dictionary = {
       departmentGroupsHint: "グループを開くと、その部門に配置されたアシスタントが表示されます。",
       placementLabel: "配置先",
       placementWorkspace: "ワークスペース全体",
-      placementWorkspaceHint: "このワークスペースの全メンバーがこのアシスタントを表示・利用できます。",
+      placementWorkspaceHint: "ワークスペースの権限で許可されたメンバーが、このアシスタントを利用できます。",
       placementDepartmentHint: "この部門の現在のメンバーのみが表示・利用できます。自分がオーナーの部門を選択できます。",
       placementLoadError: "部門を読み込めませんでした。クリックして再試行してください。",
       placementUnavailable: "この部門は利用できなくなりました。別の配置先を選択してください。",

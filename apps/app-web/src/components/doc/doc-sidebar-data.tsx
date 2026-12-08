@@ -93,8 +93,6 @@ import {
   normalizeHomeApps,
   type HomeAppEntry,
 } from "@use-brian/shared/home-apps";
-import { fetchFeedTeamProfiles, type FeedProfile } from "@/lib/api/feed";
-import { isHostedEdition } from "@/lib/edition";
 import { fetchHomeDock, type ResolvedDock } from "@/lib/api/home-dock";
 import {
   LOCAL_PAGES_CHANGED,
@@ -215,16 +213,6 @@ type SidebarData = {
    * called.
    */
   customApps: CustomHomeApp[];
-  /**
-   * The workspace's connected feed (distribution) profiles — the Feed
-   * surface's availability signal, probed once per workspace like the
-   * connectors probe above. `null` while undecided or when the probe failed
-   * (an OSS/creds-less backend 404s the whole `/api/distribution` family),
-   * `[]` when the backend answered with no connections. The Feed nav row
-   * shows only for a non-empty list; `FeedSidebarPanel` reuses the same rows
-   * for its platform pill (no second fetch).
-   */
-  feedProfiles: FeedProfile[] | null;
   /**
    * The workspace's resolved home dock (live attention signals), fetched
    * here — once per workspace, revalidated on every list reload — so the
@@ -390,27 +378,6 @@ export function DocSidebarDataProvider({
     window.addEventListener(HOME_APPS_REFRESH_EVENT, onRefresh);
     return () => window.removeEventListener(HOME_APPS_REFRESH_EVENT, onRefresh);
   }, [reloadHomeApps, workspaceId]);
-
-  // ── Feed availability probe (single profiles fetch, non-blocking) ─────
-  // Hosted-only: the OSS edition never probes (the surface is edition-gated
-  // anyway), so an OSS backend sees zero /api/distribution traffic. Errors
-  // (route family not mounted) resolve to `null` → the nav row stays hidden.
-  const [feedProfiles, setFeedProfiles] = useState<FeedProfile[] | null>(null);
-  useEffect(() => {
-    if (!workspaceId || !isHostedEdition()) return;
-    let cancelled = false;
-    setFeedProfiles(null);
-    fetchFeedTeamProfiles(workspaceId)
-      .then((profiles) => {
-        if (!cancelled) setFeedProfiles(profiles);
-      })
-      .catch(() => {
-        if (!cancelled) setFeedProfiles(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [workspaceId]);
 
   // ── The centre-pane bridge (registered by DocShell on /p) ──────────
   const bridgeRef = useRef<ActivePageBridge | null>(null);
@@ -971,7 +938,6 @@ export function DocSidebarDataProvider({
       homeApps,
       homeAppsLoading,
       customApps,
-      feedProfiles,
       dock,
       dockLoading,
       reloadDock,
@@ -1008,7 +974,6 @@ export function DocSidebarDataProvider({
       homeApps,
       homeAppsLoading,
       customApps,
-      feedProfiles,
       dock,
       dockLoading,
       reloadDock,

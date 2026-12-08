@@ -334,7 +334,7 @@ export function registerPrimitives(scope: PrimitivesScope) {
       resolveAssistantId: async (actor, workspaceId, executorAssistantId) => {
         const usable = await query<{ ok: boolean }>(
           `SELECT EXISTS (SELECT 1 FROM assistants a WHERE a.id = $3 AND a.workspace_id = $2 AND a.kind <> 'app'
-             AND public.assistant_placement_visible($1, a.id)) AS ok`,
+             AND public.assistant_visible_to_member($1, a.id)) AS ok`,
           [actor, workspaceId, executorAssistantId])
         return usable.rows[0]?.ok ? executorAssistantId : undefined
       },
@@ -354,7 +354,7 @@ export function registerPrimitives(scope: PrimitivesScope) {
     executorUsable: async (actor, workspaceId, executorAssistantId) => {
       const usable = await query<{ ok: boolean }>(
         `SELECT EXISTS (SELECT 1 FROM assistants a WHERE a.id = $3 AND a.workspace_id = $2 AND a.kind <> 'app'
-           AND public.assistant_placement_visible($1, a.id)) AS ok`, [actor, workspaceId, executorAssistantId])
+           AND public.assistant_visible_to_member($1, a.id)) AS ok`, [actor, workspaceId, executorAssistantId])
       return usable.rows[0]?.ok === true
     },
     // The selected assistant's actual runtime manifest: tools its active

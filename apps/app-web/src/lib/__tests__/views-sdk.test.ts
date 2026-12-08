@@ -153,6 +153,8 @@ describe("[COMP:app-web/views-sdk] chat assistant directory", () => {
     authFetchMock.mockResolvedValueOnce(Response.json({ assistants: rows }));
     await expect(listWorkspaceAssistants("work", "chat")).rejects.toThrow("Chat assistant roster unavailable");
     authFetchMock.mockResolvedValueOnce(Response.json({ assistants: rows }));
+    await expect(listWorkspaceAssistants("work")).rejects.toThrow("Cached surface access denied");
+    authFetchMock.mockResolvedValueOnce(Response.json({ purpose: "directory", assistants: rows }));
     await expect(listWorkspaceAssistants("work")).resolves.toEqual(rows);
     authFetchMock.mockResolvedValueOnce(Response.json({ purpose: "chat", assistants: [] }));
     await expect(listWorkspaceAssistants("work", "chat", { contextGroupId: "team", contextProjectId: "project" })).resolves.toEqual([]);

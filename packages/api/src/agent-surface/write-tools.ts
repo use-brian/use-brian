@@ -46,6 +46,7 @@ import { notFoundFailure } from '@use-brian/agent-runtime/tools/tool-failure.js'
 import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { OFFICIAL_CONNECTORS } from '@use-brian/shared'
 import { query, queryWithRLS } from '../db/client.js'
+import { MEMBER_SKILL_SCOPE } from '../db/member-skill-scope.js'
 import type { ConnectorInstanceStore } from '../db/connector-instance-store.js'
 import type { ConnectorGrantStore } from '../db/connector-grant-store.js'
 import type { PendingApprovalsStore } from '../db/pending-approvals-store.js'
@@ -172,14 +173,18 @@ function requireWorkspace(ctx: ToolContext, tool: string): string | { data: stri
 async function findWorkspaceSkill(
   skillId: string,
   workspaceId: string,
-): Promise<{ name: string; isCurrent: boolean; allAssistants: boolean } | null> {
-  const result = await query<{ name: string; isCurrent: boolean; allAssistants: boolean }>(
+  userId: string,
+  assistantId: string,
+): Promise<{ name: string; isCurrent: boolean; allAssistants: boolean; targetAvailable: boolean } | null> {
+  const result = await queryWithRLS<{ name: string; isCurrent: boolean; allAssistants: boolean; targetAvailable: boolean }>(
+    userId,
     `SELECT name, (valid_to IS NULL) AS "isCurrent",
-            all_assistants AS "allAssistants"
+            all_assistants AS "allAssistants",
+            EXISTS (SELECT 1 FROM assistants a WHERE a.id=$3 AND a.workspace_id=$2) AS "targetAvailable"
        FROM workspace_skills
-      WHERE id = $1 AND workspace_id = $2
+      WHERE id = $1 AND workspace_id = $2 AND ${MEMBER_SKILL_SCOPE}
       LIMIT 1`,
-    [skillId, workspaceId],
+    [skillId, workspaceId, assistantId],
   )
   return result.rows[0] ?? null
 }
@@ -192,9 +197,11 @@ async function findWorkspaceSkill(
 async function resolveSkillOrFailure(
   skillId: string,
   workspaceId: string,
+  userId: string,
+  assistantId: string,
   tool: string,
 ): Promise<{ name: string; allAssistants: boolean } | { data: string; isError: true }> {
-  const skill = await findWorkspaceSkill(skillId, workspaceId)
+  const skill = await findWorkspaceSkill(skillId, workspaceId, userId, assistantId)
   if (!skill) {
     return notFoundFailure({
       kind: 'Workspace skill',
@@ -205,6 +212,9 @@ async function resolveSkillOrFailure(
         'existed, or it belongs to a different workspace than the one this credential is bound to.',
       idSource: 'a listSkills result (the `id` field), never a slug or a skill name',
     })
+  }
+  if (!skill.targetAvailable) {
+    return notFoundFailure({ kind: 'Assistant', id: assistantId, discoveryTool: 'listAssistants' })
   }
   if (!skill.isCurrent) {
     return {
@@ -311,9 +321,9 @@ export function createAgentWriteTools(deps: AgentWriteToolDeps): Tool[] {
       // (skill, assistant) and the insert happily accepts an id no skill has,
       // so without this the tool reported "enabled" for a skill that does not
       // exist and the model passed that on to the user.
-      const skill = await resolveSkillOrFailure(input.skillId, workspaceId, 'enableSkill')
-      if ('isError' in skill) return skill
       const assistantId = input.assistantId ?? ctx.assistantId
+      const skill = await resolveSkillOrFailure(input.skillId, workspaceId, ctx.userId, assistantId, 'enableSkill')
+      if ('isError' in skill) return skill
       // mig 492: already covered by the workspace-wide flag. Writing a row
       // would leave the two representations disagreeing for no behaviour
       // change, so say what is true instead.
@@ -345,9 +355,9 @@ export function createAgentWriteTools(deps: AgentWriteToolDeps): Tool[] {
       // Same existence check as enableSkill: a DELETE that matches nothing is
       // indistinguishable from "already off", so without this a bad id read as
       // a successful no-op.
-      const skill = await resolveSkillOrFailure(input.skillId, workspaceId, 'disableSkill')
-      if ('isError' in skill) return skill
       const assistantId = input.assistantId ?? ctx.assistantId
+      const skill = await resolveSkillOrFailure(input.skillId, workspaceId, ctx.userId, assistantId, 'disableSkill')
+      if ('isError' in skill) return skill
       // mig 492: a skill flagged `all_assistants` holds no enablement row, so
       // `disable` would delete nothing and return false — which reads as
       // "already off" and would have the model tell the user the skill is

@@ -71,7 +71,7 @@ describe('[COMP:api/skill-all-assistants] all_assistants conversion', () => {
       'enable:a-3',
       'setAllAssistants',
     ])
-    expect(h.setAllAssistants).toHaveBeenCalledWith('u-1', 'ws-1', 'row-1', false)
+    expect(h.setAllAssistants).toHaveBeenCalledWith('u-1', 'ws-1', 'row-1', false, ['a-1', 'a-2', 'a-3'])
   })
 
   it('leaves the excluded assistant without a row — the turn-one-off case', async () => {
@@ -90,7 +90,7 @@ describe('[COMP:api/skill-all-assistants] all_assistants conversion', () => {
     expect(h.enable).toHaveBeenCalledTimes(2)
     expect(h.enable).not.toHaveBeenCalledWith('row-1', 'a-2', 'u-1')
     // The flag is gone, so row-absence means "off" again for a-2.
-    expect(h.setAllAssistants).toHaveBeenCalledWith('u-1', 'ws-1', 'row-1', false)
+    expect(h.setAllAssistants).toHaveBeenCalledWith('u-1', 'ws-1', 'row-1', false, ['a-1', 'a-2', 'a-3'])
   })
 
   it('materialises nothing when the workspace has one assistant and it is the excluded one', async () => {

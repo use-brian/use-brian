@@ -1120,8 +1120,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   }, [activeSessionId, assistants, searchParams]);
 
   /** The assistant the CURRENT pane talks to. Open thread → its bound
-   *  assistant (adoption record → merged rail row → primary for shared /
-   *  unresolved rows); new chat → the picked one, defaulting to primary. */
+   *  assistant when still eligible. A fresh chat may default to primary. */
   const activeAssistant = useMemo<WorkspaceAssistantSummary | null>(() => {
     if (activeSessionId) {
       // Rooms bind ANY workspace assistant at creation (default primary) —
@@ -1132,10 +1131,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         activeRow?.assistantId ??
         paneSummary?.assistantId ??
         null;
-      if (boundId) {
-        return assistants.find((a) => a.id === boundId) ?? null;
-      }
-      return primaryAssistant;
+      return assistants.find(a => a.id === boundId) ?? null;
     }
     if (pickedAssistantId) {
       return (

@@ -44,6 +44,7 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { getView, listWorkspaceAssistants, type ChatRosterContext } from "@/lib/api/views";
 import { listWorkflows } from "@/lib/api/workflow";
 import { fetchConnectorsList } from "@/lib/api/connectors";
+import { feedMemberScope, feedWorkspaceLifecycle } from "@/lib/offline/feed-member-authority";
 import { officeMetadataRemaining } from "@/lib/office/metadata";
 import type { CacheLifecycle } from "@/lib/surface-cache";
 import { listOfficeArtifacts } from "@/lib/office/api";
@@ -190,7 +191,7 @@ export function feedPermissionsCacheKey(workspaceId: string, assistantId: string
 }
 
 export function feedWorkspaceCacheKey(workspaceId: string): string {
-  return `feed-workspace:${workspaceId}${viewerSuffix()}`;
+  return `feed-workspace:${feedMemberScope(workspaceId)}`;
 }
 
 export function feedCollaborationCacheKey(workspaceId: string, assistantId: string, sessionId: string, threadId?: string): string {
@@ -206,7 +207,7 @@ export function feedLearningCacheKey(workspaceId: string, assistantId: string, s
 }
 
 export function feedSessionsCacheKey(workspaceId: string, platform: string): string {
-  return `feed-sessions:${workspaceId}${viewerSuffix()}:${platform}`;
+  return `feed-sessions:${feedMemberScope(workspaceId)}:${platform}`;
 }
 
 /**
@@ -216,7 +217,7 @@ export function feedSessionsCacheKey(workspaceId: string, platform: string): str
  * workspace's list stale is harmless: only a mounted reader refetches.
  */
 export function feedSessionsCacheFamily(workspaceId?: string): string {
-  return workspaceId ? `feed-sessions:${workspaceId}${viewerSuffix()}:` : "feed-sessions:";
+  return workspaceId ? `feed-sessions:${feedMemberScope(workspaceId)}:` : "feed-sessions:";
 }
 
 export function feedPlanCacheKey(
@@ -274,11 +275,11 @@ export function channelsCacheKey(workspaceId: string): string {
 }
 
 export function assistantsCacheKey(workspaceId: string): string {
-  return `assistants:${workspaceId}${viewerSuffix()}`;
+  return `assistants:${workspaceId}${viewerSuffix()}:${encodeURIComponent(publicRuntimeConfig().apiUrl ?? "http://localhost:4000")}:directory`;
 }
 
 export function assistantDetailCacheKey(workspaceId: string, assistantId: string): string {
-  return `assistant:${workspaceId}${viewerSuffix()}:${assistantId}`;
+  return `assistant:${workspaceId}${viewerSuffix()}:${encodeURIComponent(publicRuntimeConfig().apiUrl ?? "http://localhost:4000")}:${assistantId}`;
 }
 
 /**
@@ -923,6 +924,7 @@ export function warmTargetFor(
       const key = feedWorkspaceCacheKey(workspaceId);
       return {
         key,
+        lifecycle: feedWorkspaceLifecycle,
         fetch: () =>
           import("@/lib/feed-surface-cache").then((m) =>
             m.loadFeedWorkspaceRecord(workspaceId, key),

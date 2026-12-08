@@ -3,7 +3,7 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { authFetch } from "@/lib/auth-fetch";
 import { getUserInfo } from "@/lib/user";
 import { desktopBridge, isDesktopAuth } from "@/lib/desktop-auth-source";
-import { loadSurfaceCache, readSurfaceCache, SurfaceCacheEvictionError } from "@/lib/surface-cache";
+import { loadSurfaceCache, readSurfaceCache, SurfaceCacheEvictionError, type CacheLifecycle } from "@/lib/surface-cache";
 import { idbDelete, idbGet, idbSet } from "./idb";
 import { OFFLINE_AUTHORITY_MS } from "./surface-content-cache";
 
@@ -17,7 +17,7 @@ class FeedReadError extends Error {
 
 /** A 401 / 403 / 404 is the server saying "not yours": evict, never fall back. */
 export function isAuthoritativeFeedDenial(error: unknown): boolean {
-  return error instanceof FeedReadError && [401, 403, 404].includes(error.status);
+  return error instanceof SurfaceCacheEvictionError || error instanceof FeedReadError && [401, 403, 404].includes(error.status);
 }
 
 const cacheKey = (owner: string, path: string) => `feed:cache:${owner}:${path}`;
@@ -96,6 +96,7 @@ export async function feedPaintFirst<T>(
   key: string,
   disk: () => Promise<T | null>,
   network: () => Promise<T>,
+  lifecycle?: CacheLifecycle<T>,
 ): Promise<T> {
   if (readSurfaceCache<T>(key).data !== undefined) return network();
   let networkSettled = false;
@@ -114,7 +115,7 @@ export async function feedPaintFirst<T>(
     (value) => {
       setTimeout(() => {
         if (readSurfaceCache<T>(key).data !== cached) return;
-        void loadSurfaceCache(key, async () => value);
+        void loadSurfaceCache(key, async () => value, lifecycle);
       }, 0);
     },
     (error: unknown) => {
@@ -130,6 +131,7 @@ export async function feedPaintFirst<T>(
 }
 export async function feedCachedJson<T>(path: string, options: {
   requireNetwork?: boolean;
+  persist?: boolean;
   onNetworkValue?: (value: T) => void | Promise<void>;
 } = {}): Promise<T> {
   const owner = feedOwner();
@@ -146,7 +148,7 @@ export async function feedCachedJson<T>(path: string, options: {
     if (feedOwner() !== owner) throw new FeedReadError(401);
     await options.onNetworkValue?.(value);
     if (feedOwner() !== owner) throw new FeedReadError(401);
-    if (owner) await idbSet(key, confirmed(value));
+    if (owner && options.persist !== false) await idbSet(key, confirmed(value));
     return value;
   } catch (error) {
     const transient = !isAuthoritativeFeedDenial(error);

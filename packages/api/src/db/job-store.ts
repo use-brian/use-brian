@@ -771,7 +771,7 @@ export function createDbJobStore(): JobStore {
       const limit = Math.max(1, Math.min(params.limit, 50))
 
       // Base arm: the caller's own jobs. Workspace arm (when a workspace is
-      // in scope): plus every workflow-TRIGGER job of a workflow in that
+      // in scope): plus workflow triggers on visible assistants in that
       // workspace, any creator — a trigger fires a workspace-scoped object
       // every member can already view/disable via the builder, so its
       // trigger rows carry the same visibility. Teammates' personal
@@ -781,7 +781,7 @@ export function createDbJobStore(): JobStore {
       // wake-ups carry one). Membership is implied by the session that
       // supplied workspaceId. (Incident 2026-06-10: a member's runaway
       // hourly triggers were invisible to every other member.)
-      const where: string[] = []
+      const where: string[] = ['public.assistant_visible_to_member($2,assistant_id)']
       const values: unknown[] = [params.assistantId, params.userId]
       let idx = 3
       if (params.workspaceId) {
@@ -794,6 +794,11 @@ export function createDbJobStore(): JobStore {
         where.push('assistant_id = $1', 'user_id = $2')
       }
 
+      if (params.delivery) {
+        where.push(`channel_type = $${idx} AND channel_id = $${idx + 1}`) // session-kind-exempt: scheduled delivery destination
+        values.push(params.delivery.channelType, params.delivery.channelId)
+        idx += 2
+      }
       if (params.enabled !== undefined) {
         where.push(`enabled = $${idx}`)
         values.push(params.enabled)

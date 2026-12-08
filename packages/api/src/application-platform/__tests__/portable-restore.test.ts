@@ -306,10 +306,10 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,expect.objectContaining({
    scope:{functions:['advance_admission_authority_policy'],tables:[],types:[],triggers:['department_assistant_audience_changed','workspace_admission_authority']},
   })])
-  expect(roster.inventory).toMatchObject({ledgerCount:850,ledgerHead:'8374_telegram_recording_receipt_identity.sql'})
+  expect(roster.inventory).toMatchObject({ledgerCount:852,ledgerHead:'8376_member_worker_run_status.sql'})
   expect(roster.tables.verified_email_oauth_grants.rule).toBe('D-mailbox-oauth')
   expect(roster.tables.auth_sessions.stripOnTransfer).toContain('verified_mailbox')
-  expect(classification.ledgerCount).toBe(850)
+  expect(classification.ledgerCount).toBe(852)
  })
  it('authenticates the Telegram continuity and receipt index releases without transferring recovered input authority', { timeout: pairedProfileTimeout }, async () => {
   const releases=await import(new URL('installation-release.mjs',directory).href)
@@ -326,6 +326,24 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   const roster=await restore.loadPortableRoster()
   expect(roster.tables.telegram_group_input_continuity).toEqual({class:'derived',rule:'D-telegram-input-continuity'})
   expect(roster.tables.channel_recording_recovery_receipts).toEqual({class:'durable',rule:'F1-durable-fact'})
+ })
+ it('binds the assistant and channel policies and shared Project guard to their own release', {timeout:pairedProfileTimeout}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const head='8375_assistant_member_visibility.sql'
+  const [previous,current]=await Promise.all([releases.currentReleaseSource('8374_telegram_recording_receipt_identity.sql'),releases.currentReleaseSource(head)])
+  expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
+  expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,{
+   scope:{functions:['assistant_visible_to_member','project_shared_check_principal'],tables:['assistants','channel_assistants'],types:[],triggers:[]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/),
+  }])
+ })
+ it('binds the member-visible worker status reader to its own release', {timeout:pairedProfileTimeout}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const head='8376_member_worker_run_status.sql'
+  const [previous,current]=await Promise.all([releases.currentReleaseSource('8375_assistant_member_visibility.sql'),releases.currentReleaseSource(head)])
+  expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
+  expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,{
+   scope:{functions:['read_member_worker_status'],tables:[],types:[],triggers:[]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/),
+  }])
  })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()

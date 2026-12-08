@@ -26,7 +26,7 @@ export function externalApprovalSourceRoutes(options: {
     if (!store.destinations) throw new ExternalApprovalError(503,'Destination discovery unavailable')
     res.json(await store.destinations({userId:req.userId!,sessionId:req.authSessionId},res.locals.sourceWorkspaceId,assistantId))
   })
-  router.get('/',async (_req,res) => { res.json({sources:await store.list(res.locals.sourceWorkspaceId)}) })
+  router.get('/',async (req,res) => { res.json({sources:await store.list(res.locals.sourceWorkspaceId, req.userId!)}) })
   router.post('/',async (req,res) => {
     const input = createExternalApprovalSourceSchema.parse(req.body)
     const result = await store.create({userId:req.userId!,sessionId:req.authSessionId!},res.locals.sourceWorkspaceId,input)

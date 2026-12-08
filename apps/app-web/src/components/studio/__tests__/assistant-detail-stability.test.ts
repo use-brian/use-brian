@@ -15,7 +15,7 @@ const ROWS = [
 ];
 
 function route(url: string): Response {
-  if (url.endsWith("/api/assistants")) return Response.json({ assistants: ROWS });
+  if ((/\/api\/assistants(?:\?|$)/).test(url)) return Response.json({ purpose: "directory", assistants: ROWS });
   if (url.endsWith("/api/workspaces/w-1")) return Response.json({ name: "Fixture Co", role: "admin" });
   if (url.endsWith("/api/assistants/a-1/playbook")) return Response.json({ rules: [] });
   if (url.endsWith("/api/assistants/a-1")) {

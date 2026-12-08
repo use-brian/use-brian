@@ -41,6 +41,7 @@
  */
 
 import type pg from 'pg'
+import { MEMBER_SKILL_SCOPE } from './member-skill-scope.js'
 
 import { applyRLSGucs, getAppPool, getPool, query, queryWithRLS } from './client.js'
 import { buildAccessPredicate, mutationActorAccess, type AccessContext } from './access-predicate.js'
@@ -117,6 +118,16 @@ function edgeEndpointLabelSql(kindCol: string, idCol: string): string {
              WHEN 'skill' THEN (SELECT name FROM workspace_skills WHERE id = ${idCol})
              WHEN 'assistant' THEN (SELECT name FROM assistants WHERE id = ${idCol})
              ELSE NULL END)`
+}
+
+/** An inbox relationship exposes both endpoint IDs and their labels. */
+function memberCanReadSkillAndAssistantEndpoints(alias: string): string {
+  return ['source', 'target'].map((side) => `CASE ${alias}.${side}_kind
+    WHEN 'skill' THEN EXISTS (SELECT 1 FROM workspace_skills
+      WHERE id=${alias}.${side}_id AND workspace_id=${alias}.workspace_id AND valid_to IS NULL AND ${MEMBER_SKILL_SCOPE})
+    WHEN 'assistant' THEN EXISTS (SELECT 1 FROM assistants a
+      WHERE a.id=${alias}.${side}_id AND a.workspace_id=${alias}.workspace_id)
+    ELSE TRUE END`).join(' AND ')
 }
 
 /** SQL boolean: is `entity_link` row `${alias}` DANGLING — i.e. does either
@@ -357,6 +368,7 @@ export async function listBrainInbox(params: {
         AND retracted_at IS NULL
         AND source = ANY($2)
         AND NOT ${danglingEntityLinkSql('el')}
+        AND ${memberCanReadSkillAndAssistantEndpoints('el')}
     `)
     // entity_links lacks `created_by_assistant_id` in the shape we're
     // selecting — the column exists on the table but isn't always
@@ -688,7 +700,7 @@ const SINGLE_ROW_SELECT: Record<BrainInboxPrimitive, string> = {
              'source_episode_id', source_episode_id
            ) AS body
     FROM entity_links el
-    WHERE workspace_id = $1`,
+    WHERE workspace_id = $1 AND ${memberCanReadSkillAndAssistantEndpoints('el')}`,
   task: `
     SELECT 'task'::text AS primitive, id,
            workspace_id AS "workspaceId",
@@ -827,6 +839,7 @@ export async function countBrainInbox(
          WHERE ${common} AND kind NOT IN ('person', 'company', 'deal')
        UNION ALL SELECT 'entity_link'::text FROM entity_links
          WHERE ${common} AND NOT ${danglingEntityLinkSql('entity_links')}
+           AND ${memberCanReadSkillAndAssistantEndpoints('entity_links')}
        UNION ALL SELECT 'task'::text FROM tasks WHERE ${common}
        UNION ALL SELECT 'contact'::text FROM entities
          WHERE ${common} AND kind = 'person'
@@ -933,6 +946,7 @@ export async function verifyBrainInboxRow(params: {
         WHERE id = $1 AND workspace_id IS NOT NULL
           AND valid_to IS NULL AND retracted_at IS NULL AND NOT scope_held
           AND ${ap.sql}
+          ${table === 'entity_links' ? `AND ${memberCanReadSkillAndAssistantEndpoints(table)}` : ''}
           AND context_scope_allows_current_principal(workspace_id,sensitivity,compartments,project_ids)
         FOR UPDATE`,
       [params.rowId, ...ap.params],
@@ -1048,6 +1062,7 @@ export async function deleteBrainInboxRow(params: {
         WHERE id = $1 AND workspace_id IS NOT NULL
           AND valid_to IS NULL AND retracted_at IS NULL AND NOT scope_held
           AND ${ap.sql}
+          ${table === 'entity_links' ? `AND ${memberCanReadSkillAndAssistantEndpoints(table)}` : ''}
           AND context_scope_allows_current_principal(workspace_id,sensitivity,compartments,project_ids)
         FOR UPDATE`,
       [params.rowId, ...ap.params],

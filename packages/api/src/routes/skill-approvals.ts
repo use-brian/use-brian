@@ -99,8 +99,7 @@ export function skillApprovalsRoutes(opts: SkillApprovalRouteOptions): Router {
       // Enrich `staged_skill_update` rows with a snapshot of the target
       // skill (name + current content) so the unified queue can render a
       // headline and a current-vs-proposed diff without a per-card
-      // round-trip. `getByIdSystem` bypasses RLS, so re-scope every hit to
-      // the route workspace before it leaves the API.
+      // round-trip. The target must still be readable by the approver.
       const targetIds = Array.from(
         new Set(
           rows
@@ -114,7 +113,7 @@ export function skillApprovalsRoutes(opts: SkillApprovalRouteOptions): Router {
         { id: string; name: string; slug: string; content: string }
       >()
       for (const id of targetIds) {
-        const skill = await opts.workspaceSkillStore.getByIdSystem(id)
+        const skill = await opts.workspaceSkillStore.getByIdForMember(userId, id)
         if (skill && skill.workspaceId === workspaceId) {
           targets.set(id, {
             id: skill.rowId,
@@ -368,7 +367,7 @@ async function applyStagedSkillUpdate(
   }
   if (!parsed.derivation?.sources?.length) throw new Error('scope_evidence_missing')
 
-  const skill = await opts.workspaceSkillStore.getByIdSystem(parsed.targetSkillId)
+  const skill = await opts.workspaceSkillStore.getByIdForMember(approverUserId, parsed.targetSkillId)
   if (!skill || skill.workspaceId !== workspaceId) {
     throw new Error(`Target skill ${parsed.targetSkillId} not found in workspace`)
   }

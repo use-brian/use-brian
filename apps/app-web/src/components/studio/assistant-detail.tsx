@@ -15,11 +15,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { useWorkspaces } from "@/contexts/workspace-context";
 import { AssistantAvatar } from "@/components/assistant-avatar";
-import { getCachedAssistants, setCachedAssistants, type Assistant } from "@/lib/sidebar-cache";
+import { readAssistantDirectory, type StudioAssistantSummary } from "@/lib/api/studio";
+import { SURFACE_CONTENT_LEASE_MS, useLeasedResource } from "@/lib/offline/surface-content-cache";
 import { Skeleton } from "@/components/skeleton";
 import { cn } from "@/lib/utils";
-import { mutateSurfaceCache, seedSurfaceCache, useCachedResource } from "@/lib/surface-cache";
-import { assistantDetailCacheKey, assistantSettingsCacheKey } from "@/lib/surface-prefetch";
+import { mutateSurfaceCache, readSurfaceCache, seedSurfaceCache, SurfaceCacheEvictionError, useCachedResource } from "@/lib/surface-cache";
+import { assistantsCacheKey, assistantDetailCacheKey, assistantSettingsCacheKey } from "@/lib/surface-prefetch";
 import { KnowledgeTab } from "@/components/knowledge-tab";
 import { ApiKeysTab } from "@/components/api-keys-tab";
 import { SensitivityBadge, type Sensitivity } from "@/components/sensitivity-badge";
@@ -97,7 +98,7 @@ export type AssistantDetailSnapshot = {
 };
 
 /**
- * The roster read (`GET /api/assistants`) that also feeds the sidebar cache,
+ * The member-visible directory read (`GET /api/assistants`),
  * narrowed to the one row this pane shows, plus that row's workspace name and
  * the caller's role there - fetched in the SAME fetcher (a data dependency on
  * the row's workspace id, not an effect waterfall; N7).
@@ -113,36 +114,43 @@ export async function fetchAssistantDetail(
   id: string,
   cacheWorkspaceId?: string | null,
 ): Promise<AssistantDetailSnapshot> {
-  const res = await authFetch(`${API_URL}/api/assistants`);
-  if (!res.ok) throw new Error(`assistants ${res.status}`);
-  const data = (await res.json()) as {
-    assistants?: (AssistantHeader & { description?: string | null; memoryCount?: number })[];
-  };
-  const rows = data.assistants ?? [];
-  if (rows.length) setCachedAssistants(rows as unknown as Assistant[]);
-  const match = rows.find((a) => a.id === id);
-  if (!match) throw new Error("assistant not found");
+  const key = cacheWorkspaceId ? assistantDetailCacheKey(cacheWorkspaceId, id) : null;
+  const owner = readSurfaceCache(key);
+  const deadline = performance.now() + SURFACE_CONTENT_LEASE_MS;
+  const search = cacheWorkspaceId ? `?workspaceId=${encodeURIComponent(cacheWorkspaceId)}` : "";
+  const res = await authFetch(`${API_URL}/api/assistants${search}`);
+  if (!res.ok) {
+    const error = new Error(`assistants ${res.status}`);
+    if ([401, 403, 404].includes(res.status)) throw new SurfaceCacheEvictionError(error);
+    throw error;
+  }
+  const rows = readAssistantDirectory<AssistantHeader>(await res.json());
+  const match = rows.find(a => a.id === id && (!cacheWorkspaceId || a.workspaceId === cacheWorkspaceId));
+  if (!match) throw new SurfaceCacheEvictionError(new Error("Assistant unavailable"));
   let workspaceName: string | null = null;
   let workspaceRole: string | null = null;
   if (match.workspaceId) {
     try {
       const w = await authFetch(`${API_URL}/api/workspaces/${match.workspaceId}`);
+      if ([401, 403, 404].includes(w.status)) throw new SurfaceCacheEvictionError(new Error("Workspace unavailable"));
       if (w.ok) {
         const wsp = (await w.json()) as { name?: string; role?: string } | null;
         workspaceName = wsp?.name ?? null;
         workspaceRole = wsp?.role ?? null;
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof SurfaceCacheEvictionError) throw error;
       // The header still renders; only the workspace badge and the role
       // gate wait for the next revalidation.
     }
   }
-  if (cacheWorkspaceId && match.workspaceId === cacheWorkspaceId) {
+  if (cacheWorkspaceId && assistantDetailCacheKey(cacheWorkspaceId, id) === key && readSurfaceCache(key) === owner) {
     for (const row of rows) {
       if (row.id === id || row.workspaceId !== cacheWorkspaceId) continue;
       seedSurfaceCache<AssistantDetailSnapshot>(
         assistantDetailCacheKey(cacheWorkspaceId, row.id),
         { assistant: row, workspaceName, workspaceRole },
+        { expiresInMs: () => deadline - performance.now() },
       );
     }
   }
@@ -158,8 +166,7 @@ export function AssistantDetail({
   id: string;
   /**
    * The workspace the Studio rail is scoped to. Keys the cached header
-   * (`assistantDetailCacheKey`); without it the pane paints from `seed` /
-   * the sidebar cache only and never fetches.
+   * (`assistantDetailCacheKey`); without it the pane only renders an authorized seed.
    */
   workspaceId?: string | null;
   /** The rail row for `id`, so the header paints before the fetch lands. */
@@ -198,38 +205,35 @@ export function AssistantDetail({
     try { localStorage.setItem(TAB_CACHE_KEY, t); } catch {}
   }
   // The header reads the assistant's cached key (instant-navigation N1). The
-  // rail row the page already holds (`seed`), or the sidebar cache's copy,
+  // rail row the page already holds (`seed`)
   // paints name / icon / clearance on the FIRST frame while the roster read
   // lands, so selecting a row never blanks the pane. Optimistic edits made
   // before that read lands (clearance, icon, rename) sit in `pending` until
   // there is a cached row to patch.
   const detailKey = workspaceId ? assistantDetailCacheKey(workspaceId, id) : null;
-  const detail = useCachedResource<AssistantDetailSnapshot>(detailKey, () =>
+  const detail = useLeasedResource<AssistantDetailSnapshot>(detailKey, () =>
     fetchAssistantDetail(id, workspaceId),
   );
   const [pending, setPending] = useState<Partial<AssistantHeader>>({});
-  const sidebarSeed: AssistantHeader | undefined = getCachedAssistants().find((a) => a.id === id);
-  const assistant: AssistantHeader | null = detail.data
-    ? detail.data.assistant
-    : seed
-      ? { role: sidebarSeed?.role ?? "", ...seed, ...pending }
-      : sidebarSeed
-        ? { ...sidebarSeed, ...pending }
-        : null;
+  const assistant: AssistantHeader | null = detail.data?.assistant ??
+    (seed && !detail.error ? { role: "", ...seed, ...pending } : null);
   // The rail seed carries no role. Tab bodies gate edit rights on it, so
   // mounting them role-less painted a disabled form that re-enabled (and
   // grew a Save button) a beat later. Hold a skeleton until the role is known.
   const roleKnown = !!detail.data || !!assistant?.role;
   const { workspaces } = useWorkspaces();
+  const directoryKey = workspaceId ? assistantsCacheKey(workspaceId) : null;
   const patchAssistant = useCallback(
     (patch: Partial<AssistantHeader>) => {
+      mutateSurfaceCache<StudioAssistantSummary[]>(directoryKey, rows => rows.map(row =>
+        row.id === id ? { ...row, ...patch, workspaceId: row.workspaceId } : row));
       setPending((prev) => ({ ...prev, ...patch }));
       mutateSurfaceCache<AssistantDetailSnapshot>(detailKey, (prev) => ({
         ...prev,
         assistant: { ...prev.assistant, ...patch },
       }));
     },
-    [detailKey],
+    [detailKey, directoryKey, id],
   );
   // The Settings tab renames the workspace badge (`onTeamChanged`) ahead of
   // the roster read catching up.
@@ -264,10 +268,6 @@ export function AssistantDetail({
     }
     setSavingClearance(true);
     patchAssistant({ clearance: next });
-    // Optimistically update the sidebar cache so the Studio rail badge
-    // flips immediately. Mirrors the icon-regenerate handler above.
-    const cached = getCachedAssistants();
-    setCachedAssistants(cached.map((a) => (a.id === id ? { ...a, clearance: next } : a)));
     try {
       const res = await authFetch(`${API_URL}/api/assistants/${id}`, {
         method: "PATCH",
@@ -276,8 +276,7 @@ export function AssistantDetail({
       });
       if (!res.ok) {
         patchAssistant({ clearance: prev });
-        const rolledBack = getCachedAssistants();
-        setCachedAssistants(rolledBack.map((a) => (a.id === id ? { ...a, clearance: prev } : a)));
+
         const err = await res.json().catch(() => ({ error: "" }));
         setClearanceFeedback({
           type: "error",
@@ -291,8 +290,7 @@ export function AssistantDetail({
       }
     } catch {
       patchAssistant({ clearance: prev });
-      const rolledBack = getCachedAssistants();
-      setCachedAssistants(rolledBack.map((a) => (a.id === id ? { ...a, clearance: prev } : a)));
+
       setClearanceFeedback({ type: "error", message: t.assistant.clearanceSelector.networkError });
     } finally {
       setSavingClearance(false);
@@ -331,9 +329,6 @@ export function AssistantDetail({
                 if (res.ok) {
                   const data = await res.json();
                   patchAssistant({ iconSeed: data.iconSeed });
-                  // Update sidebar cache — triggers subscribers in layout + AppSidebar
-                  const cached = getCachedAssistants();
-                  setCachedAssistants(cached.map((a) => a.id === id ? { ...a, iconSeed: data.iconSeed } : a));
                 }
               } catch {}
             }}
@@ -2466,10 +2461,6 @@ function SettingsTab({
         const data = await res.json();
         onRenamed(data.name);
         patchSettings({ name: data.name });
-        // Broadcast to the sidebar cache so the studio rail + AppSidebar
-        // pick up the new name without waiting for a refetch.
-        const cached = getCachedAssistants();
-        setCachedAssistants(cached.map((a) => a.id === assistantId ? { ...a, name: data.name } : a));
         showFeedback("success", t.assistant.settingsTab.feedbackNameUpdated);
       } else {
         const err = await res.json().catch(() => ({ error: t.assistant.settingsTab.feedbackFailedToUpdate }));
@@ -2560,12 +2551,8 @@ function SettingsTab({
         method: "DELETE",
       });
       if (res.ok || res.status === 204) {
-        // Evict the deleted assistant from the module cache before navigating
-        // away. The persistent FloatingChat assistant picker (chrome)
-        // subscribes via onAssistantsChanged, so without this the deleted
-        // assistant lingers in the picker until a hard reload.
-        const cached = getCachedAssistants();
-        setCachedAssistants(cached.filter((a) => a.id !== assistantId));
+        mutateSurfaceCache<StudioAssistantSummary[]>(assistantsCacheKey(routeWs),
+          rows => rows.filter(row => row.id !== assistantId));
         router.replace(`/w/${routeWs}/brain`);
       } else {
         const err = await res.json().catch(() => ({ error: t.assistant.settingsTab.feedbackFailedToDelete }));

@@ -670,7 +670,7 @@ export async function getDefaultAssistant(userId: string): Promise<UserAssistant
      JOIN workspaces w ON w.id = a.workspace_id
      JOIN workspace_members wm ON wm.workspace_id = w.id AND wm.user_id = $1
      JOIN users u ON u.id = $1
-     WHERE a.kind = 'primary' AND public.assistant_placement_visible($1, a.id)
+     WHERE a.kind = 'primary' AND public.assistant_visible_to_member($1, a.id)
      ORDER BY (w.id = u.default_workspace_id) DESC NULLS LAST, w.created_at ASC, w.id ASC
      LIMIT 1`,
     [userId],
@@ -694,7 +694,7 @@ export async function getDefaultAssistant(userId: string): Promise<UserAssistant
      FROM assistants a
      JOIN assistant_members am ON am.assistant_id = a.id
      WHERE am.user_id = $1 AND am.role = 'owner'
-       AND public.assistant_placement_visible($1,a.id)
+       AND public.assistant_visible_to_member($1,a.id)
      ORDER BY a.created_at ASC LIMIT 1`,
     [userId],
   )
@@ -727,7 +727,7 @@ export async function getWorkspacePrimaryAssistant(
             a.compartments,
             a.default_compartments as "defaultCompartments"
      FROM assistants a
-     WHERE a.workspace_id = $1 AND a.kind = 'primary'
+     WHERE a.workspace_id = $1 AND a.kind = 'primary' AND public.assistant_visible_to_member($2, a.id)
        AND EXISTS (
          SELECT 1 FROM workspace_members wm
          WHERE wm.workspace_id = a.workspace_id AND wm.user_id = $2
@@ -807,7 +807,7 @@ const reachableAssistant = `SELECT a.id, a.name,
               am.user_id IS NOT NULL
               OR (a.workspace_id IS NOT NULL AND wm.user_id IS NOT NULL)
             )
-        AND public.assistant_placement_visible($1, a.id)
+        AND public.assistant_visible_to_member($1, a.id)
       LIMIT 1`
 
 export async function resolveAssistantAccess(
@@ -947,7 +947,7 @@ export async function listAccessibleAssistants(
               am.user_id IS NOT NULL
               OR (a.workspace_id IS NOT NULL AND wm.user_id IS NOT NULL)
             )${wsFilter}
-        AND public.assistant_placement_visible($1, a.id)
+        AND public.assistant_visible_to_member($1, a.id)
       ORDER BY a.created_at ASC`,
     workspaceId ? [userId, workspaceId] : [userId],
   )

@@ -122,7 +122,7 @@ export async function fetchWorkspaceCreationContext(workspaceId:string, includeA
     return body as T;
   }
   const assistantsRead = includeAssistants
-    ? import('./studio').then(({listAssistants})=>listAssistants(workspaceId,{signal:AbortSignal.timeout(15000),requireSuccess:true})).catch(error=>{if([401,403,404].includes(error?.status))throw new SurfaceCacheEvictionError(error);throw error;})
+    ? import('./studio').then(({listAssistants})=>listAssistants(workspaceId,{signal:AbortSignal.timeout(15000)}))
     : Promise.resolve([]);
   const [mode,teams,projects,assistants,authority]=await Promise.all([fetchWorkspaceAccessMode(workspaceId),choices<{groups:import('./context-scopes').ContextTeam[]}>('groups'),choices<{projects:import('./context-scopes').ContextProject[]}>('projects?includeArchived=false'),assistantsRead,fetchWorkspaceAccessExplanation(workspaceId,{})]);
   if(mode.policyRevision!==authority.policyRevision)throw new SurfaceCacheEvictionError(new Error('access_policy_conflict'));

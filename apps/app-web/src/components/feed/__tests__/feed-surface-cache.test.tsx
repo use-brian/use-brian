@@ -155,6 +155,7 @@ import type {
 } from "@/lib/feed-surface-cache";
 import type { FeedDraftSessionSummary } from "@/lib/api/feed";
 import type { PlanSlot } from "@/lib/feed-plan";
+import { feedMemberScope, feedMemberGeneration } from "@/lib/offline/feed-member-authority";
 import { useFeedWorkspaceState } from "@/contexts/feed-profiles-context";
 import { FeedSurfaceShell } from "../feed-surface-shell";
 import { FeedPlan } from "../feed-plan";
@@ -196,6 +197,9 @@ function mount(node: React.ReactNode) {
 function record(overrides: Partial<FeedWorkspaceRecord> = {}): FeedWorkspaceRecord {
   return {
     workspaceId: "ws-1",
+    scope: feedMemberScope("ws-1"),
+    generation: feedMemberGeneration("ws-1"),
+    authorizedUntil: Date.now() + 60_000,
     name: "Acme",
     role: "admin",
     canDraft: true,
@@ -266,7 +270,7 @@ describe("[COMP:app-web/feed-surface-cache] the shell gate", () => {
     expect(host!.textContent).not.toContain(en.feedPage.shell.loading);
     // The revalidation is in flight behind the paint, through the loader
     // the key names - the cache reads it with the same builder.
-    expect(loaders.workspace).toHaveBeenCalledWith("ws-1", "feed-workspace:ws-1:u1");
+    expect(loaders.workspace).toHaveBeenCalledWith("ws-1", feedWorkspaceCacheKey("ws-1"));
   });
 
   it("repaints without a blank frame on the spine's mark-stale, then adopts the fresh record", async () => {
@@ -378,8 +382,8 @@ describe("[COMP:app-web/feed-surface-cache] the sidebar post list", () => {
     expect(loaders.sessions.mock.calls[0]?.[0]).toMatchObject({
       workspaceId: "ws-1",
       platform: "threads",
-      sessionsKey: "feed-sessions:ws-1:u1:threads",
-      workspaceKey: "feed-workspace:ws-1:u1",
+      sessionsKey: feedSessionsCacheKey("ws-1", "threads"),
+      workspaceKey: feedWorkspaceCacheKey("ws-1"),
     });
   });
 

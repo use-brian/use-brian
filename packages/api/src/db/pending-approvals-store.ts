@@ -25,8 +25,18 @@ import { readSessionById } from './sessions.js'
 import { gateSessionRead } from '../session-read-authority.js'
 import { captureHumanDecisionSupport } from '../approval-review/patterns.js'
 
+import { MEMBER_SKILL_SCOPE } from './member-skill-scope.js'
+
 /** Approval projections retain the current authority of every persisted parent. */
 async function canReadApprovalSource(userId: string, approval: PendingApproval): Promise<boolean> {
+  if (approval.kind === 'staged_skill_update') {
+    const target = approval.approvalPayload.targetSkillId
+    if (typeof target !== 'string' || approval.arguments.targetSkillId !== target) return false
+    const current = await queryWithRLS(userId,
+      `SELECT 1 FROM workspace_skills WHERE workspace_id=$1 AND id::text=$2
+         AND valid_to IS NULL AND ${MEMBER_SKILL_SCOPE}`, [approval.workspaceId, target])
+    if (!current.rowCount) return false
+  }
   if (approval.kind === 'external_action') {
     const { canReadExternalApproval } = await import('../external-approvals/sql-store.js')
     return canReadExternalApproval(userId, approval.id)
@@ -315,6 +325,18 @@ const COLS = `
   answer_text               AS "answerText",
   resolution_origin         AS "resolutionOrigin"
 `
+
+const memberOriginColumns = COLS + `, public.assistant_visible_to_member(
+  nullif(current_setting('app.current_user_id',true),'')::uuid, originating_assistant_id) AS "originVisible"`
+
+/** An assigned approval retains its source authority independently of the assistant directory. */
+function memberApprovalDisplay(row: Record<string, unknown>): Record<string, unknown> {
+  const payload = (row.approvalPayload ?? {}) as Record<string, unknown>
+  if (row.originVisible === true && (!payload.originatingAssistantId || payload.originatingAssistantId === row.originatingAssistantId)) return row
+  if (!row.originatingAssistantId && !payload.originatingAssistantId) return row
+  const { originatingAssistantId: _origin, originLabel: _label, ...approvalPayload } = payload
+  return { ...row, originatingAssistantId: null, approvalPayload }
+}
 
 /**
  * V2 skill auto-generation — `kind='staged_skill_update'`. Inserted by the
@@ -1135,14 +1157,14 @@ export function createPendingApprovalsStore(): PendingApprovalsStore {
       // surface as the staged_skill_* kinds.
       const result = await queryWithRLS(
         userId,
-        `SELECT ${COLS} FROM pending_approvals
+        `SELECT ${memberOriginColumns} FROM pending_approvals
          WHERE workspace_id = $1
            AND kind IN ('staged_skill_update', 'staged_skill_creation', 'workflow_refinement')
            AND status = 'pending'
          ORDER BY created_at DESC`,
         [workspaceId],
       )
-      return result.rows.map((r) => rowToApproval(r as Record<string, unknown>))
+      return readableApprovalRows(userId, result.rows.map(memberApprovalDisplay))
     },
 
     async findPendingStagedSkillUpdate(workspaceId, targetSkillId) {
@@ -1368,12 +1390,12 @@ export function createPendingApprovalsStore(): PendingApprovalsStore {
     async listPendingForWorkspace(userId, workspaceId) {
       const result = await queryWithRLS(
         userId,
-        `SELECT ${COLS} FROM pending_approvals
+        `SELECT ${memberOriginColumns} FROM pending_approvals
          WHERE workspace_id = $1 AND status = 'pending'
          ORDER BY created_at DESC`,
         [workspaceId],
       )
-      return readableApprovalRows(userId, result.rows)
+      return readableApprovalRows(userId, result.rows.map(memberApprovalDisplay))
     },
 
     async findBlockingQuestion(userId, workspaceId, sessionId) {
@@ -1476,7 +1498,7 @@ export function createPendingApprovalsStore(): PendingApprovalsStore {
              ),
              originating_assistant_id
            FROM superseded
-           RETURNING ${COLS}
+           RETURNING ${COLS}, public.assistant_visible_to_member($3,originating_assistant_id) AS "originVisible"
          )
            SELECT * FROM replacement`,
           [id, body, responderUserId],
@@ -1512,7 +1534,7 @@ export function createPendingApprovalsStore(): PendingApprovalsStore {
         await client.query('COMMIT')
         notifyWorkspaceChange(replacement.workspaceId, 'approval', 'update', id)
         notifyWorkspaceChange(replacement.workspaceId, 'approval', 'create', replacement.id)
-        return replacement
+        return rowToApproval(memberApprovalDisplay(result.rows[0]))
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {})
         throw err

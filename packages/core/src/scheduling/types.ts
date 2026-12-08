@@ -247,6 +247,8 @@ export type JobStore = {
   search(params: {
     assistantId: string
     userId: string
+    /** Shared lookup is restricted to this exact destination. */
+    delivery?: { channelType: string; channelId: string }
     text?: string
     enabled?: boolean
     scheduleType?: 'recurring' | 'once'
@@ -254,7 +256,7 @@ export type JobStore = {
     cursor?: string
     /**
      * Workspace visibility arm. When set, the result includes — beyond the
-     * caller's own `(assistantId, userId)` jobs — every WORKFLOW-TRIGGER job
+     * caller's own `(assistantId, userId)` jobs — visible assistant trigger jobs
      * of a workflow in this workspace, regardless of which member created
      * it. A workflow trigger fires a workspace-scoped object any member can
      * already view and disable via the builder, so its trigger rows carry

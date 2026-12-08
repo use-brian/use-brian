@@ -35,6 +35,7 @@ import {
 } from "@/lib/api/channels";
 import { listAssistants, type StudioAssistantSummary } from "@/lib/api/studio";
 import type { WorkspaceRole } from "@/lib/api/workspaces";
+import { useLeasedResource } from "@/lib/offline/surface-content-cache";
 import { mutateSurfaceCache, useCachedResource } from "@/lib/surface-cache";
 import {
   assistantsCacheKey,
@@ -110,7 +111,7 @@ export function useChannelsData(workspaceId: string | null) {
   const channels = useCachedResource<ChannelsSnapshot>(channelsKey, () =>
     fetchChannelsSnapshot(workspaceId as string),
   );
-  const assistants = useCachedResource<StudioAssistantSummary[]>(assistantsKey, () =>
+  const assistants = useLeasedResource<StudioAssistantSummary[]>(assistantsKey, () =>
     listAssistants(workspaceId as string),
   );
   const membership = useCachedResource<WorkspaceMembership>(membershipKey, () =>

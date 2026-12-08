@@ -39,13 +39,12 @@ export async function listChatAssistants(userId: string, workspaceId: string, se
       a.default_compartments AS "defaultCompartments", a.team_scope_mode AS "teamScopeMode", a.project_scope_mode AS "projectScopeMode"
       FROM assistants a
       LEFT JOIN workspace_groups g ON g.workspace_id = a.workspace_id AND g.id = $3::uuid
-      WHERE a.workspace_id = $2 AND public.assistant_placement_visible($1, a.id)
+      WHERE a.workspace_id = $2 AND public.assistant_visible_to_member($1, a.id)
         AND (NOT $5::boolean OR a.placement_department_id IS NULL OR EXISTS (
           SELECT 1 FROM workspace_groups placement WHERE placement.id=a.placement_department_id
             AND placement.compartment_key=ANY($6::text[])))
-        AND NOT ($1::uuid = ANY(a.blocked_user_ids))
-        AND public.personal_web_session_scope_allows(a.workspace_id, $1, a.id, $3, $4,
-          CASE WHEN $3::uuid IS NULL THEN '{}'::text[] ELSE ARRAY[g.compartment_key] END)
+        AND (($3::uuid IS NULL AND $4::uuid IS NULL) OR public.personal_web_session_scope_allows(a.workspace_id, $1, a.id, $3, $4,
+          CASE WHEN $3::uuid IS NULL THEN '{}'::text[] ELSE ARRAY[g.compartment_key] END))
       ORDER BY a.created_at, a.id`, [
       userId, workspaceId, storedSession ? null : contextGroupId, storedSession || sharedProject ? null : contextProjectId,
       audience === 'workspace' && storedSession?.anchorKind !== 'channel', storedSession?.contextCompartments ?? [],

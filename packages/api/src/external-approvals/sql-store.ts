@@ -15,7 +15,7 @@ async function authorize(client: PoolClient, source: ExternalApprovalSource, use
   }
   const member = await client.query(`SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 FOR SHARE`, [source.workspaceId, source.approverUserId])
   const assistant = await client.query(`SELECT id FROM assistants WHERE workspace_id=$1 AND id=$2 FOR SHARE`, [source.workspaceId, source.assistantId])
-  if (!member.rows.length || !assistant.rows.length || !(await client.query('SELECT public.assistant_placement_visible($1,$2) AS admitted', [source.approverUserId, source.assistantId])).rows[0]?.admitted) {
+  if (!member.rows.length || !assistant.rows.length || !(await client.query('SELECT public.assistant_visible_to_member($1,$2) AS admitted', [source.approverUserId, source.assistantId])).rows[0]?.admitted) {
     throw new ExternalApprovalError(404, 'Approval source unavailable')
   }
 }

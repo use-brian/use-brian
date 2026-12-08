@@ -116,7 +116,7 @@ export function createDepartmentStore() {
                  clearance, expires_at AS "expiresAt", origin
             FROM department_edges
            WHERE department_id = $1 AND (expires_at IS NULL OR expires_at > clock_timestamp())
-             AND (assistant_id IS NULL OR public.assistant_placement_visible($2,assistant_id))
+             AND (assistant_id IS NULL OR public.assistant_visible_to_member($2,assistant_id))
            ORDER BY principal_kind, coalesce(user_id, assistant_id)`, [departmentId, actor])).rows
         .map(row => ({ departmentId: row.departmentId, principal: { kind: row.kind, id: row.id },
           clearance: row.clearance, expiresAt: row.expiresAt, origin: row.origin })))
@@ -172,7 +172,7 @@ export function createDepartmentStore() {
         const me = (await client.query<{ home: string | null }>(
           'SELECT home_department_id AS home FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [workspaceId, actor])).rows[0]
         const assistants = (await client.query<{ id: string; home: string | null }>(
-          'SELECT id, home_department_id AS home FROM assistants WHERE workspace_id=$1 ORDER BY id', [workspaceId])).rows
+          'SELECT id, home_department_id AS home FROM assistants WHERE workspace_id=$1 AND public.assistant_visible_to_member($2,id) ORDER BY id', [workspaceId,actor])).rows
         return [
           ...(me ? [{ principal: { kind: 'user' as const, id: actor }, departmentId: me.home }] : []),
           ...assistants.map(a => ({ principal: { kind: 'assistant' as const, id: a.id }, departmentId: a.home })),
@@ -189,8 +189,9 @@ export function createDepartmentStore() {
       return asActor(actor, async (client) => (await client.query<{ clearance: DepartmentClearance }>(
         `SELECT clearance FROM department_edges
           WHERE department_id = $1 AND principal_kind = $2 AND coalesce(user_id, assistant_id) = $3
+            AND (assistant_id IS NULL OR public.assistant_visible_to_member($4,assistant_id))
             AND (expires_at IS NULL OR expires_at > clock_timestamp())`,
-        [departmentId, principal.kind, principal.id])).rows[0]?.clearance ?? null)
+        [departmentId, principal.kind, principal.id, actor])).rows[0]?.clearance ?? null)
     },
   }
 }

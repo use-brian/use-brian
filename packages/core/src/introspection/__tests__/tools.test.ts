@@ -37,6 +37,10 @@ const USER_ID = 'user-1'
 
 const ctx: ToolContext = {
   userId: USER_ID,
+  workspaceActorUserId: USER_ID,
+  executionContext: { identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: USER_ID } },
+    security: { access: { userId: USER_ID, workspaceId: WORKSPACE_ID } }, surface: {} } as ToolContext['executionContext'],
+  scopeAccumulator: {} as ToolContext['scopeAccumulator'],
   assistantId: ASSISTANT_ID,
   sessionId: 'sess-1',
   appId: 'Use Brian',
@@ -99,6 +103,7 @@ function toolNamed(tools: Tool[], name: string): Tool {
 const APPROVAL: IntrospectionPendingApproval = {
   id: 'aaaaaaaa-1111-4111-8111-111111111111',
   kind: 'tool_invocation',
+  blockingSessionId: 'sess-1',
   toolName: 'gmailSendMessage',
   createdAt: new Date('2026-07-01T10:00:00.000Z'),
   expiresAt: new Date('2026-07-02T10:00:00.000Z'),
@@ -121,8 +126,6 @@ const JOB: IntrospectionScheduledJob = {
 const RUN: IntrospectionWorkerRun = {
   id: 'cccccccc-3333-4333-8333-333333333333',
   status: 'completed',
-  description: 'Instagram growth tactics 1984',
-  prompt: 'research instagram growth tactics',
   sessionId: 'dddddddd-4444-4444-8444-444444444444',
   createdAt: new Date('2026-07-07T08:00:00.000Z'),
   updatedAt: new Date('2026-07-07T08:05:00.000Z'),
@@ -329,11 +332,36 @@ describe('[COMP:engine/introspection-tools] listScheduledJobs', () => {
 // ── listResearchRuns ─────────────────────────────────────────────────
 
 describe('[COMP:engine/introspection-tools] listResearchRuns', () => {
+  it('reads only room approvals and sends the exact shared destination to schedule search', async () => {
+    const execution = ctx.executionContext!
+    const room = { ...ctx, executionContext: { ...execution, lifecycle: { ...execution.lifecycle, sessionId: 'sess-1' },
+      security: { ...execution.security, access: { ...execution.security.access, sharedAudience: true } } } }
+    const deps = makeDeps({ approvals: [APPROVAL, { ...APPROVAL, id: 'other-room', blockingSessionId: 'sess-2' }] })
+    const tools = createIntrospectionTools(deps)
+    const approvals = await toolNamed(tools, 'listPendingApprovals').execute({}, room)
+    expect(approvals.data).toContain(APPROVAL.id.slice(0, 8))
+    expect(approvals.data).not.toContain('other-ro')
+    await toolNamed(tools, 'listScheduledJobs').execute({}, room)
+    expect(deps.scheduledJobs.search).toHaveBeenCalledWith(expect.objectContaining({ delivery: { channelType: 'web', channelId: 'chan-1' } }))
+  })
+  it('requires an attended member for session and worker discovery', async () => {
+    const deps = makeDeps()
+    const tools = createIntrospectionTools(deps)
+    for (const name of ['listPendingApprovals', 'listScheduledJobs', 'listWorkspaceSessions', 'readSessionTranscript', 'listResearchRuns']) {
+      const result = await toolNamed(tools, name).execute({}, { ...ctx, workspaceActorUserId: undefined })
+      expect(result.isError).toBe(true)
+    }
+    expect(deps.pendingApprovals.listPendingForWorkspace).not.toHaveBeenCalled()
+    expect(deps.scheduledJobs.search).not.toHaveBeenCalled()
+    expect(deps.sessionHistory.listSessionsForWorkspaceSystem).not.toHaveBeenCalled()
+    expect(deps.sessionHistory.getSessionTranscriptForWorkspaceSystem).not.toHaveBeenCalled()
+    expect(deps.workerRuns.listRecentForWorkspace).not.toHaveBeenCalled()
+  })
   it('scopes the read to the ToolContext workspaceId with a clamped limit', async () => {
     const deps = makeDeps({ runs: [RUN] })
     const tool = toolNamed(createIntrospectionTools(deps), 'listResearchRuns')
     await tool.execute({}, ctx)
-    expect(deps.workerRuns.listRecentForWorkspace).toHaveBeenCalledWith(WORKSPACE_ID, 20)
+    expect(deps.workerRuns.listRecentForWorkspace).toHaveBeenCalledWith(WORKSPACE_ID, 20, expect.objectContaining({ execution: ctx.executionContext }))
   })
 
   it('passes an explicit limit and clamps an over-cap value to 50', async () => {
@@ -345,7 +373,7 @@ describe('[COMP:engine/introspection-tools] listResearchRuns', () => {
     expect(deps.workerRuns.listRecentForWorkspace.mock.calls[1][1]).toBe(50)
   })
 
-  it('renders a terminal run with a real finish time + session origin + gist', async () => {
+  it('renders a terminal run with a real finish time and session origin', async () => {
     const deps = makeDeps({ runs: [RUN] })
     const tool = toolNamed(createIntrospectionTools(deps), 'listResearchRuns')
     const text = String((await tool.execute({}, ctx)).data)
@@ -354,17 +382,14 @@ describe('[COMP:engine/introspection-tools] listResearchRuns', () => {
     expect(text).toContain('started 2026-07-07T08:00:00.000Z')
     expect(text).toContain('finished 2026-07-07T08:05:00.000Z')
     expect(text).toContain('session dddddddd')
-    expect(text).toContain('Instagram growth tactics 1984')
   })
 
-  it('shows (running) for a running row and falls back to the prompt when description is empty', async () => {
+  it('shows (running) for a running row', async () => {
     const deps = makeDeps({
       runs: [
         {
           ...RUN,
           status: 'running',
-          description: '   ',
-          prompt: 'research instagram growth tactics',
         },
       ],
     })
@@ -372,8 +397,6 @@ describe('[COMP:engine/introspection-tools] listResearchRuns', () => {
     const text = String((await tool.execute({}, ctx)).data)
     expect(text).toContain('running')
     expect(text).toContain('finished (running)')
-    // Description was whitespace-only → gist falls back to the seed prompt.
-    expect(text).toContain('research instagram growth tactics')
   })
 
   it('reports a friendly message when there are no research runs', async () => {
@@ -392,7 +415,7 @@ describe('[COMP:engine/introspection-tools] listWorkspaceSessions', () => {
     await tool.execute({}, ctx)
     expect(deps.sessionHistory.listSessionsForWorkspaceSystem).toHaveBeenCalledWith(
       WORKSPACE_ID,
-      { limit: 20, channelType: undefined },
+      { limit: 20, channelType: undefined, authority: expect.anything() },
     )
   })
 
@@ -402,7 +425,7 @@ describe('[COMP:engine/introspection-tools] listWorkspaceSessions', () => {
     await tool.execute({ limit: 999, channelType: 'telegram' }, ctx)
     expect(deps.sessionHistory.listSessionsForWorkspaceSystem).toHaveBeenCalledWith(
       WORKSPACE_ID,
-      { limit: 50, channelType: 'telegram' },
+      { limit: 50, channelType: 'telegram', authority: expect.anything() },
     )
   })
 
@@ -422,7 +445,7 @@ describe('[COMP:engine/introspection-tools] listWorkspaceSessions', () => {
   it('reports a plain empty message with no filter', async () => {
     const deps = makeDeps()
     const tool = toolNamed(createIntrospectionTools(deps), 'listWorkspaceSessions')
-    expect(String((await tool.execute({}, ctx)).data)).toMatch(/No sessions in this workspace/i)
+    expect(String((await tool.execute({}, ctx)).data)).toMatch(/No sessions are visible here/i)
   })
 
   it('names the filtered channel in the empty message', async () => {
@@ -443,7 +466,7 @@ describe('[COMP:engine/introspection-tools] readSessionTranscript', () => {
     expect(deps.sessionHistory.getSessionTranscriptForWorkspaceSystem).toHaveBeenCalledWith(
       SESSION_ID,
       WORKSPACE_ID,
-      { limit: 30 },
+      { limit: 30, authority: expect.anything() },
     )
   })
 
@@ -453,7 +476,7 @@ describe('[COMP:engine/introspection-tools] readSessionTranscript', () => {
     await tool.execute({ sessionId: SESSION_ID, limit: 999 }, ctx)
     expect(
       deps.sessionHistory.getSessionTranscriptForWorkspaceSystem.mock.calls[0][2],
-    ).toEqual({ limit: 100 })
+    ).toMatchObject({ limit: 100 })
   })
 
   it('renders role + gist and collapses tool blocks to one-line markers', async () => {
@@ -493,7 +516,7 @@ describe('[COMP:engine/introspection-tools] readSessionTranscript', () => {
     expect(resB.isError).toBe(true)
     // Byte-identical message — the property that makes this not an oracle.
     expect(String(resA.data)).toBe(String(resB.data))
-    expect(String(resA.data)).toMatch(/not exist|another workspace|personal assistant/i)
+    expect(String(resA.data)).toMatch(/No session with that id is readable here/i)
   })
 
   it('reports a distinct friendly message for an in-scope session with no messages', async () => {

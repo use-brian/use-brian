@@ -79,7 +79,8 @@ export function telegramLinkingRoutes(options: TelegramLinkingRouteOptions): Rou
 
     try {
       // Check if this assistant already has an official bot link (fast path)
-      const telegramLink = await linkedAccountStore.findByAssistant(assistantId, 'telegram')
+      const links = await linkedAccountStore.listForUser(userId)
+      const telegramLink = links.find(link => link.assistantId === assistantId && link.provider === 'telegram')
       if (telegramLink) {
         res.json({ status: 'linked', linkedAccount: telegramLink })
         return

@@ -230,9 +230,9 @@ async function loadProfiles(
       actingUserId,
       `SELECT id AS "assistantId", capture_profile_id AS "profileId"
          FROM assistants
-        WHERE workspace_id = $1 AND capture_profile_id IS NOT NULL
+        WHERE workspace_id = $1 AND capture_profile_id IS NOT NULL AND public.assistant_visible_to_member($2,id)
         ORDER BY created_at, id`,
-      [workspaceId],
+      [workspaceId, actingUserId],
     ),
   ])
 
@@ -455,7 +455,7 @@ export function createProgrammaticCaptureStore(): ProgrammaticCaptureStore {
         input,
         `UPDATE assistants a
             SET capture_profile_id = $3, updated_at = now()
-          WHERE a.id = $1 AND a.workspace_id = $2
+          WHERE a.id = $1 AND a.workspace_id = $2 AND public.assistant_visible_to_member($4,a.id)
             AND (
               $3::uuid IS NULL
               OR EXISTS (
@@ -464,7 +464,7 @@ export function createProgrammaticCaptureStore(): ProgrammaticCaptureStore {
               )
             )
           RETURNING a.id`,
-        [input.assistantId, input.workspaceId, input.profileId],
+        [input.assistantId, input.workspaceId, input.profileId, input.actingUserId],
       )
       return result.rows.length > 0
     },

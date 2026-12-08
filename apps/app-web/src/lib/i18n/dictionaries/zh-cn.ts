@@ -12452,7 +12452,7 @@ export const zhCN: Dictionary = {
     },
     assistants: {
       newCta: "添加助理",
-      empty: "这个工作空间还没有助理。",
+      empty: "此工作区没有你可以使用的助理。",
       createTitle: "创建助理",
       createPlaceholder: "助理名称",
       createMissionPlaceholder: "使命(选填):这个助理负责的成果",
@@ -12462,7 +12462,7 @@ export const zhCN: Dictionary = {
       departmentGroupsHint: "展开分组，查看放置于该部门的助理。",
       placementLabel: "放置位置",
       placementWorkspace: "整个工作区",
-      placementWorkspaceHint: "此工作区的所有成员都可以看见及使用此助理。",
+      placementWorkspaceHint: "具备所需工作区权限的成员可以使用此助理。",
       placementDepartmentHint: "只有此部门的现有成员可以看见及使用此助理。你可以选择自己拥有的部门。",
       placementLoadError: "无法加载部门。点击重试。",
       placementUnavailable: "此部门已无法使用。请选择其他位置。",

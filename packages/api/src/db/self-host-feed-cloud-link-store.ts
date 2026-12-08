@@ -82,8 +82,9 @@ export interface SelfHostFeedCloudLinkStore {
     verificationUrl: string
     expiresAt: Date
     createdBy: string
-  }): Promise<FeedCloudLink>
+  }): Promise<FeedCloudLink | null>
   markLinked(input: {
+    installationId: string
     workspaceId: string
     accessToken: string
     hostedLinkId: string
@@ -94,14 +95,14 @@ export interface SelfHostFeedCloudLinkStore {
     hostedPlan: string
     entitlements: Record<string, boolean>
   }): Promise<void>
-  markPlanRequired(workspaceId: string, plan?: string): Promise<void>
-  markError(workspaceId: string, error: string): Promise<void>
+  markPlanRequired(workspaceId: string, plan?: string, installationId?: string): Promise<void>
+  markError(workspaceId: string, error: string, installationId: string): Promise<void>
   touchEntitlement(input: {
     workspaceId: string
     plan: string
     entitlements: Record<string, boolean>
   }): Promise<void>
-  remove(workspaceId: string): Promise<void>
+  remove(workspaceId: string, installationId: string): Promise<void>
 }
 
 export function createSelfHostFeedCloudLinkStore(
@@ -151,7 +152,8 @@ export function createSelfHostFeedCloudLinkStore(
            local_origin, status,
            device_code, user_code, verification_url, credential_blob,
            expires_at, created_by, last_error
-         ) VALUES ($1,$2,$3,$4,$5,'pending',$6,$7,$8,$9,$10,$11,NULL)
+         ) SELECT $1,$2,$3,$4,$5,'pending',$6,$7,$8,$9,$10,$11,NULL
+           WHERE public.assistant_visible_to_member($11, $2)
          ON CONFLICT (workspace_id) DO UPDATE SET
            assistant_id=EXCLUDED.assistant_id,
            installation_id=EXCLUDED.installation_id,
@@ -173,6 +175,7 @@ export function createSelfHostFeedCloudLinkStore(
            last_checked_at=NULL,
            last_error=NULL,
            updated_at=now()
+         WHERE public.assistant_visible_to_member($11, self_host_feed_cloud_links.assistant_id)
          RETURNING ${LINK_COLUMNS}`,
         [
           input.workspaceId,
@@ -188,7 +191,7 @@ export function createSelfHostFeedCloudLinkStore(
           input.createdBy,
         ],
       )
-      return publicLink(result.rows[0])
+      return result.rows[0] ? publicLink(result.rows[0]) : null
     },
 
     async markLinked(input) {
@@ -204,7 +207,7 @@ export function createSelfHostFeedCloudLinkStore(
            hosted_assistant_name=$7, hosted_plan=$8, entitlements=$9,
            expires_at=NULL, last_checked_at=now(), last_error=NULL,
            updated_at=now()
-         WHERE workspace_id=$1`,
+         WHERE workspace_id=$1 AND installation_id=$10`,
         [
           input.workspaceId,
           encrypted,
@@ -215,26 +218,27 @@ export function createSelfHostFeedCloudLinkStore(
           input.hostedAssistantName,
           input.hostedPlan,
           JSON.stringify(input.entitlements),
+          input.installationId,
         ],
       )
     },
 
-    async markPlanRequired(workspaceId, plan) {
+    async markPlanRequired(workspaceId, plan, installationId) {
       await query(
         `UPDATE self_host_feed_cloud_links SET status='plan_required',
            hosted_plan=COALESCE($2, hosted_plan), last_checked_at=now(),
            last_error='A paid hosted plan is required.', updated_at=now()
-         WHERE workspace_id=$1`,
-        [workspaceId, plan ?? null],
+         WHERE workspace_id=$1 AND ($3::uuid IS NULL OR installation_id=$3)`,
+        [workspaceId, plan ?? null, installationId ?? null],
       )
     },
 
-    async markError(workspaceId, error) {
+    async markError(workspaceId, error, installationId) {
       await query(
         `UPDATE self_host_feed_cloud_links SET status='error',
            last_checked_at=now(), last_error=$2, updated_at=now()
-         WHERE workspace_id=$1`,
-        [workspaceId, error.slice(0, 500)],
+         WHERE workspace_id=$1 AND installation_id=$3`,
+        [workspaceId, error.slice(0, 500), installationId],
       )
     },
 
@@ -248,8 +252,8 @@ export function createSelfHostFeedCloudLinkStore(
       )
     },
 
-    async remove(workspaceId) {
-      await query('DELETE FROM self_host_feed_cloud_links WHERE workspace_id=$1', [workspaceId])
+    async remove(workspaceId, installationId) {
+      await query('DELETE FROM self_host_feed_cloud_links WHERE workspace_id=$1 AND installation_id=$2', [workspaceId, installationId])
     },
   }
 }

@@ -4,6 +4,7 @@ import { afterAll, describe, expect, it } from 'vitest'
 import { getPool, getAppPool, queryWithRLS } from '../client.js'
 import { resolveAssistantAccess, listAccessibleAssistants } from '../users.js'
 import { loadDepartmentSnapshot } from '../../context-scope/department-resolver.js'
+import { createSelfHostFeedCloudLinkStore } from '../self-host-feed-cloud-link-store.js'
 import { createDepartmentStore } from '../department-store.js'
 
 const enabled = Boolean(process.env.BRIAN_ASSURANCE_FIXTURE && process.env.DATABASE_URL_APP)
@@ -30,6 +31,49 @@ async function fixture() {
 }
 
 suite('[COMP:api/assistant-placement] Department assistant audience', () => {
+  it('[COMP:api/self-host-feed-cloud-link] scopes binding replacements and in-flight changes to the approved installation', async () => {
+    const { workspace, departmentOwner: user } = await fixture()
+    const assistants = (await q("INSERT INTO assistants(name,workspace_id,clearance,kind,app_type) VALUES('Voice A',$1,'public','app','distribution'),('Voice B',$1,'public','app','distribution') RETURNING id", [workspace])).rows
+    const store = createSelfHostFeedCloudLinkStore(Buffer.alloc(32, 1))
+    const pending = (assistantId: string) => ({workspaceId:workspace, assistantId, installationId:randomUUID(), cloudBaseUrl:'https://cloud.example',
+      localOrigin:'https://local.example', deviceCode:randomUUID(), deviceSecret:randomUUID(), userCode:'fixture', verificationUrl:'https://cloud.example/verify',
+      expiresAt:new Date(Date.now()+60_000), createdBy:user})
+    const first = pending(assistants[0].id), second = pending(assistants[1].id)
+    expect(await store.savePending(first)).toMatchObject({installationId:first.installationId})
+    await q("UPDATE assistants SET blocked_user_ids=ARRAY[$1]::uuid[] WHERE id=$2", [user, first.assistantId])
+    expect(await store.savePending(second)).toBeNull()
+    expect(await store.savePending(first)).toBeNull()
+    await q("UPDATE assistants SET blocked_user_ids='{}' WHERE id=$1", [first.assistantId])
+    expect(await store.savePending(second)).toMatchObject({installationId:second.installationId})
+    const token = {workspaceId:workspace, installationId:first.installationId, accessToken:'fixture', hostedLinkId:randomUUID(),
+      hostedWorkspaceId:randomUUID(),hostedWorkspaceName:'Example workspace',hostedAssistantId:randomUUID(),hostedAssistantName:'Example voice',hostedPlan:'paid',entitlements:{}}
+    await store.markLinked(token)
+    await store.remove(workspace, first.installationId)
+    expect(await store.get(workspace)).toMatchObject({installationId:second.installationId,status:'pending'})
+    await store.markLinked({...token, installationId:second.installationId})
+    expect(await store.get(workspace)).toMatchObject({status:'linked'})
+  })
+
+  it('uses the current member clearance and blocks for raw assistant and channel binding reads and writes', async () => {
+    const f = await fixture()
+    await q("UPDATE workspace_members SET clearance='internal' WHERE workspace_id=$1 AND user_id=$2", [f.workspace, f.reader])
+    await q("UPDATE assistants SET clearance='confidential' WHERE id=$1", [f.shared])
+    await q("INSERT INTO assistant_members(assistant_id,user_id,role) VALUES($1,$2,'owner')", [f.shared, f.reader])
+    const channel = (await q("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'telegram','Example channel') RETURNING id", [f.workspace])).rows[0].id
+    await q("INSERT INTO channel_assistants(channel_id,assistant_id) VALUES($1,$2)", [channel,f.shared])
+    const visible = (actor: string) => queryWithRLS(actor, 'SELECT ca.assistant_id FROM channel_assistants ca JOIN assistants a ON a.id=ca.assistant_id WHERE ca.channel_id=$1', [channel])
+    expect((await visible(f.reader)).rows).toEqual([])
+    expect((await queryWithRLS(f.reader,'SELECT assistant_id FROM channel_assistants WHERE channel_id=$1',[channel])).rows).toEqual([])
+    expect((await queryWithRLS(f.reader,'SELECT id FROM assistants WHERE id=$1',[f.shared])).rows).toEqual([])
+    expect((await queryWithRLS(f.reader,'DELETE FROM channel_assistants WHERE channel_id=$1 RETURNING id',[channel])).rows).toEqual([])
+    await expect(queryWithRLS(f.reader, "INSERT INTO channel_assistants(channel_id,assistant_id,external_surface_id) VALUES($1,$2,'example')", [channel,f.shared])).rejects.toThrow(/row-level security/)
+    expect((await visible(f.owner)).rows).toEqual([{assistant_id:f.shared}])
+    await q("UPDATE workspace_members SET clearance='confidential' WHERE workspace_id=$1 AND user_id=$2", [f.workspace, f.reader])
+    expect((await visible(f.reader)).rows).toEqual([{assistant_id:f.shared}])
+    await q("UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1", [f.shared,f.reader])
+    expect((await visible(f.reader)).rows).toEqual([])
+  })
+
   it('admits members but hides from outsiders and workspace owners even with direct grants', async () => {
     const f = await fixture()
     await q("INSERT INTO assistant_members(assistant_id,user_id,role) VALUES($1,$2,'owner')", [f.assistant, f.owner])

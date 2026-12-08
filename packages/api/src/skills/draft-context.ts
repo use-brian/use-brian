@@ -16,6 +16,7 @@
  */
 
 import { queryWithRLS } from '../db/client.js'
+import { MEMBER_SKILL_SCOPE } from '../db/member-skill-scope.js'
 import type { SkillDraftContext } from './draft-generator.js'
 
 const MEMORY_LIMIT = 40
@@ -47,7 +48,7 @@ export async function getSkillDraftContext(
     queryWithRLS<{ name: string; when_to_use: string | null }>(
       userId,
       `SELECT name, when_to_use FROM workspace_skills
-       WHERE workspace_id = $1 AND valid_to IS NULL AND state <> 'archived'
+       WHERE workspace_id = $1 AND valid_to IS NULL AND state <> 'archived' AND ${MEMBER_SKILL_SCOPE}
        ORDER BY created_at DESC
        LIMIT ${SKILL_LIMIT}`,
       [workspaceId],

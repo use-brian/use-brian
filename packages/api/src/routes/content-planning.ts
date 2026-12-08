@@ -134,7 +134,7 @@ export function contentPlanningRoutes(
         res.status(403).json({ error: 'Not a member of this workspace.' })
         return
       }
-      res.json({ profiles: [] })
+      res.json({ purpose: 'member-assistant-profiles', profiles: [] })
     },
   )
 

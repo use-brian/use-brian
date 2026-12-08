@@ -39,9 +39,9 @@ export async function lockFeedAccess(client: pg.PoolClient, actor: FeedActor, wr
   await lockFeedDraftWorkspace(client,actor,write)
   const row = (await client.query<FeedScope>(
     `SELECT a.workspace_id AS "workspaceId", a.clearance, a.compartments FROM sessions s JOIN assistants a ON a.id=s.assistant_id
-     WHERE s.id=$1 AND a.id=$2 AND ${sessionKindSql.anchored('s', 'feed_draft')}
+     WHERE s.id=$1 AND a.id=$2 AND public.assistant_visible_to_member($3, a.id) AND ${sessionKindSql.anchored('s', 'feed_draft')}
        AND s.workspace_id=a.workspace_id AND a.kind='app' AND a.app_type='distribution' FOR UPDATE OF s`,
-    [actor.sessionId, actor.assistantId],
+    [actor.sessionId, actor.assistantId, actor.userId],
   )).rows[0]
   if (!row) throw new FeedCollaborationError(404, 'draft_not_found')
   const member = (await client.query<Pick<FeedScope, 'role' | 'canDraft' | 'memberClearance' | 'memberCompartments'>>(

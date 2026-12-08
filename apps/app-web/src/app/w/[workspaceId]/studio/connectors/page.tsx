@@ -1,6 +1,7 @@
 "use client";
 
 
+import { usePrimaryAssistant } from "@/contexts/primary-assistant";
 import { AttendedSourceSetup } from "@/components/connectors/attended-source-setup";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
@@ -1171,7 +1172,7 @@ function ConnectorsList() {
   // probe response, so the pill reflects a real MCP handshake.
   const [probeState, setProbeState] = useState<Record<string, { status: "testing" | "ok" | "fail"; toolCount?: number; error?: string }>>({});
 
-  const [activeAssistantId, setActiveAssistantId] = useState<string | null>(null);
+  const { assistantId: activeAssistantId } = usePrimaryAssistant();
   const [showBrowse, setShowBrowse] = useState(false);
 
   // Workspace exposure — connectorInstanceId → grantId for the active
@@ -1378,43 +1379,7 @@ function ConnectorsList() {
   // `fetchConnectors` is the post-mutation re-sync every handler below calls:
   // a forced revalidation of that same key (the rows on screen stay up while
   // it runs), plus the active-assistant read the link at the bottom needs.
-  const fetchConnectors = useCallback(() => {
-    const done = refreshConnectors();
-
-    // Read active assistant from localStorage (same key as app-sidebar)
-    try {
-      const saved = localStorage.getItem("active-assistant-id");
-      if (saved) setActiveAssistantId(saved);
-    } catch {}
-    // Fallback: fetch first assistant if localStorage is empty
-    if (!localStorage.getItem("active-assistant-id")) {
-      authFetch(`${API_URL}/api/assistants`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data: { assistants?: Array<{ id: string }> } | null) => {
-          if (data?.assistants?.[0]) setActiveAssistantId(data.assistants[0].id);
-        })
-        .catch(() => {});
-    }
-    return done;
-  }, [refreshConnectors]);
-
-  // The active-assistant read runs once per workspace; the list load is the
-  // cache hook's job, so this no longer refetches on mount.
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem("active-assistant-id");
-      if (saved) {
-        setActiveAssistantId(saved);
-        return;
-      }
-    } catch {}
-    authFetch(`${API_URL}/api/assistants`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((data: { assistants?: Array<{ id: string }> } | null) => {
-        if (data?.assistants?.[0]) setActiveAssistantId(data.assistants[0].id);
-      })
-      .catch(() => {});
-  }, [workspaceId]);
+  const fetchConnectors = refreshConnectors;
 
   useEffect(() => {
     // Reset stuck "Connecting..." state when page regains visibility

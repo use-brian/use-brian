@@ -1,5 +1,6 @@
 "use client";
 
+import type { StudioAssistantSummary } from "@/lib/api/studio";
 import Link from "next/link";
 import { lazy, Suspense, useState } from "react";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -11,16 +12,16 @@ const CreateAssistant = lazy(async () => ({
   default: (await import("@/app/w/[workspaceId]/studio/assistants/create-assistant-modal")).CreateAssistantModal,
 }));
 
-/** Shown only after Chat has confirmed that no assistant is eligible. */
+/** Used after a successful directory or chat roster read finds no eligible assistant. */
 export function EmptyChatAssistants({ workspaceId, sharedChat = false, onCreated }: {
   workspaceId: string;
   sharedChat?: boolean;
-  onCreated: () => void;
+  onCreated: (assistant: StudioAssistantSummary) => void;
 }) {
   const t = useT();
   const workspace = useWorkspaceContext();
   const [creating, setCreating] = useState(false);
-  if (workspace.workspaceId !== workspaceId) return null;
+  if (workspace.workspaceId !== workspaceId || workspace.membershipConfirmed === false) return null;
   const canCreate = workspace.role === "owner" || workspace.role === "admin";
 
   return (
@@ -36,7 +37,7 @@ export function EmptyChatAssistants({ workspaceId, sharedChat = false, onCreated
                 initialClearance={workspace.clearance === "public" ? "public" : "internal"}
                 workspacePlacementOnly={sharedChat}
                 onClose={() => setCreating(false)}
-                onCreated={() => { setCreating(false); onCreated(); }} />
+                onCreated={assistant => { setCreating(false); onCreated(assistant); }} />
             </Suspense>
           )}
         </>

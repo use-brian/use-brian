@@ -423,7 +423,10 @@ export function createDbLinkedAccountStore(): LinkedAccountStore {
         actingUserId,
         `SELECT ${COMPOSITE_COLS}
          ${FROM_JOIN}
+           AND public.assistant_visible_to_member($1, cr.assistant_id)
+         WHERE li.user_id = $1
          ORDER BY li.linked_at ASC`,
+        [actingUserId],
       )
       return result.rows
     },

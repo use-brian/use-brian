@@ -41,7 +41,7 @@ async function resolve(context: ExternalServiceContext, token: string, signal: A
     return next?.revision === context.revision && next.authorizationId === context.authorizationId ? next : null
   }
   const row = (await getPool().query<{ id: string }>(`SELECT id FROM assistants WHERE workspace_id=$1 AND kind='primary'
-    AND assistant_placement_visible($2,id) ORDER BY id LIMIT 1`, [context.workspaceId, context.userId])).rows[0]
+    AND assistant_visible_to_member($2,id) ORDER BY id LIMIT 1`, [context.workspaceId, context.userId])).rows[0]
   const assistant = row && await findAssistantById(row.id)
   if (!assistant || assistant.workspaceId !== context.workspaceId) throw new ApplicationPlatformError('access_unavailable', 'The canonical workspace context is unavailable.')
   const execution = (await resolveExecutionContextSystem({ workspaceId: context.workspaceId, userId: context.userId, assistant, memberMode: 'member',

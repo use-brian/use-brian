@@ -69,7 +69,7 @@ beforeEach(() => {
   api.getProject.mockResolvedValue(PROJECT);
   api.authFetch
     .mockResolvedValueOnce(new Response(JSON.stringify({ members: [{ userId: "user-1", userName: "Ari" }] })))
-    .mockResolvedValueOnce(new Response(JSON.stringify({ assistants: [{ id: "assistant-1", name: "Brian" }] })));
+    .mockResolvedValueOnce(new Response(JSON.stringify({ purpose: "directory", assistants: [{ id: "assistant-1", name: "Brian" }] })));
 });
 
 afterEach(() => {

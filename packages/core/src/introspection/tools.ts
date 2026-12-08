@@ -13,12 +13,9 @@
  * All are `isReadOnly: true` + `isConcurrencySafe: true`. Workspace scope
  * comes from `ToolContext.workspaceId`, never from model input; the `limit`
  * param defaults to 20 and is capped at 50 so a large result can't blow the
- * model's context budget. The session-history pair (§6-a) is workspace-
- * bounded via the `assistants.workspace_id` join, so other members' PERSONAL
- * assistants are never visible; `readSessionTranscript` verifies the session
- * belongs to a workspace assistant before returning anything and renders an
- * identical not-found message whether the id is unknown or out of scope (no
- * existence oracle).
+ * model's context budget. Conversation and research reads require the current
+ * member, a visible assistant and a readable conversation. Shared-room
+ * requests stay in that room. Unknown and inaccessible transcripts resolve alike.
  *
  * EXPOSURE: this family is registered as an on-demand `mcp_search` local
  * source (serverName `'introspection'`), NEVER direct-injected — the
@@ -32,7 +29,7 @@
  */
 
 import { z } from 'zod'
-import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { uuidId } from '@use-brian/agent-runtime/tools/schema-tolerance.js'
 import type { StructuredSchedule } from '../scheduling/schedule.js'
 import type {
@@ -50,6 +47,17 @@ import type {
  */
 const INTROSPECTION_NO_WORKSPACE =
   'Introspection tools are workspace-scoped and this chat is not bound to a workspace, so there is no apparatus to inspect here. This is not a permission or setup failure, and retrying will not help — tell the user to run this from a workspace chat.'
+
+function attendedScope(context: ToolContext) {
+  const execution = context.executionContext
+  const actor = context.workspaceActorUserId
+  if (!actor || context.systemRead || context.programmaticPrincipal || !execution || !context.scopeAccumulator
+      || execution.identity.kind !== 'attended' || execution.identity.principal.kind !== 'workspace_member'
+      || execution.identity.principal.userId !== actor || execution.security.access.userId !== actor
+      || execution.security.access.workspaceId !== context.workspaceId || execution.surface.systemRead || execution.security.access.systemRead) return null
+  return { execution, accumulator: context.scopeAccumulator }
+}
+const attendedOnly = { data: 'A verified workspace member is required for this read.', isError: true }
 
 /** Default row cap. */
 const DEFAULT_LIMIT = 20
@@ -89,9 +97,7 @@ function clampTranscriptLimit(limit: number | undefined): number {
  * session" from "that session is another workspace's".
  */
 const SESSION_NOT_FOUND =
-  'No session with that id is readable in this workspace. It may not exist, ' +
-  'or it may belong to another workspace or a teammate\'s personal assistant ' +
-  '(which are not visible here). Use listWorkspaceSessions to find a session id.'
+  'No session with that id is readable here. Use listWorkspaceSessions to find an available session.'
 
 /**
  * Build the introspection tools over the injected ports. Returns a `Tool[]`
@@ -108,7 +114,7 @@ export function createIntrospectionTools(deps: IntrospectionDeps): Tool[] {
       'the user acts on it in the Approvals panel — you cannot approve or ' +
       'reject anything yourself. Use this to answer "what is waiting on me?" ' +
       'or to check whether an action you proposed is still blocked. Returns ' +
-      'each pending row: id, kind, the tool it will run (when it has one), ' +
+      'only approvals from the current room in a shared chat. Each row includes id, kind, the tool it will run, ' +
       'when it was created, when it expires, and a short gist.',
     inputSchema: z.object({ limit: limitField }),
     isReadOnly: true,
@@ -117,12 +123,14 @@ export function createIntrospectionTools(deps: IntrospectionDeps): Tool[] {
       if (!context.workspaceId) {
         return { data: INTROSPECTION_NO_WORKSPACE, isError: true }
       }
+      const authority = attendedScope(context)
+      if (!authority) return attendedOnly
       const limit = clampLimit(input.limit)
       // The store method is RLS-gated on the caller's userId + returns the
       // whole pending set newest-first; we cap client-side for context safety.
       const rows = (
-        await deps.pendingApprovals.listPendingForWorkspace(context.userId, context.workspaceId)
-      ).slice(0, limit)
+        await deps.pendingApprovals.listPendingForWorkspace(authority.execution.security.access.userId, context.workspaceId)
+      ).filter(row => !authority.execution.security.access.sharedAudience || Boolean(row.blockingSessionId && row.blockingSessionId === authority.execution.lifecycle.sessionId)).slice(0, limit)
       if (rows.length === 0) {
         return { data: 'No approvals are pending in this workspace.' }
       }
@@ -136,7 +144,8 @@ export function createIntrospectionTools(deps: IntrospectionDeps): Tool[] {
       'List this workspace\'s scheduled jobs — reminders and workflow ' +
       'schedule triggers (read-only). Answers "what will you do, and when?" ' +
       'and "is that recurring job still running?". Scope is your own ' +
-      'reminders plus every workflow trigger in the workspace (a teammate\'s ' +
+      'reminders plus accessible workflow triggers. In a shared room, only ' +
+      'schedules delivered there are available (a teammate\'s ' +
       'private reminder stays private). Returns each job: id, its gist, a ' +
       'schedule summary, next / last run time, last status, and whether it ' +
       'is enabled.',
@@ -147,11 +156,14 @@ export function createIntrospectionTools(deps: IntrospectionDeps): Tool[] {
       if (!context.workspaceId) {
         return { data: INTROSPECTION_NO_WORKSPACE, isError: true }
       }
+      const authority = attendedScope(context)
+      if (!authority) return attendedOnly
       const limit = clampLimit(input.limit)
       const { jobs } = await deps.scheduledJobs.search({
         assistantId: context.assistantId,
-        userId: context.userId,
+        userId: authority.execution.security.access.userId,
         workspaceId: context.workspaceId,
+        ...(authority.execution.security.access.sharedAudience ? { delivery: { channelType: context.channelType, channelId: context.channelId } } : {}),
         limit,
       })
       if (jobs.length === 0) {
@@ -164,13 +176,7 @@ export function createIntrospectionTools(deps: IntrospectionDeps): Tool[] {
   const listResearchRuns = buildTool({
     name: 'listResearchRuns',
     description:
-      'List recent research fan-out workers in this workspace and their ' +
-      'status (read-only). Answers "what happened to that research job?" — ' +
-      'use it instead of guessing when a background research run was ' +
-      'spawned this session or a recent one. Returns each run: id, status ' +
-      '(running / completed / failed / stopped), its query gist, start and ' +
-      'finish time (a running row shows no finish), and the originating ' +
-      'session id.',
+      'List recent research runs from conversations the current member can read with assistants they can use. In a shared room, look up runs in that room. Return status, start and finish times and the originating session.',
     inputSchema: z.object({ limit: limitField }),
     isReadOnly: true,
     isConcurrencySafe: true,
@@ -178,10 +184,12 @@ export function createIntrospectionTools(deps: IntrospectionDeps): Tool[] {
       if (!context.workspaceId) {
         return { data: INTROSPECTION_NO_WORKSPACE, isError: true }
       }
+      const authority = attendedScope(context)
+      if (!authority) return attendedOnly
       const limit = clampLimit(input.limit)
-      const runs = await deps.workerRuns.listRecentForWorkspace(context.workspaceId, limit)
+      const runs = await deps.workerRuns.listRecentForWorkspace(context.workspaceId, limit, authority)
       if (runs.length === 0) {
-        return { data: 'No research runs recorded in this workspace.' }
+        return { data: 'No research runs are visible here.' }
       }
       return { data: runs.map(renderRun).join('\n') }
     },
@@ -190,15 +198,7 @@ export function createIntrospectionTools(deps: IntrospectionDeps): Tool[] {
   const listWorkspaceSessions = buildTool({
     name: 'listWorkspaceSessions',
     description:
-      'List recent conversation sessions of this workspace\'s assistants ' +
-      '(read-only). As the workspace primary you may read the workspace\'s ' +
-      'assistants\' transcripts across channels — use this to answer "what ' +
-      'have we been talking about?" or to find a session id for ' +
-      'readSessionTranscript. Scope is workspace-bounded: other members\' ' +
-      'PERSONAL assistants are never visible. Returns each session: id, the ' +
-      'owning assistant\'s name + id, channel type, status, when it started, ' +
-      'and last-activity time. Optional channelType filter (e.g. "telegram", ' +
-      '"web").',
+      'List recent conversations the current member can read with assistants they can use here. In a shared room, this lists only that room. Returns the session id, assistant name and id, channel, status and activity dates. Optionally filter by channelType. Use a returned id for readSessionTranscript.',
     inputSchema: z.object({
       limit: limitField,
       channelType: z
@@ -214,16 +214,18 @@ export function createIntrospectionTools(deps: IntrospectionDeps): Tool[] {
       if (!context.workspaceId) {
         return { data: INTROSPECTION_NO_WORKSPACE, isError: true }
       }
+      const authority = attendedScope(context)
+      if (!authority) return attendedOnly
       const limit = clampLimit(input.limit)
       const sessions = await deps.sessionHistory.listSessionsForWorkspaceSystem(
         context.workspaceId,
-        { limit, channelType: input.channelType },
+        { limit, channelType: input.channelType, authority },
       )
       if (sessions.length === 0) {
         return {
           data: input.channelType
-            ? `No ${input.channelType} sessions in this workspace.`
-            : 'No sessions in this workspace.',
+            ? `No ${input.channelType} sessions are visible here.`
+            : 'No sessions are visible here.',
         }
       }
       return { data: sessions.map(renderSession).join('\n') }
@@ -233,16 +235,7 @@ export function createIntrospectionTools(deps: IntrospectionDeps): Tool[] {
   const readSessionTranscript = buildTool({
     name: 'readSessionTranscript',
     description:
-      'Read the recent messages of ONE session by id (read-only). As the ' +
-      'workspace primary you may read the workspace\'s assistants\' ' +
-      'transcripts; the session must belong to a workspace assistant — a ' +
-      'teammate\'s personal-assistant session or another workspace\'s session ' +
-      'is reported as not found (no confirmation the id exists). Returns each ' +
-      'message as role + a short text gist; tool calls and their results show ' +
-      'as one-line markers, never full payloads. Get a sessionId from ' +
-      'listWorkspaceSessions first. Optional limit = how many of the most ' +
-      `recent messages to return (default ${DEFAULT_TRANSCRIPT_LIMIT}, capped ` +
-      `at ${MAX_TRANSCRIPT_LIMIT}).`,
+      'Read recent messages of a session returned by listWorkspaceSessions, within the current member and room permissions. Returns roles and short text summaries with markers for tool activity. The optional limit defaults to 30 messages and is capped at 100.',
     inputSchema: z.object({
       sessionId: uuidId('session'),
       limit: z
@@ -260,11 +253,13 @@ export function createIntrospectionTools(deps: IntrospectionDeps): Tool[] {
       if (!context.workspaceId) {
         return { data: INTROSPECTION_NO_WORKSPACE, isError: true }
       }
+      const authority = attendedScope(context)
+      if (!authority) return attendedOnly
       const limit = clampTranscriptLimit(input.limit)
       const messages = await deps.sessionHistory.getSessionTranscriptForWorkspaceSystem(
         input.sessionId,
         context.workspaceId,
-        { limit },
+        { limit, authority },
       )
       // A session outside the workspace (or a nonexistent id) returns null —
       // rendered with the SAME wording either way (no existence oracle).
@@ -337,9 +332,6 @@ function renderRun(r: IntrospectionWorkerRun): string {
     `finished ${terminal ? r.updatedAt.toISOString() : '(running)'}`,
     `session ${r.sessionId.slice(0, 8)}`,
   ]
-  // Prefer the task description; fall back to the seed prompt.
-  const gist = truncate(r.description?.trim() || r.prompt, 140)
-  if (gist) parts.push(`— ${gist}`)
   return parts.join(' · ')
 }
 

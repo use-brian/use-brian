@@ -26,11 +26,13 @@
  * [COMP:app-web/feed-surface-cache]
  */
 
+import { expireFeedMemberAuthority, feedMemberGeneration, feedMemberRemaining, feedMemberScope, feedWorkspaceLifecycle, type FeedMemberAuthority } from "@/lib/offline/feed-member-authority";
+import { OFFLINE_AUTHORITY_MS } from "@/lib/offline/surface-content-cache";
 import type { BrandRecord } from "@use-brian/shared/brand";
 import { fetchWorkspaceBrand } from "@/lib/api/brand";
 import {
   fetchFeedCloudLink,
-  fetchFeedDistributionAssistants,
+  fetchFeedAssistantDirectory,
   fetchFeedDraftSessions,
   fetchFeedIdeas,
   fetchFeedTeamProfiles,
@@ -68,7 +70,7 @@ import {
  * feed-web's `WorkspaceContextValue` minus `refresh`, which the provider
  * composes on top (a function does not belong in a cache row).
  */
-export type FeedWorkspaceRecord = {
+export type FeedWorkspaceRecord = FeedMemberAuthority & {
   workspaceId: string;
   name: string;
   role: "owner" | "admin" | "member";
@@ -129,7 +131,7 @@ async function loadWorkspaceIdentity(workspaceId: string): Promise<{
 
 /** The composed record's disk name (viewer-scoped by `feed-cache.ts`). */
 export function feedWorkspaceRecordPath(workspaceId: string): string {
-  return `record:feed-workspace:${workspaceId}`;
+  return `record:feed-workspace:${feedMemberScope(workspaceId)}`;
 }
 
 async function fetchFeedWorkspaceRecord(
@@ -137,22 +139,30 @@ async function fetchFeedWorkspaceRecord(
   key: string,
 ): Promise<FeedWorkspaceRecord> {
   const owner = feedOwner();
+  const scope = feedMemberScope(workspaceId);
+  const generation = feedMemberGeneration(workspaceId);
+  const path = feedWorkspaceRecordPath(workspaceId);
+  const startedAt = Date.now();
+  const current = () => scope === feedMemberScope(workspaceId) && generation === feedMemberGeneration(workspaceId);
   const capabilities = deploymentCapabilities();
-  let team: Awaited<ReturnType<typeof loadWorkspaceIdentity>>;
+  let identity: {team: Awaited<ReturnType<typeof loadWorkspaceIdentity>>} | {error: unknown};
   let profiles: FeedProfile[] | null;
-  let assistants: FeedWorkspaceRecord["assistants"] | null;
+  let directory: Awaited<ReturnType<typeof fetchFeedAssistantDirectory>> | null;
   let brand: BrandRecord | null;
   let cloudLink: FeedCloudLink;
   try {
-    [team, profiles, assistants, brand, cloudLink] = await Promise.all([
-      loadWorkspaceIdentity(workspaceId),
+    [identity, profiles, directory, brand, cloudLink] = await Promise.all([
+      loadWorkspaceIdentity(workspaceId).then(team => ({ team }), error => {
+        if (isAuthoritativeFeedDenial(error)) throw error;
+        return { error };
+      }),
       // Profiles failure != surface failure: connections are optional to
       // planning. But a failed or timed-out read is not "nothing connected":
       // null here keeps the last-known profiles below, so a slow API never
       // erases a real connection (docs/architecture/feed/twitter.md ->
       // "Return landing").
-      fetchFeedTeamProfiles(workspaceId).catch(error => isAuthoritativeFeedDenial(error) ? [] : null),
-      fetchFeedDistributionAssistants(workspaceId).catch(error => isAuthoritativeFeedDenial(error) ? [] : null),
+      fetchFeedTeamProfiles(workspaceId).catch(error => { if (isAuthoritativeFeedDenial(error)) throw error; return null; }),
+      fetchFeedAssistantDirectory(workspaceId).catch(error => { if (isAuthoritativeFeedDenial(error)) throw error; return null; }),
       // A brand read failing must never take down a composer, so this is the
       // same degrade as profiles: null, and every consumer renders its
       // pre-brand shape.
@@ -166,34 +176,49 @@ async function fetchFeedWorkspaceRecord(
           : Promise.resolve({ state: "disabled" as const }),
     ]);
   } catch (error) {
+    if (!current()) throw new SurfaceCacheEvictionError(new Error("Feed access changed"));
     if (isAuthoritativeFeedDenial(error)) {
       // "Not yours" evicts both tiers: the disk copy would otherwise paint a
       // workspace this viewer no longer has on the next cold load.
-      await deleteFeedCachedJson(feedWorkspaceRecordPath(workspaceId));
+      expireFeedMemberAuthority(workspaceId);
+      await deleteFeedCachedJson(path);
       throw new SurfaceCacheEvictionError(error);
     }
     throw error;
   }
-  const previous = profiles === null || assistants === null
-    ? readSurfaceCache<FeedWorkspaceRecord>(key).data ??
-      await readFeedCachedJson<FeedWorkspaceRecord>(feedWorkspaceRecordPath(workspaceId))
+  if ("error" in identity) throw identity.error;
+  const team = identity.team;
+  const cached = profiles === null || directory === null
+    ? readSurfaceCache<FeedWorkspaceRecord>(key).data ?? await readFeedCachedJson<FeedWorkspaceRecord>(path)
     : null;
-  if (assistants === null && !previous && !profiles?.length) throw new Error("Feed voices could not be loaded");
+  const previous = cached && feedMemberRemaining(cached) > 0 ? cached : null;
+  if (directory === null && !previous) throw new SurfaceCacheEvictionError(new Error("Feed voices could not be loaded"));
+  const permitted = directory ? new Set(directory.map(a => a.id)) : null;
+  const allowedProfiles = (profiles ?? previous?.profiles ?? []).filter(p => !permitted || permitted.has(p.assistantId));
+  const assistants = directory
+    ? directory.filter(a => a.kind === "app" && a.appType === "distribution").map(({ id, name }) => ({ id, name }))
+    : previous?.assistants ?? [];
   const record: FeedWorkspaceRecord = {
+    scope,
+    generation,
+    authorizedUntil: previous && (directory === null || profiles === null)
+      ? Math.min(previous.authorizedUntil, startedAt + OFFLINE_AUTHORITY_MS)
+      : startedAt + OFFLINE_AUTHORITY_MS,
     workspaceId,
     name: team.name,
     role: team.role,
     canDraft: team.canDraft,
     me: { id: team.myUserId },
-    profiles: profiles ?? previous?.profiles ?? [],
-    assistants: assistants ?? previous?.assistants ?? [],
+    profiles: allowedProfiles,
+    assistants,
     brand,
-    cloudLink,
+    cloudLink: cloudLink.assistantId && !assistants.some(a => a.id === cloudLink.assistantId) ? { state: "unlinked" } : cloudLink,
   };
   // The signed-in viewer changed while this was in flight (the multi-account
   // switcher): the record belongs to the previous account.
-  if (feedOwner() !== owner) throw new Error("Local identity changed");
-  await writeFeedCachedJson(feedWorkspaceRecordPath(workspaceId), record, assistants === null || profiles === null);
+  if (feedOwner() !== owner || !current()) throw new SurfaceCacheEvictionError(new Error("Feed access changed"));
+  await writeFeedCachedJson(path, record);
+  if (!current()) throw new SurfaceCacheEvictionError(new Error("Feed access changed"));
   return record;
 }
 
@@ -231,8 +256,12 @@ export function loadFeedWorkspaceRecord(
 ): Promise<FeedWorkspaceRecord> {
   return feedPaintFirst(
     key,
-    () => readFeedCachedJson<FeedWorkspaceRecord>(feedWorkspaceRecordPath(workspaceId)),
+    async () => {
+      const copy = await readFeedCachedJson<FeedWorkspaceRecord>(feedWorkspaceRecordPath(workspaceId));
+      return copy && feedMemberRemaining(copy) > 0 ? copy : null;
+    },
     () => fetchFeedWorkspaceRecord(workspaceId, key),
+    feedWorkspaceLifecycle,
   );
 }
 
@@ -258,7 +287,7 @@ export function feedSessionAssistantIds(
 }
 
 export function feedSessionsRecordPath(workspaceId: string, platform: FeedPlatform): string {
-  return `record:feed-sessions:${workspaceId}:${platform}`;
+  return `record:feed-sessions:${feedMemberScope(workspaceId)}:${platform}`;
 }
 
 /** Apply known detail denials after local overlays, including late list reads. */
@@ -280,11 +309,10 @@ async function fetchFeedPlatformSessions(args: {
   // The assistant set comes from the workspace record. A warm record answers
   // synchronously; a cold one JOINS the in-flight load (dedupe by key), so the
   // two fetches start together instead of one effect waiting on the other.
-  const record =
-    readSurfaceCache<FeedWorkspaceRecord>(workspaceKey).data ??
-    (await loadSurfaceCache(workspaceKey, () =>
-      loadFeedWorkspaceRecord(workspaceId, workspaceKey),
-    ));
+  const cached = readSurfaceCache<FeedWorkspaceRecord>(workspaceKey).data;
+  const record = cached && feedMemberRemaining(cached) > 0 ? cached : await loadSurfaceCache(workspaceKey, () =>
+    loadFeedWorkspaceRecord(workspaceId, workspaceKey), feedWorkspaceLifecycle,
+  );
   if (!record) throw new Error("feed workspace unavailable");
   const perAssistant = await Promise.all(
     feedSessionAssistantIds(record).map(async (assistantId) => ({
@@ -294,6 +322,7 @@ async function fetchFeedPlatformSessions(args: {
       ),
     })),
   );
+  if (feedMemberRemaining(record) <= 0) throw new SurfaceCacheEvictionError(new Error("Feed access changed"));
   const permitted = withoutDeniedFeedSessions(workspaceId, perAssistant);
   await writeFeedCachedJson(feedSessionsRecordPath(workspaceId, platform), permitted);
   return withoutDeniedFeedSessions(workspaceId, permitted);
@@ -320,8 +349,12 @@ export function loadFeedPlatformSessions(args: {
         feedSessionsRecordPath(workspaceId, platform),
       );
       if (!disk) return null;
+      const roster = readSurfaceCache<FeedWorkspaceRecord>(args.workspaceKey).data
+        ?? await readFeedCachedJson<FeedWorkspaceRecord>(feedWorkspaceRecordPath(workspaceId));
+      if (!roster || feedMemberRemaining(roster) <= 0) return null;
+      const permittedIds = new Set(feedSessionAssistantIds(roster));
       return withoutDeniedFeedSessions(workspaceId, await Promise.all(
-        disk.map(async ({ assistantId, sessions }) => ({
+        disk.filter(entry => permittedIds.has(entry.assistantId)).map(async ({ assistantId, sessions }) => ({
           assistantId,
           sessions: await mergeLocalFeedSessions(assistantId, sessions, platform),
         })),

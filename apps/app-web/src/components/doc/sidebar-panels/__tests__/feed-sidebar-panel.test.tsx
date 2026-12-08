@@ -19,6 +19,12 @@ const sidebarDataRef = vi.hoisted(
   },
 );
 
+vi.mock("@/lib/surface-cache", async importOriginal => ({
+  ...await importOriginal<typeof import("@/lib/surface-cache")>(),
+  useCachedResource: (key: string) => key?.startsWith("feed-workspace:")
+    ? { data: { profiles: sidebarDataRef.current.feedProfiles ?? [], assistants: [] } }
+    : {},
+}));
 vi.mock("next/navigation", () => ({
   usePathname: () => pathnameRef.current,
   useRouter: () => ({ push: vi.fn() }),

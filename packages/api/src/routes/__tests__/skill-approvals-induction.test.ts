@@ -197,8 +197,8 @@ describe('[COMP:api/skill-approvals-route] induction governance on approve', () 
       } as any,
       workspaceSkillStore: {
         // skill-1 belongs to the route workspace; foreign-skill does not —
-        // the RLS-bypassing system read must re-scope before responding.
-        getByIdSystem: vi.fn(async (id: string) =>
+        // the member read must also match the route workspace.
+        getByIdForMember: vi.fn(async (_userId: string, id: string) =>
           id === 'skill-1'
             ? {
                 rowId: 'skill-1',

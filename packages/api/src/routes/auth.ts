@@ -684,6 +684,7 @@ export function authRoutes(
        FROM linked_identities li
        LEFT JOIN channel_routes cr
          ON cr.provider = li.provider AND cr.provider_id = li.provider_id
+        AND public.assistant_visible_to_member($1, cr.assistant_id)
        WHERE li.user_id = $1 AND li.provider = 'telegram'
        LIMIT 1`,
       [userId],

@@ -80,6 +80,7 @@ describe("[COMP:app-web/feed-sdk] feed SDK", () => {
   it("fetches and maps the workspace's connected profiles", async () => {
     authFetch.mockResolvedValueOnce(
       jsonResponse({
+        purpose: "member-assistant-profiles",
         profiles: [
           {
             assistantId: "a-1",
@@ -116,8 +117,13 @@ describe("[COMP:app-web/feed-sdk] feed SDK", () => {
     ]);
   });
 
+  it("rejects a legacy profiles response", async () => {
+    authFetch.mockResolvedValueOnce(jsonResponse({ profiles: [] }));
+    await expect(fetchFeedTeamProfiles("ws-1")).rejects.toThrow("Cached surface access denied");
+  });
+
   it("returns an empty list when the backend answers with no profiles", async () => {
-    authFetch.mockResolvedValueOnce(jsonResponse({}));
+    authFetch.mockResolvedValueOnce(jsonResponse({ purpose: "member-assistant-profiles", profiles: [] }));
     await expect(fetchFeedTeamProfiles("ws-1")).resolves.toEqual([]);
   });
 

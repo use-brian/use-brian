@@ -86,7 +86,6 @@ vi.mock('../../resolve-session-pins.js', async (importOriginal) => {
 })
 
 import { sessionRoutes } from '../sessions.js'
-import { getUserAssistant } from '../../db/users.js'
 import { findSessionById } from '../../db/sessions.js'
 import { addSessionPin, removeSessionPin } from '../../db/session-pins-store.js'
 import type { SessionEvent } from '../../session-event-port.js'
@@ -138,9 +137,10 @@ beforeEach(() => {
 })
 
 describe('[COMP:api/room-pins] pin CRUD is pins-gated and attributed (T14, chat-parity D7)', () => {
-  it('refuses pinning when the member can no longer access the room assistant', async () => {
+  it('refuses pinning when the member loses access to the room audience', async () => {
     mockFindSession.mockResolvedValue(roomSession())
-    vi.mocked(getUserAssistant).mockResolvedValueOnce(null)
+    vi.mocked(query).mockResolvedValueOnce({ rows: [{ allowed: true }] } as never)
+      .mockResolvedValueOnce({ rows: [] } as never)
     const res = await request(makeApp()).post('/api/sessions/s-room/pins')
       .send({ kind: 'instruction', text: 'hello' })
     expect(res.status).toBe(403)

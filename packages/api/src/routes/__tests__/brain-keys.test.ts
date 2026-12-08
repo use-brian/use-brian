@@ -112,6 +112,17 @@ describe('[COMP:api/brain-keys-route] gate ladder', () => {
 })
 
 describe('[COMP:api/brain-keys-route] GET / (list)', () => {
+  it('returns the key consent summary without identities from its runtime snapshot', async () => {
+    const deps = makeDeps()
+    const summary = { version: 1, expiresAt: '2027-01-01T00:00:00Z', operationNames: ['search'], maxClearance: 'internal' }
+    vi.mocked(deps.brainKeyStore.listForWorkspace).mockResolvedValueOnce([{ workspaceMcpConsent: {
+      ...summary, assistantId: 'old-binding', visibilityAssistantIds: ['private-binding'],
+    } }] as never)
+    const res = await request(makeApp(deps, 'u1')).get(base)
+    expect(res.status).toBe(200)
+    expect(res.body.keys[0].workspaceMcpConsent).toEqual(summary)
+  })
+
   it('200 returns keys for an owner (no plaintext)', async () => {
     const deps = makeDeps()
     const res = await request(makeApp(deps, 'u1')).get(base)

@@ -109,7 +109,7 @@ export async function getWorkspaceAccessEvents(workspaceId:string,userId:string,
   const selection=parsed.data
   return inspect(workspaceId,userId,async({client,view})=>{
     if(selection.expectedPolicyRevision&&selection.expectedPolicyRevision!==view.policyRevision)throw new WorkspaceAccessError('access_history_changed',409)
-    const predicate=`e.workspace_id=$1 AND ($3::boolean OR
+    const predicate=`e.workspace_id=$1 AND (e.kind NOT LIKE 'assistant.%' OR public.assistant_visible_to_member($2,e.subject_id)) AND ($3::boolean OR
       (e.kind LIKE 'access.request.%' AND EXISTS(SELECT 1 FROM workspace_access_requests r WHERE r.id=e.subject_id AND r.workspace_id=$1 AND r.target_team_id=ANY($4::uuid[]) AND can_view_department_request(r.id,$2))) OR
       (e.kind='access.grant.revoke' AND EXISTS(SELECT 1 FROM workspace_access_grants g WHERE g.id=e.subject_id AND g.workspace_id=$1 AND g.target_team_id=ANY($4::uuid[]) AND can_view_department_request(g.request_id,$2))) OR
       (e.actor_user_id=$2 AND e.kind LIKE 'department.%' AND e.subject_id=ANY($4::uuid[])) OR

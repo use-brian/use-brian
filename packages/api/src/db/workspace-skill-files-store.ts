@@ -16,6 +16,7 @@
 
 import { normalizeSkillResourcePath, sha256, skillResourceKindFromPath } from '@use-brian/core/skills/bundle.js'
 import { query, queryWithRLS } from './client.js'
+import { MEMBER_SKILL_SCOPE } from './member-skill-scope.js'
 
 export type SkillFileKind = 'reference' | 'asset' | 'template' | 'script'
 
@@ -112,6 +113,11 @@ export function skillFilePath(kind: SkillFileKind, name: string): string {
   return `${root}/${name}`
 }
 
+function memberParentScope(actingUserId?: string): string {
+  return actingUserId ? `AND EXISTS (SELECT 1 FROM workspace_skills WHERE id=workspace_skill_files.workspace_skill_id
+    AND valid_to IS NULL AND ${MEMBER_SKILL_SCOPE})` : ''
+}
+
 export function createDbWorkspaceSkillFilesStore(
   hooks: WorkspaceSkillFilesStoreHooks = {},
 ): WorkspaceSkillFilesStore {
@@ -121,6 +127,7 @@ export function createDbWorkspaceSkillFilesStore(
         SELECT ${COLS_PUBLIC}
         FROM workspace_skill_files
         WHERE workspace_skill_id = $1
+        ${memberParentScope(opts?.actingUserId)}
         ORDER BY kind ASC, name ASC
       `
       if (opts?.actingUserId) {
@@ -138,6 +145,7 @@ export function createDbWorkspaceSkillFilesStore(
         SELECT ${COLS_PUBLIC}
         FROM workspace_skill_files
         WHERE workspace_skill_id = $1 AND kind = $2 AND name = $3
+        ${memberParentScope(opts?.actingUserId)}
         LIMIT 1
       `
       const params = [workspaceSkillId, pointer.kind, pointer.name]
@@ -156,6 +164,7 @@ export function createDbWorkspaceSkillFilesStore(
         SELECT ${COLS_PUBLIC}
         FROM workspace_skill_files
         WHERE workspace_skill_id = $1 AND path = $2
+        ${memberParentScope(opts?.actingUserId)}
         LIMIT 1
       `
       const params = [workspaceSkillId, normalized]
@@ -218,6 +227,7 @@ export function createDbWorkspaceSkillFilesStore(
         SELECT ${COLS_PUBLIC}
         FROM workspace_skill_files
         WHERE workspace_skill_id = $1 AND kind = $2
+        ${memberParentScope(opts?.actingUserId)}
         ORDER BY name ASC
       `
       const params = [workspaceSkillId, kind]
@@ -235,6 +245,7 @@ export function createDbWorkspaceSkillFilesStore(
         SELECT ${COLS_PUBLIC}
         FROM workspace_skill_files
         WHERE workspace_skill_id = ANY($1::uuid[])
+        ${memberParentScope(opts?.actingUserId)}
         ORDER BY workspace_skill_id ASC, path ASC NULLS LAST, kind ASC, name ASC
       `
       const params = [workspaceSkillIds]
@@ -252,6 +263,7 @@ export function createDbWorkspaceSkillFilesStore(
         SELECT ${COLS_PUBLIC}
         FROM workspace_skill_files
         WHERE workspace_skill_id = $1
+          ${memberParentScope(opts?.actingUserId)}
           AND search_vector @@ plainto_tsquery('simple', $2)
         ORDER BY ts_rank(search_vector, plainto_tsquery('simple', $2)) DESC,
                  path ASC NULLS LAST

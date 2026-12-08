@@ -31,6 +31,8 @@
  * [COMP:app-web/feed-profiles-context]
  */
 
+import { useSurfaceContentRenewal } from "@/lib/offline/surface-content-cache";
+import { feedWorkspaceLifecycle } from "@/lib/offline/feed-member-authority";
 import {
   createContext,
   useContext,
@@ -75,7 +77,7 @@ export { deriveCanDraft };
  *    state in OSS.
  *  - `refresh`: re-read the record (after an OAuth connect / disconnect).
  */
-export type FeedWorkspaceValue = FeedWorkspaceRecord & {
+export type FeedWorkspaceValue = Omit<FeedWorkspaceRecord, "scope" | "generation" | "authorizedUntil"> & {
   refresh: () => Promise<void>;
 };
 
@@ -94,8 +96,10 @@ export function FeedProfilesProvider(props: {
   const key = workspaceId ? feedWorkspaceCacheKey(workspaceId) : null;
   const resource = useCachedResource<FeedWorkspaceRecord>(key, () =>
     loadFeedWorkspaceRecord(workspaceId, key as string),
+    feedWorkspaceLifecycle,
   );
   const { data, error, revalidating, refresh } = resource;
+  useSurfaceContentRenewal(refresh, data !== undefined);
 
   // The three states the gate reads, derived from the cache entry: a value
   // (fresh, stale, or a failed revalidation's last-good copy) is ready; an

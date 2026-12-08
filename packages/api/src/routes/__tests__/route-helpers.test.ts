@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('../../db/users.js', () => ({
   findOrCreateUser: vi.fn(),
   findUserById: vi.fn(),
+  resolveAssistantAccess: vi.fn(),
 }))
 
 vi.mock('../../db/client.js', () => ({
@@ -17,10 +18,10 @@ import {
   requireAssistantMember,
   requireAssistantOwner,
 } from '../route-helpers.js'
-import { query } from '../../db/client.js'
+import { resolveAssistantAccess } from '../../db/users.js'
 import { CONNECTOR_SCOPE_RESTRICTION, CONNECTOR_SOURCE_RESTRICTION } from '../../mcp/discovery-diagnostics.js'
 
-const mockQuery = vi.mocked(query)
+const access = vi.mocked(resolveAssistantAccess)
 
 describe('[COMP:api/route-helpers] Route helpers', () => {
   beforeEach(() => {
@@ -234,7 +235,7 @@ describe('[COMP:api/route-helpers] Route helpers', () => {
 
   describe('requireAssistantMember', () => {
     it('returns true when member found', async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [{ role: 'member' }] } as never)
+      access.mockResolvedValueOnce({ role: 'member' } as never)
 
       const mockRes = {
         status: vi.fn().mockReturnThis(),
@@ -249,7 +250,7 @@ describe('[COMP:api/route-helpers] Route helpers', () => {
     })
 
     it('sends 403 when not a member', async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [] } as never)
+      access.mockResolvedValueOnce(null)
 
       const mockRes = {
         status: vi.fn().mockReturnThis(),
@@ -262,25 +263,17 @@ describe('[COMP:api/route-helpers] Route helpers', () => {
       expect(mockRes.status).toHaveBeenCalledWith(403)
     })
 
-    it('queries both assistant_members and workspace_members (team-owned access)', async () => {
-      // The single SQL must check personal ownership AND team-member
-      // access (post migration 089). Both branches must reference the
-      // assistantId param ($1) so the query works in either shape.
-      mockQuery.mockResolvedValueOnce({ rows: [{ ok: 1 }] } as never)
-      const mockRes = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() }
-
-      const result = await requireAssistantMember('u_1', 'a_1', mockRes as never)
-
-      expect(result).toBe(true)
-      const sql = mockQuery.mock.calls[0][0]
-      expect(sql).toMatch(/assistant_members/)
-      expect(sql).toMatch(/workspace_members/)
+    it('checks the current visibility of the named assistant', async () => {
+      access.mockResolvedValueOnce({ role: 'member' } as never)
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
+      expect(await requireAssistantMember('u_1', 'a_1', res as never)).toBe(true)
+      expect(access).toHaveBeenCalledWith('u_1', 'a_1')
     })
   })
 
   describe('requireAssistantOwner', () => {
     it('returns true when owner', async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [{ role: 'owner' }] } as never)
+      access.mockResolvedValueOnce({ role: 'owner' } as never)
 
       const mockRes = {
         status: vi.fn().mockReturnThis(),
@@ -295,7 +288,7 @@ describe('[COMP:api/route-helpers] Route helpers', () => {
 
     it('sends 403 when member but not owner', async () => {
       // The SQL filters by role = 'owner', so a non-owner returns empty rows
-      mockQuery.mockResolvedValueOnce({ rows: [] } as never)
+      access.mockResolvedValueOnce({ role: 'member' } as never)
 
       const mockRes = {
         status: vi.fn().mockReturnThis(),
@@ -308,15 +301,11 @@ describe('[COMP:api/route-helpers] Route helpers', () => {
       expect(mockRes.status).toHaveBeenCalledWith(403)
     })
 
-    it('queries both assistant_members and workspace_members owner roles', async () => {
-      mockQuery.mockResolvedValueOnce({ rows: [{ ok: 1 }] } as never)
-      const mockRes = { status: vi.fn().mockReturnThis(), json: vi.fn().mockReturnThis() }
-
-      await requireAssistantOwner('u_1', 'a_1', mockRes as never)
-
-      const sql = mockQuery.mock.calls[0][0]
-      expect(sql).toMatch(/assistant_members[\s\S]*role = 'owner'/)
-      expect(sql).toMatch(/workspace_members[\s\S]*role = 'owner'/)
+    it('checks the current visibility of the named assistant', async () => {
+      access.mockResolvedValueOnce({ role: 'owner' } as never)
+      const res = { status: vi.fn().mockReturnThis(), json: vi.fn() }
+      expect(await requireAssistantOwner('u_1', 'a_1', res as never)).toBe(true)
+      expect(access).toHaveBeenCalledWith('u_1', 'a_1')
     })
   })
 })

@@ -134,7 +134,7 @@ vi.mock('../../db/sessions.js', async (importOriginal) => {
 })
 
 import { sessionRoutes } from '../sessions.js'
-import { getUserAssistant } from '../../db/users.js'
+import { query } from '../../db/client.js'
 import {
   addSessionMessage,
   createWorkspaceChatSession,
@@ -232,9 +232,10 @@ function storedPost(over: Record<string, unknown> = {}) {
 }
 
 describe('[COMP:api/room-mechanics] POST /api/sessions/:id/messages (T2)', () => {
-  it('refuses posting when the member can no longer access the room assistant', async () => {
+  it('refuses posting when the member loses access to the room audience', async () => {
     mockFindSession.mockResolvedValue(roomSession())
-    vi.mocked(getUserAssistant).mockResolvedValueOnce(null)
+    vi.mocked(query).mockResolvedValueOnce({ rows: [{ allowed: true }] } as never)
+      .mockResolvedValueOnce({ rows: [] } as never)
     const res = await request(makeApp()).post('/api/sessions/s-room/messages').send({ message: 'hello' })
     expect(res.status).toBe(403)
     expect(mockAddMessage).not.toHaveBeenCalled()

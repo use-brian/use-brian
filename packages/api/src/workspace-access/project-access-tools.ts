@@ -42,12 +42,12 @@ function actor(context: ToolContext): { workspaceId: string; userId: string } {
 const failure = (error: unknown) => ({ isError: true, data: { error: error instanceof WorkspaceAccessError ? error.code : 'project_unavailable' } })
 
 /** D21: the workspace's one primary Brian, preselected unless the person deselected it. */
-async function primaryAssistant(workspaceId: string): Promise<string | null> {
-  return (await query<{ id: string }>("SELECT id FROM assistants WHERE workspace_id=$1 AND kind='primary' ORDER BY created_at LIMIT 1", [workspaceId])).rows[0]?.id ?? null
+async function primaryAssistant(workspaceId: string, userId: string): Promise<string | null> {
+  return (await query<{ id: string }>("SELECT id FROM assistants WHERE workspace_id=$1 AND kind='primary' AND public.assistant_visible_to_member($2,id) ORDER BY created_at LIMIT 1", [workspaceId, userId])).rows[0]?.id ?? null
 }
 
-async function createRoster(workspaceId: string, input: Extract<ManageInput, { action: 'create' }>) {
-  const primary = input.excludePrimaryAssistant ? null : await primaryAssistant(workspaceId)
+async function createRoster(p: { workspaceId: string; userId: string }, input: Extract<ManageInput, { action: 'create' }>) {
+  const primary = input.excludePrimaryAssistant ? null : await primaryAssistant(p.workspaceId, p.userId)
   return { userIds: input.userIds, assistantIds: [...new Set([...input.assistantIds, ...(primary ? [primary] : [])])] }
 }
 
@@ -79,7 +79,7 @@ function summary(input: ManageInput, roster?: { userIds: string[]; assistantIds:
 async function run(store: ProjectSharedStore, p: { workspaceId: string; userId: string }, input: ManageInput) {
   switch (input.action) {
     case 'create': {
-      const roster = await createRoster(p.workspaceId, input)
+      const roster = await createRoster(p, input)
       return { projectId: await store.create(p.userId, p.workspaceId, { name: input.name, description: input.description ?? null, ...roster }) }
     }
     case 'add_participant': return { revision: await store.setMember(p.userId, input.projectId, input.principal, input.expiresAt ? new Date(input.expiresAt) : null, input.expectedRevision) }
@@ -117,7 +117,7 @@ export function createProjectAccessTools(store: ProjectSharedStore = createProje
     isReadOnly: false, isConcurrencySafe: false, requiresConfirmation: true, allowPersistentApproval: false,
     async describeConfirmation(input, context) {
       const parsed = manageProjectAccessSchema.parse(input)
-      const roster = parsed.action === 'create' && context.workspaceId ? await createRoster(context.workspaceId, parsed) : undefined
+      const roster = parsed.action === 'create' ? await createRoster(actor(context), parsed) : undefined
       return summary(parsed, roster)
     },
     async execute(input, context) {

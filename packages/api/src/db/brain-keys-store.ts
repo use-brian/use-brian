@@ -183,7 +183,12 @@ export type BrainKeyStore = {
   touchLastUsedAt(id: string): Promise<void>
 }
 
-const COLS_PUBLIC = `
+const captureColumns = (memberView: boolean) => memberView
+  ? `CASE WHEN binding.visible THEN capture_assistant_id END AS "captureAssistantId",
+     CASE WHEN binding.visible THEN capture_profile_id END AS "captureProfileId"`
+  : `capture_assistant_id AS "captureAssistantId", capture_profile_id AS "captureProfileId"`
+
+const keyColumns = (memberView = false) => `
   id,
   workspace_id as "workspaceId",
   name,
@@ -193,8 +198,7 @@ const COLS_PUBLIC = `
   max_clearance as "maxClearance",
   context_group_id AS "contextGroupId",
   context_project_id AS "contextProjectId",
-  capture_assistant_id AS "captureAssistantId",
-  capture_profile_id AS "captureProfileId",
+  ${captureColumns(memberView)},
   workspace_mcp_consent AS "workspaceMcpConsent",
   created_by   as "createdBy",
   created_at   as "createdAt",
@@ -217,7 +221,7 @@ export function createDbBrainKeyStore(): BrainKeyStore {
             max_clearance, created_by, context_group_id, context_project_id,
             capture_assistant_id, capture_profile_id, workspace_mcp_consent)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
-         RETURNING ${COLS_PUBLIC}, key_hash as "keyHash"`,
+         RETURNING ${keyColumns()}, key_hash as "keyHash"`,
         [
           id,
           params.workspaceId,
@@ -247,18 +251,19 @@ export function createDbBrainKeyStore(): BrainKeyStore {
     async listForWorkspace(actingUserId, workspaceId) {
       const result = await queryWithRLS<BrainKeyRow>(
         actingUserId,
-        `SELECT ${COLS_PUBLIC}
+        `SELECT ${keyColumns(true)}
          FROM brain_keys
+         CROSS JOIN LATERAL (SELECT public.assistant_visible_to_member($2,capture_assistant_id) AS visible) binding
          WHERE workspace_id = $1
          ORDER BY created_at DESC`,
-        [workspaceId],
+        [workspaceId, actingUserId],
       )
       return result.rows
     },
 
     async getByIdSystem(id) {
       const result = await query<BrainKeyRowWithHash>(
-        `SELECT ${COLS_PUBLIC}, key_hash as "keyHash",
+        `SELECT ${keyColumns()}, key_hash as "keyHash",
                 configuration_session_id AS "configurationSessionId",
                 admitted_compartments AS "admittedCompartments",
                 admitted_project_ids AS "admittedProjectIds",
@@ -340,8 +345,10 @@ export function createDbBrainKeyStore(): BrainKeyStore {
       const keyHash = await hashSecret(secret)
       const result = await createExternalKey<BrainKeyRow>(actingUserId, { workspaceId },
         `UPDATE brain_keys SET key_hash=$3,key_prefix=$4
-         WHERE id=$1 AND workspace_id=$2 AND status='active' RETURNING ${COLS_PUBLIC}`,
-        [id, workspaceId, keyHash, prefix])
+         WHERE id=$1 AND workspace_id=$2 AND status='active'
+           AND (capture_assistant_id IS NULL OR public.assistant_visible_to_member($5,capture_assistant_id))
+         RETURNING ${keyColumns()}`,
+        [id, workspaceId, keyHash, prefix, actingUserId])
       return result.rows[0] ? { ...result.rows[0], plaintext } : null
     },
 

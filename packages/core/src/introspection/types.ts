@@ -16,19 +16,13 @@
  *   - worker runs        → `worker-runs-store.ts` (`WorkerRunsStore.listRecentForWorkspace`, added for this toolkit)
  *   - session history    → `sessions.ts` (`listSessionsForWorkspaceSystem` / `getSessionForWorkspaceSystem`, added for this toolkit)
  *
- * Every port is READ-ONLY and workspace-scoped: the tool passes
- * `ToolContext.workspaceId` (never model input) and the adapters guard
- * reads to that workspace. Approvals + scheduled-job reads carry the
- * caller's `userId` so RLS / owner-scoping applies exactly as the web UI
- * sees it — a member never reads another member's private reminders or
- * approval rows through the primary. The session-history reads scope via
- * the `assistants.workspace_id` join, which structurally excludes other
- * members' PERSONAL assistants (their `workspace_id` is NULL or a
- * different workspace) — the §6-a workspace boundary.
+ * Every read uses the host workspace. Conversation and worker reads use
+ * the current member's conversation authority and destination audience.
  *
  * Spec: docs/architecture/engine/introspection-tools.md.
  */
 
+import type { SessionContextAuthority } from '../memory/session-state-types.js'
 import type { StructuredSchedule } from '../scheduling/schedule.js'
 
 // ── Pending approvals ────────────────────────────────────────────────
@@ -43,6 +37,7 @@ export type IntrospectionPendingApproval = {
   id: string
   /** Discriminator — workflow_step / tool_invocation / staged_write / question / … */
   kind: string
+  blockingSessionId: string | null
   /** The tool this approval will run on approve. NULL for kinds that carry no tool. */
   toolName: string | null
   createdAt: Date
@@ -94,7 +89,7 @@ export type IntrospectionScheduledJob = {
  * Port for the scheduled-jobs read. Fulfilled AS-IS by
  * `packages/api/src/db/job-store.ts` → `JobStore.search`, whose
  * workspace-visibility arm already returns the caller's own reminders PLUS
- * every workflow-TRIGGER job of a workflow in the workspace, regardless of
+ * workflow-trigger jobs from accessible workspace assistants, regardless of
  * creator (a member never sees teammates' private reminders). We take only
  * the first page — the toolkit answers "what will you do and when", not a
  * paginated audit — so `nextCursor` is ignored.
@@ -104,6 +99,7 @@ export type ScheduledJobsIntrospectionPort = {
     assistantId: string
     userId: string
     workspaceId?: string
+    delivery?: { channelType: string; channelId: string }
     limit: number
   }): Promise<{ jobs: IntrospectionScheduledJob[] }>
 }
@@ -125,10 +121,6 @@ export type WorkerRunStatus = 'running' | 'completed' | 'failed' | 'stopped'
 export type IntrospectionWorkerRun = {
   id: string
   status: WorkerRunStatus
-  /** The worker's task label (`description`). */
-  description: string
-  /** The worker's seed prompt — a fallback gist when the description is thin. */
-  prompt: string
   /** Originating session — the origin handle (no workflow_run_id on this table). */
   sessionId: string
   /** Spawn time. */
@@ -138,29 +130,21 @@ export type IntrospectionWorkerRun = {
 }
 
 /**
- * Port for the worker-runs read. Fulfilled by
- * `packages/api/src/db/worker-runs-store.ts` →
- * `WorkerRunsStore.listRecentForWorkspace(workspaceId, limit)`, a
- * system-scoped read added for this toolkit (worker rows carry no user
- * column; visibility is bounded by the workspace the tool passes from
- * `ToolContext`). Newest first.
+ * Recent runs in conversations the attended member may read in this turn.
+ * Worker task and prompt text have no source evidence for a new turn.
  */
 export type WorkerRunsIntrospectionPort = {
   listRecentForWorkspace(
     workspaceId: string,
     limit: number,
+    authority: SessionContextAuthority,
   ): Promise<IntrospectionWorkerRun[]>
 }
 
 // ── Session history (§6-a) ───────────────────────────────────────────
 
 /**
- * One session-list row — a session of one of the workspace's assistants.
- * The workspace primary may read these transcripts (audit §6-a); the row
- * carries the owning assistant's display name so the model can say "your
- * Product assistant's Telegram chat" instead of an opaque id. A structural
- * subset of what `listSessionsForWorkspaceSystem` returns, joined onto
- * `assistants` for the name + the `workspace_id = $1` scope.
+ * Visible assistant and activity metadata for a readable conversation.
  */
 export type IntrospectionSessionSummary = {
   id: string
@@ -191,33 +175,19 @@ export type IntrospectionTranscriptMessage = {
 }
 
 /**
- * Port for the session-history reads (§6-a). Fulfilled by
- * `packages/api/src/db/sessions.ts`:
- *   - `list`  → `listSessionsForWorkspaceSystem(workspaceId, { limit, channelType? })`,
- *              newest-active first, joined to `assistants` for the name +
- *              the `assistants.workspace_id = $1` scope. That join is the
- *              §6-a boundary: another member's PERSONAL assistant (NULL /
- *              different `workspace_id`) is never returned.
- *   - `read`  → `getSessionTranscriptForWorkspaceSystem(sessionId, workspaceId, { limit })`,
- *              the messages of ONE session ONLY IF that session belongs to a
- *              workspace assistant of `workspaceId`. A session outside the
- *              workspace resolves to `null` — the tool renders an identical
- *              not-found message whether the id is unknown or simply out of
- *              scope, so the pair is not an existence oracle.
- *
- * Both are system-scoped (no RLS `userId`): the workspace passed by the tool
- * from `ToolContext` is the only bound, and the `assistants` join enforces
- * it. Newest-active first for the list; last-N (chronological) for the read.
+ * Both reads require host-bound member authority and the current audience.
+ * A missing or inaccessible session yields null. The transcript contains
+ * chronological text gists of messages admitted to this model turn.
  */
 export type SessionHistoryIntrospectionPort = {
   listSessionsForWorkspaceSystem(
     workspaceId: string,
-    opts: { limit: number; channelType?: string },
+    opts: { limit: number; channelType?: string; authority: SessionContextAuthority },
   ): Promise<IntrospectionSessionSummary[]>
   getSessionTranscriptForWorkspaceSystem(
     sessionId: string,
     workspaceId: string,
-    opts: { limit: number },
+    opts: { limit: number; authority: SessionContextAuthority },
   ): Promise<IntrospectionTranscriptMessage[] | null>
 }
 

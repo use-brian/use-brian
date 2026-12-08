@@ -1437,8 +1437,8 @@ export function brainInboxRoutes({
       if (row.created_by_assistant_id) {
         const a = await queryWithRLS<{ name: string }>(
           access.userId,
-          `SELECT name FROM assistants WHERE id = $1`,
-          [row.created_by_assistant_id],
+          `SELECT name FROM assistants WHERE id = $1 AND public.assistant_visible_to_member($2, id)`,
+          [row.created_by_assistant_id, access.userId],
         )
         assistantName = a.rows[0]?.name ?? null
       }
@@ -1604,7 +1604,7 @@ export function brainInboxRoutes({
       res.setHeader('Cache-Control', 'private, no-store')
       res.json({
         savedAt: row.created_at,
-        savedByAssistantId: row.created_by_assistant_id,
+        savedByAssistantId: assistantName !== null ? row.created_by_assistant_id : null,
         savedByAssistantName: assistantName,
         sourceSessionId,
         sourceEpisodeId: row.source_episode_id,

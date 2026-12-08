@@ -18,7 +18,7 @@ type WorkReason =
 
 type WorkExecutor =
   | { kind: "person"; memberId: string; name: string | null }
-  | { kind: "assistant"; assistantId: string; name: string | null }
+  | { kind: "assistant"; assistantId: string | null; name: string | null }
   | { kind: "unassigned" };
 
 type WorkFollowUp =

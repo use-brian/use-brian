@@ -48,7 +48,6 @@ vi.mock("@/lib/api/channels", () => ({
 }));
 vi.mock("@/lib/api/studio", () => ({ listAssistants: api.listAssistants }));
 vi.mock("@/lib/auth-fetch", () => ({ authFetch: api.authFetch }));
-vi.mock("@/lib/sidebar-cache", () => ({ onAssistantsChanged: () => () => {} }));
 vi.mock("@/lib/api/whatsapp-ingest", () => ({ getWhatsappIngest: api.getWhatsappIngest }));
 vi.mock("@/lib/api/brain-keys", () => ({ listBrainKeys: api.listBrainKeys }));
 vi.mock("@/lib/api/oauth-authorizations", () => ({
@@ -81,7 +80,7 @@ import {
   kbTabCacheKey,
 } from "@/lib/surface-prefetch";
 import { useChannelsData, type ChannelsSnapshot } from "../channels/use-channels-data";
-import { mergeSidebarAssistants, useAssistantsData } from "../assistants/use-assistants-data";
+import { useAssistantsData } from "../assistants/use-assistants-data";
 import { useKnowledgeData, type KbSourcesSnapshot } from "../knowledge/use-knowledge-data";
 import { useIngestData, type IngestSourcesSnapshot } from "../ingest-rules/use-ingest-data";
 import {
@@ -556,29 +555,5 @@ describe("[COMP:app-web/studio-lists-cache] the assistant Knowledge tab", () => 
 
     expect(api.authFetch).toHaveBeenCalledWith(expect.stringMatching(/\/knowledge\/entries\?path=guide$/));
     expect([...container.querySelectorAll("button")].some((button) => button.textContent === "Install")).toBe(true);
-  });
-});
-
-describe("[COMP:app-web/studio-lists-cache] sidebar-cache merge into the rail", () => {
-  it("merges only the rendered fields for ids already in the list, keeping identity when nothing changed", () => {
-    const prev = [
-      { id: "a1", name: "Ada", workspaceId: "w1", channels: [], iconSeed: 1, clearance: "internal" },
-      { id: "a2", name: "Grace", workspaceId: "w1", channels: [] },
-    ];
-    const same = mergeSidebarAssistants(prev, [
-      { id: "a1", name: "Ada", iconSeed: 1, clearance: "internal" } as never,
-      { id: "zz", name: "Not in rail" } as never,
-    ]);
-    expect(same).toBe(prev);
-
-    const next = mergeSidebarAssistants(prev, [
-      { id: "a1", name: "Ada Lovelace", iconSeed: 7, clearance: "public" } as never,
-    ]);
-    expect(next).not.toBe(prev);
-    expect(next[0]).toMatchObject({ id: "a1", name: "Ada Lovelace", iconSeed: 7, clearance: "public" });
-    expect(next[1]).toBe(prev[1]);
-    // The rail never gains a row from the sidebar cache - creation goes
-    // through the page's own optimistic insert.
-    expect(next).toHaveLength(2);
   });
 });

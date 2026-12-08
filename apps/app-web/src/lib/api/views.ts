@@ -1,3 +1,4 @@
+import { readAssistantDirectory } from "@/lib/api/studio";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { currentOfflineWriteAuthority, sameOfflineWriteAuthority, pinOfflineWriteSession,
   offlineWriteUnavailable, type OfflineWriteAuthority, type PinnedOfflineSession } from "@/lib/offline/application-write-authority";
@@ -1679,7 +1680,8 @@ export async function listWorkspaceAssistants(
     throw Object.assign(new Error(`Failed to list workspace assistants: ${res.status}`), { status: res.status });
   }
   const data = (await res.json()) as { assistants?: WorkspaceAssistantSummary[]; purpose?: string; audience?: string };
-  if (purpose === "chat" && (data?.purpose !== purpose || (context.audience && data.audience !== context.audience) || !Array.isArray(data.assistants))) {
+  if (!purpose) return readAssistantDirectory(data);
+  if (data?.purpose !== purpose || (context.audience && data.audience !== context.audience) || !Array.isArray(data.assistants)) {
     throw new Error("Chat assistant roster unavailable");
   }
   return data.assistants ?? [];

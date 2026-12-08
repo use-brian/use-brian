@@ -2524,6 +2524,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             ? await getWorkspacePrimaryAssistant(user.id, requestedWorkspaceId)
             : await getDefaultAssistant(user.id)
       if (!assistant) {
+        if (!requestedSessionId && req.userId && req.authSessionId && (requestedSessionAudience === 'personal' || requestedAppOrigin === 'chat')) {
+          const denied = new PersonalChatAccessError()
+          throw new ChatTurnRefusal(denied.refusalCode, denied.userMessage)
+        }
         sendEvent('error', { error: 'No assistant found' })
         options.analytics?.logEvent({
           userId: user.id,

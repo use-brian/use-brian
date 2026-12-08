@@ -26,7 +26,8 @@ beforeAll(async()=>{
     CREATE TABLE assistants(id uuid PRIMARY KEY,workspace_id uuid);
     CREATE TABLE workspace_members(workspace_id uuid,user_id uuid,role text);
     CREATE TABLE auth_sessions(id uuid PRIMARY KEY,user_id uuid,auth_version integer DEFAULT 0,revoked_at timestamptz,expires_at timestamptz);
-    CREATE FUNCTION assistant_placement_visible(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT true';`)
+    CREATE FUNCTION assistant_placement_visible(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+    CREATE FUNCTION assistant_visible_to_member(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT true';`)
   await db.query('INSERT INTO users(id) VALUES($1),($2)',[userId,approverUserId])
   await db.query('INSERT INTO workspaces VALUES($1),($2)',[workspaceId,id(10)])
   await db.query('INSERT INTO assistants VALUES($1,$2)',[assistantId,workspaceId])
@@ -52,8 +53,8 @@ describe('[COMP:api/external-approvals] workspace source registry',()=>{
     expect(a.source.id).toMatch(/^[a-f0-9-]{36}$/)
     expect(a.source).not.toHaveProperty('tokenSha256');expect(a.source).not.toHaveProperty('token')
     expect(a.source).not.toHaveProperty('channelIntegrationId');expect(a.source).not.toHaveProperty('threadRef')
-    expect(await registry.list(id(10))).toEqual([])
-    expect(JSON.stringify(await registry.list(workspaceId))).not.toContain(a.token)
+    expect(await registry.list(id(10),userId)).toEqual([])
+    expect(JSON.stringify(await registry.list(workspaceId,userId))).not.toContain(a.token)
     const original=(await registry.authenticate(`Bearer ${a.token}`))!
     expect(original).toEqual(await registry.get(a.source.id))
     await lockExternalApprovalSource(client as unknown as PoolClient,original)
@@ -76,7 +77,7 @@ describe('[COMP:api/external-approvals] workspace source registry',()=>{
     expect(await registry.get(a.source.id)).toBeNull();expect(await registry.authenticate(`Bearer ${b.token}`)).toBeNull()
     await expect(lockExternalApprovalSource(client as unknown as PoolClient,rotated)).rejects.toMatchObject({status:404})
     await expect(registry.rotate(actor,workspaceId,a.source.id)).rejects.toMatchObject({status:404})
-    expect((await registry.list(workspaceId)).find(s=>s.id===a.source.id)?.revokedAt).toEqual(expect.any(String))
+    expect((await registry.list(workspaceId,userId)).find(s=>s.id===a.source.id)?.revokedAt).toEqual(expect.any(String))
     const stored=(await db.query<{token_sha256:string}>('SELECT * FROM workspace_external_approval_sources WHERE id=$1',[a.source.id])).rows[0]
     expect(JSON.stringify(stored)).not.toContain(a.token);expect(stored.token_sha256).toMatch(/^[a-f0-9]{64}$/)
     expect(notify).toHaveBeenCalledWith(workspaceId)
@@ -99,9 +100,9 @@ describe('[COMP:api/external-approvals] workspace source registry',()=>{
   it('requires workspace assistant, current approver membership and visibility for actor AND approver',async()=>{
     await expect(registry.create(actor,workspaceId,{...input,assistantId:id(90)})).rejects.toMatchObject({status:404})
     await expect(registry.create(actor,workspaceId,{...input,approverUserId:id(90)})).rejects.toMatchObject({status:404})
-    await db.exec("CREATE OR REPLACE FUNCTION assistant_placement_visible(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT false'")
+    await db.exec("CREATE OR REPLACE FUNCTION assistant_visible_to_member(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT false'")
     await expect(registry.create(actor,workspaceId,input)).rejects.toMatchObject({status:404})
-    await db.exec("CREATE OR REPLACE FUNCTION assistant_placement_visible(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT true'")
+    await db.exec("CREATE OR REPLACE FUNCTION assistant_visible_to_member(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT true'")
   })
   it('fails closed without verified pinned destination, never accepts caller channels',async()=>{
     await expect(registry.create(actor,workspaceId,{...input,channelId:'arbitrary'} as any)).rejects.toThrow()
@@ -118,13 +119,13 @@ describe('[COMP:api/external-approvals] workspace source registry',()=>{
     expect(resolveRecentChannel).toHaveBeenLastCalledWith({workspaceId,assistantId,approverUserId})
   })
   it('rolls back issuance when the human session expires before commit',async()=>{
-    const before=(await registry.list(workspaceId)).length
+    const before=(await registry.list(workspaceId,userId)).length
     resolveRecentChannel.mockImplementationOnce(async()=>{
       await db.query("UPDATE auth_sessions SET expires_at=clock_timestamp()-interval '1 second' WHERE id=$1",[sessionId])
       return {channelType:'telegram',channelId:'verified',channelIntegrationId:id(22)}
     })
     await expect(registry.create(actor,workspaceId,{...input,notification:'verified_channel'})).rejects.toMatchObject({status:403})
-    expect(await registry.list(workspaceId)).toHaveLength(before)
+    expect(await registry.list(workspaceId,userId)).toHaveLength(before)
     // Session mutation happened inside the same failed transaction and is rolled back too.
     await expect(registry.create(actor,workspaceId,input)).resolves.toHaveProperty('source.id')
   })
@@ -141,7 +142,7 @@ describe('[COMP:api/external-approvals] workspace source registry',()=>{
     await db.query('DELETE FROM workspaces WHERE id=$1',[id(10)])
     expect(await registry.get(issued.source.id)).toBeNull()
     expect(await registry.authenticate(`Bearer ${issued.token}`)).toBeNull()
-    expect(await registry.list(id(10))).toEqual([])
+    expect(await registry.list(id(10),userId)).toEqual([])
   })
   it('enforces permanent namespace and immutable authority at database boundary',async()=>{
     const a=await registry.create(actor,workspaceId,input)

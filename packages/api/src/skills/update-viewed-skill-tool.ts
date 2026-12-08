@@ -33,7 +33,7 @@ export function workspaceSkillRevision(skill: {
  * load-bearing: the store treats a human-approved name/body edit as certification.
  */
 export function createUpdateViewedSkillTool(args: {
-  workspaceSkillStore: Pick<WorkspaceSkillStore, 'getByIdSystem' | 'update'>
+  workspaceSkillStore: Pick<WorkspaceSkillStore, 'getByIdForMember' | 'update'>
   workspaceId?: string
   skillRowId?: string
   skillName?: string
@@ -115,7 +115,7 @@ export function createUpdateViewedSkillTool(args: {
           isError: true,
         }
       }
-      const current = await args.workspaceSkillStore.getByIdSystem(input.skillRowId)
+      const current = await args.workspaceSkillStore.getByIdForMember(ctx.userId, input.skillRowId)
       if (!current || current.workspaceId !== ctx.workspaceId || current.state === 'archived') {
         return {
           data:

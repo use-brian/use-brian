@@ -406,9 +406,9 @@ export function createDbContextScopeStore(transactionClient?: pg.PoolClient): Co
           userId,
           `SELECT assistant_id AS "assistantId"
              FROM assistant_project_grants
-            WHERE project_id = $1
+            WHERE project_id = $1 AND public.assistant_visible_to_member($2,assistant_id)
             ORDER BY assistant_id`,
-          [projectId],
+          [projectId, userId],
         ),
       ])
       return {
@@ -600,9 +600,9 @@ export function createDbContextScopeStore(transactionClient?: pg.PoolClient): Co
            FROM assistants a
            LEFT JOIN workspace_group_assistants ga ON ga.assistant_id = a.id
            LEFT JOIN assistant_project_grants apg ON apg.assistant_id = a.id
-          WHERE a.id = $1 AND a.workspace_id = $2
+          WHERE a.id = $1 AND a.workspace_id = $2 AND public.assistant_visible_to_member($3,a.id)
           GROUP BY a.id`,
-        [assistantId, workspaceId],
+        [assistantId, workspaceId, userId],
       )
       return result.rows[0] ?? null
     },

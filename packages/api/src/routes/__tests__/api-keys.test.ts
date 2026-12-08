@@ -3,6 +3,9 @@ import request from 'supertest'
 import { apiKeyRoutes } from '../api-keys.js'
 import { createTestApp } from './helpers.js'
 
+const { admit } = vi.hoisted(() => ({ admit: vi.fn() }))
+vi.mock('../route-helpers.js', () => ({ requireAssistantMember: admit }))
+
 const store = { create: vi.fn(), listForUser: vi.fn(), revokeForUser: vi.fn() }
 const app = (userId?: string) => createTestApp(
   '/api/assistants/:assistantId/integrations/api-keys',
@@ -10,9 +13,15 @@ const app = (userId?: string) => createTestApp(
   userId ? { userId } : undefined,
 )
 
-beforeEach(() => vi.resetAllMocks())
+beforeEach(() => { vi.resetAllMocks(); admit.mockResolvedValue(true) })
 
 describe('[COMP:api/integrations-api-keys] API key management', () => {
+  it('withholds key names and metadata when the assistant is no longer visible', async () => {
+    admit.mockImplementationOnce(async (_user, _assistant, res) => { res.status(403).end(); return false })
+    expect((await request(app('u-1')).get('/api/assistants/a-1/integrations/api-keys')).status).toBe(403)
+    expect(store.listForUser).not.toHaveBeenCalled()
+  })
+
   it('validates authentication and create input', async () => {
     expect((await request(app()).post('/api/assistants/a-1/integrations/api-keys').send({ name: 'k' })).status).toBe(401)
     expect((await request(app('u-1')).post('/api/assistants/a-1/integrations/api-keys').send({})).status).toBe(400)
