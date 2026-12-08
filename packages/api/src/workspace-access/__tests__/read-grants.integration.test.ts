@@ -21,7 +21,7 @@ const {assertLocalFixture}=await import(new URL('../../../../../scripts/crm/loca
 // serves as the cutover's rollback path (migration 650, decision D22); its workspaces are pinned to it.
 await assertLocalFixture()
 const pool=getPool()
-async function fixture(){
+async function fixture(assistantClearance:'internal'|'confidential'='confidential'){
   const workspaceId=randomUUID(),owner=randomUUID(),member=randomUUID(),other=randomUUID()
   for(const id of [owner,member,other])await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)',[id])
   await pool.query(`INSERT INTO workspaces(id,name,owner_user_id,department_read_v2) VALUES($1,'Access fixture',$2,false)`,[workspaceId,owner])
@@ -41,8 +41,8 @@ async function fixture(){
   }
   async function reach(userId=member){return(await pool.query('SELECT effective_member_team_compartments($1,$2) AS mutation,effective_member_read_compartments($1,$2) AS read',[userId,workspaceId])).rows[0] as{mutation:string[]|null;read:string[]|null}}
   const assistantId=randomUUID()
-  await pool.query("INSERT INTO assistants(id,workspace_id,owner_user_id,name,kind,clearance,team_scope_mode) VALUES($1,$2,$3,'Fixture primary','primary','confidential','all')",[assistantId,workspaceId,owner])
-  const assistant={id:assistantId,workspaceId,kind:'primary' as const,clearance:'confidential' as const,compartments:null,teamScopeMode:'all' as const}
+  await pool.query("INSERT INTO assistants(id,workspace_id,owner_user_id,name,kind,clearance,team_scope_mode) VALUES($1,$2,$3,'Fixture primary','primary',$4,'all')",[assistantId,workspaceId,owner,assistantClearance])
+  const assistant={id:assistantId,workspaceId,kind:'primary' as const,clearance:assistantClearance,compartments:null,teamScopeMode:'all' as const}
   const input={userId:member,assistant,workspaceId}
   return{workspaceId,owner,member,other,groups,finance,research,delivery,grant,reach,assistantId,assistant,input}
 }
@@ -140,7 +140,7 @@ describe('[COMP:api/workspace-access] database read grants and immutable authori
   })
   it.each(['','/search?q=source','/team','/team/search?q=source','/00000000-0000-4000-8000-000000000001'])(
     'requires a current native session for Memory HTTP read %s',async suffix=>{
-      const f=await fixture()
+      const f=await fixture('internal')
       const mount='/api/assistants/:assistantId/memories'
       const path=`/api/assistants/${f.assistantId}/memories${suffix}`
       const missing=createTestApp(mount,memoryRoutes(),{userId:f.member})
@@ -157,7 +157,7 @@ describe('[COMP:api/workspace-access] database read grants and immutable authori
     },
   )
   it('keeps read grants read-only through real Memory HTTP actions',async()=>{
-    const f=await fixture()
+    const f=await fixture('internal')
     await pool.query("UPDATE assistants SET kind='standard' WHERE id=$1",[f.assistantId])
     const memory=await createMemory({workspaceId:f.workspaceId,assistantId:f.assistantId,userId:f.member,createdByUserId:f.member,scope:'shared',summary:'Department source',sensitivity:'internal',compartments:[f.finance.compartmentKey!]})
     const auth=await authSessionStore.create(f.member,{deviceLabel:'Fictional read-grant browser',userAgent:'Fixture',ipAddress:'127.0.0.1'})
@@ -177,7 +177,7 @@ describe('[COMP:api/workspace-access] database read grants and immutable authori
     expect(Number((await pool.query('SELECT count(*) AS n FROM brain_row_versions WHERE row_id=$1',[memory.id])).rows[0].n)).toBe(0)
   })
   it('supports authorized adjustment, scope changes and deletion through the Memory screen',async()=>{
-    const f=await fixture();await f.groups.addMember(f.owner,f.finance.id,f.member)
+    const f=await fixture('internal');await f.groups.addMember(f.owner,f.finance.id,f.member)
     await pool.query("UPDATE assistants SET kind='standard' WHERE id=$1",[f.assistantId])
     const memory=await createMemory({workspaceId:f.workspaceId,assistantId:f.assistantId,userId:f.member,createdByUserId:f.member,scope:'shared',summary:'Editable source',sensitivity:'internal',compartments:[f.finance.compartmentKey!]})
     const app=createTestApp('/api/assistants/:assistantId/memories',memoryRoutes(),{userId:f.member})
