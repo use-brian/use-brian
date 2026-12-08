@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   authFetch: vi.fn(),
   listAssistants: vi.fn(),
   setMember: vi.fn(),
+  setAssistant: vi.fn(),
   workspaceRole: "admin" as "admin" | "member",
 }));
 
@@ -28,7 +29,7 @@ vi.mock("@/lib/api/context-scopes", () => ({
   getContextProject: (...args: unknown[]) => api.getProject(...args),
   updateContextProject: vi.fn(),
   setContextProjectMember: api.setMember,
-  setContextProjectAssistant: vi.fn(),
+  setContextProjectAssistant: api.setAssistant,
   // Legacy Projects in a workspace without shared spaces: the access panel renders nothing.
   getProjectSharedCapability: async () => ({ enabled: false, canConfigure: false }),
 }));
@@ -39,12 +40,14 @@ vi.mock("@/lib/api/studio", () => ({
 }));
 vi.mock("@/lib/auth-fetch", () => ({ authFetch: (...args: unknown[]) => api.authFetch(...args) }));
 vi.mock("@/lib/workspace-context", () => ({ useWorkspaceContext: () => ({ role: api.workspaceRole, me: { id: "me" } }) }));
-vi.mock("@/lib/i18n/client", () => ({
-  useT: () => ({ contextScope: new Proxy({ projectDetailMember: "Member" }, { get: (target, key) => Reflect.get(target, key) ?? String(key) }) }),
+vi.mock("@/lib/i18n/client", async () => ({
+  useT: () => en,
+  format: (await import("@/lib/i18n/format")).format,
 }));
 vi.mock("@/components/ui/back-button", () => ({ BackButton: () => <div data-testid="back" /> }));
 
 import ProjectDetailPage from "../page";
+import { en } from "@/lib/i18n/dictionaries/en";
 import { assistantsCacheKey, projectDetailCacheKey } from "@/lib/surface-prefetch";
 import { loadSurfaceCache, markSurfaceCacheStale, resetSurfaceCache } from "@/lib/surface-cache";
 import { useSurfaceCacheInvalidation } from "@/lib/surface-cache-invalidation";
@@ -65,6 +68,10 @@ const PROJECT = {
 };
 const BUNDLE = { project: PROJECT, members: [{ userId: "user-1", userName: "Ari" }] };
 const ASSISTANTS = [{ id: "assistant-1", name: "Brian", workspaceId: "workspace-1", channels: [] }];
+const CANDIDATE = { userId: "user-2", userName: "Jules" };
+const DIRECTORY = [...ASSISTANTS, { ...ASSISTANTS[0], id: "assistant-2", name: "Research assistant" }];
+const MEMBERS = [...BUNDLE.members, CANDIDATE];
+const t = en.contextScope;
 
 const KEY = projectDetailCacheKey("workspace-1", "project-1");
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -91,6 +98,33 @@ async function mount() {
 
 const skeleton = () => container!.querySelector('[data-testid="project-skeleton"]');
 
+function referencedLabel(element: Element) {
+  return (element.getAttribute("aria-labelledby") ?? "").split(/\s+/)
+    .map(id => document.getElementById(id)?.textContent?.trim()).filter(Boolean).join(" ");
+}
+
+function rosterRegion(heading: string) {
+  const region = Array.from(container!.querySelectorAll("section[aria-labelledby], [role=region][aria-labelledby]"))
+    .find(element => referencedLabel(element) === heading);
+  expect(region).toBeDefined();
+  return region!;
+}
+
+async function toggleRoster(region: Element, label: string) {
+  const button = Array.from(region.querySelectorAll("button")).find(element => element.textContent?.trim() === label);
+  expect(button).toBeDefined();
+  expect(referencedLabel(button!)).toContain(label);
+  expect(referencedLabel(button!)).toContain(referencedLabel(region));
+  await act(async () => button!.click());
+}
+
+function rosterCheckbox(region: Element, name: string) {
+  const checkbox = Array.from(region.querySelectorAll<HTMLElement>('[role="checkbox"]'))
+    .find(control => control.closest("label")?.textContent?.includes(name));
+  expect(checkbox).toBeDefined();
+  return checkbox!;
+}
+
 beforeEach(() => {
   resetSurfaceCache();
   vi.clearAllMocks();
@@ -108,21 +142,28 @@ afterEach(() => {
 });
 
 describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache", () => {
-  it("keeps the participant checkbox and open settings mounted while a new member is confirmed", async () => {
-    const member = { userId: "user-2", userName: "Jules" };
-    const members = [...BUNDLE.members, member];
-    await loadSurfaceCache(KEY, async () => ({ project: PROJECT, members }));
+  it("keeps the participant edit view, scroll position and settings draft while an assignment is confirmed", async () => {
+    await loadSurfaceCache(KEY, async () => ({ project: PROJECT, members: MEMBERS }));
     await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => ASSISTANTS);
-    api.authFetch.mockImplementation(async () => Response.json({ members }));
-    const assigned = { ...PROJECT, members: [...PROJECT.members, { userId: member.userId, name: member.userName, email: null, role: "member" as const }] };
+    api.authFetch.mockImplementation(async () => Response.json({ members: MEMBERS }));
+    const assigned = { ...PROJECT, members: [...PROJECT.members, { userId: CANDIDATE.userId, name: CANDIDATE.userName, email: null, role: "member" as const }] };
     let finishRead!: (project: typeof assigned) => void;
     api.getProject.mockImplementationOnce(() => new Promise<typeof assigned>(resolve => { finishRead = resolve; }));
     await mount();
 
-    const checkbox = Array.from(container!.querySelectorAll<HTMLElement>('[role="checkbox"]'))
-      .find(control => control.closest("label")?.textContent?.includes(member.userName))!;
+    const people = rosterRegion(t.projectDetailPeople);
+    await toggleRoster(people, t.projectRosterManage);
+    const checkbox = rosterCheckbox(people, CANDIDATE.userName);
+    const content = container!.querySelector('[data-testid="project-content"]')!;
+    const scrollPanel = container!.firstElementChild as HTMLElement;
+    scrollPanel.scrollTop = 236;
     const settings = container!.querySelector("details")!;
     settings.open = true;
+    const description = settings.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(description, "My unsaved notes");
+      description.dispatchEvent(new Event("input", { bubbles: true }));
+    });
     const dispatch = (change?: "project_member_added") => {
       const payload = { workspaceId: PROJECT.workspaceId, primitive: "workspace_config" as const, action: "update" as const, change };
       for (const { event, detail } of routeWorkspaceChange(payload)) {
@@ -131,20 +172,68 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     };
     expect(checkbox.getAttribute("aria-checked")).toBe("false");
     await act(async () => checkbox.click());
-    expect(api.setMember).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, member.userId, true);
+    expect(api.setMember).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, CANDIDATE.userId, true);
     await act(async () => dispatch("project_member_added"));
     expect(skeleton()).toBeNull();
     expect(checkbox.isConnected).toBe(true);
+    expect(content.isConnected).toBe(true);
     expect(settings.isConnected && settings.open).toBe(true);
+    expect(scrollPanel.isConnected && scrollPanel.scrollTop).toBe(236);
 
     await act(async () => finishRead(assigned));
     expect(checkbox.getAttribute("aria-checked")).toBe("true");
-    expect(checkbox.closest("label")?.textContent).toContain("Member");
+    expect(checkbox.closest("label")?.textContent).toContain(t.projectDetailMember);
+    expect(scrollPanel.isConnected && scrollPanel.scrollTop).toBe(236);
+    expect(settings.isConnected && settings.open).toBe(true);
+    expect(description.value).toBe("My unsaved notes");
+
+    await toggleRoster(people, t.projectRosterDone);
+    expect(people.textContent).toContain(CANDIDATE.userName);
+    expect(people.querySelector('[role="checkbox"]')).toBeNull();
 
     // A configuration change of unknown scope could revoke access during the next read.
     await act(async () => dispatch());
     expect(skeleton()).not.toBeNull();
-    expect(container!.textContent).not.toContain(member.userName);
+    expect(container!.textContent).not.toContain(CANDIDATE.userName);
+  });
+
+  it("shows assignments by default and manages the two rosters independently", async () => {
+    await loadSurfaceCache(KEY, async () => ({ project: PROJECT, members: MEMBERS }));
+    await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => DIRECTORY);
+    await mount();
+    const people = rosterRegion(t.projectDetailPeople);
+    const assistants = rosterRegion(t.projectDetailAssistants);
+
+    expect(people.textContent).toContain("Ari");
+    expect(people.textContent).not.toContain(CANDIDATE.userName);
+    expect(assistants.textContent).toContain("Brian");
+    expect(assistants.textContent).not.toContain("Research assistant");
+    expect(container!.querySelector('[role="checkbox"]')).toBeNull();
+
+    await toggleRoster(people, t.projectRosterManage);
+    expect(rosterCheckbox(people, CANDIDATE.userName).getAttribute("aria-checked")).toBe("false");
+    expect(assistants.querySelector('[role="checkbox"]')).toBeNull();
+    await toggleRoster(assistants, t.projectRosterManage);
+    expect(rosterCheckbox(assistants, "Research assistant").getAttribute("aria-checked")).toBe("false");
+    const brian = rosterCheckbox(assistants, "Brian");
+    expect(brian.getAttribute("aria-checked")).toBe("true");
+
+    api.getProject.mockResolvedValue({ ...PROJECT, assistantIds: [] });
+    api.authFetch.mockImplementation(async () => Response.json({ members: MEMBERS }));
+    await act(async () => brian.click());
+    expect(api.setAssistant).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, ASSISTANTS[0].id, false);
+    expect(brian.getAttribute("aria-checked")).toBe("false");
+
+    await toggleRoster(assistants, t.projectRosterDone);
+    expect(assistants.textContent).toContain(t.projectDetailEmptyAssistants);
+    expect(assistants.textContent).not.toContain("Brian");
+    expect(assistants.textContent).not.toContain("Research assistant");
+    expect(assistants.querySelector('[role="checkbox"]')).toBeNull();
+    expect(rosterCheckbox(people, CANDIDATE.userName)).toBeTruthy();
+
+    await toggleRoster(people, t.projectRosterDone);
+    expect(people.textContent).not.toContain(CANDIDATE.userName);
+    expect(people.querySelector('[role="checkbox"]')).toBeNull();
   });
 
   it("paints a cold entry as the page skeleton, never the loading sentence", async () => {
@@ -167,13 +256,20 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     expect(container!.querySelector('input[value="Atlas"]')).toBeTruthy();
   });
 
-  it("shows assigned assistants by name to read-only project viewers", async () => {
+  it("shows only current assignments without edit controls to read-only project viewers", async () => {
     api.workspaceRole = "member";
-    await loadSurfaceCache(KEY, async () => BUNDLE);
-    await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => ASSISTANTS);
+    await loadSurfaceCache(KEY, async () => ({ project: PROJECT, members: MEMBERS }));
+    await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => DIRECTORY);
     await mount();
-    expect(container!.textContent).toContain("Brian");
-    expect(container!.textContent).not.toContain("assistant-1");
+    const people = rosterRegion(t.projectDetailPeople);
+    const assistants = rosterRegion(t.projectDetailAssistants);
+    expect(people.textContent).toContain("Ari");
+    expect(people.textContent).not.toContain(CANDIDATE.userName);
+    expect(assistants.textContent).toContain("Brian");
+    expect(assistants.textContent).not.toContain("assistant-1");
+    expect(assistants.textContent).not.toContain("Research assistant");
+    expect(people.querySelector("button")).toBeNull();
+    expect(assistants.querySelector("button")).toBeNull();
     expect(container!.querySelector('[role="checkbox"]')).toBeNull();
   });
 

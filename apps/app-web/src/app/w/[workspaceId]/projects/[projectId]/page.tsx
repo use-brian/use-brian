@@ -1,8 +1,8 @@
 "use client";
 
-import { Bot, ChevronDown, FolderKanban, SlidersHorizontal, UsersRound } from "lucide-react";
-import { AssistantAvatar } from "@/components/assistant-avatar";
-import { OrgAvatar, toneFill, toneFor } from "@/components/organization/org-visuals";
+import { ChevronDown, FolderKanban, SlidersHorizontal } from "lucide-react";
+import { ProjectRosterSection } from "@/components/projects/project-roster-section";
+import { toneFill, toneFor } from "@/components/organization/org-visuals";
 import { ProjectContent } from "@/components/projects/project-content";
 import { ProjectAccessPanel } from "@/components/projects/project-access-panel";
 import { ProjectHarness } from "@/components/projects/project-harness";
@@ -24,7 +24,6 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { use, useEffect, useState } from "react";
 import { BackButton } from "@/components/ui/back-button";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
 import { Skeleton } from "@/components/skeleton";
 import { useT } from "@/lib/i18n/client";
 import { authFetch } from "@/lib/auth-fetch";
@@ -47,17 +46,16 @@ import { useLeasedResource } from "@/lib/offline/surface-content-cache";
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 type Member = { userId: string; userName?: string | null; email?: string | null };
 type Assistant = Pick<StudioAssistantSummary, "id" | "name" | "kind" | "iconSeed">;
-type ProjectBundle = { project: ContextProject; members: Member[] };
-const ROSTER_ROW_CLASS = "flex min-h-10 min-w-0 items-center gap-2.5 px-4 py-1.5 text-sm max-md:min-h-11";
+type ProjectBundle = { project: ContextProject; members: Member[] | null };
 const SETTINGS_FIELD_CLASS = "w-full min-w-0 rounded-lg border border-border bg-background px-3 py-2 text-[16px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm";
 
 /** The project row and the member roster it is checked against, in parallel. */
 async function fetchProjectBundle(workspaceId: string, projectId: string): Promise<ProjectBundle> {
   const [project, workspace] = await Promise.all([
     getContextProject(workspaceId, projectId),
-    authFetch(`${API_URL}/api/workspaces/${workspaceId}`).then((response) => response.ok ? response.json() : {}),
+    authFetch(`${API_URL}/api/workspaces/${workspaceId}`).then(response => response.ok ? response.json() : null).catch(() => null),
   ]);
-  return { project, members: (workspace as { members?: Member[] }).members ?? [] };
+  return { project, members: (workspace as { members?: Member[] } | null)?.members ?? null };
 }
 
 const pageFrame = "mx-auto w-full max-w-5xl space-y-7 px-4 pb-24 pt-4 md:space-y-8 md:px-8 md:pt-6 lg:px-10";
@@ -102,22 +100,21 @@ export default function ProjectDetailPage({
     setEditIcon(project.icon ?? "");
   }, [project, draftFor]);
 
-  async function toggleMember(userId: string, enabled: boolean) {
-    if (!project) return;
-    setError(null);
-    try {
-      await setContextProjectMember(workspaceId, project.id, userId, enabled);
-      await refreshBundle();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : t.updateFailed); }
-  }
-
-  async function toggleAssistant(assistantId: string, enabled: boolean) {
-    if (!project) return;
-    setError(null);
-    try {
-      await setContextProjectAssistant(workspaceId, project.id, assistantId, enabled);
-      await refreshBundle();
-    } catch (cause) { setError(cause instanceof Error ? cause.message : t.updateFailed); }
+  async function setAssignment(kind: "people" | "assistants", id: string, checked: boolean) {
+    if (!project || !canManage || roster) return;
+    const update = kind === "people" ? setContextProjectMember : setContextProjectAssistant;
+    await update(workspaceId, project.id, id, checked);
+    function confirmed(snapshot: ProjectBundle | undefined) {
+      if (!snapshot) return false;
+      const assigned = kind === "people"
+        ? snapshot.project.members?.some(member => member.userId === id)
+        : snapshot.project.assistantIds?.includes(id);
+      return Boolean(assigned) === checked;
+    }
+    // A refresh can join a read started before this write (for example, in the other group).
+    // Re-read once if needed, without submitting the assignment again.
+    if (confirmed(await refreshBundle())) return;
+    if (!confirmed(await refreshBundle())) throw new Error(t.projectRosterReadFailed);
   }
 
   async function saveDetails() {
@@ -169,16 +166,7 @@ export default function ProjectDetailPage({
     </div>;
   }
 
-  const assignedPeople = project.members ?? [];
-  const rolesByUser = new Map(assignedPeople.map(({ userId, role }) => [userId, role]));
-  const participants = canManage
-    ? members.map(({ userId, userName, email }) => ({ userId, name: userName ?? email ?? userId, role: rolesByUser.get(userId) }))
-    : assignedPeople.map(({ userId, name, email, role }) => ({ userId, name: name ?? email ?? userId, role }));
-  const assistantById = new Map(assistants.map((assistant) => [assistant.id, assistant]));
-  const assignedAssistantIds = new Set(project.assistantIds);
-  const rosterAssistantIds = canManage ? [...assistantById.keys()] : [...assignedAssistantIds];
-  const RosterRow = canManage ? "label" : "div";
-  const rosterRowClass = canManage ? `${ROSTER_ROW_CLASS} cursor-pointer hover:bg-muted/40` : ROSTER_ROW_CLASS;
+  const assistantById = new Map(assistants.map(assistant => [assistant.id, assistant]));
 
   return (
     <div className="h-full w-full overflow-y-auto">
@@ -219,56 +207,17 @@ export default function ProjectDetailPage({
           onChanged={() => { markSurfaceCacheStale(`projects:${workspaceId}`); return refreshBundle(); }} />
 
         {!roster && (
-          <div className="grid divide-y divide-border rounded-xl border border-border bg-card md:grid-cols-2 md:divide-x md:divide-y-0">
-            <section className="min-w-0">
-              <h2 className="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-semibold">
-                <UsersRound aria-hidden className="size-4 text-muted-foreground" />
-                {t.projectDetailPeople}
-              </h2>
-              {participants.length ? (
-                <ul className="divide-y divide-border">
-                  {participants.map(({ userId, name, role }) => (
-                    <li key={userId}>
-                      <RosterRow className={rosterRowClass}>
-                        <OrgAvatar name={name} seed={userId} />
-                        <span className="flex-1 [overflow-wrap:anywhere]">{name}</span>
-                        {role && <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                          {role === "lead" ? t.projectDetailLead : t.projectDetailMember}
-                        </span>}
-                        {canManage && <Checkbox aria-label={name} checked={Boolean(role)} onCheckedChange={(checked) => void toggleMember(userId, checked)} />}
-                      </RosterRow>
-                    </li>
-                  ))}
-                </ul>
-              ) : !canManage && <p className="px-4 py-3 text-sm text-muted-foreground">{t.projectDetailEmptyPeople}</p>}
-            </section>
-            <section className="min-w-0">
-              <h2 className="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-semibold">
-                <Bot aria-hidden className="size-4 text-muted-foreground" />
-                {t.projectDetailAssistants}
-              </h2>
-              {rosterAssistantIds.length ? (
-                <ul className="divide-y divide-border">
-                  {rosterAssistantIds.map((id) => {
-                    const assistant = assistantById.get(id);
-                    const name = assistant?.name ?? id;
-                    return (
-                      <li key={id}>
-                        <RosterRow className={rosterRowClass}>
-                          {assistant ? (
-                            <span aria-hidden className="shrink-0">
-                              <AssistantAvatar id={id} name={name} iconSeed={assistant.iconSeed ?? undefined} size="sm" />
-                            </span>
-                          ) : <OrgAvatar name={name} kind="assistant" seed={id} />}
-                          <span className="flex-1 [overflow-wrap:anywhere]">{name}</span>
-                          {canManage && <Checkbox aria-label={name} checked={assignedAssistantIds.has(id)} onCheckedChange={(checked) => void toggleAssistant(id, checked)} />}
-                        </RosterRow>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : (!canManage || assistantList.data) && <p className="px-4 py-3 text-sm text-muted-foreground">{t.projectDetailEmptyAssistants}</p>}
-            </section>
+          <div key={`${workspaceId}:${project.id}:${me.id}`} className="grid divide-y divide-border rounded-xl border border-border bg-card md:grid-cols-2 md:divide-x md:divide-y-0">
+            <ProjectRosterSection kind="people"
+              assigned={(project.members ?? []).map(member => ({ id: member.userId, name: member.name ?? member.email ?? member.userId, projectRole: member.role }))}
+              candidates={bundle.data?.members?.map(member => ({ id: member.userId, name: member.userName ?? member.email ?? member.userId })) ?? null}
+              onAssign={canManage ? (id, checked) => setAssignment("people", id, checked) : undefined}
+              onRetry={() => void refreshBundle()} />
+            <ProjectRosterSection kind="assistants"
+              assigned={(project.assistantIds ?? []).map(id => assistantById.get(id) ?? { id, name: id })}
+              candidates={assistantList.data ?? (assistantList.error ? null : undefined)}
+              onAssign={canManage ? (id, checked) => setAssignment("assistants", id, checked) : undefined}
+              onRetry={() => void assistantList.refresh()} />
           </div>
         )}
         {canEditDetails && project.status === "active" ? (
