@@ -3602,6 +3602,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           if (!assistant.workspaceId) return { recipientUserIds: [], unreachable: [] }
           try {
             const mentions = await recordRoomMentionsForMessage({
+              binding: session,
               workspaceId: assistant.workspaceId,
               sessionId: session.id,
               sessionMessageId: stored.id,
@@ -4350,6 +4351,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         if (turnPolicy.post && assistant.workspaceId && typeof message === 'string' && message.trim()) {
           try {
             const mentions = await recordRoomMentionsForMessage({
+              binding: session,
               workspaceId: assistant.workspaceId,
               sessionId: session.id,
               sessionMessageId: storedUserMsg.id,

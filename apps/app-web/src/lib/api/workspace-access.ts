@@ -113,7 +113,7 @@ export function fetchWorkspaceAccessMode(workspaceId:string):Promise<ProtectedPr
 }
 
 /** Authorized choices and mode revision share a bounded protected lifetime. */
-export async function fetchWorkspaceCreationContext(workspaceId:string){
+export async function fetchWorkspaceCreationContext(workspaceId:string, includeAssistants=true){
   const started=performance.now(),root=publicRuntimeConfig().apiUrl??'http://localhost:4000';
   async function choices<T>(path:string):Promise<T>{
     const response=await authFetch(`${root}/api/workspaces/${encodeURIComponent(workspaceId)}/${path}`,{cache:'no-store',signal:AbortSignal.timeout(15000)});
@@ -121,8 +121,10 @@ export async function fetchWorkspaceCreationContext(workspaceId:string){
     if(!response.ok){const error=Object.assign(new Error(body.error??'context_unavailable'),{status:response.status});if([401,403,404].includes(response.status))throw new SurfaceCacheEvictionError(error);throw error;}
     return body as T;
   }
-  const {listAssistants}=await import('./studio');
-  const [mode,teams,projects,assistants,authority]=await Promise.all([fetchWorkspaceAccessMode(workspaceId),choices<{groups:import('./context-scopes').ContextTeam[]}>('groups'),choices<{projects:import('./context-scopes').ContextProject[]}>('projects?includeArchived=false'),listAssistants(workspaceId,{signal:AbortSignal.timeout(15000),requireSuccess:true}).catch(error=>{if([401,403,404].includes(error?.status))throw new SurfaceCacheEvictionError(error);throw error;}),fetchWorkspaceAccessExplanation(workspaceId,{})]);
+  const assistantsRead = includeAssistants
+    ? import('./studio').then(({listAssistants})=>listAssistants(workspaceId,{signal:AbortSignal.timeout(15000),requireSuccess:true})).catch(error=>{if([401,403,404].includes(error?.status))throw new SurfaceCacheEvictionError(error);throw error;})
+    : Promise.resolve([]);
+  const [mode,teams,projects,assistants,authority]=await Promise.all([fetchWorkspaceAccessMode(workspaceId),choices<{groups:import('./context-scopes').ContextTeam[]}>('groups'),choices<{projects:import('./context-scopes').ContextProject[]}>('projects?includeArchived=false'),assistantsRead,fetchWorkspaceAccessExplanation(workspaceId,{})]);
   if(mode.policyRevision!==authority.policyRevision)throw new SurfaceCacheEvictionError(new Error('access_policy_conflict'));
   // A directory listing or read-only grant is not a creation destination.
   return protectProjection({teams:teams.groups.filter(team=>authority.mutationTeamIds===null||authority.mutationTeamIds.includes(team.id)),projects:projects.projects.filter(project=>authority.projectIds===null||authority.projectIds.includes(project.id)),assistants:assistants.filter(assistant=>assistant.workspaceId===workspaceId),policyRevision:mode.policyRevision,validForMs:Math.min(mode.validForMs,authority.validForMs)},started);

@@ -277,7 +277,7 @@ describe("[COMP:app-web/empty-page-landing] Draft-assistant picker", () => {
   });
 
   it("keeps the roster fresh via the workspace event spine", () => {
-    expect(landingSource).toContain("ASSISTANT_REFRESH_EVENT");
+    expect(landingSource).toContain("useChatAssistantRoster(workspaceId)");
   });
 
   it("carries the pick into the build options", () => {

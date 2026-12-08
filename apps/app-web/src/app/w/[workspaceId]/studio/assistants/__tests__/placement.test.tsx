@@ -16,8 +16,8 @@ vi.mock('@/lib/api/studio', () => ({ createAssistant: mocks.create }));
 let root: Root, host: HTMLDivElement;
 const entry = (id: string, isOwner = true) => ({ departmentId: id, name: id, status: 'active', isOwner, myClearance: 'confidential', ownerIds: [], revision: 1 });
 const flush = () => act(async () => { await new Promise(r => setTimeout(r, 0)); });
-async function render() {
-  await act(async () => { root.render(<I18nProvider locale="en" dict={en}><CreateAssistantModal workspaceId="workspace" onClose={() => {}} onCreated={() => {}} /></I18nProvider>); });
+async function render(initialClearance?: "public" | "internal", workspacePlacementOnly = false) {
+  await act(async () => { root.render(<I18nProvider locale="en" dict={en}><CreateAssistantModal workspacePlacementOnly={workspacePlacementOnly} initialClearance={initialClearance} workspaceId="workspace" onClose={() => {}} onCreated={() => {}} /></I18nProvider>); });
   await flush();
 }
 async function name(value: string) {
@@ -49,14 +49,27 @@ describe('[COMP:app-web/studio-assistants] Assistant placement', () => {
   it('keeps workspace-wide creation as the default', async () => {
     await render(); await name('Example');
     await act(async () => submit().click());
-    expect(mocks.create).toHaveBeenCalledWith('workspace', 'Example', undefined, null);
+    expect(mocks.create).toHaveBeenCalledWith('workspace', 'Example', undefined, null, undefined);
+  });
+  it.each(["public", "internal"] as const)("shows and submits the %s clearance suggested by Chat", async clearance => {
+    await render(clearance); await name('Example');
+    expect(host.textContent).toContain(en.studioPage.channels.clearanceLabel + ": " + en.manage.sensitivity[clearance]);
+    await act(async () => submit().click());
+    expect(mocks.create).toHaveBeenCalledWith('workspace', 'Example', undefined, null, clearance);
+  });
+  it('creates a workspace-wide assistant for shared chat', async () => {
+    await render("internal", true); await name('Shared help');
+    expect(host.querySelector('#assistant-placement')).toBeNull();
+    expect(mocks.departments).not.toHaveBeenCalled();
+    await act(async () => submit().click());
+    expect(mocks.create).toHaveBeenCalledWith('workspace', 'Shared help', undefined, null, 'internal');
   });
   it('submits the selected department and only offers owned departments', async () => {
     await render(); await name('Example'); await select('Research');
     expect(document.body.textContent).not.toContain('Other');
     expect(host.textContent).toContain(en.studioPage.assistants.placementDepartmentHint);
     await act(async () => submit().click());
-    expect(mocks.create).toHaveBeenCalledWith('workspace', 'Example', undefined, 'Research');
+    expect(mocks.create).toHaveBeenCalledWith('workspace', 'Example', undefined, 'Research', undefined);
   });
   it('never silently falls back to workspace-wide when a selected department disappears', async () => {
     await render(); await name('Example'); await select('Research');

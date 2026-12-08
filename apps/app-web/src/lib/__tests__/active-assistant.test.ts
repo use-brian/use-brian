@@ -22,13 +22,13 @@ describe("[COMP:app-web/empty-page-landing] resolveDraftAssistantId", () => {
     );
   });
 
-  it("trusts persisted (or primary) while the roster hasn't loaded", () => {
+  it("offers no selection without an eligible roster", () => {
     expect(
       resolveDraftAssistantId({ persisted: "a_sales", primary: "a_primary", roster: [] }),
-    ).toBe("a_sales");
+    ).toBeNull();
     expect(
       resolveDraftAssistantId({ persisted: null, primary: "a_primary", roster: [] }),
-    ).toBe("a_primary");
+    ).toBeNull();
     expect(
       resolveDraftAssistantId({ persisted: null, primary: null, roster: [] }),
     ).toBeNull();
@@ -48,7 +48,7 @@ describe("[COMP:app-web/empty-page-landing] resolveDraftAssistantId", () => {
     ).toBe("a_primary");
   });
 
-  it("final fallback trusts the primary, then the first roster entry", () => {
+  it("falls back to an eligible row when the primary is unavailable", () => {
     // No primary at all → the first roster entry (here roster[0], "a_primary").
     expect(
       resolveDraftAssistantId({ persisted: "a_gone", primary: null, roster }),
@@ -59,6 +59,6 @@ describe("[COMP:app-web/empty-page-landing] resolveDraftAssistantId", () => {
         primary: "a_elsewhere",
         roster: [{ id: "a_only" }],
       }),
-    ).toBe("a_elsewhere");
+    ).toBe("a_only");
   });
 });

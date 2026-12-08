@@ -8424,6 +8424,9 @@ export const ja: Dictionary = {
     turnReclaimed:
       "前のターンが応答しなくなったためリセットし、チャットのブロックを解除しました。メッセージはすべて残っています。もう一度送信すると続けられます。",
     pinnedContext: "ピン",
+    noChatAssistant: "このチャットで利用できるアシスタントがいません",
+    askAdminForAssistant: "あなたのアクセスレベル（{clearance}）で使えるアシスタントの作成を、ワークスペースの管理者に依頼してください。",
+    viewWorkspaceMembers: "ワークスペースのメンバーを表示",
     personalChatAccessDenied: "このチャットを開始する権限がありません。別のアシスタントやコンテキストを選ぶか、ワークスペースの管理者にアクセスを依頼してください。",
     assistantClearanceBlocked: "このアシスタントの権限レベルはこのルームより高いため、ここでは回答できません。",
     clearanceBelowRejectedRoom: "{name} はこのルームを読む権限がないため、ここでは回答できません。メンションを外すか、ワークスペース管理者に権限の引き上げを依頼してください。",

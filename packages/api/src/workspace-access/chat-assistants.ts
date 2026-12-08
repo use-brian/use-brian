@@ -1,0 +1,79 @@
+import { WorkspaceAccessError } from './policy.js'
+import { mayAssistantAnswerInRoom } from '../routes/_room-binding.js'
+import type { PoolClient } from 'pg'
+import { withRLSTransaction, type query } from '../db/client.js'
+import { createDbContextScopeStore } from '../db/context-scope-store.js'
+import { resolveOperationCeilingsSystem } from '../db/workspace-store.js'
+import { ContextNotAvailableError, resolveTurnScopeSystem, type TurnScopeAssistant, type TurnScopeBinding } from '../context-scope/resolve-turn-scope.js'
+
+export type ExistingChatBinding = TurnScopeBinding & { contextCompartments?: string[]; anchorKind?: string }
+type ChatRosterSelection = TurnScopeBinding & {
+  audience?: 'personal' | 'workspace'
+  roomClearance?: string | null
+  storedSession?: ExistingChatBinding
+}
+type ChatAssistant = { id: string; name: string; kind: TurnScopeAssistant['kind']; appType: 'distribution' | null; iconSeed: number }
+
+export function resolveChatScope(client: PoolClient, userId: string, workspaceId: string, assistant: TurnScopeAssistant, binding: TurnScopeBinding) {
+  const execute: typeof query = (sql, values) => client.query(sql, values)
+  return resolveTurnScopeSystem({ userId, workspaceId, assistant, memberMode: 'member', session: binding }, {
+    store: createDbContextScopeStore(client),
+    resolveReadCeilings: (uid, wid, clearance, compartments) => resolveOperationCeilingsSystem(uid, wid, clearance, compartments, true, execute),
+    resolveWorkspaceRole: async (uid, wid) => (await client.query('SELECT role FROM workspace_members WHERE user_id=$1 AND workspace_id=$2', [uid, wid])).rows[0]?.role ?? null,
+  })
+}
+
+/** Actor-scoped discovery uses the same terminal SQL predicate as private chat creation.
+ * Only an explicit Team/Project selection needs the additional turn-context grant check. */
+export async function listChatAssistants(userId: string, workspaceId: string, selection: ChatRosterSelection = {}): Promise<ChatAssistant[]> {
+  const { contextGroupId = null, contextProjectId = null, audience, roomClearance, storedSession } = selection
+  return withRLSTransaction(userId, async client => {
+    // Fresh personal chat admission additionally checks active Team/Project
+    // creation grants. Established sessions use their stored lock and live turn
+    // grants. A shared Project uses its own participant roster at creation.
+    const sharedProject = audience === 'workspace' && contextProjectId && !storedSession
+      && (await client.query("SELECT 1 FROM project_shared_scopes WHERE project_id=$1 AND workspace_id=$2 AND status='active'",
+        [contextProjectId, workspaceId])).rows.length > 0
+    const { rows } = await client.query<ChatAssistant & TurnScopeAssistant>(`SELECT a.id, a.name, a.kind, a.app_type AS "appType",
+      COALESCE(a.icon_seed, 0) AS "iconSeed", a.workspace_id AS "workspaceId", a.clearance, a.compartments,
+      a.default_compartments AS "defaultCompartments", a.team_scope_mode AS "teamScopeMode", a.project_scope_mode AS "projectScopeMode"
+      FROM assistants a
+      LEFT JOIN workspace_groups g ON g.workspace_id = a.workspace_id AND g.id = $3::uuid
+      WHERE a.workspace_id = $2 AND public.assistant_placement_visible($1, a.id)
+        AND (NOT $5::boolean OR a.placement_department_id IS NULL OR EXISTS (
+          SELECT 1 FROM workspace_groups placement WHERE placement.id=a.placement_department_id
+            AND placement.compartment_key=ANY($6::text[])))
+        AND NOT ($1::uuid = ANY(a.blocked_user_ids))
+        AND public.personal_web_session_scope_allows(a.workspace_id, $1, a.id, $3, $4,
+          CASE WHEN $3::uuid IS NULL THEN '{}'::text[] ELSE ARRAY[g.compartment_key] END)
+      ORDER BY a.created_at, a.id`, [
+      userId, workspaceId, storedSession ? null : contextGroupId, storedSession || sharedProject ? null : contextProjectId,
+      audience === 'workspace' && storedSession?.anchorKind !== 'channel', storedSession?.contextCompartments ?? [],
+    ])
+    // Every matched row already proved membership. Distinguish an empty
+    // workspace roster from a former/non-member's inaccessible workspace.
+    if (rows.length === 0) {
+      const member = await client.query('SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [workspaceId, userId])
+      if (!member.rows.length) throw new WorkspaceAccessError('workspace_not_found', 404)
+    }
+    if (sharedProject && contextGroupId) return []
+    const assistants: ChatAssistant[] = []
+    for (const assistant of rows) {
+      if (roomClearance !== undefined && !mayAssistantAnswerInRoom({
+        assistantClearance: assistant.clearance, roomClearance,
+      })) continue
+      if (contextGroupId || contextProjectId) {
+        try {
+          const scope = await resolveChatScope(client, userId, workspaceId, assistant, selection)
+          if (sharedProject && contextProjectId && scope.access.departmentRead?.projects?.[contextProjectId] !== 'member') continue
+        } catch (error) {
+          if (error instanceof ContextNotAvailableError) continue
+          throw error
+        }
+      }
+      const { id, name, kind, appType, iconSeed } = assistant
+      assistants.push({ id, name, kind, appType, iconSeed })
+    }
+    return assistants
+  })
+}

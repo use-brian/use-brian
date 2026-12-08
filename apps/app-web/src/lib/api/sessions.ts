@@ -793,12 +793,13 @@ export async function fetchMentionableRoster(
   );
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(body.error ?? `Mentionable roster failed: ${res.status}`);
+    throw Object.assign(new Error(body.error ?? `Mentionable roster failed: ${res.status}`), { status: res.status });
   }
-  return (await res.json()) as {
-    assistants: { id: string; name: string }[];
-    members: { id: string; name: string }[];
-  };
+  const roster = await res.json();
+  if (roster?.purpose !== "chat" || !Array.isArray(roster.assistants) || !Array.isArray(roster.members)) {
+    throw new Error("Chat assistant roster unavailable");
+  }
+  return roster;
 }
 
 /**

@@ -181,7 +181,7 @@ export default function ProjectDetailPage({
         </header>
 
 
-        <ProjectContent key={project.id} project={project} assistants={assistants} />
+        <ProjectContent key={project.id} project={project} />
 
         {roster ? <ProjectHarness key={`${workspaceId}:${project.id}:${me.id}`} workspaceId={workspaceId} projectId={project.id}
           viewerId={me.id} owner={roster.myRole === "owner"}

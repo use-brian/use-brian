@@ -249,6 +249,7 @@ export function applySpineEventToSurfaceCache(
   const unrelatedContent = event === BRAIN_REFRESH_EVENT && typeof detail?.primitive === 'string'
     && ['task', 'contact', 'company', 'deal', 'kb_chunk'].includes(detail.primitive);
   const dropProjection = unrelatedContent ? markSurfaceCacheStale : drop;
+  if (event === ASSISTANT_REFRESH_EVENT) drop(`chat-roster:${workspaceId}:`);
   if (event === BRAIN_REFRESH_EVENT || event === WORKSPACE_IDENTITY_REFRESH_EVENT) dropProjection(`workspace-member-directory:${workspaceId}:`);
   if (event === BRAIN_REFRESH_EVENT || event === WORKSPACE_IDENTITY_REFRESH_EVENT) dropProjection(`page-directory:${workspaceId}:`);
   if (event === BRAIN_REFRESH_EVENT || event === WORKSPACE_IDENTITY_REFRESH_EVENT || event === "brian:organization-changed" || event === ASSISTANT_REFRESH_EVENT) {

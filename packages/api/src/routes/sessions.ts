@@ -1639,6 +1639,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       if (workspaceId) {
         try {
           const mentions = await recordRoomMentionsForMessage({
+            binding: session,
             workspaceId,
             sessionId: session.id,
             sessionMessageId: stored.id,
@@ -1817,6 +1818,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         const workspaceId = wsRow.rows[0]?.workspaceId ?? null
         if (workspaceId) {
           const reconciled = await reconcileRoomMentionsForEdit({
+            binding: session,
             workspaceId,
             sessionId: session.id,
             sessionMessageId: updated.id,
@@ -1857,14 +1859,15 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
 
   /**
    * GET /api/sessions/:id/mentionable — the room's `@mention` roster
-   * (docs/plans/room-human-mentions.md T-H4). Returns the workspace's
-   * assistants plus ONLY the workspace members who pass this room's
+   * (docs/plans/room-human-mentions.md T-H4). Returns the assistants the
+   * caller can address here plus the workspace members who pass this room's
    * `effective_clearance` — one already-filtered list. The client never
    * sees clearance values or does clearance logic (D-H4); the filter here
    * and the recorder's enforcement in `room-mentions.ts` are independent —
    * this is a convenience, not the boundary.
    */
   router.get('/:id/mentionable', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store')
     try {
       const jwtUserId = (req as { userId?: string }).userId
       const user = await resolveUser(jwtUserId)
@@ -1887,21 +1890,27 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       )
       const workspaceId = wsRow.rows[0]?.workspaceId ?? null
       if (!workspaceId) {
-        res.json({ assistants: [], members: [] })
+        res.json({ purpose: 'chat', assistants: [], members: [] })
         return
       }
 
-      const { assistants, members } = await fetchRoomMentionRosters(workspaceId, user.id)
       const sessionClearance = (session.effectiveClearance as Sensitivity | null) ?? null
+      const { assistants, members } = await fetchRoomMentionRosters(workspaceId, user.id, session,
+        policyFor(session).post ? sessionClearance : undefined)
       const reachableMembers = members
         .filter((m) => !sessionClearance || canRead(m.clearance, sessionClearance))
         .map((m) => ({ id: m.id, name: m.name }))
 
       res.json({
+        purpose: 'chat',
         assistants: assistants.map((a) => ({ id: a.id, name: a.name })),
         members: reachableMembers,
       })
     } catch (err) {
+      if (err instanceof WorkspaceAccessError) {
+        res.status(err.status).json({ error: err.code })
+        return
+      }
       console.error('Mentionable roster error:', err)
       res.status(500).json({ error: 'Failed to load mentionable roster' })
     }

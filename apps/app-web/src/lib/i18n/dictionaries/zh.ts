@@ -8376,6 +8376,9 @@ export const zh: Dictionary = {
     turnReclaimed:
       "上一個回合停止回應，系統已將它重設並解除聊天封鎖。訊息都還在，重新傳送即可繼續。",
     pinnedContext: "釘選",
+    noChatAssistant: "這個聊天沒有可用的助理",
+    askAdminForAssistant: "請工作區管理員建立一位符合你目前存取等級（{clearance}）的助理。",
+    viewWorkspaceMembers: "查看工作區成員",
     personalChatAccessDenied: "你沒有權限開始這個聊天。請選擇其他助理或情境，或向工作區管理員申請權限。",
     assistantClearanceBlocked: "該助理的權限層級高於此聊天室，無法在這裡回答。",
     clearanceBelowRejectedRoom: "{name} 沒有讀取這個聊天室的權限，因此無法在這裡回答。請移除提及，或請工作區管理員提高它的權限。",

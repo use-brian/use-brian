@@ -25,6 +25,7 @@ import { CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query
 import { webSearchTool } from '@use-brian/core/tools/base/web-search.js'
 import { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
 import { createDbAnalyticsStore } from '../../db/analytics-store.js'
+import { listAssistants } from '../list-assistants.js'
 import { requireAuth } from '../../auth/middleware.js'
 import { createTokens } from '../../auth/jwt.js'
 import { askQuestionTool } from '@use-brian/agent-runtime/tools/base/ask-question.js'
@@ -238,6 +239,7 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
       const token = createTokens(member, secret, device).accessToken
       const app = express()
       app.use(express.json(), requireAuth(secret))
+      app.get('/api/assistants', listAssistants)
       app.use('/api/chat', chatRoutes({ provider: provider(() => text(reply), calls, title),
         memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(), analytics,
         systemPrompt: 'Fictional help desk.', tools: new Map(), pendingApprovalsStore: createPendingApprovalsStore() }))
@@ -245,6 +247,38 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
       const send = createInProcessRequester(app)
       const post = (path: string, body: object) => send(path, { method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const list = (url: string) => send(url, { headers: { Authorization: `Bearer ${token}` } })
+      const directory = `/api/assistants?workspaceId=${f.workspaceId}`
+      const discover = directory + '&purpose=chat'
+      const otherWorkspace = randomUUID()
+      await f.pool.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Other directory',$2)", [otherWorkspace, f.ownerId])
+      try {
+        expect((await list(`/api/assistants?purpose=chat&workspaceId=${otherWorkspace}`)).status).toBe(404)
+      } finally { await f.pool.query('DELETE FROM workspaces WHERE id=$1', [otherWorkspace]) }
+      const blocked = randomUUID()
+      await f.pool.query(`INSERT INTO assistants(id,name,workspace_id,kind,clearance,blocked_user_ids)
+        VALUES($1,'Private helper',$2,'standard','internal',ARRAY[$3::uuid])`, [blocked, f.workspaceId, member])
+      const discovery = await list(discover)
+      expect(discovery.status).toBe(200)
+      expect(await discovery.json()).toEqual({ purpose: 'chat', audience: 'personal', assistants: [
+        { id: permitted, name: 'Help desk', kind: 'standard', appType: null, iconSeed: expect.any(Number) },
+      ] })
+      expect(await (await list(directory)).json()).toMatchObject({ assistants: expect.arrayContaining([expect.objectContaining({ id: f.assistantId })]) })
+      const projectId = randomUUID()
+      await f.pool.query(`INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by)
+        VALUES($1,$2,'Operations','operations',$3)`, [projectId, f.workspaceId, f.ownerId])
+      const inProject = discover + '&contextProjectId=' + projectId
+      expect(await (await list(inProject)).json()).toEqual({ purpose: 'chat', audience: 'personal', assistants: [] })
+      await f.pool.query('INSERT INTO workspace_project_members(project_id,user_id) VALUES($1,$2)', [projectId, member])
+      expect(await (await list(inProject)).json()).toMatchObject({ assistants: [{ id: permitted }] })
+      const visibleRoom = await list(`/api/sessions/${f.session.id}/mentionable`)
+      expect(visibleRoom.status).toBe(200)
+      expect(await visibleRoom.json()).toMatchObject({ purpose: 'chat', assistants: [{ id: permitted, name: 'Help desk' }] })
+      expect((await list('/api/assistants?purpose=chat')).status).toBe(400)
+      expect((await list(discover + '&contextGroupId=invalid')).status).toBe(400)
+      await f.pool.query('UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1', [permitted, member])
+      expect(await (await list(discover)).json()).toEqual({ purpose: 'chat', audience: 'personal', assistants: [] })
+      await f.pool.query("UPDATE assistants SET blocked_user_ids='{}' WHERE id=$1", [permitted])
       const greeting = { workspaceId: f.workspaceId, sessionAudience: 'personal', appOrigin: 'chat', message: 'Hi' }
       const refused = await (await post('/api/chat', { ...greeting, assistantId: f.assistantId })).text()
       const error = { code: 'personal_chat_access_denied', error: expect.stringMatching(/choose another assistant or context/i) }
@@ -261,6 +295,38 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
       expect(precreate.status).toBe(404)
       expect(await precreate.json()).toMatchObject({ error: 'context_not_available', code: error.code, message: error.error })
       expect((await f.pool.query('SELECT id FROM sessions WHERE workspace_id=$1 AND user_id=$2', [f.workspaceId, member])).rows).toEqual([])
+
+      const channelId = randomUUID()
+      const bound = await post('/api/sessions/personal', { assistantId: permitted, workspaceId: f.workspaceId, channelId, contextProjectId: projectId })
+      expect(bound.status).toBe(201)
+      const locked = await f.pool.query('UPDATE sessions SET context_locked_at=now() WHERE channel_id=$1 RETURNING id', [channelId])
+      await f.pool.query("UPDATE workspace_projects SET status='archived' WHERE id=$1", [projectId])
+      expect(await (await list(inProject)).json()).toMatchObject({ assistants: [] })
+      expect(await (await list(`/api/sessions/${locked.rows[0].id}/mentionable`)).json()).toMatchObject({
+        purpose: 'chat', assistants: [{ id: permitted, name: 'Help desk' }],
+      })
+
+      const department = randomUUID(), privateAssistant = randomUUID()
+      await f.pool.query(`INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key)
+        VALUES($1,$2,'Local team',$3,'team',$1::uuid::text,'team:'||$1::uuid::text)`, [department, f.workspaceId, f.ownerId])
+      await f.pool.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin)
+        VALUES($1,$2,'user',$3,'internal','store')`, [f.workspaceId, department, member])
+      await f.pool.query(`INSERT INTO assistants(id,name,workspace_id,kind,clearance,placement_department_id)
+        VALUES($1,'Team helper',$2,'standard','internal',$3)`, [privateAssistant, f.workspaceId, department])
+      expect(await (await list(discover)).json()).toMatchObject({
+        assistants: expect.arrayContaining([expect.objectContaining({ id: privateAssistant })]),
+      })
+      expect(await (await list(discover + '&audience=workspace')).json()).toMatchObject({
+        purpose: 'chat', audience: 'workspace', assistants: [{ id: permitted }],
+      })
+
+      const privateRoster = () => list(`/api/sessions/${locked.rows[0].id}/mentionable`)
+      const publicAssistant = randomUUID()
+      await f.pool.query("INSERT INTO assistants(id,name,workspace_id,clearance) VALUES($1,'General help',$2,'public')", [publicAssistant, f.workspaceId])
+      expect(await (await privateRoster()).json()).toMatchObject({ assistants: expect.arrayContaining([
+        expect.objectContaining({ id: privateAssistant }), expect.objectContaining({ id: publicAssistant }),
+      ]) })
+      expect(await (await list(`/api/sessions/${f.session.id}/mentionable`)).json()).toMatchObject({ assistants: [{ id: permitted }] })
 
       const accepted = await (await post('/api/chat', { ...greeting, assistantId: permitted })).text()
       expect(frames(accepted, 'error')).toEqual([])

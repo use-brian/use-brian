@@ -113,7 +113,7 @@ export function BrowserAssistantBridge() {
             if (!isCurrentUser()) throw new Error('account_changed');
             return authFetch(url, init);
           },
-          assistants: () => listWorkspaceAssistants(workspaceId),
+          assistants: () => listWorkspaceAssistants(workspaceId, "chat"),
           profile: async id => (await listBrowserProfiles(workspaceId)).profiles.find(p => p.id === id) ?? null,
         });
         const publish = () => { void service?.hello().catch(() => undefined); };

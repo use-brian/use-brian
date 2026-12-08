@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { beforeEach, afterEach, describe, it, expect, vi } from 'vitest';
 const ports=vi.hoisted(()=>({get:vi.fn(),push:vi.fn(),stash:vi.fn()}));
+vi.mock('@/lib/api/views',async original=>({...await original<typeof import('@/lib/api/views')>(),listWorkspaceAssistants:async()=>[{id:'assistant',name:'Brian'}]}));
 vi.mock('next/navigation',()=>({useRouter:()=>({push:ports.push})}));
 vi.mock('@/lib/api/context-scopes',()=>({getProjectContent:ports.get}));
 vi.mock('@/lib/chat-handoff',()=>({stashChatHandoff:ports.stash,personalChatHandoffPath:()=>'/fresh-chat'}));
@@ -13,7 +14,7 @@ import { resetSurfaceCache } from '@/lib/surface-cache';
 let host:HTMLDivElement,root:Root;
 const project={id:'project',workspaceId:'workspace',name:'Atlas',normalizedName:'atlas',description:null,icon:null,status:'active' as const,entityId:null};
 const row={key:'task:one',id:'one',title:'Finish the prototype',snippet:'Review the draft',kind:'tasks',status:'blocked',updatedAt:null,target:{type:'brain',id:'one',primitive:'tasks'}};
-const mount=async(status:'active'|'archived'='active')=>{await act(async()=>root.render(<ProjectContent project={{...project,status}} assistants={[{id:'assistant',name:'Brian'}]}/>));};
+const mount=async(status:'active'|'archived'='active')=>{await act(async()=>root.render(<ProjectContent project={{...project,status}}/>));};
 const click=async(label:string)=>{const button=Array.from(host.querySelectorAll('button')).find(row=>row.textContent===label)!;await act(async()=>button.click());};
 beforeEach(()=>{
  (globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true;

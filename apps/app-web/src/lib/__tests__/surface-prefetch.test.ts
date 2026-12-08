@@ -246,7 +246,7 @@ describe("[COMP:app-web/surface-prefetch] every warm key is a key its surface re
     // read it through the one Chat data hook.
     chat: {
       source: "lib/chat-surface-data.ts",
-      builder: "chatRosterCacheKey(wid)",
+      builder: "chatRosterCacheKey(workspaceId, context)",
     },
     // The Live icon warms the roster; the sidebar and the surface both read
     // it through the one roster hook.

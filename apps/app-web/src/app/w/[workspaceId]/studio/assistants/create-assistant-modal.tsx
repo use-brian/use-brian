@@ -14,10 +14,14 @@ import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from "@
 /** Add Assistant, including its department audience. [COMP:app-web/studio-assistants] */
 export function CreateAssistantModal({
   workspaceId,
+  initialClearance,
+  workspacePlacementOnly = false,
   onClose,
   onCreated,
 }: {
   workspaceId: string;
+  initialClearance?: "public" | "internal";
+  workspacePlacementOnly?: boolean;
   onClose: () => void;
   onCreated: (a: StudioAssistantSummary) => void;
 }) {
@@ -26,9 +30,10 @@ export function CreateAssistantModal({
   const [mission, setMission] = useState("");
   const { me } = useWorkspaceContext();
   const [placement, setPlacement] = useState("workspace");
-  const departments = useCachedResource(departmentDirectoryCacheKey(workspaceId, me.id), () => fetchDepartments(workspaceId));
+  const departments = useCachedResource(workspacePlacementOnly ? null : departmentDirectoryCacheKey(workspaceId, me.id), () => fetchDepartments(workspaceId));
   const refreshDepartments = departments.refresh;
   useEffect(() => {
+    if (workspacePlacementOnly) return;
     const refresh = () => { void refreshDepartments(); };
     window.addEventListener(DEPARTMENTS_CHANGED_EVENT, refresh);
     window.addEventListener("focus", refresh);
@@ -36,7 +41,7 @@ export function CreateAssistantModal({
       window.removeEventListener(DEPARTMENTS_CHANGED_EVENT, refresh);
       window.removeEventListener("focus", refresh);
     };
-  }, [refreshDepartments]);
+  }, [refreshDepartments, workspacePlacementOnly]);
   const placements = (departments.data?.departments ?? []).filter(d => d.status === "active" && d.isOwner && d.myClearance);
   const placementAvailable = placement === "workspace" || (!departments.error && placements.some(d => d.departmentId === placement));
 
@@ -73,7 +78,7 @@ export function CreateAssistantModal({
         : mission.trim()
           ? { mission: mission.trim() }
           : undefined;
-      const created = await createAssistant(workspaceId, trimmed, charter, placement === "workspace" ? null : placement);
+      const created = await createAssistant(workspaceId, trimmed, charter, placement === "workspace" ? null : placement, initialClearance);
       onCreated(created);
     } catch (e) {
       setError(e instanceof Error ? e.message : t.studioPage.assistants.createError);
@@ -92,6 +97,11 @@ export function CreateAssistantModal({
           <h3 className="text-base font-semibold">
             {t.studioPage.assistants.createTitle}
           </h3>
+          {initialClearance && (
+            <p className="text-sm text-muted-foreground">
+              {t.studioPage.channels.clearanceLabel}: {t.manage.sensitivity[initialClearance]}
+            </p>
+          )}
           {/* Profile picker — community charter archetypes (@use-brian/shared
               assistant-profiles registry). Picking one seeds the full charter;
               Blank leaves it empty so the setup interview offers itself on the
@@ -173,7 +183,9 @@ export function CreateAssistantModal({
               {t.studioPage.assistants.createMissionHint}
             </p>
           </div>
-          <div className="space-y-1.5">
+          {workspacePlacementOnly ? (
+            <p className="text-sm text-muted-foreground">{t.studioPage.assistants.placementWorkspaceHint}</p>
+          ) : <div className="space-y-1.5">
             <label htmlFor="assistant-placement" className="text-sm font-medium">{t.studioPage.assistants.placementLabel}</label>
             <Select value={placement} onValueChange={(value) => { if (value) setPlacement(value); }}>
               <SelectTrigger id="assistant-placement" className="w-full min-h-8 max-sm:min-h-11">
@@ -188,7 +200,7 @@ export function CreateAssistantModal({
             <p className="text-xs text-muted-foreground">{placement === "workspace" ? t.studioPage.assistants.placementWorkspaceHint : t.studioPage.assistants.placementDepartmentHint}</p>
             {departments.error !== undefined && <button type="button" onClick={() => void refreshDepartments()} className="text-xs text-destructive min-h-8 max-sm:min-h-11">{t.studioPage.assistants.placementLoadError}</button>}
             {!placementAvailable && <p role="alert" className="text-xs text-destructive">{t.studioPage.assistants.placementUnavailable}</p>}
-          </div>
+          </div>}
           {error && <div className="text-xs text-destructive">{error}</div>}
           <div className="flex gap-2 justify-end pt-2">
             <button

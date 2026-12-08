@@ -37,7 +37,7 @@
  * [COMP:app-web/empty-page-landing]
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import {
   ArrowUp,
   ArrowUpRight,
@@ -53,14 +53,11 @@ import {
 import { ChatComposer } from "@use-brian/chat-ui";
 import {
   derivePageIcon,
-  listWorkspaceAssistants,
   type ViewListRow,
-  type WorkspaceAssistantSummary,
 } from "@/lib/api/views";
-import {
-  ASSISTANT_REFRESH_EVENT,
-  type AssistantRefreshDetail,
-} from "@/lib/assistant-events";
+import { useChatAssistantRoster } from "@/lib/chat-surface-data";
+import { pickPrimaryAssistant } from "@/lib/primary-assistant";
+import Link from "next/link";
 import {
   readActiveAssistantId,
   resolveDraftAssistantId,
@@ -144,15 +141,19 @@ type Props = {
 /** Drafts reuse starter links; the Page comment is their only request box. */
 export function DraftPageStarters({ active, ...props }: Props & { active: boolean }) {
   const t = useT().docPage.landing;
+  const roster = useChatAssistantRoster(active ? props.workspaceId : null);
+  const assistantId = resolveDraftAssistantId({ persisted: readActiveAssistantId(props.workspaceId),
+    primary: pickPrimaryAssistant(roster.data ?? [])?.id ?? null, roster: roster.data ?? [] });
   if (!active) return null;
   return (
     <div className="flex flex-col items-center gap-2">
       <div className="flex flex-wrap justify-center gap-2">
         {t.suggestions.map(text => <button type="button" key={text}
           className="inline-flex min-h-11 items-center gap-1.5 rounded-full border border-border px-3 py-1.5 text-xs text-muted-foreground hover:bg-muted/60 hover:text-foreground md:min-h-0"
-          onClick={() => props.onSubmitPrompt(text, {
+          disabled={!assistantId}
+          onClick={() => assistantId && props.onSubmitPrompt(text, {
             researchMode: false, fileIds: [], attachedRecordingIds: [],
-            assistantId: readActiveAssistantId(props.workspaceId) ?? props.assistantId,
+            assistantId,
           })}>
           <Sparkles className="size-3" aria-hidden />{text}
         </button>)}
@@ -167,7 +168,6 @@ export function DraftPageStarters({ active, ...props }: Props & { active: boolea
 
 export function EmptyPageLanding({
   workspaceId,
-  assistantId,
   cards,
   onOpenCard,
   onSubmitPrompt,
@@ -176,6 +176,7 @@ export function EmptyPageLanding({
   studioSetupIncomplete,
 }: Props) {
   const t = useT().docPage;
+  const tChat = useT().chatApp;
   const tAttach = useT().attachments;
   const tRec = useT().recordings;
   const [prompt, setPrompt] = useState("");
@@ -196,7 +197,21 @@ export function EmptyPageLanding({
   // Brian can use the user's stated purpose and confirm any processing there.
   // See
   // docs/architecture/media/transcription.md → "Chat-attached video".
-  const rec = useRecordingUpload(workspaceId, assistantId ?? "");
+  const roster = useChatAssistantRoster(workspaceId);
+  const assistants = roster.data ?? [];
+  const [pickedAssistantId, setPickedAssistantId] = useState<string | null>(
+    () => readActiveAssistantId(workspaceId),
+  );
+  const [assistantPickerOpen, setAssistantPickerOpen] = useState(false);
+  const draftAssistantId = resolveDraftAssistantId({
+    persisted: pickedAssistantId,
+    primary: pickPrimaryAssistant(assistants)?.id ?? null,
+    roster: assistants,
+  });
+  const draftAssistant =
+    assistants.find((a) => a.id === draftAssistantId) ?? null;
+
+  const rec = useRecordingUpload(workspaceId, draftAssistantId ?? "");
   const [pendingRecordings, setPendingRecordings] = useState<StagedRecording[]>([]);
   // File attachments staged on the landing. `fileId`s are session-agnostic on
   // the read path (see `useFileAttachments`), so we upload here — before any
@@ -204,7 +219,7 @@ export function EmptyPageLanding({
   // (`onSubmitPrompt` → `handleLandingSubmit` → chat-handoff → `/api/chat`).
   const att = useFileAttachments(undefined, {
     onRouteMedia:
-      workspaceId && assistantId
+      workspaceId && draftAssistantId
         ? async (videos) => {
             for (const file of videos) {
               const staged = await rec.stage(file);
@@ -224,45 +239,12 @@ export function EmptyPageLanding({
   // persists it when the build actually fires, so browsing the picker never
   // yanks the dock's live conversation. Roster kept fresh via the workspace
   // event spine, same rule as the dock's switcher.
-  const [assistants, setAssistants] = useState<WorkspaceAssistantSummary[]>([]);
-  const [pickedAssistantId, setPickedAssistantId] = useState<string | null>(
-    () => readActiveAssistantId(workspaceId),
-  );
-  const [assistantPickerOpen, setAssistantPickerOpen] = useState(false);
-  const reloadAssistants = useCallback(() => {
-    if (!workspaceId) return;
-    listWorkspaceAssistants(workspaceId)
-      .then((list) => setAssistants(list))
-      .catch(() => {
-        /* picker just stays hidden; the dock's default still drafts */
-      });
-  }, [workspaceId]);
-  useEffect(() => {
-    reloadAssistants();
-  }, [reloadAssistants]);
-  useEffect(() => {
-    const onRefresh = (event: Event) => {
-      const detail = (event as CustomEvent<AssistantRefreshDetail>).detail;
-      if (detail?.workspaceId && detail.workspaceId !== workspaceId) return;
-      reloadAssistants();
-    };
-    window.addEventListener(ASSISTANT_REFRESH_EVENT, onRefresh);
-    return () => window.removeEventListener(ASSISTANT_REFRESH_EVENT, onRefresh);
-  }, [workspaceId, reloadAssistants]);
-  const draftAssistantId = resolveDraftAssistantId({
-    persisted: pickedAssistantId,
-    primary: assistantId ?? null,
-    roster: assistants,
-  });
-  const draftAssistant =
-    assistants.find((a) => a.id === draftAssistantId) ?? null;
-
   function submit(text: string) {
     const trimmed = text.trim();
     // An attachment-only turn is valid once its upload is ready. The chat
     // route asks the user what outcome they want before semantic processing.
     if (!trimmed && !att.hasReady && pendingRecordings.length === 0) return;
-    if (att.uploading || rec.busy) return;
+    if (!draftAssistantId || att.uploading || rec.busy) return;
     onSubmitPrompt(trimmed, {
       model,
       researchMode,
@@ -275,7 +257,7 @@ export function EmptyPageLanding({
   }
 
   function submitComposer() {
-    if (att.uploading || rec.busy) return;
+    if (!draftAssistantId || att.uploading || rec.busy) return;
     submit(prompt);
     setPrompt("");
   }
@@ -296,6 +278,8 @@ export function EmptyPageLanding({
         <p className="mt-2 max-w-md text-sm leading-relaxed text-muted-foreground">
           {t.landing.subtitle}
         </p>
+
+        {roster.data?.length === 0 && <Link href={`/w/${workspaceId}/chat`} className="inline-flex items-center text-sm underline max-sm:min-h-11">{tChat.newChat}</Link>}
 
         {/* Composer — one unified "prompt window": the border + focus ring live
             on the whole card (`focus-within`), wrapping the input row AND the
@@ -333,6 +317,7 @@ export function EmptyPageLanding({
             placeholder={t.landing.placeholder}
             allowEmptySend={att.hasReady || pendingRecordings.length > 0}
             disabled={att.uploading || rec.busy}
+            sendDisabled={!draftAssistantId}
             slotAttachments={
               att.attachments.length > 0 || pendingRecordings.length > 0 || rec.status !== "idle" ? (
                 <div className="px-1 pb-2">
@@ -505,7 +490,7 @@ export function EmptyPageLanding({
               type="button"
               onClick={submitComposer}
               disabled={
-                att.uploading ||
+                !draftAssistantId || att.uploading ||
                 rec.busy ||
                 (!prompt.trim() && !att.hasReady && pendingRecordings.length === 0)
               }

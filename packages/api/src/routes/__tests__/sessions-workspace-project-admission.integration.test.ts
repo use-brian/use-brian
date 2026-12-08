@@ -22,10 +22,12 @@ import { boundScopeSources } from '@use-brian/agent-runtime/security/source-evid
 import { createConnectorRuntimeAuthority } from '../../application-platform/connector-runtime-authority.js'
 import { admitSessionCreate } from '../../workspace-access/session-create-admission.js'
 import { sessionRoutes } from '../sessions.js'
+import { listAssistants } from '../list-assistants.js'
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 await assertLocalFixture()
 const pool = getPool(), secret = 'project-room-admission-test-secret'
 const app = express(); app.use(express.json()); app.use('/api/sessions', requireAuth(secret), sessionRoutes())
+app.get('/api/assistants', requireAuth(secret), listAssistants)
 afterAll(async () => { await getAppPool().end(); await pool.end() })
 async function fixture(mode = 'departments') {
   const workspaceId = randomUUID(), owner = randomUUID(), userId = randomUUID(), outsider = randomUUID(), assistantId = randomUUID(), projectId = randomUUID()
@@ -45,7 +47,8 @@ async function fixture(mode = 'departments') {
   const token = createTokens(userId, secret, auth).accessToken
   const body = { workspaceId, assistantId, contextGroupId: null, contextProjectId: projectId }
   const post = (patch = {}) => request(app).post('/api/sessions/workspace').set('Authorization', `Bearer ${token}`).send({ ...body, ...patch })
-  return { workspaceId, owner, userId, outsider, assistantId, projectId, post, auth }
+  const roster = () => request(app).get('/api/assistants').query({ workspaceId, purpose: 'chat', audience: 'workspace', contextProjectId: projectId }).set('Authorization', `Bearer ${token}`)
+  return { workspaceId, owner, userId, outsider, assistantId, projectId, post, roster, auth }
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>
 async function appInsert(f: Fixture, mutateReceipt: Record<string, unknown> = {}, pairedRow: { group?: string; sensitivity?: string; actor?: string } = {}, afterAdmission?: () => Promise<unknown>) {
@@ -70,6 +73,9 @@ describe('shared Project room native HTTP creation admission', () => {
   it.each(['departments', 'simple'])('creates the exact Project audience with both roster edges, including %s mode', async mode => {
     const f = await fixture(mode), response = await f.post()
     expect(response.status, JSON.stringify(response.body)).toBe(201)
+    const roster = await f.roster()
+    expect(roster.status).toBe(200)
+    expect(roster.body).toMatchObject({ purpose: 'chat', audience: 'workspace', assistants: [{ id: f.assistantId }] })
     expect(response.body).toMatchObject({ assistantId: f.assistantId, contextGroupId: null, contextProjectId: f.projectId })
     const expected = { visibility: 'workspace', context_group_id: null, context_project_id: f.projectId, context_compartments: [`project:${f.projectId}`], effective_clearance: 'internal' }
     const row = (await pool.query('SELECT visibility,context_group_id,context_project_id,context_compartments,effective_clearance FROM sessions WHERE id=$1', [response.body.id])).rows[0]
@@ -82,6 +88,9 @@ describe('shared Project room native HTTP creation admission', () => {
     const f = await fixture()
     await pool.query('DELETE FROM project_shared_members WHERE project_id=$1 AND principal_kind=$2 AND (user_id=$3 OR assistant_id=$4)', [f.projectId, kind, f.userId, f.assistantId])
     const response = await f.post()
+    const roster = await f.roster()
+    expect(roster.status).toBe(200)
+    expect(roster.body.assistants).toEqual([])
     expect(response.status, JSON.stringify(response.body)).toBe(404)
     expect((await pool.query('SELECT id FROM sessions WHERE workspace_id=$1', [f.workspaceId])).rows).toEqual([])
   })

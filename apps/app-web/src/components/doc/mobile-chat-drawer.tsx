@@ -49,7 +49,9 @@ import {
 import { MessageSquare, Sparkles, X } from "lucide-react";
 import { FloatingChat } from "../chrome/floating-chat";
 import { AssistantAvatar } from "../assistant-avatar";
-import { getAssistantIdentity, type AssistantIdentity } from "@/lib/api/views";
+import { useChatAssistantRoster } from "@/lib/chat-surface-data";
+import { pickPrimaryAssistant } from "@/lib/primary-assistant";
+import { readActiveAssistantId } from "@/lib/active-assistant";
 import type { ChatTargetPage } from "@/lib/chat-target";
 import type { ModelTier } from "@/lib/chat-model";
 import type { AssistantRunState } from "@use-brian/doc-model";
@@ -124,20 +126,11 @@ export function MobileChatDrawer({
   // on every page load.
   const [mounted, setMounted] = useState(false);
   // Assistant display identity — drives the FAB's avatar (its creature icon).
-  const [assistant, setAssistant] = useState<AssistantIdentity | null>(null);
+  const roster = useChatAssistantRoster(workspaceId);
+  const preferredId = readActiveAssistantId(workspaceId);
+  const assistant = roster.data?.find(row => row.id === preferredId) ?? pickPrimaryAssistant(roster.data ?? []);
   const panelId = useId();
   const panelRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    if (!assistantId) return;
-    let cancelled = false;
-    getAssistantIdentity(assistantId).then((identity) => {
-      if (!cancelled) setAssistant(identity);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [assistantId]);
 
   const close = useCallback(() => setOpen(false), []);
   const openDrawer = useCallback(() => {

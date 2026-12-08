@@ -25,14 +25,14 @@ export function useWorkspaceAccessMode(){
  * picker reads and writes that choice instead of its own (chat-parity T5).
  */
 export type HeldCreationChoice={teamId:string|null;projectId:string|null;select:(team:string|null,project:string|null)=>void};
-export function useCreationContext(intent:CreationIntent,held?:HeldCreationChoice){
+export function useCreationContext(intent:CreationIntent,held?:HeldCreationChoice,{includeAssistants=true}={}){
  const {workspaceId,me}=useWorkspaceContext(),identity=`${workspaceId}:${me.id}:${intent}`;
  const mode=useWorkspaceAccessMode();
- const key=workspaceCreationContextCacheKey(workspaceId,me.id);
+ const key=workspaceCreationContextCacheKey(workspaceId,me.id,includeAssistants);
  // Every NEW conversation (a room or a personal chat) binds its context from
  // the same creation projection; an existing one never rebinds (T5).
  const creates=intent!=='existing';
- const resource=useCachedResource(creates?key:null,()=>fetchWorkspaceCreationContext(workspaceId));
+ const resource=useCachedResource(creates?key:null,()=>fetchWorkspaceCreationContext(workspaceId,includeAssistants));
  const [reviewNeeded,setReviewNeeded]=useState(false);
  const [choice,setChoice]=useState<{identity:string;teamId:string|null;projectId:string|null}|null>(null);
  const previous=useRef<string|null>(null);

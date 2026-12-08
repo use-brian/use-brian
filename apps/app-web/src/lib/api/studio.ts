@@ -109,6 +109,7 @@ export async function createAssistant(
   name: string,
   charter?: { mission?: string; audience?: string; success?: string; instructions?: string },
   placementDepartmentId?: string | null,
+  clearance?: "public" | "internal",
 ): Promise<StudioAssistantSummary> {
   const hasCharter = charter && Object.values(charter).some((v) => v && v.trim());
   const res = await authFetch(
@@ -116,7 +117,7 @@ export async function createAssistant(
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, ...(hasCharter ? { charter } : {}), ...(placementDepartmentId ? { placementDepartmentId } : {}) }),
+      body: JSON.stringify({ name, ...(hasCharter ? { charter } : {}), ...(placementDepartmentId ? { placementDepartmentId } : {}), ...(clearance ? { clearance } : {}) }),
     },
   );
   if (!res.ok) {

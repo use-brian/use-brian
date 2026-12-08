@@ -33,7 +33,7 @@ import { extractMessageText, type DocSessionMessage } from "@/lib/api/sessions";
 import type { ConversationController, ConversationState, PresentationCapabilities } from "@/lib/chat/conversation-controller";
 import { provisionalConversationKey } from "@/lib/chat/conversation-registry";
 import { useConversation } from "@/lib/chat/use-conversation";
-import { listWorkspaceAssistants } from "@/lib/api/views";
+import { useChatAssistantRoster } from "@/lib/chat-surface-data";
 import { pickPrimaryAssistant } from "@/lib/primary-assistant";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { ArrowUp, Square } from "lucide-react";
@@ -93,7 +93,8 @@ export function KbChatPanel({
   const chatCopy = t.chat;
 
   const [input, setInput] = useState("");
-  const [assistantId, setAssistantId] = useState<string | null>(null);
+  const roster = useChatAssistantRoster(workspaceId);
+  const assistantId = pickPrimaryAssistant(roster.data ?? [])?.id ?? null;
   const [resuming, setResuming] = useState(true);
   // The sticky per-source session found by channel; null before the first turn.
   const [resumed, setResumed] = useState<{ channelId: string; sessionId: string | null } | null>(null);
@@ -111,13 +112,9 @@ export function KbChatPanel({
     (async () => {
       let sessionId: string | null = null;
       try {
-        const assistants = await listWorkspaceAssistants(workspaceId);
-        const primary = pickPrimaryAssistant(assistants);
-        if (cancelled) return;
-        if (!primary) return;
-        setAssistantId(primary.id);
+        if (!assistantId) return;
         const res = await authFetch(
-          `${API_URL}/api/sessions/by-channel?assistantId=${encodeURIComponent(primary.id)}&channelId=${encodeURIComponent(channelId)}`,
+          `${API_URL}/api/sessions/by-channel?assistantId=${encodeURIComponent(assistantId)}&channelId=${encodeURIComponent(channelId)}`,
         );
         if (cancelled) return;
         if (res.ok) {
@@ -136,7 +133,7 @@ export function KbChatPanel({
     return () => {
       cancelled = true;
     };
-  }, [workspaceId, channelId]);
+  }, [workspaceId, channelId, assistantId]);
 
   // The controller entry: the resumed session, else a provisional entry for
   // this scope that a first turn's `session` frame adopts.
@@ -223,7 +220,7 @@ export function KbChatPanel({
   return (
     <div className="flex h-[26rem] max-h-[60dvh] min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card">
       <div ref={containerRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-3">
-        {resuming ? (
+        {resuming || roster.loading ? (
           <div className="py-8 text-center text-xs text-muted-foreground">
             {copy.loading}
           </div>

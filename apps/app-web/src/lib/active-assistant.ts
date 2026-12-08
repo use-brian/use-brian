@@ -39,11 +39,8 @@ export function writeActiveAssistantId(workspaceId: string, id: string): void {
 
 /**
  * Which assistant the landing's draft picker should sit on. Pure so the
- * node-only vitest env can cover it. Repair-only, mirroring
- * `WorkspaceChrome`'s roster rule: while the roster hasn't loaded the
- * persisted/picked id (or the primary) is trusted as-is; once it has, an id
- * that left the roster falls back to the workspace primary rather than
- * pointing a build at a deleted assistant.
+ * node-only vitest env can cover it. A saved choice is only a preference:
+ * a current roster entry must authorize every selectable id.
  */
 export function resolveDraftAssistantId(opts: {
   /** The persisted per-workspace selection, or the user's in-flight pick. */
@@ -54,8 +51,8 @@ export function resolveDraftAssistantId(opts: {
   roster: ReadonlyArray<{ id: string }>;
 }): string | null {
   const { persisted, primary, roster } = opts;
-  if (roster.length === 0) return persisted ?? primary;
+  if (roster.length === 0) return null;
   if (persisted && roster.some((a) => a.id === persisted)) return persisted;
   if (primary && roster.some((a) => a.id === primary)) return primary;
-  return primary ?? roster[0]?.id ?? null;
+  return roster[0]?.id ?? null;
 }

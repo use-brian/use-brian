@@ -133,6 +133,12 @@ export function isAddressedSend(params: {
   return effectiveAddressing(params.policy, params.humanCount) === "every_message";
 }
 
+/** A writable room accepts human posts even when no assistant can answer. */
+export function chatSendDestination(addressed: boolean, hasAssistant: boolean): "post" | "turn" | null {
+  if (!addressed) return "post";
+  return hasAssistant ? "turn" : null;
+}
+
 /**
  * Is the Ask affordance (toggle and the Cmd/Ctrl+Enter chord) meaningful?
  * Only where a plain send would NOT already be answered: a conversation that

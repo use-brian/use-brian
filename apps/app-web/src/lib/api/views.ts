@@ -1653,21 +1653,35 @@ export async function renderBinding(
   return (await res.json()) as ViewPayload;
 }
 
+export type ChatRosterContext = { audience?: "workspace"; contextGroupId?: string | null; contextProjectId?: string | null };
+
 export async function listWorkspaceAssistants(
   workspaceId: string,
+  purpose?: "chat",
+  context: ChatRosterContext = {},
 ): Promise<WorkspaceAssistantSummary[]> {
   // The assistants list lives at top-level `/api/assistants?workspaceId=`
   // — there's no `/api/workspaces/:id/assistants` GET. The workspace
   // POST under /api/workspaces is for kind='standard' assistants only;
   // app-kind assistants (distribution) flow through /api/assistants POST.
+  const query = new URLSearchParams({ workspaceId });
+  if (purpose) {
+    query.set("purpose", purpose);
+    if (context.audience) query.set("audience", context.audience);
+    if (context.contextGroupId) query.set("contextGroupId", context.contextGroupId);
+    if (context.contextProjectId) query.set("contextProjectId", context.contextProjectId);
+  }
   const res = await authFetch(
-    `${API_URL}/api/assistants?workspaceId=${encodeURIComponent(workspaceId)}`,
+    `${API_URL}/api/assistants?${query}`,
     { method: "GET", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) },
   );
   if (!res.ok) {
     throw Object.assign(new Error(`Failed to list workspace assistants: ${res.status}`), { status: res.status });
   }
-  const data = (await res.json()) as { assistants?: WorkspaceAssistantSummary[] };
+  const data = (await res.json()) as { assistants?: WorkspaceAssistantSummary[]; purpose?: string; audience?: string };
+  if (purpose === "chat" && (data?.purpose !== purpose || (context.audience && data.audience !== context.audience) || !Array.isArray(data.assistants))) {
+    throw new Error("Chat assistant roster unavailable");
+  }
   return data.assistants ?? [];
 }
 

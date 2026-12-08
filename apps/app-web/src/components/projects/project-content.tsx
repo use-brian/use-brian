@@ -11,14 +11,15 @@ import { useT } from "@/lib/i18n/client";
 import { getProjectContent, type ContextProject, type ProjectContentView } from "@/lib/api/context-scopes";
 import { useCachedResource } from "@/lib/surface-cache";
 import { leaseSurfaceContent, surfaceContentRemaining, useSurfaceContentRenewal } from "@/lib/offline/surface-content-cache";
+import { useChatAssistantRoster } from "@/lib/chat-surface-data";
 import { projectContentCacheKey } from "@/lib/surface-prefetch";
 import { workspaceSearchHref } from "@/lib/workspace-search-navigation";
 import { personalChatHandoffPath, stashChatHandoff } from "@/lib/chat-handoff";
 import { ProjectChatLauncher, type ProjectChatAudience } from "./project-chat-launcher";
 import { BriefEntry } from "@/components/briefs/brief-entry";
 
-export function ProjectContent({ project, assistants }: {
-  project: ContextProject; assistants: Array<{ id: string; name: string }>;
+export function ProjectContent({ project }: {
+  project: ContextProject;
 }) {
   const t = useT().contextScope;
   const copy = t.projectHome;
@@ -33,6 +34,8 @@ export function ProjectContent({ project, assistants }: {
   const canShare = shared?.myRole === "owner" || shared?.myRole === "participant";
   const [audience, setAudience] = useState<ProjectChatAudience>("shared");
   const privateChat = !shared || !canShare || audience === "private";
+  const roster = useChatAssistantRoster(project.workspaceId, { contextProjectId: project.id, audience: privateChat ? undefined : "workspace" });
+  const assistants = roster.data ?? [];
   const assistantId = assistants.some(row => row.id === pickedAssistant) ? pickedAssistant : assistants[0]?.id ?? "";
   useEffect(() => {
     const timer = setTimeout(() => { setQuery(input.trim()); setOffset(0); }, 250);

@@ -23,6 +23,7 @@ import request from 'supertest'
 import type { AddressInfo } from 'node:net'
 import http from 'node:http'
 
+vi.mock('../../workspace-access/chat-assistants.js', () => ({ listChatAssistants: vi.fn(async () => []) }))
 vi.mock('../../db/client.js', () => ({
   query: vi.fn(async () => ({ rows: [{
     allowed: true,

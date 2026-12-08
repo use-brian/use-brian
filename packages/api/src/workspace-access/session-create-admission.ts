@@ -10,6 +10,7 @@ import { providerChannelIdFromSession } from '../db/session-channel-id.js'
 import { createDbContextScopeStore } from '../db/context-scope-store.js'
 import { resolveOperationCeilingsSystem } from '../db/workspace-store.js'
 import { ContextNotAvailableError, resolveTurnScopeSystem, type TurnScopeAssistant } from '../context-scope/resolve-turn-scope.js'
+import { resolveChatScope } from './chat-assistants.js'
 import { readAdmissionPolicy, usesClassicModeAdmission } from './admission-policy-read.js'
 import { admitWorkspaceResource } from './resource-admission.js'
 import { PersonalChatAccessError, WorkspaceAccessError } from './policy.js'
@@ -96,14 +97,7 @@ export async function admitSessionCreate<T extends Input>(client: PoolClient, pa
   if (classic && params.contextGroupId === undefined && !groupId && !sharedProject) {
     throw new WorkspaceAccessError(policy.mode === 'simple' ? 'access_mode_default_invalid' : 'context_selection_required', 409)
   }
-  const execute: typeof query = (sql, values) => client.query(sql, values)
-  const scope = await resolveTurnScopeSystem({ userId: params.userId, workspaceId, assistant,
-    memberMode: 'member', session: { contextGroupId: groupId, contextProjectId: projectId } }, {
-    store: createDbContextScopeStore(client),
-    resolveReadCeilings: (userId, wid, clearance, compartments) =>
-      resolveOperationCeilingsSystem(userId, wid, clearance, compartments, true, execute),
-    resolveWorkspaceRole: async (userId, wid) => (await client.query('SELECT role FROM workspace_members WHERE user_id=$1 AND workspace_id=$2', [userId, wid])).rows[0]?.role ?? null,
-  })
+  const scope = await resolveChatScope(client, params.userId, workspaceId, assistant, { contextGroupId: groupId, contextProjectId: projectId })
   const admitted = await admitWorkspaceResource(client, workspaceId, params.userId, {
     expectedPolicyRevision: params.expectedPolicyRevision, visibility: 'workspace', sensitivity: assistant.clearance,
     destination: sharedProject ? { kind: 'project', projectId: projectId! }
@@ -329,12 +323,7 @@ export async function admitPersonalWebSession(client: PoolClient, params: Input,
   const policy = await readAdmissionPolicy(client, params.workspaceId)
   if (params.expectedPolicyRevision !== undefined && params.expectedPolicyRevision !== policy?.revision) throw new WorkspaceAccessError('access_policy_conflict', 409)
   const binding = { contextGroupId: params.contextGroupId ?? null, contextProjectId: params.contextProjectId ?? null }
-  const execute: typeof query = (sql, values) => client.query(sql, values)
-  const scope = await resolveTurnScopeSystem({ userId: params.userId, workspaceId: params.workspaceId, assistant, memberMode: 'member', session: binding }, {
-    store: createDbContextScopeStore(client),
-    resolveReadCeilings: (uid, wid, clearance, compartments) => resolveOperationCeilingsSystem(uid, wid, clearance, compartments, true, execute),
-    resolveWorkspaceRole: async (uid, wid) => (await client.query('SELECT role FROM workspace_members WHERE user_id=$1 AND workspace_id=$2', [uid, wid])).rows[0]?.role ?? null,
-  })
+  const scope = await resolveChatScope(client, params.userId, params.workspaceId, assistant, binding)
   const admitted = { ...params, ...binding, effectiveClearance: null,
     contextCompartments: scope.activeTeam ? [scope.activeTeam.compartmentKey] : [] }
   // Reuse the terminal database authority predicate, not just receipt equality.
