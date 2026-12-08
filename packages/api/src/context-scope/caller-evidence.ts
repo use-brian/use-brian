@@ -27,7 +27,7 @@ import { readExternalSourceAncestors } from '../application-platform/external-so
 import { readApplicationFieldAncestors } from '../application-platform/field-evidence.js'
 import { readCurrentScopeSources } from '../db/derived-scope-store.js'
 import type { PoolClient } from 'pg'
-import { deliveryFailureMetadata, type DeliveryFailureMetadata, type DeliveryVerificationPhase } from './delivery-failure.js'
+import { contextVerificationUnavailable, projectDeliveryFailureMetadata, type DeliveryFailureMetadata, type DeliveryVerificationPhase } from './delivery-failure.js'
 import { readPageThreadAudienceAuthority, type PageThreadAudience } from './page-thread-audience.js'
 import { enterOptionalEvidenceSlot, yieldOptionalEvidence } from './optional-evidence.js'
 import type { ClosureAdmission } from './admission-closure.js'
@@ -61,14 +61,16 @@ export type ScopeEvidenceError = Error & DeliveryFailureMetadata & {
 }
 
 function unavailable(kind: 'caller' | 'audience', diagnostic: ScopeEvidenceFailure, cause?: unknown, phase?: DeliveryVerificationPhase): ScopeEvidenceError {
-  return Object.assign(new Error(kind === 'caller'
+  const interruption = kind === 'audience' && phase === 'native_proof' && diagnostic === 'source_unverifiable'
+    ? contextVerificationUnavailable(cause, phase) : undefined
+  const failure = Object.assign(new Error(kind === 'caller'
     ? 'The source context is unavailable. Start a new request with current access.'
     : 'The destination audience cannot receive this output under its current access.', cause === undefined ? undefined : { cause }), {
     reason: kind === 'caller' ? 'caller_evidence_unavailable' as const : 'delivery_audience_unverified' as const,
     retrySafe: false as const,
     diagnostic,
-    ...deliveryFailureMetadata(cause, phase),
   })
+  return projectDeliveryFailureMetadata(failure, interruption ?? cause, phase)
 }
 
 export function scopeEvidenceFailureOf(error: unknown): ScopeEvidenceFailure | undefined {

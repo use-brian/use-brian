@@ -1,5 +1,5 @@
 import { createOriginalReplyAdmission } from '../turn/original-reply-admission.js'
-import { isAudienceCheckoutUnavailable, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
+import { deliveryVerificationReadFailure, isAudienceCheckoutUnavailable } from '../context-scope/delivery-failure.js'
 import { assertStableLegacyDeliveryAudience } from '../context-scope/stable-legacy-delivery.js'
 import { pinAttendedOriginalChannelRecipient } from '../context-scope/attended-audience.js'
 import type { TurnCapabilityRequest } from '../turn/capabilities.js'
@@ -1788,7 +1788,7 @@ async function executePublicTurnInScope(
       }
       return fail(res, 409, 'authority_changed')
     }
-    const verificationUnavailable = isContextVerificationReadFailure(err)
+    const verificationUnavailable = deliveryVerificationReadFailure(err)
       || isDeliveryAudienceUnverifiedError(err) && isAudienceCheckoutUnavailable(err)
     if (verificationUnavailable || isAuthorityChangedError(err) || err instanceof ConversationVisibilityError || isDeliveryAudienceUnverifiedError(err)) {
       const error = verificationUnavailable ? 'context_verification_unavailable'

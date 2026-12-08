@@ -5,10 +5,11 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { ChatTurnRefusal, chatTurnErrorEvent, customModelMediaRefusal, routineCalendarReadDeclineReason } from '../chat.js'
 import type { DecisionRouteConfig, DecisionRuntimeAttempt } from '../../decision-runtime.js'
-import { CUSTOM_MODEL_IMAGE_REJECTION } from '../_channel-error-text.js'
+import { channelUserErrorText, CUSTOM_MODEL_IMAGE_REJECTION } from '../_channel-error-text.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
 import { DeliveryAudienceUnverifiedError } from '../../context-scope/delivery-authority.js'
-import { ContextVerificationUnavailableError } from '../../context-scope/delivery-failure.js'
+import { ContextVerificationUnavailableError, projectDeliveryFailureMetadata } from '../../context-scope/delivery-failure.js'
+import { tryValidateNativeScopeEvidence } from '../../context-scope/caller-evidence.js'
 import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
 
 describe('[COMP:api/chat-route] workspace provider precedence', () => {
@@ -133,6 +134,33 @@ describe('[COMP:api/chat-route] post-SSE turn refusals', () => {
       error: 'The source context changed or is no longer available.', retrySafe: false })
     expect(chatTurnErrorEvent(Object.assign(timeout, { publicationOutcome: 'unknown', operationMayHaveExecuted: true })))
       .toEqual({ error: 'Something went wrong' })
+  })
+
+  it('reports an interrupted database proof after tool work through the reply error mapping', async () => {
+    const workspaceId = 'fictional-workspace', userId = 'fictional-owner'
+    const ceiling = { workspaceId, userId, clearance: 'internal' as const, compartments: null,
+      projectIds: null, visibilityAssistantIds: null, mutationCompartments: null }
+    const databaseError = Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+    const query = vi.fn().mockRejectedValue(databaseError)
+    const proof = tryValidateNativeScopeEvidence({ sources: [{ workspaceId, userId, assistantId: null,
+      sensitivity: 'internal', compartments: [], projectIds: [], resourceKind: 'workspace_file',
+      resourceId: 'fictional-file', version: '1' }] }, ceiling, { query }, 'audience')
+    const failure = await proof.catch((error: unknown) => error)
+    expect(query).toHaveBeenCalledTimes(1)
+    expect(query.mock.calls[0]?.[0]).toContain('capture_conversation_evidence')
+    const decision = projectDeliveryFailureMetadata({ allowed: false, diagnostic: 'source_unverifiable' }, failure)
+    const delivery = new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable', decision)
+    expect(chatTurnErrorEvent(delivery, { operationMayHaveExecuted: true })).toEqual({
+      code: 'context_verification_unavailable', operationMayHaveExecuted: true, retrySafe: false,
+      error: 'We couldn’t finish checking the context for this reply. If you asked me to take an action, check whether it went through before asking again.',
+    })
+    expect(channelUserErrorText(delivery)).toContain('We couldn’t finish checking the context for this reply.')
+    const refused = new DeliveryAudienceUnverifiedError(undefined, 'clearance', decision)
+    expect(chatTurnErrorEvent(refused)).toMatchObject({ code: 'delivery_audience_unverified' })
+    expect(channelUserErrorText(refused)).toContain('can\'t show the result in this chat')
+    const changed = projectDeliveryFailureMetadata(new AuthorityChangedError(), delivery)
+    expect(chatTurnErrorEvent(changed)).toMatchObject({ code: 'authority_changed' })
+    expect(channelUserErrorText(changed)).toContain('can\'t show the result in this chat')
   })
 
   it('marks a refused delivery in a shared chat without exposing the refusing axis', () => {

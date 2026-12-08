@@ -253,7 +253,7 @@ import {
 } from './office-chat-lane.js'
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
-import { CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE, deliveryFailureAnalytics, isAudienceCheckoutUnavailable, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
+import { CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE, deliveryFailureAnalytics, deliveryVerificationReadFailure, isAudienceCheckoutUnavailable, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
 import { beginResearchActivity, captureResearchFollowupForMessage, createResearchDeliveryDeps } from '../research/runtime.js'
 import { createResearchTurnObserver, recordResearchDelivery } from '../research/delivery.js'
 import type { ResearchActivity } from '../db/research-store.js'
@@ -1694,7 +1694,7 @@ export function chatTurnErrorEvent(
       operationMayHaveExecuted,
     }
   }
-  if (isContextVerificationReadFailure(err)
+  if (deliveryVerificationReadFailure(err)
     || isDeliveryAudienceUnverifiedError(err) && isAudienceCheckoutUnavailable(err)) {
     const error = CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE
     return turn.operationMayHaveExecuted
@@ -9369,7 +9369,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // its own sentence; the whole point is that the user reads THAT and
       // not the generic banner, so it must not be flattened into one.
       const refusal = err instanceof ChatTurnRefusal ? err : null
-      const interruptedVerification = isContextVerificationReadFailure(err) ? err : null
+      const interruptedVerification = deliveryVerificationReadFailure(err)
       const verificationAnalytics = interruptedVerification ? {
         verification_failure: interruptedVerification.verificationFailure,
         ...deliveryFailureAnalytics(interruptedVerification),
