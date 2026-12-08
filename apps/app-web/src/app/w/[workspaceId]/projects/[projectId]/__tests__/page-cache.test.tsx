@@ -113,20 +113,19 @@ function rosterRegion(heading: string) {
   return region!;
 }
 
-async function toggleRoster(region: Element, label: string) {
-  const button = Array.from(region.querySelectorAll("button")).find(element => element.textContent?.trim() === label);
-  expect(button).toBeDefined();
-  expect(referencedLabel(button!)).toContain(label);
-  expect(referencedLabel(button!)).toContain(referencedLabel(region));
-  await act(async () => button!.click());
+function rosterButton(region: Element, label: string) {
+  return region.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
 }
 
-function rosterCheckbox(region: Element, name: string) {
-  const checkbox = Array.from(region.querySelectorAll<HTMLElement>('[role="checkbox"]'))
-    .find(control => control.closest("label")?.textContent?.includes(name));
-  expect(checkbox).toBeDefined();
-  return checkbox!;
+const openPicker = () => document.querySelector('[role="dialog"][data-open]')!;
+const options = () => Array.from(openPicker()?.querySelectorAll<HTMLElement>('[role="option"]') ?? []);
+function textWithoutDecorations(element: Element) {
+  const label = element.cloneNode(true) as Element;
+  label.querySelectorAll('[aria-hidden="true"]').forEach(decoration => decoration.remove());
+  return label.textContent?.trim();
 }
+const optionNames = () => options().map(textWithoutDecorations);
+const searchInput = () => openPicker().querySelector<HTMLInputElement>('input[role="combobox"]')!;
 
 async function typeSearch(input: HTMLInputElement, value: string) {
   await act(async () => {
@@ -147,6 +146,7 @@ beforeEach(() => {
   api.getProject.mockImplementation(pending);
   api.authFetch.mockImplementation(pending);
   api.listAssistants.mockImplementation(pending);
+  api.setMember.mockResolvedValue(undefined);
   api.setAssistant.mockResolvedValue(undefined);
   api.workspaceRole = "admin";
 });
@@ -159,7 +159,7 @@ afterEach(() => {
 });
 
 describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache", () => {
-  it("keeps the participant edit view, scroll position and settings draft while an assignment is confirmed", async () => {
+  it("adds and removes a person while preserving the project, scroll position and settings draft through readback", async () => {
     await loadSurfaceCache(KEY, async () => ({ project: PROJECT, members: MEMBERS }));
     await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => ASSISTANTS);
     api.authFetch.mockImplementation(async () => Response.json({ members: MEMBERS }));
@@ -169,8 +169,9 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     await mount();
 
     const people = rosterRegion(t.projectDetailPeople);
-    await toggleRoster(people, t.projectRosterManage);
-    const checkbox = rosterCheckbox(people, CANDIDATE.userName);
+    const add = rosterButton(people, t.sharedProjects.addPerson)!;
+    expect(add).toBeTruthy();
+    expect(people.textContent).not.toContain(CANDIDATE.userName);
     const content = container!.querySelector('[data-testid="project-content"]')!;
     const scrollPanel = container!.firstElementChild as HTMLElement;
     scrollPanel.scrollTop = 236;
@@ -187,34 +188,47 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
         window.dispatchEvent(new CustomEvent(event, { detail }));
       }
     };
-    expect(checkbox.getAttribute("aria-checked")).toBe("false");
-    await act(async () => checkbox.click());
-    expect(api.setMember).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, CANDIDATE.userId, true);
+    await act(async () => add.click());
+    expect(optionNames()).toEqual([CANDIDATE.userName]);
+    await act(async () => options()[0].click());
+    expect(api.setMember).toHaveBeenNthCalledWith(1, PROJECT.workspaceId, PROJECT.id, CANDIDATE.userId, true);
+    expect(people.textContent).not.toContain(CANDIDATE.userName);
     await act(async () => dispatch("project_member_added"));
     expect(skeleton()).toBeNull();
-    expect(checkbox.isConnected).toBe(true);
+    expect(add.isConnected).toBe(true);
     expect(content.isConnected).toBe(true);
     expect(settings.isConnected && settings.open).toBe(true);
     expect(scrollPanel.isConnected && scrollPanel.scrollTop).toBe(236);
 
     await act(async () => finishRead(assigned));
-    expect(checkbox.getAttribute("aria-checked")).toBe("true");
-    expect(checkbox.closest("label")?.textContent).toContain(t.projectDetailMember);
+    const remove = rosterButton(people, format(t.projectRosterRemove, { name: CANDIDATE.userName }))!;
+    expect(remove).toBeTruthy();
+    expect(remove.closest("li")?.textContent).toContain(t.projectDetailMember);
+    expect(remove.closest("li")?.textContent).toContain(CANDIDATE.userName);
+    expect(add.disabled).toBe(true);
     expect(scrollPanel.isConnected && scrollPanel.scrollTop).toBe(236);
     expect(settings.isConnected && settings.open).toBe(true);
     expect(description.value).toBe("My unsaved notes");
 
-    await toggleRoster(people, t.projectRosterDone);
+    let finishRemoval!: (project: typeof PROJECT) => void;
+    api.getProject.mockImplementationOnce(() => new Promise<typeof PROJECT>(resolve => { finishRemoval = resolve; }));
+    await act(async () => remove.click());
+    expect(api.setMember).toHaveBeenNthCalledWith(2, PROJECT.workspaceId, PROJECT.id, CANDIDATE.userId, false);
     expect(people.textContent).toContain(CANDIDATE.userName);
-    expect(people.querySelector('[role="checkbox"]')).toBeNull();
+    await act(async () => finishRemoval(PROJECT));
+    expect(people.textContent).not.toContain(CANDIDATE.userName);
+    expect(add.disabled).toBe(false);
+    expect(scrollPanel.isConnected && scrollPanel.scrollTop).toBe(236);
+    expect(settings.isConnected && settings.open).toBe(true);
+    expect(description.value).toBe("My unsaved notes");
 
     // A configuration change of unknown scope could revoke access during the next read.
     await act(async () => dispatch());
     expect(skeleton()).not.toBeNull();
-    expect(container!.textContent).not.toContain(CANDIDATE.userName);
+    expect(people.isConnected).toBe(false);
   });
 
-  it("reopens the assistant picker with fresh options and keeps participant editing open through assignment changes", async () => {
+  it("keeps the two direct pickers independent and refreshes options on rapid reopen", async () => {
     await loadSurfaceCache(KEY, async () => ({ project: PROJECT, members: MEMBERS }));
     await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => DIRECTORY);
     await mount();
@@ -227,17 +241,26 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     expect(assistants.textContent).not.toContain(RESEARCH_ASSISTANT.name);
     expect(container!.querySelector('[role="checkbox"]')).toBeNull();
 
-    await toggleRoster(people, t.projectRosterManage);
-    expect(rosterCheckbox(people, CANDIDATE.userName).getAttribute("aria-checked")).toBe("false");
-    const add = assistants.querySelector<HTMLButtonElement>(`[aria-label="${t.sharedProjects.addAssistant}"]`)!;
+    const addPerson = rosterButton(people, t.sharedProjects.addPerson)!;
+    const add = rosterButton(assistants, t.sharedProjects.addAssistant)!;
+    expect(addPerson).toBeTruthy();
     expect(add).toBeTruthy();
-    await act(async () => add.click());
-    const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]'));
-    expect(options().map(option => option.textContent?.trim())).toEqual([RESEARCH_ASSISTANT.name, OPERATIONS_ASSISTANT.name]);
+    expect(textWithoutDecorations(addPerson)).toBe(t.projectRosterAdd);
+    expect(textWithoutDecorations(add)).toBe(t.projectRosterAdd);
+    expect(people.querySelector("ul")!.compareDocumentPosition(addPerson) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(assistants.querySelector("ul")!.compareDocumentPosition(add) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
-    const search = document.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    await act(async () => addPerson.click());
+    expect(optionNames()).toEqual([CANDIDATE.userName]);
+    await typeSearch(searchInput(), "jules");
+    await pressKey(searchInput(), "Escape");
+    await act(async () => add.click());
+    expect(optionNames()).toEqual([RESEARCH_ASSISTANT.name, OPERATIONS_ASSISTANT.name]);
+
+    const search = searchInput();
+    expect(search.value).toBe("");
     await typeSearch(search, "research");
-    expect(options().map(option => option.textContent?.trim())).toEqual([RESEARCH_ASSISTANT.name]);
+    expect(optionNames()).toEqual([RESEARCH_ASSISTANT.name]);
 
     // jsdom has no CSS animations. Keep Base UI's popup mounted during its exit.
     const closingAnimation = pending();
@@ -257,13 +280,13 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     expect(search.isConnected).toBe(true);
 
     await act(async () => add.click());
-    expect(document.querySelector('input[role="combobox"]')).toBe(search);
+    expect(searchInput()).toBe(search);
     expect(search.value).toBe("");
-    expect(options().map(option => option.textContent?.trim())).toEqual([OPERATIONS_ASSISTANT.name]);
+    expect(optionNames()).toEqual([OPERATIONS_ASSISTANT.name]);
     await typeSearch(search, "research");
     expect(options()).toEqual([]);
     await typeSearch(search, "operations");
-    expect(options().map(option => option.textContent?.trim())).toEqual([OPERATIONS_ASSISTANT.name]);
+    expect(optionNames()).toEqual([OPERATIONS_ASSISTANT.name]);
     api.getProject.mockResolvedValue({ ...PROJECT, assistantIds: DIRECTORY.map(assistant => assistant.id) });
     // Base UI accepts arrow navigation after the reopened popup's next frame.
     await act(async () => {
@@ -280,8 +303,7 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     expect(add.getAttribute("aria-expanded")).toBe("false");
     expect(api.setAssistant).toHaveBeenCalledTimes(2);
 
-    const removeLabel = format(t.projectRosterRemoveAssistant, { name: RESEARCH_ASSISTANT.name });
-    const remove = assistants.querySelector<HTMLButtonElement>(`button[aria-label="${removeLabel}"]`)!;
+    const remove = rosterButton(assistants, format(t.projectRosterRemove, { name: RESEARCH_ASSISTANT.name }))!;
     expect(remove).toBeTruthy();
     api.getProject.mockResolvedValue({ ...PROJECT, assistantIds: [...PROJECT.assistantIds, OPERATIONS_ASSISTANT.id] });
     await act(async () => remove.click());
@@ -290,11 +312,11 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     expect(assistants.textContent).not.toContain(RESEARCH_ASSISTANT.name);
     expect(assistants.textContent).toContain(OPERATIONS_ASSISTANT.name);
     expect(assistants.querySelector('[role="checkbox"]')).toBeNull();
-    expect(rosterCheckbox(people, CANDIDATE.userName)).toBeTruthy();
-
-    await toggleRoster(people, t.projectRosterDone);
     expect(people.textContent).not.toContain(CANDIDATE.userName);
-    expect(people.querySelector('[role="checkbox"]')).toBeNull();
+    await act(async () => addPerson.click());
+    expect(searchInput().value).toBe("");
+    expect(optionNames()).toEqual([CANDIDATE.userName]);
+    expect(api.setMember).not.toHaveBeenCalled();
   });
 
   it("keeps the assigned assistant visible when removal fails", async () => {
@@ -304,8 +326,7 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     await mount();
 
     const assistants = rosterRegion(t.projectDetailAssistants);
-    const removeLabel = format(t.projectRosterRemoveAssistant, { name: ASSISTANTS[0].name });
-    const remove = assistants.querySelector<HTMLButtonElement>(`button[aria-label="${removeLabel}"]`)!;
+    const remove = rosterButton(assistants, format(t.projectRosterRemove, { name: ASSISTANTS[0].name }))!;
     expect(remove).toBeTruthy();
     await act(async () => remove.click());
     expect(api.setAssistant).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, ASSISTANTS[0].id, false);
@@ -314,22 +335,30 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     expect(remove.isConnected && !remove.disabled).toBe(true);
   });
 
-  it("allows removing an assistant from an archived project without offering new assignments", async () => {
+  it("allows removing people and assistants from an archived project without offering new assignments", async () => {
     const project = { ...PROJECT, status: "archived" as const };
     await loadSurfaceCache(KEY, async () => ({ ...BUNDLE, project }));
     await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => DIRECTORY);
     await mount();
 
+    const people = rosterRegion(t.projectDetailPeople);
     const assistants = rosterRegion(t.projectDetailAssistants);
-    expect(assistants.querySelector(`[aria-label="${t.sharedProjects.addAssistant}"]`)).toBeNull();
-    const removeLabel = format(t.projectRosterRemoveAssistant, { name: ASSISTANTS[0].name });
-    const remove = assistants.querySelector<HTMLButtonElement>(`button[aria-label="${removeLabel}"]`)!;
+    expect(rosterButton(people, t.sharedProjects.addPerson)).toBeNull();
+    expect(rosterButton(assistants, t.sharedProjects.addAssistant)).toBeNull();
+    const remove = rosterButton(assistants, format(t.projectRosterRemove, { name: ASSISTANTS[0].name }))!;
     expect(remove).toBeTruthy();
     api.getProject.mockResolvedValue({ ...project, assistantIds: [] });
     api.authFetch.mockImplementation(async () => Response.json({ members: MEMBERS }));
     await act(async () => remove.click());
     expect(api.setAssistant).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, ASSISTANTS[0].id, false);
     expect(assistants.textContent).toContain(t.projectDetailEmptyAssistants);
+
+    const removePerson = rosterButton(people, format(t.projectRosterRemove, { name: PROJECT.members[0].name }))!;
+    expect(removePerson).toBeTruthy();
+    api.getProject.mockResolvedValue({ ...project, members: [], assistantIds: [] });
+    await act(async () => removePerson.click());
+    expect(api.setMember).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, PROJECT.members[0].userId, false);
+    expect(people.textContent).toContain(t.projectDetailEmptyPeople);
   });
 
   it("paints a cold entry as the page skeleton, never the loading sentence", async () => {

@@ -208,9 +208,10 @@ export default function ProjectDetailPage({
 
         {!roster && (
           <div key={`${workspaceId}:${project.id}:${me.id}`} className="grid divide-y divide-border rounded-xl border border-border bg-card md:grid-cols-2 md:divide-x md:divide-y-0">
-            <ProjectRosterSection kind="people"
+            <ProjectRosterSection kind="people" canAdd={project.status === "active"}
               assigned={(project.members ?? []).map(member => ({ id: member.userId, name: member.name ?? member.email ?? member.userId, projectRole: member.role }))}
-              candidates={bundle.data?.members?.map(member => ({ id: member.userId, name: member.userName ?? member.email ?? member.userId })) ?? null}
+              candidates={bundle.data?.members?.map(member => ({ id: member.userId, name: member.userName ?? member.email ?? member.userId,
+                hint: member.userName && member.userName !== member.email ? member.email : undefined })) ?? null}
               onAssign={canManage ? (id, checked) => setAssignment("people", id, checked) : undefined}
               onRetry={() => void refreshBundle()} />
             <ProjectRosterSection kind="assistants" canAdd={project.status === "active"}
