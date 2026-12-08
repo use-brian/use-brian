@@ -98,12 +98,20 @@ export function SearchableSelect({
         ]
       : items;
 
+  // Base UI freezes its internal filter during the exit animation. Reopening
+  // before it unmounts must use the current input and current options.
+  const { contains } = Combobox.useFilter();
+  const filteredItems = React.useMemo(
+    () => typed ? itemsForView.filter(item => contains(item.label, typed)) : itemsForView,
+    [itemsForView, typed, contains],
+  );
   const selected = items.find((i) => i.value === value) ?? null;
 
   const collisionBoundary = useAppPopupBoundary();
   return (
     <Combobox.Root
       items={itemsForView}
+      filteredItems={filteredItems}
       itemToStringLabel={(item: SearchableSelectItem) => item.label}
       itemToStringValue={(item: SearchableSelectItem) => item.value}
       value={selected}

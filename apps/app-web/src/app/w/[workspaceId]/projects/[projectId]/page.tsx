@@ -213,7 +213,7 @@ export default function ProjectDetailPage({
               candidates={bundle.data?.members?.map(member => ({ id: member.userId, name: member.userName ?? member.email ?? member.userId })) ?? null}
               onAssign={canManage ? (id, checked) => setAssignment("people", id, checked) : undefined}
               onRetry={() => void refreshBundle()} />
-            <ProjectRosterSection kind="assistants"
+            <ProjectRosterSection kind="assistants" canAdd={project.status === "active"}
               assigned={(project.assistantIds ?? []).map(id => assistantById.get(id) ?? { id, name: id })}
               candidates={assistantList.data ?? (assistantList.error ? null : undefined)}
               onAssign={canManage ? (id, checked) => setAssignment("assistants", id, checked) : undefined}

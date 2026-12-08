@@ -48,6 +48,7 @@ vi.mock("@/components/ui/back-button", () => ({ BackButton: () => <div data-test
 
 import ProjectDetailPage from "../page";
 import { en } from "@/lib/i18n/dictionaries/en";
+import { format } from "@/lib/i18n/format";
 import { assistantsCacheKey, projectDetailCacheKey } from "@/lib/surface-prefetch";
 import { loadSurfaceCache, markSurfaceCacheStale, resetSurfaceCache } from "@/lib/surface-cache";
 import { useSurfaceCacheInvalidation } from "@/lib/surface-cache-invalidation";
@@ -69,7 +70,9 @@ const PROJECT = {
 const BUNDLE = { project: PROJECT, members: [{ userId: "user-1", userName: "Ari" }] };
 const ASSISTANTS = [{ id: "assistant-1", name: "Brian", workspaceId: "workspace-1", channels: [] }];
 const CANDIDATE = { userId: "user-2", userName: "Jules" };
-const DIRECTORY = [...ASSISTANTS, { ...ASSISTANTS[0], id: "assistant-2", name: "Research assistant" }];
+const RESEARCH_ASSISTANT = { ...ASSISTANTS[0], id: "assistant-2", name: "Research assistant" };
+const OPERATIONS_ASSISTANT = { ...ASSISTANTS[0], id: "assistant-3", name: "Operations assistant" };
+const DIRECTORY = [...ASSISTANTS, RESEARCH_ASSISTANT, OPERATIONS_ASSISTANT];
 const MEMBERS = [...BUNDLE.members, CANDIDATE];
 const t = en.contextScope;
 
@@ -125,12 +128,26 @@ function rosterCheckbox(region: Element, name: string) {
   return checkbox!;
 }
 
+async function typeSearch(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+}
+
+async function pressKey(element: HTMLElement, key: string) {
+  await act(async () => {
+    element.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+  });
+}
+
 beforeEach(() => {
   resetSurfaceCache();
   vi.clearAllMocks();
   api.getProject.mockImplementation(pending);
   api.authFetch.mockImplementation(pending);
   api.listAssistants.mockImplementation(pending);
+  api.setAssistant.mockResolvedValue(undefined);
   api.workspaceRole = "admin";
 });
 
@@ -197,7 +214,7 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     expect(container!.textContent).not.toContain(CANDIDATE.userName);
   });
 
-  it("shows assignments by default and manages the two rosters independently", async () => {
+  it("reopens the assistant picker with fresh options and keeps participant editing open through assignment changes", async () => {
     await loadSurfaceCache(KEY, async () => ({ project: PROJECT, members: MEMBERS }));
     await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => DIRECTORY);
     await mount();
@@ -207,33 +224,112 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     expect(people.textContent).toContain("Ari");
     expect(people.textContent).not.toContain(CANDIDATE.userName);
     expect(assistants.textContent).toContain("Brian");
-    expect(assistants.textContent).not.toContain("Research assistant");
+    expect(assistants.textContent).not.toContain(RESEARCH_ASSISTANT.name);
     expect(container!.querySelector('[role="checkbox"]')).toBeNull();
 
     await toggleRoster(people, t.projectRosterManage);
     expect(rosterCheckbox(people, CANDIDATE.userName).getAttribute("aria-checked")).toBe("false");
-    expect(assistants.querySelector('[role="checkbox"]')).toBeNull();
-    await toggleRoster(assistants, t.projectRosterManage);
-    expect(rosterCheckbox(assistants, "Research assistant").getAttribute("aria-checked")).toBe("false");
-    const brian = rosterCheckbox(assistants, "Brian");
-    expect(brian.getAttribute("aria-checked")).toBe("true");
+    const add = assistants.querySelector<HTMLButtonElement>(`[aria-label="${t.sharedProjects.addAssistant}"]`)!;
+    expect(add).toBeTruthy();
+    await act(async () => add.click());
+    const options = () => Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"] [role="option"]'));
+    expect(options().map(option => option.textContent?.trim())).toEqual([RESEARCH_ASSISTANT.name, OPERATIONS_ASSISTANT.name]);
 
-    api.getProject.mockResolvedValue({ ...PROJECT, assistantIds: [] });
+    const search = document.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+    await typeSearch(search, "research");
+    expect(options().map(option => option.textContent?.trim())).toEqual([RESEARCH_ASSISTANT.name]);
+
+    // jsdom has no CSS animations. Keep Base UI's popup mounted during its exit.
+    const closingAnimation = pending();
+    Object.defineProperty(search.closest('[role="dialog"]')!, "getAnimations", {
+      value: () => [{ finished: closingAnimation }],
+    });
+    const assigned = { ...PROJECT, assistantIds: [...PROJECT.assistantIds, RESEARCH_ASSISTANT.id] };
+    let finishRead!: (project: typeof assigned) => void;
     api.authFetch.mockImplementation(async () => Response.json({ members: MEMBERS }));
-    await act(async () => brian.click());
-    expect(api.setAssistant).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, ASSISTANTS[0].id, false);
-    expect(brian.getAttribute("aria-checked")).toBe("false");
+    api.getProject.mockImplementationOnce(() => new Promise<typeof assigned>(resolve => { finishRead = resolve; }));
+    await act(async () => options()[0].click());
+    expect(api.setAssistant).toHaveBeenNthCalledWith(1, PROJECT.workspaceId, PROJECT.id, RESEARCH_ASSISTANT.id, true);
+    expect(assistants.textContent).not.toContain(RESEARCH_ASSISTANT.name);
+    await act(async () => finishRead(assigned));
+    expect(assistants.textContent).toContain(RESEARCH_ASSISTANT.name);
+    expect(add.getAttribute("aria-expanded")).toBe("false");
+    expect(search.isConnected).toBe(true);
 
-    await toggleRoster(assistants, t.projectRosterDone);
-    expect(assistants.textContent).toContain(t.projectDetailEmptyAssistants);
-    expect(assistants.textContent).not.toContain("Brian");
-    expect(assistants.textContent).not.toContain("Research assistant");
+    await act(async () => add.click());
+    expect(document.querySelector('input[role="combobox"]')).toBe(search);
+    expect(search.value).toBe("");
+    expect(options().map(option => option.textContent?.trim())).toEqual([OPERATIONS_ASSISTANT.name]);
+    await typeSearch(search, "research");
+    expect(options()).toEqual([]);
+    await typeSearch(search, "operations");
+    expect(options().map(option => option.textContent?.trim())).toEqual([OPERATIONS_ASSISTANT.name]);
+    api.getProject.mockResolvedValue({ ...PROJECT, assistantIds: DIRECTORY.map(assistant => assistant.id) });
+    // Base UI accepts arrow navigation after the reopened popup's next frame.
+    await act(async () => {
+      search.focus();
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+    });
+    await pressKey(search, "ArrowDown");
+    await pressKey(search, "Enter");
+    expect(api.setAssistant).toHaveBeenNthCalledWith(2, PROJECT.workspaceId, PROJECT.id, OPERATIONS_ASSISTANT.id, true);
+    expect(assistants.textContent).toContain(OPERATIONS_ASSISTANT.name);
+
+    expect(add.disabled).toBe(true);
+    await act(async () => add.click());
+    expect(add.getAttribute("aria-expanded")).toBe("false");
+    expect(api.setAssistant).toHaveBeenCalledTimes(2);
+
+    const removeLabel = format(t.projectRosterRemoveAssistant, { name: RESEARCH_ASSISTANT.name });
+    const remove = assistants.querySelector<HTMLButtonElement>(`button[aria-label="${removeLabel}"]`)!;
+    expect(remove).toBeTruthy();
+    api.getProject.mockResolvedValue({ ...PROJECT, assistantIds: [...PROJECT.assistantIds, OPERATIONS_ASSISTANT.id] });
+    await act(async () => remove.click());
+    expect(api.setAssistant).toHaveBeenNthCalledWith(3, PROJECT.workspaceId, PROJECT.id, RESEARCH_ASSISTANT.id, false);
+    expect(assistants.textContent).toContain(ASSISTANTS[0].name);
+    expect(assistants.textContent).not.toContain(RESEARCH_ASSISTANT.name);
+    expect(assistants.textContent).toContain(OPERATIONS_ASSISTANT.name);
     expect(assistants.querySelector('[role="checkbox"]')).toBeNull();
     expect(rosterCheckbox(people, CANDIDATE.userName)).toBeTruthy();
 
     await toggleRoster(people, t.projectRosterDone);
     expect(people.textContent).not.toContain(CANDIDATE.userName);
     expect(people.querySelector('[role="checkbox"]')).toBeNull();
+  });
+
+  it("keeps the assigned assistant visible when removal fails", async () => {
+    await loadSurfaceCache(KEY, async () => BUNDLE);
+    await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => ASSISTANTS);
+    api.setAssistant.mockRejectedValueOnce(new Error("Assignment could not be updated"));
+    await mount();
+
+    const assistants = rosterRegion(t.projectDetailAssistants);
+    const removeLabel = format(t.projectRosterRemoveAssistant, { name: ASSISTANTS[0].name });
+    const remove = assistants.querySelector<HTMLButtonElement>(`button[aria-label="${removeLabel}"]`)!;
+    expect(remove).toBeTruthy();
+    await act(async () => remove.click());
+    expect(api.setAssistant).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, ASSISTANTS[0].id, false);
+    expect(assistants.querySelector('[role="alert"]')).not.toBeNull();
+    expect(assistants.textContent).toContain(ASSISTANTS[0].name);
+    expect(remove.isConnected && !remove.disabled).toBe(true);
+  });
+
+  it("allows removing an assistant from an archived project without offering new assignments", async () => {
+    const project = { ...PROJECT, status: "archived" as const };
+    await loadSurfaceCache(KEY, async () => ({ ...BUNDLE, project }));
+    await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => DIRECTORY);
+    await mount();
+
+    const assistants = rosterRegion(t.projectDetailAssistants);
+    expect(assistants.querySelector(`[aria-label="${t.sharedProjects.addAssistant}"]`)).toBeNull();
+    const removeLabel = format(t.projectRosterRemoveAssistant, { name: ASSISTANTS[0].name });
+    const remove = assistants.querySelector<HTMLButtonElement>(`button[aria-label="${removeLabel}"]`)!;
+    expect(remove).toBeTruthy();
+    api.getProject.mockResolvedValue({ ...project, assistantIds: [] });
+    api.authFetch.mockImplementation(async () => Response.json({ members: MEMBERS }));
+    await act(async () => remove.click());
+    expect(api.setAssistant).toHaveBeenCalledWith(PROJECT.workspaceId, PROJECT.id, ASSISTANTS[0].id, false);
+    expect(assistants.textContent).toContain(t.projectDetailEmptyAssistants);
   });
 
   it("paints a cold entry as the page skeleton, never the loading sentence", async () => {
@@ -267,7 +363,7 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     expect(people.textContent).not.toContain(CANDIDATE.userName);
     expect(assistants.textContent).toContain("Brian");
     expect(assistants.textContent).not.toContain("assistant-1");
-    expect(assistants.textContent).not.toContain("Research assistant");
+    expect(assistants.textContent).not.toContain(RESEARCH_ASSISTANT.name);
     expect(people.querySelector("button")).toBeNull();
     expect(assistants.querySelector("button")).toBeNull();
     expect(container!.querySelector('[role="checkbox"]')).toBeNull();
