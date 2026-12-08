@@ -83,7 +83,7 @@ export function ProjectContent({ project }: {
         assistantId={assistantId} audience={audience} onAudience={setAudience} canShare={canShare} disabled={!assistantId} /></div> : null}
       {privateChat ? <div className="mt-4 grid gap-2 md:grid-cols-3">
         {[copy.next, copy.blockers, copy.changes].map(prompt => <Button key={prompt} variant="outline"
-          className="h-auto min-h-11 justify-between gap-2 whitespace-normal rounded-xl px-3 py-2 text-left text-[13px] font-medium shadow-xs focus-visible:ring-2 focus-visible:ring-ring"
+          className="h-auto max-md:min-h-11 md:min-h-10 justify-between gap-2 whitespace-normal rounded-xl px-3 py-2 text-left text-[13px] font-medium shadow-xs focus-visible:ring-2 focus-visible:ring-ring"
           disabled={!assistantId || project.status === "archived"} onClick={() => ask(`${prompt}\n\n${copy.cite}`)}>
           {prompt}<ArrowUpRight aria-hidden className="size-3.5 text-muted-foreground" />
         </Button>)}
