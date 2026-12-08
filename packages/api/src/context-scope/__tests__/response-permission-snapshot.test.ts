@@ -14,7 +14,8 @@ import type { Session } from '../../db/sessions.js'
 import type { AuthorizeDeliveryAudience } from '../delivery-authority.js'
 import { createAttendedDeliveryAudienceAuthorizer, admitAttendedAudienceEvidence } from '../attended-audience.js'
 import { getApplicationExecutionBinding } from '../../application-platform/execution-context.js'
-import { createTurnDeliveryAdmission, ownsTurnDeliveryAdmission } from '../admission.js'
+import { assertTurnDeliveryAdmissionCurrent, createTurnDeliveryAdmission } from '../admission.js'
+import { AuthorityChangedError } from '../authority-lease.js'
 
 vi.mock('../attended-audience.js', () => ({
   createAttendedDeliveryAudienceAuthorizer: vi.fn(),
@@ -371,9 +372,20 @@ describe('[COMP:api/private-transcript] native web delivery admission', () => {
   })
   it('binds the original execution and rejects copied admission ownership',()=>{
     const f=fixture(),other=fixture()
-    expect(ownsTurnDeliveryAdmission(f.snapshot!,f.context)).toBe(true)
-    expect(ownsTurnDeliveryAdmission({...f.snapshot!},f.context)).toBe(false)
-    expect(ownsTurnDeliveryAdmission(f.snapshot!,other.context)).toBe(false)
+    expect(() => assertTurnDeliveryAdmissionCurrent(f.snapshot!, f.context)).not.toThrow()
+    expect(() => assertTurnDeliveryAdmissionCurrent({ ...f.snapshot! }, f.context)).toThrow(AuthorityChangedError)
+    expect(() => assertTurnDeliveryAdmissionCurrent(f.snapshot!, other.context)).toThrow(AuthorityChangedError)
+  })
+
+  it('reports the original refusal only to the still-bound execution', async () => {
+    const f = fixture(), other = fixture()
+    const failure = new Error('Fictional verification failure')
+    admit.mockRejectedValueOnce(failure)
+    await expect(f.snapshot!.authorizeDelivery(f.context)).rejects.toBe(failure)
+    expect(() => assertTurnDeliveryAdmissionCurrent(f.snapshot!, f.context)).toThrow(failure)
+    expect(() => assertTurnDeliveryAdmissionCurrent(f.snapshot!, other.context)).toThrow(AuthorityChangedError)
+    await expect(f.snapshot!.authorizeBufferedDelivery(f.context)).rejects.toBe(failure)
+    expect(admit).toHaveBeenCalledTimes(1)
   })
   it.each(['dispose','abort'] as const)('refuses pending output after %s without reviving a fresh context',async transition=>{
     const controller=new AbortController(),input=facts()
@@ -385,7 +397,7 @@ describe('[COMP:api/private-transcript] native web delivery admission', () => {
     gate.resolve()
     await pending
     f.snapshot!.dispose()
-    expect(ownsTurnDeliveryAdmission(f.snapshot!,f.context)).toBe(false)
+    expect(() => assertTurnDeliveryAdmissionCurrent(f.snapshot!, f.context)).toThrow(AuthorityChangedError)
     await expect(f.snapshot!.authorizeDelivery({...f.context})).rejects.toThrow()
     expect(admit).toHaveBeenCalledTimes(1)
   })

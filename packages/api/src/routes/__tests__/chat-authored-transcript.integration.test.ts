@@ -33,6 +33,7 @@ import { askQuestionTool } from '@use-brian/agent-runtime/tools/base/ask-questio
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { FeedCompositionError } from '@use-brian/doc-model/feed.js'
 import { createInProcessRequester } from './helpers.js'
+import { NativeReplyPresentation } from '../native-reply-presentation.js'
 
 // The transcription backend is a network call; the route's handling of its result is under test.
 vi.mock('@use-brian/core/media/preflight.js', async (original) => ({
@@ -47,6 +48,10 @@ const { chatRoutes, runSessionResume } = await import('../chat.js')
 const { createSessionResumeReplay } = await import('../session-resume-replay.js')
 const providerClosing = await import('../chat-provider-error.js')
 const feedAdmission = await import('../../content-planning/collaboration-service.js')
+const attendedAudience = await import('../../context-scope/attended-audience.js')
+const { AuthorityChangedError } = await import('../../context-scope/authority-lease.js')
+const { ContextVerificationUnavailableError } = await import('../../context-scope/delivery-failure.js')
+const { DeliveryAudienceUnverifiedError } = await import('../../context-scope/delivery-authority.js')
 const { FeedCollaborationError } = await import('../../db/feed-collaboration-store.js')
 const { sessionRoutes } = await import('../sessions.js')
 const { sessionQuestionRoutes } = await import('../sessions-questions.js')
@@ -126,6 +131,57 @@ async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool],
 }
 
 describe.sequential('[COMP:api/chat-route] native original reply publication', () => {
+  it.each(['checkout timeout', 'revoked authority'] as const)('holds staged frames and reports a background presentation failure: %s', async kind => {
+    const staged = 'Fictional text awaiting verification.'
+    const later = 'Fictional text after failed verification.'
+    const verification = new ContextVerificationUnavailableError(
+      'pool_timeout', new Error('timeout exceeded when trying to connect'), 'pool_checkout',
+    )
+    const failure = kind === 'checkout timeout'
+      ? new DeliveryAudienceUnverifiedError(undefined, 'verification_error', verification)
+      : new AuthorityChangedError()
+    let finishCheck!: () => void
+    const checked = new Promise<void>(resolve => { finishCheck = resolve })
+    const start = NativeReplyPresentation.prototype.start
+    let armed = false
+    const presentation = vi.spyOn(NativeReplyPresentation.prototype, 'start').mockImplementation(function (this: NativeReplyPresentation, authorize) {
+      start.call(this, async () => {
+        if (!armed) return authorize()
+        armed = false
+        const admission = vi.spyOn(attendedAudience, 'admitAttendedAudienceEvidence').mockRejectedValueOnce(failure)
+        try { await authorize() } finally {
+          admission.mockRestore()
+          finishCheck()
+        }
+      })
+    })
+    const h = await harness(() => (async function* (): AsyncGenerator<StreamChunk> {
+      yield { type: 'message_start', model: 'fixture' }
+      yield { type: 'text_delta', text: staged }
+      // Suspend the producer while the timed presentation batch does its own read.
+      armed = true
+      await Promise.race([checked, wait(3000, undefined, { ref: false }).then(() => {
+        throw new Error('The presentation batch did not check its audience.')
+      })])
+      yield { type: 'text_delta', text: later }
+      yield { type: 'message_end', stopReason: 'end_turn', usage }
+    })())
+    try {
+      const raw = await h.send({ message: 'Review the fictional notes.' })
+      expect(frames(raw, 'error')).toEqual([expect.objectContaining({
+        code: kind === 'checkout timeout' ? 'context_verification_unavailable' : 'authority_changed',
+      })])
+      expect(raw).not.toContain('timeout exceeded when trying to connect')
+      expect(frames(raw, 'text_delta')).toEqual([])
+      expect(frames(raw, 'assistant_message_saved')).toEqual([])
+      expect(JSON.stringify(h.publishSessionEvent.mock.calls)).not.toContain(staged)
+      expect((await h.stored()).map(row => row.role)).toEqual(['user'])
+    } finally {
+      presentation.mockRestore()
+      await h.f.cleanup()
+    }
+  })
+
   it('delivers tool results, reasoning, citations and the accepted goal in order before the committed answer', async () => {
     const { createGoal } = await import('../../db/goals.js')
     const { goalAcceptedMeta } = await import('../../goals/acknowledgement.js')

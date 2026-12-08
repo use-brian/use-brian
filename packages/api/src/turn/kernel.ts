@@ -68,7 +68,7 @@ import type { ResolvedWorkspaceCustomLlm } from '../custom-llm-runtime.js'
 import { ensureServableModel } from '../model-resolution.js'
 import { admitModelSourceEvidence } from '../application-platform/model-source-authority.js'
 import type { SessionPolicy } from '../session-kind.js'
-import { ownsTurnDeliveryAdmission, type TurnDeliveryAdmission } from '../context-scope/admission.js'
+import { assertTurnDeliveryAdmissionCurrent, type TurnDeliveryAdmission } from '../context-scope/admission.js'
 import { openTurnAdmissionClosure, type AdmissionClosureStats, type TurnAdmissionClosure } from '../context-scope/admission-closure.js'
 import { registerTurnAbort, releaseTurn, startLeaseHeartbeat, takeTurnLease, unregisterTurnAbort,TurnLeaseLostError,TurnStoppedError,turnAbortKind } from './lease.js'
 import { captureTurnUsageBilling, type TurnBilling, type TurnUsageBilling, type TurnUsageSettlement, type PriorTurnSpend } from './billing.js'
@@ -1278,11 +1278,12 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       || params.sink.admitOutput !== originalReply.admit || params.sink.onEvent !== originalReply.send)) {
       throw new AuthorityChangedError()
     }
-    if (permissions && (params.sink.kind !== 'sse'
-      || params.sink.permissionContext !== permissions
-      || params.sink.admitOutput !== (originalReply ? permissions.authorizeBufferedDelivery : permissions.authorizeDelivery)
-      || !ownsTurnDeliveryAdmission(permissions, context))) {
-      throw Object.assign(new Error('The request permission context changed.'), { reason: 'authority_changed' as const, retrySafe: false })
+    if (permissions) {
+      if (params.sink.kind !== 'sse' || params.sink.permissionContext !== permissions
+        || params.sink.admitOutput !== (originalReply ? permissions.authorizeBufferedDelivery : permissions.authorizeDelivery)) {
+        throw new AuthorityChangedError()
+      }
+      assertTurnDeliveryAdmissionCurrent(permissions, context)
     }
   }
   const assertSinkOutputAuthority = async (context: ToolContext, eventKind?: QueryEvent['type']): Promise<void> => {
