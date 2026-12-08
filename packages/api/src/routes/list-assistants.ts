@@ -28,7 +28,8 @@ export async function listAssistants(req: Request, res: Response): Promise<void>
       }
       const { workspaceId, audience, contextGroupId, contextProjectId } = parsed.data
       const rows = await listChatAssistants(userId, workspaceId, { audience, contextGroupId, contextProjectId })
-      res.json({ purpose: 'chat', audience, assistants: rows })
+      res.json({ purpose: 'chat', eligibility: 'creation', workspaceId, audience,
+        contextGroupId: contextGroupId ?? null, contextProjectId: contextProjectId ?? null, assistants: rows })
       return
     }
     const rawWorkspaceId = req.query.workspaceId

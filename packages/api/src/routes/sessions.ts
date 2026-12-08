@@ -1,3 +1,4 @@
+import { listSessionChatAssistants } from '../workspace-access/chat-assistants.js'
 import {usesPrivateChatPresentation} from '../session-kind.js'
 import {pinSessionTitleClaims,sessionTitleProjection,sessionTitleProjections,renameCurrentSessionTitle,resolveSessionTitleAuthority} from './session-title-authority.js'
 import {sessionRecoveryRoutes} from './session-recovery.js'
@@ -245,7 +246,7 @@ export function reconnectRelayFrames(
     case 'turn_activity':
       return { frames: [{ event: 'activity', data: event.payload }], finalize: false }
     case 'pins_changed':
-      return { frames: [{ event: 'pins_changed', data: event.payload }], finalize: false }
+      return { frames: [{ event: 'pins_changed', data: {} }], finalize: false }
     case 'turn_completed':
       if(expectedTurnId!==undefined&&(expectedTurnId===null||event.payload.turnId!==expectedTurnId))return{frames:[{event:'turn_completed',data:event.payload}],finalize:false}
       return {
@@ -1884,13 +1885,11 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         return
       }
 
-      const wsRow = await query<{ workspaceId: string | null }>(
-        `SELECT workspace_id AS "workspaceId" FROM assistants WHERE id = $1`,
-        [session.assistantId],
-      )
-      const workspaceId = wsRow.rows[0]?.workspaceId ?? null
+      const workspaceId = session.workspaceId ?? (await query<{ workspaceId: string | null }>(
+        'SELECT workspace_id AS "workspaceId" FROM assistants WHERE id=$1', [session.assistantId],
+      )).rows[0]?.workspaceId ?? null
       if (!workspaceId) {
-        res.json({ purpose: 'chat', assistants: [], members: [] })
+        res.json({ purpose: 'chat', eligibility: 'session', workspaceId, sessionId: session.id, assistantId: null, assistants: [], members: [] })
         return
       }
 
@@ -1902,8 +1901,9 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         .map((m) => ({ id: m.id, name: m.name }))
 
       res.json({
-        purpose: 'chat',
-        assistants: assistants.map((a) => ({ id: a.id, name: a.name })),
+        purpose: 'chat', eligibility: 'session', workspaceId, sessionId: session.id,
+        assistantId: assistants.some(candidate => candidate.id === session.assistantId) ? session.assistantId : null,
+        assistants,
         members: reachableMembers,
       })
     } catch (err) {
@@ -2003,19 +2003,9 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       const denied = await gateSessionRead(user.id, session)
       if (denied) { res.status(denied.status).json({ error: denied.error }); return }
 
-      if (session.assistantId === assistantId) {
-        res.json({ ok: true, assistantId })
-        return
-      }
-
-      // The room's workspace is the CURRENTLY bound assistant's — the same
-      // resolution `gateSessionRead` uses, so a rebind can never walk a room
-      // out of the workspace whose members it just authorized.
-      const boundWs = await query<{ workspaceId: string | null }>(
-        `SELECT workspace_id AS "workspaceId" FROM assistants WHERE id = $1`,
-        [session.assistantId],
-      )
-      const roomWorkspaceId = boundWs.rows[0]?.workspaceId
+      const roomWorkspaceId = session.workspaceId ?? (await query<{ workspaceId: string | null }>(
+        'SELECT workspace_id AS "workspaceId" FROM assistants WHERE id=$1', [session.assistantId],
+      )).rows[0]?.workspaceId
       const candidate = await getUserAssistant(user.id, assistantId)
       if (!candidate || !roomWorkspaceId || candidate.workspaceId !== roomWorkspaceId) {
         res.status(403).json({ error: 'Assistant not available in this workspace' })
@@ -2040,7 +2030,15 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         return
       }
 
-      await rebindSessionAssistant(session.id, candidate.id)
+      const unchanged = session.assistantId === candidate.id
+      const allowed = unchanged
+        ? (await listSessionChatAssistants(user.id, roomWorkspaceId, session, session.effectiveClearance, [candidate.id])).length > 0
+        : await rebindSessionAssistant(session.id, candidate.id, user.id)
+      if (!allowed) {
+        res.status(403).json({ code: 'context_not_available', error: 'Assistant unavailable in this conversation' })
+        return
+      }
+      if (unchanged) { res.json({ ok: true, assistantId: candidate.id }); return }
       publishSessionEvent({
         kind: 'session_assistant_changed',
         sessionId: session.id,
@@ -2242,7 +2240,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
     res.flushHeaders()
 
     const send = (event: string, data: unknown) => {
-      if (res.writableEnded) return
+      if (res.writableEnded || res.destroyed) return
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
     }
 
@@ -2251,11 +2249,14 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       startedAt: session.status === 'running' ? session.turnStartedAt?.getTime() ?? null : null,
     })
     let closeForAuthority = () => { res.end() }
+    let authorizedSession = session
     const viewerClaims = pinSessionTitleClaims(req)
     const authority = createSessionStreamAuthority(async () => {
       if (conversationReadersActive() && (!viewerClaims || !await authSessionStore.validateAccess(viewerClaims))) return false
       const current = await findSessionById(req.params.id)
-      return !!current && !(await gateSessionRead(jwtUserId, current))
+      if (!current || await gateSessionRead(jwtUserId, current)) return false
+      authorizedSession = current
+      return true
     }, reason => {
       if (reason === 'denied' && conversationReadersActive()) send('access_denied', { code: 'conversation_access_denied' })
       closeForAuthority()
@@ -2296,7 +2297,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         sessionId: req.params.id,
         userId: jwtUserId,
         name: viewerName,
-        cb: (event: SessionEvent) => authority.run(() => {
+        cb: (event: SessionEvent) => authority.run(binding => {
           switch (event.kind) {
             case 'user_message_saved':
               send('user_message_saved', event.payload)
@@ -2317,10 +2318,10 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
               send('turn_completed', event.payload)
               break
             case 'pins_changed':
-              send('pins_changed', event.payload)
+              send('pins_changed', {})
               break
             case 'session_assistant_changed':
-              send('assistant_changed', event.payload)
+              send('assistant_changed', binding)
               break
             case 'presence':
               send('presence', event.payload)
@@ -2328,7 +2329,18 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
             default:
               break
           }
-        }),
+        }, event.kind === 'session_assistant_changed' ? async () => {
+          // Room history and its current assistant have separate audiences. Resolve
+          // the latest binding in case another rebind already superseded this event.
+          const current = authorizedSession
+          const workspaceId = current.workspaceId ?? (await query<{ workspaceId: string | null }>(
+            'SELECT workspace_id AS "workspaceId" FROM assistants WHERE id=$1', [current.assistantId],
+          )).rows[0]?.workspaceId
+          if (!workspaceId) return { assistantId: null }
+          const eligible = await listSessionChatAssistants(jwtUserId, workspaceId, current, current.effectiveClearance, [current.assistantId])
+          if (!eligible.some(row => row.id === current.assistantId)) return { assistantId: null }
+          return current.assistantId === event.payload.assistantId ? event.payload : { assistantId: current.assistantId }
+        } : undefined),
       })
       const ping = setInterval(() => {
         if (!res.writableEnded) res.write(': ping\n\n')

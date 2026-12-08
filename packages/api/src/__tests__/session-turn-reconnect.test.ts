@@ -160,7 +160,7 @@ describe('[COMP:api/session-turn-reconnect] reconnect relay frames', () => {
 
   it('relays pins_changed as a signal: a personal chat pins too (chat-parity D1)', () => {
     expect(reconnectRelayFrames({ kind: 'pins_changed', sessionId: 'sess-1', payload: { byAssistantId: 'a-1' } }))
-      .toEqual({ frames: [{ event: 'pins_changed', data: { byAssistantId: 'a-1' } }], finalize: false })
+      .toEqual({ frames: [{ event: 'pins_changed', data: {} }], finalize: false })
   })
 
   it('backstop: the DB-status poll sends the same terminal pair with an empty completion', () => {

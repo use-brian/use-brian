@@ -20,7 +20,7 @@ import {
   MAX_ROOM_RESPONDERS,
   type MentionSpan,
 } from '@use-brian/shared/mention-matching'
-import { listChatAssistants, type ExistingChatBinding } from './workspace-access/chat-assistants.js'
+import { listSessionChatAssistants, type ChatAssistant, type ExistingChatBinding } from './workspace-access/chat-assistants.js'
 import { query } from './db/client.js'
 import { createDbDocNotificationsStore } from './db/doc-notifications-store.js'
 
@@ -45,13 +45,9 @@ export async function fetchRoomMentionRosters(
   userId: string,
   binding: ExistingChatBinding = {},
   roomClearance?: Sensitivity | null,
-): Promise<{ assistants: RoomMentionAssistant[]; members: RoomMentionMember[] }> {
+): Promise<{ assistants: ChatAssistant[]; members: RoomMentionMember[] }> {
   const [assistantRows, memberRows] = await Promise.all([
-    listChatAssistants(userId, workspaceId, {
-      contextGroupId: binding.contextGroupId, contextProjectId: binding.contextProjectId,
-      contextLockedAt: binding.contextLockedAt, storedSession: binding,
-      audience: roomClearance === undefined ? 'personal' : 'workspace', roomClearance,
-    }),
+    listSessionChatAssistants(userId, workspaceId, binding, roomClearance),
     query<{ id: string; name: string | null; clearance: Sensitivity | null }>(
       `SELECT wm.user_id AS id, u.name AS name, wm.clearance
          FROM workspace_members wm

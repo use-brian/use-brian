@@ -30,7 +30,7 @@ vi.mock('../db/doc-notifications-store.js', () => ({
   }),
 }))
 
-vi.mock('../workspace-access/chat-assistants.js', () => ({ listChatAssistants: (...args: unknown[]) => mockChatAssistants(...args) }))
+vi.mock('../workspace-access/chat-assistants.js', () => ({ listSessionChatAssistants: (...args: unknown[]) => mockChatAssistants(...args) }))
 
 vi.mock('../db/client.js', () => ({
   query: (...args: unknown[]) => mockQuery(...args),

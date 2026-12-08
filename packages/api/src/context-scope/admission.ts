@@ -15,7 +15,7 @@ import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import type { DocPageRead } from '@use-brian/core/doc/tools.js'
 import type { Session } from '../db/sessions.js'
 import { admitModelSourceEvidence } from '../application-platform/model-source-authority.js'
-import { DeliveryAudienceUnverifiedError } from './delivery-authority.js'
+import { DeliveryAudienceUnverifiedError, sharedProjectRecipientGrant } from './delivery-authority.js'
 import { getApplicationExecutionBinding } from '../application-platform/execution-context.js'
 import { classifySession, policyFor } from '../session-kind.js'
 import { roomAudienceCeiling } from '../routes/_room-binding.js'
@@ -81,7 +81,11 @@ export function createTurnDeliveryAdmission(
   // Department grants identify the executing human, not an anonymous audience.
   // The recipient keeps the already intersected room labels; SQL retains the
   // original actor grant when it intersects that room with the execution.
-  if (shared) delete recipient.departmentRead
+  if (shared) {
+    const projectGrant = sharedProjectRecipientGrant(ceiling, session)
+    if (projectGrant) recipient.departmentRead = projectGrant
+    else delete recipient.departmentRead
+  }
   const authority = execution.security.authority
   const pageRecipient = page ? roomAudienceCeiling(ceiling.workspaceId, session) : undefined
   const destination = { workspaceId: execution.security.access.workspaceId, assistantId: execution.assistant.id,

@@ -46,8 +46,8 @@ describe('[COMP:api/chat-route] session-binding refusals are observable', () => 
     const block = sessionBindingBlock()
     const refusals = block.match(/sendEvent\('error'/g) ?? []
     // clearance · cross-assistant mismatch · room default below its floor ·
-    // per-user access · Office lane · Feed target
-    expect(refusals).toHaveLength(6)
+    // per-user access · room roster · Office lane · Feed target
+    expect(refusals).toHaveLength(7)
 
     // Each one is answered by a log call. `logSendRefusal` covers the two
     // policy verdicts; the room-default, access and Feed target gates log inline.

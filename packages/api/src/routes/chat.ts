@@ -1,3 +1,4 @@
+import { listSessionChatAssistants, sharedRoomRecordCap } from '../workspace-access/chat-assistants.js'
 import { admitCurrentAuthoredInput, readAttendedSessionHistory } from './attended-session-context.js'
 import { unavailableConnectorCapabilities, type RouteCapabilityParams, type TurnCapabilityRequest } from '../turn/capabilities.js'
 import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
@@ -2986,6 +2987,25 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         return
       }
 
+      // Addressing and binding a responder require the same saved Team/Project
+      // and placement as discovery. Group members' clearance is evaluated below
+      // in group order to preserve the per-member skip contract.
+      const sharedChatWorkspace = !programmatic && policyFor(session).crossAssistantSend === 'room'
+        && policyFor(session).read.rule === 'workspace' && classifySession(session).surface === 'chat'
+        ? session.workspaceId ?? assistant.workspaceId : null
+      if (sharedChatWorkspace) {
+        const ids = requestedRoomResponseGroup?.assistantIds ?? [assistant.id]
+        const available = await listSessionChatAssistants(user.id, sharedChatWorkspace, session,
+          session.effectiveClearance, ids, !!requestedRoomResponseGroup)
+        if (available.length !== new Set(ids).size) {
+          options.analytics?.logEvent({userId:user.id, assistantId:assistant.id, sessionId:session.id,
+            eventName: 'chat_setup_error', channelType:'web', metadata:{error_type:sanitize('context_not_available'),stage:sanitize('session_binding')}})
+          sendEvent('error', {code: 'context_not_available', error: 'Assistant unavailable in this conversation'})
+          res.end()
+          return
+        }
+      }
+
       // An Office file's shared thread runs the `office` lane: only a
       // Comment/Edit sender may run a turn, and the turn is capped at the
       // file (office.md "Brian conversation in the file").
@@ -3460,9 +3480,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // A personal chat's only reader is its owner (chat-parity T3), so no
         // room floor applies; its later members are checked against the
         // authored row's label once that row is loaded.
+        const recordCap = sharedChatWorkspace ? await sharedRoomRecordCap(sharedChatWorkspace, session.id) : null
         const roomFits = orderedRows.map((row) => turnPolicy.read.rule === 'owner'
           ? 'fits' as const
-          : roomClearanceFit({
+          : !mayCeilingReadLabel({ceiling:row.clearance, label:recordCap}) ? 'below' as const : roomClearanceFit({
               assistantClearance: row.clearance,
               roomClearance: session.effectiveClearance,
             }))

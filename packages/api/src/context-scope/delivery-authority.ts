@@ -529,6 +529,15 @@ export function createDeliveryAudienceEnvelopeResolver(
   return (input) => resolveEnvelope(input, deps)
 }
 
+/** Only the room's exact, live Project member grant may represent its anonymous recipient. */
+export function sharedProjectRecipientGrant(ceiling: AccessCeiling, session: Pick<Session, 'contextProjectId' | 'contextGroupId' | 'contextCompartments'>) {
+  const project = session.contextProjectId
+  if (!project || session.contextGroupId || session.contextCompartments?.length !== 1
+    || session.contextCompartments[0] !== `project:${project}`) return undefined
+  const grant = projectRoomAudienceCeiling(ceiling, { ...session, effectiveClearance: ceiling.clearance }).departmentRead
+  return grant?.projects?.[project] === 'member' ? { ...grant, userId: '' } : undefined
+}
+
 /**
  * Resolve and validate the audience immediately before output persistence/send.
  * The returned denial is intentionally opaque: hidden Team/Project names never
@@ -561,13 +570,13 @@ export function createDeliveryAudienceAuthorizer(dependencies: Dependencies = {}
             || session.contextCompartments[0] !== `project:${projectId}`) return denied(undefined, 'projects')
           const member = await memberCeiling(input.workspaceId, input.assistantId, input.userId, deps, input.recipientMode)
           if (!member.ceiling) return denied(undefined, member.diagnostic)
-          const grant = projectRoomAudienceCeiling(member.ceiling, { ...session, effectiveClearance: ceiling.clearance }).departmentRead
+          const grant = sharedProjectRecipientGrant({ ...member.ceiling, clearance: ceiling.clearance }, session)
           // Owner oversight reads do not authorize speaking into the room;
           // both live roster edges must still admit this pair as a member.
-          if (grant?.projects?.[projectId] !== 'member') return denied(undefined, 'projects')
+          if (!grant) return denied(undefined, 'projects')
           // Anonymous destination metadata only, not a replacement SQL actor
           // or a reusable principal grant. Source proofs retain the invocation.
-          ceiling = { ...ceiling, departmentRead: { ...grant, userId: '' } }
+          ceiling = { ...ceiling, departmentRead: grant }
         }
       } else {
         if (session.userId !== input.userId) return denied(undefined, 'session_not_owner')

@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto'
 import express from 'express'
 import request from 'supertest'
 import { afterAll, describe, expect, it } from 'vitest'
+import { initializeConversationVisibility } from '../../db/conversation-visibility.js'
 import { requireAuth } from '../../auth/middleware.js'
 import { createTokens } from '../../auth/jwt.js'
 import { authSessionStore } from '../../db/auth-session-store.js'
@@ -48,7 +49,7 @@ async function fixture(mode = 'departments') {
   const body = { workspaceId, assistantId, contextGroupId: null, contextProjectId: projectId }
   const post = (patch = {}) => request(app).post('/api/sessions/workspace').set('Authorization', `Bearer ${token}`).send({ ...body, ...patch })
   const roster = () => request(app).get('/api/assistants').query({ workspaceId, purpose: 'chat', audience: 'workspace', contextProjectId: projectId }).set('Authorization', `Bearer ${token}`)
-  return { workspaceId, owner, userId, outsider, assistantId, projectId, post, roster, auth }
+  return { workspaceId, owner, userId, outsider, assistantId, projectId, post, roster, auth, token }
 }
 type Fixture = Awaited<ReturnType<typeof fixture>>
 async function appInsert(f: Fixture, mutateReceipt: Record<string, unknown> = {}, pairedRow: { group?: string; sensitivity?: string; actor?: string } = {}, afterAdmission?: () => Promise<unknown>) {
@@ -84,6 +85,63 @@ describe('shared Project room native HTTP creation admission', () => {
     expect((await queryWithRLS(f.userId, 'SELECT id FROM sessions WHERE id=$1', [response.body.id])).rows).toHaveLength(1)
     expect((await queryWithRLS(f.outsider, 'SELECT id FROM sessions WHERE id=$1', [response.body.id])).rows).toEqual([])
   })
+  it('offers exactly the routable voices after creating a shared Project room and rechecks a changed roster', async () => {
+    const f = await fixture(), peer = randomUUID(), lower = randomUUID(), unassigned = randomUUID()
+    for (const [id, clearance] of [[peer,'internal'],[lower,'public'],[unassigned,'internal']]) {
+      await pool.query("INSERT INTO assistants(id,name,workspace_id,kind,clearance) VALUES($1,'Project helper',$2,'standard',$3)", [id,f.workspaceId,clearance])
+    }
+    for (const id of [peer,lower]) await pool.query("INSERT INTO project_shared_members(workspace_id,project_id,principal_kind,assistant_id,origin) VALUES($1,$2,'assistant',$3,'invited')",[f.workspaceId,f.projectId,id])
+    const fresh = await f.roster()
+    expect(fresh.body).toMatchObject({eligibility:'creation',workspaceId:f.workspaceId,contextProjectId:f.projectId})
+    expect(fresh.body.assistants.map((a:{id:string})=>a.id)).toContain(lower)
+    await f.post({assistantId:lower}).expect(201)
+    const created = await f.post().expect(201), id = created.body.id
+    const list = () => request(app).get(`/api/sessions/${id}/mentionable`).set('Authorization', `Bearer ${f.token}`)
+    const rebind = (assistantId:string) => request(app).patch(`/api/sessions/${id}/assistant`).set('Authorization', `Bearer ${f.token}`).send({assistantId})
+    const eligible = await list().expect(200)
+    expect(eligible.body).toMatchObject({eligibility:'session',workspaceId:f.workspaceId,sessionId:id,assistantId:f.assistantId})
+    expect(eligible.body.assistants.map((a:{id:string})=>a.id).sort()).toEqual([peer,f.assistantId].sort())
+    expect(eligible.body.assistants.find((a:{id:string})=>a.id===peer)).toMatchObject({kind:'standard',appType:null,iconSeed:expect.any(Number)})
+    // Ordinary room readers can select a voice through the admitted metadata
+    // writer, while raw app-role updates remain unavailable for workspace rooms.
+    expect((await queryWithRLS(f.userId, 'UPDATE sessions SET assistant_id=$1 WHERE id=$2 RETURNING id', [peer,id])).rows).toEqual([])
+    await pool.query("INSERT INTO project_shared_members(workspace_id,project_id,principal_kind,user_id,origin) VALUES($1,$2,'user',$3,'invited')", [f.workspaceId,f.projectId,f.outsider])
+    const reader = (await authSessionStore.create(f.outsider, {deviceLabel:'test',userAgent:null,ipAddress:null}))!
+    await request(app).patch(`/api/sessions/${id}/assistant`).set('Authorization', `Bearer ${createTokens(f.outsider, secret, reader).accessToken}`).send({assistantId:peer}).expect(200)
+    await rebind(f.assistantId).expect(200)
+    // Transfer Project ownership, then remove the original Project membership.
+    // Workspace ownership alone grants read oversight after this transition.
+    await pool.query('INSERT INTO project_shared_owners(workspace_id,project_id,user_id) VALUES($1,$2,$3)', [f.workspaceId,f.projectId,f.userId])
+    await pool.query('DELETE FROM project_shared_owners WHERE project_id=$1 AND user_id=$2',[f.projectId,f.owner])
+    await pool.query('DELETE FROM project_shared_members WHERE project_id=$1 AND user_id=$2',[f.projectId,f.owner])
+    const ownerSession = (await authSessionStore.create(f.owner, {deviceLabel:'test',userAgent:null,ipAddress:null}))!
+    const oversight = createTokens(f.owner, secret, ownerSession).accessToken
+    const ownerRoster = await request(app).get(`/api/sessions/${id}/mentionable`).set('Authorization', `Bearer ${oversight}`)
+    expect(ownerRoster.status).toBe(200)
+    expect(ownerRoster.body.assistants).toEqual([])
+    await request(app).patch(`/api/sessions/${id}/assistant`).set('Authorization', `Bearer ${oversight}`).send({assistantId:peer}).expect(403)
+    await rebind(lower).expect(403)
+    await rebind(unassigned).expect(403)
+    await rebind(peer).expect(200)
+    await pool.query("DELETE FROM project_shared_members WHERE project_id=$1 AND assistant_id=$2",[f.projectId,peer])
+    expect((await list().expect(200)).body.assistants.map((a:{id:string})=>a.id)).toEqual([f.assistantId])
+    await rebind(peer).expect(403)
+    await rebind(f.assistantId).expect(200)
+  })
+
+  it('uses the bound assistant workspace for a legacy room with no stored workspace ID', async () => {
+    const f = await fixture(), peer = randomUUID(), id = randomUUID()
+    await pool.query("UPDATE workspace_access_policies SET setup_state='legacy' WHERE workspace_id=$1",[f.workspaceId])
+    await pool.query("INSERT INTO assistants(id,name,workspace_id,kind,clearance) VALUES($1,'Legacy helper',$2,'standard','internal')",[peer,f.workspaceId])
+    await pool.query("INSERT INTO sessions(id,assistant_id,user_id,channel_type,channel_id,visibility,app_origin) VALUES($1,$2,$3,'web',$1::uuid::text,'workspace','chat')",[id,f.assistantId,f.userId])
+    expect((await pool.query('SELECT workspace_id FROM sessions WHERE id=$1',[id])).rows[0]).toEqual({workspace_id:null})
+    const roster = await request(app).get(`/api/sessions/${id}/mentionable`).set('Authorization', `Bearer ${f.token}`).expect(200)
+    expect(roster.body.workspaceId).toBe(f.workspaceId)
+    expect(roster.body.assistants).toContainEqual(expect.objectContaining({id:peer}))
+    await request(app).patch(`/api/sessions/${id}/assistant`).set('Authorization', `Bearer ${f.token}`).send({assistantId:peer}).expect(200)
+    expect((await pool.query('SELECT assistant_id FROM sessions WHERE id=$1',[id])).rows[0]).toEqual({assistant_id:peer})
+  })
+
   it.each(['user', 'assistant'] as const)('denies workspace membership alone without the Project %s participant', async kind => {
     const f = await fixture()
     await pool.query('DELETE FROM project_shared_members WHERE project_id=$1 AND principal_kind=$2 AND (user_id=$3 OR assistant_id=$4)', [f.projectId, kind, f.userId, f.assistantId])
@@ -180,5 +238,20 @@ describe('shared Project room native HTTP creation admission', () => {
     for (const helper of ['native_turn_helpers_current', 'native_turn_publication_contract', 'native_retained_helpers_current']) {
       expect((await pool.query(`SELECT public.${helper}() AS current`)).rows[0].current, helper).toBe(true)
     }
+  })
+})
+
+describe('shared Project room native record cap', () => {
+  it('requires a responder to read a newly raised native record cap without changing the fixed room tier', async () => {
+    const f = await fixture()
+    await pool.query("UPDATE workspace_members SET clearance='confidential' WHERE workspace_id=$1 AND user_id=$2", [f.workspaceId,f.userId])
+    const created = await f.post().expect(201), id = created.body.id
+    await initializeConversationVisibility()
+    await pool.query("UPDATE conversation_envelopes SET visibility='workspace',cap='internal' WHERE session_id=$1", [id])
+    const roster = () => request(app).get(`/api/sessions/${id}/mentionable`).set('Authorization', `Bearer ${f.token}`)
+    expect((await roster().expect(200)).body.assistants).toEqual([expect.objectContaining({id:f.assistantId})])
+    await pool.query("UPDATE conversation_envelopes SET cap='confidential',version=version+1 WHERE session_id=$1", [id])
+    expect((await roster().expect(200)).body.assistants).toEqual([])
+    await request(app).patch(`/api/sessions/${id}/assistant`).set('Authorization', `Bearer ${f.token}`).send({assistantId:f.assistantId}).expect(403)
   })
 })

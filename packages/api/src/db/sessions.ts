@@ -1,3 +1,5 @@
+import { listSessionChatAssistants } from '../workspace-access/chat-assistants.js'
+import { conversationReadersActive } from './conversation-visibility.js'
 import { introspectionSessionScope, introspectionSessionPredicate } from './introspection-session-authority.js'
 import {z} from 'zod'
 import { publishNativeSessionMessage } from './conversation-store.js'
@@ -5,7 +7,7 @@ import { publicConversationBindingValues, type PublicTurnConversationBinding } f
 import { exactTelegramQuoteSql, type TelegramTextWindow } from './verified-channel-record.js'
 import { hostObservationReplay } from '@use-brian/shared'
 import { readSessionContextRevisions, writeSessionContextRevision, type SessionContextRevision } from './session-context-revisions.js'
-import { classifySession, sessionKindSql } from '../session-kind.js'
+import { classifySession, policyFor, sessionKindSql } from '../session-kind.js'
 import type pg from 'pg'
 import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import {
@@ -1127,17 +1129,38 @@ export async function renameSession(sessionId: string, title: string): Promise<v
  * is needed — see docs/architecture/features/chat-app.md → "Choosing an
  * assistant".
  *
- * Authorization is the caller's (`gateSessionRead` + the workspace/clearance
- * checks in the route); this is the dumb write.
+ * Recheck candidate eligibility and current room scope in the transaction that
+ * writes the binding. Serialize competing writes and evaluate audience grants
+ * against one snapshot. The ordinary application role has SELECT-only access
+ * to workspace rooms. Use the same trusted metadata writer as room creation,
+ * with the caller's read authority and responder eligibility checked explicitly.
  */
-export async function rebindSessionAssistant(
-  sessionId: string,
-  assistantId: string,
-): Promise<void> {
-  await query(
-    `UPDATE sessions SET assistant_id = $1 WHERE id = $2`,
-    [assistantId, sessionId],
-  )
+export async function rebindSessionAssistant(sessionId: string, assistantId: string, actorUserId: string): Promise<boolean> {
+  const client = await getPool().connect()
+  try {
+    await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE')
+    await applyRLSGucs(client, actorUserId)
+    const session = (await client.query<Session>(`SELECT ${SESSION_CREATE_PROJECTION}
+      FROM sessions WHERE id=$1 FOR UPDATE`, [sessionId])).rows[0]
+    if (!session || !policyFor(session).post) { await client.query('ROLLBACK'); return false }
+    const workspaceId = session.workspaceId ?? (await client.query<{workspace_id:string|null}>(
+      'SELECT workspace_id FROM assistants WHERE id=$1', [session.assistantId],
+    )).rows[0]?.workspace_id
+    if (!workspaceId) { await client.query('ROLLBACK'); return false }
+    const allowed = conversationReadersActive()
+      ? (await client.query("SELECT 1 FROM public.read_conversation_member_tiers(ARRAY[$1::uuid],false) WHERE tier='full'", [sessionId])).rowCount
+      : (await client.query('SELECT 1 WHERE session_recording_read_allowed($1)', [sessionId])).rowCount
+    const candidates = allowed && await listSessionChatAssistants(actorUserId, workspaceId, session,
+      session.effectiveClearance, [assistantId], false, client)
+    if (!candidates || !candidates.length) { await client.query('ROLLBACK'); return false }
+    await client.query('UPDATE sessions SET assistant_id=$1 WHERE id=$2', [assistantId, sessionId])
+    await client.query('COMMIT')
+    return true
+  } catch (error) {
+    await client.query('ROLLBACK')
+    if ((error as {code?:string}).code === '40001') return false
+    throw error
+  } finally { client.release() }
 }
 
 /**

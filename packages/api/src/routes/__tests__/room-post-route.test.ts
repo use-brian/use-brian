@@ -23,7 +23,7 @@ import request from 'supertest'
 import type { AddressInfo } from 'node:net'
 import http from 'node:http'
 
-vi.mock('../../workspace-access/chat-assistants.js', () => ({ listChatAssistants: vi.fn(async () => []) }))
+vi.mock('../../workspace-access/chat-assistants.js', () => ({ listSessionChatAssistants: vi.fn(async (_user, _workspace, _session, _clearance, ids?: string[]) => ids?.map(id => ({id})) ?? []) }))
 vi.mock('../../db/client.js', () => ({
   query: vi.fn(async () => ({ rows: [{
     allowed: true,
@@ -114,7 +114,7 @@ vi.mock('../../db/sessions.js', async (importOriginal) => {
       attachments: [],
     })),
     getSessionMessageById: vi.fn(),
-    rebindSessionAssistant: vi.fn(async () => {}),
+    rebindSessionAssistant: vi.fn(async () => true),
     updateSessionMessageText: vi.fn(async (params: { messageId: string; sessionId: string; text: string }) => ({
       id: params.messageId,
       sessionId: params.sessionId,
@@ -135,6 +135,7 @@ vi.mock('../../db/sessions.js', async (importOriginal) => {
 
 import { sessionRoutes } from '../sessions.js'
 import { query } from '../../db/client.js'
+import { listSessionChatAssistants } from '../../workspace-access/chat-assistants.js'
 import {
   addSessionMessage,
   createWorkspaceChatSession,
@@ -451,7 +452,7 @@ describe('[COMP:api/room-mechanics] PATCH /api/sessions/:id/assistant — rebind
     expect(res.body).toMatchObject({ ok: true, assistantId: 'a-sales' })
     // The write moves assistant_id and NOTHING else — the room's read floor
     // is fixed at creation, so the store takes no clearance argument at all.
-    expect(mockRebind.mock.calls).toEqual([['s-room', 'a-sales']])
+    expect(mockRebind.mock.calls).toEqual([['s-room', 'a-sales', 'u-2']])
     // A room's default voice is shared state: a stale chip would leave a
     // teammate addressing the assistant that is no longer there.
     expect(published).toHaveLength(1)
@@ -627,9 +628,16 @@ describe('[COMP:api/room-mechanics] GET /api/sessions/:id/stream — follow mode
     }
   })
 
-  it('relays a rebind to every open viewer as `assistant_changed`', async () => {
+  it.each([
+    { label: 'visible binding', currentId: 'a-sales', eligible: true },
+    { label: 'hidden binding', currentId: 'a-sales', eligible: false },
+    { label: 'superseded binding', currentId: 'a-newer', eligible: true },
+  ])('projects the $label for this room reader', async ({ currentId, eligible }) => {
     const subscribers: Array<(e: SessionEvent) => void> = []
-    mockFindSession.mockResolvedValue(roomSession())
+    const current = roomSession({ assistantId: currentId, workspaceId: 'ws-1' })
+    mockFindSession.mockResolvedValue(current)
+    const roster = vi.mocked(listSessionChatAssistants)
+    if (!eligible) roster.mockResolvedValueOnce([])
     const app = makeApp({ subscribers })
     const server = http.createServer(app)
     await new Promise<void>((resolve) => server.listen(0, resolve))
@@ -643,7 +651,7 @@ describe('[COMP:api/room-mechanics] GET /api/sessions/:id/stream — follow mode
             let data = ''
             res.on('data', (chunk: Buffer) => {
               data += chunk.toString()
-              if (data.includes('event: assistant_changed')) {
+              if (data.includes('event: pins_changed')) {
                 req.destroy()
                 resolve(data)
               }
@@ -660,18 +668,28 @@ describe('[COMP:api/room-mechanics] GET /api/sessions/:id/stream — follow mode
       await vi.waitFor(() => {
         expect(subscribers.length).toBeGreaterThan(0)
       })
-      subscribers.forEach((cb) =>
+      subscribers.forEach((cb) => {
         cb({
           kind: 'session_assistant_changed',
           sessionId: 's-room',
           payload: { assistantId: 'a-sales', byUserId: 'u-9' },
-        }),
-      )
+        })
+        cb({ kind: 'pins_changed', sessionId: 's-room', payload: { byAssistantId: 'hidden-pin-author' } })
+      })
 
       const received = await done
-      // The id rides the frame: the viewer already holds the roster, so the
-      // chip resolves with nothing to fetch.
-      expect(received).toContain('"assistantId":"a-sales"')
+      expect(roster).toHaveBeenCalledWith('u-2', 'ws-1', current, 'internal', [currentId])
+      expect(received).toContain('event: pins_changed\ndata: {}')
+      expect(received).not.toContain('hidden-pin-author')
+      expect(received.indexOf('event: assistant_changed')).toBeLessThan(received.indexOf('event: pins_changed'))
+      if (eligible) {
+        expect(received).toContain(`"assistantId":"${currentId}"`)
+        if (currentId !== 'a-sales') expect(received).not.toContain('a-sales')
+      } else {
+        expect(received).toContain('event: assistant_changed\ndata: {"assistantId":null}')
+        expect(received).not.toContain(currentId)
+        expect(received).not.toContain('u-9')
+      }
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()))
     }

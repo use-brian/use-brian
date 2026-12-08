@@ -266,7 +266,7 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
       }
       const discovery = await list(discover)
       expect(discovery.status).toBe(200)
-      expect(await discovery.json()).toEqual({ purpose: 'chat', audience: 'personal', assistants: [
+      expect(await discovery.json()).toEqual({ purpose: 'chat', eligibility: 'creation', workspaceId:f.workspaceId, contextGroupId:null, contextProjectId:null, audience: 'personal', assistants: [
         { id: permitted, name: 'Help desk', kind: 'standard', appType: null, iconSeed: expect.any(Number) },
       ] })
       for (const path of [directory, '/api/assistants']) {
@@ -282,7 +282,7 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
       await f.pool.query(`INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by)
         VALUES($1,$2,'Operations','operations',$3)`, [projectId, f.workspaceId, f.ownerId])
       const inProject = discover + '&contextProjectId=' + projectId
-      expect(await (await list(inProject)).json()).toEqual({ purpose: 'chat', audience: 'personal', assistants: [] })
+      expect(await (await list(inProject)).json()).toEqual({ purpose: 'chat', eligibility: 'creation', workspaceId:f.workspaceId, contextGroupId:null, contextProjectId:projectId, audience: 'personal', assistants: [] })
       await f.pool.query('INSERT INTO workspace_project_members(project_id,user_id) VALUES($1,$2)', [projectId, member])
       expect(await (await list(inProject)).json()).toMatchObject({ assistants: [{ id: permitted }] })
       const rooms = await list(`/api/sessions/workspace?workspaceId=${f.workspaceId}`)
@@ -297,7 +297,7 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
       expect((await list('/api/assistants?purpose=chat')).status).toBe(400)
       expect((await list(discover + '&contextGroupId=invalid')).status).toBe(400)
       await f.pool.query('UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1', [permitted, member])
-      expect(await (await list(discover)).json()).toEqual({ purpose: 'chat', audience: 'personal', assistants: [] })
+      expect(await (await list(discover)).json()).toEqual({ purpose: 'chat', eligibility: 'creation', workspaceId:f.workspaceId, contextGroupId:null, contextProjectId:null, audience: 'personal', assistants: [] })
       expect(await (await list(directory)).json()).toEqual({ purpose: 'directory', assistants: [] })
       await f.pool.query("UPDATE assistants SET blocked_user_ids='{}' WHERE id=$1", [permitted])
       const greeting = { workspaceId: f.workspaceId, sessionAudience: 'personal', appOrigin: 'chat', message: 'Hi' }
@@ -629,6 +629,42 @@ describe.sequential('[COMP:api/chat-route] attachment-only input is stored as se
       expect(h.calls[0]!.runtime).not.toContain(GUARD)
       expect(JSON.stringify(h.calls[0]!.messages)).not.toContain(GUARD)
     } finally { await h.f.cleanup() }
+  })
+})
+
+describe.sequential('[COMP:api/chat-route] selected shared Project responder', () => {
+  it('delivers and persists a reply with the selected eligible Project participant', async () => {
+    const { initializeConversationVisibility } = await import('../../db/conversation-visibility.js')
+    await initializeConversationVisibility()
+    const reply = 'The shared review is ready.'
+    const h = await harness(() => text(reply), [], undefined, 'workspace')
+    const { pool, workspaceId, ownerId, assistantId } = h.f
+    const project = randomUUID(), peer = randomUUID()
+    try {
+      await pool.query('UPDATE workspaces SET department_read_v2=true,project_shared_spaces=true WHERE id=$1',[workspaceId])
+      await pool.query("INSERT INTO assistants(id,name,workspace_id,clearance,kind) VALUES($1,'Review helper',$2,'confidential','standard')",[peer,workspaceId])
+      await pool.query("INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by) VALUES($1,$2,'Shared Review','shared review',$3)",[project,workspaceId,ownerId])
+      await pool.query("INSERT INTO project_shared_scopes(project_id,workspace_id,origin,created_by) VALUES($1,$2,'created',$3)",[project,workspaceId,ownerId])
+      await pool.query("INSERT INTO project_shared_owners(workspace_id,project_id,user_id) VALUES($1,$2,$3)",[workspaceId,project,ownerId])
+      for (const id of [assistantId,peer]) await pool.query("INSERT INTO project_shared_members(workspace_id,project_id,principal_kind,assistant_id,origin) VALUES($1,$2,'assistant',$3,'invited')",[workspaceId,project,id])
+      const sessionId = (await request(h.app).post('/sessions/workspace').send({workspaceId,assistantId,contextProjectId:project}).expect(201)).body.id
+      const roster = await request(h.app).get(`/sessions/${sessionId}/mentionable`).expect(200)
+      expect(roster.body.assistants).toContainEqual(expect.objectContaining({id:peer}))
+      await request(h.app).patch(`/sessions/${sessionId}/assistant`).send({assistantId:peer}).expect(200)
+      const turn = await h.send({sessionId,assistantId:peer,message:'Review the shared plan.'})
+      expect(frames(turn,'error')).toEqual([])
+      expect(frames(turn,'text_delta').map(frame => frame.text).join('')).toBe(reply)
+      expect(frames(turn,'done')).toHaveLength(1)
+      const rows = (await pool.query("SELECT content FROM session_messages WHERE session_id=$1 AND role='assistant'",[sessionId])).rows
+      expect(rows).toEqual([{content:expect.arrayContaining([expect.objectContaining({text:reply})])}])
+      await pool.query("DELETE FROM project_shared_members WHERE project_id=$1 AND assistant_id=$2",[project,peer])
+      const denied = await h.send({sessionId,assistantId:peer,message:'Continue the review.'})
+      expect(frames(denied,'error')).toContainEqual(expect.objectContaining({code:'context_not_available'}))
+      expect(frames(denied,'text_delta')).toEqual([])
+    } finally {
+      await pool.query('DELETE FROM project_shared_scopes WHERE project_id=$1',[project])
+      await h.f.cleanup()
+    }
   })
 })
 
