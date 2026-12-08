@@ -255,6 +255,7 @@ function routeBoundary(released: boolean, grouped = false, writtenPages: string[
   const scope = {
     programmatic: undefined,
     session: { id: 'session' }, user: { id: 'actor' }, turnOwner, ownedTurn: turnOwner,
+    retryableProviderFailure: false,
     activeResolvers: new Map(), abortRegistryToken: null,
     unregisterTurnAbort: vi.fn(), roomTurnAddressers: new Map(), approvalResolverIndex: new Map(),
     turnPolicy: { liveFollow: true }, isBackgroundTurn: true, clientGone: true,

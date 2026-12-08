@@ -2855,6 +2855,23 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         return
       }
 
+      // A binding refusal leaves no durable turn, so log it before closing the stream.
+      const logSendRefusal = (errorType: string) => {
+        options.analytics?.logEvent({
+          userId: user.id,
+          assistantId: assistant.id,
+          sessionId: session.id,
+          eventName: 'chat_setup_error', channelType: 'web',
+          metadata: {
+            error_type: sanitize(errorType),
+            stage: sanitize('session_binding'),
+            session_channel_type: sanitize(session.channelType),
+            session_app_origin: sanitize(session.appOrigin ?? ''),
+            session_assistant_id: sanitize(session.assistantId),
+          },
+        })
+      }
+
       // Defence-in-depth: a `requestedSessionId` lookup via findSessionById
       // does no assistant-scope check, so reject any cross-assistant id.
       // (`getUserAssistant` already verified the JWT user has access to
@@ -2894,30 +2911,6 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           assistantClearance: assistant.clearance ?? null,
           sessionClearance: session.effectiveClearance,
         })
-        // Both refusals end the turn before ANY state is written, so the
-        // only trace they used to leave was the SSE frame — and an autoSend
-        // build seed renders that nowhere (the dock stays collapsed, doc.md
-        // -> "Building a page from the landing"). On 2026-09-01 a doc dock
-        // that had resumed a `notification` row refused every re-addressed
-        // send for ~50 minutes and NOTHING recorded it: no session, no
-        // message, no event, no log. A pre-turn refusal that writes no state
-        // is exactly the one that has to log, or the incident is invisible
-        // to the user AND to whoever is asked why nothing happened.
-        const logSendRefusal = (errorType: string) => {
-          options.analytics?.logEvent({
-            userId: user.id,
-            assistantId: assistant.id,
-            sessionId: session.id,
-            eventName: 'chat_setup_error', channelType: 'web',
-            metadata: {
-              error_type: sanitize(errorType),
-              stage: sanitize('session_binding'),
-              session_channel_type: sanitize(session.channelType),
-              session_app_origin: sanitize(session.appOrigin ?? ''),
-              session_assistant_id: sanitize(session.assistantId),
-            },
-          })
-        }
         // Clearance is checked at invitation and never widened (M5Q-7
         // variant A, session-messages.md "Response groups and the native
         // conversation reader"). An assistant cleared above the room would
@@ -3017,6 +3010,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       }
       if (retryOfTurnId !== undefined && (session.turnId !== retryOfTurnId || session.status === 'running')) {
         sendEvent('error', { code: 'stale_turn_retry', error: 'The conversation has moved on. Send a new message to continue.' })
+        logSendRefusal('stale_turn_retry')
         res.end()
         return
       }

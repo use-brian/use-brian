@@ -46,13 +46,12 @@ describe('[COMP:api/chat-route] session-binding refusals are observable', () => 
     const block = sessionBindingBlock()
     const refusals = block.match(/sendEvent\('error'/g) ?? []
     // clearance · cross-assistant mismatch · room default below its floor ·
-    // per-user access · room roster · Office lane · Feed target
-    expect(refusals).toHaveLength(7)
+    // per-user access · stale retry · room roster · Office lane · Feed target
+    expect(refusals).toHaveLength(8)
 
-    // Each one is answered by a log call. `logSendRefusal` covers the two
-    // policy verdicts; the room-default, access and Feed target gates log inline.
+    // Binding gates either use the shared helper or log inline.
     const logged =
-      (block.match(/logSendRefusal\(/g) ?? []).length - 1 + // minus its definition
+      (block.match(/logSendRefusal\(/g) ?? []).length +
       (block.match(/eventName: 'chat_setup_error'/g) ?? []).length
     expect(logged).toBeGreaterThanOrEqual(refusals.length)
   })
@@ -80,6 +79,7 @@ describe('[COMP:api/chat-route] session-binding refusals are observable', () => 
       'assistant_clearance_exceeds_room',
       'session_assistant_mismatch',
       'session_access_denied',
+      'stale_turn_retry',
       'feed_context_invalid',
     ]) {
       expect(block).toContain(`code: '${code}'`)
