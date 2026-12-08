@@ -39,7 +39,7 @@ async function teams(client:PoolClient,p:Principal):Promise<Team[]>{
 }
 function admin(p:Principal){if(!isAccessAdmin(p.role))throw new WorkspaceAccessError('admin_required')}
 async function requireDelegationReady(client:PoolClient,p:Principal):Promise<void>{
-  const readiness=await getDepartmentalReadinessSystem(p.workspaceId,client.query.bind(client))
+  const readiness=await getDepartmentalReadinessSystem(p.workspaceId,client.query.bind(client),{scopeReviewCoveragePurpose:'decision'})
   if(!readiness.ready)throw new WorkspaceAccessError('departmental_enforcement_incomplete',409)
 }
 function approvalInput(p:Principal,r:RequestRow,team:Team,all:Team[]){return{actorUserId:p.userId,role:p.role,capabilities:team.capabilities,requesterUserId:r.requesterUserId,beneficiaryKind:r.beneficiaryKind,beneficiaryId:r.beneficiaryId,beneficiaryMemberIds:all.find(t=>t.id===r.beneficiaryId)?.memberIds??[],startsAt:r.startsAt,expiresAt:r.expiresAt,requestExpiresAt:r.requestExpiresAt,now:p.now,targetActive:team.status==='active'}}

@@ -9,6 +9,7 @@ import { createTask } from '../../db/tasks.js'
 import { createDbWorkspaceGroupStore } from '../../db/workspace-group-store.js'
 import { executeWorkspaceScopeReviewInTransaction, executeWorkspaceScopeReview as execute, getWorkspaceScopeInventory as inventory, getWorkspaceScopeReview as review } from '../scope-review.js'
 import { workspaceAccessRoutes } from '../../routes/workspace-access.js'
+import { getScopeReviewCoverage } from '../scope-review-registry.js'
 
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 await assertLocalFixture()
@@ -45,6 +46,104 @@ describe('[COMP:api/workspace-scope-review] durable classification with real dat
     await client.query("SELECT set_config('app.scope_review_actor',$1,true)",[f.owner])
     await client.query('SELECT application_perform_native_task_review($1,$2,$3::bigint,$4,$5,$6)',[f.workspaceId,job.id,job.version,job.payloadHash,id,f.owner])
   }
+  async function expectObservationParity(workspaceId:string,kind:string,id:string) {
+    const observed=(await pool.query('SELECT read_scope_review_inventory_entry($1,$2,$3,true) entry',[workspaceId,kind,id])).rows[0].entry
+    const decision=(await pool.query('SELECT read_scope_review_source($1,$2,$3) AS source,read_scope_review_content($1,$2,$3) AS content',[workspaceId,kind,id])).rows[0]
+    expect(observed).toEqual({...decision,hasContent:decision.content!==null})
+  }
+
+  it('serves inventory while a concurrent entity update owns the row lock', async () => {
+    const f=await fixture(),entityId=randomUUID()
+    await pool.query(`INSERT INTO entities(id,kind,display_name,workspace_id,user_id,assistant_id,created_by_user_id,source)
+      VALUES($1,'project','Committed entity',$2,$3,$4,$3,'user')`,[entityId,f.workspaceId,f.owner,f.assistantId])
+    await expectObservationParity(f.workspaceId,'entity',entityId)
+    const app=express()
+    app.use((req,_res,next)=>{req.userId=f.owner;next()})
+    app.use('/api',workspaceAccessRoutes())
+    const endpoint=`/api/workspaces/${f.workspaceId}/scope-review?kind=entity`
+    const writer=await pool.connect(),decision=await pool.connect()
+    try{
+      await writer.query('BEGIN')
+      await writer.query("UPDATE entities SET display_name='Updated entity' WHERE workspace_id=$1 AND id=$2",[f.workspaceId,entityId])
+      await decision.query('BEGIN')
+      await decision.query("SET LOCAL lock_timeout='250ms'")
+      // The prior inventory reader used this decision path and would wait
+      // for the writer. Decision probes still pin evidence deliberately.
+      await expect(getScopeReviewCoverage(decision,f.workspaceId,'decision')).rejects.toMatchObject({code:'55P03'})
+      await decision.query('ROLLBACK')
+      await decision.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY')
+      const report=await getScopeReviewCoverage(decision,f.workspaceId)
+      expect(report.families.find(row=>row.family==='entity')).toMatchObject({total:'1',unresolved:'1',held:'0'})
+      await decision.query('ROLLBACK')
+      const observed=await request(app).get(endpoint).timeout({response:5000,deadline:6000}).expect(200)
+      expect(observed.body.total).toBe('1')
+      expect(observed.body.coverage.families.find((row:{family:string})=>row.family==='entity')).toMatchObject({total:'1',unresolved:'1',held:'0'})
+      expect(observed.body.items).toEqual([expect.objectContaining({id:entityId,content:{title:'Committed entity',text:expect.any(String)}})])
+      const beyond=await request(app).get(`${endpoint}&after=${entityId}`).timeout({response:5000,deadline:6000}).expect(200)
+      expect(beyond.body).toMatchObject({total:'1',items:[],nextCursor:null})
+      await writer.query('COMMIT')
+    }finally{
+      await writer.query('ROLLBACK')
+      await decision.query('ROLLBACK')
+      decision.release()
+      writer.release()
+    }
+    const updated=await request(app).get(endpoint).expect(200)
+    expect(updated.body.items[0].content.title).toBe('Updated entity')
+    await f.apply(await f.preview([entityId],'confirm_general','entity'))
+    const classified=await request(app).get(endpoint).expect(200)
+    expect(classified.body.total).toBe('0')
+    expect(classified.body.coverage.families.find((row:{family:string})=>row.family==='entity')).toMatchObject({total:'1',unresolved:'0',held:'0'})
+    const included=await request(app).get(`${endpoint}&includeClassified=true`).expect(200)
+    expect(included.body).toMatchObject({total:'1',items:[{id:entityId}]})
+  })
+
+  it('withholds recording-quarantined messages from both the page and coverage',async()=>{
+    const f=await fixture(),sessionId=randomUUID()
+    await pool.query("INSERT INTO sessions(id,assistant_id,user_id,channel_type,channel_id,workspace_id,effective_clearance) VALUES($1,$2,$3,'web',$5,$4,'confidential')",[sessionId,f.assistantId,f.owner,f.workspaceId,sessionId])
+    const {id}=(await pool.query<{id:string}>(`INSERT INTO session_messages(session_id,role,content,sequence_num,sender_user_id,workspace_id,user_id,assistant_id,sensitivity,compartments,project_ids,scope_version,scope_held)
+      VALUES($1,'user',$2::jsonb,1,$3,$4,$3,$5,'confidential','{}','{}',1,false) RETURNING id`,
+    [sessionId,JSON.stringify([{type:'text',text:'Private recording fixture'}]),f.owner,f.workspaceId,f.assistantId])).rows[0]
+    await expectObservationParity(f.workspaceId,'session_message',id)
+    expect((await inventory(f.workspaceId,f.owner,'session_message')).total).toBe('1')
+    await pool.query('UPDATE sessions SET recording_privacy_held=true WHERE id=$1',[sessionId])
+    const report=await inventory(f.workspaceId,f.owner,'session_message',undefined,undefined,undefined,true)
+    expect(report.total).toBe('0')
+    expect(report.items).toEqual([])
+    expect(report.coverage.families.find(row=>row.family==='session_message')).toMatchObject({total:'0',unresolved:'0',held:'0'})
+    const guarded=(await pool.query(`SELECT read_scope_review_inventory_entry($1,'session_message',$2,true) observed,
+      read_scope_review_source($1,'session_message',$2) decision`,[f.workspaceId,id])).rows[0]
+    expect(guarded).toEqual({observed:null,decision:null})
+    const grant=(await pool.query("SELECT has_function_privilege('app_user','read_scope_review_inventory_entry(uuid,text,uuid,boolean)','EXECUTE') AS allowed")).rows[0]
+    expect(grant.allowed).toBe(false)
+  })
+
+  it('reports a routine Task as held when its live source is held',async()=>{
+    const f=await fixture(),input=await f.create(),taskId=await task(f)
+    const source=(await pool.query("SELECT read_scope_source($1,'memory',$2) AS evidence",[f.workspaceId,input.id])).rows[0].evidence
+    await pool.query(`INSERT INTO task_routine_intake_receipts(workspace_id,routine_id,accepted_revision,accepted_digest,case_key,
+      task_id,source_evidence,basis,executor,home,qualification)
+      VALUES($1,$2,1,'fixture-digest','fixture-case',$3,$4,'{}','{}','{}','{}')`,[f.workspaceId,randomUUID(),taskId,
+      JSON.stringify({sources:[source],sensitivity:source.sensitivity,compartments:source.compartments,projectIds:source.projectIds})])
+    const reports=async(held:boolean)=>{
+      const report=await inventory(f.workspaceId,f.owner,'task')
+      expect(report.items.find(item=>item.id===taskId)).toMatchObject({held})
+      expect(report.coverage.families.find(row=>row.family==='task')).toMatchObject({total:'1',unresolved:held?'0':'1',held:held?'1':'0'})
+      const client=await pool.connect()
+      try{
+        await client.query('BEGIN')
+        await client.query("SELECT set_config('app.current_user_id',$1,true)",[f.owner])
+        const {observed,locked}=(await client.query(`SELECT read_scope_review_inventory_entry($1,'task',$2)->'source' AS observed,
+          read_scope_review_source($1,'task',$2) AS locked`,[f.workspaceId,taskId])).rows[0]
+        expect(observed).toEqual(locked)
+        expect(observed.held).toBe(held)
+      }finally{await client.query('ROLLBACK');client.release()}
+    }
+    await reports(false)
+    await pool.query('UPDATE memories SET scope_held=true WHERE workspace_id=$1 AND id=$2',[f.workspaceId,input.id])
+    expect((await pool.query('SELECT scope_held FROM tasks WHERE id=$1',[taskId])).rows[0].scope_held).toBe(false)
+    await reports(true)
+  })
   it('classifies another member private task from another administrator preview without granting task reads',async()=>{
     const f=await fixture(),administrator=randomUUID(),id=await task(f,f.member)
     await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)',[administrator])
@@ -640,10 +739,12 @@ describe('[COMP:api/workspace-scope-review] durable classification with real dat
       ['workspace_skill_revision','workspace_skill_scope_revisions',skillRevision],
     ] as const
     for(const [kind,,id] of cases){
+      await expectObservationParity(f.workspaceId,kind,id)
       const item=(await inventory(f.workspaceId,f.owner,kind)).items.find(row=>row.id===id)
       expect(item).toMatchObject({allowedActions:['hold'],content:{title:expect.any(String),text:expect.stringContaining('immutable-evidence-token')}})
       expect((await f.apply(await f.preview([id],'hold',kind))).status).toBe('complete')
       expect((await pool.query('SELECT read_scope_review_source($1,$2,$3) source',[f.workspaceId,kind,id])).rows[0].source).toMatchObject({held:true})
+      await expectObservationParity(f.workspaceId,kind,id)
     }
     const client=await getAppPool().connect()
     try{
@@ -677,10 +778,12 @@ describe('[COMP:api/workspace-scope-review] durable classification with real dat
       ['office_artifact','office_artifacts',office,'office-impact-token'],
     ] as const
     for(const [kind,,id,token] of cases){
+      await expectObservationParity(f.workspaceId,kind,id)
       const item=(await inventory(f.workspaceId,f.owner,kind)).items.find(row=>row.id===id)
       expect(item).toMatchObject({allowedActions:['confirm_general','hold'],content:{title:expect.any(String),text:expect.stringContaining(token)}})
       expect((await f.apply(await f.preview([id],'hold',kind))).status).toBe('complete')
       expect((await pool.query('SELECT read_scope_review_source($1,$2,$3) source',[f.workspaceId,kind,id])).rows[0].source).toMatchObject({held:true})
+      await expectObservationParity(f.workspaceId,kind,id)
     }
     const client=await getAppPool().connect()
     try{

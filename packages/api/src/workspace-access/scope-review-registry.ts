@@ -66,6 +66,7 @@ export function descendantAdapter(kind:string):Pick<SourceAdapter,'from'|'worksp
 }
 
 type QueryPort = {query<T extends Record<string,unknown>>(text:string,values?:unknown[]):Promise<{rows:T[]}>}
+export type ScopeReviewCoveragePurpose = 'observation' | 'decision'
 
 const bindingQueries = [
   ['assistants', `SELECT count(*)::text total,
@@ -122,23 +123,33 @@ const jobQueries = [
 export async function getScopeReviewCoverage(
   queryPort: QueryPort,
   workspaceId: string,
+  purpose: ScopeReviewCoveragePurpose = 'observation',
 ): Promise<ScopeReviewCoverage> {
   const families: ScopeReviewCoverage['families'] = []
+  // The policy decision owns the source locks. An inventory report is an
+  // observation of committed versions and can run alongside ordinary writes.
+  // Receipt-backed Tasks still run the canonical workflow evidence check,
+  // which can pin current evidence and capture a Page observation.
+  const readSource = purpose === 'decision'
+    ? 'read_scope_review_source($1,$2,r.id)'
+    : "read_scope_review_inventory_entry($1,$2,r.id)->'source'"
   for (const kind of SCOPE_REVIEW_KINDS) {
     const adapter = sourceAdapter(kind)
     const result = await queryPort.query<{ total: string; unresolved: string; held: string }>(
-      `SELECT count(*)::text AS total,
+      `WITH evidence AS MATERIALIZED (
+          SELECT r.id,${readSource} AS body FROM ${adapter.from} WHERE ${adapter.workspacePredicate}
+        )
+        SELECT count(*)::text AS total,
           count(*) FILTER(WHERE NOT coalesce((evidence.body->>'held')::boolean,false) AND (
             evidence.body->>'sensitivity' IS NULL OR jsonb_typeof(evidence.body->'compartments') IS DISTINCT FROM 'array'
             OR jsonb_typeof(evidence.body->'projectIds') IS DISTINCT FROM 'array'
             OR (jsonb_array_length(evidence.body->'compartments')=0
               AND NOT EXISTS(SELECT 1 FROM scope_resource_states s
-                WHERE s.workspace_id=$1 AND s.resource_kind=$2 AND s.resource_id=rows.id
+                WHERE s.workspace_id=$1 AND s.resource_kind=$2 AND s.resource_id=evidence.id
                   AND s.resource_version=evidence.body->>'version' AND s.review_state='reviewed'))
           ))::text AS unresolved,
           count(*) FILTER(WHERE coalesce((evidence.body->>'held')::boolean,false))::text AS held
-        FROM (SELECT r.id FROM ${adapter.from} WHERE ${adapter.workspacePredicate}) rows
-        CROSS JOIN LATERAL (SELECT read_scope_review_source($1,$2,rows.id) AS body) evidence
+        FROM evidence
         WHERE evidence.body IS NOT NULL`,
       [workspaceId, kind],
     )

@@ -276,11 +276,11 @@ function checkImpactLimit(impacts:ScopeReviewImpact[]){
   if(new Set(impacts.flatMap(impact=>impact.descendants.map(row=>`${'resourceKind' in row?row.resourceKind:'memory'}:${row.resourceId}`))).size>500)
     throw new WorkspaceAccessError('scope_review_impact_too_large',409)
 }
-async function view(client:PoolClient,workspaceId:string,id:string):Promise<ScopeReview>{
+async function view(client:PoolClient,workspaceId:string,id:string,coverageComplete?:boolean):Promise<ScopeReview>{
   const job=(await client.query<Job>(`SELECT ${jobColumns} FROM workspace_scope_reviews WHERE workspace_id=$1 AND id=$2 AND application_assistant_id IS NULL`,[workspaceId,id])).rows[0]
   if(!job)throw new WorkspaceAccessError('not_found',404)
   const items=(await client.query<Item>(`SELECT ${itemColumns} FROM workspace_scope_review_items WHERE workspace_id=$1 AND review_id=$2 ORDER BY resource_id`,[workspaceId,id])).rows
-  return {...job,items,completeCoverage:await completeCoverage(client,workspaceId),validForMs:job.action==='consolidate_default'?Math.max(0,Math.min(30_000,Date.parse(job.expiresAt!)-Date.now())):30_000}
+  return {...job,items,completeCoverage:coverageComplete??await completeCoverage(client,workspaceId),validForMs:job.action==='consolidate_default'?Math.max(0,Math.min(30_000,Date.parse(job.expiresAt!)-Date.now())):30_000}
 }
 
 /** Content-bearing inventory over every frozen source and impact family. */
@@ -289,10 +289,15 @@ export async function getWorkspaceScopeInventory(workspaceId:string,userId:strin
   if(!parsed.success||typeof includeClassified!=='boolean'||(after&&!z.string().uuid().safeParse(after).success)||(reviewId&&!z.string().uuid().safeParse(reviewId).success)||(reviewAfter&&!z.string().uuid().safeParse(reviewAfter).success))throw new WorkspaceAccessError('invalid_command',400)
   return transaction(workspaceId,userId,false,async client=>{
     const adapter=sourceAdapter(parsed.data)
-    const base=`FROM (SELECT r.id FROM ${adapter.from} WHERE ${adapter.workspacePredicate}) rows
-      CROSS JOIN LATERAL (SELECT read_scope_review_source($1,$2,rows.id) AS body) evidence
-      CROSS JOIN LATERAL (SELECT read_scope_review_content($1,$2,rows.id) AS body) display
-      WHERE evidence.body IS NOT NULL AND display.body IS NOT NULL
+    type InventoryRow = Omit<ScopeReviewInventory['items'][number],'allowedActions'>
+    const {rows,total}=(await client.query<{rows:InventoryRow[];total:string}>(
+      `WITH captured AS MATERIALIZED (
+        SELECT r.id,read_scope_review_inventory_entry($1,$2,r.id) AS entry
+        FROM ${adapter.from} WHERE ${adapter.workspacePredicate}
+      ), evidence AS (
+        SELECT id,entry->'source' AS body FROM captured WHERE entry->'hasContent'='true'::jsonb
+      ), eligible AS MATERIALIZED (
+        SELECT evidence.id,evidence.body FROM evidence WHERE evidence.body IS NOT NULL
         -- A held memory already released (or edited away) is history, not work.
         AND NOT ($2='memory' AND coalesce((evidence.body->>'held')::boolean,false)
           AND (evidence.body->>'validTo' IS NOT NULL OR evidence.body->>'retractedAt' IS NOT NULL))
@@ -303,24 +308,28 @@ export async function getWorkspaceScopeInventory(workspaceId:string,userId:strin
         OR jsonb_typeof(evidence.body->'projectIds') IS DISTINCT FROM 'array'
         OR (jsonb_array_length(evidence.body->'compartments')=0
           AND NOT EXISTS(SELECT 1 FROM scope_resource_states s
-            WHERE s.workspace_id=$1 AND s.resource_kind=$2 AND s.resource_id=rows.id
-              AND s.resource_version=evidence.body->>'version' AND s.review_state='reviewed')))`
-    const rows=(await client.query<Omit<ScopeReviewInventory['items'][number],'allowedActions'>>(
-      `SELECT rows.id,evidence.body->>'version' AS version,
-        coalesce((evidence.body->>'held')::boolean,false) AS held,
-        evidence.body->>'sensitivity' AS sensitivity,
-        evidence.body->'compartments' AS compartments,
-        evidence.body->'projectIds' AS "projectIds",
-        evidence.body->>'userId' AS "userId",evidence.body->>'assistantId' AS "assistantId",
-        (NOT coalesce((evidence.body->>'held')::boolean,false)
-          AND evidence.body->>'validTo' IS NULL AND evidence.body->>'retractedAt' IS NULL
-          AND evidence.body->>'sensitivity' IS NOT NULL
-          AND jsonb_typeof(evidence.body->'compartments')='array'
-          AND jsonb_typeof(evidence.body->'projectIds')='array') AS "canClassify",
-        display.body AS content ${base}
-        AND ($3::uuid IS NULL OR rows.id>$3) ORDER BY rows.id LIMIT 101`,
-      [workspaceId,parsed.data,after??null])).rows
-    const total=(await client.query<{count:string}>(`SELECT count(*)::text AS count ${base}`,[workspaceId,parsed.data])).rows[0].count
+            WHERE s.workspace_id=$1 AND s.resource_kind=$2 AND s.resource_id=evidence.id
+              AND s.resource_version=evidence.body->>'version' AND s.review_state='reviewed')))
+      ), page AS MATERIALIZED (
+        SELECT id,body FROM eligible WHERE $3::uuid IS NULL OR id>$3 ORDER BY id LIMIT 101
+      ), display AS (
+        SELECT page.id,page.body->>'version' AS version,
+          coalesce((page.body->>'held')::boolean,false) AS held,
+          page.body->>'sensitivity' AS sensitivity,
+          page.body->'compartments' AS compartments,
+          page.body->'projectIds' AS "projectIds",
+          page.body->>'userId' AS "userId",page.body->>'assistantId' AS "assistantId",
+          (NOT coalesce((page.body->>'held')::boolean,false)
+            AND page.body->>'validTo' IS NULL AND page.body->>'retractedAt' IS NULL
+            AND page.body->>'sensitivity' IS NOT NULL
+            AND jsonb_typeof(page.body->'compartments')='array'
+            AND jsonb_typeof(page.body->'projectIds')='array') AS "canClassify",
+          read_scope_review_inventory_entry($1,$2,page.id,true)->'content' AS content
+        FROM page
+      )
+      SELECT (SELECT count(*)::text FROM eligible) AS total,
+        coalesce((SELECT jsonb_agg(to_jsonb(display) ORDER BY display.id) FROM display),'[]'::jsonb) AS rows`,
+      [workspaceId,parsed.data,after??null])).rows[0]
     // Resolve the anchor in this workspace and snapshot. Foreign and missing
     // IDs have identical outcomes; never interpret an invalid anchor as page one.
     if(reviewAfter&&!(await client.query('SELECT 1 FROM workspace_scope_reviews WHERE workspace_id=$1 AND id=$2 AND application_assistant_id IS NULL',[workspaceId,reviewAfter])).rows.length)throw new WorkspaceAccessError('not_found',404)
@@ -334,7 +343,7 @@ export async function getWorkspaceScopeInventory(workspaceId:string,userId:strin
       FROM workspace_access_policies WHERE workspace_id=$1`,[workspaceId])).rows[0]
     const reviewed=policyRow?.reviewedInventoryRevision??null
     const coverageComplete=manifestCoverage.complete&&coverage.unresolved==='0'&&reviewed===coverage.registryRevision
-    const readiness=await getDepartmentalReadinessSystem(workspaceId,client.query.bind(client))
+    const readiness=await getDepartmentalReadinessSystem(workspaceId,client.query.bind(client),{observedScopeReviewCoverage:coverage})
     const items=[]
     for(const row of rows.slice(0,100)){
       // The re-check is computed for display; release repeats it under locks.
@@ -344,7 +353,7 @@ export async function getWorkspaceScopeInventory(workspaceId:string,userId:strin
     const releaseRequests=parsed.data==='memory'?await countOpenReviewRequests(client,workspaceId):undefined
     return {resourceKind:parsed.data,total,items,...(releaseRequests!==undefined?{releaseRequests}:{}),nextCursor:rows.length>100?rows[99].id:null,
       supportedKinds:[...SCOPE_REVIEW_KINDS],completeCoverage:coverageComplete,validForMs:30_000,recentReviews,nextReviewCursor:reviewRows.length>20?reviewRows[19].id:null,
-      selectedReview:reviewId?await view(client,workspaceId,reviewId):null,
+      selectedReview:reviewId?await view(client,workspaceId,reviewId,coverageComplete):null,
       policyRevision:policyRow?.revision??'1',classificationMode:policyRow?.classificationMode??'legacy',readiness,canActivateStrict:coverageComplete&&readiness.ready&&policyRow?.classificationMode!=='strict',
       registryRevision:String(SCOPE_REVIEW_REGISTRY_REVISION),reviewedInventoryRevision:reviewed,coverage,
       uncovered:[...manifestCoverage.missingCases,...manifestCoverage.missingCapabilities,
@@ -536,8 +545,10 @@ export async function executeWorkspaceScopeReviewInTransaction(client:PoolClient
     if(job.resourceKind==='task'&&['assign_team','consolidate_default'].includes(job.action)&&applied.length>0)await client.query('SELECT application_finalize_native_task_review($1,$2,$3::bigint,$4,$5)',[workspaceId,job.id,job.version,job.payloadHash,userId])
     else await client.query("UPDATE workspace_access_policies SET classification_mode=CASE WHEN classification_mode='legacy' AND $2 NOT IN('consolidate_default','release') THEN 'review' ELSE classification_mode END,revision=revision+1,updated_at=now() WHERE workspace_id=$1",[workspaceId,job.action])
     const revision=await policy(client,workspaceId)
-    const coverage=await getScopeReviewCoverage(client,workspaceId)
-    if(!['consolidate_default','release'].includes(job.action))await client.query('UPDATE workspace_access_policies SET reviewed_inventory_revision=$2 WHERE workspace_id=$1',[workspaceId,coverage.unresolved==='0'?SCOPE_REVIEW_REGISTRY_REVISION:null])
+    if(!['consolidate_default','release'].includes(job.action)){
+      const coverage=await getScopeReviewCoverage(client,workspaceId,'decision')
+      await client.query('UPDATE workspace_access_policies SET reviewed_inventory_revision=$2 WHERE workspace_id=$1',[workspaceId,coverage.unresolved==='0'?SCOPE_REVIEW_REGISTRY_REVISION:null])
+    }
     if(interrupted)await client.query("UPDATE workspace_scope_review_items SET status='stale',error_code='scope_review_changed' WHERE workspace_id=$1 AND review_id=$2 AND status='pending'",[workspaceId,job.id])
     await client.query('UPDATE workspace_scope_reviews SET status=$3,version=version+1,policy_revision=$4,updated_at=now() WHERE workspace_id=$1 AND id=$2',[workspaceId,job.id,interrupted?'stale':pending.length<=25?'complete':'running',revision])
     await audit(client,workspaceId,userId,'scope.review.apply',job.id,revision,{payloadHash:job.payloadHash,applied})

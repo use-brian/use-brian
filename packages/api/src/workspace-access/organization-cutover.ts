@@ -63,7 +63,7 @@ async function inspect(c:PoolClient,w:string,request:CutoverRequest,automatic=fa
    AND compartment_key='team:'||id::text`,[w,request.targetDepartmentId])).rows[0]
  if(!target&&(!automatic||request.targetDepartmentId!==null))fail('cutover_department_unavailable',404)
  const inventory=await organizationCutoverInventory(c,w)
- const readiness=await getContextReadinessSystem(w,(sql,values)=>c.query(sql,values),{legacyInventory:false,reviewScopeInventory:true})
+ const readiness=await getContextReadinessSystem(w,(sql,values)=>c.query(sql,values),{legacyInventory:false,reviewScopeInventory:true,scopeReviewCoveragePurpose:'decision'})
  // The owner is reviewing this actual complete coverage now. Only the absent
  // acknowledgement can be resolved by applying that review; no other failed
  // enforcement check or unresolved family is waived.
@@ -234,7 +234,7 @@ async function completeCutover(c:PoolClient,w:string,review:Review,current:Evide
     default_department_id=$2,completed_cutover_id=$3,reviewed_inventory_revision=$4
     WHERE workspace_id=$1 RETURNING revision::text`,[w,review.target_department_id,review.id,scopeInventory.coverage.registryRevision])).rows[0]
   await revalidate()
-  const postReadiness=await getContextReadinessSystem(w,(sql,values)=>c.query(sql,values),{legacyInventory:false})
+  const postReadiness=await getContextReadinessSystem(w,(sql,values)=>c.query(sql,values),{legacyInventory:false,scopeReviewCoveragePurpose:'decision'})
   if(!postReadiness.readyForActivation)fail('cutover_post_readiness_failed')
   const retained=await organizationCutoverRetainedInventory(c,w)
   for(const [kind,fingerprint]of Object.entries(current.retained)) {

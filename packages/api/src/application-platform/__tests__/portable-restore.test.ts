@@ -241,6 +241,21 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(newSource.sql).toContain('workspace_file_page_ancestry_guard_changed')
   expect(oldSource.sql).not.toContain('workspace_file_page_ancestry_guard_changed')
  })
+ it('supersedes only the installed file guard proof and authenticates the private inventory reader', { timeout: pairedProfileTimeout }, async()=>{
+  const profiles=await import(new URL('installation-release.mjs',directory).href)
+  const previous='8378_private_transcript_scope_floor.sql'
+  const pageAncestry='8379_shared_page_dependency_leaf_proof.sql'
+  const inventory='8380_scope_review_inventory_observation.sql'
+  const [oldSource,newSource]=await Promise.all([profiles.currentReleaseSource(previous),profiles.currentReleaseSource(inventory)])
+  expect(profiles.hasInstallationRelease(pageAncestry)).toBe(true)
+  expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,pageAncestry,inventory])
+  expect(oldSource.sql).toContain('workspace_file_page_ancestry_guard_changed')
+  expect(newSource.sql).not.toContain('workspace_file_page_ancestry_guard_changed')
+  expect(newSource.sql).toContain('shared_page_dependency_reader_changed')
+  expect(newSource.sql).toContain('shared_page_dependency_guard_changed')
+  expect(newSource.sql).toContain('scope_review_inventory_reader_changed')
+  expect(newSource.sourceDigest).not.toBe(oldSource.sourceDigest)
+ })
  it('authenticates the two Teams archive releases and transfers only durable selection data', {timeout:30_000}, async()=>{
   const {archiveChatsRelease,archiveSubscriptionsRelease}=await import(new URL('installation-authentication-8365.mjs',directory).href)
   const releases=await import(new URL('installation-release.mjs',directory).href)
@@ -306,10 +321,10 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,expect.objectContaining({
    scope:{functions:['advance_admission_authority_policy'],tables:[],types:[],triggers:['department_assistant_audience_changed','workspace_admission_authority']},
   })])
-  expect(roster.inventory).toMatchObject({ledgerCount:854,ledgerHead:'8378_private_transcript_scope_floor.sql'})
+  expect(roster.inventory).toMatchObject({ledgerCount:856,ledgerHead:'8380_scope_review_inventory_observation.sql'})
   expect(roster.tables.verified_email_oauth_grants.rule).toBe('D-mailbox-oauth')
   expect(roster.tables.auth_sessions.stripOnTransfer).toContain('verified_mailbox')
-  expect(classification.ledgerCount).toBe(854)
+  expect(classification.ledgerCount).toBe(roster.inventory.ledgerCount)
  })
  it('authenticates the Telegram continuity and receipt index releases without transferring recovered input authority', { timeout: pairedProfileTimeout }, async () => {
   const releases=await import(new URL('installation-release.mjs',directory).href)

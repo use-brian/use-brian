@@ -121,6 +121,41 @@ describe.sequential('[COMP:api/application-persistence] native source-edge dispa
     }
   }))
 
+  it('proves Page dependency absence for direct sources without entering the recursive reader', async () => withBootstrap(async client => {
+    const history = await f.history()
+    const message = history[0]!
+    const roots = [['workspace_file', fileIds[1]], ['session_message', message.id]] as const
+    await client.query('BEGIN')
+    try {
+      await client.query("SET LOCAL track_functions='all'")
+      const { rows: [owner] } = await client.query<{ statement: string }>(
+        "SELECT format('SET LOCAL ROLE %I',$1::text) AS statement", [connectionRole()])
+      await client.query(owner.statement)
+      const calls = async () => Number((await client.query(`SELECT coalesce((SELECT calls
+        FROM pg_stat_xact_user_functions WHERE funcid='application_scope_lineage(uuid,text[],uuid[],text[])'::regprocedure),0) calls`)).rows[0].calls)
+      const read = async (kind: string, id: string) => (await client.query(
+        'SELECT read_resource_page_dependencies($1,$2,$3,$4) AS dependencies', [f.workspaceId, kind, id, '1'])).rows[0].dependencies
+      const before = await calls()
+      for (const [kind, id] of roots) expect(await read(kind, id)).toEqual([])
+      expect(await calls()).toBe(before)
+
+      // The implicit file parent is a real edge even without a derivation row.
+      expect(await read('file_segment', segmentId)).toEqual([])
+      const afterEdge = await calls()
+      expect(afterEdge).toBeGreaterThan(before)
+      expect(await outcome(client, 'SELECT read_resource_page_dependencies($1,$2,$3,$4)',
+        [f.workspaceId, 'application_field', randomUUID(), '1'])).toMatchObject({ code: '22023', message: 'scope_ancestry_unavailable' })
+
+      // A changed reader definition must go through the full current proof.
+      await client.query('ALTER FUNCTION application_scope_lineage(uuid,text[],uuid[],text[]) COST 101')
+      const beforeDrift = await calls()
+      expect(await read(...roots[0])).toEqual([])
+      expect(await calls()).toBeGreaterThan(beforeDrift)
+    } finally {
+      await client.query('ROLLBACK')
+    }
+  }))
+
   it('retains file-segment parents and valid workflow evidence with UNION duplicate elimination', async () => transaction(async client => {
     const version = (await client.query('SELECT scope_version::text version FROM workspace_files WHERE id=$1', [fileIds[0]])).rows[0].version
     for (const [kind, id] of [['file_segment', segmentId], ['workflow_run', runId]]) {
