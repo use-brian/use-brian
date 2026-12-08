@@ -1,5 +1,8 @@
 "use client";
 
+import { Bot, ChevronDown, FolderKanban, SlidersHorizontal, UsersRound } from "lucide-react";
+import { AssistantAvatar } from "@/components/assistant-avatar";
+import { OrgAvatar, toneFill, toneFor } from "@/components/organization/org-visuals";
 import { ProjectContent } from "@/components/projects/project-content";
 import { ProjectAccessPanel } from "@/components/projects/project-access-panel";
 import { ProjectHarness } from "@/components/projects/project-harness";
@@ -29,7 +32,7 @@ import { useWorkspaceContext } from "@/lib/workspace-context";
 import { markSurfaceCacheStale, mutateSurfaceCache, useCachedResource } from "@/lib/surface-cache";
 import { leaseSurfaceContent, surfaceContentRemaining, useSurfaceContentRenewal } from "@/lib/offline/surface-content-cache";
 import { assistantsCacheKey, projectDetailCacheKey, projectSharedCapabilityCacheKey } from "@/lib/surface-prefetch";
-import { listAssistants } from "@/lib/api/studio";
+import { listAssistants, type StudioAssistantSummary } from "@/lib/api/studio";
 import {
   getContextProject,
   getProjectSharedCapability,
@@ -43,8 +46,10 @@ import { useLeasedResource } from "@/lib/offline/surface-content-cache";
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 type Member = { userId: string; userName?: string | null; email?: string | null };
-type Assistant = { id: string; name: string; kind?: string | null };
+type Assistant = Pick<StudioAssistantSummary, "id" | "name" | "kind" | "iconSeed">;
 type ProjectBundle = { project: ContextProject; members: Member[] };
+const ROSTER_ROW_CLASS = "flex min-h-10 min-w-0 items-center gap-2.5 px-4 py-1.5 text-sm max-md:min-h-11";
+const SETTINGS_FIELD_CLASS = "w-full min-w-0 rounded-lg border border-border bg-background px-3 py-2 text-[16px] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm";
 
 /** The project row and the member roster it is checked against, in parallel. */
 async function fetchProjectBundle(workspaceId: string, projectId: string): Promise<ProjectBundle> {
@@ -55,6 +60,7 @@ async function fetchProjectBundle(workspaceId: string, projectId: string): Promi
   return { project, members: (workspace as { members?: Member[] }).members ?? [] };
 }
 
+const pageFrame = "mx-auto w-full max-w-5xl space-y-7 px-4 pb-24 pt-4 md:space-y-8 md:px-8 md:pt-6 lg:px-10";
 const NO_ASSISTANTS: Assistant[] = [];
 
 export default function ProjectDetailPage({
@@ -135,22 +141,23 @@ export default function ProjectDetailPage({
 
   if (!project) {
     if (bundle.loading) {
-      // Cold entry only: the page's own geometry (header + aggregate cards).
       return (
-        <div aria-busy="true" data-testid="project-skeleton" className="h-full w-full overflow-y-auto px-4 py-6 md:px-6">
-          <div className="mx-auto max-w-5xl space-y-6">
-            <BackButton href={`/w/${workspaceId}/projects`} label={t.projectDetailBack} />
-            <div className="space-y-2">
-              <Skeleton className="h-7 w-56 max-w-full" />
-              <Skeleton className="h-4 w-80 max-w-full" />
-            </div>
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className="rounded-xl border border-border p-4">
-                  <Skeleton className="h-7 w-12" />
-                  <Skeleton className="mt-2 h-3 w-20" />
+        <div aria-busy="true" data-testid="project-skeleton" className="h-full w-full overflow-y-auto">
+          <div className={pageFrame}>
+            <header className="space-y-4">
+              <BackButton href={`/w/${workspaceId}/projects`} label={t.projectDetailBack} className="max-md:min-h-11" />
+              <div className="flex items-center gap-4">
+                <Skeleton className="size-14 shrink-0 rounded-2xl" />
+                <div className="min-w-0 flex-1 space-y-2">
+                  <Skeleton className="h-7 w-52 max-w-full" />
+                  <Skeleton className="h-4 w-72 max-w-full" />
                 </div>
-              ))}
+              </div>
+            </header>
+            <Skeleton className="h-64 w-full rounded-2xl md:h-36" />
+            <div className="space-y-4">
+              <Skeleton className="h-9 w-64 max-w-full rounded-lg" />
+              <Skeleton className="h-36 w-full rounded-xl" />
             </div>
           </div>
         </div>
@@ -162,24 +169,41 @@ export default function ProjectDetailPage({
     </div>;
   }
 
+  const assignedPeople = project.members ?? [];
+  const rolesByUser = new Map(assignedPeople.map(({ userId, role }) => [userId, role]));
+  const participants = canManage
+    ? members.map(({ userId, userName, email }) => ({ userId, name: userName ?? email ?? userId, role: rolesByUser.get(userId) }))
+    : assignedPeople.map(({ userId, name, email, role }) => ({ userId, name: name ?? email ?? userId, role }));
+  const assistantById = new Map(assistants.map((assistant) => [assistant.id, assistant]));
+  const assignedAssistantIds = new Set(project.assistantIds);
+  const rosterAssistantIds = canManage ? [...assistantById.keys()] : [...assignedAssistantIds];
+  const RosterRow = canManage ? "label" : "div";
+  const rosterRowClass = canManage ? `${ROSTER_ROW_CLASS} cursor-pointer hover:bg-muted/40` : ROSTER_ROW_CLASS;
+
   return (
-    <div className="h-full w-full overflow-y-auto px-4 py-6 md:px-6">
-      <div className="mx-auto max-w-5xl space-y-6">
-        <BackButton href={`/w/${workspaceId}/projects`} label={t.projectDetailBack} />
-        <header>
-          <div className="flex flex-wrap items-center gap-3">
-            {project.icon ? <span className="text-2xl">{project.icon}</span> : null}
-            <h1 className="min-w-0 break-words text-2xl font-semibold">{project.name}</h1>
-            <span className="rounded-full bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-              {project.status === "active" ? t.active : t.archived}
+    <div className="h-full w-full overflow-y-auto">
+      <div className={pageFrame}>
+        <header className="space-y-4">
+          <BackButton href={`/w/${workspaceId}/projects`} label={t.projectDetailBack} className="max-md:min-h-11" />
+          <div className="flex items-start gap-4">
+            <span aria-hidden style={toneFill(toneFor(project.id))}
+              className="grid size-14 shrink-0 place-items-center overflow-hidden rounded-2xl text-3xl">
+              {project.icon || <FolderKanban className="size-7" strokeWidth={1.6} />}
             </span>
-          </div>
-          <div className="mt-4 rounded-xl border border-border p-4">
-            <h2 className="text-sm font-medium">{t.projectHome.brief}</h2>
-            <p className="mt-2 whitespace-pre-wrap text-sm text-muted-foreground">{project.description || t.projectHome.noBrief}</p>
+            <div className="min-w-0 flex-1 self-center">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                <h1 className="min-w-0 break-words text-2xl font-semibold tracking-tight md:text-3xl">{project.name}</h1>
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                  <span aria-hidden className={project.status === "active" ? "size-1.5 rounded-full bg-(--doc-color-green)" : "size-1.5 rounded-full bg-current"} />
+                  {project.status === "active" ? t.active : t.archived}
+                </span>
+              </div>
+              {project.description ? <p className="mt-1.5 max-w-prose whitespace-pre-wrap break-words text-sm leading-relaxed text-muted-foreground">
+                {project.description}
+              </p> : null}
+            </div>
           </div>
         </header>
-
 
         <ProjectContent key={project.id} project={project} />
 
@@ -194,55 +218,89 @@ export default function ProjectDetailPage({
           meId={me.id} workspaceRole={role} sharedEnabled={capability.data?.enabled === true}
           onChanged={() => { markSurfaceCacheStale(`projects:${workspaceId}`); return refreshBundle(); }} />
 
-        {roster ? null : <div className="grid gap-4 md:grid-cols-2">
-          <section className="rounded-xl border border-border p-4">
-            <h2 className="text-sm font-medium">{t.projectDetailPeople}</h2>
-            <div className="mt-3 space-y-2">
-              {canManage ? members.map((member) => {
-                const assigned = project.members?.find((row) => row.userId === member.userId);
-                return <label key={member.userId} className="flex items-center justify-between gap-2 text-sm">
-                  <span className="flex items-center gap-2"><Checkbox checked={Boolean(assigned)} onCheckedChange={(value) => void toggleMember(member.userId, Boolean(value))} />{member.userName ?? member.email ?? member.userId}</span>
-                  {assigned ? <span className="text-xs capitalize text-muted-foreground">{assigned.role}</span> : null}
-                </label>;
-              }) : project.members?.length ? project.members.map((member) => (
-                <div key={member.userId} className="flex items-center justify-between text-sm"><span>{member.name ?? member.email ?? member.userId}</span><span className="text-xs capitalize text-muted-foreground">{member.role}</span></div>
-              )) : <p className="text-sm text-muted-foreground">{t.projectDetailEmptyPeople}</p>}
-            </div>
-          </section>
-          <section className="rounded-xl border border-border p-4">
-            <h2 className="text-sm font-medium">{t.projectDetailAssistants}</h2>
-            <div className="mt-3 space-y-2">
-              {canManage ? assistants.map((assistant) => (
-                <label key={assistant.id} className="flex items-center gap-2 text-sm"><Checkbox checked={Boolean(project.assistantIds?.includes(assistant.id))} onCheckedChange={(value) => void toggleAssistant(assistant.id, Boolean(value))} />{assistant.name}</label>
-              )) : project.assistantIds?.length ? project.assistantIds.map((assistantId) => (
-                <p key={assistantId} className="break-all font-mono text-xs">{assistantId}</p>
-              )) : <p className="text-sm text-muted-foreground">{t.projectDetailEmptyAssistants}</p>}
-            </div>
-          </section>
-        </div>}
-        {canEditDetails && project.status === "active" ? (
-          <details className="rounded-xl border border-border p-4">
-            <summary className="min-h-8 max-sm:min-h-11 cursor-pointer py-2 text-sm font-medium">{t.projectSettings}</summary>
-            <div className="grid gap-3 pt-3 sm:grid-cols-2">
-            <label className="grid gap-1 text-xs text-muted-foreground">
-              {t.projectNameLabel}
-              <input value={editName} onChange={(event) => setEditName(event.target.value)}
-                className="h-9 rounded-lg border border-border bg-background px-3 text-[16px] text-foreground outline-none focus-visible:border-ring md:text-sm" />
-            </label>
-            <label className="grid gap-1 text-xs text-muted-foreground">
-              {t.projectIconLabel}
-              <input value={editIcon} onChange={(event) => setEditIcon(event.target.value)} placeholder={t.projectIconPlaceholder}
-                className="h-9 rounded-lg border border-border bg-background px-3 text-[16px] text-foreground outline-none focus-visible:border-ring md:text-sm" />
-            </label>
-            <label className="grid gap-1 text-xs text-muted-foreground sm:col-span-2">
-              {t.projectDescriptionLabel}
-              <input value={editDescription} onChange={(event) => setEditDescription(event.target.value)}
-                className="h-9 rounded-lg border border-border bg-background px-3 text-[16px] text-foreground outline-none focus-visible:border-ring md:text-sm" />
-            </label>
-            <Button size="sm" className="self-start" onClick={() => void saveDetails()} disabled={!editName.trim()}>
-              {t.saveProjectDetails}
-            </Button>
+        {!roster && (
+          <div className="grid divide-y divide-border rounded-xl border border-border bg-card md:grid-cols-2 md:divide-x md:divide-y-0">
+            <section className="min-w-0">
+              <h2 className="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-semibold">
+                <UsersRound aria-hidden className="size-4 text-muted-foreground" />
+                {t.projectDetailPeople}
+              </h2>
+              {participants.length ? (
+                <ul className="divide-y divide-border">
+                  {participants.map(({ userId, name, role }) => (
+                    <li key={userId}>
+                      <RosterRow className={rosterRowClass}>
+                        <OrgAvatar name={name} seed={userId} />
+                        <span className="flex-1 [overflow-wrap:anywhere]">{name}</span>
+                        {role && <span className="rounded-md bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                          {role === "lead" ? t.projectDetailLead : t.projectDetailMember}
+                        </span>}
+                        {canManage && <Checkbox aria-label={name} checked={Boolean(role)} onCheckedChange={(checked) => void toggleMember(userId, checked)} />}
+                      </RosterRow>
+                    </li>
+                  ))}
+                </ul>
+              ) : !canManage && <p className="px-4 py-3 text-sm text-muted-foreground">{t.projectDetailEmptyPeople}</p>}
+            </section>
+            <section className="min-w-0">
+              <h2 className="flex items-center gap-2 border-b border-border px-4 py-3 text-sm font-semibold">
+                <Bot aria-hidden className="size-4 text-muted-foreground" />
+                {t.projectDetailAssistants}
+              </h2>
+              {rosterAssistantIds.length ? (
+                <ul className="divide-y divide-border">
+                  {rosterAssistantIds.map((id) => {
+                    const assistant = assistantById.get(id);
+                    const name = assistant?.name ?? id;
+                    return (
+                      <li key={id}>
+                        <RosterRow className={rosterRowClass}>
+                          {assistant ? (
+                            <span aria-hidden className="shrink-0">
+                              <AssistantAvatar id={id} name={name} iconSeed={assistant.iconSeed ?? undefined} size="sm" />
+                            </span>
+                          ) : <OrgAvatar name={name} kind="assistant" seed={id} />}
+                          <span className="flex-1 [overflow-wrap:anywhere]">{name}</span>
+                          {canManage && <Checkbox aria-label={name} checked={assignedAssistantIds.has(id)} onCheckedChange={(checked) => void toggleAssistant(id, checked)} />}
+                        </RosterRow>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (!canManage || assistantList.data) && <p className="px-4 py-3 text-sm text-muted-foreground">{t.projectDetailEmptyAssistants}</p>}
+            </section>
           </div>
+        )}
+        {canEditDetails && project.status === "active" ? (
+          <details className="group rounded-xl border border-border bg-card">
+            <summary className="flex min-h-10 cursor-pointer list-none items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold hover:bg-muted/40 focus-visible:outline-2 focus-visible:outline-ring max-md:min-h-11 [&::-webkit-details-marker]:hidden">
+              <SlidersHorizontal aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              {t.projectSettings}
+              <ChevronDown aria-hidden className="ml-auto size-4 shrink-0 text-muted-foreground motion-safe:transition-transform group-open:rotate-180" />
+            </summary>
+            <form className="grid gap-4 border-t border-border p-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,12rem)]" onSubmit={(event) => {
+              event.preventDefault();
+              void saveDetails();
+            }}>
+              <label className="grid min-w-0 gap-1.5 text-sm font-medium">
+                {t.projectNameLabel}
+                <input value={editName} onChange={(event) => setEditName(event.target.value)}
+                  className={`min-h-11 md:min-h-9 ${SETTINGS_FIELD_CLASS}`} />
+              </label>
+              <label className="grid min-w-0 gap-1.5 text-sm font-medium">
+                {t.projectIconLabel}
+                <input value={editIcon} onChange={(event) => setEditIcon(event.target.value)} placeholder={t.projectIconPlaceholder}
+                  className={`min-h-11 md:min-h-9 ${SETTINGS_FIELD_CLASS}`} />
+              </label>
+              <label className="grid min-w-0 gap-1.5 text-sm font-medium sm:col-span-2">
+                {t.projectDescriptionLabel}
+                <textarea rows={3} value={editDescription} onChange={(event) => setEditDescription(event.target.value)}
+                  className={`resize-y ${SETTINGS_FIELD_CLASS}`} />
+              </label>
+              <Button type="submit" className="justify-self-start max-md:min-h-11" disabled={!editName.trim()}>
+                {t.saveProjectDetails}
+              </Button>
+            </form>
           </details>
         ) : null}
 

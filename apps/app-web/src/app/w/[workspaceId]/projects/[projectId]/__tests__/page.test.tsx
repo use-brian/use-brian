@@ -84,7 +84,7 @@ describe("[COMP:app-web/project-detail] Project detail", () => {
     await mount();
     expect(container?.textContent).toContain("Atlas");
     expect(container?.textContent).toContain("Launch work");
-    expect(container?.textContent).toContain("Project brief");
+    expect(container?.querySelector("header")?.textContent).toContain("Launch work");
     expect(container?.textContent).toContain("projectContent");
   });
 

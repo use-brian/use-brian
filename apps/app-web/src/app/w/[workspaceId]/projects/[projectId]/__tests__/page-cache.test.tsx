@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
   authFetch: vi.fn(),
   listAssistants: vi.fn(),
   setMember: vi.fn(),
+  workspaceRole: "admin" as "admin" | "member",
 }));
 
 vi.mock("@/lib/api/context-scopes", () => ({
@@ -37,9 +38,9 @@ vi.mock("@/lib/api/studio", () => ({
   listAssistants: (...args: unknown[]) => api.listAssistants(...args),
 }));
 vi.mock("@/lib/auth-fetch", () => ({ authFetch: (...args: unknown[]) => api.authFetch(...args) }));
-vi.mock("@/lib/workspace-context", () => ({ useWorkspaceContext: () => ({ role: "admin", me: { id: "me" } }) }));
+vi.mock("@/lib/workspace-context", () => ({ useWorkspaceContext: () => ({ role: api.workspaceRole, me: { id: "me" } }) }));
 vi.mock("@/lib/i18n/client", () => ({
-  useT: () => ({ contextScope: new Proxy({}, { get: (_target, key) => String(key) }) }),
+  useT: () => ({ contextScope: new Proxy({ projectDetailMember: "Member" }, { get: (target, key) => Reflect.get(target, key) ?? String(key) }) }),
 }));
 vi.mock("@/components/ui/back-button", () => ({ BackButton: () => <div data-testid="back" /> }));
 
@@ -96,6 +97,7 @@ beforeEach(() => {
   api.getProject.mockImplementation(pending);
   api.authFetch.mockImplementation(pending);
   api.listAssistants.mockImplementation(pending);
+  api.workspaceRole = "admin";
 });
 
 afterEach(() => {
@@ -137,7 +139,7 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
 
     await act(async () => finishRead(assigned));
     expect(checkbox.getAttribute("aria-checked")).toBe("true");
-    expect(checkbox.closest("label")?.textContent).toContain("member");
+    expect(checkbox.closest("label")?.textContent).toContain("Member");
 
     // A configuration change of unknown scope could revoke access during the next read.
     await act(async () => dispatch());
@@ -163,6 +165,16 @@ describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache"
     expect(container!.textContent).toContain("Brian");
     // The edit drafts seed from the cached row too.
     expect(container!.querySelector('input[value="Atlas"]')).toBeTruthy();
+  });
+
+  it("shows assigned assistants by name to read-only project viewers", async () => {
+    api.workspaceRole = "member";
+    await loadSurfaceCache(KEY, async () => BUNDLE);
+    await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => ASSISTANTS);
+    await mount();
+    expect(container!.textContent).toContain("Brian");
+    expect(container!.textContent).not.toContain("assistant-1");
+    expect(container!.querySelector('[role="checkbox"]')).toBeNull();
   });
 
   it("a mark-stale repaints behind the paint: the page stays up, then updates", async () => {

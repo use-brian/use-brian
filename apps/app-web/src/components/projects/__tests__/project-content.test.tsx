@@ -28,6 +28,19 @@ describe('[COMP:app-web/project-content] project home',()=>{
   expect(host.querySelector('a')?.getAttribute('href')).toContain('one');
   await click('Knowledge');expect(ports.get).toHaveBeenLastCalledWith('workspace','project','knowledge','',0);
  });
+ it('moves keyboard focus to the selected view and identifies its empty panel', async () => {
+   ports.get.mockResolvedValue({items:[],nextOffset:null});
+   await mount();
+   const work = host.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
+   work.focus();
+   await act(async () => work.dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight',bubbles:true})));
+   const knowledge = host.querySelector<HTMLButtonElement>('[role="tab"][aria-selected="true"]')!;
+   const panel = host.querySelector('[role="tabpanel"]');
+   expect(document.activeElement).toBe(knowledge);
+   expect(knowledge.textContent).toBe('Knowledge');
+   expect(knowledge.getAttribute('aria-controls')).toBe(panel?.id);
+   expect(panel?.textContent).toContain('No knowledge linked yet');
+ });
  it('launches a fresh project-context draft without auto-sending',async()=>{
   await mount();await click('What should happen next?');
   expect(ports.stash).toHaveBeenCalledWith(expect.objectContaining({contextProjectId:'project',draftOnly:true,assistantId:'assistant'}));
