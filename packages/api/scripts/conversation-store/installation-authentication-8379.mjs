@@ -9,7 +9,7 @@ import { ancestryVerifier, guardMetadata, migration as fileAncestry } from './in
 import { currentInstallationAuthenticationSource as predecessor, privateTranscriptFloorClassification } from './installation-authentication-8378.mjs'
 
 export const migration = '8379_shared_page_dependency_leaf_proof.sql'
-const migrationSha = '038f197755785ce519e58c82292544d0f87e7deb99cf9e481dbf134b0d2965e6'
+const migrationSha = '01fc137eb330bf42e41a58ce381d1fdde0c2352fb3c0becffc036e4bff799534'
 const sha = value => createHash('sha256').update(value).digest('hex')
 const literal = value => "'" + value.replaceAll("'", "''") + "'"
 const dynamicMetadata = "ARRAY['oid','pronamespace','proowner','prolang','proacl','prosrc']"
@@ -31,12 +31,18 @@ export function sharedPageDependencyClassification(classification) {
 function pageReaderExpression(reader, numbered) {
   const shortcut = /\$shortcut\$([\s\S]*?)\$shortcut\$/.exec(numbered)?.[1]
   const anchor = /page_marker constant text:='([^']+)'/.exec(numbered)?.[1]
-  if (!shortcut || !anchor || reader.split(anchor).length !== 2 || shortcut.split('%s').length !== 3 || shortcut.split('%L').length !== 3)
+  const start = /relational_start constant text:='([^']+)'/.exec(numbered)?.[1]
+  const end = /relational_end constant text:='([^']+)'/.exec(numbered)?.[1]
+  if (!shortcut || !anchor || !start || !end || reader.split(anchor).length !== 2
+    || shortcut.split('%s').length !== 4 || shortcut.split('%L').length !== 3)
     throw Error('shared_page_dependency_renderer_changed')
   const expected = reader.replace(anchor, () => shortcut + anchor)
+  const gateStart = `pg_catalog.strpos(lineage.prosrc, ${literal(start)})`
+  const gateEnd = `pg_catalog.strpos(lineage.prosrc, ${literal(end)})`
   return `(SELECT pg_catalog.format(${literal(expected)},
       lineage.oid, pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.to_jsonb(lineage)::text,'UTF8')),'hex'),
-      edges.oid, pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.to_jsonb(edges)::text,'UTF8')),'hex'))
+      edges.oid, pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(pg_catalog.to_jsonb(edges)::text,'UTF8')),'hex'),
+      pg_catalog.substr(lineage.prosrc, ${gateStart}, ${gateEnd}-${gateStart}))
     FROM pg_catalog.pg_proc lineage CROSS JOIN pg_catalog.pg_proc edges
     WHERE lineage.oid=pg_catalog.to_regprocedure('public.${lineageSignature}')
       AND edges.oid=pg_catalog.to_regprocedure('public.${edgeSignature}'))`

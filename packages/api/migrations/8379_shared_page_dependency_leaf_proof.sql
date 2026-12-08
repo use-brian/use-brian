@@ -18,6 +18,8 @@ DECLARE
   title_evidence constant text:='read_native_personal_title_group_evidence(uuid,uuid[],uuid[])';
   old_gate constant text:=$gate$ IF w IS NOT NULL AND k='workspace_file' AND i IS NOT NULL AND v IS NOT NULL THEN$gate$;
   page_marker constant text:=' FOR node IN SELECT * FROM application_scope_lineage';
+  relational_start constant text:=' WITH RECURSIVE memory_edges AS MATERIALIZED (';
+  relational_end constant text:=', conversation_fields AS NOT MATERIALIZED (';
   guard_marker constant text:=' FOR source IN SELECT value FROM jsonb_array_elements(read_resource_page_dependencies(w,k,i,v)) LOOP';
   walk pg_proc;
   lineage pg_proc;
@@ -28,6 +30,7 @@ DECLARE
   predecessor text;
   updated text;
   shortcut text;
+  relational_gate text;
   start_at integer;
   consumer_signature text;
   dependency text;
@@ -56,25 +59,36 @@ BEGIN
     OR NOT (walk.prosecdef AND lineage.prosecdef AND edges.prosecdef AND guard.prosecdef)
   THEN RAISE EXCEPTION 'page_dependency_leaf_predecessor_changed'; END IF;
 
-  -- The authenticated relational walk and its fallback have the same outgoing
-  -- edges. A non-Page leaf therefore has no Page receipt. The full reader owns
-  -- field observation existence and all roots that can reach another node.
+  -- Use the relational walk's existing authentication and routing predicates.
+  -- Running the legacy dispatcher first would repeat ancestry work and can
+  -- bypass the indexed native route for roots with deep Memory predecessors.
+  start_at:=strpos(lineage.prosrc,relational_start);
+  IF start_at=0 OR strpos(lineage.prosrc,relational_end)<=start_at
+    THEN RAISE EXCEPTION 'page_dependency_leaf_relational_gate_missing'; END IF;
+  relational_gate:=substr(lineage.prosrc,start_at,strpos(lineage.prosrc,relational_end)-start_at);
   shortcut:=format($shortcut$ IF w IS NOT NULL AND k IS NOT NULL AND i IS NOT NULL AND v IS NOT NULL
-  AND k NOT IN('application_field','page_event_changed','page_event_destination','page_live_changed','page_live_destination') THEN
+  AND k IN('memory','session_message','session_context_revision','private_transcript','application_query_domain','workspace_file') THEN
   DECLARE leaf boolean; edge_snapshot text;
   BEGIN
-   SELECT CASE WHEN (
+   SELECT CASE WHEN EXISTS(SELECT 1 FROM public.scope_derivations d
+    WHERE d.workspace_id=w AND d.resource_kind=k AND d.resource_id=i)
+    OR (k='memory' AND EXISTS(SELECT 1 FROM public.memories m WHERE m.workspace_id=w AND m.superseded_by=i)) THEN false
+   WHEN (
     SELECT count(*)=2 AND bool_and(encode(sha256(convert_to(to_jsonb(p)::text,'UTF8')),'hex')=reviewed.fingerprint)
     FROM (VALUES (%s::oid,%L::text),(%s::oid,%L::text)) reviewed(function_oid,fingerprint)
     JOIN pg_catalog.pg_proc p ON p.oid=reviewed.function_oid
-   ) THEN NOT EXISTS(SELECT 1 FROM public.application_scope_source_edges(w,k,i,v)) ELSE false END,
+   ) THEN CASE WHEN k='workspace_file' THEN
+     NOT EXISTS(SELECT 1 FROM public.application_scope_source_edges(w,k,i,v))
+   ELSE (%s
+    SELECT (SELECT enabled FROM memory_edges) AND EXISTS(SELECT 1 FROM relational_kinds direct WHERE direct.kind=k))
+   END ELSE false END,
     pg_current_snapshot()::text INTO leaf,edge_snapshot;
    IF leaf AND edge_snapshot=(SELECT pg_current_snapshot()::text FROM pg_catalog.pg_namespace WHERE nspname='pg_catalog')
    THEN RETURN '[]'::jsonb; END IF;
   END;
  END IF;
 $shortcut$,lineage.oid,encode(sha256(convert_to(to_jsonb(lineage)::text,'UTF8')),'hex'),
-    edges.oid,encode(sha256(convert_to(to_jsonb(edges)::text,'UTF8')),'hex'));
+    edges.oid,encode(sha256(convert_to(to_jsonb(edges)::text,'UTF8')),'hex'),relational_gate);
   updated:=replace(walk.prosrc,page_marker,shortcut||page_marker);
   IF updated=walk.prosrc THEN RAISE EXCEPTION 'page_dependency_leaf_anchor_missing'; END IF;
   EXECUTE replace(pg_get_functiondef(walk.oid),walk.prosrc,updated);
