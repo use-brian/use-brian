@@ -24,7 +24,19 @@
 
 import { intersectAccessCeilings, type AccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import type { ConnectorResumeTarget } from '@use-brian/agent-runtime/tools/types.js'
+import { z } from 'zod'
 import { query } from './client.js'
+
+const officeResumeBinding = z.object({
+  artifactId: z.string().uuid(),
+  canEdit: z.boolean(),
+  scope: z.object({
+    clearance: z.enum(['public', 'internal', 'confidential']),
+    compartments: z.array(z.string().min(1)),
+    projectIds: z.array(z.string().uuid()),
+  }).strict(),
+}).strict()
+export type OfficeResumeBinding = z.infer<typeof officeResumeBinding>
 
 export type SessionResumePoint = {
   sessionId: string
@@ -42,6 +54,9 @@ export type SessionResumePoint = {
   workerRunIds?: string[]
   /** Original authoring/security principal. Absent only on legacy rows. */
   startingAccessCeiling?: AccessCeiling
+  startingDestinationVersion?: string
+  startingResponderAssistantId?: string
+  startingOfficeFile?: OfficeResumeBinding
   createdAt: Date
 }
 
@@ -59,6 +74,9 @@ export type CreateSessionResumePointParams = {
   webSearchAllowance?: number | 'research'
   workerRunIds: string[]
   startingAccessCeiling: AccessCeiling
+  startingDestinationVersion?: string
+  startingResponderAssistantId?: string
+  startingOfficeFile?: OfficeResumeBinding
 }
 
 const COLS = `
@@ -112,19 +130,39 @@ function rowToPoint(row: Record<string, unknown>): SessionResumePoint {
         webSearchAllowance?: unknown
         selectedMeteredModel?: unknown
         startingAccessCeiling?: unknown
+        startingDestinationVersion?: unknown
+        startingResponderAssistantId?: unknown
+        startingOfficeFile?: unknown
         workerRunIds?: unknown
       }
     : null
   let startingAccessCeiling: AccessCeiling | undefined
+  let startingDestinationVersion: string | undefined
+  let startingResponderAssistantId: string | undefined
+  let startingOfficeFile: OfficeResumeBinding | undefined
   if ((envelopeVersion === 2 || envelopeVersion === 3) && envelope?.startingAccessCeiling) {
     try {
       const candidate = envelope.startingAccessCeiling as AccessCeiling
       if (typeof candidate.workspaceId !== 'string' || !candidate.workspaceId
         || typeof candidate.userId !== 'string' || !candidate.userId) throw new Error('access_ceiling_missing')
       startingAccessCeiling = intersectAccessCeilings(candidate, candidate)
+      if (envelope.startingDestinationVersion !== undefined) {
+        if (typeof envelope.startingDestinationVersion !== 'string'
+          || !/^[1-9][0-9]*$/.test(envelope.startingDestinationVersion)) throw new Error('destination_missing')
+        startingDestinationVersion = envelope.startingDestinationVersion
+      }
+      if (envelope.startingResponderAssistantId !== undefined) {
+        if (typeof envelope.startingResponderAssistantId !== 'string' || !envelope.startingResponderAssistantId.trim())
+          throw new Error('responder_missing')
+        startingResponderAssistantId = envelope.startingResponderAssistantId
+      }
+      if (envelope.startingOfficeFile !== undefined) {
+        startingOfficeFile = officeResumeBinding.parse(envelope.startingOfficeFile)
+      }
     } catch {
       // A malformed persisted authority snapshot is indistinguishable from a
       // missing one. Leave it absent so replay fails closed.
+      startingAccessCeiling = undefined
     }
   }
   return {
@@ -155,6 +193,9 @@ function rowToPoint(row: Record<string, unknown>): SessionResumePoint {
             ? Math.max(0, envelope.webSearchAllowance) : 0 }
       : {}),
     ...(startingAccessCeiling ? { startingAccessCeiling } : {}),
+    ...(startingDestinationVersion ? { startingDestinationVersion } : {}),
+    ...(startingResponderAssistantId ? { startingResponderAssistantId } : {}),
+    ...(startingOfficeFile ? { startingOfficeFile } : {}),
     ...(envelopeVersion === 3
       ? {
           workerRunIds: Array.isArray(envelope?.workerRunIds)
@@ -197,6 +238,9 @@ export function createDbSessionResumeStore(): SessionResumeStore {
               params.startingAccessCeiling,
               params.startingAccessCeiling,
             ),
+            startingDestinationVersion: params.startingDestinationVersion,
+            startingResponderAssistantId: params.startingResponderAssistantId,
+            startingOfficeFile: params.startingOfficeFile,
             workerRunIds: params.workerRunIds,
           }),
           params.loopStepIndex,

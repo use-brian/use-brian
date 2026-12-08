@@ -30,6 +30,7 @@ const api = vi.hoisted(() => ({
   listWorkspaceAssistants: vi.fn(),
   listPersonalSessions: vi.fn(),
   fetchSessionMessages: vi.fn(),
+  fetchMentionableRoster: vi.fn(),
   listWorkspaceSessions: vi.fn(),
 }));
 vi.mock("@/lib/api/views", () => ({
@@ -37,6 +38,7 @@ vi.mock("@/lib/api/views", () => ({
   getView: vi.fn(),
 }));
 vi.mock("@/lib/api/sessions", () => ({
+  fetchMentionableRoster: (...args: unknown[]) => api.fetchMentionableRoster(...args),
   listPersonalSessions: (...args: unknown[]) => api.listPersonalSessions(...args),
   listWorkspaceSessions: (...args: unknown[]) => api.listWorkspaceSessions(...args),
   fetchSessionMessages: (...args: unknown[]) => api.fetchSessionMessages(...args),
@@ -96,6 +98,7 @@ import {
   isAuthoritativeRosterDenial,
   loadTranscriptCache,
   readCachedTranscript,
+  useChatSessionRoster,
   useChatSessionsData,
   writeChatSessionsSnapshot,
   writeTranscriptCache,
@@ -187,6 +190,8 @@ afterEach(async () => {
 
 describe("[COMP:app-web/chat-sessions-cache] keys", () => {
   it("builds workspace-first, viewer-suffixed list keys and a per-session transcript key", () => {
+    expect(new Set([{}, { contextGroupId: "one" }, { contextProjectId: "one" }].map(context => chatRosterCacheKey("w1", context))).size).toBe(3);
+    expect(chatRosterCacheKey("w1", { audience: "workspace" })).not.toBe(chatRosterCacheKey("w1"));
     expect(chatRosterCacheKey("w1")).toMatch(/^chat-roster:w1:u1:/);
     expect(chatSessionsCacheKey("w1")).toMatch(/^chat-sessions:w1:u1:/);
     expect(chatSharedSessionsCacheKey("w1")).toMatch(/^chat-shared:w1:u1:/);
@@ -643,6 +648,22 @@ describe("[COMP:app-web/chat-sessions-cache] IndexedDB tier", () => {
       await settle();
     });
     expect(idb.store.has(chatSessionsSnapshotKey("u1", "w1"))).toBe(false);
+  });
+
+  it("drops the painted session roster on a denied revalidation", async () => {
+    const key = `${chatRosterCacheKey("w1")}:room:r1`;
+    await loadSurfaceCache(key, async () => ({ assistantId: ROSTER[0].id, assistants: ROSTER, members: [] }));
+    function Room() {
+      const roster = useChatSessionRoster("w1", "r1");
+      return <span data-testid="voices">{roster.data?.assistants.map(row => row.name).join(",")}</span>;
+    }
+    api.fetchMentionableRoster.mockRejectedValueOnce(Object.assign(new Error("session_access_denied"), { status: 403 }));
+    mount(<Room />);
+    expect(text("voices")).toBe("Brian");
+    await act(async () => { markSurfaceCacheStale(key); await settle(); });
+    expect(api.fetchMentionableRoster).toHaveBeenCalledWith("w1", "r1");
+    expect(text("voices")).toBe("");
+    expect(readSurfaceCache(key).data).toBeUndefined();
   });
 
   it("treats only 401 / 403 / 404 on the roster as authoritative", () => {

@@ -16,7 +16,18 @@ import { formatToolError } from '@use-brian/agent-runtime/engine/tool-executor.j
 
 const MAX_UPSTREAM_CHARS = 600
 
+/** A protected operation never exposes upstream error details or suggests redispatch. */
+export class McpGovernedOperationError extends Error {
+  readonly retrySafe = false
+  constructor(operation: 'read' | 'action', cause: unknown) {
+    super(operation === 'read'
+      ? 'The connector read could not be verified for this conversation. Tell the user the read is unavailable.'
+      : 'The connector could not confirm this action. Reconcile its status using the original operation ID.', { cause })
+  }
+}
+
 export function describeMcpToolError(server: string, tool: string, err: unknown): string {
+  if (err instanceof McpGovernedOperationError) return err.message
   // ZodErrors (a tool result schema re-parse, a bundled zod) collapse to
   // `path: message` lines instead of the issues-JSON blob.
   const raw = formatToolError(err)

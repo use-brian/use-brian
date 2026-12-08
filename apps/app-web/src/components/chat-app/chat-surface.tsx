@@ -1,8 +1,10 @@
 "use client";
 import { useDurableDraft } from "@/lib/offline/use-durable-draft";
 
+import Link from "next/link";
 import styles from "./chat-surface.module.css";
 import { ChatRetainedHistoryNotice } from "./chat-retained-history-notice";
+import { EmptyChatAssistants } from "./empty-chat-assistants";
 import { ConversationVisibilityControl } from "./conversation-visibility-control";
 import { RoutineChatPickup } from "@/components/workflow/routine-intake";
 
@@ -197,6 +199,8 @@ import {
   fetchChatTranscript,
   evictTranscriptCache,
   isAuthoritativeRosterDenial,
+  useChatAssistantRoster,
+  useChatSessionRoster,
   useChatSessionsData,
   useCurrentChatSummary,
   writeTranscriptCache,
@@ -215,7 +219,6 @@ import {
   parsePresentedDocumentPayload,
   postRoomMessage,
   editRoomMessage,
-  fetchMentionableRoster,
   postSessionTyping,
   getChatSessionSummary,
   type ChatSessionSummary,
@@ -232,6 +235,7 @@ import {
   effectiveHumanCount,
   FRESH_PANE_POLICY,
   isAddressedSend,
+  chatSendDestination,
   midTurnPath,
   PENDING_POLICY,
   typingPresenceActive,
@@ -274,6 +278,7 @@ import { resolveRequestedFreshAssistant } from "@/components/chat-app/assistant-
 import {
   isAssistantPickerLive,
   partitionRoomMentions,
+  draftAssistantMentions,
   resolveWorkBenchAssistant,
   type RoomMentionTarget,
 } from "@/components/chat-app/multi-assistant-response";
@@ -420,9 +425,9 @@ type PageSendContext = {
 type PageNoticeCopy = {
   chatApp: Pick<Dictionary["chatApp"],
     | "turnReconnecting" | "errorGeneric" | "turnReclaimed" | "turnFailed" | "turnStoppedBy" | "turnStopped"
-    | "turnStoppedByYou" | "queuedNotice" | "stopTurnFailed" | "confirmNotAllowed" | "assistantClearanceBlocked"
+    | "turnStoppedByYou" | "queuedNotice" | "stopTurnFailed" | "confirmNotAllowed" | "assistantClearanceBlocked" | "personalChatAccessDenied"
     | "deliveryAudienceBlocked" | "upstreamConnectionReset" | "upstreamConnectionResetCustom" | "upstreamUnreachable"
-    | "upstreamUnreachableCustom" | "clearanceBelowRejectedRoom" | "clearanceBelowRejectedMessage"
+    | "upstreamUnreachableCustom" | "retryAttachmentsUnavailable" | "retryStale" | "clearanceBelowRejectedRoom" | "clearanceBelowRejectedMessage"
     | "clearanceBelowSkippedRoom" | "clearanceBelowSkippedMessage">;
   chat: Pick<Dictionary["chat"],
     | "turnReconnectFailed" | "noticePostReplyAuthorityChanged" | "noticeCustomModelImageFallback"
@@ -496,6 +501,9 @@ export const pageNoticeCopy = (
       return { slot: "error", text: copy.chatApp.confirmNotAllowed };
     case "error": {
       const custom = notice.customEndpoint === true;
+      if (notice.errorCode === "retry_attachments_unavailable") return { slot: "error", text: copy.chatApp.retryAttachmentsUnavailable };
+      if (notice.errorCode === "stale_turn_retry") return { slot: "error", text: copy.chatApp.retryStale };
+      if (notice.errorCode === "personal_chat_access_denied") return { slot: "error", text: copy.chatApp.personalChatAccessDenied };
       if (notice.errorCode === "assistant_clearance_exceeds_room") return { slot: "error", text: copy.chatApp.assistantClearanceBlocked };
       if (notice.errorCode === "assistant_clearance_below_conversation") {
         // A mention rejected because that assistant cannot read the chat.
@@ -516,6 +524,8 @@ export const pageNoticeCopy = (
       return null;
   }
 };
+
+const EMPTY_CHAT_ASSISTANTS: WorkspaceAssistantSummary[] = [];
 
 export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   const [historyRecoverySessionId, setHistoryRecoverySessionId] = useState<string | null>(null);
@@ -580,30 +590,19 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   // first frame, the spine and the same-tab refresh signal mark them stale,
   // and this surface carries no list fetch of its own.
   const {
-    assistants,
-    assistantsLoaded,
+    assistants: generalAssistants,
+    assistantsLoaded: generalLoaded,
+    rosterConfirmed: generalConfirmed,
+    refreshChatRoster: refreshGeneralRoster,
     personal: cachedPersonalSessions,
     shared: cachedSharedSessions,
     refreshShared,
     retainedSyncedAt,
   } = useChatSessionsData(workspaceId);
-  /** The room's clearance-filtered `@mention` roster (T-H4) — assistants plus
-   *  ONLY the members who can read THIS room. Null until fetched (a fresh
-   *  Workspace pane with no session yet, or the fetch hasn't landed); the
-   *  merged roster below falls back to assistants-only until it does. Never
-   *  read for clearance logic here — the endpoint already filtered it. */
-  const [mentionRoster, setMentionRoster] = useState<{
-    assistants: { id: string; name: string }[];
-    members: { id: string; name: string }[];
-  } | null>(null);
   /** D-H4 — members named in the last send/edit who could not be reached
    *  because they fail this room's clearance. Cleared at the top of every
    *  `send()` so it never survives past the message that produced it. */
   const [unreachableNote, setUnreachableNote] = useState<UnreachableMention[]>([]);
-  const primaryAssistant = useMemo(
-    () => assistants.find((a) => a.kind === "primary") ?? assistants[0] ?? null,
-    [assistants],
-  );
   /** The new-chat pane's picked interlocutor (`null` = the primary default).
    *  Reset whenever the pane returns to a fresh chat — the pick is per chat,
    *  not a sticky preference. */
@@ -622,7 +621,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   /** Sessions adopted mid-turn this mount: id → the assistant they were minted
    *  with, so the SECOND turn of a fresh chat resolves correctly before the
    *  rail refetch lands. */
-  const sessionAssistantRef = useRef<Map<string, string>>(new Map());
+  const sessionAssistantRef = useRef<Map<string, string | null>>(new Map());
   const sharedSessions: WorkspaceSession[] = cachedSharedSessions ?? EMPTY_SHARED;
   const [input, setInput, draftStorageFailed] = useDurableDraft(workspaceId, `chat:${searchParams?.get("s") ?? "new"}`);
   const draftWarning = useT().comments.localDraftFailed;
@@ -640,7 +639,8 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   };
   /** The composer's Ask affordance (D1/T3): arms address intent for the next
    *  send in a room without typing a mention. Reset after each send. */
-  const [askArmed, setAskArmed] = useState(false);
+  const [askedAssistantId, setAskedAssistantId] = useState<string | null>(null);
+  const askArmed = askedAssistantId !== null;
   /** The user message open in the inline editor, and its working text. */
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
@@ -678,7 +678,16 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     teamId:pickedContextGroupId,
     projectId:pickedContextProjectId,
     select:(team,project)=>{setPickedContextGroupId(team);setPickedContextProjectId(project);},
-  });
+  }, {includeAssistants:false});
+  // Folder launches with no eligible voice still open the project's fresh pane.
+  const launchProjectId = activeSessionId ? null : searchParams?.get("project") ?? null;
+  const launchScopeKey = launchProjectId ? `${workspaceId}:${view}:${launchProjectId}` : null;
+  const appliedLaunchScope = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (appliedLaunchScope.current === launchScopeKey) return;
+    appliedLaunchScope.current = launchScopeKey;
+    if (launchProjectId) creationContext.selectProject(launchProjectId);
+  }, [launchScopeKey, launchProjectId, creationContext]);
   /** The open thread's rail row, from either list: a personal chat or a room. */
   const activeRow: DocSession | WorkspaceSession | null = useMemo(
     () =>
@@ -701,6 +710,26 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   }, [activeSessionId, summaryWanted]);
   const paneSummary = useCurrentChatSummary(workspaceId, activeSummary?.id === activeSessionId ? activeSummary : null);
   const activeContextSession = paneSummary?.capabilities ? paneSummary : activeRow ?? paneSummary;
+  const rosterAudience = !activeSessionId && view === "workspace" ? "workspace" as const : undefined;
+  const rosterContext = { contextGroupId: creationContext.teamId, contextProjectId: creationContext.projectId, audience: rosterAudience };
+  const scoped = !activeSessionId && !!(rosterAudience || rosterContext.contextGroupId || rosterContext.contextProjectId);
+  const scopedRoster = useChatAssistantRoster(scoped ? workspaceId : null, rosterContext);
+  const sessionRoster = useChatSessionRoster(workspaceId, activeSessionId);
+  const mentionRoster = sessionRoster.data;
+  const freshRosterReady = creationContext.ready;
+  const assistants = activeSessionId ? mentionRoster?.assistants ?? EMPTY_CHAT_ASSISTANTS :
+    freshRosterReady ? scoped ? scopedRoster.data ?? EMPTY_CHAT_ASSISTANTS : generalAssistants : EMPTY_CHAT_ASSISTANTS;
+  const assistantsLoaded = activeSessionId ? !!mentionRoster || !!sessionRoster.error :
+    freshRosterReady && (scoped ? scopedRoster.data !== undefined || !!scopedRoster.error : generalLoaded);
+  const rosterConfirmed = activeSessionId ? !!mentionRoster && !sessionRoster.error :
+    freshRosterReady && (scoped ? !!scopedRoster.data && !scopedRoster.error : generalConfirmed);
+  const freshRosterRefresh = scoped ? scopedRoster.refresh : refreshGeneralRoster;
+  const refreshSessionRoster = sessionRoster.refresh;
+  const refreshSessionBinding = sessionRoster.refreshBinding;
+  const refreshChatRoster = useCallback(async () => activeSessionId
+    ? (await refreshSessionRoster())?.assistants
+    : freshRosterReady ? freshRosterRefresh() : undefined,
+  [activeSessionId, refreshSessionRoster, freshRosterReady, freshRosterRefresh]);
   /** An open room's starter ("Started by"); a personal chat has none. */
   const activeStartedByName =
     (activeRow as Partial<WorkspaceSession> | null)?.startedByName ??
@@ -718,6 +747,10 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     : activeRow?.policy ?? paneSummary?.policy ?? PENDING_POLICY;
 
 
+  const primaryAssistant = useMemo(
+    () => assistants.find((a) => a.kind === "primary") ?? assistants[0] ?? null,
+    [assistants],
+  );
   // ── In-chat goal pursuit (docs/architecture/features/goals.md) ────────────
   /** Reload the open session's goals. Guarded against thread switches: only
    *  the session `sessionGoalsForRef` still points at may paint state. */
@@ -748,8 +781,8 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   }, []);
 
   /**
-   * `@` autocomplete's roster (T9/T-H4/T-H5): the WHOLE workspace assistant
-   * list, merged with this room's clearance-passing members when the
+   * `@` autocomplete offers this member's eligible assistants in the chat
+   * context, merged with this room's clearance-passing members when the
    * conversation posts (other humans read it) and `mentionRoster` has landed.
    * Assistants are ordered FIRST so an exact name tie resolves to the
    * assistant (D-H3), matching the server's `resolveRoomMentions`. A fresh
@@ -759,11 +792,11 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   const mentionTargets: (RoomMentionTarget & { iconSeed?: number | null })[] = useMemo(() => {
     if (panePolicy.post && mentionRoster) {
       return [
-        ...mentionRoster.assistants.map((a) => ({
+        ...assistants.map((a) => ({
           id: a.id,
           name: a.name,
           mentionKind: "assistant" as const,
-          iconSeed: assistants.find((x) => x.id === a.id)?.iconSeed ?? null,
+          iconSeed: a.iconSeed,
         })),
         ...mentionRoster.members.map((m) => ({
           id: m.id,
@@ -779,6 +812,13 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       iconSeed: a.iconSeed,
     }));
   }, [panePolicy.post, mentionRoster, assistants]);
+
+  const draftKey = `${workspaceId}:${activeSessionId ?? "new"}`;
+  const previousMentions = useRef<{ key: string; rows: RoomMentionTarget[] }>({ key: draftKey, rows: [] });
+  const draftMentions = draftAssistantMentions(input, previousMentions.current.key === draftKey ? previousMentions.current.rows : [], mentionTargets);
+  useLayoutEffect(() => { previousMentions.current = { key: draftKey, rows: draftMentions }; }, [draftKey, draftMentions]);
+  const currentMentionIds = partitionRoomMentions(input, mentionTargets).assistants.map(row => row.id);
+  const lostDraftMention = draftMentions.some(mention => !currentMentionIds.includes(mention.id));
 
   /** `@` autocomplete (T9/T-H4/T-H5): typing `@` (or a partial after it) at
    *  the end of the input offers every assistant that can answer here, plus
@@ -1060,15 +1100,6 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   );
 
   // ── Assistant resolution ────────────────────────────────────────────
-  // Sessions are assistant-bound (`/api/chat` rejects a send whose
-  // `assistantId` doesn't match the session's), so "which assistant am I
-  // talking to" is a property of the THREAD: a new chat picks its
-  // interlocutor in the composer chip and the session sticks to it; an open
-  // thread resolves its bound assistant and never switches mid-thread.
-  // A room binds the assistant picked at creation (default the primary).
-  // The roster itself is `assistants` from the cached `chat-roster:` key
-  // above; nothing fetches it here.
-
   useEffect(() => {
     let cancelled = false;
     // Keep archived Projects available for immutable historical-session chips;
@@ -1083,67 +1114,41 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     return () => { cancelled = true; };
   }, [workspaceId]);
 
-  // The room's clearance-filtered `@mention` roster (T-H4). Keyed on the open
-  // session, not on every keystroke — `mentionable` is a roster snapshot, not
-  // a live search. Only a conversation that posts has teammates to mention; a
-  // fresh pane has no session yet, so it is left null and `mentionTargets`
-  // above falls back to assistants-only until the first send mints one.
-  useEffect(() => {
-    if (!panePolicy.post || !activeSessionId) {
-      setMentionRoster(null);
-      return;
-    }
-    let cancelled = false;
-    fetchMentionableRoster(activeSessionId)
-      .then((roster) => {
-        if (!cancelled) setMentionRoster(roster);
-      })
-      .catch(() => {
-        if (!cancelled) setMentionRoster(null);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [panePolicy.post, activeSessionId]);
+  const requestedAssistantId = searchParams?.get("assistant") ?? null;
+  useLayoutEffect(() => {
+    if (!activeSessionId && requestedAssistantId) setPickedAssistantId(requestedAssistantId);
+  }, [activeSessionId, requestedAssistantId]);
 
-  // First-party installers can open a fresh standard chat with one assistant
-  // preselected. Existing sessions ignore this hint because their persisted
-  // assistant binding remains authoritative.
-  useEffect(() => {
-    if (activeSessionId) return;
-    const requested = resolveRequestedFreshAssistant(
-      searchParams?.get("assistant") ?? null,
-      assistants,
-    );
-    if (requested) setPickedAssistantId(requested);
-  }, [activeSessionId, assistants, searchParams]);
+  const rosterIdentity = JSON.stringify([workspaceId, activeSessionId, view, creationContext.teamId, creationContext.projectId]);
+  const currentRosterIdentity = useRef(rosterIdentity);
+  currentRosterIdentity.current = rosterIdentity;
+  const [pickingFor, setPickingFor] = useState<string | null>(null);
+  const checkingPick = pickingFor === rosterIdentity;
+  const [rejectedPickFor, setRejectedPickFor] = useState<string | null>(null);
+  const pickEpoch = useRef(0);
+  useLayoutEffect(() => {
+    setPickingFor(null);
+    setRejectedPickFor(null);
+    return () => { pickEpoch.current++; };
+  }, [rosterIdentity]);
 
   /** The assistant the CURRENT pane talks to. Open thread → its bound
-   *  assistant (adoption record → merged rail row → primary for shared /
-   *  unresolved rows); new chat → the picked one, defaulting to primary. */
+   *  assistant when still eligible. A fresh chat may default to primary. */
   const activeAssistant = useMemo<WorkspaceAssistantSummary | null>(() => {
+    if (checkingPick || rejectedPickFor === rosterIdentity) return null;
     if (activeSessionId) {
-      // Rooms bind ANY workspace assistant at creation (default primary) —
-      // the shared row echoes the binding, so mention/Ask labels, avatars
-      // and sends all resolve to the room's own assistant.
-      const boundId =
-        sessionAssistantRef.current.get(activeSessionId) ??
-        activeRow?.assistantId ??
-        paneSummary?.assistantId ??
-        null;
-      if (boundId) {
-        const bound = assistants.find((a) => a.id === boundId);
-        if (bound) return bound;
-      }
-      return primaryAssistant;
+      // A personal chat can address another voice for its next turns. A room
+      // always takes its current shared default from the same read as the choices.
+      const personalPick = !panePolicy.post && sessionAssistantRef.current.get(activeSessionId);
+      const boundId = personalPick || mentionRoster?.assistantId;
+      return assistants.find(a => a.id === boundId) ?? null;
     }
-    if (pickedAssistantId) {
-      return (
-        assistants.find((a) => a.id === pickedAssistantId) ?? primaryAssistant
-      );
-    }
-    return primaryAssistant;
-  }, [activeSessionId, activeRow, paneSummary, assistants, pickedAssistantId, primaryAssistant]);
+    const explicitId = pickedAssistantId ?? requestedAssistantId;
+    if (!explicitId) return primaryAssistant;
+    const eligibleId = resolveRequestedFreshAssistant(explicitId, assistants);
+    return assistants.find(a => a.id === eligibleId) ?? null;
+  }, [checkingPick, rejectedPickFor, rosterIdentity, activeSessionId, panePolicy.post, mentionRoster, assistants, pickedAssistantId, requestedAssistantId, primaryAssistant]);
+  const lostAskTarget = askedAssistantId !== null && askedAssistantId !== activeAssistant?.id;
   // Read by the mid-turn queue at post time — the pane's assistant can change
   // between mounting the hook and sending.
   const activeAssistantIdRef = useRef<string | null>(null);
@@ -1151,61 +1156,63 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     activeAssistantIdRef.current = activeAssistant?.id ?? null;
   }, [activeAssistant]);
 
-  /**
-   * Pick the pane's interlocutor from the composer chip.
-   *
-   * A fresh pane just remembers the choice (the room/session binds it on
-   * create). An open personal chat (a room with one human, D1) re-addresses
-   * its next turns on the same thread without moving its binding: the picked
-   * assistant answers there under its own clearance (T3), the way the doc
-   * dock's thread switches. An OPEN room persists it — the binding is the room's default
-   * voice for every member, so it has to survive a reload and reach the
-   * other people in it. The optimistic write must move the adoption REF as
-   * well as the row: the ref wins in `activeAssistant`, so updating only the
-   * row would leave a freshly-created room showing its old assistant.
-   *
-   * A refusal here is a real answer (the server admits exactly the
-   * assistants that could already answer by mention), so it surfaces as the
-   * server's own sentence and the chip snaps back.
-   */
+  const [pickerReadFailed, setPickerReadFailed] = useState(false);
+  const [pickerConfirmedFor, setPickerConfirmedFor] = useState<string | null>(null);
+  const openAssistantPicker = (open: boolean) => {
+    setSwitcherOpen(open);
+    setPickerReadFailed(false);
+    setPickerConfirmedFor(null);
+    if (open) void refreshChatRoster().then(rows => {
+      if (currentRosterIdentity.current !== rosterIdentity) return;
+      if (rows) setPickerConfirmedFor(rosterIdentity);
+      else setPickerReadFailed(true);
+    });
+  };
+
   const pickAssistant = useCallback(
     async (assistantId: string) => {
       const sessionId = activeSessionId;
-      if (!sessionId) {
-        setPickedAssistantId(assistantId);
-        return;
-      }
-      if (!panePolicy.post) {
-        sessionAssistantRef.current.set(sessionId, assistantId);
-        setPickedAssistantId(assistantId);
-        return;
-      }
-      const previous =
-        sessionAssistantRef.current.get(sessionId) ??
-        activeRow?.assistantId ??
-        paneSummary?.assistantId;
-      if (previous === assistantId) return;
-      sessionAssistantRef.current.set(sessionId, assistantId);
-      patchSharedChatSessions(workspaceId, (rows) =>
-        rows.map((row) => (row.id === sessionId ? { ...row, assistantId } : row)),
-      );
+      const attempt = ++pickEpoch.current;
+      const isCurrent = () => pickEpoch.current === attempt && currentRosterIdentity.current === rosterIdentity;
+      // A selection that loses eligibility must not silently send the draft to
+      // the previous voice. Wait for the current roster and the shared write.
+      setPickingFor(rosterIdentity);
+      setRejectedPickFor(null);
       setError(null);
+      if (sessionId) sessionAssistantRef.current.set(sessionId, null);
+      else setPickedAssistantId(assistantId);
       try {
-        await rebindWorkspaceSessionAssistant(sessionId, assistantId);
-        // The rail and the dock render the room's assistant too.
-        dispatchChatSessionsRefresh(workspaceId);
-      } catch (err) {
-        if (previous) sessionAssistantRef.current.set(sessionId, previous);
-        else sessionAssistantRef.current.delete(sessionId);
-        patchSharedChatSessions(workspaceId, (rows) =>
-          rows.map((row) =>
-            row.id === sessionId ? { ...row, assistantId: previous } : row,
-          ),
-        );
-        setError(err instanceof Error ? err.message : t.roomAssistantChangeFailed);
+        const rows = await refreshChatRoster();
+        if (!isCurrent()) return;
+        if (!rows?.some(row => row.id === assistantId)) {
+          setRejectedPickFor(rosterIdentity);
+          setError(rows ? t.draftAssistantChanged : t.roomAssistantChangeFailed);
+          return;
+        }
+        if (sessionId && panePolicy.post) {
+          await rebindWorkspaceSessionAssistant(sessionId, assistantId);
+          if (!isCurrent()) {
+            dispatchChatSessionsRefresh(workspaceId);
+            return;
+          }
+          patchSharedChatSessions(workspaceId, rows =>
+            rows.map(row => row.id === sessionId ? { ...row, assistantId } : row));
+          dispatchChatSessionsRefresh(workspaceId);
+          await refreshSessionBinding();
+        }
+        if (sessionId && isCurrent()) sessionAssistantRef.current.set(sessionId, assistantId);
+      } catch {
+        if (!isCurrent()) return;
+        const rows = await refreshChatRoster().catch(() => undefined);
+        if (!isCurrent()) return;
+        setRejectedPickFor(rosterIdentity);
+        setError(rows && !rows.some(row => row.id === assistantId)
+          ? t.draftAssistantChanged : t.roomAssistantChangeFailed);
+      } finally {
+        if (isCurrent()) setPickingFor(null);
       }
     },
-    [activeSessionId, activeRow, paneSummary, panePolicy.post, t, workspaceId],
+    [activeSessionId, panePolicy.post, t, workspaceId, rosterIdentity, refreshChatRoster, refreshSessionBinding],
   );
 
   /** Which mid-turn path a send takes while a turn is live (D3). */
@@ -1489,6 +1496,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     // A quote points at a row in the thread being left.
     setReplyTo(null);
     setSelectionQuote(null);
+    setAskedAssistantId(null);
     freshChannelIdRef.current = null;
     hydratedRef.current = activeSessionId;
     sessionIdRef.current = activeSessionId;
@@ -1799,14 +1807,14 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     if (startingShared) return;
     if(activeSessionId||view!=="workspace"){resetPane();selectSession(null,"workspace");return;}
     const admitted=creationContext.snapshot();
-    if(!admitted){setError(t.newWorkspaceChatFailed);return;}
+    if(!admitted || !activeAssistant){setError(t.newWorkspaceChatFailed);return;}
     setStartingShared(true);
     try {
       // The room binds the assistant picked in the fresh pane's composer
       // chip (default: the workspace primary). Per-room for its lifetime.
       const created = await createWorkspaceSession(
         workspaceId,
-        pickedAssistantId ?? undefined,
+        activeAssistant.id,
         {
           contextGroupId: admitted.contextGroupId,
           contextProjectId: admitted.contextProjectId,
@@ -1829,7 +1837,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     } finally {
       setStartingShared(false);
     }
-  }, [activeSessionId, view, creationContext, pickedAssistantId, pickedContextGroupId, pickedContextProjectId, resetPane, selectSession, startingShared, t, workspaceId]);
+  }, [activeSessionId, view, creationContext, activeAssistant, resetPane, selectSession, startingShared, t, workspaceId]);
 
   /**
    * Stop the running turn: the one Stop entry point (composer and Work Bench,
@@ -2270,11 +2278,14 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         // must not leave everyone else asking the assistant that is no longer
         // there. Applied unconditionally, including our own echo, because the
         // server's value is the authoritative one.
-        const nextId = text(payload.assistantId);
-        if (!nextId) break;
+        // An omitted/redacted ID explicitly clears the binding for this viewer.
+        // Preserve that decision even when an older rail row still has an ID.
+        const nextId = text(payload.assistantId) || null;
         sessionAssistantRef.current.set(sessionId, nextId);
+        void refreshSessionBinding();
+        dispatchChatSessionsRefresh(workspaceId);
         patchSharedChatSessions(workspaceId, (rows) =>
-          rows.map((row) => (row.id === sessionId ? { ...row, assistantId: nextId } : row)),
+          rows.map((row) => (row.id === sessionId ? { ...row, assistantId: nextId ?? undefined } : row)),
         );
         break;
       }
@@ -2401,6 +2412,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     let owningSessionId = sessionIdRef.current;
     const ownsSend = () =>
       sessionEpochRef.current === sendEpoch && sessionIdRef.current === owningSessionId;
+    if (!override?.text && (lostDraftMention || lostAskTarget)) return false;
     const trimmed = (override?.text ?? input).trim();
     const usesComposerTray = override?.fileIds === undefined;
     const turnFileIds = override?.fileIds ?? att.fileIds();
@@ -2419,7 +2431,6 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     const reply = override?.truncateFromMessageId ? null : pendingReplyRef.current;
     if (
       (!trimmed && turnFileIds.length === 0 && turnRecordingIds.length === 0) ||
-      !interlocutor ||
       stream.inFlight() ||
       (usesComposerTray && att.uploading) ||
       (usesComposerTray && recordingUpload.busy) ||
@@ -2459,8 +2470,8 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       panePolicy.multiVoice && reply?.role === "assistant" && reply.assistantId
         ? assistants.find((a) => a.id === reply.assistantId)
         : undefined;
-    const targets =
-      mentioned.length > 0 ? mentioned : [repliedAssistant ?? interlocutor];
+    const defaultTarget = panePolicy.multiVoice && reply?.role === "assistant" && reply.assistantId ? repliedAssistant : interlocutor;
+    const targets = mentioned.length > 0 ? mentioned : defaultTarget ? [defaultTarget] : [];
     // Room posts are text-only. A file-bearing send must address the
     // assistant so the files reach `/api/chat` instead of being silently
     // discarded by the durable-post path.
@@ -2471,7 +2482,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     // thought this was a silent post would send it somewhere the server never
     // gets to reconsider it, and the reply would go unanswered.
     const explicitAddress =
-      askArmed ||
+      (askArmed && !!interlocutor) ||
       isSlashCommandShaped(trimmed) ||
       mentioned.length > 0 ||
       reply?.role === "assistant" ||
@@ -2484,7 +2495,9 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       humanCount: paneHumanCount,
       explicit: explicitAddress,
     });
-    setAskArmed(false);
+    const destination = chatSendDestination(addressed, targets.length > 0);
+    if (!destination) return false;
+    setAskedAssistantId(null);
     // Research is per message, like the Ask affordance above: a deep-research
     // turn takes minutes and research quota, so the toggle must never carry
     // silently into the next, ordinary question. Every send consumes it,
@@ -2501,7 +2514,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     // Workspace. The create happens before the optimistic paint so a
     // failure leaves the draft in the box instead of a stranded bubble.
     if (view === "workspace" && !sessionIdRef.current) {
-      if (startingShared) return false;
+      if (startingShared || !interlocutor) return false;
       setStartingShared(true);
       const creatingFeedback = beginChatSendFeedback(workspaceId, null);
       try {
@@ -2533,7 +2546,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
 
     // A silent room post (T2): only a conversation that posts, with another
     // human in it, carries an unaddressed message.
-    if (panePolicy.post && !addressed && sessionIdRef.current) {
+    if (destination === "post" && sessionIdRef.current) {
       return postToRoom(sessionIdRef.current, trimmed, reply, usesComposerTray);
     }
 
@@ -2699,7 +2712,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     }
     return true;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historyRecoverySessionId, creationContext, input, activeAssistant, activeSessionId, activeContextSession?.contextProjectId, panePolicy, paneHumanCount, remoteActive, postToRoom, askArmed, model, researchMode, view, workspaceId, pickedContextGroupId, pickedContextProjectId, reloadShared, selectSession, startingShared, stream, t, att.attachments, att.uploading, att.fileIds, att.detach, pendingQuestion, pendingRecordings, recordingUpload.status, assistants, mentions.reset, setReplyTo, conversationFor, supersedeHistoryRead, dismissErrorNotices, resetEventLog, loadTranscript]);
+  }, [historyRecoverySessionId, creationContext, input, lostDraftMention, lostAskTarget, activeAssistant, activeSessionId, activeContextSession?.contextProjectId, panePolicy, paneHumanCount, remoteActive, postToRoom, askArmed, model, researchMode, view, workspaceId, pickedContextGroupId, pickedContextProjectId, reloadShared, selectSession, startingShared, stream, t, att.attachments, att.uploading, att.fileIds, att.detach, pendingQuestion, pendingRecordings, recordingUpload.status, assistants, mentionTargets, mentions.reset, setReplyTo, conversationFor, supersedeHistoryRead, dismissErrorNotices, resetEventLog, loadTranscript]);
 
   // While this full-page surface is mounted it IS the visible chat, so a
   // short capture's voice turn must land in the open thread here — never in
@@ -2739,6 +2752,13 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
 
   /** The Ask toggle and chord: only where a plain send would post (D2). */
   const askVisible = askAffordanceVisible(panePolicy, paneHumanCount);
+  const replyingToAssistant = panePolicy.multiVoice && pendingReply?.role === "assistant" && !!pendingReply.assistantId;
+  const hasDefaultTarget = replyingToAssistant ? assistants.some(row => row.id === pendingReply.assistantId) : !!activeAssistant;
+  const hasMentionTarget = panePolicy.multiVoice && currentMentionIds.length > 0;
+  const composerAddressed = isAddressedSend({ policy: panePolicy, humanCount: paneHumanCount,
+    explicit: (askArmed && !!activeAssistant) || researchMode || att.hasReady || pendingRecordings.length > 0 ||
+      pendingReply?.role === "assistant" || isSlashCommandShaped(input) || hasMentionTarget });
+  const composerDestination = lostDraftMention || lostAskTarget || (!activeSessionId && view === "workspace" && !activeAssistant) ? null : chatSendDestination(composerAddressed, hasDefaultTarget || hasMentionTarget);
   /** A room turn this pane does not stream (a teammate's, or a re-attached
    *  one): an addressed send joins it rather than queueing a follow-up (D3). */
   const roomTurnLive =
@@ -2755,10 +2775,11 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   const sendDuringTurn = useCallback(
     (steer: boolean): boolean => {
       const text = input.trim();
-      if (!text) return false;
+      if (!text || lostDraftMention || lostAskTarget) return false;
       // The conversation holds a personal chat's message until the running
       // turn takes it; an uncertain one comes back to the composer, never resent.
       if (midTurnRoute === "client_queue") {
+        if (!activeAssistant) return false;
         return controllerRef.current?.queue(text, steer, { assistantId: activeAssistant?.id ?? null }) ?? false;
       }
       if (midTurnRoute !== "room_inbox") return false;
@@ -2773,19 +2794,20 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
           ? assistants.find((a) => a.id === reply.assistantId)
           : undefined;
       const explicit =
-        steer || askArmed || mentioned.length > 0 || reply?.role === "assistant" ||
+        steer || (askArmed && !!activeAssistant) || mentioned.length > 0 || reply?.role === "assistant" ||
         isSlashCommandShaped(text);
-      setAskArmed(false);
+      setAskedAssistantId(null);
       mentions.reset();
       setUnreachableNote([]);
       if (!isAddressedSend({ policy: panePolicy, humanCount: paneHumanCount, explicit })) {
         void postToRoom(sessionId, text, reply, false);
         return true;
       }
-      const target = mentioned[0] ?? replied ?? activeAssistant;
+      const target = mentioned[0] ?? (reply?.role === "assistant" && reply.assistantId ? replied : activeAssistant);
+      if (!target) return false;
       const queued = controllerRef.current?.queue(text, steer, {
         serverHeld: true,
-        assistantId: target?.id ?? null,
+        assistantId: target.id,
         bodyExtras: {
           ask: true,
           ...(reply?.id ? { replyTo: { id: reply.id, text: reply.text } } : {}),
@@ -2794,7 +2816,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       if (queued) setReplyTo(null);
       return queued;
     },
-    [activeAssistant, askArmed, assistants, input, mentionTargets, mentions.reset, midTurnRoute, paneHumanCount, panePolicy, postToRoom, setReplyTo],
+    [activeAssistant, askArmed, lostDraftMention, lostAskTarget, assistants, input, mentionTargets, mentions.reset, midTurnRoute, paneHumanCount, panePolicy, postToRoom, setReplyTo],
   );
 
   const captureComposerDraft = ():RecoverableChatDraft|null => {
@@ -2809,12 +2831,12 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
       const draft=captureComposerDraft();if(draft)updateRecoveryDrafts([...recoveryDrafts,draft]);
       handoffAssistantRef.current=handoff.assistantId;
       resetPane();setPendingRecordings([]);setReplyTo(null);pendingReplyRef.current=null;setSelectionQuote(null);
-      setPickedContextGroupId(null);setPickedContextProjectId(handoff.contextProjectId??null);setResearchMode(handoff.researchMode??false);setAskArmed(false);
+      setPickedContextGroupId(null);setPickedContextProjectId(handoff.contextProjectId??null);setResearchMode(handoff.researchMode??false);setAskedAssistantId(null);
       setPickedAssistantId(handoff.assistantId);
       router.replace(personalChatHandoffPath(workspaceId,handoff.assistantId,handoff.requestId),{scroll:false});
     },
     async validateAssistant(id) {
-      return (await listWorkspaceAssistants(workspaceId)).some(assistant=>assistant.id===id) && assistants.some(assistant=>assistant.id===id);
+      return (await listWorkspaceAssistants(workspaceId, "chat", rosterContext)).some(assistant=>assistant.id===id) && assistants.some(assistant=>assistant.id===id);
     },
     async send(handoff) {
       handoffAssistantRef.current=null;
@@ -2844,6 +2866,21 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     setResearchMode(draft.researchMode);setReplyTo(null);pendingReplyRef.current=null;setSelectionQuote(null);
     setPickedAssistantId(draft.assistantId);selectSession(draft.sessionId,draft.view);
     if(!draft.sessionId){setPickedContextProjectId(draft.contextProjectId??null);setPickedContextGroupId(draft.contextGroupId??null);}
+  };
+
+  const retryFailedSend = async () => {
+    const sessionId = sessionIdRef.current;
+    const owner = controllerRef.current;
+    if (!sessionId || sessionId !== activeSessionId || !owner || owner !== controller) return;
+    const state = owner.getSnapshot();
+    if (!state.failedSendAvailable || state.turnId !== convo?.turnId || conversationFor(sessionId) !== owner) return;
+    followTranscriptRef.current = true;
+    supersedeHistoryRead();
+    setError(null);
+    setStopRequestedHere(null);
+    resetEventLog();
+    await owner.retryFailedSend(presentationIdRef.current!);
+    dispatchChatSessionsRefresh(workspaceId);
   };
 
   const retryUserMessage = useCallback(
@@ -3112,25 +3149,27 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     return t.typingMany;
   }, [roomTypers, t]);
 
+  /** Keep the exact identity during session adoption while its roster loads. */
+  const replyAuthorFor = (senderAssistantId?: string | null) => {
+    if (!senderAssistantId) return activeAssistant;
+    const roster = activeSessionId && !mentionRoster && sessionRoster.error === undefined
+      ? generalAssistants
+      : assistants;
+    return roster.find((assistant) => assistant.id === senderAssistantId) ?? null;
+  };
+
   /** The answering assistant's display name for a reply-group header. */
   const assistantNameFor = (senderAssistantId?: string | null, publishedSenderName?: string | null) =>
-    publishedSenderName != null ? publishedSenderName || publishedAssistantLabel : ((senderAssistantId
-      ? assistants.find((x) => x.id === senderAssistantId)
-      : undefined) ?? activeAssistant)?.name ?? null;
+    publishedSenderName != null ? publishedSenderName || publishedAssistantLabel
+      : replyAuthorFor(senderAssistantId)?.name ?? (senderAssistantId ? publishedAssistantLabel : null);
 
-  /** The reply avatar for a given ANSWERING assistant (multi-assistant
-   *  rooms, T9) — falls back to the thread's bound assistant. */
   const avatarFor = (senderAssistantId?: string | null, publishedSenderName?: string | null) => {
-    if (publishedSenderName != null) return (
+    const a = publishedSenderName == null ? replyAuthorFor(senderAssistantId) : null;
+    if (!a) return (
       <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary ring-1 ring-primary/15">
         <Sparkles className="size-3.5" aria-hidden />
       </div>
     );
-    const a =
-      (senderAssistantId
-        ? assistants.find((x) => x.id === senderAssistantId)
-        : undefined) ?? activeAssistant;
-    if (!a) return replyAvatar;
     return (
       <div className="mt-0.5 shrink-0">
         <AssistantAvatar
@@ -3350,10 +3389,17 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     !remoteActive;
   const visibleViewportRef = useChatVisibleViewport();
 
-  const askControl = askVisible && activeAssistant && (
+  const projectId = activeSessionId ? activeContextSession?.contextProjectId : creationContext.projectId;
+  const projectGuidance = projectId && <div className="flex flex-wrap items-center justify-center gap-x-2 px-2 text-center text-sm text-muted-foreground">
+    <span>{t.projectAssistantHelp}</span>
+    <Link className="inline-flex min-h-8 items-center underline max-md:min-h-11" href={`/w/${workspaceId}/projects/${projectId}`}>{t.openProject}</Link>
+  </div>;
+  const askControl = askVisible && lostAskTarget ? (
+    <button type="button" className="min-h-8 px-2 text-xs underline max-md:min-h-11" onClick={() => setAskedAssistantId(null)}>{t.cancelAsk}</button>
+  ) : askVisible && activeAssistant && (
     <button
       type="button"
-      onClick={() => setAskArmed((v) => !v)}
+      onClick={() => setAskedAssistantId(askArmed ? null : activeAssistant.id)}
       aria-pressed={askArmed}
       // The chord rides the accessible name too: the printed chip is
       // `aria-hidden` (it is a rendering of the same fact), so this
@@ -3408,24 +3454,22 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
    *  who can post may move it (`PATCH /api/sessions/:id/assistant`). A
    *  single-assistant workspace degrades to the static label. */
   const interlocutorControl =
-    activeAssistant &&
-    (!att.uploading && isAssistantPickerLive({
-      rosterSize: assistants.length,
-    }) ? (
-      <Popover open={switcherOpen} onOpenChange={setSwitcherOpen}>
+    !att.uploading && (isAssistantPickerLive({ rosterSize: assistants.length }) || (!activeAssistant && assistants.length > 0)) ? (
+      <Popover open={switcherOpen} onOpenChange={openAssistantPicker}>
         <PopoverTrigger
           className="flex size-11 shrink-0 items-center justify-center gap-1.5 rounded-lg text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:shadow-none @[560px]/chat-reading:h-9 @[560px]/chat-reading:w-auto @[560px]/chat-reading:max-w-48 @[560px]/chat-reading:min-w-9 @[560px]/chat-reading:shrink @[560px]/chat-reading:px-2"
           data-chat-assistant-control
-          title={activeAssistant.name}
-          aria-label={`${tChat.switchAssistant}: ${activeAssistant.name}`}
+          disabled={checkingPick}
+          title={activeAssistant?.name ?? tChat.switchAssistant}
+          aria-label={activeAssistant ? `${tChat.switchAssistant}: ${activeAssistant.name}` : tChat.switchAssistant}
         >
-          <AssistantAvatar
+          {activeAssistant ? <AssistantAvatar
             id={activeAssistant.id}
             name={activeAssistant.name}
             iconSeed={activeAssistant.iconSeed ?? undefined}
             size="xs"
-          />
-          <span className="hidden min-w-0 truncate @[560px]/chat-reading:inline">{activeAssistant.name}</span>
+          /> : <Sparkles className="size-4" aria-hidden />}
+          <span className="hidden min-w-0 truncate @[560px]/chat-reading:inline">{activeAssistant?.name ?? tChat.switchAssistant}</span>
           <ChevronDown
             className="hidden size-3.5 shrink-0 text-muted-foreground @[560px]/chat-reading:block"
             aria-hidden
@@ -3439,7 +3483,10 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
           <p className="px-2 py-1 text-[11px] font-medium uppercase tracking-wide text-muted-foreground">
             {tChat.switchAssistantTitle}
           </p>
-          {assistants.map((a) => (
+          {pickerConfirmedFor !== rosterIdentity && (pickerReadFailed ?
+            <button type="button" className="min-h-8 w-full rounded-md px-2 text-left text-sm max-md:min-h-11" onClick={() => openAssistantPicker(true)}>{tChat.retry}</button> :
+            <div aria-busy="true" className="m-2 h-4 w-28 animate-pulse rounded bg-muted" />)}
+          {pickerConfirmedFor === rosterIdentity && assistants.map((a) => (
             <button
               key={a.id}
               type="button"
@@ -3449,7 +3496,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
               }}
               className={cn(
                 "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm transition-colors max-md:min-h-11",
-                a.id === activeAssistant.id
+                a.id === activeAssistant?.id
                   ? "bg-muted text-foreground"
                   : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
               )}
@@ -3461,14 +3508,14 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                 size="sm"
               />
               <span className="min-w-0 flex-1 break-words">{a.name}</span>
-              {a.id === activeAssistant.id ? (
+              {a.id === activeAssistant?.id ? (
                 <Check className="size-4 shrink-0 text-primary" aria-hidden />
               ) : null}
             </button>
           ))}
         </PopoverContent>
       </Popover>
-    ) : (
+    ) : activeAssistant ? (
       <div data-chat-assistant-control title={activeAssistant.name} aria-label={activeAssistant.name} className="flex size-11 shrink-0 items-center justify-center gap-1.5 text-xs font-medium text-muted-foreground @[560px]/chat-reading:h-9 @[560px]/chat-reading:w-auto @[560px]/chat-reading:max-w-48 @[560px]/chat-reading:min-w-9 @[560px]/chat-reading:shrink @[560px]/chat-reading:px-2">
         <AssistantAvatar
           id={activeAssistant.id}
@@ -3478,7 +3525,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         />
         <span className="hidden min-w-0 truncate @[560px]/chat-reading:inline">{activeAssistant.name}</span>
       </div>
-    ));
+    ) : null;
 
   /**
    * Resolve a pending write confirmation: the conversation posts
@@ -3525,8 +3572,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         styles.composerFrame,
       )}
     >
-      {/* Mention autocomplete — the merged roster (T-H4/T-H5): the workspace
-          assistants plus this room's clearance-passing members. Rendered
+      {/* Mention autocomplete combines eligible assistants and reachable members. Rendered
           above the box so it never shifts the composer. */}
       <MentionAutocompleteList
         mentions={mentions}
@@ -3605,7 +3651,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
           (activeSessionId !== null && historyRecoverySessionId === activeSessionId) ||
           (chat.state.isStreaming && !canQueueMidTurn) ||
           (canQueueMidTurn && (att.hasReady || pendingRecordings.length > 0)) ||
-          !activeAssistant ||
+          !composerDestination ||
           att.uploading ||
           recordingUpload.busy
         }
@@ -3920,11 +3966,18 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                 </g>
               </svg>
               <h2 className="max-w-[22rem] text-balance text-[24px] font-medium leading-[1.3] tracking-tight text-foreground md:max-w-xl md:text-[28px]">
-                {view === "workspace" ? t.workspaceHeroTitle : t.heroTitle}
+                {rosterConfirmed && assistants.length === 0 ? t.noChatAssistant : view === "workspace" ? t.workspaceHeroTitle : t.heroTitle}
               </h2>
+              {rosterConfirmed && assistants.length === 0 && (<>
+                {projectGuidance}
+                <EmptyChatAssistants key={`${workspaceId}:${view}`} workspaceId={workspaceId}
+                  sharedChat={view === "workspace"} onCreated={refreshChatRoster} />
+              </>)}
             </div>
             <div data-chat-welcome-composer className={cn("w-full shrink-0 pb-[max(0.5rem,env(safe-area-inset-bottom))] @[560px]/chat-reading:pb-6", styles.welcomeComposer)}>
               <ChatContextBar context={creationContext} disabled={att.uploading} />
+              {(lostDraftMention || (rosterConfirmed && assistants.length > 0 && !activeAssistant)) &&
+                <p role="status" className="mb-1 text-sm text-muted-foreground">{t.draftAssistantChanged}</p>}
               {composerBox}
               {shownError && <p role="alert" className="mt-3 rounded-xl bg-destructive/10 px-4 py-2 text-sm text-destructive">{shownError}</p>}
             </div>
@@ -4500,6 +4553,16 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                 {shownError}
               </div>
             )}
+            {convo?.failedSendAvailable && activeSessionId && historyRecoverySessionId !== activeSessionId && (
+              <button
+                type="button"
+                onClick={() => void retryFailedSend()}
+                className="inline-flex min-h-11 w-fit items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 md:min-h-8"
+              >
+                <RotateCw className="size-3.5" aria-hidden />
+                {tChat.retry}
+              </button>
+            )}
             {activeSessionId && historyRecoverySessionId === activeSessionId && !transcriptCold && (
               <ChatLegacyHistory key={`${workspaceId}:${activeSessionId}`} workspaceId={workspaceId} sessionId={activeSessionId} fallback={t.historyUnavailable}>
                 <ChatRecoveryAction
@@ -4574,7 +4637,11 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
 
         {/* Composer bar — the same bottom-aligned composite box as the welcome. */}
         {!(activeSessionId && historyRecoverySessionId === activeSessionId) && <div data-chat-composer-dock className="shrink-0 bg-gradient-to-t from-background from-80% to-transparent px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] pt-2 @[560px]/chat-reading:px-6 @[560px]/chat-reading:pb-6 @[560px]/chat-reading:pt-3">
-          <div className="mx-auto w-full max-w-[52rem]">{composerBox}</div>
+          <div className="mx-auto w-full max-w-[52rem]">
+            {activeSessionId && rosterConfirmed && assistants.length === 0 && projectGuidance}
+            {(lostDraftMention || lostAskTarget) && <p role="status" className="mb-1 text-sm text-muted-foreground">{t.draftAssistantChanged}</p>}
+            {composerBox}
+          </div>
         </div>}
       </section>
       <ChatSidePane

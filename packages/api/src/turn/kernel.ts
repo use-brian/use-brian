@@ -30,6 +30,8 @@
  *
  * [COMP:api/turn-kernel]
  */
+import { CONNECTOR_PREPARATION_UNAVAILABLE } from '../mcp/discovery-diagnostics.js'
+import { filterToolsByCapabilities } from '@use-brian/agent-runtime/tools/capability-gate.js'
 import { z } from 'zod'
 import { NO_TOOL_TIMEOUT } from '@use-brian/agent-runtime/engine/tool-executor.js'
 import type { DiscoveredQueryContext } from '@use-brian/agent-runtime/engine/query-loop.js'
@@ -66,7 +68,7 @@ import type { ResolvedWorkspaceCustomLlm } from '../custom-llm-runtime.js'
 import { ensureServableModel } from '../model-resolution.js'
 import { admitModelSourceEvidence } from '../application-platform/model-source-authority.js'
 import type { SessionPolicy } from '../session-kind.js'
-import { ownsTurnDeliveryAdmission, type TurnDeliveryAdmission } from '../context-scope/admission.js'
+import { assertTurnDeliveryAdmissionCurrent, type TurnDeliveryAdmission } from '../context-scope/admission.js'
 import { openTurnAdmissionClosure, type AdmissionClosureStats, type TurnAdmissionClosure } from '../context-scope/admission-closure.js'
 import { registerTurnAbort, releaseTurn, startLeaseHeartbeat, takeTurnLease, unregisterTurnAbort,TurnLeaseLostError,TurnStoppedError,turnAbortKind } from './lease.js'
 import { captureTurnUsageBilling, type TurnBilling, type TurnUsageBilling, type TurnUsageSettlement, type PriorTurnSpend } from './billing.js'
@@ -406,31 +408,6 @@ class AssistantTurnOwner {
   admissionClosureStats(): AdmissionClosureStats | undefined { return this.admissionClosure?.stats() }
   private capabilityProfile: TurnCapabilityProfile | undefined
   private capabilityTools: Map<string, Tool> | null = null
-  private inspectingCapabilities: ToolContext | undefined
-  /** Scoped catalog metadata only. This cannot reserve or replace the execution roster. */
-  async inspectCapabilities(request: TurnCapabilityRequest): Promise<TurnCapabilityResult> {
-    const context = this.inspectingCapabilities
-    const preparation = this.modelPreparation
-    if (!context?.executionContext || !preparation || preparation.lane !== 'channel' || this.closed
-      || request.profile !== 'channel' || request.composition.kind !== 'surface-options') throw capabilityProfileChanged()
-    const options = request.composition.params
-    if (options.executionContext !== context.executionContext || options.scopeAccumulator !== context.scopeAccumulator
-      || options.assistantId !== context.assistantId || (options.assistantTeamId ?? null) !== (context.workspaceId ?? null)
-      || (options.contextScope?.access?.userId !== undefined && options.contextScope.access.userId !== context.userId)
-      || (options.actorIdentity?.userId !== undefined && options.actorIdentity.userId !== context.userId)) throw new AuthorityChangedError()
-    preparation.assertLoopContext(context)
-    return this.frame('preparation', async () => {
-      context.abortSignal.throwIfAborted()
-      await preparation.assertCurrent()
-      const { inspectChannelCapabilities } = await import('../mcp/surface.js')
-      const result = await inspectChannelCapabilities(options)
-      context.abortSignal.throwIfAborted()
-      await preparation.assertCurrent()
-      preparation.assertLoopContext(context)
-      if (this.closed || this.inspectingCapabilities !== context) throw new AuthorityChangedError()
-      return result
-    })
-  }
   /** The turn's capability roster under the original owner (M3 catalog port).
    * Today it delegates unchanged to the entrypoint's existing composition. */
   prepareCapabilities(request: TurnCapabilityRequest): Promise<TurnCapabilityResult> {
@@ -692,6 +669,7 @@ class AssistantTurnOwner {
       }
       const loadToolRoster = preparation.projectBound ? undefined : input.loadToolRoster
       let loadedTools: Promise<void> | undefined
+      let connectorLoadUnavailable = false
       let searchConnectors: ReturnType<typeof prepareConnectorSearch>
       let quotePending = input.conversationReference === 'message'
       const loadTools = loadToolRoster && (async (context: ToolContext, query?: string) => {
@@ -705,24 +683,26 @@ class AssistantTurnOwner {
           try {
             const current = this.preparedRun!
             const roster = await loadToolRoster()
+            connectorLoadUnavailable = Boolean(roster.catalogIncomplete && !roster.search)
+            const admittedTools = filterToolsByCapabilities(new Map(roster.tools), roster.activeCapabilities)
             signal.throwIfAborted()
             preparation.assertLoopContext(context)
             const run = await preparation.captureRun({
               systemPrompt: current.systemPrompt, messages: current.messages,
-              candidateTools: roster.tools,
+              candidateTools: admittedTools,
               trustedContributions: [{ name: 'runtime', content: current.runtimeSystemContext },
                 ...(roster.guidance ? [{ name: 'tools', content: roster.guidance }] : [])],
             }, model, this.retainedPreparationAccumulator)()
             signal.throwIfAborted()
             preparation.assertLoopContext(context)
-            const readers = preparation.captureWorkerReaders(roster.tools)
+            const readers = preparation.captureWorkerReaders(admittedTools)
             const tools = new Map([...current.tools].filter(([name]) => name !== 'loadAvailableTools' && !roster.tools.has(name)))
             for (const [name, tool] of run.tools) tools.set(name, tool)
-            const search = roster.discoveryEvidence?.search
-            if (search && search === roster.tools.get('mcp_search') && roster.currentCapabilities) {
+            const search = roster.search
+            if (search && search === roster.tools.get('mcp_search')) {
               const bound = preparation.tools(new Map([['mcp_search', search]])).get('mcp_search')!
               if (run.adoptsTool('mcp_search', bound)) searchConnectors = prepareConnectorSearch(run.tools.get('mcp_search'), tools,
-                { ...roster, currentCapabilities: roster.currentCapabilities })
+                roster.activeCapabilities)
             }
             referencedRun = undefined
             this.preparedRun = { ...run, tools }
@@ -736,6 +716,7 @@ class AssistantTurnOwner {
         })
         await loadedTools
         signal.throwIfAborted()
+        if (connectorLoadUnavailable && !loading) return { data: CONNECTOR_PREPARATION_UNAVAILABLE, meta: { recoveryPreparationOnly: true } }
         if (query && !loading) {
           if (!searchConnectors) return { data: 'No authorized connector search is available in this chat.', meta: { recoveryPreparationOnly: true } }
           preparation.assertLoopContext(context)
@@ -881,10 +862,8 @@ class AssistantTurnOwner {
       }
       const capabilityTool = capabilityDiscovery && captureCapabilityDiscovery(async context => {
         preparation.assertLoopContext(context)
-        if (this.inspectingCapabilities || context.scopeAccumulator !== this.retainedPreparationAccumulator) throw new AuthorityChangedError()
-        this.inspectingCapabilities = context
-        try { return await capabilityDiscovery() }
-        finally { this.inspectingCapabilities = undefined }
+        if (context.scopeAccumulator !== this.retainedPreparationAccumulator) throw new AuthorityChangedError()
+        return capabilityDiscovery()
       }, preparation.assertCurrent, preparation.tools)
       if (loadAvailableTools || (loadTools && telegramHistory && !input.conversationReference)) {
         initialToolLoader = { ...discoveryTool, name: 'loadAvailableTools', inputSchema: loadTools
@@ -955,7 +934,7 @@ class AssistantTurnOwner {
   private usageSettlement: Promise<TurnUsageSettlement> | undefined
   private running: Promise<TurnLoopResult> | undefined
   private runDrained = false
-  private producerTerminal = false
+  private producerOutcome: 'completed' | 'failed' | undefined
   registerUsageBilling(registration: TurnUsageBilling): void {
     if (this.billing || this.ran || this.closed) throw new Error('Turn billing must be registered once before running.')
     // Main selection binds once. Read only that original producer's live key
@@ -963,7 +942,7 @@ class AssistantTurnOwner {
     this.billing = captureTurnUsageBilling(registration, () => this.preparedMainModel?.providerKeySource)
   }
   settleUsage(): Promise<TurnUsageSettlement> {
-    if ((this.ran && !this.runDrained && !this.producerTerminal) || (!this.ran && !this.closed)) {
+    if ((this.ran && !this.runDrained && this.producerOutcome !== 'completed') || (!this.ran && !this.closed)) {
       return Promise.reject(new Error('Turn usage is not terminal yet.'))
     }
     return this.usageSettlement ??= Promise.resolve().then(() => this.billing?.(this.usage, this.priorSpend) ?? { status: this.usage ? 'not_configured' as const : 'no_usage' as const })
@@ -1042,10 +1021,11 @@ class AssistantTurnOwner {
       policy: this.params.policy, abortController: this.params.abortController },
       result => { this.results.add(result); this.lastResult = result }, snapshot => { this.usageSnapshot = structuredClone(snapshot) },
       outcome => {
-        if (outcome === 'completed') this.producerTerminal = true
-        else if (interactiveSink) this.interactiveToolDispatchClosed = true
+        this.producerOutcome = outcome
+        if (outcome === 'failed' && interactiveSink) this.interactiveToolDispatchClosed = true
       }, this.frame, interactiveSink ? observeInteractiveEvent : undefined))
       .catch(error => {
+        this.producerOutcome = 'failed'
         if (interactiveSink) this.interactiveToolDispatchClosed = true
         throw error
       }).finally(() => { this.runDrained = true })
@@ -1124,7 +1104,7 @@ class AssistantTurnOwner {
   }
   beginFinalization(result: TurnLoopResult, providerFailed: boolean): boolean {
     this.finalizationBegun = true
-    this.finalizingReply = result.selection.kind === 'text' && !result.aborted && !providerFailed
+    this.finalizingReply = result.selection.kind === 'text' && !result.aborted && !providerFailed && this.producerOutcome !== 'failed'
     const actual=finalizedOutputs.get(result)
     this.terminal.finalize(this.finalizingReply&&this.results.has(result)&&actual&&actual.signal===this.params.abortController.signal&&!actual.signal.aborted?actual.output:null)
     return this.finalizingReply && !this.params.abortController.signal.aborted
@@ -1157,11 +1137,13 @@ class AssistantTurnOwner {
     // A final-only or persisted-only sink delivered nothing; a stopped buffer is
     // never published for it. A streaming sink finalizes under the stopped token.
     if (signal.aborted && this.sinkKind && this.sinkKind !== 'sse') signal.throwIfAborted()
+    // Keep interrupted transcript rows and receipts without certifying a completed reply.
+    const publication = this.producerOutcome === 'failed' ? { ...request, completion: undefined } : request
     const write = async () => {
       await assertInitialReadEvidenceCurrent(this.recoveryContext?.executionContext)
       return writeTurnPublication({ sessionId: this.params.sessionId, token: this.token, stopped: signal.aborted,
         operationId: this.publicationOperationId,
-        bindTerminal: (root, authority, values, ordinals) => this.terminal.bind(root, authority.execution, values, ordinals) }, request)
+        bindTerminal: (root, authority, values, ordinals) => this.terminal.bind(root, authority.execution, values, ordinals) }, publication)
     }
     const inPublication = () => { const frame = currentTurnFrame(); return frame?.turnId === this.sqlTurnId && frame.frameId === 'publication' }
     let rows: SessionMessage[]
@@ -1176,7 +1158,7 @@ class AssistantTurnOwner {
     if (request.disposition !== 'reply') return rows
     this.publicationState = 'committed'
     // The 8277 header committed with these rows: the identity is now durable.
-    if (request.completion && rows.length) this.completionRecorded = true
+    if (publication.completion && rows.length) this.completionRecorded = true
     if (rows.length && request.afterCommit) {
       if (request.measure) await request.measure('publication_after_commit_delivery', () => request.afterCommit!(rows))
       else await request.afterCommit(rows)
@@ -1296,11 +1278,12 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       || params.sink.admitOutput !== originalReply.admit || params.sink.onEvent !== originalReply.send)) {
       throw new AuthorityChangedError()
     }
-    if (permissions && (params.sink.kind !== 'sse'
-      || params.sink.permissionContext !== permissions
-      || params.sink.admitOutput !== (originalReply ? permissions.authorizeBufferedDelivery : permissions.authorizeDelivery)
-      || !ownsTurnDeliveryAdmission(permissions, context))) {
-      throw Object.assign(new Error('The request permission context changed.'), { reason: 'authority_changed' as const, retrySafe: false })
+    if (permissions) {
+      if (params.sink.kind !== 'sse' || params.sink.permissionContext !== permissions
+        || params.sink.admitOutput !== (originalReply ? permissions.authorizeBufferedDelivery : permissions.authorizeDelivery)) {
+        throw new AuthorityChangedError()
+      }
+      assertTurnDeliveryAdmissionCurrent(permissions, context)
     }
   }
   const assertSinkOutputAuthority = async (context: ToolContext, eventKind?: QueryEvent['type']): Promise<void> => {
@@ -1332,6 +1315,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
   let deliveredRoundText = ''
   let offeredRoundLength = 0
   let roundNumber = 0
+  let producerFailed = false
   const result = await frame('provider_loop', async (): Promise<TurnLoopResult> => {
     if (params.budget) await params.budget()
     // Loop and sink failures propagate unchanged: the runner's own error path
@@ -1389,7 +1373,10 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
         await assertInitialReadEvidenceCurrent(current.executionContext)
       }),admitModelOutput: admitOutput }
     const deliver = (current: ToolContext, event?: QueryEvent, provenance?: QueryOutputProvenance): Promise<void> => frame('output_admission', async () => {
-      if (event?.type === 'error') onProducerTerminal?.('failed')
+      if (event?.type === 'error') {
+        producerFailed = true
+        onProducerTerminal?.('failed')
+      }
       if (params.abortController.signal.aborted) return
       const callback = params.sink.admitOutput
       const sink = params.sink.onEvent
@@ -1473,7 +1460,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       if (turnAbortKind(params.abortController.signal) !== 'stop' || uncertain) throw error
     }
     const selection = collector.select()
-    const finalText = FINAL_ONLY_SINKS.has(params.sink.kind) && selection.kind === 'text'
+    const finalText = !producerFailed && FINAL_ONLY_SINKS.has(params.sink.kind) && selection.kind === 'text'
       ? sanitizeDeliveryText(selection.text) || null
       : null
     const result: TurnLoopResult = { selection, finalText, aborted: params.abortController.signal.aborted }

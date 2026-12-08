@@ -34,7 +34,7 @@ async function fixture() {
   for(const id of [owner,member])await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)',[id])
   await pool.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Event audience fixture',$2)",[workspaceId,owner])
   await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance,team_scope_mode) VALUES($1,$2,'owner','confidential','assigned'),($1,$3,'member','internal','assigned')",[workspaceId,owner,member])
-  await pool.query("INSERT INTO assistants(id,name,workspace_id,owner_user_id,kind,clearance,compartments) VALUES($1,'Fixture primary',$2,$3,'primary','confidential',NULL)",[assistantId,workspaceId,owner])
+  await pool.query("INSERT INTO assistants(id,name,workspace_id,owner_user_id,kind,clearance,compartments) VALUES($1,'Fixture primary',$2,$3,'primary','internal',NULL)",[assistantId,workspaceId,owner])
   const groups=createDbWorkspaceGroupStore(),team=await groups.createTeam(owner,workspaceId,{name:'Fixture department',key:'fixture-department'})
   if(!team.compartmentKey)throw new Error('Fixture team has no compartment key')
   const teamKey=team.compartmentKey
@@ -127,7 +127,7 @@ describe('[COMP:api/workflow-input-evidence] canonical causal inputs',()=>{
     const f=await fixture(),run=await f.create(),store=createSandboxTaskStore(),id=randomUUID()
     const author=principal==='author'?randomUUID():null
     if(author){
-      await pool.query("INSERT INTO assistants(id,name,workspace_id,owner_user_id,kind,clearance,compartments) VALUES($1,'Fixture author',$2,$3,'standard','confidential',NULL)",[author,f.workspaceId,f.member])
+      await pool.query("INSERT INTO assistants(id,name,workspace_id,owner_user_id,kind,clearance,compartments) VALUES($1,'Fixture author',$2,$3,'standard','internal',NULL)",[author,f.workspaceId,f.member])
       await pool.query("INSERT INTO department_edges(workspace_id,department_id,principal_kind,assistant_id,clearance,origin) VALUES($1,$2,'assistant',$3,'internal','store')",[f.workspaceId,f.team.id,author])
       const saved=await captureAuthoringAuthoritySystem({userId:f.member,workspaceId:f.workspaceId,assistantId:author})
       await pool.query('UPDATE workflows SET authoring_authority=$2::jsonb WHERE id=$1',[f.workflow.id,JSON.stringify(saved)])

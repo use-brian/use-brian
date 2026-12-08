@@ -196,14 +196,17 @@ export function createProjectSharedStore() {
              LEFT JOIN users u ON u.id=e.user_id
              LEFT JOIN assistants a ON a.id=e.assistant_id
             WHERE e.project_id=$1 AND (e.expires_at IS NULL OR e.expires_at > clock_timestamp())
-            ORDER BY e.principal_kind DESC, "isOwner" DESC, coalesce(u.name, a.name) NULLS LAST, coalesce(e.user_id, e.assistant_id)`, [projectId])).rows
+              AND (e.assistant_id IS NULL OR public.assistant_visible_to_member($2,e.assistant_id))
+            ORDER BY e.principal_kind DESC, "isOwner" DESC, coalesce(u.name, a.name) NULLS LAST, coalesce(e.user_id, e.assistant_id)`, [projectId, actor])).rows
         const oversight = (await client.query<{ userId: string; name: string | null; isMember: boolean }>(
           `SELECT m.user_id AS "userId", u.name, project_member_live($1,'user',m.user_id) AS "isMember"
              FROM workspace_members m LEFT JOIN users u ON u.id=m.user_id
             WHERE m.workspace_id=$2 AND m.role='owner' ORDER BY m.user_id`, [projectId, workspaceId])).rows
         const audit = (await client.query<{ action: string; actorUserId: string | null; principalKind: string | null; principalId: string | null; reason: string | null; createdAt: Date }>(
           `SELECT action, actor_user_id AS "actorUserId", principal_kind AS "principalKind", principal_id AS "principalId", reason, created_at AS "createdAt"
-             FROM project_shared_audit_events WHERE project_id=$1 ORDER BY created_at DESC, id DESC LIMIT 50`, [projectId])).rows
+             FROM project_shared_audit_events WHERE project_id=$1
+               AND (principal_kind IS DISTINCT FROM 'assistant' OR public.assistant_visible_to_member($2,principal_id))
+             ORDER BY created_at DESC, id DESC LIMIT 50`, [projectId, actor])).rows
         return {
           projectId, status: scope.status, origin: scope.origin, revision: Number(scope.revision), myRole: scope.myRole,
           members: members.map(m => ({ principal: { kind: m.kind, id: m.id }, name: m.name, email: m.email, isOwner: m.isOwner,
@@ -274,8 +277,8 @@ export function createProjectSharedStore() {
         if (project.shared) throw new WorkspaceAccessError('project_already_shared', 409)
         const legacy = (await client.query<{ userIds: string[]; assistantIds: string[] }>(
           `SELECT coalesce((SELECT array_agg(user_id::text ORDER BY user_id) FROM workspace_project_members WHERE project_id=$1), '{}') AS "userIds",
-                  coalesce((SELECT array_agg(assistant_id::text ORDER BY assistant_id) FROM assistant_project_grants WHERE project_id=$1), '{}') AS "assistantIds"`,
-          [projectId])).rows[0]
+                  coalesce((SELECT array_agg(assistant_id::text ORDER BY assistant_id) FROM assistant_project_grants WHERE project_id=$1 AND public.assistant_visible_to_member($2,assistant_id)), '{}') AS "assistantIds"`,
+          [projectId, actor])).rows[0]
         const linked = (await client.query<{ tasks: number; pages: number; files: number; chats: number }>(
           `SELECT (SELECT count(*)::int FROM tasks WHERE workspace_id=$2 AND project_ids @> ARRAY[$1::uuid]) AS tasks,
                   (SELECT count(*)::int FROM saved_views WHERE workspace_id=$2 AND project_id=$1) AS pages,

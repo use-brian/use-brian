@@ -4,7 +4,6 @@
  */
 import { findFeedThreadDraft } from './content-planning/collaboration-service.js'
 import { getFeedCollaboration } from './db/feed-collaboration-store.js'
-import { getUserAssistant } from './db/users.js'
 import { query, queryWithRLS } from './db/client.js'
 import { getWorkspaceMembershipWithReadScopeSystem } from './db/workspace-store.js'
 import { decideSessionRead } from './session-read-access.js'
@@ -106,31 +105,40 @@ export async function gateSessionRead(
     const allowed = session.id && (await readConversationMemberTiers(jwtUserId, [session.id])).get(session.id) === 'full'
     return allowed ? null : { status: 403, error: 'conversation_access_denied' }
   }
-  if (session.id && !(await query<{ allowed: boolean }>('SELECT session_recording_read_allowed($1) AS allowed', [session.id])).rows[0]?.allowed) {
+  return gateLegacySessionRead(jwtUserId, session)
+}
+
+/** Existing workspace chat mutations run these same facts on their locked
+ * transaction snapshot. Rebind admits only unanchored rooms, so no separate
+ * anchor store participates in that mutation. */
+export async function gateLegacySessionRead(jwtUserId: string, session: GatedSession, execute: typeof query = query) {
+  if (session.id && !(await execute<{ allowed: boolean }>('SELECT session_recording_read_allowed($1) AS allowed', [session.id])).rows[0]?.allowed) {
     return { status: 404, error: 'Session not available' }
   }
-  if (!(await getUserAssistant(jwtUserId, session.assistantId))) return { status: 403, error: 'Session not available' }
+  // A conversation keeps its original audience when its assistant is retired,
+  // blocked or reclassified. Resolve only the workspace and placement here.
+  const scope = await execute<{ workspaceId: string | null }>(
+    `SELECT a.workspace_id AS "workspaceId" FROM assistants a WHERE a.id=$1
+       AND public.assistant_placement_visible($2,a.id)
+       AND (EXISTS (SELECT 1 FROM workspace_members w WHERE w.workspace_id=a.workspace_id AND w.user_id=$2)
+         OR EXISTS (SELECT 1 FROM assistant_members m WHERE m.assistant_id=a.id AND m.user_id=$2))`,
+    [session.assistantId,jwtUserId],
+  )
+  if (!scope.rows.length) return { status: 403, error: 'Session not available' }
   const anchor = await anchorReadGate(jwtUserId, session)
   if (anchor !== 'continue') return anchor
-  let assistantWorkspaceId: string | null = null
+  const assistantWorkspaceId = scope.rows[0].workspaceId
   let membershipClearance: 'public' | 'internal' | 'confidential' | null = null
   let membershipCompartments: string[] | null | undefined
   let departmentAccess: NonNullable<Awaited<ReturnType<typeof getWorkspaceMembershipWithReadScopeSystem>>>['departmentAccess']
   let membershipProjectIds: string[] | null | undefined
-  {
-    // Private workspace sessions retain their department floor after ownership checks.
-    const teamRow = await query<{ workspaceId: string | null }>(
-      `SELECT workspace_id AS "workspaceId" FROM assistants WHERE id = $1`,
-      [session.assistantId],
-    )
-    assistantWorkspaceId = teamRow.rows[0]?.workspaceId ?? null
-    if (assistantWorkspaceId) {
-      const membership = await getWorkspaceMembershipWithReadScopeSystem(jwtUserId, assistantWorkspaceId)
-      membershipClearance = membership?.clearance ?? null
-      membershipCompartments = membership?.compartments
-      membershipProjectIds = membership?.projectIds
-      departmentAccess = membership?.departmentAccess
-    }
+  // Private workspace sessions retain their department floor after ownership checks.
+  if (assistantWorkspaceId) {
+    const membership = await getWorkspaceMembershipWithReadScopeSystem(jwtUserId, assistantWorkspaceId, execute)
+    membershipClearance = membership?.clearance ?? null
+    membershipCompartments = membership?.compartments
+    membershipProjectIds = membership?.projectIds
+    departmentAccess = membership?.departmentAccess
   }
   const decision = decideSessionRead({
     callerUserId: jwtUserId,

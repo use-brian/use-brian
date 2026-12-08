@@ -1,10 +1,11 @@
 /**
- * [COMP:app-web/page-social-image] Social thumbnail decisions: title, marks,
+ * [COMP:app-web/page-social-image] Social thumbnail decisions: marks,
  * workspace-picture allowlist, and the image URL a crawler is given.
  */
 
 import { describe, expect, it, vi } from "vitest";
 import { buildShareMetadata, type PublicPage } from "@/lib/api/public-share";
+import { renderInternalLinkThumbnail, renderPageSocialImage } from "@/lib/page-social-image";
 import {
   hostForPublicUrl,
   isPublicWorkspaceIconUrl,
@@ -14,7 +15,6 @@ import {
   pageMark,
   requestPublicOrigin,
   siteSocialImageUrl,
-  socialCardTitle,
   workspaceIconUrl,
 } from "@/lib/page-social-card";
 
@@ -30,13 +30,21 @@ const page = {
 } as unknown as PublicPage;
 
 describe("[COMP:app-web/page-social-image] card decisions", () => {
-  it("keeps a short title and clips a long one on code points", () => {
-    expect(socialCardTitle("  AI   Venture ")).toBe("AI Venture");
-    expect(socialCardTitle("")).toBe("Shared page");
-    expect(socialCardTitle(null)).toBe("Shared page");
-    const long = "あ".repeat(80);
-    expect([...socialCardTitle(long)]).toHaveLength(64);
-    expect(socialCardTitle(long).endsWith("...")).toBe(true);
+  it("renders distinct workspace and page glyphs and a public thumbnail with a workspace badge", async () => {
+    const responses = [
+      renderInternalLinkThumbnail("workspace"),
+      renderInternalLinkThumbnail("page"),
+      await renderPageSocialImage({ workspaceIcon: { seed: 7 } }),
+    ];
+    const pngs = await Promise.all(responses.map(async (response) => {
+      expect(response.headers.get("content-type")).toBe("image/png");
+      const png = Buffer.from(await response.arrayBuffer());
+      expect(png.subarray(1, 4).toString()).toBe("PNG");
+      expect([png.readUInt32BE(16), png.readUInt32BE(20)]).toEqual([256, 256]);
+      return png;
+    }));
+    expect(pngs[0].equals(pngs[1])).toBe(false);
+    expect(pngs[1].equals(pngs[2])).toBe(false);
   });
 
   it("points a robot emoji at the Noto color PNG", () => {
@@ -93,8 +101,8 @@ describe("[COMP:app-web/page-social-image] card decisions", () => {
     const first = Array.isArray(images) ? images[0] : images;
     expect(first).toMatchObject({
       url: "https://asso.example/assets/social-image/ai-venture",
-      width: 1200,
-      height: 1200,
+      width: 256,
+      height: 256,
       alt: "AI Venture",
     });
     expect(JSON.stringify(meta)).not.toContain("icon.png");

@@ -6,7 +6,8 @@ import {
   type AccessCeiling,
 } from './access-ceiling.js'
 import { scopeGrantContains, type ScopeEvidence, type ScopeGrant } from './context-scope.js'
-import type { Sensitivity } from './sensitivity.js'
+import type { ExecutionDestinationScope } from './destination-scope.js'
+import { isSensitivity, type Sensitivity } from './sensitivity.js'
 
 export type AttendedExecutionIdentity = {
   kind: 'attended'
@@ -73,6 +74,8 @@ export type ResolvedExecutionAccess = AccessContext & {
 export type ExecutionSecurityContext = {
   access: ResolvedExecutionAccess
   ceiling: AccessCeiling
+  /** Verified receiving boundary, independently of the initiating actor. */
+  destination?: ExecutionDestinationScope
   writeDefaults: { compartments: string[]; projectIds: string[] }
   provenance: ScopeEvidence
   authority: CurrentAuthorityBoundary
@@ -99,7 +102,7 @@ export type ExecutionLifecycle = {
 
 export type ExecutionSurfaceCapabilities = {
   systemRead?: true
-  clientSelfMemory?: { compartment: string }
+  clientSelfMemory?: AccessContext['clientSelfMemory']
   readOnly?: true
 }
 
@@ -124,6 +127,7 @@ export type CreateExecutionContextInput = {
   access: ResolvedExecutionAccess
   writeDefaults: { compartments: readonly string[]; projectIds: readonly string[] }
   provenance?: ScopeEvidence
+  destination?: ExecutionDestinationScope
   authority: CurrentAuthorityBoundary
   lifecycle: ExecutionLifecycle
   surface?: ExecutionSurfaceCapabilities
@@ -223,6 +227,19 @@ export function createExecutionContext(input: CreateExecutionContextInput): Exec
     }
   }
 
+  const identity = structuredClone(input.identity)
+  freezeIdentityFacts(identity)
+  const destination = input.destination && {
+    clearance: input.destination.clearance,
+    compartments: input.destination.compartments === null ? null : canonical(input.destination.compartments),
+    projectIds: input.destination.projectIds === null ? null : canonical(input.destination.projectIds),
+  }
+  if (destination && !isSensitivity(destination.clearance)) throw new Error('execution_context_invalid:destination')
+  if (destination) freezeIdentityFacts(destination)
+  const clientSelfMemory = surface.clientSelfMemory && Object.freeze({
+    compartment: surface.clientSelfMemory.compartment,
+    ...(destination ? { destination } : {}),
+  })
   const access: ResolvedExecutionAccess = {
     ...input.access,
     ...(ceiling.departmentRead ? { departmentRead: ceiling.departmentRead } : {}),
@@ -231,10 +248,8 @@ export function createExecutionContext(input: CreateExecutionContextInput): Exec
     mutationCompartments: ceiling.mutationCompartments,
     projectIds: ceiling.projectIds,
     visibilityAssistantIds: ceiling.visibilityAssistantIds,
+    clientSelfMemory,
   }
-
-  const identity = structuredClone(input.identity)
-  freezeIdentityFacts(identity)
   return Object.freeze({
     identity,
     ownership: input.ownership,
@@ -242,6 +257,7 @@ export function createExecutionContext(input: CreateExecutionContextInput): Exec
     security: Object.freeze({
       access: Object.freeze(access),
       ceiling: Object.freeze(ceiling),
+      ...(destination ? { destination } : {}),
       writeDefaults: Object.freeze({
         compartments: Object.freeze(writeCompartments) as unknown as string[],
         projectIds: Object.freeze(writeProjectIds) as unknown as string[],
@@ -250,7 +266,7 @@ export function createExecutionContext(input: CreateExecutionContextInput): Exec
       authority: input.authority,
     }),
     lifecycle: Object.freeze(input.lifecycle),
-    surface: Object.freeze(surface),
+    surface: Object.freeze({ ...surface, clientSelfMemory }),
     attribution: Object.freeze(input.attribution ?? {}),
   })
 }

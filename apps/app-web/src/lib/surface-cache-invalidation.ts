@@ -31,6 +31,7 @@
  * [COMP:app-web/surface-cache-invalidation]
  */
 
+import { expireFeedMemberAuthority, feedMemberScope } from "@/lib/offline/feed-member-authority";
 import { useEffect } from "react";
 import { BRAIN_REFRESH_EVENT } from "@/lib/brain-events";
 import { APPROVALS_REFRESH_EVENT } from "@/lib/approvals-events";
@@ -249,6 +250,16 @@ export function applySpineEventToSurfaceCache(
   const unrelatedContent = event === BRAIN_REFRESH_EVENT && typeof detail?.primitive === 'string'
     && ['task', 'contact', 'company', 'deal', 'kb_chunk'].includes(detail.primitive);
   const dropProjection = unrelatedContent ? markSurfaceCacheStale : drop;
+  if (event === ASSISTANT_REFRESH_EVENT || event === "brian:organization-changed" || event === WORKSPACE_IDENTITY_REFRESH_EVENT) {
+    if (detail?.catchUp !== true && detail?.change !== "project_member_added") expireFeedMemberAuthority(workspaceId);
+    drop(`feed-workspace:${workspaceId}:`);
+    drop(`feed-sessions:${workspaceId}:`);
+  }
+  if (event === ASSISTANT_REFRESH_EVENT) {
+    drop(`chat-roster:${workspaceId}:`);
+    drop(`assistants:${workspaceId}:`);
+    drop(`assistant:${workspaceId}:`);
+  }
   if (event === BRAIN_REFRESH_EVENT || event === WORKSPACE_IDENTITY_REFRESH_EVENT) dropProjection(`workspace-member-directory:${workspaceId}:`);
   if (event === BRAIN_REFRESH_EVENT || event === WORKSPACE_IDENTITY_REFRESH_EVENT) dropProjection(`page-directory:${workspaceId}:`);
   if (event === BRAIN_REFRESH_EVENT || event === WORKSPACE_IDENTITY_REFRESH_EVENT || event === "brian:organization-changed" || event === ASSISTANT_REFRESH_EVENT) {
@@ -284,6 +295,7 @@ export function applySpineEventToSurfaceCache(
     refreshProject(`projects:${workspaceId}`);
     refreshProject(`project:${workspaceId}:`);
     refreshProject(`assistants:${workspaceId}`);
+    refreshProject(`assistant:${workspaceId}:`);
     drop(`chat-roster:${workspaceId}`);
     drop(`organization:${workspaceId}:`);
     drop(`workspace-access:${workspaceId}:`);
@@ -316,6 +328,12 @@ export function useSurfaceCacheInvalidation(
 ): void {
   useEffect(() => {
     if (!workspaceId || typeof window === "undefined") return;
+    const onFeedAccessChanged = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== `feed-authority:${feedMemberScope(workspaceId)}`) return;
+      invalidateSurfaceCache(`feed-workspace:${workspaceId}:`);
+      invalidateSurfaceCache(`feed-sessions:${workspaceId}:`);
+    };
+    window.addEventListener("storage", onFeedAccessChanged);
     const handlers = SURFACE_CACHE_SPINE_EVENTS.map((event) => {
       const handler = (e: Event) => {
         applySpineEventToSurfaceCache(
@@ -328,6 +346,7 @@ export function useSurfaceCacheInvalidation(
       return [event, handler] as const;
     });
     return () => {
+      window.removeEventListener("storage", onFeedAccessChanged);
       for (const [event, handler] of handlers) {
         window.removeEventListener(event, handler);
       }

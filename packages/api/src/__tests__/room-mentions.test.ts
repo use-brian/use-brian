@@ -12,10 +12,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
-const { mockRecordRoomMentions, mockRetractRoomMentions, mockQuery } = vi.hoisted(() => ({
+const { mockRecordRoomMentions, mockRetractRoomMentions, mockQuery, mockChatAssistants } = vi.hoisted(() => ({
   mockRecordRoomMentions: vi.fn(),
   mockRetractRoomMentions: vi.fn(),
   mockQuery: vi.fn(),
+  mockChatAssistants: vi.fn(),
 }))
 
 vi.mock('../db/doc-notifications-store.js', () => ({
@@ -28,6 +29,8 @@ vi.mock('../db/doc-notifications-store.js', () => ({
     unreadCount: vi.fn(),
   }),
 }))
+
+vi.mock('../workspace-access/chat-assistants.js', () => ({ listSessionChatAssistants: (...args: unknown[]) => mockChatAssistants(...args) }))
 
 vi.mock('../db/client.js', () => ({
   query: (...args: unknown[]) => mockQuery(...args),
@@ -51,13 +54,14 @@ function mockRosters(
   assistants: Array<{ id?: string | null; name?: string | null }>,
   members: Array<{ id?: string | null; name?: string | null; clearance?: string | null }>,
 ) {
-  mockQuery
-    .mockResolvedValueOnce({ rows: assistants, rowCount: assistants.length })
-    .mockResolvedValueOnce({ rows: members, rowCount: members.length })
+  mockChatAssistants.mockResolvedValueOnce(assistants)
+  mockQuery.mockResolvedValueOnce({ rows: members, rowCount: members.length })
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
+  mockQuery.mockReset()
+  mockChatAssistants.mockReset()
   mockRecordRoomMentions.mockResolvedValue(1)
   mockRetractRoomMentions.mockResolvedValue(1)
 })
@@ -357,9 +361,8 @@ describe('[COMP:api/room-mentions] reconcileRoomMentionsForEdit', () => {
     // already-read row (D-H6: "does not re-notify").
     expect(mockRecordRoomMentions).not.toHaveBeenCalled()
     expect(mockRetractRoomMentions).not.toHaveBeenCalled()
-    // The preview-only UPDATE is the third query() call, after the two
-    // roster reads.
-    const previewCall = mockQuery.mock.calls[2]
+    // The preview-only UPDATE follows the member roster query.
+    const previewCall = mockQuery.mock.calls[1]
     expect(previewCall[0]).toContain('UPDATE doc_notifications')
     expect(previewCall[0]).not.toContain('read_at')
     expect(previewCall[1]).toEqual(['@Jane Doe edited text', MESSAGE, ['u-jane']])

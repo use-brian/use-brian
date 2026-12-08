@@ -6,6 +6,9 @@ import { z } from 'zod'
 import type { ConversationVisibilityMetadata, ConversationVisibilityMutation, ConversationCapMutation, ConversationProjectMutation,
   ConversationSettingsUnreadable, ConversationVisibilityErrorCode } from '@use-brian/shared'
 import { getAppPool, query, queryWithRLS, rlsGucSettings, rollbackAndRelease } from './client.js'
+import type { Session } from './sessions.js'
+import type { ExecutionDestinationScope } from '@use-brian/agent-runtime/security/destination-scope.js'
+import { sessionKindSql } from '../session-kind.js'
 
 const uuid = z.string().uuid()
 const expectedVersion = z.number().int().positive().max(Number.MAX_SAFE_INTEGER)
@@ -111,6 +114,51 @@ export const conversationAnchorWriteAdmissionActive = () => nativeAnchorWriteAdm
 export const conversationRetainedOutputActive = () => nativeRetainedConversationOutputs
 export const publicConversationHistoryActive = () => nativePublicConversationHistory
 export const verifiedChannelPublicationActive = () => nativeVerifiedChannelPublication
+
+const turnDestinationSchema = z.object({ version:z.string().regex(/^[1-9][0-9]*$/),
+  clearance:z.enum(['public','internal','confidential']), compartments:z.array(z.string().min(1)),
+  projectIds:z.array(uuid), sharedAudience:z.boolean() }).strict()
+
+/** Compatibility for installed schemas without a separate record envelope.
+ * The route has already verified the exact persisted session. A Project used
+ * only for organization adds no hard receiving entitlement. */
+export function legacySessionDestination(session: Pick<Session, 'effectiveClearance' | 'contextCompartments'>,
+  verifiedRecipientClearance?: ExecutionDestinationScope['clearance']): ExecutionDestinationScope {
+  const cap = turnDestinationSchema.shape.clearance.safeParse(session.effectiveClearance)
+  const compartments = session.contextCompartments ?? []
+  return { clearance: cap.success ? cap.data : verifiedRecipientClearance ?? 'public', compartments,
+    projectIds: compartments.flatMap(label => {
+      if (!label.startsWith('project:')) return []
+      const project = uuid.safeParse(label.slice('project:'.length))
+      return project.success ? [project.data] : []
+    }) }
+}
+
+/** Read only the admitted receiving record, after the native route verifies
+ * the caller and selects its session/responding assistant. A subsequent probe
+ * must still see the exact original destination and envelope version. */
+export async function readWorkspaceConversationDestination(input: {
+  session: Pick<Session, 'id' | 'channelType' | 'channelId' | 'anchorKind' | 'anchorRef'>
+  workspaceId: string
+  assistantId: string
+  userId: string
+}, expectedVersion?: string) {
+  const {session, workspaceId, assistantId, userId} = input
+  const row = (await query(`SELECT e.version::text AS version,e.cap AS clearance,e.compartments,
+    public.conversation_hard_project_ids(e.compartments) AS "projectIds",
+    (${sessionKindSql.workspaceEnvelope('e')} OR ${sessionKindSql.configuredPrivateEnvelope('e')} AND EXISTS (
+      SELECT 1 FROM public.conversation_participants p WHERE p.session_id=e.session_id
+        AND p.user_id<>e.starter_user_id)) AS "sharedAudience"
+    FROM public.conversation_envelopes e JOIN public.sessions s ON s.id=e.session_id
+    JOIN public.assistants responder ON responder.id=$3 AND responder.workspace_id=e.workspace_id
+    WHERE e.session_id=$1 AND e.workspace_id=$2 AND e.starter_user_id=s.user_id
+      AND coalesce(s.workspace_id,e.workspace_id)=e.workspace_id AND s.channel_type=$5 AND s.channel_id=$6
+      AND s.anchor_kind IS NOT DISTINCT FROM $7 AND s.anchor_ref IS NOT DISTINCT FROM $8
+      AND s.archived_at IS NULL AND ($9::bigint IS NULL OR e.version=$9)
+      AND public.conversation_member_read_allowed(e.workspace_id,s.id,$4)`, [session.id,workspaceId,assistantId,userId,
+    session.channelType,session.channelId,session.anchorKind,session.anchorRef,expectedVersion ?? null])).rows[0]
+  return row ? turnDestinationSchema.parse(row) : null
+}
 
 /** Trusted owner readers validate the retained copy for its recorded recipient. */
 export function retainedConversationOutputFilter(kind:'memory'|'task'|'workspace_file'):string {

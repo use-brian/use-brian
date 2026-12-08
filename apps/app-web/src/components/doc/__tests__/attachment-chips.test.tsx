@@ -67,6 +67,15 @@ describe("[COMP:app-web/attachment-chips] AttachmentChips", () => {
     expect(markup).toContain("flex flex-wrap gap-1.5 px-3 pt-2.5");
   });
 
+  it("shows an actionable access error without requiring hover", () => {
+    const markup = render([
+      { localId: "a", fileName: "notes.txt", mimeType: "text/plain", sizeBytes: 1, status: "error", error: "personal_chat_access_denied" },
+    ]);
+    expect(markup).toContain('role="alert"');
+    expect(markup).toContain(`>${en.chatApp.personalChatAccessDenied}</p>`);
+    expect(markup).not.toContain("personal_chat_access_denied");
+  });
+
   it("applies destructive styling and an error title on failure", () => {
     const markup = render([
       { localId: "c", fileName: "huge.zip", mimeType: "application/zip", sizeBytes: 1, status: "error", error: "too big" },

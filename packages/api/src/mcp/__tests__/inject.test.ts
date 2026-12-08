@@ -121,8 +121,9 @@ vi.mock('../../msgraph/client.js', () => ({
 }))
 
 import { composeForTest, discoverSources } from './surface-harness.js'
-import { descriptorLifecycleSize } from '../descriptors.js'
+import { createDescriptorLifecycle, descriptorLifecycleSize } from '../descriptors.js'
 import { PROVIDER_MODULES } from '../providers/index.js'
+import { createRemoteMcpSession, type RemoteMcpInstance } from '../providers/remote-mcp.js'
 
 /** Tools each connector's provider `describe()` reports (the runtime surface the drift sweep reads). */
 const DESCRIBED_TOOLS_BY_CONNECTOR: Record<string, string[]> = {}
@@ -730,6 +731,44 @@ describe('[COMP:api/mcp-surface] custom connector auth threading', () => {
     expect(callRemoteMcpTool).toHaveBeenCalledWith(
       'http://localhost:9000/mcp', 'getQuote', { symbol: 'ADA' }, { Authorization: 'Bearer tok-1' },
     )
+  })
+
+  it.each(['uncached', 'cached'] as const)('skips %s discovery when credentials cannot be read while a sibling still loads', async (mode) => {
+    const descriptorLifecycle = createDescriptorLifecycle()
+    const settingsStore = settingsStoreStub() as never
+    const source = (id: string, name: string): RemoteMcpInstance => ({
+      instanceId: id, connectorId: id, governanceId: id, name, url: `https://${id}.example.invalid/mcp`,
+      updatedAt: new Date(0), preflightHeaders: {}, sendActorIdentity: false, sendMediaToken: false,
+      policyStore: settingsStore, policyUserId: 'fixture-user',
+    })
+    const privateSource = source('private', 'Private source')
+    const publicSource = source('public', 'Public source')
+    const getAuthCredentialsSystem = vi.fn(async (id: string) => id === privateSource.instanceId
+      ? { type: 'bearer', token: 'fictional-token' } : { type: 'none' })
+    const open = () => createRemoteMcpSession({ userId: 'fixture-user', assistantId: 'fixture-assistant',
+      settingsStore, descriptorLifecycle, connectorInstanceStore: { getAuthCredentialsSystem } as never,
+      authority: { assertBindingsCurrent: async () => {}, sourceRuntime: async () => null,
+        pinAuth: vi.fn(), bindingCacheKey: () => '', noteProtectedUnavailable: vi.fn() },
+    })
+    discoverMcpServer.mockImplementation(async (url, name) => ({ name, url, tools: [
+      { name: 'listItems', description: 'List items', inputSchema: { type: 'object' } },
+    ] }))
+    if (mode === 'cached') {
+      await open().discover([privateSource])
+      expect(descriptorLifecycle.size()).toBe(1)
+      discoverMcpServer.mockClear()
+    }
+    getAuthCredentialsSystem.mockImplementation(async (id) => {
+      if (id === privateSource.instanceId) throw new Error('fixture credential read unavailable')
+      return { type: 'none' }
+    })
+
+    const session = open()
+    await session.discover([privateSource, publicSource])
+
+    expect(discoverMcpServer).toHaveBeenCalledExactlyOnceWith(publicSource.url, publicSource.name, {})
+    expect(session.sources.map(({ sourceId }) => sourceId)).toEqual(['connector:public'])
+    expect(session.records.map(({ sourceKey }) => sourceKey)).toEqual(['remote:public'])
   })
 
   it('sends the Cloudflare service-token pair on discovery and tool dispatch', async () => {

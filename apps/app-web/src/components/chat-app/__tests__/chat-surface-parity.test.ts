@@ -106,7 +106,7 @@ describe("[COMP:app-web/chat-parity] Chat surface parity", () => {
     const reset = source.slice(source.indexOf("const resetPane = useCallback("), source.indexOf("const startNewChat = useCallback("));
     expect(reset).toContain("freshChannelIdRef.current = null");
     expect(reset).toContain("att.clear()");
-    expect(source).toContain("!att.uploading && isAssistantPickerLive({");
+    expect(source).toContain("!att.uploading && (isAssistantPickerLive({");
     // One hero picker for both views (chat-parity T5), frozen mid-upload: an
     // upload on a fresh pane mints the conversation with these picks.
     expect(source).toMatch(/<ChatContextBar context=\{creationContext\} disabled=\{att\.uploading\} \/>/);
@@ -240,7 +240,7 @@ describe("[COMP:app-web/chat-parity] Chat surface parity", () => {
   it("consumes the Home handoff only after Personal-chat roster validation", () => {
     expect(source).toContain("useChatHandoff({");
     expect(source).toContain("async validateAssistant(id)");
-    expect(source).toContain("await listWorkspaceAssistants(workspaceId)");
+    expect(source).toContain('await listWorkspaceAssistants(workspaceId, "chat", rosterContext');
     expect(source).toContain("router.replace(personalChatHandoffPath(");
     expect(source).toContain("return send({text:handoff.text");
     expect(source).toContain("prefill(handoff)");

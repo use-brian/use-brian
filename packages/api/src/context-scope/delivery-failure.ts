@@ -4,6 +4,7 @@ import { SOURCE_ACTIONS, SourceProtocolError, type SourceAction } from '@use-bri
 const sourcePhases = ['source_prepare', 'source_pin', 'source_freshness'] as const
 const phases = ['native_proof', 'ancestry', 'anonymous_field_proof', 'current_source', 'ancestry_recheck', 'delivery_evidence_stability',
   'retained_context', 'conversation_history_capture', 'prompt_memory_metadata', 'prompt_memory_capture', 'prompt_memory_projection', 'pool_checkout',
+  'tool_catalog', 'capability_grants',
   ...sourcePhases] as const
 export type DeliveryVerificationPhase = typeof phases[number]
 export type DeliveryFailureMetadata = {
@@ -22,6 +23,7 @@ const protocolCodes = {
 
 type SourcePhase = typeof sourcePhases[number]
 const sourceFailures = new WeakMap<object, { phase?: SourcePhase; action?: SourceAction; code?: SourceProtocolError['code'] }>()
+const readVerificationFailures = new WeakMap<object, ContextVerificationUnavailableError>()
 
 /** Preserve the original error and its privately held cause across source boundaries. */
 export function recordSourceVerificationFailure(error: unknown, phase: SourcePhase, action: SourceAction): void {
@@ -79,6 +81,8 @@ export function deliveryFailureMetadata(error: unknown, phase?: DeliveryVerifica
 /** A denial may cross an internal DTO boundary without carrying the raw exception. */
 export function projectDeliveryFailureMetadata<T extends object>(target: T, failure: unknown, defaultPhase?: DeliveryVerificationPhase) {
   const { sourceProtocolCode: code, sourceVerificationAction: action, ...metadata } = deliveryFailureMetadata(failure, defaultPhase)
+  const interruption = deliveryVerificationReadFailure(failure)
+  if (interruption) readVerificationFailures.set(target, interruption)
   if (code || action) {
     const phase = sourcePhases.find(phase => phase === metadata.verificationPhase)
     sourceFailures.set(target, { code, action, phase })
@@ -117,12 +121,22 @@ export class ContextVerificationUnavailableError extends Error {
   }
 }
 
-function hasPublicationOutcome(error: Error): boolean {
+function hasPublicationOutcome(error: object): boolean {
   return 'publicationOutcome' in error || 'operationMayHaveExecuted' in error && error.operationMayHaveExecuted === true
 }
 
 export function isContextVerificationReadFailure(error: unknown): error is ContextVerificationUnavailableError {
   return error instanceof ContextVerificationUnavailableError && !hasPublicationOutcome(error)
+}
+
+/** Preserve a classified failed read through opaque audience decisions. */
+export function deliveryVerificationReadFailure(error: unknown): ContextVerificationUnavailableError | undefined {
+  if (typeof error !== 'object' || error === null) return undefined
+  const failure = isContextVerificationReadFailure(error) ? error : readVerificationFailures.get(error)
+  if (!failure || hasPublicationOutcome(error) || ('reason' in error && error.reason === 'authority_changed')) return undefined
+  const diagnostic = (error as { diagnostic?: unknown }).diagnostic
+  if (diagnostic !== undefined && diagnostic !== 'source_unverifiable' && diagnostic !== 'verification_error') return undefined
+  return failure
 }
 
 /** Call only at the failed read boundary. An authoritative refusal stays a refusal. */

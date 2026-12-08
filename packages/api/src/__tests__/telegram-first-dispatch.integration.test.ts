@@ -1744,6 +1744,9 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       }
       if (knowledgeControl || knowledgeRevoked || holdKnowledgeSource || knowledgeTopicMissing || untrustedKnowledgeError) {
         await vi.waitFor(async () => {
+          // This session also holds previous turns. Wait for this search before
+          // interpreting its terminal state as the outcome of the current turn.
+          expect(knowledgeFieldIds.length).toBeGreaterThan(0)
           if (knowledgeRevoked) expect(configChanged).toBe(true)
           if (holdKnowledgeSource) expect(heldKnowledgeId).toBeDefined()
           if (knowledgeTopicMissing) expect(protectedReplyAttempts.length).toBeGreaterThan(0)
@@ -2411,7 +2414,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     { title: 'a conversation-only guest', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'guest', id: 'discover-guest', incomingId: 5472 },
     { title: 'creating a known event on the connected Calendar without capturing the topic', source: 'Google Calendar create event', tool: 'googleCalendarCreateEvent', destination: 'workspace', id: 'discover-create-calendar', incomingId: 5484 },
     { title: 'a Calendar booking that still needs a start time', source: 'Google Calendar create event', tool: 'googleCalendarCreateEvent', destination: 'workspace', id: 'discover-calendar-missing-time', incomingId: 26_100, missingTime: true },
-    { title: 'a prepared Calendar route revoked before its result reaches the next model request', source: 'Google Calendar create event', tool: 'googleCalendarCreateEvent', destination: 'workspace', id: 'discover-calendar-prepared-revoked', incomingId: 26_101, revoke: 'prepared' },
+    { title: 'a Calendar write whose selected account disconnects after preparation', source: 'Google Calendar create event', tool: 'googleCalendarCreateEvent', destination: 'workspace', id: 'discover-calendar-prepared-revoked', incomingId: 26_101, revoke: 'prepared' },
     { title: 'an enforced Calendar payload denial', source: 'Google Calendar create event', tool: 'googleCalendarCreateEvent', destination: 'workspace', id: 'discover-denied-calendar', incomingId: 5485, denyCalendar: true },
     { title: 'a connected Calendar without retrieving events', source: 'Google Calendar events', tool: 'googleCalendarListEvents', destination: 'workspace', id: 'discover-workspace-calendar', incomingId: 5473 },
     { title: 'a Calendar connection revoked before inspection', source: 'Google Calendar events', tool: 'googleCalendarListEvents', destination: 'workspace', id: 'discover-revoked-calendar', incomingId: 5474, revoke: 'before' },
@@ -2450,7 +2453,7 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
     const reviewRequest = 'Check every archived WhatsApp message sent this week for upcoming calibration sessions.'
     const reviewInput = { source: 'whatsapp', since: '2031-03-10T00:00:00Z', until: '2031-03-17T00:00:00Z', question: reviewRequest }
     const request = review ? reviewRequest : createEvent ? `Add the booking above to my ${calendarAccount} calendar.` : capabilityOnly ? question : `Find the latest ${query} update in ${source}.`
-    const available = isCalendar ? 'I can list events from the connected calendar.' : 'I can search the connected message store.'
+    const available = isCalendar ? 'This turn lists a Calendar event lookup.' : 'I can search the connected message store.'
     const instances = createConnectorInstanceStore(key)
     const workspaceArchive = destination === 'workspace' && ['searchChatHistory', 'listChatChannels', 'reviewChatHistory'].includes(tool)
     const archiveOnFirstFrame = workspaceArchive && !inspectOnly
@@ -2723,7 +2726,10 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       expect(revoked).toBe(Boolean(revoke))
       if (recordCapture) expect(recordCapture).not.toHaveBeenCalled()
       if (revoke === 'prepared') {
-        expect(calls).toHaveLength(1)
+        // The prepared route remains visible. The selected account must still
+        // authorize the actual write, including when other calendars are live.
+        expect(calls[1]?.contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'calendar-route')
+          ?.functionResponse?.response.result).toContain(calendarAccount)
         expect(checkCalendarPayload).not.toHaveBeenCalled()
         expect(createCalendarEvent).not.toHaveBeenCalled()
         expect(deliveries.every(delivery => !delivery.text.includes(event.summary))).toBe(true)
@@ -2793,13 +2799,13 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       if (revoke === 'unlink' || revoke === 'archive-read' || revoke === 'archive-retry') {
         if (revoke === 'archive-retry') expect(rejectedAttempts).toBe(1)
         expect(deliveries.some(message => message.text.includes(hit))).toBe(false)
-      } else if (revoke === 'after' || revoke === 'inspect-unlink') {
+      } else if (revoke === 'inspect-unlink') {
         const result = calls[1].contents?.at(-1)?.parts.find(part => part.functionResponse?.id === 'discovery')
         expect(result?.functionResponse?.response.result).toContain(tool)
         expect(deliveries.some(message => message.text.includes(available))).toBe(false)
       } else {
         expect(terminalStatus).toBe('idle')
-        const expected = guest || denyCalendar || revoke === 'before' ? absent : inspectOnly ? privateReply : capabilityOnly ? available : hit
+        const expected = guest || denyCalendar ? absent : inspectOnly ? privateReply : capabilityOnly ? available : hit
         const final = deliveries.find(message => message.text === expected)
         expect(String(final?.chat_id)).toBe(String(target))
         if (!privateChat) expect(final?.message_thread_id).toBe(topic)

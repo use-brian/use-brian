@@ -1,7 +1,8 @@
 import { WorkspaceCredentialDelegationSchema } from './workspace-delegation.js'
 import { intersectDepartmentReadGrants, type DepartmentReadGrant } from './department-read.js'
 import type { AccessContext } from './access-context.js'
-import { intersectScopeGrants, type ScopeGrant } from './context-scope.js'
+import type { ResourceScope } from './derived-scope.js'
+import { intersectScopeGrants, scopeGrantContains, type ScopeGrant } from './context-scope.js'
 import { isSensitivity, minSensitivity, RANK, type Sensitivity } from './sensitivity.js'
 
 /** Trusted server snapshot. Null is explicit universe; no axis may be absent. */
@@ -14,6 +15,45 @@ export type AccessCeiling = {
   projectIds: ScopeGrant
   visibilityAssistantIds: ScopeGrant
   departmentRead?: DepartmentReadGrant
+}
+
+type AccessScopeFailure = 'workspace' | 'user_visibility' | 'assistant_visibility' | 'clearance' | 'teams' | 'projects'
+
+/** One envelope's visibility, judged alone against the receiver. */
+export function accessScopeVisibilityFailure(scope: ResourceScope, ceiling: AccessCeiling): AccessScopeFailure | null {
+  if (scope.workspaceId !== ceiling.workspaceId) return 'workspace'
+  if (scope.userId !== null && scope.userId !== ceiling.userId) return 'user_visibility'
+  if (scope.assistantId !== null && !scopeGrantContains(ceiling.visibilityAssistantIds, [scope.assistantId])) {
+    return 'assistant_visibility'
+  }
+  return null
+}
+
+export function accessScopeLabelFailure(
+  labels: Pick<ResourceScope, 'sensitivity' | 'compartments' | 'projectIds'>,
+  ceiling: AccessCeiling,
+): AccessScopeFailure | null {
+  if (!scopeGrantContains(ceiling.projectIds, labels.projectIds)) return 'projects'
+  const v2=ceiling.departmentRead
+  if(v2){
+    const departments=labels.compartments.filter(label=>label.startsWith('team:')).map(label=>label.slice(5))
+    if(departments.some(id=>!Object.hasOwn(v2.departments,id)
+      || v2.contextDepartment!==null && v2.contextDepartment!==id
+      || v2.binding!==null && !v2.binding.includes(id)))return 'teams'
+    // Shared Project labels: admitted for this ceiling (member or read
+    // oversight) and inside a credential binding; never a tier.
+    const projects=labels.compartments.filter(label=>label.startsWith('project:')).map(label=>label.slice(8))
+    if(projects.some(id=>!v2.projects?.[id] || v2.binding!==null && !v2.binding.includes(id)))return 'teams'
+    if(RANK[labels.sensitivity]>RANK[v2.cap??'confidential']
+      || (departments.length===0 ? RANK[labels.sensitivity]>RANK[v2.base]
+        : departments.some(id=>RANK[labels.sensitivity]>RANK[v2.departments[id]])))return 'clearance'
+    return null
+  }
+  if (RANK[labels.sensitivity] > RANK[ceiling.clearance]) return 'clearance'
+  // A legacy ceiling has no Project admission, even as a universe grant.
+  if (labels.compartments.some(label => label.startsWith('project:'))) return 'teams'
+  if (!scopeGrantContains(ceiling.compartments, labels.compartments)) return 'teams'
+  return null
 }
 
 /** Durable consent captured from an attended authoring turn. */

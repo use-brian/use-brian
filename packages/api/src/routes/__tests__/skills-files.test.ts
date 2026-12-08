@@ -32,7 +32,7 @@ const skillStore = {
 }
 
 const workspaceStore = { getRole: vi.fn() }
-const workspaceSkillStore = { getByIdSystem: vi.fn() }
+const workspaceSkillStore = { getByIdForMember: vi.fn() }
 const workspaceSkillFilesStore = { list: vi.fn(), upsert: vi.fn(), delete: vi.fn() }
 
 function filesApp(extra: Record<string, unknown> = {}) {
@@ -66,7 +66,7 @@ function fileRow(over: Record<string, unknown> = {}) {
 beforeEach(() => {
   vi.clearAllMocks()
   workspaceStore.getRole.mockResolvedValue('member')
-  workspaceSkillStore.getByIdSystem.mockResolvedValue({ rowId: 's-1', workspaceId: 'w-1' })
+  workspaceSkillStore.getByIdForMember.mockResolvedValue({ rowId: 's-1', workspaceId: 'w-1' })
   workspaceSkillFilesStore.list.mockResolvedValue([])
 })
 
@@ -107,7 +107,7 @@ describe('[COMP:api/skill-support-files] GET /api/skills/:id/files', () => {
   })
 
   it('404s a skill that does not exist', async () => {
-    workspaceSkillStore.getByIdSystem.mockResolvedValue(null)
+    workspaceSkillStore.getByIdForMember.mockResolvedValue(null)
     const res = await request(filesApp()).get('/api/skills/nope/files')
     expect(res.status).toBe(404)
   })

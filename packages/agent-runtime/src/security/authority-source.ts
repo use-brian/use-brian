@@ -8,6 +8,14 @@ export const WorkflowAuthoritySourceSchema = z.object({
     authorityFingerprint: z.string().regex(/^[a-f0-9]{64}$/), inputFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
     persistedFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   }).strict()
+export const ConversationDestinationSourceSchema = z.object({
+  channelType: z.string().min(1), channelId: z.string().min(1),
+  anchorKind: z.string().min(1), anchorRef: z.string().nullable(), appOrigin: z.string().nullable(),
+  version: z.string().regex(/^[1-9][0-9]*$/),
+  scope: z.object({ clearance: z.enum(['public', 'internal', 'confidential']), compartments: z.array(z.string().min(1)),
+    projectIds: z.array(z.string().uuid()) }).strict(),
+}).strict()
+export type ConversationDestinationSource = z.infer<typeof ConversationDestinationSourceSchema>
 export const AuthoritySourceSchema = z.discriminatedUnion('kind', [
   WorkflowAuthoritySourceSchema,
   z.object({ version: z.literal(1), kind: z.literal('invocation'), invocationId: z.string().uuid() }).strict(),
@@ -23,6 +31,7 @@ export const AuthoritySourceSchema = z.discriminatedUnion('kind', [
     memberMode: z.enum(['enforce', 'assistant', 'member', 'external']),
     ignoreSessionBinding: z.boolean(), systemRead: z.boolean(),
     nativeCredential:z.object({userId:z.string().uuid(),sessionId:z.string().uuid(),authVersion:z.number().int().nonnegative()}).strict().optional(),
+    recordDestination: ConversationDestinationSourceSchema.optional(),
   }).strict(),
 ])
 export type AuthoritySource = z.infer<typeof AuthoritySourceSchema>

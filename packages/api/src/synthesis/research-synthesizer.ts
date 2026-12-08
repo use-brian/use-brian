@@ -24,6 +24,7 @@ import type { CrmStore } from '@use-brian/core/crm/types.js'
 import { createDocTools, type DocPageStore } from '@use-brian/core/doc/tools.js'
 import { createMemoryTools } from '@use-brian/core/memory/tools.js'
 import type { MemoryStore } from '@use-brian/core/memory/types.js'
+import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import { loadBuiltinSkills } from '@use-brian/core/skills/loader.js'
 import { createTaskTools } from '@use-brian/core/tasks/tools.js'
 import type { TaskStore } from '@use-brian/core/tasks/types.js'
@@ -41,13 +42,15 @@ import { createRecordPageProjector } from './synthesize.js'
 import type { SynthesisLlmRuntime } from './synthesize.js'
 import type { BlueprintRecordStore } from '../db/blueprint-records-store.js'
 import type { PageTemplateStore } from '../db/page-templates-store.js'
+import { SynthesisPageAudienceError, type SynthesisPageStore } from '../db/doc-page-store.js'
+import { runWithAgentAccess } from '../db/agent-access-context.js'
 
 export type ResearchSynthesizerDeps = {
   provider: LLMProvider
   model: string
   resolveLlm: ((workspaceId: string) => Promise<SynthesisLlmRuntime | null>) | null
   savedViewStore: SavedViewStore
-  docPageStore: DocPageStore
+  docPageStore: SynthesisPageStore
   crmStore: CrmStore
   taskStore: TaskStore
   /** Enables the `saveMemory` brain-write tool (capture: ['memory']). Optional so partial deploys degrade to CRM + task tools. */
@@ -86,6 +89,7 @@ export type ResearchSynthesisArgs = {
   projectIds?: string[]
   compartmentGrant?: string[] | null
   projectGrant?: string[] | null
+  invocation?: SessionContextAuthority
   /** Stable correlation handle for the synthetic loop context (the workflow/step key). */
   sourceRef?: string
 }
@@ -93,7 +97,7 @@ export type ResearchSynthesisArgs = {
 /** The callback the callee executor's research path invokes after the gather. */
 export type ResearchSynthesizeFn = (
   args: ResearchSynthesisArgs,
-) => Promise<{ pageId: string | null } | null>
+) => Promise<{ pageId: string | null; recordId?: string | null } | null>
 
 /** Episode sensitivity is 4-value (`private` exists); the actor clearance ladder is 3-value. */
 function clearanceOf(sensitivity: string): Sensitivity {
@@ -111,7 +115,7 @@ function titleFor(slug: string, name?: string): string {
  * to nothing (logged, non-fatal — the executor falls back to free-form authoring).
  */
 export function createResearchSynthesizer(deps: ResearchSynthesizerDeps): ResearchSynthesizeFn {
-  return async (args: ResearchSynthesisArgs): Promise<{ pageId: string | null } | null> => {
+  return async (args: ResearchSynthesisArgs) => {
     const sensitivity = args.sensitivity ?? 'internal'
 
     // 1. Resolve the blueprint body: built-in first, else workspace-authored,
@@ -139,7 +143,7 @@ export function createResearchSynthesizer(deps: ResearchSynthesizerDeps): Resear
     }
     if (!blueprint && deps.pageTemplateStore) {
       const tmpl = await deps.pageTemplateStore.getById(args.userId, args.blueprintSlug)
-      if (tmpl?.extraction) {
+      if (tmpl?.extraction && (!args.invocation || tmpl.workspaceId === args.workspaceId)) {
         blueprint = {
           kind: 'document',
           slug: tmpl.id,
@@ -156,19 +160,41 @@ export function createResearchSynthesizer(deps: ResearchSynthesizerDeps): Resear
 
     // 2. The SOURCE is the gathered findings, handed back by the source tool.
     const sourceTool = createFindingsSourceTool({ findings: args.findings })
+    const invocation = args.invocation
+    let pageWritten = false
+    const docPageStore: DocPageStore = !invocation ? deps.docPageStore : {
+      getVersionedPage: (...input) => runWithAgentAccess(invocation.execution.security.access,
+        () => deps.docPageStore.getVersionedPage(...input)),
+      async applyPatch(patch) {
+        if (patch.pageId !== args.pageId || !deps.docPageStore.applySynthesisPatch) throw new SynthesisPageAudienceError()
+        const applied = await deps.docPageStore.applySynthesisPatch(patch, invocation)
+        if (applied) pageWritten = true
+        return applied
+      },
+    }
 
     // 3. Doc-write tools, pinned to the anchored page at build time. `renderPage`
     //    is excluded — it mints a NEW draft, orphaning the anchored page.
     const buildDocTools = (anchorPageId: string): Map<string, Tool> => {
       const docToolset = createDocTools({
         savedViewStore: deps.savedViewStore,
-        docPageStore: deps.docPageStore,
+        docPageStore,
         taskStore: deps.taskStore,
         crmStore: deps.crmStore,
         workflowRunStore: deps.workflowRunStore,
         workspaceDirectory: deps.workspaceDirectory,
         anchorPageId,
       })
+      if (invocation) {
+        const patch = docToolset.patchPage
+        const bodyPatch: Tool = { ...patch, execute(input, context) {
+          const { ops } = input as { ops: ReadonlyArray<{ op: string }> }
+          if (ops.some(({ op }) => op === 'setTitle' || op === 'setIcon')) return Promise.resolve({ isError: true,
+            data: 'This research fill can edit Page blocks only. The Page has not been changed.' })
+          return patch.execute(input, context)
+        } }
+        return new Map([['getCurrentPage', docToolset.getCurrentPage], ['patchPage', bodyPatch]])
+      }
       return new Map<string, Tool>(
         Object.entries(docToolset).filter(([name]) => name !== 'renderPage'),
       )
@@ -197,7 +223,7 @@ export function createResearchSynthesizer(deps: ResearchSynthesizerDeps): Resear
     //    anchorKey is a stable per-(workflow page) handle for the engine's
     //    find-or-create guard; with an explicit pageId it is the converge key only.
     const runtime = deps.resolveLlm ? await deps.resolveLlm(args.workspaceId) : null
-    return synthesizeFromSource(
+    const result = await synthesizeFromSource(
       {
         kind: 'research',
         sourceId: args.sourceRef ?? args.pageId,
@@ -227,16 +253,19 @@ export function createResearchSynthesizer(deps: ResearchSynthesizerDeps): Resear
         providerKeySource: runtime?.providerKeySource ?? 'platform',
         inputTokenLimit: runtime?.inputTokenLimit,
         maxTokens: runtime?.maxTokens,
+        invocation: args.invocation,
         sourceTool,
         buildDocTools,
         brainWriteTools,
         savedViewStore: deps.savedViewStore,
         blueprintRecordStore: deps.blueprintRecordStore,
-        projectRecordPage: createRecordPageProjector(deps.docPageStore),
+        projectRecordPage: createRecordPageProjector(docPageStore),
         usageStore: deps.usageStore,
         computeCostUsd: deps.computeCostUsd,
       },
     )
+    if (invocation && !result.recordId && !pageWritten) throw new SynthesisPageAudienceError()
+    return result
   }
 }
 

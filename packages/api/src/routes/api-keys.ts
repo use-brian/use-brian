@@ -1,3 +1,4 @@
+import { keyConsentSummary } from '../workspace-mcp/consent.js'
 import type { WorkspaceMcpProfile } from '../workspace-mcp/profile.js'
 import { withExternalKeyActor } from '../db/external-key-admission.js'
 /**
@@ -5,6 +6,7 @@ import { withExternalKeyActor } from '../db/external-key-admission.js'
  * [COMP:api/integrations-api-keys]
  */
 import { Router } from 'express'
+import { requireAssistantMember } from './route-helpers.js'
 import { z } from 'zod'
 import type { ApiKeyStore } from '../db/api-key-store.js'
 
@@ -24,6 +26,11 @@ const createSchema = z.object({
 
 export function apiKeyRoutes(store: ApiKeyStore, workspaceProfile?: WorkspaceMcpProfile): Router {
   const router = Router({ mergeParams: true })
+  router.use<AssistantParams>(async (req, res, next) => {
+    if (!req.userId) { res.status(401).json({ error: 'Missing or invalid Authorization header' }); return }
+    if (await requireAssistantMember(req.userId, req.params.assistantId, res)) next()
+  })
+
 
   router.post<AssistantParams>('/', async (req, res) => {
     const userId = req.userId
@@ -81,7 +88,7 @@ export function apiKeyRoutes(store: ApiKeyStore, workspaceProfile?: WorkspaceMcp
       }))
       res.json({
         id: created.id,
-        workspaceMcpConsent: created.workspaceMcpConsent,
+        workspaceMcpConsent: keyConsentSummary(created.workspaceMcpConsent),
         name: created.name,
         key: created.plaintext,
         prefix: created.prefix,
@@ -113,7 +120,8 @@ export function apiKeyRoutes(store: ApiKeyStore, workspaceProfile?: WorkspaceMcp
     const userId = req.userId
     if (!userId) { res.status(401).json({ error: 'Missing or invalid Authorization header' }); return }
     try {
-      res.json({ keys: await store.listForUser(userId, req.params.assistantId) })
+      const keys = await store.listForUser(userId, req.params.assistantId)
+      res.json({ keys: keys.map(key => ({ ...key, workspaceMcpConsent: keyConsentSummary(key.workspaceMcpConsent) })) })
     } catch (err) {
       console.error('[api-keys] list failed:', err)
       res.status(500).json({ error: 'Failed to list API keys' })

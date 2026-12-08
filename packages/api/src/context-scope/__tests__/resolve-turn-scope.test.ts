@@ -5,6 +5,7 @@ import { resolveExecutionContextSystem } from '../execution-context.js'
 import {
   ContextNotAvailableError,
   formatActiveWorkspaceContext,
+  nativeTranscriptWriteScope,
   resolveTurnScopeSystem,
   resolveLiveAccessCeilingSystem,
   sessionMessageInputScope,
@@ -190,6 +191,38 @@ describe('[COMP:api/context-scope-resolver] resolveTurnScopeSystem', () => {
     expect(resolved.writeProjectIds).toEqual([PROJECT_ID])
     expect(formatActiveWorkspaceContext(resolved)).toContain('Team: Sales')
     expect(formatActiveWorkspaceContext(resolved)).toContain('Project: Atlas')
+  })
+
+  it('keeps hard Project and source restrictions when projecting a room transcript', async () => {
+    const scope = await resolveTurnScopeSystem({
+      userId: 'user-1', assistant, session: { contextProjectId: PROJECT_ID },
+    }, {
+      store: store(),
+      resolveReadCeilings: vi.fn().mockResolvedValue({ clearance: 'internal', compartments: null, mutationCompartments: null }),
+    })
+    const label = `project:${PROJECT_ID}`
+    const room = { visibility: 'workspace', channelType: 'web', appOrigin: 'chat', anchorKind: 'none',
+      contextProjectId: PROJECT_ID, contextCompartments: [] }
+    const focus = nativeTranscriptWriteScope(scope, room)
+    expect(focus.writeProjectIds).toEqual([])
+    expect(focus.activeProjectId).toBe(PROJECT_ID)
+    expect(scope.writeProjectIds).toEqual([PROJECT_ID])
+    expect(nativeTranscriptWriteScope(scope, { ...room, contextCompartments: [label] })).toBe(scope)
+    const converted = { ...scope, writeCompartments: [label] }
+    expect(nativeTranscriptWriteScope(converted, room)).toBe(converted)
+    const oversight = { ...scope, access: { ...scope.access, departmentRead: {
+      workspaceId: 'workspace-1', userId: 'user-1', assistantId: assistant.id, base: 'internal' as const,
+      departments: {}, contextDepartment: null, binding: null, cap: null, projects: { [PROJECT_ID]: 'oversight' as const },
+    } } }
+    expect(nativeTranscriptWriteScope(oversight, room)).toBe(oversight)
+
+    const envelope = sessionMessageInputScope({ scope: focus, workspaceId: 'workspace-1', userId: 'user-1', sharedAudience: true })
+    const accumulator = new ContextScopeAccumulator()
+    accumulator.noteSource({ workspaceId: 'workspace-1', resourceKind: 'memory', resourceId: 'source', version: '1',
+      userId: null, assistantId: null, sensitivity: 'internal', compartments: [label], projectIds: [PROJECT_ID] })
+    expect(turnOutputWrite({ producer: 'turn:web', accumulator, envelope })).toMatchObject({
+      derivationTarget: { compartments: expect.arrayContaining([label]), projectIds: [PROJECT_ID] },
+    })
   })
 
   it('bounds nested primary resolution before connector exposure or prompt construction',async()=>{

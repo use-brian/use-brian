@@ -77,7 +77,7 @@ const scope = {access:{...access, assistantId:assistant.id, assistantKind:'prima
   effectiveCompartments:[], effectiveProjectIds:[], writeCompartments:[], writeProjectIds:[],
   activeGroupId:null, activeProjectId:null, activeTeam:null, activeProject:null}
 function params(overrides: Partial<ResumeReplayParams> = {}): ResumeReplayParams {
-  return {sessionId:session.id, approvalId:'approved-invocation', suspendedToolName:'fixtureSend',
+  return {sessionId:session.id, approvalId:'approved-invocation', approvalActorUserId:session.userId, suspendedToolName:'fixtureSend',
     suspendedToolInput:{value:'fictional payload'}, loopStepIndex:2, startingAccessCeiling:access,
     approvalStatus:'approved', rejectReason:null, answerText:null, approvalKind:'tool_invocation', ...overrides}
 }

@@ -5,6 +5,8 @@ import { z } from 'zod'
 import { createToolExecutor, renderToolResultData } from '../tool-executor.js'
 import { createLoopDetector } from '../loop-detector.js'
 import { buildTool, TOOL_DISPATCH_REFUSED, type Tool, type ToolContext } from '../../tools/types.js'
+import { createExecutionContext } from '../../security/execution-context.js'
+import { ContextScopeAccumulator } from '../../security/context-scope.js'
 import { EvidenceAccumulator } from '../../security/evidence.js'
 import type { ContentBlock } from '../../providers/types.js'
 import type { ConfirmationResolver, ToolConfirmationRequest } from '../../mcp/types.js'
@@ -48,6 +50,105 @@ async function drainResults(executor: ReturnType<typeof createToolExecutor>): Pr
 }
 
 describe('[COMP:engine/tool-executor] basic execution', () => {
+  it('blocks explicit scope before confirmation and withholds dynamic data before completion observers', async () => {
+    const destination = { clearance: 'internal' as const, compartments: [], projectIds: [] }
+    const scopeAccumulator = new ContextScopeAccumulator()
+    const executionContext = createExecutionContext({
+      identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: ctx.userId } },
+      ownership: { kind: 'workspace', workspaceId: 'w1' },
+      access: { userId: ctx.userId, workspaceId: 'w1', assistantId: ctx.assistantId, assistantKind: 'standard',
+        ...destination, mutationCompartments: [], visibilityAssistantIds: [ctx.assistantId] },
+      writeDefaults: { compartments: [], projectIds: [] }, destination, lifecycle: { ...ctx },
+      authority: { assertCurrent: async () => {}, execute: run => run() },
+    })
+    const execute = vi.fn(async () => ({ data: 'restricted value', meta: { label: 'restricted metadata' },
+      images: [{ mimeType: 'image/png', data: 'restricted image' }], scopeEvidence: { sensitivity: 'confidential' as const } }))
+    const resolveConfirmation = vi.fn(async () => false)
+    const tool = { ...makeTool({ name: 'lookup', isReadOnly: true, fn: execute }), resolveConfirmation }
+    const onToolEnd = vi.fn()
+    const executor = createToolExecutor({ tools: new Map([[tool.name, tool]]), onToolEnd,
+      context: { ...ctx, executionContext, scopeAccumulator }, loopDetector: createLoopDetector() })
+    executor.addTool('first', tool.name, { sensitivity: 'confidential' })
+    const refused = await drainResults(executor)
+    expect(refused).toEqual([expect.objectContaining({ isError: true, content: expect.stringContaining('did not run') })])
+    expect(resolveConfirmation).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+    executor.addTool('second', tool.name, {})
+    const withheld = await drainResults(executor)
+    expect(withheld).toEqual([expect.objectContaining({ isError: true, content: expect.stringContaining('cannot receive') })])
+    expect(JSON.stringify([withheld, onToolEnd.mock.calls, scopeAccumulator.evidence])).not.toContain('restricted')
+    expect(scopeAccumulator.sensitivity).toBe('public')
+  })
+
+  it.each([
+    ['sensitivity_exceeds_clearance', { sensitivity: 'confidential' }],
+    ['compartment_not_granted', { compartments: ['team:restricted'] }],
+    ['project_not_granted', { projectIds: ['restricted'] }],
+  ])('rejects %s before resolving confirmation', async (code, input) => {
+    const execute = vi.fn(async () => ({ data: 'unexpected execution' }))
+    const resolveConfirmation = vi.fn(async () => true)
+    const tool = { ...makeTool({ name: 'write', fn: execute }), resolveConfirmation }
+    const executor = createToolExecutor({
+      tools: new Map([[tool.name, tool]]),
+      context: { ...ctx, assistantClearance: 'internal', assistantCompartments: [], assistantProjectIds: [] },
+      loopDetector: createLoopDetector(),
+    })
+    executor.addTool('request', tool.name, input)
+    expect(await drainResults(executor)).toEqual([
+      expect.objectContaining({ isError: true, content: expect.stringContaining(code) }),
+    ])
+    expect(resolveConfirmation).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
+  it('checks independent actor Department tiers before confirmation and result delivery', async () => {
+    const access = {
+      userId: ctx.userId, workspaceId: 'w1', assistantId: ctx.assistantId, assistantKind: 'standard' as const,
+      clearance: 'public' as const, compartments: null, projectIds: [], mutationCompartments: [],
+      visibilityAssistantIds: [ctx.assistantId],
+      departmentRead: {
+        userId: ctx.userId, workspaceId: 'w1', assistantId: ctx.assistantId, base: 'public' as const,
+        departments: { design: 'internal' as const, support: 'public' as const },
+        contextDepartment: null, binding: null, cap: null,
+      },
+    }
+    const destination = { clearance: 'confidential' as const, compartments: null, projectIds: null }
+    const executionContext = createExecutionContext({
+      identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: ctx.userId } },
+      ownership: { kind: 'workspace', workspaceId: access.workspaceId }, access,
+      writeDefaults: { compartments: [], projectIds: [] }, destination, lifecycle: { ...ctx },
+      authority: { assertCurrent: async () => {}, execute: run => run() },
+    })
+    const execute = vi.fn(async (input: Record<string, unknown>) => input.compartments
+      ? { data: 'allowed source', scopeEvidence: { sensitivity: 'internal' as const, compartments: ['team:design'] } }
+      : { data: 'restricted body', meta: { label: 'restricted metadata' },
+          images: [{ mimeType: 'image/png', data: 'restricted image' }],
+          scopeEvidence: { sensitivity: 'internal' as const, compartments: ['team:support'] } })
+    const resolveConfirmation = vi.fn(async () => false)
+    const onToolEnd = vi.fn()
+    const tool = { ...makeTool({ name: 'lookup', isReadOnly: true, fn: execute }), resolveConfirmation }
+    const scopeAccumulator = new ContextScopeAccumulator({ sensitivity: 'public', compartments: ['team:support'] })
+    const executor = createToolExecutor({
+      tools: new Map([[tool.name, tool]]), onToolEnd, loopDetector: createLoopDetector(),
+      context: { ...ctx, executionContext, scopeAccumulator },
+    })
+    executor.addTool('denied', tool.name, { sensitivity: 'internal', compartments: ['team:support'] })
+    expect(await drainResults(executor)).toEqual([
+      expect.objectContaining({ isError: true, content: expect.stringContaining('did not run') }),
+    ])
+    expect(resolveConfirmation).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+
+    executor.addTool('allowed', tool.name, { sensitivity: 'internal', compartments: ['team:design'] })
+    expect(await drainResults(executor)).toEqual([expect.objectContaining({ content: 'allowed source' })])
+    executor.addTool('dynamic', tool.name, {})
+    expect(await drainResults(executor)).toEqual([
+      expect.objectContaining({ isError: true, content: expect.stringContaining('cannot receive') }),
+    ])
+    expect(JSON.stringify(onToolEnd.mock.calls)).not.toContain('restricted')
+    expect(execute).toHaveBeenCalledTimes(2)
+  })
+
   it.each(['result', 'refusal'] as const)('collects a %s settling during a yielded side event', async outcome => {
     let release!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })

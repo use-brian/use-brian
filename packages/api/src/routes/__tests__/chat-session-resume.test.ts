@@ -198,6 +198,7 @@ describe('[COMP:brain/session-resume-worker] runSessionResume', () => {
     expect(outcome).toEqual({ status: 'completed' })
     expect(capturedParams).toHaveLength(1)
     expect(capturedParams[0]).toEqual({
+      approvalActorUserId: 'user-1',
       sessionId: 'sess-1',
       approvalId: 'app-1',
       suspendedToolName: 'gmailSendMessage',

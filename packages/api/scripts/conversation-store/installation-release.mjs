@@ -53,6 +53,12 @@ import * as release8363 from './installation-authentication-8363.mjs'
 import * as release8366 from './installation-authentication-8366.mjs'
 import { privateTranscriptRecentWindowRelease, recentNativeDialogueRelease } from './installation-authentication-8368.mjs'
 import * as release8369 from './installation-authentication-8369.mjs'
+import * as release8378 from './installation-authentication-8378.mjs'
+import * as release8379 from './installation-authentication-8379.mjs'
+import * as release8380 from './installation-authentication-8380.mjs'
+import * as release8377 from './installation-authentication-8377.mjs'
+import * as release8376 from './installation-authentication-8376.mjs'
+import * as release8375 from './installation-authentication-8375.mjs'
 import * as release8372 from './installation-authentication-8372.mjs'
 import { inputContinuityRelease, recorderIdentityRelease } from './installation-authentication-8374.mjs'
 import * as release8371 from './installation-authentication-8371.mjs'
@@ -123,6 +129,12 @@ const profiles=new Map([
  [release8372.migration,release8372],
  [inputContinuityRelease.migration,inputContinuityRelease],
  [recorderIdentityRelease.migration,recorderIdentityRelease],
+ [release8375.migration,release8375],
+ [release8376.migration,release8376],
+ [release8377.migration,release8377],
+ [release8378.migration,release8378],
+ [release8379.migration,release8379],
+ [release8380.migration,release8380],
 ])
 export const hasInstallationRelease=head=>profiles.has(head)
 function profileForRelease(head){

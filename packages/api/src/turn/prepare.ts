@@ -43,12 +43,12 @@ export type TurnRunPreparationInput = TurnRunFrame & {
   /** An explicit loader also handles a rejected first-frame call on interactive web chat. */
   loadAvailableTools?: boolean
   /** Executable capabilities for the current actor and destination, independently of full history. */
-  loadToolRoster?: () => Promise<Pick<CapabilityDiscoveryRoster, 'tools' | 'activeCapabilities' | 'discoveryEvidence'> & {
-    currentCapabilities?: CapabilityDiscoveryRoster['currentCapabilities']; guidance?: string
+  loadToolRoster?: () => Promise<Pick<CapabilityDiscoveryRoster, 'tools' | 'activeCapabilities' | 'search' | 'catalogIncomplete'> & {
+    guidance?: string
   }>
   /** Earlier dialogue admitted for this exact conversation and original actor. */
   recentConversation?: () => Promise<readonly Message[]>
-  /** Metadata projection for an authorized channel. The full execution roster is admitted afresh. */
+  /** Metadata projection of the channel’s prepared execution roster. */
   capabilityDiscovery?: () => Promise<CapabilityDiscoveryRoster>
   /** A retained message can satisfy its own reference. Other context requires full discovery. */
   conversationReference?: 'message' | 'context'

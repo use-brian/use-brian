@@ -16,6 +16,7 @@ import {
   WORKSPACE_IDENTITY_REFRESH_EVENT,
   type WorkspaceIdentityRefreshDetail,
 } from "@/lib/workspace-identity-events";
+import { ORGANIZATION_CHANGED_EVENT } from "@/lib/api/workspace-access";
 import { updateWorkspacePickerPreferences } from "@/lib/api/workspaces";
 import type { HomeAppEntry } from "@use-brian/shared/home-apps";
 
@@ -29,6 +30,8 @@ export type WorkspaceContextValue = {
   /** Versioned public proxy URL for an uploaded workspace picture. */
   iconUrl?: string | null;
   role: "owner" | "admin" | "member";
+  /** False while a changed membership is awaiting confirmation. */
+  membershipConfirmed?: boolean;
   /**
    * The requesting member's own data clearance (migration 153). The doc
    * page-header clearance pill bounds its picker to this — a member can't set
@@ -140,6 +143,16 @@ export function WorkspaceContextProvider(props: {
   const [iconChanged, setIconChanged] =
     useState<WorkspaceIconChangedDetail | null>(null);
 
+  const { workspaceId, me, role, clearance } = props.value;
+  const apiUrl = props.apiUrl ?? API_URL;
+  const membershipKey = JSON.stringify([apiUrl, workspaceId, me.id, role, clearance]);
+  const [membership, setMembership] = useState<{
+    key: string;
+    confirmed: boolean;
+    role: WorkspaceContextValue["role"];
+    clearance: WorkspaceContextValue["clearance"];
+  } | null>(null);
+
   // Any real workspace open counts as recent, including a direct/deep link
   // that never passed through picker chrome. This is a non-critical navigation
   // preference write and never blocks the workspace shell.
@@ -183,33 +196,58 @@ export function WorkspaceContextProvider(props: {
   }, []);
 
   // Cross-tab/device/team repair. `workspace_config` is a signal, not pushed
-  // data, so re-read the active identity projection through the authenticated
+  // data, so re-read identity and membership through the authenticated
   // detail route. The initiating tab also applies the direct events above and
   // does not wait for this round-trip.
   useEffect(() => {
-    let disposed = false;
+    let revision = 0;
+    setMembership(null);
     async function onIdentityRefresh(e: Event) {
       const detail = (e as CustomEvent<WorkspaceIdentityRefreshDetail>).detail;
-      if (detail?.workspaceId !== props.value.workspaceId) return;
+      if (detail?.workspaceId !== workspaceId) return;
+      const current = ++revision;
+      function invalidateMembership() {
+        setMembership(previous => ({
+          key: membershipKey, confirmed: false,
+          role: previous?.key === membershipKey ? previous.role : role,
+          clearance: previous?.key === membershipKey ? previous.clearance : clearance,
+        }));
+      }
+      if (!detail.catchUp) invalidateMembership();
       try {
         const res = await authFetch(
-          `${API_URL}/api/workspaces/${encodeURIComponent(props.value.workspaceId)}`,
+          `${apiUrl}/api/workspaces/${encodeURIComponent(workspaceId)}`,
         );
-        if (!res.ok || disposed) return;
+        if (current !== revision) return;
+        if (!res.ok) {
+          if ([401, 403, 404].includes(res.status)) invalidateMembership();
+          return;
+        }
         const next = (await res.json()) as {
           name?: string;
           iconSeed?: number | null;
           iconUrl?: string | null;
+          me?: { id?: string };
+          id?: string;
+          role?: WorkspaceContextValue["role"];
+          clearance?: WorkspaceContextValue["clearance"];
         };
-        if (disposed) return;
+        if (current !== revision) return;
+        if (next.id !== workspaceId || next.me?.id !== me.id
+            || !(next.role === "owner" || next.role === "admin" || next.role === "member")
+            || !(next.clearance === "public" || next.clearance === "internal" || next.clearance === "confidential")) {
+          invalidateMembership();
+          return;
+        }
+        setMembership({ key: membershipKey, confirmed: true, role: next.role, clearance: next.clearance });
         if (typeof next.name === "string" && next.name) {
           emitWorkspaceRenamed({
-            workspaceId: props.value.workspaceId,
+            workspaceId,
             name: next.name,
           });
         }
         emitWorkspaceIconChanged({
-          workspaceId: props.value.workspaceId,
+          workspaceId,
           iconSeed: next.iconSeed ?? null,
           iconUrl: next.iconUrl ?? null,
         });
@@ -221,22 +259,26 @@ export function WorkspaceContextProvider(props: {
       WORKSPACE_IDENTITY_REFRESH_EVENT,
       onIdentityRefresh,
     );
+    window.addEventListener(ORGANIZATION_CHANGED_EVENT, onIdentityRefresh);
     return () => {
-      disposed = true;
+      revision++;
+      window.removeEventListener(ORGANIZATION_CHANGED_EVENT, onIdentityRefresh);
       window.removeEventListener(
         WORKSPACE_IDENTITY_REFRESH_EVENT,
         onIdentityRefresh,
       );
     };
-  }, [props.value.workspaceId]);
+  }, [apiUrl, workspaceId, me.id, role, clearance, membershipKey]);
 
   const value = useMemo<WorkspaceContextValue>(
     () =>
       applyWorkspaceIcon(
-        applyWorkspaceRename(props.value, renamed),
+        applyWorkspaceRename(membership?.key === membershipKey
+          ? { ...props.value, role: membership.role, clearance: membership.clearance, membershipConfirmed: membership.confirmed }
+          : props.value, renamed),
         iconChanged,
       ),
-    [props.value, renamed, iconChanged],
+    [props.value, membership, membershipKey, renamed, iconChanged],
   );
 
   return (

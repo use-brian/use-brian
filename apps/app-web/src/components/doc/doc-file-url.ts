@@ -28,7 +28,8 @@ async function readMedia(url: string) {
     const validForMs = header === null ? NaN : Number(header);
     if (!Number.isFinite(validForMs) || validForMs <= 0) throw new Error('media_lifetime_missing_or_expired');
     const blob = await res.blob();
-    return { blob, ...protectProjection({ validForMs }, started) };
+    const digest = /^"sha256-([a-f0-9]{64})"$/.exec(res.headers.get('ETag') ?? '')?.[1];
+    return { blob, digest, ...protectProjection({ validForMs }, started) };
   } catch (error) {
     throw error instanceof SurfaceCacheEvictionError ? error : new SurfaceCacheEvictionError(error);
   }
@@ -39,18 +40,19 @@ export async function fetchDocFileBlob(workspaceId: string, fileId: string): Pro
   return (await readMedia(docMediaUrl(workspaceId, fileId))).blob;
 }
 
-export type DocMediaProjection = ProtectedProjection<{ url: string; mimeType: string; validForMs: number }>;
+export type DocMediaProjection = ProtectedProjection<{ url: string; mimeType: string; validForMs: number; digest?: string }>;
 
 /** Create a cache-owned URL only after the whole byte read is admitted. */
-export async function fetchDocMediaProjection(workspaceId: string, fileId: string): Promise<DocMediaProjection> {
-  const { blob, ...projection } = await readMedia(docMediaUrl(workspaceId, fileId));
+export async function fetchDocMediaProjection(workspaceId: string, fileId: string, representation: CachedMediaRepresentation = 'original'): Promise<DocMediaProjection> {
+  const { blob, ...projection } = await readMedia(docMediaUrl(workspaceId, fileId, representation));
   return { ...projection, mimeType: blob.type, url: URL.createObjectURL(blob) };
 }
 
 export type CachedMediaRepresentation = 'original' | 'pdf';
 
-function docMediaUrl(workspaceId:string,fileId:string):string {
-  return `${API_URL}/api/doc-files/${encodeURIComponent(workspaceId)}/${encodeURIComponent(fileId)}?redirect=0`;
+function docMediaUrl(workspaceId:string,fileId:string,representation:CachedMediaRepresentation='original'):string {
+  const query = representation === 'pdf' ? 'as=pdf' : 'redirect=0';
+  return `${API_URL}/api/doc-files/${encodeURIComponent(workspaceId)}/${encodeURIComponent(fileId)}?${query}`;
 }
 
 /** Temporary rows use authenticated bytes, never a signed capability. */

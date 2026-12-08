@@ -1,3 +1,4 @@
+import { readAssistantDirectory } from "@/lib/api/studio";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { currentOfflineWriteAuthority, sameOfflineWriteAuthority, pinOfflineWriteSession,
   offlineWriteUnavailable, type OfflineWriteAuthority, type PinnedOfflineSession } from "@/lib/offline/application-write-authority";
@@ -909,7 +910,11 @@ export async function revokeGrant(viewId: string, grantId: string): Promise<void
 // ── Phase 3: member/group grants ──────────────────────────────────────
 
 export type GrantRole = "view" | "comment" | "edit" | "full";
-export type IdentityGrant = PageGrant & { principalRef: string | null; principalLabel: string | null };
+export type IdentityGrant = PageGrant & {
+  principalRef: string | null;
+  principalLabel: string | null;
+  principalAvatarUrl: string | null;
+};
 export type ShareMember = { userId: string; name: string | null; email: string | null; avatarUrl: string | null };
 export type WorkspaceGroup = { id: string; workspaceId: string; name: string; memberCount: number; createdAt: string };
 
@@ -1653,21 +1658,38 @@ export async function renderBinding(
   return (await res.json()) as ViewPayload;
 }
 
+export type ChatRosterContext = { audience?: "workspace"; contextGroupId?: string | null; contextProjectId?: string | null };
+
 export async function listWorkspaceAssistants(
   workspaceId: string,
+  purpose?: "chat",
+  context: ChatRosterContext = {},
 ): Promise<WorkspaceAssistantSummary[]> {
   // The assistants list lives at top-level `/api/assistants?workspaceId=`
   // — there's no `/api/workspaces/:id/assistants` GET. The workspace
   // POST under /api/workspaces is for kind='standard' assistants only;
   // app-kind assistants (distribution) flow through /api/assistants POST.
+  const query = new URLSearchParams({ workspaceId });
+  if (purpose) {
+    query.set("purpose", purpose);
+    if (context.audience) query.set("audience", context.audience);
+    if (context.contextGroupId) query.set("contextGroupId", context.contextGroupId);
+    if (context.contextProjectId) query.set("contextProjectId", context.contextProjectId);
+  }
   const res = await authFetch(
-    `${API_URL}/api/assistants?workspaceId=${encodeURIComponent(workspaceId)}`,
+    `${API_URL}/api/assistants?${query}`,
     { method: "GET", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(15_000) },
   );
   if (!res.ok) {
     throw Object.assign(new Error(`Failed to list workspace assistants: ${res.status}`), { status: res.status });
   }
-  const data = (await res.json()) as { assistants?: WorkspaceAssistantSummary[] };
+  const data = (await res.json()) as { assistants?: WorkspaceAssistantSummary[]; purpose?: string; eligibility?: string; workspaceId?: string; audience?: string; contextGroupId?: string | null; contextProjectId?: string | null };
+  if (!purpose) return readAssistantDirectory(data);
+  if (data?.purpose !== purpose || data.eligibility !== "creation" || data.workspaceId !== workspaceId ||
+      data.audience !== (context.audience ?? "personal") || data.contextGroupId !== (context.contextGroupId ?? null) ||
+      data.contextProjectId !== (context.contextProjectId ?? null) || !Array.isArray(data.assistants)) {
+    throw new Error("Chat assistant roster unavailable");
+  }
   return data.assistants ?? [];
 }
 

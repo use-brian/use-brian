@@ -50,6 +50,15 @@ describe('[COMP:channels/store] AgentMail handler access', () => {
     expect(sql).toContain('ci.connector_instance_id IS NOT NULL')
     expect(params).toEqual(['workspace-1', 'assistant-1'])
   })
+
+  it('limits an operation to the selected connector instance under the same default route', async () => {
+    mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never)
+    const ids = await listAgentmailConnectorInstanceIdsForAssistantSystem('workspace-1', 'assistant-1', 'inbox-2')
+    expect(ids).toEqual([])
+    const [sql, params] = mockQuery.mock.calls[0] as [string, unknown[]]
+    expect(sql).toContain('ci.connector_instance_id = $3')
+    expect(params).toEqual(['workspace-1', 'assistant-1', 'inbox-2'])
+  })
 })
 
 function routing(

@@ -14,6 +14,7 @@
  */
 
 import { Router } from 'express'
+import { requireAssistantMember } from './route-helpers.js'
 import type { LinkedAccountStore } from '../db/linked-accounts.js'
 import type { LinkCodeStore } from '../db/link-codes.js'
 
@@ -37,6 +38,7 @@ export function slackLinkingRoutes(options: SlackLinkingRouteOptions): Router {
     const { assistantId } = req.params
 
     try {
+      if (!await requireAssistantMember(userId, assistantId, res)) return
       const code = await linkCodeStore.create({ userId, assistantId })
       res.json({ code: code.code, expiresAt: code.expiresAt })
     } catch (err) {
@@ -54,7 +56,9 @@ export function slackLinkingRoutes(options: SlackLinkingRouteOptions): Router {
     const { assistantId } = req.params
 
     try {
-      const linked = await linkedAccountStore.findByAssistant(assistantId, 'slack')
+      if (!await requireAssistantMember(userId, assistantId, res)) return
+      const links = await linkedAccountStore.listForUser(userId)
+      const linked = links.find(link => link.assistantId === assistantId && link.provider === 'slack')
       if (linked) {
         res.json({ status: 'linked', linkedAccount: linked })
         return

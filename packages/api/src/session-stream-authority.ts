@@ -8,7 +8,7 @@ export function createSessionStreamAuthority(authorize: () => Promise<boolean>, 
   const end = (reason: 'denied' | 'unavailable') => { if (!disposed) { dispose(); close(reason) } }
   return {
     dispose,
-    run(send: () => void) {
+    run<T = undefined>(send: (value?: T) => void, project?: () => Promise<T>) {
       if (disposed) return
       if (++pending > 64) { end('unavailable'); return }
       tail = tail.then(async () => {
@@ -17,12 +17,12 @@ export function createSessionStreamAuthority(authorize: () => Promise<boolean>, 
         deadline.unref?.()
         try {
           const allowed = await authorize()
-          clearTimeout(deadline)
           if (disposed) return
           if (!allowed) { end('denied'); return }
-          send()
+          const value = project ? await project() : undefined
+          if (!disposed) send(value)
         } catch { end('unavailable') }
-        finally { pending-- }
+        finally { clearTimeout(deadline); pending-- }
       })
     },
   }

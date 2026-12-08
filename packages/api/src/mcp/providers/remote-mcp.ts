@@ -22,6 +22,7 @@
  * "Custom connector auth".
  */
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
+import { McpGovernedOperationError } from '@use-brian/core/mcp/errors.js'
 import { buildToolIndex, createMcpSearchTools, type RemoteSource } from '@use-brian/core/mcp/tool-search.js'
 import type { McpSettingsStore, McpServerConfig } from '@use-brian/agent-runtime/mcp/types.js'
 import { discoverMcpServer, callRemoteMcpTool } from '../client.js'
@@ -33,7 +34,8 @@ import {
   type DescriptorLifecycle, type DescriptorRecord, type DynamicSourceRef,
 } from '../descriptors.js'
 import type { ProviderModule } from './types.js'
-import type { ConnectorInstanceStore } from '../../db/connector-instance-store.js'
+import { connectorInstanceGovernanceId, type ConnectorInstanceStore } from '../../db/connector-instance-store.js'
+import type { AssistantConnectorStore } from '../../db/assistant-connector-store.js'
 
 /** One admitted custom MCP instance, after exposure and assistant enablement. */
 export type RemoteMcpInstance = {
@@ -77,6 +79,7 @@ export type RemoteMcpSessionPorts = {
   /** Policy store for granted sources (the acting user's L1/L2 store). */
   settingsStore: McpSettingsStore
   connectorInstanceStore?: ConnectorInstanceStore
+  assistantConnectorStore?: AssistantConnectorStore
   actorIdentity?: ActorIdentity
   authority: RemoteMcpAuthority
   /** Descriptor lifecycle the session records into and reads `fresh` records from. Defaults to the shared one. */
@@ -126,7 +129,7 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
     // The catalog may treat this source as protected (and so never read the
     // shared lifecycle for it); the record travels with the activation either way.
     records.push(record)
-    return { name, url, tools: record.tools.map((tool) => ({ name: tool.name, description: tool.description,
+    return { name, url, tools: record.tools.map((tool) => ({ name: tool.name, description: tool.description, readOnlyHint: tool.readOnlyHint,
       inputSchema: tool.inputSchema.kind === 'json-schema' ? tool.inputSchema.schema : { type: 'object' } })) }
   }
   function recordDiscovery(ref: DynamicSourceRef | null, server: McpServerConfig): void {
@@ -141,22 +144,31 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
 
   async function loadAuthHeaders(instanceId: string | null | undefined): Promise<Record<string, string>> {
     if (!instanceId || !connectorInstanceStore) return {}
-    try {
-      const creds = await connectorInstanceStore.getAuthCredentialsSystem(instanceId)
-      const headers = buildConnectorAuthHeaders(creds)
-      authority.pinAuth(instanceId, headers)
-      return headers
-    } catch (err) {
-      console.error('[mcp-inject] auth-header resolution failed:', err)
-      return {}
-    }
+    const creds = await connectorInstanceStore.getAuthCredentialsSystem(instanceId)
+    const headers = buildConnectorAuthHeaders(creds)
+    authority.pinAuth(instanceId, headers)
+    return headers
   }
 
-  async function invokeRemoteMcp(url: string, tool: string, input: Record<string, unknown>, headers?: Record<string, string>, instanceId?: string | null) {
+  async function invokeRemoteMcp(server: McpServerConfig, tool: string, input: Record<string, unknown>,
+    binding: { connectorUrl: string; instanceId?: string | null; connectorId: string; governanceId: string },
+    headers?: Record<string, string>) {
+    const { connectorUrl: url, instanceId, connectorId, governanceId } = binding
+    if (ports.assistantConnectorStore && !await ports.assistantConnectorStore.isEnabled(assistantId, governanceId, connectorId)) {
+      throw new Error('This connector is disabled for this assistant. The operation did not run.')
+    }
     await runtimeAuthority?.assertCurrent()
     await assertBindingsCurrent()
     const source = await sourceRuntime(instanceId, headers ?? {})
-    return source ? source.call(tool, input, headers) : callRemoteMcpTool(url, tool, input, headers)
+    if (!source) return callRemoteMcpTool(url, tool, input, headers)
+    const expected = server.tools.find(candidate => candidate.name === tool)
+    if (!expected) throw new Error('The requested connector operation was not prepared.')
+    try {
+      return await source.call(tool, input, headers, expected)
+    } catch (error) {
+      if (source.execution.security.destination) throw new McpGovernedOperationError(expected.readOnlyHint === true ? 'read' : 'action', error)
+      throw error
+    }
   }
 
   // Reserved-namespace identity headers, built once per turn (the actor is
@@ -176,39 +188,27 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
         }
       : null
   async function discover(active: RemoteMcpInstance[]): Promise<void> {
-    // Each discovered source owns its transport. Equal URLs do not share credentials.
-    const headersByConnector = new Map<RemoteMcpInstance, Record<string, string>>()
-
     const discoveredServers: Array<{
       server: McpServerConfig
       connectorUrl: string
       instanceId: string | null
+      connectorId: string
+      governanceId: string
       headers: Record<string, string>
       policy: NonNullable<RemoteSource['policy']>
     }> = []
 
-    // Resolve per-instance headers once, keeping the same selected identity on
-    // discovery and invocation even when different instances share an endpoint.
-    const resolvedHeaders = await Promise.all(active.map((c) => loadAuthHeaders(c.instanceId)))
-    active.forEach((c, i) => {
-      // Layer the connector's static preflight headers (config) over its auth
-      // headers (credentials) — preflight wins on a name clash, both validated
-      // and deduped in mergeValidatedHeaders. The merged set travels on
-      // discovery + every mcp_call; a runtime preToolUse hook can still override
-      // it per call. See docs/architecture/engine/tool-hooks.md.
-      let merged = mergeValidatedHeaders(resolvedHeaders[i], c.preflightHeaders)
-      if (actorHeaders && c.sendActorIdentity) {
-        merged = mergeHostConnectorIdentityHeaders(merged, actorHeaders)
-      }
-      if (mediaTokenHeader && c.sendMediaToken) {
-        merged = mergeHostConnectorIdentityHeaders(merged, mediaTokenHeader)
-      }
-      headersByConnector.set(c, { ...merged })
-    })
-
     const discoveries = await Promise.allSettled(
       active.map(async (connector) => {
-        const authHeaders = headersByConnector.get(connector) ?? {}
+        // Resolve this instance's credentials before using either its cached or live list.
+        const resolvedHeaders = await loadAuthHeaders(connector.instanceId)
+        let authHeaders = mergeValidatedHeaders(resolvedHeaders, connector.preflightHeaders) ?? {}
+        if (actorHeaders && connector.sendActorIdentity) {
+          authHeaders = mergeHostConnectorIdentityHeaders(authHeaders, actorHeaders)
+        }
+        if (mediaTokenHeader && connector.sendMediaToken) {
+          authHeaders = mergeHostConnectorIdentityHeaders(authHeaders, mediaTokenHeader)
+        }
 
         await runtimeAuthority?.assertCurrent()
         await assertBindingsCurrent()
@@ -224,6 +224,7 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
           return {
             server: cached,
             connectorUrl: connector.url,
+            connectorId: connector.connectorId, governanceId: connector.governanceId,
             instanceId: connector.instanceId,
             headers: authHeaders,
             policy: {
@@ -257,6 +258,7 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
         )
         return {
           server,
+          connectorId: connector.connectorId, governanceId: connector.governanceId,
           connectorUrl: connector.url,
           instanceId: connector.instanceId,
           headers: authHeaders,
@@ -289,14 +291,14 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
     // here for custom MCP only — built-ins stay direct so the workflow
     // executor's per-tool `requiresConfirmation` inspection still works.
     for (const id of discoveredServers.flatMap(source => source.instanceId ? [source.instanceId] : [])) remoteInstanceIds.add(id)
-    remoteSources.push(...discoveredServers.map(({ server, connectorUrl, instanceId, headers, policy }) => ({
+    remoteSources.push(...discoveredServers.map(binding => ({
       kind: 'remote' as const,
-      server,
-      serverUrl: connectorUrl,
-      ...(instanceId ? { sourceId: `connector:${instanceId}` } : {}),
+      server: binding.server,
+      serverUrl: binding.connectorUrl,
+      ...(binding.instanceId ? { sourceId: `connector:${binding.instanceId}` } : {}),
       callMcpTool: (_url: string, toolName: string, input: Record<string, unknown>, overrides?: Record<string, string>) =>
-        invokeRemoteMcp(connectorUrl, toolName, input, mergeValidatedHeaders(headers, overrides), instanceId),
-      policy,
+        invokeRemoteMcp(binding.server, toolName, input, binding, mergeValidatedHeaders(binding.headers, overrides)),
+      policy: binding.policy,
     })))
   }
 
@@ -343,13 +345,16 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
         await assertBindingsCurrent()
         recordDiscovery(ref, server)
       }
+      const connectorId = grantConnectorId ?? name
+      const binding = { connectorUrl: url, instanceId, connectorId,
+        governanceId: instanceId ? connectorInstanceGovernanceId(connectorId, instanceId) : connectorId }
       remoteSources.push({
         kind: 'remote',
         server,
         serverUrl: url,
         ...(instanceId ? { sourceId: `connector:${instanceId}` } : {}),
         callMcpTool: (_url: string, toolName: string, input: Record<string, unknown>, overrides?: Record<string, string>) =>
-          invokeRemoteMcp(url, toolName, input, mergeValidatedHeaders(authHeaders, overrides), instanceId),
+          invokeRemoteMcp(server, toolName, input, binding, mergeValidatedHeaders(authHeaders, overrides)),
         policy: {
           settingsStore,
           userId: cacheUserId,
@@ -387,6 +392,7 @@ export const remoteMcpProvider: ProviderModule<RemoteMcpInstances> = {
       assistantId: ctx.assistantId,
       settingsStore: ctx.stores.settingsStore,
       connectorInstanceStore: ctx.stores.connectorInstanceStore,
+      assistantConnectorStore: ctx.stores.assistantConnectorStore,
       actorIdentity: ctx.hosted.actorIdentity,
       authority,
       descriptorLifecycle,

@@ -116,8 +116,7 @@ export function FilePreviewBody({
   const hasLocal = !!dataUrl && (isImage || isPdf);
   const remoteId = hasLocal ? null : fileId;
   // Cache uploads render through `/api/files/:id/preview(-pdf)`; stored files
-  // through the durable route (originals only: there is no durable PDF
-  // projection for Office files, so those offer the download instead).
+  // through the durable original-byte route in this pane.
   const cache = useFileCacheMedia(
     source === "cache" && remoteId ? workspaceId : null,
     source === "cache" ? remoteId : null,

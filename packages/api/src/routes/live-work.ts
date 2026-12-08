@@ -287,7 +287,7 @@ export function projectRunRow(row: RunRosterRow, now?: Date): LiveWorkflowRunIte
  * confirmations also have to match the session's current private turn token;
  * stale rows from stopped/superseded turns cannot classify later work.
  */
-async function fetchSessionRows(workspaceId: string): Promise<SessionRosterRow[]> {
+async function fetchSessionRows(workspaceId: string, userId: string): Promise<SessionRosterRow[]> {
   const result = await query<SessionRosterRow>(
     `SELECT s.id,
             s.assistant_id           AS "assistantId",
@@ -334,8 +334,9 @@ async function fetchSessionRows(workspaceId: string): Promise<SessionRosterRow[]
        LEFT JOIN assistants v ON v.id = s.turn_assistant_id
                              AND v.id <> s.assistant_id
                              AND v.workspace_id = a.workspace_id
+                             AND public.assistant_visible_to_member($4, v.id)
        LEFT JOIN users u ON u.id = s.user_id
-      WHERE a.workspace_id = $1 AND session_recording_read_allowed(s.id) AND feed_draft_audience_allowed(s.id)
+      WHERE a.workspace_id = $1 AND public.assistant_visible_to_member($4, a.id) AND session_recording_read_allowed(s.id) AND feed_draft_audience_allowed(s.id)
         -- An Office file's thread is read by the file's audience only; its
         -- live view is the file's Brian tab (office.md "Brian conversation in the file").
         AND ${sessionKindSql.conversationLane('s')}
@@ -344,7 +345,7 @@ async function fetchSessionRows(workspaceId: string): Promise<SessionRosterRow[]
              OR s.last_active_at > now() - ($2 || ' minutes')::interval)
       ORDER BY s.last_active_at DESC
       LIMIT $3`,
-    [workspaceId, String(LIVE_RECENT_WINDOW_MINUTES), ROSTER_LIMIT],
+    [workspaceId, String(LIVE_RECENT_WINDOW_MINUTES), ROSTER_LIMIT, userId],
   )
   return result.rows
 }
@@ -396,7 +397,7 @@ export function liveWorkRoutes(): Router {
       }
 
       const [sessionRows, runRows] = await Promise.all([
-        fetchSessionRows(workspaceId),
+        fetchSessionRows(workspaceId, callerUserId),
         fetchRunRows(workspaceId, callerUserId),
       ])
       const now = new Date()

@@ -772,8 +772,8 @@ export function ShareDialog({
               {/* Member grants */}
               {userGrants.map((g) => (
                 <li key={g.id} className="flex items-center gap-2 rounded-md px-1 py-1.5">
-                  <Avatar name={g.principalLabel ?? "?"} url={null} />
-                  <span className="min-w-0 flex-1 truncate text-sm">{g.principalLabel ?? g.principalRef}</span>
+                  <Avatar name={g.principalLabel ?? t.memberUnavailable} url={g.principalAvatarUrl} />
+                  <span className="min-w-0 flex-1 truncate text-sm">{g.principalLabel ?? t.memberUnavailable}</span>
                   <RoleMenu
                     role={g.role as GrantRole}
                     onChange={(r) => void guard(() => updateGrantRole(pageId, g.id, r))()}

@@ -631,7 +631,7 @@ function renderEmbed(
     case "image":
       return <ImageEmbed block={block} updateBlock={updateBlock} />;
     case "file":
-      return <FileEmbed block={block} updateBlock={updateBlock} />;
+      return <FileEmbed block={block} editable={editable} updateBlock={updateBlock} />;
     case "child_page":
       return <ChildPageEmbed block={block} />;
     case "extraction_slot":
@@ -835,17 +835,20 @@ function ImageEmbed({
 }
 
 /** Generic file block — same durable-storage path as `ImageEmbed`, rendered as
- * a download pill by `BlockFile`. */
+ * a previewable attachment by `BlockFile`. */
 function FileEmbed({
   block,
+  editable,
   updateBlock,
 }: {
   block: FileBlock;
+  editable: boolean;
   updateBlock: (next: Block) => void;
 }) {
   const { workspaceId } = useWorkspaceContext();
   return (
     <BlockFile
+      readOnly={!editable}
       block={block}
       blockId={block.id}
       workspaceId={workspaceId}

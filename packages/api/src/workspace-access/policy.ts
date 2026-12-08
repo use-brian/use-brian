@@ -10,6 +10,14 @@ export class WorkspaceAccessError extends Error {
   constructor(readonly code: string, readonly status = 403) { super(code) }
 }
 
+/** Every personal chat context refusal carries the same disclosure-safe explanation. */
+export class PersonalChatAccessError extends WorkspaceAccessError {
+  readonly refusalCode = 'personal_chat_access_denied'
+  readonly userMessage = 'You don’t have access to start this chat with the selected assistant and context. Choose another assistant or context, or ask a workspace admin for access.'
+
+  constructor() { super('context_not_available', 404) }
+}
+
 export function isAccessAdmin(role: WorkspaceAccessRole): boolean { return role === 'owner' || role === 'admin' }
 
 export function grantInterval(input: {now:Date;startsAt?:Date;expiresAt?:Date|null;days?:number}): {startsAt:Date;expiresAt:Date|null} {

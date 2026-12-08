@@ -9,12 +9,13 @@
  * Component tag: [COMP:api/worker-runs-store].
  *
  * All writes are system-bypass (the WorkerManager runs without an RLS
- * userId context). Reads happen in the chat-route resume path which also
- * runs with system_bypass.
+ * userId context). Checkpoint recovery uses system authority. Member-facing status reads
+ * use a scoped conversation frame and a status-only SQL projection.
  */
 
 import type { Message } from '@use-brian/agent-runtime/providers/types.js'
 import type { WorkerRunsStore } from '@use-brian/core/workers/worker.js'
+import { introspectionSessionScope, introspectionSessionPredicate } from './introspection-session-authority.js'
 import { query } from './client.js'
 
 export function createDbWorkerRunsStore(): WorkerRunsStore {
@@ -134,47 +135,24 @@ export function createDbWorkerRunsStore(): WorkerRunsStore {
       }))
     },
 
-    async listRecentForWorkspace(workspaceId, limit) {
-      // Backs the read-only `listResearchRuns` introspection tool. System
-      // read — `worker_runs` has no user column, so visibility is bounded by
-      // the workspace the tool passes from `ToolContext.workspaceId` (the
-      // caller already established workspace membership). Newest-first;
-      // `limit` is clamped in the tool layer (max 50) and defensively
-      // clamped here too so a bad caller can't over-fetch. We deliberately
-      // do NOT select `history_json` / `result` — the tool only needs the
-      // summary fields, and the JSONB history can be large.
-      const clamped = Math.max(1, Math.min(limit, 50))
-      const result = await query<{
-        id: string
-        status: 'running' | 'completed' | 'failed' | 'stopped'
-        description: string
-        prompt: string
-        sessionId: string
-        createdAt: Date
-        updatedAt: Date
-      }>(
-        `SELECT id,
-                status,
-                description,
-                prompt,
-                session_id  AS "sessionId",
-                created_at  AS "createdAt",
-                updated_at  AS "updatedAt"
-         FROM worker_runs
-         WHERE workspace_id = $1
-         ORDER BY created_at DESC
-         LIMIT $2`,
-        [workspaceId, clamped],
-      )
-      return result.rows.map((r) => ({
-        id: r.id,
-        status: r.status,
-        description: r.description,
-        prompt: r.prompt,
-        sessionId: r.sessionId,
-        createdAt: r.createdAt,
-        updatedAt: r.updatedAt,
-      }))
+    async listRecentForWorkspace(workspaceId, limit, authority) {
+      const scope = introspectionSessionScope(workspaceId, authority)
+      if (!authority || !scope) return []
+      const { readSessionQueryFrame } = await import('./session-context-revisions.js')
+      return readSessionQueryFrame(authority, [], async client => {
+        // Worker inputs have no source evidence for a later model turn.
+        const result = await client.query<{
+          id: string; status: 'running' | 'completed' | 'failed' | 'stopped';
+          sessionId: string; createdAt: Date; updatedAt: Date;
+        }>(`SELECT w.id,w.status,w.session_id AS "sessionId",
+              w.created_at AS "createdAt",w.updated_at AS "updatedAt"
+            FROM sessions s JOIN assistants a ON a.id=s.assistant_id
+            CROSS JOIN LATERAL public.read_member_worker_status(s.id,$6) w
+            WHERE ${introspectionSessionPredicate}
+            ORDER BY w.created_at DESC,w.id LIMIT $6`,
+          [...scope,Math.max(1,Math.min(limit,50))])
+        return { value: result.rows, sources: [] }
+      })
     },
   }
 }

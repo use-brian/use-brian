@@ -191,6 +191,8 @@ export type ConsultRequest = {
   callerWorkspaceDelegation?: WorkspaceCredentialDelegation
   /** Server-owned starting ceiling, never a model or public request argument. */
   callerAccessCeiling?: import('@use-brian/agent-runtime/security/access-ceiling.js').AccessCeiling
+  callerDestination?: import('@use-brian/agent-runtime/security/destination-scope.js').ExecutionDestinationScope
+  callerSharedAudience?: boolean
   /** Server-owned high-water evidence behind the question, never a tool argument. */
   callerScopeEvidence?: import('@use-brian/agent-runtime/security/context-scope.js').ScopeEvidence
   target: {
@@ -271,6 +273,12 @@ export type ConsultRequest = {
     channelIntegrationId?: string
     /** Native thread resolved by the workflow executor before the callee runs. */
     threadRef?: string
+    replyToTrigger?: {
+      actorId: string
+      recipientType: 'individual' | 'group'
+      providerAccountId: string
+      occurredAt: string
+    }
   }
   /**
    * Optional page anchor for a workflow `assistant_call` step. Always a
@@ -337,6 +345,8 @@ export type ConsultResponse = {
   task: Task
   /** Internal high-water evidence from the callee's surfaced context/tools. */
   scopeEvidence?: import('@use-brian/agent-runtime/security/context-scope.js').ScopeEvidence
+  /** Exact provider address and record binding verified during generation. */
+  deliveryDestination?: { channelId: string; binding: string }
 }
 
 // ── Errors ──────────────────────────────────────────────────────────────

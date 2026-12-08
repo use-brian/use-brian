@@ -102,6 +102,7 @@ function capturingProvider(script: 'text' | 'tool' | readonly (string | readonly
 async function fixture(options: { projectIds?: string[]; assertCurrent?: () => Promise<void>; lane?: 'web' | 'channel' | 'resume'; provider?: LLMProvider; custom?: boolean; resolver?: WorkspaceCustomLlmResolver; scopeAccumulator?: ContextScopeAccumulator } = {}) {
   const abort = new AbortController(), assertCurrent = vi.fn(options.assertCurrent ?? (async () => {}))
   const authority: CurrentAuthorityBoundary = { assertCurrent, async execute(operation) { return operation() } }
+  const scopeAccumulator = options.scopeAccumulator ?? new ContextScopeAccumulator()
   const lane = options.lane ?? 'web'
   // Durable resume binds its canonical system execution, keyed by its approval.
   const execution = createExecutionContext({ identity: lane === 'resume' ? { kind: 'system', purpose: 'session_resume', jobId: 'fixture-approval' }
@@ -111,7 +112,7 @@ async function fixture(options: { projectIds?: string[]; assertCurrent?: () => P
       compartments: [], mutationCompartments: [], projectIds: options.projectIds ?? [], visibilityAssistantIds: [identity.assistant] },
     writeDefaults: { compartments: [], projectIds: options.projectIds ?? [] }, authority,
     lifecycle: { sessionId: identity.session, channelType: 'web', channelId: 'fixture', abortSignal: abort.signal } })
-  const context = executionToolContext(execution, { appId: 'fixture' })
+  const context = { ...executionToolContext(execution, { appId: 'fixture' }), scopeAccumulator }
   const owner = await openAssistantTurn({ sessionId: identity.session, assistantId: identity.assistant, policy: { admission: 'personal' }, abortController: abort })
   owners.push(owner)
   const { provider, captured } = options.provider ? { provider: options.provider, captured: [] as Captured[] } : capturingProvider()
@@ -122,16 +123,16 @@ async function fixture(options: { projectIds?: string[]; assertCurrent?: () => P
     resolveLegacyByoKey: null, buildLegacyByoProvider: null }
   let main
   if (lane === 'resume') {
-    owner.bindModelPreparation({ kind: 'execution', toolProfile: 'resume', execution, assertCurrent: authority.assertCurrent.bind(authority) }, services)
+    owner.bindModelPreparation({ kind: 'execution', toolProfile: 'resume', execution, scopeAccumulator, assertCurrent: authority.assertCurrent.bind(authority) }, services)
     main = await owner.prepareMainModel({ kind: 'resume', fallbackModel: 'fixture-model', selectedTier: 'pro' })
   } else {
-    owner.bindModelPreparation({ kind: 'execution', toolProfile: lane, execution, scopeAccumulator: options.scopeAccumulator,
+    owner.bindModelPreparation({ kind: 'execution', toolProfile: lane, execution, scopeAccumulator,
       assertCurrent: () => authority.assertCurrent() }, services)
     main = await owner.prepareMainModel(lane === 'web'
       ? { kind: 'web', requestedModel: options.custom ? 'custom:fixture' : 'pro', plan: 'max_5x', budgetStatus: 'ok', researchMode: false, metered: null, hasImage: false }
       : { kind: 'channel', plan: 'max_5x', budgetStatus: 'ok' })
   }
-  return { owner, abort, authority, assertCurrent, execution, context, captured, main }
+  return { owner, abort, authority, assertCurrent, execution, context, captured, main, scopeAccumulator }
 }
 const readCalls: string[] = []
 function readToolDefinition(name: string, label: string) {
@@ -163,7 +164,8 @@ function initialMailbox(f: Awaited<ReturnType<typeof fixture>>, overrides?: Part
     assistantId: identity.assistant, assistantTeamId: identity.workspace, executionContext: f.execution,
     actorIdentity: { channel: 'telegram', id: 'fixture-account', email: null, userId: identity.user },
     ...overrides,
-  } as SurfaceCapabilityOptions } }))
+    scopeAccumulator: f.scopeAccumulator,
+  } as SurfaceCapabilityOptions & { executionContext: typeof f.execution; scopeAccumulator: ContextScopeAccumulator } } }))
 }
 
 describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
@@ -434,7 +436,6 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
         candidateTools: new Map(), contextDiscovery: discover,
         capabilityDiscovery: async () => ({
           tools: new Map([[update.name, update]]), activeCapabilities: new Set(), unavailable: [],
-          currentCapabilities: async () => [],
         }),
         telegramHistory: { source: { kind: 'unavailable' }, window: { beforeSequence: 1, includeUnaddressedDialogue: true }, bindSelection() {} },
       })
@@ -804,6 +805,31 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
         ...(name === 'listExhibits' ? { isError: true } : {}) }] }])
   })
 
+  it('publishes only schemas inside the prepared capability ceiling', async () => {
+    const scripted = capturingProvider(['loadAvailableTools'], undefined, 'tool_use')
+    const f = await fixture({ provider: scripted.provider })
+    const read = buildTool({ ...readToolDefinition('listExhibits', 'exhibits'), requiresCapability: 'exhibits', execute: vi.fn() })
+    const loadToolRoster = vi.fn(async () => ({ tools: new Map([[read.name, read]]), activeCapabilities: new Set<string>() }))
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'List the exhibitions.' }],
+      candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: vi.fn(), loadToolRoster })
+    await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
+    expect(loadToolRoster).toHaveBeenCalledOnce()
+    expect(toolNames(scripted.captured[1])).not.toContain(read.name)
+    expect(read.execute).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed initial catalog read to the model when it asks for connected tools', async () => {
+    const scripted = capturingProvider(['loadAvailableTools'], undefined, 'tool_use')
+    const f = await fixture({ provider: scripted.provider })
+    const loadToolRoster = vi.fn(async () => ({ tools: new Map(), activeCapabilities: new Set<string>(), catalogIncomplete: true }))
+    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'List the exhibitions.' }],
+      candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: vi.fn(), loadToolRoster })
+    await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
+    expect(loadToolRoster).toHaveBeenCalledOnce()
+    expect(sent(scripted.captured[1])).toMatchObject([{}, {}, { role: 'user', content: [{ type: 'tool_result', name: 'loadAvailableTools' }] }])
+    expect(JSON.stringify(sent(scripted.captured[1]))).toContain('Connected apps could not be prepared for this turn')
+  })
+
   it('loads and searches the exact admitted connector index in the same model call', async () => {
     const scripted = capturingProvider(['loadAvailableTools'], undefined, 'tool_use', ['{"query":"list exhibitions"}'])
     const f = await fixture({ provider: scripted.provider })
@@ -813,32 +839,12 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'List the exhibitions.' }],
       candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: discover,
       loadToolRoster: async () => ({ tools: new Map([[search.name, search]]), activeCapabilities: new Set<string>(),
-        discoveryEvidence: { search, capture: () => ({ key: 'exhibit', assertCurrent: async () => {} }) }, currentCapabilities: async () => [] }) })
+        search }) })
     await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
     expect(execute).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ query: 'list exhibitions' }),
       expect.objectContaining({ admittedToolCatalog: expect.objectContaining({ mode: 'eager' }) }))
     expect(JSON.stringify(sent(scripted.captured[1]))).toContain('Use the exhibition account with args')
     expect(discover).not.toHaveBeenCalled()
-  })
-
-  it.each(['account', 'capability'] as const)('refuses the next provider dispatch if the searched %s changes', async change => {
-    const scripted = capturingProvider(['loadAvailableTools', 'writeThing'], undefined, 'tool_use', ['{"query":"list exhibitions"}'])
-    const f = await fixture({ provider: scripted.provider })
-    let current = true
-    const search = buildTool({ ...readToolDefinition('mcp_search', 'catalog'), acceptsToolCatalog: true,
-      async execute() { current = false; return { data: 'Exhibit account data' } } })
-    const execute = vi.fn()
-    const write = buildTool({ ...writeTool(), execute })
-    const capture = () => ({ key: 'fixture-exhibit', assertCurrent: async () => {
-      if (!current && change === 'account') throw new Error('The account was disconnected.')
-    } })
-    await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'Use the exhibition account.' }],
-      candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: vi.fn(),
-      loadToolRoster: async () => ({ tools: new Map<string, Tool>([[search.name, search], [write.name, write]]), activeCapabilities: new Set(['exhibits']),
-        discoveryEvidence: { search, capture }, currentCapabilities: async () => !current && change === 'capability' ? [] : ['exhibits'] }) })
-    await expect(f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })).rejects.toThrow()
-    expect(execute).not.toHaveBeenCalled()
-    expect(JSON.stringify(scripted.captured.flatMap(call => call.sends))).not.toContain('Exhibit account data')
   })
 
   it.each(['replaced', 'approval-required'] as const)('does not execute a %s search inside connector preparation', async restriction => {
@@ -851,7 +857,7 @@ describe('[COMP:api/assistant-run-preparation] owner prepareRun', () => {
     await f.owner.prepareRun({ systemPrompt: 'Initial', messages: [{ role: 'user', content: 'List the exhibitions.' }],
       candidateTools: new Map(), loadAvailableTools: true, contextDiscovery: vi.fn(),
       loadToolRoster: async () => ({ tools: new Map([[installed.name, installed]]), activeCapabilities: new Set<string>(),
-        discoveryEvidence: { search, capture: () => ({ key: 'exhibit', assertCurrent: async () => {} }) }, currentCapabilities: async () => [] }) })
+        search }) })
     await f.owner.run({ loop: owned(f.context), sink: { kind: 'adapter' } })
     expect(execute).not.toHaveBeenCalled()
     expect(JSON.stringify(sent(scripted.captured[1]))).toContain('No authorized connector search')

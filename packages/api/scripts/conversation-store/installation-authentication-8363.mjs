@@ -14,7 +14,7 @@ const guardMigrationSha = '96ae11e48653999aa59be87594a3a3cf2271b7213ae5829ee0a89
 const sha = source => createHash('sha256').update(source).digest('hex')
 const literal = source => "'" + source.replaceAll("'", "''") + "'"
 const catalogIds = "ARRAY['oid','pronamespace','proowner','prolang','proacl']"
-const guardMetadata = {
+export const guardMetadata = {
   probin: null, procost: 100, prokind: 'f', proname: 'derived_page_scope_visible', prorows: 0, pronargs: 4,
   proconfig: ['search_path=pg_catalog, public'], proretset: false, prosecdef: true, prorettype: '16',
   prosqlbody: null, prosupport: '-', proargmodes: null, proargnames: ['w', 'k', 'i', 'v'],
@@ -27,7 +27,7 @@ export function workspaceFilePageAncestryClassification(classification) {
   return { ...previous, ledgerCount: previous.ledgerCount + 1 }
 }
 
-function ancestryVerifier(original, numbered) {
+export function ancestryVerifier(original, numbered) {
   const guard = /AS \$\$([\s\S]*?)\$\$;/.exec(original)?.[1]
   const shortcut = /\$shortcut\$([\s\S]*?)\$shortcut\$/.exec(numbered)?.[1]
   const anchor = /marker constant text:='([^']+)'/.exec(numbered)?.[1]

@@ -176,12 +176,12 @@ function WorkCard({ t, item, workspaceId, viewerMemberId, busy, act, onContinueI
         {item.nextAction === "answer" ? (
           <Link href={`/w/${workspaceId}/p?panel=approvals`} className="text-sm underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center">{t.actions.answer}</Link>
         ) : null}
-        {onContinueInChat && item.nextAction !== "assign" ? (
+        {onContinueInChat && item.nextAction !== "assign" && (item.executor.kind !== "assistant" || item.executor.assistantId) ? (
           <Button size="sm" variant="outline" disabled={busy}
             onClick={() => onContinueInChat(item, format(t.draft, { title: item.title, id: item.taskId }))}>{t.actions.continueInChat}</Button>
         ) : null}
         <Link href={brainRowUrl("", workspaceId, item.taskId, "task")} className="text-sm text-muted-foreground underline max-sm:inline-flex max-sm:min-h-11 max-sm:items-center">{t.actions.openTask}</Link>
-        {item.executor.kind === "assistant" ? (
+        {item.executor.kind === "assistant" && item.executor.assistantId ? (
           <Button size="sm" variant="ghost" aria-expanded={workbenchOpen} className="max-sm:min-h-11" onClick={() => setWorkbenchOpen((open) => !open)}>{tExec.toggle}</Button>
         ) : null}
       </div>

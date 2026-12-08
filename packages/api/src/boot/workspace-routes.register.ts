@@ -16,6 +16,7 @@ import { resolveCrmDestination, previewCrmDestination } from '../crm-operations/
 import { relayExtensionStatus } from '../sandbox/relay-transport.js'
 import { createHmac } from 'node:crypto'
 import { seedBuiltinPrimitiveCapabilities } from '../db/capability-seed.js'
+import { listAssistants } from '../routes/list-assistants.js'
 import { listAccessibleAssistants } from '../db/users.js'
 import { usesOpenStandaloneRoutes } from '../edition.js'
 import { workspaceRoutes } from '../routes/workspaces.js'
@@ -73,38 +74,8 @@ export function registerWorkspaceRoutes(scope: WorkspaceRoutesScope) {
     brainKeyStore, communitySkillRegistry, voiceTranscription, workspaceMcpProfile, oauthAuthorizationStore,
     compartmentStore, late,
   } = scope
-  // GET/POST /api/assistants (inline)
-  app.get('/api/assistants', requireAuth(env.JWT_SECRET), async (req, res) => {
-    const userId = req.userId
-    if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return }
-    try {
-      const rawWorkspaceId = req.query.workspaceId
-      const workspaceId =
-        typeof rawWorkspaceId === 'string' &&
-        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawWorkspaceId)
-          ? rawWorkspaceId
-          : null
-      if (typeof rawWorkspaceId === 'string' && rawWorkspaceId !== '' && !workspaceId) {
-        res.status(400).json({ error: 'Invalid workspaceId' })
-        return
-      }
-      const rows = await listAccessibleAssistants(userId, workspaceId)
-      res.json({
-        assistants: rows.map((r) => ({
-          id: r.id, name: r.name, role: r.role,
-          placementDepartmentId: r.placementDepartmentId, placementDepartmentName: r.placementDepartmentName,
-          description: r.systemPrompt ? r.systemPrompt.slice(0, 120) : null,
-          memoryCount: r.memoryCount, iconSeed: r.iconSeed ?? 0,
-          workspaceId: r.workspaceId,
-          defaultModelAlias: r.defaultModelAlias,
-          clearance: r.clearance, kind: r.kind, appType: r.appType,
-        })),
-      })
-    } catch (err) {
-      console.error('[assistants] list failed:', err)
-      res.status(500).json({ error: 'Failed to list assistants' })
-    }
-  })
+  // GET/POST /api/assistants
+  app.get('/api/assistants', requireAuth(env.JWT_SECRET), listAssistants)
 
   app.post('/api/assistants', requireAuth(env.JWT_SECRET), async (req, res) => {
     const userId = req.userId

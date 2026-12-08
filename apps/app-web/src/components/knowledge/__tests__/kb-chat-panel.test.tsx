@@ -35,6 +35,7 @@ vi.mock("@/lib/api/views", () => ({
 }));
 
 import { KbChatPanel } from "../kb-chat-panel";
+import { resetSurfaceCache } from "@/lib/surface-cache";
 import { conversationRegistry } from "@/lib/chat/conversation-registry";
 
 const dict = en as unknown as Dictionary;
@@ -45,6 +46,7 @@ let host: HTMLElement | null = null;
 
 beforeEach(() => {
   window.history.replaceState(null, "", "/w/ws-1/knowledge");
+  resetSurfaceCache();
   vi.clearAllMocks();
   mockListAssistants.mockResolvedValue([
     { id: "a-std", name: "Worker", iconSeed: 0, kind: "standard", appType: null },
@@ -83,7 +85,7 @@ describe("[COMP:app-web/kb-chat-panel] KbChatPanel", () => {
     render(<KbChatPanel workspaceId="ws-1" scope={{ kind: "source", sourceId: "src-1" }} />);
     await flush();
 
-    expect(mockListAssistants).toHaveBeenCalledWith("ws-1");
+    expect(mockListAssistants).toHaveBeenCalledWith("ws-1", "chat", {});
     const resumeCall = mockAuthFetch.mock.calls.find((c) =>
       String(c[0]).includes("/api/sessions/by-channel"),
     )!;

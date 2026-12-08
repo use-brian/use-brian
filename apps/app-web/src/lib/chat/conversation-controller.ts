@@ -124,6 +124,7 @@ export type ConversationState = {
   /** Text whose delivery is uncertain, handed back instead of being resent. */
   unsent: readonly string[];
   notices: readonly ConversationNotice[];
+  failedSendAvailable: boolean;
   room: { typers: readonly { userId: string; name: string | null }[]; pinsEpoch: number; assistantId: string | null };
   /** Bumped whenever authorized history should be re-read. */
   historyEpoch: number;
@@ -250,7 +251,7 @@ export type ConversationSendInput = {
   recordingIds?: string[];
   bodyExtras?: ConversationBodyExtras;
   assistantId?: string | null;
-  override?: { truncateFromMessageId?: string };
+  override?: { truncateFromMessageId?: string; retryOfTurnId?: string };
   /** Host-widened fields on the optimistic user bubble (for example `userAttachments`). */
   userMessage?: Record<string, unknown>;
   /**
@@ -361,6 +362,8 @@ type DirectRun = {
   closed: boolean;
   stopped: boolean;
   failed: boolean;
+  retryTurnId: string | null;
+  inputApplied: boolean;
   /** The server refused this send (HTTP refusal or `turn_in_flight`). */
   refused: { code: string; message?: string; notice?: Extract<ConversationNotice, { code: "error" }> } | null;
   /** An error that arrived while Stop was pending (or `turn_stopped`): Stop decides. */
@@ -412,6 +415,7 @@ export function createConversationController(options: ConversationControllerOpti
   let queued: ConversationQueuedInput[] = [];
   let unsent: string[] = [];
   let notices: ConversationNotice[] = [];
+  let failedSend: ConversationSendInput | null = null;
   let roomState: ConversationState["room"] = { typers: [], pinsEpoch: 0, assistantId: null };
   let historyEpoch = 0;
   let historyAccessRevocation = 0;
@@ -469,6 +473,7 @@ export function createConversationController(options: ConversationControllerOpti
       queued,
       unsent,
       notices,
+      failedSendAvailable: failedSend !== null && !ACTIVE.has(core.run.phase) && !stopRequested && !core.interaction.pending,
       room: roomState,
       historyEpoch,
       researchPhase,
@@ -716,6 +721,7 @@ export function createConversationController(options: ConversationControllerOpti
         break;
       }
       case "input_applied":
+        run.inputApplied = true;
         applyQueuedInput(run, String(payload.inputId), str(payload.messageId) ?? `queued-${String(payload.inputId)}`);
         break;
       case "assistant_message_saved":
@@ -772,6 +778,11 @@ export function createConversationController(options: ConversationControllerOpti
         addNotice({ code: "queued" });
         break;
       case "notice":
+        if (payload.code === "provider_retry_available") {
+          const turnId = str(payload.turnId);
+          if (turnId && run.userMessageId && run.userMessageId === payload.sourceMessageId) run.retryTurnId = turnId;
+          break;
+        }
         addNotice({ code: "turnNotice", notice: String(payload.code), ...(typeof payload.message === "string" ? { message: payload.message } : {}) });
         break;
       case "error": {
@@ -975,12 +986,13 @@ export function createConversationController(options: ConversationControllerOpti
     const fileIds = continuation ? [] : input.fileIds ?? [];
     const recordingIds = continuation ? [] : input.recordingIds ?? [];
     flushPaint();
+    failedSend = null;
     const profile = profileOf(input.presentationId) === "dock" ? DOCK_TURN_TRANSCRIPT : FULL_PAGE_TURN_TRANSCRIPT;
     const identity = coordinator.begin(sessionId);
     const run: DirectRun = {
       identity, abort: new AbortController(), sessionId, originator: input.presentationId, profile,
       assistantId: plan.assistantId, localUserId: `local-${++localSeq}`, accepted: continuation, closed: false,
-      stopped: false, failed: false, refused: null, heldError: null, stoppedByServer: false, askedQuestion: false, continuation, userMessageId: continuation ? plan.sourceMessageId : null,
+      stopped: false, failed: false, retryTurnId: null, inputApplied: false, refused: null, heldError: null, stoppedByServer: false, askedQuestion: false, continuation, userMessageId: continuation ? plan.sourceMessageId : null,
       onAccepted: continuation ? undefined : input.onAccepted,
       onRejected: continuation ? undefined : input.onRejected,
       onUserMessageSaved: continuation ? undefined : input.onUserMessageSaved,
@@ -1011,6 +1023,7 @@ export function createConversationController(options: ConversationControllerOpti
       ...(recordingIds.length ? { attachedRecordingIds: recordingIds } : {}),
       // First member only: a second truncate would delete the first reply.
       ...(!continuation && input.override?.truncateFromMessageId ? { truncateFromMessageId: input.override.truncateFromMessageId } : {}),
+      ...(input.override?.retryOfTurnId ? { retryOfTurnId: input.override.retryOfTurnId } : {}),
       ...plan.extras,
       ...(plan.groupIds
         ? { roomResponseGroup: { assistantIds: plan.groupIds, ...(plan.sourceMessageId ? { sourceMessageId: plan.sourceMessageId } : {}) } }
@@ -1047,6 +1060,17 @@ export function createConversationController(options: ConversationControllerOpti
         if (!admitted) { enterDisconnect(run); return; }
         run.closed = true;
         run.result = run.failed ? "failed" : "completed";
+        if (!run.failed && !run.inputApplied && !run.askedQuestion && !plan.groupIds
+          && plan.extras.appOrigin === "chat" && !plan.extras.midTurn
+          && run.retryTurnId && run.retryTurnId === coordinator.getTurnId()) {
+          failedSend = {
+            presentationId: run.originator,
+            assistantId: run.assistantId,
+            text, fileIds: [...fileIds], recordingIds: [...recordingIds],
+            bodyExtras: plan.extras, userMessage: input.userMessage,
+            override: { retryOfTurnId: run.retryTurnId },
+          };
+        }
         finalizeDirect(run);
         publishNow();
       },
@@ -1312,6 +1336,11 @@ export function createConversationController(options: ConversationControllerOpti
       }
     }
     // M5Q-19: a later turn running supersedes the previous turn's end notice.
+    if (failedSend && typeof payload.turnId === "string"
+      && failedSend.override?.retryOfTurnId !== payload.turnId
+      && (event === "turn_started" || event === "status" || event === "turn_completed")) {
+      failedSend = null;
+    }
     if ((event === "turn_started" || (event === "status" && payload.status === "running")) && notices.some((notice) => notice.code === "turnEnd")) {
       const running = str(payload.turnId) ?? null;
       if (running !== null && running !== turnEndTurnId) { clearNotice("turnEnd"); turnEndTurnId = null; }
@@ -1735,6 +1764,17 @@ export function createConversationController(options: ConversationControllerOpti
     return edit({ ...input, messageId: input.userMessageId, text: message.text });
   }
 
+  async function retryFailedSend(presentationId: string): Promise<ConversationSendResult> {
+    if (!snapshot.failedSendAvailable || !failedSend || !presentations.has(presentationId)) return "invalid";
+    const result = await send({ ...failedSend, presentationId });
+    if (result === "completed" || result === "failed") {
+      historyEpoch++;
+      void reloadHistory();
+      publishNow();
+    }
+    return result;
+  }
+
   function edit(input: Omit<ConversationSendInput, "override"> & { messageId: string }) {
     const index = transcript.messages.findIndex((item) => item.id === input.messageId);
     if (index < 0 || ACTIVE.has(phase())) return Promise.resolve<ConversationSendResult>(index < 0 ? "invalid" : "busy");
@@ -1781,6 +1821,7 @@ export function createConversationController(options: ConversationControllerOpti
   }
 
   function invalidateRetainedHistory() {
+    failedSend = null;
     if (disposed) return;
     if (direct && !direct.closed || ACTIVE.has(phase()) || follow && follow.reason !== "hydrate" && follow.reason !== "room") {
       cacheRevalidationPending = true;
@@ -1929,6 +1970,7 @@ export function createConversationController(options: ConversationControllerOpti
     queued = [];
     unsent = [];
     notices = [];
+    failedSend = null;
     pendingInput = null;
     presentations.clear();
     snapshot = compose();
@@ -1952,6 +1994,7 @@ export function createConversationController(options: ConversationControllerOpti
     cancelQuestion: () => settleQuestion("cancel"),
     steer,
     retry,
+    retryFailedSend,
     edit,
     questionSettled,
     refreshPendingInput: () => (sessionId ? refreshPending(sessionId, coordinator.capture()) : Promise.resolve()),

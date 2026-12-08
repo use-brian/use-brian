@@ -30,6 +30,7 @@ import {
 import { getPool } from '../db/client.js'
 import { appendDecisionEvent } from '../db/decision-event-store.js'
 import { appendDecisionDerivation } from '../db/decision-provenance-store.js'
+import { buildPlaybookPromptPredicate, type PlaybookPromptScope } from '../db/playbook-store.js'
 import { listResearchEvidenceSystem, withResearchTransaction, type ResearchEvidenceRow, type ResearchSensitivity } from '../db/research-store.js'
 
 export type ResearchLesson = {
@@ -330,6 +331,9 @@ export type ResearchPromptLesson = {
   rule: string
   scope: ResearchLessonScope
   sensitivity: ResearchSensitivity
+  appliesToUserId: string | null
+  compartments: string[]
+  projectIds: string[]
 }
 
 /**
@@ -344,28 +348,45 @@ export async function listResearchLessonsForTurn(params: {
   assistantId: string
   projectId: string | null
   externalPrincipal: boolean
+  scope?: PlaybookPromptScope
 }): Promise<ResearchPromptLesson[]> {
-  const rows = (await getPool().query<ResearchPromptLesson & { decidedAt: Date | null }>(
-    `SELECT r.id, r.rule, r.research_scope AS scope, r.decision_sensitivity AS sensitivity, r.decided_at AS "decidedAt"
+  const scope = buildPlaybookPromptPredicate(params.scope, 7)
+  const result = await getPool().query<ResearchPromptLesson>(
+    `SELECT r.id, r.rule, r.research_scope AS scope, candidate.user_id AS "appliesToUserId",
+            candidate.sensitivity, candidate.compartments, candidate.project_ids AS "projectIds"
        FROM assistant_playbook_rules r
+       CROSS JOIN LATERAL (
+         WITH support AS MATERIALIZED (
+           SELECT greatest(sensitivity_rank(f.sensitivity), sensitivity_rank(m.sensitivity)) AS tier,
+                  f.compartments || coalesce(m.compartments, '{}') AS compartments,
+                  coalesce(m.project_ids, '{}') AS project_ids
+           FROM decision_derivations dd
+           JOIN research_feedback f ON f.decision_event_id = dd.decision_event_id AND f.workspace_id = r.workspace_id
+           JOIN session_messages m ON m.id = f.message_id AND NOT coalesce(m.scope_held, false)
+             AND coalesce(m.scope_version, f.message_version) = f.message_version
+           WHERE dd.artifact_kind = 'assistant_playbook_rule' AND dd.artifact_id = r.id::text AND dd.relation = 'supports'
+         )
+         SELECT r.workspace_id, $3::uuid AS assistant_id, r.applies_to_user_id AS user_id,
+                CASE WHEN r.decision_sensitivity = 'restricted' THEN 'restricted'
+                     ELSE (ARRAY['public','internal','confidential'])[greatest(sensitivity_rank(r.decision_sensitivity), (SELECT max(tier) FROM support))] END AS sensitivity,
+                r.decision_compartments || ARRAY(SELECT DISTINCT label FROM support CROSS JOIN LATERAL unnest(compartments) AS label) AS compartments,
+                r.decision_project_ids || array_remove(ARRAY[r.applies_to_project_id], NULL::uuid)
+                  || ARRAY(SELECT DISTINCT id FROM support CROSS JOIN LATERAL unnest(project_ids) AS id) AS project_ids
+         WHERE EXISTS (SELECT 1 FROM support)
+       ) candidate
       WHERE r.applicability_kind = 'research' AND r.workspace_id = $1 AND r.status = 'active'
         AND EXISTS (SELECT 1 FROM assistants a WHERE a.id = $3 AND a.workspace_id = r.workspace_id)
-        -- Never apply a lesson whose support is gone: at least one follow-up
-        -- still exists on a readable (unheld) source message.
-        AND EXISTS (SELECT 1 FROM decision_derivations dd
-                      JOIN research_feedback f ON f.decision_event_id = dd.decision_event_id
-                      JOIN session_messages m ON m.id = f.message_id AND NOT coalesce(m.scope_held, false)
-                     WHERE dd.artifact_kind = 'assistant_playbook_rule' AND dd.artifact_id = r.id::text AND dd.relation = 'supports')
+        AND (${scope.sql})
         AND (
-          (r.research_scope = 'user' AND NOT $5::boolean AND $2::uuid IS NOT NULL AND r.applies_to_user_id = $2)
+          (r.research_scope = 'user' AND NOT $5::boolean AND NOT $6::boolean AND $2::uuid IS NOT NULL AND r.applies_to_user_id = $2)
           OR (r.research_scope = 'project' AND $4::uuid IS NOT NULL AND r.applies_to_project_id = $4
               AND $2::uuid IS NOT NULL AND NOT $5::boolean
               AND public.project_member_live($4, 'user', $2) AND public.project_member_live($4, 'assistant', $3))
           OR r.research_scope = 'workspace'
         )
       ORDER BY CASE r.research_scope WHEN 'user' THEN 0 WHEN 'project' THEN 1 ELSE 2 END, r.decided_at DESC NULLS LAST`,
-    [params.workspaceId, params.actorUserId, params.assistantId, params.projectId, params.externalPrincipal])).rows
-  return rows.map(({ decidedAt: _d, ...rest }) => rest)
+    [params.workspaceId, params.actorUserId, params.assistantId, params.projectId, params.externalPrincipal, !!params.scope?.sharedAudience, ...scope.params])
+  return result.rows
 }
 
 // ── Reflection worker ─────────────────────────────────────────────────────

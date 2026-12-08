@@ -35,7 +35,7 @@ async function fixture(triggered = true) {
   await pool.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Workflow authority fixture',$2)",[workspaceId,owner])
   await pool.query("INSERT INTO workspace_compartments(workspace_id,key,label) VALUES($1,'product','Product')",[workspaceId])
   await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance,compartments) VALUES($1,$2,'owner','confidential',NULL),($1,$3,'member','internal',ARRAY['product'])",[workspaceId,owner,userId])
-  await pool.query("INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance,compartments) VALUES($1,'Fixture primary',$2,$3,'primary','confidential',NULL)",[assistantId,owner,workspaceId])
+  await pool.query("INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance,compartments) VALUES($1,'Fixture primary',$2,$3,'primary','internal',NULL)",[assistantId,owner,workspaceId])
   const authoringAuthority={version:1 as const,assistantId,ceiling:{workspaceId,userId,clearance:'internal' as const,compartments:['product'],mutationCompartments:['product'],projectIds:null,visibilityAssistantIds:null}}
   const workflow = await createDbWorkflowStore().create({ userId,workspaceId,name:'Authority fixture',
     definition:{startStepId:'consult',steps:[{id:'consult',type:'assistant_call',target:{assistantId:'primary'},prompt:'Fixture question'}]},authoringAuthority })
@@ -299,6 +299,7 @@ describe('[COMP:api/workflow-authority] persisted member-run authority',()=>{
     expect(await f.snapshot()).toMatchObject({version:1,assistantId:f.assistantId,ceiling:{userId:f.userId,workspaceId:f.workspaceId,clearance:'internal'}})
     await f.runStore.updateRun(f.run.id,{status:'running'})
     await pool.query("UPDATE workspace_members SET clearance='confidential',compartments=NULL WHERE workspace_id=$1 AND user_id=$2",[f.workspaceId,f.userId])
+    await pool.query("UPDATE assistants SET clearance='confidential' WHERE id=$1",[f.assistantId])
     const resumed=await resolveWorkflowRunScope(f.params)
     expect(resumed.turnScope.access).toMatchObject({clearance:'internal',compartments:['product']})
   })
@@ -316,6 +317,7 @@ describe('[COMP:api/workflow-authority] persisted member-run authority',()=>{
   it('never widens a first run when the author gains broader access after saving the workflow',async()=>{
     const f=await fixture()
     await pool.query("UPDATE workspace_members SET clearance='confidential',compartments=NULL WHERE workspace_id=$1 AND user_id=$2",[f.workspaceId,f.userId])
+    await pool.query("UPDATE assistants SET clearance='confidential' WHERE id=$1",[f.assistantId])
     const resolved=await resolveWorkflowRunScope(f.params)
     expect(resolved.turnScope.access).toMatchObject({clearance:'internal',compartments:['product']})
   })
@@ -516,6 +518,7 @@ describe('[COMP:api/workflow-authority] persisted member-run authority',()=>{
     const goal=await createGoal({workspaceId:f.workspaceId,outcome:'Complete fixture work',doneWhen:{kind:'subtasks'},
       means:{workflowId:f.workflow.id},createdByUserId:f.userId,authoringAuthority:f.authoringAuthority})
     await pool.query("UPDATE workspace_members SET clearance='confidential',compartments=NULL WHERE workspace_id=$1 AND user_id=$2",[f.workspaceId,f.userId])
+    await pool.query("UPDATE assistants SET clearance='confidential' WHERE id=$1",[f.assistantId])
     const scope=await resolveGoalAuthoritySystem(goal)
     expect(scope.ceiling).toMatchObject({clearance:'internal',compartments:['product']})
     expect(await scope.executeWithAuthority(async()=>currentAgentAccess())).toMatchObject({clearance:'internal',compartments:['product']})

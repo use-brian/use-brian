@@ -41,9 +41,10 @@ import { getUserInfo } from "@/lib/user";
 import { currentOfflineWriteAuthority } from "@/lib/offline/application-write-authority";
 import { chatHistoryMemoryKey } from "@/lib/offline/chat-history-cache";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
-import { getView, listWorkspaceAssistants } from "@/lib/api/views";
+import { getView, listWorkspaceAssistants, type ChatRosterContext } from "@/lib/api/views";
 import { listWorkflows } from "@/lib/api/workflow";
 import { fetchConnectorsList } from "@/lib/api/connectors";
+import { feedMemberScope, feedWorkspaceLifecycle } from "@/lib/offline/feed-member-authority";
 import { officeMetadataRemaining } from "@/lib/office/metadata";
 import type { CacheLifecycle } from "@/lib/surface-cache";
 import { listOfficeArtifacts } from "@/lib/office/api";
@@ -190,7 +191,7 @@ export function feedPermissionsCacheKey(workspaceId: string, assistantId: string
 }
 
 export function feedWorkspaceCacheKey(workspaceId: string): string {
-  return `feed-workspace:${workspaceId}${viewerSuffix()}`;
+  return `feed-workspace:${feedMemberScope(workspaceId)}`;
 }
 
 export function feedCollaborationCacheKey(workspaceId: string, assistantId: string, sessionId: string, threadId?: string): string {
@@ -206,7 +207,7 @@ export function feedLearningCacheKey(workspaceId: string, assistantId: string, s
 }
 
 export function feedSessionsCacheKey(workspaceId: string, platform: string): string {
-  return `feed-sessions:${workspaceId}${viewerSuffix()}:${platform}`;
+  return `feed-sessions:${feedMemberScope(workspaceId)}:${platform}`;
 }
 
 /**
@@ -216,7 +217,7 @@ export function feedSessionsCacheKey(workspaceId: string, platform: string): str
  * workspace's list stale is harmless: only a mounted reader refetches.
  */
 export function feedSessionsCacheFamily(workspaceId?: string): string {
-  return workspaceId ? `feed-sessions:${workspaceId}${viewerSuffix()}:` : "feed-sessions:";
+  return workspaceId ? `feed-sessions:${feedMemberScope(workspaceId)}:` : "feed-sessions:";
 }
 
 export function feedPlanCacheKey(
@@ -274,11 +275,11 @@ export function channelsCacheKey(workspaceId: string): string {
 }
 
 export function assistantsCacheKey(workspaceId: string): string {
-  return `assistants:${workspaceId}${viewerSuffix()}`;
+  return `assistants:${workspaceId}${viewerSuffix()}:${encodeURIComponent(publicRuntimeConfig().apiUrl ?? "http://localhost:4000")}:directory`;
 }
 
 export function assistantDetailCacheKey(workspaceId: string, assistantId: string): string {
-  return `assistant:${workspaceId}${viewerSuffix()}:${assistantId}`;
+  return `assistant:${workspaceId}${viewerSuffix()}:${encodeURIComponent(publicRuntimeConfig().apiUrl ?? "http://localhost:4000")}:${assistantId}`;
 }
 
 /**
@@ -343,8 +344,8 @@ export function brandCacheKey(workspaceId: string): string {
  * spine's `chat-roster:<wid>` / `chat-sessions:<wid>` / `chat-shared:<wid>`
  * marks stay workspace-first so they match every viewer variant.
  */
-export function chatRosterCacheKey(workspaceId: string): string {
-  return `chat-roster:${workspaceId}${viewerSuffix()}:${encodeURIComponent(publicRuntimeConfig().apiUrl ?? "http://localhost:4000")}`;
+export function chatRosterCacheKey(workspaceId: string, context: ChatRosterContext = {}): string {
+  return `chat-roster:${workspaceId}${viewerSuffix()}:${encodeURIComponent(publicRuntimeConfig().apiUrl ?? "http://localhost:4000")}:chat:${context.audience ?? "personal"}:${context.contextGroupId ?? ""}:${context.contextProjectId ?? ""}`;
 }
 
 export function chatSessionsCacheKey(workspaceId: string): string {
@@ -912,7 +913,7 @@ export function warmTargetFor(
       // lists fetch in parallel with it once the surface mounts.
       return {
         key: chatRosterCacheKey(workspaceId),
-        fetch: () => leaseSurfaceContent(() => listWorkspaceAssistants(workspaceId)),
+        fetch: () => leaseSurfaceContent(() => listWorkspaceAssistants(workspaceId, "chat")),
         lifecycle: { expiresInMs: surfaceContentRemaining, keepInflightOnExpiry: true },
       };
     case "feed": {
@@ -923,6 +924,7 @@ export function warmTargetFor(
       const key = feedWorkspaceCacheKey(workspaceId);
       return {
         key,
+        lifecycle: feedWorkspaceLifecycle,
         fetch: () =>
           import("@/lib/feed-surface-cache").then((m) =>
             m.loadFeedWorkspaceRecord(workspaceId, key),
@@ -1060,8 +1062,8 @@ export function workspaceDepartmentRegistryCacheKey(workspaceId:string,userId:st
   return `${workspaceAccessCacheKey(workspaceId,userId)}:registry`;
 }
 
-export function docMediaCacheKey(workspaceId:string,userId:string,fileId:string):string {
-  return `doc-media:${workspaceId}:${userId}:${fileId}`;
+export function docMediaCacheKey(workspaceId:string,userId:string,fileId:string,representation:'original'|'pdf'='original'):string {
+  return `doc-media:${workspaceId}:${userId}:${fileId}${representation==='pdf'?':pdf':''}`;
 }
 
 
@@ -1113,7 +1115,7 @@ export function workspaceAccessModeCacheKey(workspaceId:string,userId:string):st
   return `${workspaceAccessCacheKey(workspaceId,userId)}:mode`;
 }
 
-export function workspaceCreationContextCacheKey(workspaceId:string,userId:string):string {return `${workspaceAccessCacheKey(workspaceId,userId)}:creation-context`;}
+export function workspaceCreationContextCacheKey(workspaceId:string,userId:string,includeAssistants=true):string {return `${workspaceAccessCacheKey(workspaceId,userId)}:creation-context${includeAssistants ? "" : ":scopes-only"}`;}
 
 export function connectorSetupCacheKey(workspaceId:string,userId:string,setupId:string):string{return `${workspaceAccessCacheKey(workspaceId,userId)}:connector-setup:${setupId}`;}
 

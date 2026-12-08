@@ -2,7 +2,8 @@ import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from '
 import { describe, expect, it, vi } from 'vitest'
 import { CONNECTOR_ACTOR_TYPE, connectorRequestBinding, createBoundedConnectorReplayConsumer, createConnectorActorVerifier,
   handleSourceSidecar, parseSourceEnvelope, parseSourceCapabilities, parseSourceAuthorizationRequest, parseSourceAuthorizationResponse,
-  requireSourceAuthorization, parseSourceReconcileRequest, parseSourceReconcileResponse, sourceAuthorizationDigest, sourceEffectDigest, sourceSubjectFromActor,
+  requireSourceAuthorization, parseSourceReconcileRequest, parseSourceReconcileResponse, parseSourceReadIntent, sourceReadLabelsFit,
+  sourceAuthorizationDigest, sourceEffectDigest, sourceSubjectFromActor,
   type ConnectorActorClaims, type SourceAuthorizationRequest, type SourceAuthorizationResponse, type SourceCapabilities,
   type SourceEnvelope } from '../connector.js'
 
@@ -29,6 +30,29 @@ describe('[COMP:shared/brian-app-sdk] independent source evidence and sidecar co
     input.resources[0].fields.push('hidden'); input.resources[0].subjects.length = 0
     expect(parsed.resources[0].fields).toEqual(['description','cost']); expect(parsed.resources[0].subjects).toHaveLength(1)
     expect(parseSourceCapabilities(capabilities)).toEqual(capabilities)
+  })
+  it('requires complete destination bounds and validates every label axis', () => {
+    const evidence = envelope(), labels = evidence.resources[0].labels
+    const projectId = randomUUID()
+    labels.projectIds.push(projectId)
+    const bound = { operationId: randomUUID(), clearance: 'confidential', compartments: [...labels.compartments], projectIds: [projectId], retentionMode: 'governed' }
+    const parsed = parseSourceReadIntent({ intent: 'read', bound }).bound!
+    expect(sourceReadLabelsFit(labels, parsed)).toBe(true)
+    expect(sourceReadLabelsFit(labels, { ...parsed, clearance: 'internal' })).toBe(false)
+    expect(sourceReadLabelsFit(labels, { ...parsed, compartments: [] })).toBe(false)
+    expect(sourceReadLabelsFit(labels, { ...parsed, projectIds: [] })).toBe(false)
+    expect(sourceReadLabelsFit(labels, { ...parsed, compartments: null, projectIds: null })).toBe(true)
+    const department = labels.compartments[0]!.slice(5)
+    const actorTiers = { general: 'internal' as const, departments: { [department]: 'confidential' as const } }
+    expect(sourceReadLabelsFit(labels, { ...parsed, actorTiers })).toBe(true)
+    expect(sourceReadLabelsFit({ ...labels, compartments: [] }, { ...parsed, actorTiers })).toBe(false)
+    expect(sourceReadLabelsFit(labels, { ...parsed, actorTiers: { ...actorTiers, departments: { [department]: 'public' } } })).toBe(false)
+    expect(() => parseSourceReadIntent({ intent: 'read', bound: { ...bound, compartments: undefined } })).toThrow('source_protocol_invalid')
+    expect(() => parseSourceReadIntent({ intent: 'read', bound: { ...bound, labels: {} } })).toThrow('source_protocol_invalid')
+    expect(() => parseSourceReadIntent({ intent: 'mutate', bound })).toThrow('source_protocol_invalid')
+    expect(parseSourceEnvelope({ ...evidence, readOperationId: parsed.operationId }).readOperationId).toBe(parsed.operationId)
+    expect(parseSourceCapabilities({ ...capabilities, boundedReads: 'labels_v1' }).boundedReads).toBe('labels_v1')
+    expect(() => parseSourceCapabilities({ ...capabilities, boundedReads: true })).toThrow('source_protocol_invalid')
   })
   it.each(['fields','labels','subjects','actions','retention','export'] as const)('refuses absent %s instead of inferring broader rights', key => {
     const input = envelope(); delete (input.resources[0] as unknown as Record<string, unknown>)[key]

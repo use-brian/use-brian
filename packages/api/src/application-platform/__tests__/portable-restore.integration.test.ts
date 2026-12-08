@@ -307,8 +307,20 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
       ['teams-chats-disable-rls','ALTER TABLE public.msgraph_archive_chats DISABLE ROW LEVEL SECURITY','installation_additional_catalog_changed'],
       ['teams-chats-receipt',`DELETE FROM public._migrations WHERE name='8364_msgraph_archive_chats.sql'`,'portable_successor_migration_tail_missing'],
      ]:[]),
+     ...(head>='8380_scope_review_inventory_observation.sql'?[
+      ['scope-review-inventory-grant','GRANT EXECUTE ON FUNCTION public.read_scope_review_inventory_entry(uuid,text,uuid,boolean) TO app_user','scope_review_inventory_reader_changed'],
+     ]:[]),
+     ...(head>='8379_shared_page_dependency_leaf_proof.sql'?[
+      ['shared-page-dependency-reader',`ALTER FUNCTION public.read_resource_page_dependencies(uuid,text,uuid,text) COST 101`,'shared_page_dependency_reader_changed'],
+      ['shared-page-dependency-body',`CREATE OR REPLACE FUNCTION public.read_resource_page_dependencies(w uuid,k text,i uuid,v text)
+       RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp
+       AS $drift$ BEGIN RETURN '[]'::jsonb; END $drift$`,'shared_page_dependency_reader_changed'],
+      ['shared-page-dependency-guard',`ALTER FUNCTION public.derived_page_scope_visible(uuid,text,uuid,text) COST 101`,'shared_page_dependency_guard_changed'],
+     ]:[]),
      ...(head>='8363_workspace_file_page_ancestry.sql'?[
-      ['workspace-file-page-ancestry-guard',`ALTER FUNCTION public.derived_page_scope_visible(uuid,text,uuid,text) COST 101`,'workspace_file_page_ancestry_guard_changed'],
+      ...(head<'8379_shared_page_dependency_leaf_proof.sql'?[
+       ['workspace-file-page-ancestry-guard',`ALTER FUNCTION public.derived_page_scope_visible(uuid,text,uuid,text) COST 101`,'workspace_file_page_ancestry_guard_changed'],
+      ]:[]),
       ['workspace-file-page-ancestry-receipt',`DELETE FROM public._migrations WHERE name='8363_workspace_file_page_ancestry.sql'`,'portable_successor_migration_tail_missing'],
      ]:[]),
      ...(head>='8361_recording_authority_fence.sql'?[

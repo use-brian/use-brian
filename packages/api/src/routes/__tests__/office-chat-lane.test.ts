@@ -16,7 +16,7 @@ import {
   type OfficeLaneArtifact,
   type OfficeLaneDeps,
 } from '../office-chat-lane.js'
-import { resolveExecutionContextSystem } from '../../context-scope/execution-context.js'
+import { resolveExecutionContextSystem, type ResolveExecutionContextInput } from '../../context-scope/execution-context.js'
 import type { ResolvedTurnScope } from '../../context-scope/resolve-turn-scope.js'
 import type { AuthorityLease } from '../../context-scope/authority-lease.js'
 import { createOfficeService } from '../../office/service.js'
@@ -98,7 +98,7 @@ function senderScope(access: Partial<ResolvedTurnScope['access']>): ResolvedTurn
   }
 }
 
-async function laneContext(scope: ResolvedTurnScope) {
+async function laneContext(scope: ResolvedTurnScope, recordDestination?: ResolveExecutionContextInput['recordDestination']) {
   const lane: OfficeLane = { artifact, access: access('edit'), job: null, selection: [] }
   return (await resolveExecutionContextSystem({
     userId: 'sender',
@@ -106,14 +106,39 @@ async function laneContext(scope: ResolvedTurnScope) {
     identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: 'sender' } },
     ownership: { kind: 'workspace', workspaceId: WORKSPACE },
     lifecycle: { abortSignal: new AbortController().signal, sessionId: SESSION, channelType: 'office_thread', channelId: 'c' },
+    ...(recordDestination ? { recordDestination, sessionAuthority: { id: SESSION, assistantId:'assistant', userId:'sender',
+      contextGroupId:null, contextProjectId:null, contextLockedAt:null, ...recordDestination } } : {}),
     ...officeLaneExecutionBounds(lane, 'sender', deps('edit')),
   }, { resolveScope: async () => scope, createLease: () => lease,
+    createSessionLease: () => lease,
     pinPolicyEpoch: async () => ({isCurrent: async () => true, matches: () => true}),
     resolveAssistant: async () => ({ id: 'assistant', workspaceId: WORKSPACE, kind: 'primary', clearance: 'confidential', compartments: [] }),
   })).executionContext
 }
 
 describe('[COMP:api/office-chat-lane] the turn is capped at the file', () => {
+  it('intersects the file bounds with the canonical receiving record', async () => {
+    const context = await laneContext(senderScope({}), { channelType:'office_thread',channelId:'c',anchorKind:'office_file',
+      anchorRef:ARTIFACT,appOrigin:null,version:'1',scope:{clearance:'public',compartments:['sales','legal'],projectIds:[]} })
+    expect(context.security.destination).toEqual({clearance:'public',compartments:['sales'],projectIds:[]})
+    expect(context.security.access).toMatchObject({clearance:'public', compartments:['sales']})
+  })
+
+  it('refuses a stale file link or revoked comment access and observes current file labels', async () => {
+    let current = { ...artifact }, currentRole: 'view' | 'edit' = 'edit', currentLink = ARTIFACT
+    const bounds = officeLaneExecutionBounds({ artifact, access:access('edit'), job:null, selection:[] }, 'sender', {
+      getArtifact:async()=>current, resolveAccess:async()=>access(currentRole),
+      findLink:async()=>({ artifactId:currentLink, workspaceId:WORKSPACE, sessionId:SESSION }),
+    }, SESSION)
+    expect(await bounds.maximumAccessCurrent()).toMatchObject({ clearance:'internal', compartments:['sales'] })
+    current = { ...current, sensitivity:'public' }
+    expect(await bounds.maximumAccessCurrent()).toMatchObject({ clearance:'public' })
+    currentLink = OTHER
+    expect(await bounds.maximumAccessCurrent()).toBeNull()
+    currentLink = ARTIFACT
+    currentRole = 'view'
+    expect(await bounds.maximumAccessCurrent()).toBeNull()
+  })
   it('never lets clearance or compartments exceed the file when the sender reaches further', async () => {
     const context = await laneContext(senderScope({}))
     expect(context.security.access.clearance).toBe('internal')

@@ -585,11 +585,11 @@ describe('[COMP:api/skill-store] legacy SkillStore — userId resolution', () =>
     expect(await store.unpublish('u-1', 'ghost')).toBe(false)
   })
 
-  it('getBySlug scans across workspaces, surfacing published rows first', async () => {
+  it('catalog getBySlug requires publication across workspaces', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [skillRow()], rowCount: 1 } as never)
     const out = await store.getBySlug('my-skill')
     expect(out?.id).toBe('my-skill')
-    expect(mockQuery.mock.calls[0][0]).toContain('ORDER BY published DESC')
+    expect(mockQuery.mock.calls[0][0]).toContain('AND published = true AND valid_to IS NULL')
     mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never)
     expect(await store.getBySlug('ghost')).toBeNull()
   })

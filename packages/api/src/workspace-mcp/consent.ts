@@ -30,6 +30,13 @@ export const workspaceMcpConsentSchema = z.object({
 }).strict()
 export type WorkspaceMcpConsent = z.infer<typeof workspaceMcpConsentSchema>
 
+/** Key management displays the consent summary. Execution keeps the original principal snapshot. */
+export function keyConsentSummary(value: WorkspaceMcpConsent | null | undefined) {
+  if (!value) return value
+  const { version, expiresAt, maxClearance, operationNames } = value
+  return { version, expiresAt, maxClearance, operationNames }
+}
+
 /** Reject malformed stored consent instead of falling back to legacy access. */
 export function readWorkspaceMcpConsent(value: unknown, now = Date.now()): WorkspaceMcpConsent | null {
   if (value === undefined || value === null) return null

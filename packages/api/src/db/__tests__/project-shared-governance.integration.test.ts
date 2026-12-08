@@ -154,6 +154,22 @@ describe('[COMP:api/project-shared-governance] Shared Project roster, ownership 
     expect(withParticipants.body.error).toBe('project_shared_disabled')
   })
 
+  it('keeps restricted assistant identities out of the Project roster, events and default creation selection', async () => {
+    const f = await fixture()
+    const id = await store.create(f.lead, f.workspaceId, { name: 'Shared launch', userIds: [f.member], assistantIds: [f.ops] })
+    await store.setMember(f.lead, id, { kind: 'assistant', id: f.brian }, null)
+    const path = `/api/workspaces/${f.workspaceId}/projects/${id}/shared`
+    const participant = await request(appFor(f.member)).get(path)
+    expect(participant.status).toBe(200)
+    expect(JSON.stringify(participant.body)).not.toContain(f.brian)
+    expect(JSON.stringify(participant.body)).toContain(f.ops)
+    expect(JSON.stringify((await request(appFor(f.lead)).get(path)).body)).toContain(f.brian)
+    await q('UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1', [f.brian, f.admin])
+    const created = await manageTool.execute({ action: 'create', name: 'Internal project' } as never, ctx(f, f.admin))
+    const newId = (created as { data: { projectId: string } }).data.projectId
+    expect(await roster(newId)).not.toContainEqual({ kind: 'assistant', id: f.brian })
+  })
+
   it('Brian preselects the primary assistant unless deselected and discloses the exact roster before it runs', async () => {
     const f = await fixture()
     const lines = (await manageTool.describeConfirmation!({ action: 'create', name: 'Comet', userIds: [f.member] } as never, ctx(f, f.lead))) ?? []

@@ -264,8 +264,8 @@ describe('[COMP:api/sessions-list] Project paging', () => {
       .mockResolvedValueOnce({rows:[row('visible','internal')]} as never)
     const res=await request(makeApp()).get(`/api/sessions/workspace?workspaceId=${WS_ID}&contextProjectId=${project}`).expect(200)
     expect(res.body.map((r:{id:string})=>r.id)).toEqual(['visible'])
-    expect(mockQuery.mock.calls[0][1]).toEqual([WS_ID,project,null,null,[]])
-    expect(mockQuery.mock.calls[1][1]).toEqual([WS_ID,project,'2026-01-01T00:00:00.000Z','hidden-99',[]])
+    expect(mockQuery.mock.calls[0][1]).toEqual([WS_ID,project,null,null,[],USER_ID])
+    expect(mockQuery.mock.calls[1][1]).toEqual([WS_ID,project,'2026-01-01T00:00:00.000Z','hidden-99',[],USER_ID])
   })
 })
 

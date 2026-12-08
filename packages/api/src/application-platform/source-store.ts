@@ -6,6 +6,7 @@ import {
   pinAccessCeiling
 } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import { destinationAllowsScope } from '@use-brian/agent-runtime/security/destination-scope.js'
 import {
   resourceScopeKey,
   type ScopeSource
@@ -20,7 +21,7 @@ import { getSourceServiceExecutionBinding,assertSourceServiceScope } from './sou
 import { findAssistantById } from '../db/users.js'
 import { getWorkspaceRoleSystem } from '../db/workspace-store.js'
 import { resolveConnectorNativeTurnScopeSystem } from '../context-scope/connector-exposure.js'
-import { validateCallerScopeEvidence } from '../context-scope/caller-evidence.js'
+import { assertScopeEvidenceFitsCeiling, validateCallerScopeEvidence } from '../context-scope/caller-evidence.js'
 import { trustedSourceOperationProof, trustedSourceReadBinding, type SourceOperationProof, type SourceAccessProfile, type TrustedSourceRead } from './source-access.js'
 
 function denied(): never { throw new SourceProtocolError('source_access_denied') }
@@ -118,21 +119,33 @@ export async function pinExternalSourceOperation(client: PoolClient, execution: 
   await activatePinnedExternalSourceOperation(client, execution, proof, sources, action)
 }
 
-/** Metadata is persisted/bound before any tool display conversion; every field observation enters the accumulator. */
-export async function bindTrustedSourceRead(client: PoolClient, execution: ExecutionContext, read: TrustedSourceRead, accumulator: ContextScopeAccumulator) {
+/** Validate the complete source floor before writing observations or exposing content. */
+export async function bindTrustedSourceRead(client: PoolClient, execution: ExecutionContext, read: TrustedSourceRead, accumulator?: ContextScopeAccumulator) {
   const binding = trustedSourceReadBinding(read, execution)
-  if (!binding || !(accumulator instanceof ContextScopeAccumulator) || binding.envelope.resources.some(resource => resource.retention.mode === 'ephemeral')) denied()
+  if (!binding || accumulator !== undefined && !(accumulator instanceof ContextScopeAccumulator)
+    || binding.envelope.resources.some(resource => resource.retention.mode === 'ephemeral')) denied()
   const proof = trustedSourceOperationProof(binding.proof, execution)
   if (!proof) denied()
   await proof.assertCurrent()
   const profile = await profileFor(proof.profile,execution)
   // Native lane now; explicit bounded application-source releases must qualify separately before activation.
-  const ceiling = intersectAccessCeilings(execution.security.ceiling, await resolveNativeSourceRecipientCeiling(proof.profile.subject, proof.profile.workspaceId,execution)), sources: ScopeSource[] = []
-  for (const raw of binding.envelope.resources) {
+  const ceiling = intersectAccessCeilings(execution.security.ceiling, await resolveNativeSourceRecipientCeiling(proof.profile.subject, proof.profile.workspaceId,execution))
+  const floor = new ContextScopeAccumulator()
+  const observations = binding.envelope.resources.map(raw => {
     const observation = normalized(raw), sensitivity = maxSensitivity(profile.sensitivity, observation.labels.sensitivity)
     const compartments = [...new Set([...profile.compartments,...observation.labels.compartments])].sort(), projectIds = [...new Set([...profile.projectIds,...observation.labels.projectIds])].sort()
-    await validateCallerScopeEvidence({ sensitivity, compartments, projectIds }, ceiling)
-    if(getSourceServiceExecutionBinding(execution))await assertSourceServiceScope(execution,{sensitivity,compartments,projectIds})
+    const labels = { sensitivity, compartments, projectIds }
+    assertScopeEvidenceFitsCeiling(labels, ceiling, 'caller')
+    floor.note(labels)
+    return { observation, ...labels }
+  })
+  const scope = { sensitivity: floor.sensitivity, compartments: floor.compartments, projectIds: floor.projectIds }
+  assertScopeEvidenceFitsCeiling(scope, ceiling, 'caller')
+  if (!destinationAllowsScope(execution.security.destination, scope)) denied()
+  if (getSourceServiceExecutionBinding(execution)) await assertSourceServiceScope(execution, scope)
+  await proof.assertCurrent()
+  const sources: ScopeSource[] = []
+  for (const { observation, sensitivity, compartments, projectIds } of observations) {
     const identity = (await getPool().query<{ id: string; state: string }>(`INSERT INTO external_source_resources(workspace_id,profile_id,resource_type,opaque_id)
       VALUES($1,$2,$3,$4) ON CONFLICT(profile_id,resource_type,opaque_id) DO NOTHING RETURNING id,state`,
     [proof.profile.workspaceId,profile.id,observation.resource.type,observation.resource.id])).rows[0]
@@ -150,8 +163,8 @@ export async function bindTrustedSourceRead(client: PoolClient, execution: Execu
   }
   await pinExternalSourceOperation(client, execution, binding.proof, sources, 'context')
   const sourceRows = sources.map(source => bindScopeSource({}, source))
-  accumulator.note({ sources })
-  return { result: read.result, sourceRows, sources: structuredClone(sources) }
+  accumulator?.note({ sources })
+  return { result: read.result, sourceRows, sources: structuredClone(sources), reauthorize: binding.reauthorize }
 }
 
 /** Select only existing exact-transaction receipts. Never inserts authority or calls the source. */

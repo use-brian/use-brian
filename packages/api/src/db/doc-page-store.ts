@@ -27,17 +27,122 @@
  */
 
 import type { DocPageRead, DocPageStore } from '@use-brian/core/doc/tools.js'
+import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import type { Page } from '@use-brian/core/views/blocks.js'
 import type { NameOrigin } from '@use-brian/core/views/types.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { readCurrentPageReceipt } from '../application-platform/conversation-evidence.js'
+import { assertSynthesisSourceRetention } from '../synthesis/source-retention.js'
+import { isSensitivity, maxSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { assertScopeEvidenceFitsCeiling, validateCallerScopeEvidence, validateAudienceScopeEvidence } from '../context-scope/caller-evidence.js'
 import { nativeSourceAssistant } from '../context-scope/native-invocation-evidence.js'
 import { runWithAgentAccess } from './agent-access-context.js'
 import { queryWithRLS, withRLSTransaction } from './client.js'
 import { readPageThreadAudienceAuthority } from '../context-scope/page-thread-audience.js'
 import type { PoolClient } from 'pg'
+
+type PagePatch = Parameters<DocPageStore['applyPatch']>[0]
+export type SynthesisPageStore = DocPageStore & {
+  applySynthesisPatch?: (patch: PagePatch, invocation: SessionContextAuthority) => ReturnType<DocPageStore['applyPatch']>
+}
+
+export class SynthesisPageAudienceError extends Error {
+  constructor() { super('This Page cannot receive the research findings.') }
+}
+
+function writePagePatch({ pageId, nextPage, undo, expectedVersion }: PagePatch,
+  query: (sql: string, values: unknown[]) => Promise<{ rows: { version: number }[] }>) {
+  return query(`UPDATE saved_views
+    SET page       = $1::jsonb,
+        version    = version + 1,
+        last_undo  = $2::jsonb,
+        updated_at = now()
+    WHERE id = $3
+      AND version = $4
+    RETURNING version`, [JSON.stringify(nextPage), JSON.stringify(undo), pageId, expectedVersion])
+}
+
+/** Derivation is a separate decision from the editor's Page role. Hold the
+ * recipient and version through the actual app-role write. */
+async function applySynthesisPatch(patch: PagePatch, { execution, accumulator }: SessionContextAuthority) {
+  const { userId, pageId } = patch
+  const { security } = execution
+  const { workspaceId } = security.ceiling
+  if (!security.destination || security.access.userId !== userId || patch.moveGuard) throw new SynthesisPageAudienceError()
+  await security.authority.assertCurrent()
+  return runWithAgentAccess(security.access, () => withRLSTransaction(userId, async client => {
+    const placement = (await client.query<{ teamspace: string | null }>(`SELECT teamspace_id AS teamspace FROM saved_views
+      WHERE id=$1 AND workspace_id=$2`, [pageId, workspaceId])).rows[0]
+    if (!placement) throw new SynthesisPageAudienceError()
+    // Teamspace metadata follows the usual workspace-first placement lock.
+    // Recheck its identity below, after acquiring the Page lock.
+    const team = placement.teamspace ? (await client.query<{ sensitivity: string; label: string }>(
+      'SELECT sensitivity,compartment AS label FROM lock_page_placement_teamspace($1,$2)', [workspaceId, placement.teamspace])).rows[0] : null
+    const member = await client.query(`SELECT w.id FROM workspaces w JOIN workspace_members m ON m.workspace_id=w.id
+      WHERE w.id=$1 AND m.user_id=$2 FOR SHARE OF w,m`, [workspaceId, userId])
+    if (!member.rowCount) throw new SynthesisPageAudienceError()
+    const target = (await client.query<{ version: number; clearance: string; owner: string; teamspace: string | null;
+      sharedProject: string | null; parent: string | null }>(`SELECT version,clearance,created_by AS owner,
+      teamspace_id AS teamspace,shared_project_id AS "sharedProject",nest_parent_id AS parent
+      FROM saved_views WHERE id=$1 AND workspace_id=$2 AND saved_view_edit_operation_scope_allows(id) FOR UPDATE`, [pageId, workspaceId])).rows[0]
+    if (!target || target.teamspace !== placement.teamspace || !isSensitivity(target.clearance)) throw new SynthesisPageAudienceError()
+    if (target.version !== patch.expectedVersion) return null
+    // A native Y.Doc has a different writer. This CAS cannot publish into it.
+    if ((await client.query('SELECT 1 FROM documents WHERE page_id=$1', [pageId])).rowCount) throw new SynthesisPageAudienceError()
+
+    // A nested Page may inherit publication. Reconstruct the locked ancestry
+    // before inspecting its grants, since the upward walk can race a move.
+    const lineage = (await client.query<{ id: string; parent: string | null }>(`WITH RECURSIVE ancestry AS (
+      SELECT id,nest_parent_id,ARRAY[id] AS path FROM saved_views WHERE id=$1
+      UNION ALL
+      SELECT p.id,p.nest_parent_id,a.path||p.id FROM ancestry a JOIN saved_views p ON p.id=a.nest_parent_id
+      WHERE p.workspace_id=$2 AND NOT p.id=ANY(a.path) AND cardinality(a.path)<64
+    ) SELECT p.id,p.nest_parent_id AS parent FROM saved_views p JOIN ancestry a ON a.id=p.id
+      ORDER BY p.id FOR UPDATE OF p`, [pageId, workspaceId])).rows
+    const parents = new Map(lineage.map(({ id, parent }) => [id, parent]))
+    if (!parents.has(pageId)) throw new SynthesisPageAudienceError()
+    const path = new Set<string>([pageId])
+    for (let parent = target.parent; parent !== null; parent = parents.get(parent)!) {
+      if (!parents.has(parent) || path.has(parent)) throw new SynthesisPageAudienceError()
+      path.add(parent)
+    }
+    // A new grant references one of the locked Pages. Existing grants are
+    // also locked, so an inactive grant cannot activate during publication.
+    const grants = (await client.query<{ kind: string; principal: string; active: boolean }>(`SELECT principal_type AS kind,
+      principal_ref AS principal,revoked_at IS NULL AND (expires_at IS NULL OR expires_at>now()) AS active
+      FROM page_grants WHERE page_id=ANY($1::uuid[]) ORDER BY id FOR SHARE`, [[...path]])).rows.filter(grant => grant.active)
+    const publicPage = grants.some(grant => !['user', 'group', 'workspace'].includes(grant.kind))
+    const privatePage = !target.teamspace && !target.sharedProject
+      && grants.every(grant => grant.kind === 'user' && grant.principal === userId)
+    if (privatePage && target.owner !== userId) throw new SynthesisPageAudienceError()
+    let clearance = target.clearance
+    const compartments: string[] = []
+    if (target.teamspace) {
+      if (!team?.label || !isSensitivity(team.sensitivity)) throw new SynthesisPageAudienceError()
+      clearance = maxSensitivity(clearance, team.sensitivity)
+      compartments.push(team.label)
+    }
+    if (target.sharedProject && !(await client.query(`SELECT project_id FROM project_shared_scopes
+      WHERE project_id=$1 AND workspace_id=$2 AND status='active'`, [target.sharedProject, workspaceId])).rowCount) {
+      throw new SynthesisPageAudienceError()
+    }
+    const receiving = { workspaceId, userId: privatePage ? userId : '',
+      clearance: publicPage ? 'public' as const : clearance,
+      compartments: publicPage ? [] : compartments, mutationCompartments: [],
+      projectIds: !publicPage && target.sharedProject ? [target.sharedProject] : [],
+      visibilityAssistantIds: privatePage ? security.ceiling.visibilityAssistantIds : [] }
+    const evidence = accumulator.evidence
+    // A Page cannot retain independently governed data without a matching
+    // release for this destination, even for the source reader's own Page.
+    await assertSynthesisSourceRetention(workspaceId, evidence.sources ?? [], client)
+    await validateAudienceScopeEvidence(evidence, receiving, client)
+    if (JSON.stringify(evidence) !== JSON.stringify(accumulator.evidence)) throw new SynthesisPageAudienceError()
+    execution.lifecycle.abortSignal.throwIfAborted()
+    const updated = await writePagePatch(patch, (sql, values) => client.query(sql, values))
+    return updated.rows[0] ? { newVersion: updated.rows[0].version } : null
+  }, nativeSourceAssistant(execution) ?? undefined))
+}
 
 /** Hold the current placement and edit grant through the actual source
  * mutation. The two writers differ only in where their Page bodies live. */
@@ -85,8 +190,9 @@ type VersionedPageRow = {
  * `saved_views` (`page` JSONB, `version` INT, `last_undo` JSONB,
  * `name` TEXT for the title).
  */
-export function createDbDocPageStore(): DocPageStore {
+export function createDbDocPageStore(): SynthesisPageStore {
   return {
+    applySynthesisPatch,
     async getVersionedPage(userId, pageId, context?: ToolContext): Promise<DocPageRead | null> {
       // Prefer the live collaborative snapshot. Once a page goes live in
       // Yjs (a human opened it, or the AI patched it), `documents`
@@ -197,7 +303,8 @@ export function createDbDocPageStore(): DocPageStore {
       }
     },
 
-    async applyPatch({ userId, pageId, expectedVersion, nextPage, undo, moveGuard }) {
+    async applyPatch(patch) {
+      const { userId, pageId, expectedVersion, nextPage, undo, moveGuard } = patch
       if (moveGuard) {
         return withSubPageMoveAuthority(userId,pageId,moveGuard.childId,expectedVersion,async client => {
           const updated = await client.query<{ version: number }>(`UPDATE saved_views p
@@ -216,23 +323,7 @@ export function createDbDocPageStore(): DocPageStore {
       // does — Lock #8 in `docs/plans/doc-v1-execution.md`. The
       // `RETURNING version` projection lets us read the post-bump
       // value back without a second SELECT.
-      const result = await queryWithRLS<{ version: number }>(
-        userId,
-        `UPDATE saved_views
-            SET page       = $1::jsonb,
-                version    = version + 1,
-                last_undo  = $2::jsonb,
-                updated_at = now()
-          WHERE id = $3
-            AND version = $4
-          RETURNING version`,
-        [
-          JSON.stringify(nextPage),
-          JSON.stringify(undo),
-          pageId,
-          expectedVersion,
-        ],
-      )
+      const result = await writePagePatch(patch, (sql, values) => queryWithRLS(userId, sql, values))
       if (result.rows.length === 0) return null
       return { newVersion: result.rows[0].version }
     },

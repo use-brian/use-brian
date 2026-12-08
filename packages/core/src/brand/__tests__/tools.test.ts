@@ -13,6 +13,10 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { BrandRecordSchema, type BrandRecord } from '@use-brian/shared'
+import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import { createExecutionContext, executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import type { Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
+import type { DepartmentReadGrant } from '@use-brian/agent-runtime/security/department-read.js'
 import { createBrandTools } from '../tools.js'
 import type { BrandDetail, BrandStore } from '../types.js'
 
@@ -85,6 +89,21 @@ const NO_WORKSPACE_CONTEXT = {
 
 beforeEach(() => vi.clearAllMocks())
 
+function scopedContext(clearance: Sensitivity, departmentRead?: DepartmentReadGrant) {
+  const userId = 'u-1', workspaceId = 'ws-1', assistantId = 'a-1'
+  const execution = createExecutionContext({
+    identity: { kind: 'attended', principal: { kind: 'workspace_member', userId } },
+    ownership: { kind: 'workspace', workspaceId },
+    access: { userId, workspaceId, assistantId, assistantKind: 'standard', clearance: 'confidential',
+      compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: [assistantId], departmentRead },
+    authority: { assertCurrent: vi.fn(async () => {}), execute: async operation => operation() },
+    destination: { clearance, compartments: [], projectIds: [] },
+    writeDefaults: { compartments: [], projectIds: [] },
+    lifecycle: { sessionId: 's-1', channelId: 's-1', channelType: 'web', abortSignal: new AbortController().signal },
+  })
+  return { ...executionToolContext(execution, { appId: 'Brand test' }), scopeAccumulator: new ContextScopeAccumulator() }
+}
+
 describe('[COMP:brand/tools] gating flags', () => {
   it('carries requiresCapability: brand on both tools', () => {
     const { getBrand, updateBrandDraft } = createBrandTools(fakeStore())
@@ -107,6 +126,30 @@ describe('[COMP:brand/tools] gating flags', () => {
 })
 
 describe('[COMP:brand/tools] getBrand', () => {
+  it('withholds an over-ceiling record from reads and draft updates and records an admitted read', async () => {
+    const store = fakeStore()
+    const { getBrand, updateBrandDraft } = createBrandTools(store)
+    const publicContext = scopedContext('public')
+    const denied = { data: 'The requested brand is unavailable in this conversation.', isError: true }
+    await expect(getBrand.execute({}, publicContext)).resolves.toEqual(denied)
+    await expect(updateBrandDraft.execute({ changes: { naming: { name: 'New name' } } }, publicContext)).resolves.toEqual(denied)
+    expect(store.get).toHaveBeenCalledWith('u-1', 'ws-1', undefined, 'public')
+    expect(store.saveDraft).not.toHaveBeenCalled()
+    expect(publicContext.scopeAccumulator.sensitivity).toBe('public')
+
+    const internalContext = scopedContext('internal')
+    await expect(getBrand.execute({}, internalContext)).resolves.toMatchObject({ data: { reading: 'approved' } })
+    expect(internalContext.scopeAccumulator.sensitivity).toBe('internal')
+  })
+
+  it('uses the General tier for a v2 actor with a higher Department tier', async () => {
+    const store = fakeStore()
+    const context = scopedContext('confidential', { workspaceId: 'ws-1', userId: 'u-1', assistantId: 'a-1',
+      base: 'public', departments: { restricted: 'confidential' }, contextDepartment: null, binding: null, cap: null })
+    await expect(createBrandTools(store).getBrand.execute({}, context)).resolves.toMatchObject({ isError: true })
+    expect(store.get).toHaveBeenCalledWith('u-1', 'ws-1', undefined, 'public')
+  })
+
   it('returns the approved record by default', async () => {
     const store = fakeStore(detail({ draft: BrandRecordSchema.parse({ naming: { name: 'Draft name' } }), hasDraft: true }))
     const { getBrand } = createBrandTools(store)

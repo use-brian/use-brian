@@ -1,5 +1,6 @@
 "use client";
 import { ChatRetainedHistoryNotice } from "@/components/chat-app/chat-retained-history-notice";
+import { EmptyChatAssistants } from "@/components/chat-app/empty-chat-assistants";
 import { useDurableDraft } from "@/lib/offline/use-durable-draft";
 
 
@@ -106,21 +107,16 @@ import {
 } from "@/components/chat-app/goal-acknowledgement";
 import { deploymentCapabilities, isHostedEdition } from "@/lib/edition";
 import { modelTierPlanGateApplies } from "@/lib/plan-gate";
-import {
-  ASSISTANT_REFRESH_EVENT,
-  type AssistantRefreshDetail,
-} from "@/lib/assistant-events";
+import { useChatAssistantRoster } from "@/lib/chat-surface-data";
+import { pickPrimaryAssistant } from "@/lib/primary-assistant";
 import {
   readActiveAssistantId,
+  resolveDraftAssistantId,
   writeActiveAssistantId,
 } from "@/lib/active-assistant";
 import { nextReplyVoiceHint } from "@/lib/next-reply-voice";
 import {
   derivePageIcon,
-  getAssistantIdentity,
-  listWorkspaceAssistants,
-  type AssistantIdentity,
-  type WorkspaceAssistantSummary,
 } from "@/lib/api/views";
 import { PageIcon } from "@/components/doc/page-icon";
 import { AssistantAvatar } from "@/components/assistant-avatar";
@@ -742,6 +738,8 @@ export function dockErrorCopy(
   tChatApp: ReturnType<typeof useT>["chatApp"],
 ): string {
   switch (notice.errorCode) {
+    case "personal_chat_access_denied":
+      return tChatApp.personalChatAccessDenied;
     // Dropped provider connection: retrying is safe and usually enough.
     case "upstream_connection_reset":
       return notice.customEndpoint ? tChatApp.upstreamConnectionResetCustom : tChatApp.upstreamConnectionReset;
@@ -775,7 +773,6 @@ export function dockTurnNoticeCopy(
 
 export function FloatingChat({
   workspaceId,
-  assistantId,
   mode = "floating",
   origin = "doc",
   hideHeader = false,
@@ -844,55 +841,21 @@ export function FloatingChat({
   // `selectedAssistantId` is what every chat path below actually uses (resume,
   // send body, identity avatar). The backend still injects doc-editing
   // tools off `appOrigin: "doc"`, so any assistant can edit pages here.
-  const [selectedAssistantId, setSelectedAssistantId] = useState<string>(
-    () => readActiveAssistantId(workspaceId) ?? assistantId,
-  );
-  // If the prop changes (workspace switch) and no persisted choice exists for
-  // the new workspace, follow the new default primary.
-  useEffect(() => {
-    setSelectedAssistantId(readActiveAssistantId(workspaceId) ?? assistantId);
-  }, [assistantId, workspaceId]);
-
+  const [preferred, setPreferred] = useState(() => ({ workspaceId, id: readActiveAssistantId(workspaceId) }));
   const [switcherOpen, setSwitcherOpen] = useState(false);
-  const [workspaceAssistants, setWorkspaceAssistants] = useState<
-    WorkspaceAssistantSummary[]
-  >([]);
-  const reloadWorkspaceAssistants = useCallback(() => {
-    if (!workspaceId) return;
-    listWorkspaceAssistants(workspaceId)
-      .then((list) => setWorkspaceAssistants(list))
-      .catch(() => {
-        /* switcher just stays single-option; the default still works */
-      });
-  }, [workspaceId]);
-
-  useEffect(() => {
-    reloadWorkspaceAssistants();
-  }, [reloadWorkspaceAssistants]);
-
-  // Live refresh. This dock lives in the `/w/[workspaceId]` layout and never
-  // unmounts, so the effect above fires once per full page load — a create in
-  // Studio (or by a teammate, or in another tab) would otherwise stay invisible
-  // until an app restart. Signals arrive via the workspace event spine.
-  useEffect(() => {
-    const onRefresh = (event: Event) => {
-      const detail = (event as CustomEvent<AssistantRefreshDetail>).detail;
-      if (detail?.workspaceId && detail.workspaceId !== workspaceId) return;
-      reloadWorkspaceAssistants();
-    };
-    window.addEventListener(ASSISTANT_REFRESH_EVENT, onRefresh);
-    return () => window.removeEventListener(ASSISTANT_REFRESH_EVENT, onRefresh);
-  }, [workspaceId, reloadWorkspaceAssistants]);
-
-  // The assistant's display identity — drives the collapsed launcher's avatar
-  // (its creature icon) instead of a generic chat glyph. Only the floating
-  // launcher renders the FAB, so the fetch is skipped in side-panel mode.
-  const [assistant, setAssistant] = useState<AssistantIdentity | null>(null);
+  const roster = useChatAssistantRoster(workspaceId);
+  const workspaceAssistants = roster.data ?? [];
+  const selectedAssistantId = resolveDraftAssistantId({
+    persisted: preferred.workspaceId === workspaceId ? preferred.id : readActiveAssistantId(workspaceId),
+    primary: pickPrimaryAssistant(workspaceAssistants)?.id ?? null,
+    roster: workspaceAssistants,
+  }) ?? "";
+  const activeAssistant = workspaceAssistants.find(row => row.id === selectedAssistantId) ?? null;
   // Recording-sized media bypasses the multipart cap and uploads directly to
   // storage, but attachment is not permission to transcribe. Keep the staged
   // ids in the composer so the next turn can clarify purpose first.
   // See docs/architecture/media/transcription.md.
-  const activeAssistantId = selectedAssistantId || assistantId;
+  const activeAssistantId = selectedAssistantId;
   const rec = useRecordingUpload(workspaceId, activeAssistantId);
   const [pendingRecordings, setPendingRecordings] = useState<StagedRecording[]>([]);
   const att = useFileAttachments(() => sessionIdRef.current ?? undefined, {
@@ -916,17 +879,6 @@ export function FloatingChat({
   // Errors this dock raises itself (a rebound session); controller notices
   // supply the rest.
   const [localError, setLocalError] = useState<string | null>(null);
-  // Resolve the assistant's avatar identity for the floating launcher FAB.
-  useEffect(() => {
-    if (isSidePanel || !selectedAssistantId) return;
-    let cancelled = false;
-    getAssistantIdentity(selectedAssistantId).then((identity) => {
-      if (!cancelled) setAssistant(identity);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [isSidePanel, selectedAssistantId]);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
   // Model tier — persisted, plan-gated once /api/usage resolves. Replaces the
   // previously hardcoded "standard" send.
@@ -1187,7 +1139,7 @@ export function FloatingChat({
       if (id === selectedAssistantId) return;
       writeActiveAssistantId(workspaceId, id);
       if (!isDocOrigin) resetThread({ resume: true });
-      setSelectedAssistantId(id);
+      setPreferred({ workspaceId, id });
     },
     [selectedAssistantId, workspaceId, resetThread, isDocOrigin],
   );
@@ -1235,22 +1187,7 @@ export function FloatingChat({
     return () => window.removeEventListener(SURFACE_CHAT_SEED_EVENT, onSeed);
   }, [resetThread]);
 
-  // The summary row for the currently-selected assistant — drives the header
-  // switcher's avatar + name. Derived from the workspace list (fetched in both
-  // floating + side-panel modes), with the avatar-only `assistant` identity as
-  // a fallback before the list resolves.
-  const activeAssistant = useMemo<
-    Pick<WorkspaceAssistantSummary, "id" | "name" | "iconSeed"> | null
-  >(() => {
-    const fromList = workspaceAssistants.find((a) => a.id === selectedAssistantId);
-    if (fromList) return fromList;
-    if (assistant && assistant.id === selectedAssistantId) {
-      return { id: assistant.id, name: assistant.name, iconSeed: assistant.iconSeed };
-    }
-    return selectedAssistantId
-      ? { id: selectedAssistantId, name: t.emptyTitle, iconSeed: null }
-      : null;
-  }, [workspaceAssistants, selectedAssistantId, assistant, t.emptyTitle]);
+
 
   // Persist the model choice across sessions / reloads.
   useEffect(() => {
@@ -1999,7 +1936,7 @@ export function FloatingChat({
         seededFileIds.length === 0 &&
         turnRecordingIds.length === 0
       ) return Promise.resolve(false);
-      if (!controller) return Promise.resolve(false);
+      if (!controller || !workspaceAssistants.some(row => row.id === (override?.assistantId ?? selectedAssistantId))) return Promise.resolve(false);
       if (att.uploading) return Promise.resolve(false);
       if (rec.busy) return Promise.resolve(false);
       // Suspended on a question — the answer flows through the inline
@@ -2125,7 +2062,7 @@ export function FloatingChat({
       });
       return Promise.resolve(true);
     },
-    [controller, presentationId, selectedAssistantId, origin, isDocOrigin, model, metered, customEndpoint, researchMode, pendingQuestion, pendingRecordings, rec.busy, att, setInput],
+    [controller, presentationId, selectedAssistantId, workspaceAssistants, origin, isDocOrigin, model, metered, customEndpoint, researchMode, pendingQuestion, pendingRecordings, rec.busy, att, setInput],
   );
 
   // Surface auto-send is intentionally a two-effect handoff: the event
@@ -2156,7 +2093,7 @@ export function FloatingChat({
    */
   const queueMessage = useCallback(
     (text: string, steer: boolean): boolean => {
-      if (!controller) return false;
+      if (!controller || !selectedAssistantId) return false;
       const queued = controller.queue(text, steer, {
         bodyExtras: {
           appOrigin: origin,
@@ -2301,9 +2238,16 @@ export function FloatingChat({
         seedRequest.assistantId !== selectedAssistantId
           ? seedRequest.assistantId
           : undefined;
+      if (seedAssistantId && !workspaceAssistants.some(row => row.id === seedAssistantId)) {
+        if (!roster.data) return;
+        setInput(seedRequest.prefill);
+        setLocalError(tChatApp.personalChatAccessDenied);
+        seedNonceRef.current = seedRequest.nonce;
+        return;
+      }
       if (seedAssistantId) {
         writeActiveAssistantId(workspaceId, seedAssistantId);
-        setSelectedAssistantId(seedAssistantId);
+        setPreferred({ workspaceId, id: seedAssistantId });
       }
       void sendMessage(seedRequest.prefill, {
         ...(seedAssistantId ? { assistantId: seedAssistantId } : {}),
@@ -2334,7 +2278,7 @@ export function FloatingChat({
       setInput(seedRequest.prefill);
       seedNonceRef.current = seedRequest.nonce;
     }
-  }, [seedRequest, sendMessage, selectedAssistantId, workspaceId]);
+  }, [seedRequest, sendMessage, selectedAssistantId, workspaceId, workspaceAssistants, roster.data, tChatApp.personalChatAccessDenied, setInput]);
 
   // ── Retry / Copy / Confirmation handlers ───────────────────────────────
 
@@ -2449,6 +2393,7 @@ export function FloatingChat({
       ? nextReplyVoiceHint(messages, selectedAssistantId)
       : null;
   const showEmpty = messages.length === 0 && !isStreaming;
+  const noChatAssistant = roster.data?.length === 0 && !roster.error;
   // The streaming avatar is the assistant the live turn answers as (a
   // seeded pick, a re-addressed doc turn, a re-attached mirror).
   const liveVoice =
@@ -2726,11 +2671,13 @@ export function FloatingChat({
                   <Sparkles className="size-5" aria-hidden />
                 </div>
                 <p className="text-sm font-medium text-foreground">
-                  {t.emptyTitle}
+                  {noChatAssistant ? tChatApp.noChatAssistant : t.emptyTitle}
                 </p>
-                <p className="mx-auto max-w-xs text-xs leading-relaxed text-muted-foreground">
+                {noChatAssistant ? (
+                  <EmptyChatAssistants key={workspaceId} workspaceId={workspaceId} onCreated={roster.refresh} />
+                ) : <p className="mx-auto max-w-xs text-xs leading-relaxed text-muted-foreground">
                   {showPageTarget ? t.emptyDesc : t.surfaceEmptyDesc}
-                </p>
+                </p>}
               </div>
             </div>
           ) : null}
@@ -2744,11 +2691,11 @@ export function FloatingChat({
               // unstamped rows (humans, pre-390 history) fall back to the
               // active assistant.
               assistant={
-                (msg.senderAssistantId
+                msg.senderAssistantId
                   ? workspaceAssistants.find(
                       (a) => a.id === msg.senderAssistantId,
-                    )
-                  : undefined) ?? activeAssistant
+                    ) ?? null
+                  : activeAssistant
               }
               workspaceId={workspaceId}
               openInDocLabel={t.openInDoc}
@@ -2975,7 +2922,7 @@ export function FloatingChat({
             // which belongs to a turn of its own. Staged chips stay visible
             // and ride the next turn.
             sendDisabled={
-              rec.busy ||
+              !selectedAssistantId || rec.busy ||
               (isStreaming && (att.hasReady || pendingRecordings.length > 0))
             }
             allowEmptySend={att.hasReady || pendingRecordings.length > 0}
@@ -3235,15 +3182,15 @@ export function FloatingChat({
                   }}
                 />
               ) : null}
-              {assistant ? (
+              {activeAssistant ? (
                 <span
                   aria-hidden
                   className="inline-flex size-7 shrink-0 overflow-hidden rounded-full ring-1 ring-black/10 dark:ring-white/15"
                 >
                   <AssistantAvatar
-                    id={assistant.id}
-                    name={assistant.name}
-                    iconSeed={assistant.iconSeed ?? undefined}
+                    id={activeAssistant.id}
+                    name={activeAssistant.name}
+                    iconSeed={activeAssistant.iconSeed ?? undefined}
                     size="sm"
                   />
                 </span>

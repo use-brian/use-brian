@@ -12,7 +12,7 @@
 
 import { query } from '../db/client.js'
 import type { ScopeReviewCoverage } from '@use-brian/shared'
-import { getScopeReviewCoverage, SCOPE_REVIEW_REGISTRY_REVISION } from '../workspace-access/scope-review-registry.js'
+import { getScopeReviewCoverage, SCOPE_REVIEW_REGISTRY_REVISION, type ScopeReviewCoveragePurpose } from '../workspace-access/scope-review-registry.js'
 import {
   DEPARTMENT_ISOLATION_REQUIRED_CAPABILITIES,
   departmentIsolationManifestCoverage,
@@ -147,7 +147,7 @@ const REQUIRED_FUNCTIONS = {
   operation_separation: ['member_operation_scope_allows'],
   grant_expiry: ['effective_member_read_compartments'],
   org_references: ['validate_workspace_organization'],
-  scope_review: ['read_scope_review_source','scope_review_registry_revision'],
+  scope_review: ['read_scope_review_source','read_scope_review_inventory_entry','scope_review_registry_revision'],
 } as const
 
 const LEGACY_GENERAL_TABLES = [
@@ -248,6 +248,10 @@ export type ContextReadinessOptions = {
    * `scope_review` row (the binding gate) pass false; the row then reports
    * `not_evaluated`, so the verdict can never read activation-ready. */
   scopeReview?: boolean
+  /** Only a trusted caller performing a configuration decision pins source rows. */
+  scopeReviewCoveragePurpose?: ScopeReviewCoveragePurpose
+  /** The same observation already read in this caller's snapshot. */
+  observedScopeReviewCoverage?: ScopeReviewCoverage
   /** Attended cutover review must inspect coverage before acknowledgement.
    * This never makes the ordinary scope_review check pass by itself. */
   reviewScopeInventory?: boolean
@@ -280,17 +284,15 @@ export async function getContextReadinessSystem(
   const reviewedInventoryRevision=evaluateScopeReview&&missingColumns.length===0
     ? (await queryFn<{revision:string|null}>('SELECT reviewed_inventory_revision::text AS revision FROM workspace_access_policies WHERE workspace_id=$1',[workspaceId])).rows[0]?.revision??null
     : null
-  // scope_review passes only with zero unresolved rows AND an inventory
-  // acknowledged at the current registry revision. The coverage walk calls
-  // read_scope_review_source() once per scoped row under a row lock (tens of
-  // thousands of rows, 5-15s on a working brain), so it runs only when the
-  // acknowledgement holds and its count can still change the verdict.
+  // The inventory walk can change this verdict only after the current registry
+  // acknowledgement, or while an authorized operator is deciding to acknowledge it.
   const inventoryAcknowledged=reviewedInventoryRevision===String(SCOPE_REVIEW_REGISTRY_REVISION)
   const walkInventory=evaluateScopeReview&&missingColumns.length===0
     &&functionMissing('scope_review').length===0
     &&(inventoryAcknowledged||options.reviewScopeInventory===true)
+  const observedCoverage=options.scopeReviewCoveragePurpose==='decision' ? undefined : options.observedScopeReviewCoverage
   const coverage=walkInventory
-    ? await getScopeReviewCoverage({query:queryFn},workspaceId)
+    ? observedCoverage ?? await getScopeReviewCoverage({query:queryFn},workspaceId,options.scopeReviewCoveragePurpose)
     : {registryRevision:String(SCOPE_REVIEW_REGISTRY_REVISION),unresolved:'1',families:[]}
 
   const checks: ContextReadinessCheck[] = [

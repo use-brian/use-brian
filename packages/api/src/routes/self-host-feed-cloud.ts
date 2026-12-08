@@ -10,7 +10,8 @@ import {withFeedTransaction} from '../db/feed-collaboration-store.js'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { Router, type Request, type Response } from 'express'
 import { query } from '../db/client.js'
-import { findAssistantById } from '../db/users.js'
+import { z } from 'zod'
+import { getUserAssistant } from '../db/users.js'
 import { getWorkspaceMembershipSystem } from '../db/workspace-store.js'
 import type {
   FeedCloudLink,
@@ -36,7 +37,7 @@ async function requireWorkspaceMember(
   userId: string | undefined,
   workspaceId: string,
   res: Response,
-  admin = false,
+  admin: boolean | "draft" = false,
 ): Promise<boolean> {
   if (!userId) { res.status(401).json({ error: 'Unauthorized' }); return false }
   const membership = await getWorkspaceMembershipSystem(userId, workspaceId)
@@ -44,11 +45,22 @@ async function requireWorkspaceMember(
     res.status(403).json({ error: 'Not a member of this workspace.' })
     return false
   }
-  if (admin && membership.role !== 'owner' && membership.role !== 'admin') {
-    res.status(403).json({ error: 'Workspace admin access is required.' })
+  if (admin && membership.role !== 'owner' && membership.role !== 'admin' && (admin !== 'draft' || !membership.canDraft)) {
+    res.status(403).json({ error: admin === 'draft' ? 'Workspace draft permission is required.' : 'Workspace admin access is required.' })
     return false
   }
   return true
+}
+
+async function visibleFeedAssistant(userId: string, assistantId: string, workspaceId?: string) {
+  if (!z.string().uuid().safeParse(assistantId).success) return null
+  const assistant = await getUserAssistant(userId, assistantId)
+  return assistant?.workspaceId && (!workspaceId || workspaceId === assistant.workspaceId)
+    && assistant.kind === 'app' && assistant.appType === 'distribution' && assistant.clearance === 'public' ? assistant : null
+}
+
+async function memberLink(userId: string, workspaceId: string, link: FeedCloudLink | null) {
+  return link && await visibleFeedAssistant(userId, link.assistantId, workspaceId) ? link : null
 }
 
 export function publicFeedCloudLink(link: FeedCloudLink | null) {
@@ -60,7 +72,6 @@ export function publicFeedCloudLink(link: FeedCloudLink | null) {
     verificationUrl: link.verificationUrl,
     expiresAt: link.expiresAt?.toISOString() ?? null,
     hostedWorkspaceName: link.hostedWorkspaceName,
-    hostedAssistantName: link.hostedAssistantName,
     plan: link.hostedPlan,
     entitlements: link.entitlements,
     lastCheckedAt: link.lastCheckedAt?.toISOString() ?? null,
@@ -83,7 +94,7 @@ export function selfHostFeedCloudRoutes(
 
   router.get('/:workspaceId/status', async (req, res) => {
     if (!(await requireWorkspaceMember(req.userId, req.params.workspaceId, res))) return
-    res.json(publicFeedCloudLink(await options.store.get(req.params.workspaceId)))
+    res.json(publicFeedCloudLink(await memberLink(req.userId!, req.params.workspaceId, await options.store.get(req.params.workspaceId))))
   })
 
   router.post('/:workspaceId/start', async (req, res) => {
@@ -94,7 +105,12 @@ export function selfHostFeedCloudRoutes(
       res.status(400).json({ error: 'assistantId is required.' })
       return
     }
+    const assistant = await visibleFeedAssistant(req.userId!, assistantId, workspaceId)
+    if (!assistant) { res.status(404).json({ error: 'Feed assistant unavailable.' }); return }
     const pending = await options.store.get(workspaceId)
+    if (pending && pending.assistantId !== assistantId && !(await memberLink(req.userId!, workspaceId, pending))) {
+      res.status(403).json({error: 'Cloud Link unavailable.'}); return
+    }
     if (
       pending?.status === 'pending'
       && pending.assistantId === assistantId
@@ -102,17 +118,6 @@ export function selfHostFeedCloudRoutes(
       && pending.expiresAt.getTime() > Date.now()
     ) {
       res.json(publicFeedCloudLink(pending))
-      return
-    }
-    const assistant = await findAssistantById(assistantId)
-    if (
-      !assistant
-      || assistant.workspaceId !== workspaceId
-      || assistant.kind !== 'app'
-      || assistant.appType !== 'distribution'
-      || assistant.clearance !== 'public'
-    ) {
-      res.status(400).json({ error: 'Select a public Feed distribution assistant.' })
       return
     }
     const workspace = await query<{ name: string }>('SELECT name FROM workspaces WHERE id=$1', [workspaceId])
@@ -170,6 +175,7 @@ export function selfHostFeedCloudRoutes(
       expiresAt: new Date(body.expiresAt),
       createdBy: req.userId!,
     })
+    if (!link) { res.status(403).json({error: 'Cloud Link unavailable.'}); return }
     res.status(201).json(publicFeedCloudLink(link))
   })
 
@@ -177,7 +183,7 @@ export function selfHostFeedCloudRoutes(
     const { workspaceId } = req.params
     if (!(await requireWorkspaceMember(req.userId, workspaceId, res, true))) return
     const record = await options.store.getWithCredential(workspaceId)
-    if (!record?.link.deviceCode || !record.credential.deviceSecret) {
+    if (!record?.link.deviceCode || !record.credential.deviceSecret || !(await memberLink(req.userId!, workspaceId, record.link))) {
       res.status(409).json({ error: 'There is no pending Cloud Link request.' })
       return
     }
@@ -203,18 +209,19 @@ export function selfHostFeedCloudRoutes(
       return
     }
     if (response.status === 402) {
-      await options.store.markPlanRequired(workspaceId, typeof body.plan === 'string' ? body.plan : undefined)
+      await options.store.markPlanRequired(workspaceId, typeof body.plan === 'string' ? body.plan : undefined, record.link.installationId)
       res.status(402).json({ error: body.error, code: 'CLOUD_PLAN_REQUIRED' })
       return
     }
     if (!response.ok || !linkedTokenBody(body)) {
       const message = typeof body.error === 'string' ? body.error : 'Cloud Link approval failed.'
-      await options.store.markError(workspaceId, message)
+      await options.store.markError(workspaceId, message, record.link.installationId)
       res.status(response.status >= 500 ? 502 : response.status).json({ error: message, code: body.code })
       return
     }
     await options.store.markLinked({
       workspaceId,
+      installationId: record.link.installationId,
       accessToken: body.accessToken,
       hostedLinkId: body.linkId,
       hostedWorkspaceId: body.hostedWorkspaceId,
@@ -224,13 +231,15 @@ export function selfHostFeedCloudRoutes(
       hostedPlan: body.plan,
       entitlements: body.entitlements,
     })
-    res.json(publicFeedCloudLink(await options.store.get(workspaceId)))
+    res.json(publicFeedCloudLink(await memberLink(req.userId!, workspaceId, await options.store.get(workspaceId))))
   })
 
   router.delete('/:workspaceId', async (req, res) => {
     const { workspaceId } = req.params
     if (!(await requireWorkspaceMember(req.userId, workspaceId, res, true))) return
     const record = await options.store.getWithCredential(workspaceId)
+    const link = await memberLink(req.userId!, workspaceId, record?.link ?? await options.store.get(workspaceId))
+    if (!link) { res.json({ ok: true, state: 'unlinked' }); return }
     if (record?.credential.accessToken) {
       try {
         await fetchImpl(`${record.link.cloudBaseUrl}/api/self-host-feed/gateway/link`, {
@@ -242,7 +251,7 @@ export function selfHostFeedCloudRoutes(
         console.warn('[self-host-feed-cloud] remote revoke unavailable:', error)
       }
     }
-    await options.store.remove(workspaceId)
+    await options.store.remove(workspaceId, link.installationId)
     res.json({ ok: true, state: 'unlinked' })
   })
 
@@ -255,9 +264,26 @@ export function selfHostFeedManagedDistributionRoutes(
   const router = Router()
   const fetchImpl = options.fetchImpl ?? fetch
 
+  router.param('assistantId', async (req, res, next, id: string) => {
+    if (!req.userId) { res.sendStatus(401); return }
+    const assistant = await visibleFeedAssistant(req.userId, id)
+    if (!assistant) { res.status(404).json({error: 'Feed assistant unavailable.'}); return }
+    res.locals.feedAssistant = assistant
+    next()
+  })
+
   const forward = async (req: Request, res: Response, next: () => void) => {
-    const target = await resolveLinkForDistributionRequest(req, options.store)
+    if (!req.userId) { res.sendStatus(401); return }
+    const workspaceId: string = res.locals.feedAssistant?.workspaceId ?? req.params.workspaceId
+    const requiredRole = req.method === 'PUT' ? 'draft' : ['PATCH','DELETE'].includes(req.method)
+    if (!(await requireWorkspaceMember(req.userId, workspaceId, res, requiredRole))) return
+    const target = await options.store.getWithCredential(workspaceId)
     if (!target) { next(); return }
+    if (req.params.workspaceId) {
+      if (!(await memberLink(req.userId, workspaceId, target.link))) {
+        res.json({purpose: 'member-assistant-profiles', profiles: []}); return
+      }
+    } else if (target.link.assistantId !== req.params.assistantId) { next(); return }
     if (target.link.status === 'plan_required') {
       res.status(402).json({ error: 'A paid hosted plan is required.', code: 'CLOUD_PLAN_REQUIRED' })
       return
@@ -296,16 +322,24 @@ export function selfHostFeedManagedDistributionRoutes(
         })
       }
     }
+    if (response.ok && req.params.workspaceId) {
+      if (responseBody.purpose !== 'member-assistant-profiles' || !Array.isArray(responseBody.profiles)) {
+        res.status(403).json({error:'Managed Feed profiles unavailable.'}); return
+      }
+      res.json({purpose:'member-assistant-profiles', profiles:responseBody.profiles.filter(profile =>
+        profile?.assistantId === target.link.assistantId && profile?.assistant?.id === target.link.assistantId)})
+      return
+    }
     res.status(response.status).json(responseBody)
   }
 
   const linkedinActor=(req:Request)=>({userId:req.userId!,assistantId:String(req.params.assistantId),sessionId:String(req.params.sessionId),kind:'user' as const})
   router.get('/:assistantId/draft-sessions/:sessionId/linkedin-deliveries',async(req,res)=>{try{if(!req.userId){res.sendStatus(401);return}res.json(await createLocalLinkedInCloud(options).status(linkedinActor(req)))}catch{res.status(409).json({code:'capability_unavailable'})}})
   router.post('/:assistantId/draft-sessions/:sessionId/linkedin-reconcile',async(req,res)=>{try{if(!req.userId){res.sendStatus(401);return}res.json(await createLocalLinkedInCloud(options).reconcile(linkedinActor(req),req.body))}catch{res.status(409).json({code:'capability_unavailable'})}})
-  const manageLinkedIn=async(req:Request,res:Response)=>{if(!req.userId){res.sendStatus(401);return}try{const assistantId=String(req.params.assistantId),assistant=await findAssistantById(assistantId);if(!assistant?.workspaceId||!(await requireWorkspaceMember(req.userId,assistant.workspaceId,res,true)))return;res.json(await createLocalLinkedInCloud(options).manage(assistant.workspaceId,assistantId,req.body,req.method==='DELETE'?String(req.params.destinationId):undefined))}catch{res.status(409).json({code:'capability_unavailable'})}}
+  const manageLinkedIn=async(req:Request,res:Response)=>{if(!req.userId){res.sendStatus(401);return}try{const assistantId=String(req.params.assistantId),assistant=res.locals.feedAssistant;if(!assistant?.workspaceId||!(await requireWorkspaceMember(req.userId,assistant.workspaceId,res,true)))return;res.json(await createLocalLinkedInCloud(options).manage(assistant.workspaceId,assistantId,req.body,req.method==='DELETE'?String(req.params.destinationId):undefined))}catch{res.status(409).json({code:'capability_unavailable'})}}
   router.post('/:assistantId/linkedin/destinations',manageLinkedIn)
   router.delete('/:assistantId/linkedin/destinations/:destinationId',manageLinkedIn)
-  router.get('/:assistantId/linkedin/destinations',async(req,res)=>{if(!req.userId){res.sendStatus(401);return}try{const actor={userId:req.userId,assistantId:req.params.assistantId,sessionId:'',kind:'user' as const};const assistant=await findAssistantById(actor.assistantId);if(!assistant?.workspaceId||!(await requireWorkspaceMember(req.userId,assistant.workspaceId,res)))return;const data=await createLocalLinkedInCloud(options).targets(actor,{workspaceId:assistant.workspaceId} as never);res.json(data)}catch{res.status(409).json({code:'cloud_unavailable'})}})
+  router.get('/:assistantId/linkedin/destinations',async(req,res)=>{if(!req.userId){res.sendStatus(401);return}try{const actor={userId:req.userId,assistantId:req.params.assistantId,sessionId:'',kind:'user' as const};const assistant=res.locals.feedAssistant;if(!assistant?.workspaceId||!(await requireWorkspaceMember(req.userId,assistant.workspaceId,res)))return;const data=await createLocalLinkedInCloud(options).targets(actor,{workspaceId:assistant.workspaceId} as never);res.json(data)}catch{res.status(409).json({code:'cloud_unavailable'})}})
   router.get('/team/:workspaceId/profiles', forward)
   router.get('/:assistantId', forward)
   router.patch(['/:assistantId/threads', '/:assistantId/twitter'], forward)
@@ -331,11 +365,11 @@ export function selfHostFeedOAuthRelayRoutes(
   router.get('/authorize', async (req, res) => {
     if (!req.userId) { res.status(401).json({ error: 'Unauthorized' }); return }
     const assistantId = typeof req.query.assistantId === 'string' ? req.query.assistantId : ''
-    const assistant = assistantId ? await findAssistantById(assistantId) : null
+    const assistant = await visibleFeedAssistant(req.userId, assistantId)
     if (!assistant?.workspaceId) { res.status(400).json({ error: 'Invalid Feed assistant.' }); return }
     if (!(await requireWorkspaceMember(req.userId, assistant.workspaceId, res, true))) return
     const record = await options.store.getWithCredential(assistant.workspaceId)
-    if (!record?.credential.accessToken || record.link.status !== 'linked') {
+    if (!record?.credential.accessToken || record.link.status !== 'linked' || record.link.assistantId !== assistantId) {
       res.status(409).json({ error: 'Connect this Feed to a paid Use Brian workspace first.', code: 'CLOUD_LINK_REQUIRED' })
       return
     }
@@ -362,10 +396,10 @@ export function selfHostFeedOAuthRelayRoutes(
 export function createSelfHostFeedCloudPublisher(options: {
   store: SelfHostFeedCloudLinkStore
   fetchImpl?: CloudFetch
-  resolveAssistant?: typeof findAssistantById
+  resolveAssistant?: (userId: string, assistantId: string) => Promise<{workspaceId: string | null} | null>
 }) {
   const fetchImpl = options.fetchImpl ?? fetch
-  const resolveAssistant = options.resolveAssistant ?? findAssistantById
+  const resolveAssistant = options.resolveAssistant ?? visibleFeedAssistant
   return async (
     draft: SavedContentDraft,
     context?: {userId:string;linkedinPreviewHash?:string},
@@ -385,10 +419,11 @@ export function createSelfHostFeedCloudPublisher(options: {
     ) {
       return { status: 'manual', reason: 'format_manual_only' }
     }
-    const assistant = await resolveAssistant(draft.assistantId)
+    const actor = context?.userId ?? draft.resolvedBy
+    const assistant = actor ? await resolveAssistant(actor, draft.assistantId) : null
     if (!assistant?.workspaceId) return { status: 'manual', reason: 'workspace_missing' }
     const record = await options.store.getWithCredential(assistant.workspaceId)
-    if (!record?.credential.accessToken || record.link.status !== 'linked') {
+    if (!record?.credential.accessToken || record.link.status !== 'linked' || record.link.assistantId !== draft.assistantId) {
       return { status: 'manual', reason: 'cloud_link_unavailable' }
     }
     const text = draft.finalText ?? draft.draftText
@@ -428,22 +463,6 @@ export function createSelfHostFeedCloudPublisher(options: {
       ...(typeof body.permalink === 'string' ? { permalink: body.permalink } : {}),
     }
   }
-}
-
-async function resolveLinkForDistributionRequest(
-  req: Request,
-  store: SelfHostFeedCloudLinkStore,
-) {
-  const workspaceId = typeof req.params.workspaceId === 'string'
-    ? req.params.workspaceId
-    : undefined
-  if (workspaceId) return store.getWithCredential(workspaceId)
-  const assistantId = typeof req.params.assistantId === 'string'
-    ? req.params.assistantId
-    : undefined
-  if (!assistantId) return null
-  const assistant = await findAssistantById(assistantId)
-  return assistant?.workspaceId ? store.getWithCredential(assistant.workspaceId) : null
 }
 
 function linkedTokenBody(body: Record<string, unknown>): body is Record<string, unknown> & {

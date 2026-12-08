@@ -14,8 +14,8 @@ import { scopeEvidenceFailureOf, validateCallerScopeEvidence, validateAudienceSc
  * [COMP:api/route-helpers]
  */
 
-import { findOrCreateUser, findUserById } from '../db/users.js'
-import { getAppPool, query, runWithAgentAccess } from '../db/client.js'
+import { findOrCreateUser, findUserById, resolveAssistantAccess } from '../db/users.js'
+import { getAppPool, runWithAgentAccess } from '../db/client.js'
 import { shouldInline } from '@use-brian/core/files/inline-content.js'
 import { isTabular, profileWorkbook, renderWorkbookProfile } from '@use-brian/core/files/tabular-profile.js'
 import { formatSkillInstructions } from '@use-brian/core/skills/bundle.js'
@@ -83,20 +83,7 @@ export async function requireAssistantMember(
   assistantId: string,
   res: import('express').Response,
 ): Promise<boolean> {
-  const result = await query<{ ok: number }>(
-    `SELECT 1 AS ok
-     WHERE public.assistant_placement_visible($2, $1) AND (EXISTS (
-       SELECT 1 FROM assistant_members am
-       WHERE am.assistant_id = $1 AND am.user_id = $2
-     )
-     OR EXISTS (
-       SELECT 1 FROM assistants a
-       JOIN workspace_members tm ON tm.workspace_id = a.workspace_id
-       WHERE a.id = $1 AND tm.user_id = $2
-     ))`,
-    [assistantId, userId],
-  )
-  if (result.rows.length === 0) {
+  if (!await resolveAssistantAccess(userId, assistantId)) {
     res.status(403).json({ error: 'Not a member of this assistant' })
     return false
   }
@@ -116,20 +103,7 @@ export async function requireAssistantOwner(
   assistantId: string,
   res: import('express').Response,
 ): Promise<boolean> {
-  const result = await query<{ ok: number }>(
-    `SELECT 1 AS ok
-     WHERE public.assistant_placement_visible($2, $1) AND (EXISTS (
-       SELECT 1 FROM assistant_members am
-       WHERE am.assistant_id = $1 AND am.user_id = $2 AND am.role = 'owner'
-     )
-     OR EXISTS (
-       SELECT 1 FROM assistants a
-       JOIN workspace_members tm ON tm.workspace_id = a.workspace_id
-       WHERE a.id = $1 AND tm.user_id = $2 AND tm.role = 'owner'
-     ))`,
-    [assistantId, userId],
-  )
-  if (result.rows.length === 0) {
+  if ((await resolveAssistantAccess(userId, assistantId))?.role !== 'owner') {
     res.status(403).json({ error: 'Not the owner of this assistant' })
     return false
   }

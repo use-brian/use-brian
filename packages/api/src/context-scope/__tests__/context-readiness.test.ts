@@ -40,7 +40,7 @@ const functions = [
   'advance_canonical_scope_version','hold_scope_descendants','agent_read_scope_allows',
   'agent_mutation_scope_allows','member_operation_scope_allows',
   'effective_member_read_compartments','validate_workspace_organization',
-  'read_scope_review_source','scope_review_registry_revision',
+  'read_scope_review_source','read_scope_review_inventory_entry','scope_review_registry_revision',
 ]
 
 function readinessQuery(opts: { withoutColumn?: string; withoutTrigger?: string; withoutFunction?: string; reviewed?: string | null; unresolved?: string; seen?: string[] } = {}): ReadinessQuery {
@@ -117,7 +117,7 @@ describe('[COMP:api/context-scope-routes] activation readiness', () => {
   it('skips the per-row inventory walk until the inventory is acknowledged', async () => {
     const seen: string[] = []
     const result = await getContextReadinessSystem('workspace', readinessQuery({ reviewed: null, seen }))
-    expect(seen.some((sql) => sql.includes('read_scope_review_source'))).toBe(false)
+    expect(seen.some((sql) => sql.includes('read_scope_review_inventory_entry'))).toBe(false)
     expect(result.readyForActivation).toBe(false)
     expect(result.checks.find((check) => check.id === 'scope_review')).toMatchObject({
       ready: false,
@@ -128,16 +128,38 @@ describe('[COMP:api/context-scope-routes] activation readiness', () => {
   it('walks the inventory once it is acknowledged at the current registry revision', async () => {
     const seen: string[] = []
     await getContextReadinessSystem('workspace', readinessQuery({ seen }))
-    expect(seen.some((sql) => sql.includes('read_scope_review_source'))).toBe(true)
+    expect(seen.some((sql) => sql.includes('read_scope_review_inventory_entry'))).toBe(true)
+    expect(seen.some((sql) => sql.includes('read_scope_review_source'))).toBe(false)
   })
 
   it('reviews actual unacknowledged coverage without manufacturing activation readiness', async () => {
     const seen:string[]=[]
     const result=await getContextReadinessSystem('workspace',readinessQuery({reviewed:null,seen}),{reviewScopeInventory:true})
-    expect(seen.some(sql=>sql.includes('read_scope_review_source'))).toBe(true)
+    expect(seen.some(sql=>sql.includes('read_scope_review_inventory_entry'))).toBe(true)
     expect(result.scopeInventory).toMatchObject({reviewedRevision:null,canAcknowledge:true,coverage:{registryRevision:'2',unresolved:'0'}})
     expect(result.readyForActivation).toBe(false)
     expect(result.checks.find(check=>check.id==='scope_review')).toMatchObject({ready:false,missing:['reviewed_inventory_revision']})
+  })
+
+  it('uses transactional source pins when deciding a configuration change', async () => {
+    const seen: string[] = []
+    await getContextReadinessSystem('workspace', readinessQuery({ seen }), {
+      scopeReviewCoveragePurpose: 'decision',
+      observedScopeReviewCoverage: { registryRevision: '2', unresolved: '1', families: [] },
+    })
+    expect(seen.some(sql => sql.includes('read_scope_review_source'))).toBe(true)
+    expect(seen.some(sql => sql.includes('read_scope_review_inventory_entry'))).toBe(false)
+  })
+
+  it('uses the coverage already observed in the same inventory snapshot', async () => {
+    const seen: string[] = []
+    const result=await getContextReadinessSystem('workspace', readinessQuery({ seen }), {
+      observedScopeReviewCoverage: { registryRevision: '2', unresolved: '1', families: [
+        { family: 'entity', category: 'source', total: '1', unresolved: '1', held: '0' },
+      ] },
+    })
+    expect(seen.some(sql => sql.includes('read_scope_review_inventory_entry'))).toBe(false)
+    expect(result.checks.find(check => check.id==='scope_review')).toMatchObject({ready:false})
   })
 
   it.each([{unresolved:'1'},{withoutFunction:'read_scope_review_source'},{withoutColumn:'connector_grant.project_ids'}])(
@@ -165,6 +187,7 @@ describe('[COMP:api/context-scope-routes] activation readiness', () => {
     const seen: string[] = []
     const result = await getContextReadinessSystem('workspace', readinessQuery({ seen }), { legacyInventory: false, scopeReview: false })
     expect(seen.some((sql) => sql.includes('reviewed_inventory_revision'))).toBe(false)
+    expect(seen.some((sql) => sql.includes('read_scope_review_inventory_entry'))).toBe(false)
     expect(seen.some((sql) => sql.includes('read_scope_review_source'))).toBe(false)
     expect(result.checks.find((check) => check.id === 'scope_review')).toMatchObject({ ready: false, missing: ['not_evaluated'] })
     expect(result.readyForActivation).toBe(false)

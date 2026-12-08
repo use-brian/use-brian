@@ -33,10 +33,14 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { currentOfflineWriteAuthority } from "@/lib/offline/application-write-authority";
 import { listWorkspaceAssistants } from "@/lib/api/views";
+import { OFFLINE_AUTHORITY_MS } from "@/lib/offline/surface-content-cache";
+import { SurfaceCacheEvictionError } from "@/lib/surface-cache";
+import { WORKSPACE_IDENTITY_REFRESH_EVENT } from "@/lib/workspace-identity-events";
 import { pickPrimaryAssistant } from "@/lib/primary-assistant";
 import {
   ASSISTANT_REFRESH_EVENT,
@@ -64,29 +68,33 @@ export function PrimaryAssistantProvider({
   children: React.ReactNode;
 }) {
   const owner = currentOfflineWriteAuthority(workspaceId);
-  const ownerKey = owner ? `brian:offline-routing:v1:${[owner.apiOrigin, owner.viewerId, workspaceId].map(encodeURIComponent).join(":")}` : null;
+  const revision = useRef(0);
+  const ownerKey = owner ? `brian:offline-routing:v1:${[owner.apiOrigin, owner.viewerId, workspaceId].map(encodeURIComponent).join(":")}:eligible` : null;
   const [selection, setSelection] = useState<{ key: string | null; id: string | null; resolved: boolean }>({ key: ownerKey, id: null, resolved: false });
   const assistantId = selection.key === ownerKey ? selection.id : null;
   const resolved = selection.key === ownerKey && selection.resolved;
   const refresh = useCallback(() => {
     if (!workspaceId) return;
-    const stillCurrent = () => JSON.stringify(currentOfflineWriteAuthority(workspaceId)) === JSON.stringify(owner);
-    try {
-      const cached = ownerKey ? localStorage.getItem(ownerKey) : null;
-      if (cached) setSelection(current => current.key === ownerKey && current.id ? current : { key: ownerKey, id: cached, resolved: true });
-    } catch { /* optional routing cache */ }
+    const request = ++revision.current;
+    const stillCurrent = () => request === revision.current && JSON.stringify(currentOfflineWriteAuthority(workspaceId)) === JSON.stringify(owner);
     listWorkspaceAssistants(workspaceId).then(list => {
       if (!stillCurrent()) return;
       setSelection(current => {
         const id = current.key === ownerKey && list.some(a => a.id === current.id) ? current.id : pickPrimaryAssistant(list)?.id ?? list[0]?.id ?? null;
-        try { if (ownerKey) { if (id) localStorage.setItem(ownerKey, id); else localStorage.removeItem(ownerKey); } } catch { /* cache only */ }
+        try { if (ownerKey) { if (id) localStorage.setItem(ownerKey, JSON.stringify({id, expiresAt: Date.now() + OFFLINE_AUTHORITY_MS})); else localStorage.removeItem(ownerKey); } } catch { /* cache only */ }
         return { key: ownerKey, id, resolved: true };
       });
     }).catch(error => {
       if (!stillCurrent()) return;
-      if (error?.status === 401 || error?.status === 403 || error?.status === 404) {
+      if (error instanceof SurfaceCacheEvictionError || error?.status === 401 || error?.status === 403 || error?.status === 404) {
         try { if (ownerKey) localStorage.removeItem(ownerKey); } catch {}
         setSelection({ key: ownerKey, id: null, resolved: true });
+      } else if (ownerKey) {
+        try {
+          const cached = JSON.parse(localStorage.getItem(ownerKey) ?? "null");
+          const id = typeof cached?.id === "string" && cached.expiresAt > Date.now() ? cached.id : null;
+          setSelection({key: ownerKey, id, resolved: !!id});
+        } catch { /* no verified offline route */ }
       }
     });
   }, [workspaceId, ownerKey]);
@@ -102,13 +110,21 @@ export function PrimaryAssistantProvider({
     const onRefresh = (event: Event) => {
       const detail = (event as CustomEvent<AssistantRefreshDetail>).detail;
       if (detail?.workspaceId && detail.workspaceId !== workspaceId) return;
+      if (!(event as CustomEvent).detail?.catchUp) {
+        try { if (ownerKey) localStorage.removeItem(ownerKey); } catch {}
+        setSelection({key: ownerKey, id: null, resolved: false});
+      }
       refresh();
     };
     window.addEventListener(ASSISTANT_REFRESH_EVENT, onRefresh);
+    window.addEventListener(WORKSPACE_IDENTITY_REFRESH_EVENT, onRefresh);
+    window.addEventListener("brian:organization-changed", onRefresh);
     window.addEventListener("online", refresh);
     window.addEventListener("focus", refresh);
     return () => {
       window.removeEventListener(ASSISTANT_REFRESH_EVENT, onRefresh);
+      window.removeEventListener(WORKSPACE_IDENTITY_REFRESH_EVENT, onRefresh);
+      window.removeEventListener("brian:organization-changed", onRefresh);
       window.removeEventListener("online", refresh);
       window.removeEventListener("focus", refresh);
     };

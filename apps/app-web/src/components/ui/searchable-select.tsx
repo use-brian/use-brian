@@ -32,6 +32,8 @@ export type SearchableSelectItem = {
   value: string;
   label: string;
   hint?: string;
+  /** Optional identity marker displayed beside the option label in the popup. */
+  icon?: React.ReactNode;
   /** Small pill rendered after the label (trigger + list row), e.g. "default". */
   badge?: string;
 };
@@ -50,6 +52,7 @@ type SearchableSelectProps = {
    *  composer-footer pill) should pass a wider class here (`w-72`) so item
    *  labels aren't crushed to ellipses. */
   popupClassName?: string;
+  align?: "start" | "center" | "end";
   id?: string;
   "aria-label"?: string;
   /**
@@ -77,6 +80,7 @@ export function SearchableSelect({
   disabled,
   className,
   popupClassName,
+  align,
   id,
   "aria-label": ariaLabel,
   onCreate,
@@ -98,12 +102,20 @@ export function SearchableSelect({
         ]
       : items;
 
+  // Base UI freezes its internal filter during the exit animation. Reopening
+  // before it unmounts must use the current input and current options.
+  const { contains } = Combobox.useFilter();
+  const filteredItems = React.useMemo(
+    () => typed ? itemsForView.filter(item => contains(item.label, typed)) : itemsForView,
+    [itemsForView, typed, contains],
+  );
   const selected = items.find((i) => i.value === value) ?? null;
 
   const collisionBoundary = useAppPopupBoundary();
   return (
     <Combobox.Root
       items={itemsForView}
+      filteredItems={filteredItems}
       itemToStringLabel={(item: SearchableSelectItem) => item.label}
       itemToStringValue={(item: SearchableSelectItem) => item.value}
       value={selected}
@@ -161,6 +173,7 @@ export function SearchableSelect({
 
       <Combobox.Portal>
         <Combobox.Positioner
+          align={align}
           collisionBoundary={collisionBoundary}
           sideOffset={4}
           className={cn(
@@ -202,6 +215,7 @@ export function SearchableSelect({
                     "data-disabled:pointer-events-none data-disabled:opacity-50",
                   )}
                 >
+                  {item.icon && <span aria-hidden className="shrink-0">{item.icon}</span>}
                   {/* The LABEL is the primary information and shrinks last: it
                       sizes to its content (capped at 65% of the row when a hint
                       shares the line) while the hint takes the remainder and

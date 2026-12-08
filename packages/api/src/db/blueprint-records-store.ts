@@ -28,7 +28,8 @@ import type {
 import type { ExtractionField } from '@use-brian/core/doc/custom-template-types.js'
 import type { FieldCitation } from '@use-brian/core/media/index.js'
 
-import { queryWithRLS } from './client.js'
+import type { PoolClient } from 'pg'
+import { queryWithRLS, withRLSTransaction } from './client.js'
 
 export type BlueprintRecordSourceKind = 'recording' | 'brain' | 'research' | 'chat' | 'workflow'
 
@@ -97,12 +98,13 @@ export type BlueprintRecordStore = {
     id: string,
     patch: BlueprintRecordFields,
     citations?: BlueprintRecordCitations,
+    admit?: (client: Pick<PoolClient, 'query'>, record: BlueprintRecord) => Promise<void>,
   ): Promise<boolean>
   /** Stamp completeness (+ the page projection when one was rendered). */
   finalize(
     userId: string,
     id: string,
-    outcome: { status: BlueprintRecordStatus; missing: string[]; pageId?: string | null },
+    outcome: { status: BlueprintRecordStatus; missing: string[]; pageId?: string | null; detachPage?: true },
   ): Promise<BlueprintRecord | null>
   getById(userId: string, id: string): Promise<BlueprintRecord | null>
   getByAnchor(userId: string, workspaceId: string, anchorKey: string): Promise<BlueprintRecord | null>
@@ -187,13 +189,11 @@ function rowToRecord(row: Row): BlueprintRecord {
 export function createDbBlueprintRecordStore(): BlueprintRecordStore {
   return {
     async ensure(userId, input) {
-      const result = await queryWithRLS<Row>(
-        userId,
-        `INSERT INTO blueprint_records
+      const insert = `INSERT INTO blueprint_records
            (workspace_id, blueprint_id, spec_snapshot, subject, anchor_key,
             source_kind, source_id, sensitivity, compartments, project_ids, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
-         ON CONFLICT (workspace_id, anchor_key) DO UPDATE SET
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
+      const assignments = `
            blueprint_id = EXCLUDED.blueprint_id,
            spec_snapshot = EXCLUDED.spec_snapshot,
            subject = EXCLUDED.subject,
@@ -217,9 +217,8 @@ export function createDbBlueprintRecordStore(): BlueprintRecordStore {
            -- kept them would attribute new text to the old fill's moments.
            field_citations = CASE WHEN $12 THEN '{}'::jsonb ELSE blueprint_records.field_citations END,
            status = 'incomplete',
-           missing = '[]'::jsonb
-         RETURNING ${SELECT}`,
-        [
+           missing = '[]'::jsonb`
+      const values = [
           input.workspaceId,
           input.blueprintId,
           JSON.stringify(input.specSnapshot),
@@ -232,21 +231,44 @@ export function createDbBlueprintRecordStore(): BlueprintRecordStore {
           input.projectIds ?? [],
           userId,
           input.resetFields,
-        ],
-      )
+      ]
+      if (input.sourceKind === 'research') {
+        return withRLSTransaction(userId, async client => {
+          // The read policy looks up the record by ID. In a single UPSERT
+          // PostgreSQL applies that policy before the new row is visible.
+          const inserted = await client.query(`${insert} ON CONFLICT DO NOTHING`, values.slice(0, 11))
+          if (!inserted.rowCount) {
+            const updated = await client.query(`UPDATE blueprint_records SET ${assignments}
+              FROM (SELECT $2::uuid AS blueprint_id,$3::jsonb AS spec_snapshot,$4::text AS subject,$6::text AS source_kind,
+                $7::text AS source_id,$8::text AS sensitivity,$9::text[] AS compartments,$10::uuid[] AS project_ids,$11::uuid AS created_by) excluded
+              WHERE workspace_id=$1 AND anchor_key=$5`, values)
+            if (!updated.rowCount) throw new Error('Blueprint record is unavailable under the current scope.')
+          }
+          const current = (await client.query<Row>(`SELECT ${SELECT} FROM blueprint_records WHERE workspace_id=$1 AND anchor_key=$2`,
+            [input.workspaceId, input.anchorKey])).rows[0]
+          if (!current) throw new Error('Blueprint record is unavailable under the current scope.')
+          return rowToRecord(current)
+        })
+      }
+      const result = await queryWithRLS<Row>(userId,
+        `${insert} ON CONFLICT (workspace_id, anchor_key) DO UPDATE SET ${assignments} RETURNING ${SELECT}`, values)
       return rowToRecord(result.rows[0])
     },
 
-    async mergeFields(userId, id, patch, citations) {
-      const result = await queryWithRLS<{ id: string }>(
-        userId,
-        `UPDATE blueprint_records
+    async mergeFields(userId, id, patch, citations, admit) {
+      const sql = `UPDATE blueprint_records
          SET fields = fields || $2::jsonb,
              field_citations = field_citations || $3::jsonb
          WHERE id = $1
-         RETURNING id`,
-        [id, JSON.stringify(patch), JSON.stringify(citations ?? {})],
-      )
+         RETURNING id`
+      const values = [id, JSON.stringify(patch), JSON.stringify(citations ?? {})]
+      if (admit) return withRLSTransaction(userId, async client => {
+        const current = (await client.query<Row>(`SELECT ${SELECT} FROM blueprint_records WHERE id=$1 FOR UPDATE`, [id])).rows[0]
+        if (!current) return false
+        await admit(client, rowToRecord(current))
+        return (await client.query(sql, values)).rows.length > 0
+      })
+      const result = await queryWithRLS<{ id: string }>(userId, sql, values)
       return result.rows.length > 0
     },
 
@@ -254,7 +276,7 @@ export function createDbBlueprintRecordStore(): BlueprintRecordStore {
       const result = await queryWithRLS<Row>(
         userId,
         `UPDATE blueprint_records
-         SET status = $2, missing = $3::jsonb, page_id = COALESCE($4, page_id)
+         SET status = $2, missing = $3::jsonb, page_id = ${outcome.detachPage ? '$4::uuid' : 'COALESCE($4, page_id)'}
          WHERE id = $1
          RETURNING ${SELECT}`,
         [id, outcome.status, JSON.stringify(outcome.missing), outcome.pageId ?? null],

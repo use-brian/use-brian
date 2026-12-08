@@ -28,7 +28,8 @@ beforeAll(async()=>{
  CREATE TABLE pending_approvals(id uuid PRIMARY KEY,workspace_id uuid,kind text,approver_user_id uuid,originating_assistant_id uuid,delivery_channel_type text,delivery_channel_id text);
  ALTER TABLE pending_approvals ENABLE ROW LEVEL SECURITY;
  CREATE POLICY member_read ON pending_approvals FOR SELECT USING(true);
- CREATE FUNCTION assistant_placement_visible(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT EXISTS(SELECT 1 FROM assistants WHERE id=$2)';
+ CREATE FUNCTION assistant_placement_visible(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+    CREATE FUNCTION assistant_visible_to_member(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT EXISTS(SELECT 1 FROM assistants WHERE id=$2)';
  CREATE FUNCTION session_recording_read_allowed(uuid) RETURNS boolean LANGUAGE sql AS 'SELECT NOT held FROM sessions WHERE id=$1';
  CREATE FUNCTION session_context_parent_snapshot(uuid,uuid) RETURNS jsonb LANGUAGE sql AS 'SELECT jsonb_build_object(''visible'',visible) FROM sessions WHERE workspace_id=$1 AND id=$2';
  CREATE FUNCTION workflow_evidence_envelope_visible(uuid,jsonb) RETURNS boolean LANGUAGE sql AS 'SELECT ($2->>''visible'')::boolean';

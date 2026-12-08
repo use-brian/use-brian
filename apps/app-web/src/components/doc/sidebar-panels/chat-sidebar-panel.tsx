@@ -80,6 +80,8 @@ import {
   useProjectChatSessionsData,
   setChatSessionArchived,
 } from "@/lib/chat-surface-data";
+import { listWorkspaceAssistants } from "@/lib/api/views";
+import { pickPrimaryAssistant } from "@/lib/primary-assistant";
 import { listContextProjects, type ContextProject } from "@/lib/api/context-scopes";
 import { mutateSurfaceCache, useCachedResource } from "@/lib/surface-cache";
 import { chatArchivedSessionsCacheKey, chatSessionsCacheKey, chatSharedSessionsCacheKey, surfaceDataKey } from "@/lib/surface-prefetch";
@@ -205,7 +207,7 @@ export function ChatSidebarPanel({ workspaceId }: { workspaceId: string }) {
   // The ambient-thread section's disclosure. Collapsed by default: those
   // threads are reachable, not top-of-mind.
   const [othersOpen, setOthersOpen] = useState(false);
-  const [creatingShared, setCreatingShared] = useState(false);
+  const [creatingChat, setCreatingChat] = useState(false);
   /** Same-tab fast path for room work. A fresh mount falls back to each
    *  workspace row's persisted `status`, so navigation/re-entry stays
    *  authoritative even when this ephemeral signal was not observed. */
@@ -481,9 +483,7 @@ export function ChatSidebarPanel({ workspaceId }: { workspaceId: string }) {
   ) => {
     // Assistant identity stays in hover/focus and accessible details, leaving
     // the visible row for its title. Shared rows resolve their bound assistant.
-    const rowAssistant =
-      (row.assistantId ? assistantById.get(row.assistantId) : undefined) ??
-      primary;
+    const rowAssistant = row.assistantId ? assistantById.get(row.assistantId) : primary;
     // ONE row renderer for both rails (chat-parity T4). Unread is a DOT, not
     // a count (multiplayer chat T7), off `last_active_at` vs this device's
     // localStorage watermark, and only where another human takes part: a
@@ -608,10 +608,17 @@ export function ChatSidebarPanel({ workspaceId }: { workspaceId: string }) {
    *  topbar also offers, so the Workspace view's rail has its own entry
    *  point. Lands on the fresh thread via the same URL state. */
   const startWorkspaceChat = useCallback(async (projectId: string | null = null) => {
-    if (creatingShared) return;
-    setCreatingShared(true);
+    if (creatingChat) return;
+    setCreatingChat(true);
     try {
-      const created = await createWorkspaceSession(workspaceId, undefined, { contextGroupId: null, contextProjectId: projectId });
+      const assistant = pickPrimaryAssistant(await listWorkspaceAssistants(workspaceId, "chat", { audience: "workspace", contextProjectId: projectId }));
+      if (!assistant) {
+        const href = `${base}?v=workspace${projectId ? `&project=${encodeURIComponent(projectId)}` : ""}`;
+        requestSidebarClose();
+        if (!navigateChatLocation(href)) router.push(href, { scroll: false });
+        return;
+      }
+      const created = await createWorkspaceSession(workspaceId, assistant.id, { contextGroupId: null, contextProjectId: projectId });
       setError(null);
       const href = `${base}?v=workspace&s=${encodeURIComponent(created.id)}`;
       if (!navigateChatLocation(href)) router.push(href, { scroll: false });
@@ -622,19 +629,30 @@ export function ChatSidebarPanel({ workspaceId }: { workspaceId: string }) {
     } catch {
       setError(t.newWorkspaceChatFailed);
     } finally {
-      setCreatingShared(false);
+      setCreatingChat(false);
     }
-  }, [base, creatingShared, router, t, workspaceId]);
+  }, [base, creatingChat, router, t, workspaceId]);
 
-  const startPersonalChat = (projectId: string | null) => {
-    if (!primary) return;
-    const requestId = stashChatHandoff({ workspaceId, assistantId: primary.id,
-      ...(projectId ? { contextProjectId: projectId } : {}),
-      draftOnly: true, text: "", ts: Date.now() });
-    if (!requestId) return;
-    requestSidebarClose();
-    const href = personalChatHandoffPath(workspaceId, primary.id, requestId);
-    if (!navigateChatLocation(href)) router.push(href, { scroll: false });
+  const startPersonalChat = async (projectId: string | null) => {
+    if (creatingChat) return;
+    setCreatingChat(true);
+    try {
+      const assistant = pickPrimaryAssistant(await listWorkspaceAssistants(workspaceId, "chat", { contextProjectId: projectId }));
+      let href = `${base}?v=personal${projectId ? `&project=${encodeURIComponent(projectId)}` : ""}`;
+      if (assistant) {
+        const requestId = stashChatHandoff({ workspaceId, assistantId: assistant.id,
+          ...(projectId ? { contextProjectId: projectId } : {}),
+          draftOnly: true, text: "", ts: Date.now() });
+        if (!requestId) return;
+        href = personalChatHandoffPath(workspaceId, assistant.id, requestId);
+      }
+      requestSidebarClose();
+      if (!navigateChatLocation(href)) router.push(href, { scroll: false });
+    } catch {
+      setError(t.railLoadFailed);
+    } finally {
+      setCreatingChat(false);
+    }
   };
 
   return (
@@ -657,7 +675,7 @@ export function ChatSidebarPanel({ workspaceId }: { workspaceId: string }) {
         <button
           type="button"
           onClick={() => void startWorkspaceChat()}
-          disabled={creatingShared}
+          disabled={creatingChat}
           className={cn(
             rowCls(false),
             "flex items-center gap-2 text-base text-sidebar-foreground md:min-h-8 md:text-sm disabled:opacity-50",
@@ -704,7 +722,7 @@ export function ChatSidebarPanel({ workspaceId }: { workspaceId: string }) {
               <PersonalChatGroup key={group.id} workspaceId={workspaceId} group={group}
                 activeSessionId={activeSessionId} renderRow={renderRow}
                 project={(projects.data ?? []).find(project => group.rows[0]?.contextProjectId === project.id)}
-                onCreate={startPersonalChat} creating={!primary} activity={activityBySession} />
+                onCreate={startPersonalChat} creating={creatingChat} activity={activityBySession} />
             ))}
             {channelGroups.length > 0 && (
               <section className={cn(styles.chatGroup, "flex flex-col gap-0.5")} data-open={channelsOpen} data-chat-channels>
@@ -717,7 +735,7 @@ export function ChatSidebarPanel({ workspaceId }: { workspaceId: string }) {
                   {channelGroups.map(group => (
                     <PersonalChatGroup key={group.id} workspaceId={workspaceId} group={group}
                       activeSessionId={activeSessionId} renderRow={renderRow}
-                      onCreate={startPersonalChat} creating={!primary} activity={activityBySession} />
+                      onCreate={startPersonalChat} creating={creatingChat} activity={activityBySession} />
                   ))}
                 </div>}
               </section>
@@ -729,12 +747,12 @@ export function ChatSidebarPanel({ workspaceId }: { workspaceId: string }) {
       {view === "workspace" && (
         <div className="flex flex-col">
           <ProjectChatGroup workspaceId={workspaceId} project={null} activeSessionId={activeSessionId}
-            renderRow={renderRow} onCreate={startWorkspaceChat} creating={creatingShared} activity={activityBySession} />
+            renderRow={renderRow} onCreate={startWorkspaceChat} creating={creatingChat} activity={activityBySession} />
           {projects.loading && initialProjectsLoad && <RailRowsSkeleton rows={2} />}
           {Boolean(projects.error) && <p role="alert" className="px-2 text-xs text-destructive">{t.projectChatsFailed}</p>}
           {(projects.data ?? []).filter(p => p.status === "active" && p.shared?.status !== "quarantined").map(project => (
             <ProjectChatGroup key={project.id} workspaceId={workspaceId} project={project} activeSessionId={activeSessionId}
-              renderRow={renderRow} onCreate={startWorkspaceChat} creating={creatingShared} activity={activityBySession} />
+              renderRow={renderRow} onCreate={startWorkspaceChat} creating={creatingChat} activity={activityBySession} />
           ))}
         </div>
       )}

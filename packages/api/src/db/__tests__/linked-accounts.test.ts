@@ -135,6 +135,8 @@ describe('[COMP:api/linked-accounts-store] listForUser', () => {
     expect(actingUserId).toBe('u_1')
     expect(sql).toContain('FROM linked_identities li')
     expect(sql).toContain('LEFT JOIN channel_routes cr')
+    expect(sql).toContain('public.assistant_visible_to_member($1, cr.assistant_id)')
+    expect(sql).toContain('WHERE li.user_id = $1')
   })
 })
 

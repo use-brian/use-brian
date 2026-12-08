@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { beforeAll, afterAll, describe, expect, it } from 'vitest'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import type { ExecutionDestinationScope } from '@use-brian/agent-runtime/security/destination-scope.js'
 import { getPool, getAppPool, queryWithRLS } from '../../db/client.js'
 import { findAssistantById } from '../../db/users.js'
 import { buildConnectorAuthHeaders } from '../../mcp/auth-headers.js'
@@ -18,18 +19,19 @@ describe.sequential('[COMP:api/attended-source-actions] source-owned human comma
   let management: ApplicationManagementService
   const args = (version: number, value: string) => ({ id: 'order-1', expectedVersion: String(version), values: { cost: value } })
   const manage = (command: unknown) => management.executeCommand(f.owner,f.workspace,command,{audience:'human',assistantId:f.assistant})
-  async function runtime(userId = f.owner, authenticationKind: 'native_session' | 'verified_channel' = 'native_session') {
+  async function runtime(userId = f.owner, authenticationKind: 'native_session' | 'verified_channel' = 'native_session', destination?: ExecutionDestinationScope) {
     const execution = (await resolveExecutionContextSystem({userId,workspaceId:f.workspace,assistant:(await findAssistantById(f.assistant))!,memberMode:'member',
       identity:{kind:'attended',principal:{kind:'workspace_member',userId,authenticationKind}},ownership:{kind:'workspace',workspaceId:f.workspace},
-      lifecycle:{sessionId:randomUUID(),sessionPersisted:false,channelType:'web',channelId:'fixture',abortSignal:new AbortController().signal}})).executionContext
+      destination, lifecycle:{sessionId:randomUUID(),sessionPersisted:false,channelType:'web',channelId:'fixture',abortSignal:new AbortController().signal}})).executionContext
     const accumulator = new ContextScopeAccumulator()
     const value = await f.factory({workspaceId:f.workspace,instanceId,execution,accumulator,
       headers:buildConnectorAuthHeaders(await f.instances.getAuthCredentialsSystem(instanceId)) ?? {}})
     if (!value) throw new Error('Missing attended fixture runtime')
     return {runtime:value,execution,accumulator}
   }
+  const sourceActions: { idempotencyMetadataKey: string; receiptOnly?: true } = { idempotencyMetadataKey: metadataKey, receiptOnly: true }
   beforeAll(async () => {
-    f = await sourceServiceFixture({attendedActions:{idempotencyMetadataKey:metadataKey}})
+    f = await sourceServiceFixture({attendedActions:sourceActions})
     const original = (await pool.query<{connector_instance_id:string;audience:string}>('SELECT connector_instance_id,audience FROM connector_source_profiles WHERE id=$1',[f.profile])).rows[0]
     instanceId = original.connector_instance_id
     await pool.query("UPDATE connector_source_profiles SET status='revoked' WHERE id=$1",[f.profile])
@@ -143,4 +145,26 @@ describe.sequential('[COMP:api/attended-source-actions] source-owned human comma
     expect(await actor.runtime.call('updateRecord',{operationId:randomUUID(),mode:'execute',input:args(5,'41.00')})).toMatchObject({state:'applied'})
     expect(f.source.counters.effects).toBe(5)
   })
+  it('returns only the host action status for a destination-bound command', async () => {
+    const actor = await runtime(f.owner, 'native_session', { clearance: 'confidential', compartments: [`team:${f.department}`], projectIds: [] })
+    const operationId = randomUUID(), input = args(6, '41.25')
+    const reads = f.source.counters.reads
+    const receipt = { operationId, state: 'applied', retrySafe: false }
+    expect(await actor.runtime.call('updateRecord', { operationId, mode: 'execute', input })).toEqual(receipt)
+    expect(await actor.runtime.call('updateRecord', { operationId, mode: 'reconcile', input })).toEqual(receipt)
+    expect(f.source.counters.effects).toBe(6)
+    expect(f.source.counters.reads).toBe(reads)
+    expect(actor.accumulator.evidence.sources ?? []).toEqual([])
+  })
+  it('offers only reconciliation when a bound command cannot return a safe acknowledgement', async () => {
+    delete sourceActions.receiptOnly
+    const actor = await runtime(f.owner, 'native_session', { clearance: 'confidential', compartments: [`team:${f.department}`], projectIds: [] })
+    const catalog = await actor.runtime.discover('Fictional actions')
+    const command = catalog.tools.find(tool => tool.name === 'updateRecord')
+    expect(command?.inputSchema).toMatchObject({ properties: { mode: { enum: ['reconcile'] } } })
+    const attempted = await actor.runtime.call('updateRecord', { operationId: randomUUID(), mode: 'execute', input: args(7, '41.30') })
+    expect(attempted).toMatchObject({ state: 'not_started' })
+    expect(f.source.counters.effects).toBe(6)
+  })
+
 })

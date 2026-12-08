@@ -143,6 +143,15 @@ vi.mock('../../doc/inject.js', () => ({
   injectDocTools: vi.fn().mockResolvedValue(undefined),
 }))
 
+vi.mock('../../workflow/channel-delivery.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../workflow/channel-delivery.js')>()),
+  resolveWorkflowDeliveryDestination: async ({ channelId }: { channelId: string }) => ({ channelId,
+    scope: { clearance: 'confidential', compartments: null, projectIds: null },
+    sharedAudience: false, binding: 'test-destination', isCurrent: async () => true,
+    session: { id: 'delivery-session', anchorKind: 'none' },
+  }),
+}))
+
 import { runWithAgentAccess } from '../../db/agent-access-context.js'
 import { createCalleeExecutor } from '../executor.js'
 import * as callerEvidence from '../../context-scope/caller-evidence.js'
@@ -387,6 +396,28 @@ describe('[COMP:api/inter-assistant-executor] createCalleeExecutor', () => {
     expect(mockQueryLoop).not.toHaveBeenCalled()
   })
 
+  it('does not inject an enforced workspace skill above the verified destination', async () => {
+    mockFindAssistant.mockImplementation(async id => ({...calleeAssistant,id,workspaceId:'workspace-1',
+      clearance:'confidential', kind:'primary'}) as never)
+    const protectedText = 'Private inventory audit instructions.'
+    const skill = { id:'private-inventory', name:'Private inventory', description:'Internal instructions', source:'user',
+      content:protectedText, requiresConnectors:[] }
+    const listForWorkspaceContent = vi.fn(async () => [skill])
+    const run = createCalleeExecutor({ provider:{} as never, tools:new Map(), memoryStore:memoryStore() as never,
+      capabilityStore:{listActive:vi.fn().mockResolvedValue([])} as never,
+      skillStore:{ listForWorkspaceContent,listForAssistant:async()=>[{skillId:skill.id,enabled:true}] } as never,
+      workspaceSkillStore:{ listForWorkspace:async()=>[{rowId:'private-row',slug:skill.id,sensitivity:'internal'}] } as never,
+      authorizeDeliveryAudience:async()=>({allowed:true,evidence:{}}),
+      resolveDeliveryDestination:async()=>({channelId:'channel',binding:'public-record',sharedAudience:true,
+        scope:{clearance:'public',compartments:[],projectIds:[]},session:{id:'delivery-session',anchorKind:'none'},isCurrent:async()=>true}),
+    })
+    yieldsText('Public workflow answer')
+    await expect(run({...baseParams,callerChannelType:'workflow',enforcedSkills:[skill.id],
+      deliverTarget:{channelType:'slack',channelId:'channel'}})).resolves.toBe('Public workflow answer')
+    expect(listForWorkspaceContent).toHaveBeenCalledWith('workspace-1','owner-1',expect.any(Object))
+    expect(mockQueryLoop.mock.calls.at(-1)?.[0].systemPrompt).not.toContain(protectedText)
+  })
+
   it.each(['approved', 'revoked', 'interactive'])(
     'checks explicit publication only for the identified workflow step: %s', async state => {
       mockFindAssistant.mockImplementation(async id => ({ ...calleeAssistant, id, workspaceId: 'workspace-1',
@@ -624,6 +655,10 @@ describe('[COMP:api/inter-assistant-executor] createCalleeExecutor', () => {
       execute: vi.fn(),
     }
 
+    const resolveDeliveryDestination = vi.fn<NonNullable<Parameters<typeof createCalleeExecutor>[0]['resolveDeliveryDestination']>>()
+      .mockResolvedValue({ channelId:'15551234567', scope:{clearance:'public',compartments:[],projectIds:[]},
+        sharedAudience:false, binding:'verified-trigger', session:{id:'trigger-session',anchorKind:'none'},isCurrent:async()=>true })
+
     const callee = createCalleeExecutor({
       provider: {} as never,
       tools: new Map([
@@ -634,6 +669,7 @@ describe('[COMP:api/inter-assistant-executor] createCalleeExecutor', () => {
       capabilityStore: { listActive: vi.fn().mockResolvedValue([]) } as never,
       connectorStore: {} as never,
       mcpSettingsStore: {} as never,
+      resolveDeliveryDestination,
       apiKeyStore: {
         getByIdSystem: vi.fn().mockResolvedValue({
           id: '00000000-0000-4000-8000-000000000010',
@@ -651,6 +687,10 @@ describe('[COMP:api/inter-assistant-executor] createCalleeExecutor', () => {
       workspaceId: 'workspace-1',
       expectedWorkspaceId: 'workspace-1',
       callerChannelType: 'workflow',
+      workflowRunId:'run-1', workflowStepId:'reply',
+      deliverTarget:{channelType:'whatsapp',channelId:'15551234567',channelIntegrationId:'integration',replyToTrigger:{
+        actorId:'15551234567',recipientType:'individual',providerAccountId:'bot-phone',occurredAt:'2026-01-01T00:00:00Z',
+      }},
       depth: { maxTurns: 2 },
       externalClientPrincipal: {
         apiKeyId: '00000000-0000-4000-8000-000000000010',
@@ -659,9 +699,15 @@ describe('[COMP:api/inter-assistant-executor] createCalleeExecutor', () => {
     })).resolves.toBe('Internal draft')
 
     expect(mockSession).toHaveBeenCalledWith(expect.objectContaining({ userId: 'client-shadow-1' }))
+    expect(resolveDeliveryDestination).toHaveBeenCalledWith(expect.objectContaining({ userId:'owner-1',
+      channelId:'15551234567',recipientType:'individual' }), undefined, expect.objectContaining({replyToTrigger:expect.any(Object)}))
     expect(mockInjectMcp).toHaveBeenCalledWith(expect.objectContaining({
       keepBuiltinsDirect: true,
       keepDynamicToolsDirect: true,
+      executionContext: expect.objectContaining({security:expect.objectContaining({
+        destination:{clearance:'public',compartments:[],projectIds:[]}, access:expect.objectContaining({userId:'client-shadow-1'}),
+      })}),
+      scopeAccumulator: expect.any(Object),
       actorIdentity: {
         channel: 'api',
         id: 'client-17',
@@ -672,7 +718,7 @@ describe('[COMP:api/inter-assistant-executor] createCalleeExecutor', () => {
       userId: 'client-shadow-1',
       clearance: 'public',
       compartments: [],
-      clientSelfMemory: { compartment: 'client:client-17' },
+      clientSelfMemory: expect.objectContaining({ compartment: 'client:client-17' }),
     }), 60, undefined)
     expect(scopedMemory.getWorkspaceIndex).not.toHaveBeenCalled()
     const loopArgs = mockQueryLoop.mock.calls.at(-1)?.[0]
@@ -685,7 +731,7 @@ describe('[COMP:api/inter-assistant-executor] createCalleeExecutor', () => {
       workspaceId: 'workspace-1',
       clearance: 'public',
       compartments: [],
-      clientSelfMemory: { compartment: 'client:client-17' },
+      clientSelfMemory: expect.objectContaining({ compartment: 'client:client-17' }),
       memoryWriteSensitivityFloor: 'internal',
       memoryWriteCompartments: ['client:client-17'],
       assistantDefaultCompartments: ['client:client-17'],
@@ -898,6 +944,7 @@ describe('[COMP:api/inter-assistant-executor] createCalleeExecutor', () => {
 
     await executor()({
       ...baseParams,
+      callerUserId: 'member-1',
       decisionContext: {
         actorUserId: 'member-1',
         operationId: 'run-1:draft',
@@ -920,6 +967,17 @@ describe('[COMP:api/inter-assistant-executor] createCalleeExecutor', () => {
     const prompt = mockQueryLoop.mock.calls[0][0].systemPrompt as string
     expect(prompt).toContain('Show the reviewed draft before sending.')
     expect(prompt).not.toContain(applicationId)
+  })
+
+  it('excludes member-specific guidance when the workflow decision names a different actor', async () => {
+    yieldsText('done')
+    await executor()({ ...baseParams, decisionContext: {
+      actorUserId: 'other-member', operationId: 'fixture-step', externalPrincipal: false,
+    } })
+    expect(mockResolveAssistantAccess).not.toHaveBeenCalledWith('other-member', 'callee-1')
+    expect(mockLoadDecisionPlaybookContext).toHaveBeenCalledWith(expect.objectContaining({
+      actorUserId: baseParams.callerUserId, externalPrincipal: true,
+    }))
   })
 
   it('injects the direct-execution framing for a confirmation-stripped consult', async () => {
@@ -2366,8 +2424,8 @@ describe('[COMP:api/inter-assistant-executor] workflow research fan-out + memory
     workflowId: 'wf-1',
   }
 
-  it('runs fan-out then synthesizes the blueprint into the anchored page (no authoring loop)', async () => {
-    mockRunPreflight.mockResolvedValue({ type: 'researched', context: 'finding: 62% adoption (census.gov.hk)', usage: null, model: null })
+  it('runs fan-out and anchored blueprint synthesis with the same conversation authority', async () => {
+    mockRunPreflight.mockResolvedValue({ type: 'researched', context: 'finding: 62% adoption (census.example)', usage: null, model: null })
     const researchSynthesize = vi.fn().mockResolvedValue({ pageId: 'page-1' })
     const callee = createCalleeExecutor({
       provider: {} as never,
@@ -2379,14 +2437,20 @@ describe('[COMP:api/inter-assistant-executor] workflow research fan-out + memory
       researchSynthesize: researchSynthesize as never,
     })
 
-    const out = await callee(blueprintParams)
+    const callerDestination = { clearance: 'internal' as const, compartments: [], projectIds: [] }
+    const out = await callee({ ...blueprintParams, callerDestination })
 
     // The fan-out gather ran (the page-anchored exception), then synthesis filled it.
     expect(mockRunPreflight).toHaveBeenCalledTimes(1)
     expect(researchSynthesize).toHaveBeenCalledTimes(1)
+    const preflightContext = mockRunPreflight.mock.calls[0][0].context
+    const { invocation } = researchSynthesize.mock.calls[0][0]
+    expect(invocation.execution).toBe(preflightContext.executionContext)
+    expect(invocation.execution.security.destination).toEqual(callerDestination)
+    expect(invocation.accumulator).toBe(preflightContext.scopeAccumulator)
     expect(researchSynthesize.mock.calls[0][0]).toMatchObject({
       blueprintSlug: 'my-blueprint',
-      findings: 'finding: 62% adoption (census.gov.hk)',
+      findings: 'finding: 62% adoption (census.example)',
       pageId: 'page-1',
       workspaceId: 'ws-1',
       sourceRef: 'workflow:wf-1',

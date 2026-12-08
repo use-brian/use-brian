@@ -10,6 +10,7 @@ import type {
   StreamChunk,
 } from '../../providers/types.js'
 import { queryLoop, type QueryEvent } from '../query-loop.js'
+import { createTurnOutputCollector } from '../turn-output.js'
 
 function responseChunks(text: string, stopReason: StopReason): StreamChunk[] {
   return [
@@ -66,7 +67,7 @@ const baseContext = {
   abortSignal: new AbortController().signal,
 }
 
-async function runLoop(provider: LLMProvider, channelType: string): Promise<QueryEvent[]> {
+async function runLoop(provider: LLMProvider, channelType: string, maxTurns = 5): Promise<QueryEvent[]> {
   const events: QueryEvent[] = []
   for await (const event of queryLoop({ ledger: NOOP_TURN_LEDGER,
     provider,
@@ -76,7 +77,7 @@ async function runLoop(provider: LLMProvider, channelType: string): Promise<Quer
     tools: new Map(),
     context: { ...baseContext, channelType },
     channelType,
-    maxTurns: 5,
+    maxTurns,
   })) {
     events.push(event)
   }
@@ -157,18 +158,30 @@ describe('[COMP:engine/query-loop] Truncation recovery', () => {
     },
   )
 
-  // The budget is what keeps a provider that halts every time from looping.
-  // A halt that repeats delivers both fragments and stops asking.
-  it('spends its continuation budget exactly once when the retry also truncates', async () => {
+  it.each(['web', 'telegram'])('reports an interruption when the continuation also truncates (%s)', async channel => {
     const { provider, calls } = scriptedProvider([
       responseChunks('First fragment', 'incomplete'),
       responseChunks(' second fragment', 'incomplete'),
       responseChunks(' must never be reached', 'end_turn'),
     ])
 
-    const events = await runLoop(provider, 'telegram')
+    const events = await runLoop(provider, channel)
 
     expect(calls).toHaveLength(2)
-    expect(events.filter((event) => event.type === 'turn_complete')).toHaveLength(1)
+    expect(events.at(-1)).toMatchObject({ type: 'error', error: { code: 'incomplete_stream' } })
+    expect(events.some((event) => event.type === 'turn_complete')).toBe(false)
+    const output = createTurnOutputCollector()
+    for (const event of events) output.observe(event)
+    expect(output.finalizedSelection()).toBeNull()
+  })
+
+  it('reports an interruption when no provider round remains for continuation', async () => {
+    const { provider, calls } = scriptedProvider([responseChunks('Unfinished answer', 'max_tokens')])
+
+    const events = await runLoop(provider, 'web', 1)
+
+    expect(calls).toHaveLength(1)
+    expect(events.at(-1)).toMatchObject({ type: 'error', error: { code: 'incomplete_stream' } })
+    expect(events.some((event) => event.type === 'turn_complete')).toBe(false)
   })
 })

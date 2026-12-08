@@ -1,3 +1,4 @@
+import { listSessionChatAssistants } from '../workspace-access/chat-assistants.js'
 import {usesPrivateChatPresentation} from '../session-kind.js'
 import {pinSessionTitleClaims,sessionTitleProjection,sessionTitleProjections,renameCurrentSessionTitle,resolveSessionTitleAuthority} from './session-title-authority.js'
 import {sessionRecoveryRoutes} from './session-recovery.js'
@@ -10,7 +11,7 @@ import {readAttendedSessionHistory} from './attended-session-context.js'
 import {admitModelOutput} from '../context-scope/admission.js'
 import {isAuthorityChangedError} from '../context-scope/authority-lease.js'
 import { z } from 'zod'
-import { WorkspaceAccessError } from '../workspace-access/policy.js'
+import { PersonalChatAccessError, WorkspaceAccessError } from '../workspace-access/policy.js'
 import { SSE_MAX_LIFETIME_MS } from './brain-stream.js'
 import { webChatSourcesHandler, WEB_CHAT_SOURCE_SQL, type WebChatSourceSession } from './_web-chat-sources.js'
 import { dispatchPersistedWebInput } from './_incoming-chat-event.js'
@@ -36,6 +37,7 @@ import { classifySession, clientSessionPolicy, feedAnchoredRead, policyFor, sess
 import { canRead, type Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import {
   ContextNotAvailableError,
+  nativeTranscriptWriteScope,
   resolveTurnScopeSystem,
   sessionMessageInputScope,
   type TurnScopeAssistant,
@@ -172,23 +174,27 @@ function nativeSettingsActor(req: { userId?: string; authSessionId?: string; aut
 async function sessionDetail(session: Session, viewer: string, titleClaims: ReturnType<typeof pinSessionTitleClaims>) {
   const kind = classifySession(session)
   const shared = kind.audience === 'workspace'
-  const [humanCount, profiles, title, recovery] = await Promise.all([
+  const [humanCount, profiles, title, binding] = await Promise.all([
     shared ? countSessionHumans([session.id], viewer).then(count => count.get(session.id) ?? null).catch(() => null) : 1,
     shared ? getUserProfilesByIds([session.userId]) : null,
     sessionTitleProjection({ claims: titleClaims, sessionId: session.id }),
-    query<{ sourceId: string }>(`SELECT r.source_session_id AS "sourceId" FROM session_recoveries r
-      JOIN sessions target ON target.id=r.target_session_id JOIN assistants a ON a.id=target.assistant_id
-      WHERE r.target_session_id=$1 AND r.user_id=$2 AND r.workspace_id=target.workspace_id AND a.workspace_id=r.workspace_id`, [session.id, viewer]),
+    query<{ sourceId: string | null; assistantId: string | null }>(`SELECT
+      CASE WHEN public.assistant_visible_to_member($2,a.id) THEN a.id END AS "assistantId",
+      r.source_session_id AS "sourceId" FROM sessions target
+      JOIN assistants a ON a.id=target.assistant_id
+      LEFT JOIN session_recoveries r ON r.target_session_id=target.id AND r.user_id=$2
+        AND r.workspace_id=target.workspace_id AND a.workspace_id=r.workspace_id
+      WHERE target.id=$1`, [session.id, viewer]),
   ])
   const starter = profiles?.get(session.userId)
-  const recoveredFrom = recovery.rows[0]?.sourceId
+  const recoveredFrom = binding.rows[0]?.sourceId
   return {
     id: session.id,
     ...(recoveredFrom ? { recoveredFromSessionId: recoveredFrom } : {}),
     title: title.title ?? 'New Chat', titleRevisionId: title.titleRevisionId,
     channelId: session.channelId, lastActive: session.lastActiveAt,
     status: session.status, turnId: session.turnId ?? null, turnEndReason: session.turnEndReason ?? null,
-    appOrigin: session.appOrigin, assistantId: session.assistantId, transport: kind.transport, audience: kind.audience,
+    appOrigin: session.appOrigin, assistantId: binding.rows[0]?.assistantId ?? null, transport: kind.transport, audience: kind.audience,
     contextGroupId: session.contextGroupId, contextProjectId: session.contextProjectId,
     ...(shared ? { startedByUserId: session.userId, startedByName: starter?.name ?? null, startedByAvatarUrl: starter?.avatarUrl ?? null } : {}),
     humanCount, policy: clientSessionPolicy(sessionPolicy(kind, { humanCount: humanCount ?? undefined })),
@@ -240,7 +246,7 @@ export function reconnectRelayFrames(
     case 'turn_activity':
       return { frames: [{ event: 'activity', data: event.payload }], finalize: false }
     case 'pins_changed':
-      return { frames: [{ event: 'pins_changed', data: event.payload }], finalize: false }
+      return { frames: [{ event: 'pins_changed', data: {} }], finalize: false }
     case 'turn_completed':
       if(expectedTurnId!==undefined&&(expectedTurnId===null||event.payload.turnId!==expectedTurnId))return{frames:[{event:'turn_completed',data:event.payload}],finalize:false}
       return {
@@ -338,12 +344,13 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       //      Back-compat for callers that predate the workspaceId param.
       const requestedAssistantId = req.query.assistantId as string | undefined
       const requestedWorkspaceId = req.query.workspaceId as string | undefined
+      const workspaceScope = req.query.scope === 'workspace' && Boolean(requestedWorkspaceId)
       const assistant = requestedAssistantId
         ? await getUserAssistant(user.id, requestedAssistantId)
-        : requestedWorkspaceId
+        : workspaceScope ? null : requestedWorkspaceId
           ? await getWorkspacePrimaryAssistant(user.id, requestedWorkspaceId)
           : await getDefaultAssistant(user.id)
-      if (!assistant) { res.json([]); return }
+      if ((!workspaceScope || requestedAssistantId) && !assistant) { res.json([]); return }
 
       // Optional surface scope (migration 187, extended by 255). When the
       // chat panel is mounted from a specific app surface (Brain / Studio /
@@ -363,11 +370,8 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       // (chat-app.md → "Choosing an assistant" → the doc-dock bullet), so
       // the thread's BOUND assistant is just whoever founded it and a
       // reload must re-attach the latest doc thread regardless of the
-      // current pick. Requires `workspaceId` (the primary resolution above
-      // is the membership check); every other filter below is unchanged —
-      // still owner-visibility, still the caller's own rows.
-      const workspaceScope =
-        req.query.scope === 'workspace' && Boolean(requestedWorkspaceId)
+      // current pick. Workspace membership and the room's stored audience
+      // authorize history even when the bound assistant is unavailable.
       // `scope=workspace&channels=all` - the chat-audit browser's list: the
       // caller's OWN sessions across every assistant AND every channel
       // (web, Telegram, Slack, ...) in the workspace, newest first. The
@@ -412,7 +416,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         ? [requestedWorkspaceId, user.id]
         : workspaceScope
           ? [requestedWorkspaceId, user.id, DOC_DOCK_RESUME_ROW.channelType, DOC_DOCK_RESUME_ROW.appOrigin]
-          : [assistant.id, user.id, appOrigin]
+          : [assistant!.id, user.id, appOrigin]
       const cursorIndex = listParams.length + 1
       listParams.push(cursor.data.before ?? null, cursor.data.beforeId ?? null)
       const archiveIndex = listParams.length + 1
@@ -420,13 +424,13 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         recoveredFromSessionId: string | null
         id: string; title: string | null; channelId: string;
         lastActiveAt: Date; status: string; turnId?:string|null;turnEndReason?:string|null; appOrigin: string | null
-        assistantId: string; channelType: string
+        assistantId: string | null; channelType: string
         contextGroupId: string | null; contextProjectId: string | null
         userId: string; visibility: string | null; mode: string | null
         effectiveClearance: string | null; contextCompartments: string[] | null
         anchorKind: string | null
       }
-      const listWorkspaceId = workspaceScope ? requestedWorkspaceId! : assistant.workspaceId
+      const listWorkspaceId = workspaceScope ? requestedWorkspaceId! : assistant!.workspaceId
       const membership = listWorkspaceId
         ? await getWorkspaceMembershipWithReadScopeSystem(user.id, listWorkspaceId)
         : null
@@ -446,7 +450,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
                 s.last_active_at as "lastActiveAt", s.status,native_session_public_turn_id(s.workspace_id,s.id,s.last_turn_lease_token) AS "turnId",s.turn_end_reason AS "turnEndReason",
                 s.app_origin as "appOrigin",
                 s.anchor_kind as "anchorKind",
-                s.assistant_id as "assistantId",
+                CASE WHEN public.assistant_visible_to_member($2,s.assistant_id) THEN s.assistant_id END as "assistantId",
                 s.channel_type as "channelType",
                 s.context_group_id as "contextGroupId",
                 s.context_project_id as "contextProjectId",
@@ -603,7 +607,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         id: string; title: string | null; channelId: string
         lastActiveAt: Date; status: string;turnId?:string|null;turnEndReason?:string|null
         starterUserId: string; effectiveClearance: string | null
-        assistantId: string; visibility: string | null; mode: string | null
+        assistantId: string | null; visibility: string | null; mode: string | null
         contextGroupId: string | null; contextProjectId: string | null
         contextCompartments: string[] | null
         channelType: string; anchorKind: string; roomCapture: boolean; recordingRevision: number | null
@@ -624,21 +628,21 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
                 s.last_active_at AS "lastActiveAt", s.status,native_session_public_turn_id(s.workspace_id,s.id,s.last_turn_lease_token) AS "turnId",s.turn_end_reason AS "turnEndReason",
                 s.user_id AS "starterUserId",
                 s.effective_clearance AS "effectiveClearance",
-                s.assistant_id AS "assistantId",
+                CASE WHEN public.assistant_visible_to_member($6,s.assistant_id) THEN s.assistant_id END AS "assistantId",
                 s.visibility, s.mode,
                 s.context_group_id AS "contextGroupId",
                 s.context_project_id AS "contextProjectId",
                 s.context_compartments AS "contextCompartments"
            FROM (SELECT * FROM sessions WHERE session_recording_read_allowed(id) AND feed_draft_audience_allowed(id)) s
            JOIN assistants a ON a.id = s.assistant_id
-          WHERE a.workspace_id = $1
+          WHERE a.workspace_id = $1 AND public.assistant_placement_visible($6,a.id)
             AND ${sessionKindSql.railRoom('s')}
             AND s.id ${archived ? '= ANY' : '<> ALL'}($5::uuid[])
             AND ($2::text IS NULL OR ($2='general' AND s.context_project_id IS NULL) OR s.context_project_id::text=$2)
             AND ($3::timestamptz IS NULL OR (s.last_active_at,s.id)<($3::timestamptz,$4::uuid))
           ORDER BY s.last_active_at DESC,s.id DESC
           LIMIT 100`,
-        [workspaceId, projectFilter ?? null, cursorDate, cursorId, archiveIds],
+        [workspaceId, projectFilter ?? null, cursorDate, cursorId, archiveIds, user.id],
       )
 
       // The list never outruns the read gate (L4): the same decision the
@@ -743,6 +747,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         { actorUserId: req.userId, authSessionId: req.authSessionId, authVersion: req.authVersion })
       res.status(201).json({ session })
     } catch (error) {
+      if (error instanceof PersonalChatAccessError) return void res.status(error.status).json({ error: error.code, code: error.refusalCode, message: error.userMessage })
       if (error instanceof WorkspaceAccessError) return void res.status(error.status).json({ error: error.code })
       if (error instanceof ContextNotAvailableError) return void res.status(404).json({ error: error.code })
       throw error
@@ -1588,19 +1593,16 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       )
       const scopedAssistant = assistantResult.rows[0]
       const workspaceId = scopedAssistant?.workspaceId ?? null
-      const messageScope = scopedAssistant && workspaceId
-        ? sessionMessageInputScope({
-            scope: await resolveTurnScopeSystem({
-              userId: user.id,
-              assistant: scopedAssistant,
-              workspaceId,
-              session,
-            }),
-            workspaceId,
-            userId: user.id,
-            sharedAudience: true,
-          })
-        : undefined
+      const turnScope = scopedAssistant && workspaceId
+        ? await resolveTurnScopeSystem({ userId: user.id, assistant: scopedAssistant, workspaceId, session })
+        : null
+      const messageScope = turnScope ? sessionMessageInputScope({
+        scope: conversationReadersActive() && session.workspaceId === workspaceId
+          ? nativeTranscriptWriteScope(turnScope, session) : turnScope,
+        workspaceId,
+        userId: user.id,
+        sharedAudience: true,
+      }) : undefined
 
       const stored = await addSessionMessage({
         sessionId: session.id,
@@ -1638,6 +1640,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       if (workspaceId) {
         try {
           const mentions = await recordRoomMentionsForMessage({
+            binding: session,
             workspaceId,
             sessionId: session.id,
             sessionMessageId: stored.id,
@@ -1816,6 +1819,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         const workspaceId = wsRow.rows[0]?.workspaceId ?? null
         if (workspaceId) {
           const reconciled = await reconcileRoomMentionsForEdit({
+            binding: session,
             workspaceId,
             sessionId: session.id,
             sessionMessageId: updated.id,
@@ -1856,14 +1860,15 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
 
   /**
    * GET /api/sessions/:id/mentionable — the room's `@mention` roster
-   * (docs/plans/room-human-mentions.md T-H4). Returns the workspace's
-   * assistants plus ONLY the workspace members who pass this room's
+   * (docs/plans/room-human-mentions.md T-H4). Returns the assistants the
+   * caller can address here plus the workspace members who pass this room's
    * `effective_clearance` — one already-filtered list. The client never
    * sees clearance values or does clearance logic (D-H4); the filter here
    * and the recorder's enforcement in `room-mentions.ts` are independent —
    * this is a convenience, not the boundary.
    */
   router.get('/:id/mentionable', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store')
     try {
       const jwtUserId = (req as { userId?: string }).userId
       const user = await resolveUser(jwtUserId)
@@ -1880,27 +1885,32 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         return
       }
 
-      const wsRow = await query<{ workspaceId: string | null }>(
-        `SELECT workspace_id AS "workspaceId" FROM assistants WHERE id = $1`,
-        [session.assistantId],
-      )
-      const workspaceId = wsRow.rows[0]?.workspaceId ?? null
+      const workspaceId = session.workspaceId ?? (await query<{ workspaceId: string | null }>(
+        'SELECT workspace_id AS "workspaceId" FROM assistants WHERE id=$1', [session.assistantId],
+      )).rows[0]?.workspaceId ?? null
       if (!workspaceId) {
-        res.json({ assistants: [], members: [] })
+        res.json({ purpose: 'chat', eligibility: 'session', workspaceId, sessionId: session.id, assistantId: null, assistants: [], members: [] })
         return
       }
 
-      const { assistants, members } = await fetchRoomMentionRosters(workspaceId, user.id)
       const sessionClearance = (session.effectiveClearance as Sensitivity | null) ?? null
+      const { assistants, members } = await fetchRoomMentionRosters(workspaceId, user.id, session,
+        policyFor(session).post ? sessionClearance : undefined)
       const reachableMembers = members
         .filter((m) => !sessionClearance || canRead(m.clearance, sessionClearance))
         .map((m) => ({ id: m.id, name: m.name }))
 
       res.json({
-        assistants: assistants.map((a) => ({ id: a.id, name: a.name })),
+        purpose: 'chat', eligibility: 'session', workspaceId, sessionId: session.id,
+        assistantId: assistants.some(candidate => candidate.id === session.assistantId) ? session.assistantId : null,
+        assistants,
         members: reachableMembers,
       })
     } catch (err) {
+      if (err instanceof WorkspaceAccessError) {
+        res.status(err.status).json({ error: err.code })
+        return
+      }
       console.error('Mentionable roster error:', err)
       res.status(500).json({ error: 'Failed to load mentionable roster' })
     }
@@ -1993,19 +2003,9 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       const denied = await gateSessionRead(user.id, session)
       if (denied) { res.status(denied.status).json({ error: denied.error }); return }
 
-      if (session.assistantId === assistantId) {
-        res.json({ ok: true, assistantId })
-        return
-      }
-
-      // The room's workspace is the CURRENTLY bound assistant's — the same
-      // resolution `gateSessionRead` uses, so a rebind can never walk a room
-      // out of the workspace whose members it just authorized.
-      const boundWs = await query<{ workspaceId: string | null }>(
-        `SELECT workspace_id AS "workspaceId" FROM assistants WHERE id = $1`,
-        [session.assistantId],
-      )
-      const roomWorkspaceId = boundWs.rows[0]?.workspaceId
+      const roomWorkspaceId = session.workspaceId ?? (await query<{ workspaceId: string | null }>(
+        'SELECT workspace_id AS "workspaceId" FROM assistants WHERE id=$1', [session.assistantId],
+      )).rows[0]?.workspaceId
       const candidate = await getUserAssistant(user.id, assistantId)
       if (!candidate || !roomWorkspaceId || candidate.workspaceId !== roomWorkspaceId) {
         res.status(403).json({ error: 'Assistant not available in this workspace' })
@@ -2030,7 +2030,15 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         return
       }
 
-      await rebindSessionAssistant(session.id, candidate.id)
+      const unchanged = session.assistantId === candidate.id
+      const allowed = unchanged
+        ? (await listSessionChatAssistants(user.id, roomWorkspaceId, session, session.effectiveClearance, [candidate.id])).length > 0
+        : await rebindSessionAssistant(session.id, candidate.id, user.id)
+      if (!allowed) {
+        res.status(403).json({ code: 'context_not_available', error: 'Assistant unavailable in this conversation' })
+        return
+      }
+      if (unchanged) { res.json({ ok: true, assistantId: candidate.id }); return }
       publishSessionEvent({
         kind: 'session_assistant_changed',
         sessionId: session.id,
@@ -2105,8 +2113,8 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       const assistantNames = new Map<string, string>()
       if (assistantIds.length > 0) {
         const rows = await query<{ id: string; name: string }>(
-          `SELECT id, name FROM assistants WHERE id = ANY($1::uuid[])`,
-          [assistantIds],
+          `SELECT id, name FROM assistants WHERE id = ANY($1::uuid[]) AND public.assistant_visible_to_member($2, id)`,
+          [assistantIds, gate.userId],
         )
         for (const row of rows.rows) assistantNames.set(row.id, row.name)
       }
@@ -2119,7 +2127,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         label: labels.get(p.id) ?? null,
         position: p.position,
         addedByUserId: p.addedByUserId,
-        addedByAssistantId: p.addedByAssistantId,
+        addedByAssistantId: p.addedByAssistantId && assistantNames.has(p.addedByAssistantId) ? p.addedByAssistantId : null,
         addedByName: p.addedByUserId
           ? profiles.get(p.addedByUserId)?.name ?? null
           : p.addedByAssistantId
@@ -2232,7 +2240,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
     res.flushHeaders()
 
     const send = (event: string, data: unknown) => {
-      if (res.writableEnded) return
+      if (res.writableEnded || res.destroyed) return
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
     }
 
@@ -2241,11 +2249,14 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       startedAt: session.status === 'running' ? session.turnStartedAt?.getTime() ?? null : null,
     })
     let closeForAuthority = () => { res.end() }
+    let authorizedSession = session
     const viewerClaims = pinSessionTitleClaims(req)
     const authority = createSessionStreamAuthority(async () => {
       if (conversationReadersActive() && (!viewerClaims || !await authSessionStore.validateAccess(viewerClaims))) return false
       const current = await findSessionById(req.params.id)
-      return !!current && !(await gateSessionRead(jwtUserId, current))
+      if (!current || await gateSessionRead(jwtUserId, current)) return false
+      authorizedSession = current
+      return true
     }, reason => {
       if (reason === 'denied' && conversationReadersActive()) send('access_denied', { code: 'conversation_access_denied' })
       closeForAuthority()
@@ -2286,7 +2297,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
         sessionId: req.params.id,
         userId: jwtUserId,
         name: viewerName,
-        cb: (event: SessionEvent) => authority.run(() => {
+        cb: (event: SessionEvent) => authority.run(binding => {
           switch (event.kind) {
             case 'user_message_saved':
               send('user_message_saved', event.payload)
@@ -2307,10 +2318,10 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
               send('turn_completed', event.payload)
               break
             case 'pins_changed':
-              send('pins_changed', event.payload)
+              send('pins_changed', {})
               break
             case 'session_assistant_changed':
-              send('assistant_changed', event.payload)
+              send('assistant_changed', binding)
               break
             case 'presence':
               send('presence', event.payload)
@@ -2318,7 +2329,18 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
             default:
               break
           }
-        }),
+        }, event.kind === 'session_assistant_changed' ? async () => {
+          // Room history and its current assistant have separate audiences. Resolve
+          // the latest binding in case another rebind already superseded this event.
+          const current = authorizedSession
+          const workspaceId = current.workspaceId ?? (await query<{ workspaceId: string | null }>(
+            'SELECT workspace_id AS "workspaceId" FROM assistants WHERE id=$1', [current.assistantId],
+          )).rows[0]?.workspaceId
+          if (!workspaceId) return { assistantId: null }
+          const eligible = await listSessionChatAssistants(jwtUserId, workspaceId, current, current.effectiveClearance, [current.assistantId])
+          if (!eligible.some(row => row.id === current.assistantId)) return { assistantId: null }
+          return current.assistantId === event.payload.assistantId ? event.payload : { assistantId: current.assistantId }
+        } : undefined),
       })
       const ping = setInterval(() => {
         if (!res.writableEnded) res.write(': ping\n\n')

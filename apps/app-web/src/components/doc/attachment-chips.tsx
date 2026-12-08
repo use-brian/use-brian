@@ -46,7 +46,7 @@ export function AttachmentChips({
   /** Surface-specific tray spacing; compact comment composers need none. */
   className?: string;
 }) {
-  const t = useT().attachments;
+  const { attachments: t, chatApp } = useT();
   if (attachments.length === 0) return null;
 
   return (
@@ -56,7 +56,7 @@ export function AttachmentChips({
         return (
           <span
             key={a.localId}
-            title={isError ? a.error || t.uploadFailed : a.fileName}
+            title={isError ? (a.error === "personal_chat_access_denied" ? chatApp.personalChatAccessDenied : a.error || t.uploadFailed) : a.fileName}
             className={
               "inline-flex max-w-[180px] items-center gap-1.5 rounded-md border py-1 pl-1.5 pr-1 text-[12px] " +
               (isError
@@ -92,6 +92,9 @@ export function AttachmentChips({
           </span>
         );
       })}
+      {attachments.some(a => a.status === "error" && a.error === "personal_chat_access_denied") && (
+        <p role="alert" className="w-full text-sm text-destructive">{chatApp.personalChatAccessDenied}</p>
+      )}
     </div>
   );
 }

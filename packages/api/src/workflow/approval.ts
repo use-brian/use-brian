@@ -18,7 +18,7 @@ import type { ApprovalDeliveryChannel } from '../db/pending-approvals-store.js'
 import { assertCurrentAuthority } from '../context-scope/authority-lease.js'
 import { query } from '../db/client.js'
 import type { JobStore } from '@use-brian/core/scheduling/types.js'
-import type { ExecutorDeps } from '@use-brian/core/workflow/executor.js'
+import type { ExecutorDeps, WorkflowToolDeliveryAuthority } from '@use-brian/core/workflow/executor.js'
 import type {
   WorkflowRecord,
   WorkflowRunRecord,
@@ -37,6 +37,7 @@ import { stepSuccessors } from '@use-brian/core/workflow/graph.js'
 import { deliverToolCallNotification } from '@use-brian/core/workflow/tool-delivery.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { workspaceCredentialDelegation } from '@use-brian/agent-runtime/security/workspace-delegation.js'
 import type { WorkspaceAuditStore } from '../db/workspace-audit-store.js'
 import type { PendingApprovalsStore, PendingApproval } from '../db/pending-approvals-store.js'
 import type { RecentApprovalResolver, RecentApprovalTarget } from './recent-approval-channel.js'
@@ -390,15 +391,33 @@ async function continueAfterDecision(
     await failStep(deps, run, workflow, updated, 'client_principal_delivery_forbidden', 'External-client workflows cannot deliver tool notifications.')
     return { status: 'failed', runId: run.id }
   }
+  if (notification && deps.executorDeps.prepareToolDelivery
+    && (typeof notification.destinationBinding !== 'string' || !notification.destinationBinding)) {
+    await failStep(deps, run, workflow, updated, 'delivery_audience_unverified',
+      'This approval lacks a verified delivery destination. Start a new workflow run to review the current destination.')
+    return { status: 'failed', runId: run.id }
+  }
 
   let registry: Awaited<ReturnType<ApprovalBridgeDeps['buildToolRegistry']>>
+  let bound: WorkflowToolDeliveryAuthority | undefined
   try {
-    registry = await deps.buildToolRegistry({
+    if (notification && deps.executorDeps.prepareToolDelivery) {
+      bound = await deps.executorDeps.prepareToolDelivery({
+        run, userId: run.triggeredBy ?? workflow.createdBy, assistantId: toolAssistantId,
+        stepId: notification.stepId, deliver: notification.deliver, destinationBinding: notification.destinationBinding,
+        turnScope: runtimeScope?.turnScope, executionContext: runtimeScope?.executionContext,
+        abortSignal, scopeEvidence: scopeAccumulator.evidence,
+      })
+    }
+    const discover = () => deps.buildToolRegistry({
       workspaceId: run.workspaceId,
       assistantId: toolAssistantId,
       userId: run.triggeredBy ?? workflow.createdBy,
-      turnScope: runtimeScope?.turnScope,
+      turnScope: bound?.turnScope ?? runtimeScope?.turnScope,
+      ...(bound && { executionContext: bound.executionContext, scopeAccumulator,
+        workspaceDelegation: workspaceCredentialDelegation(bound.executionContext) }),
     })
+    registry = await (bound ? bound.executeWithAuthority(discover) : discover())
   } catch (err) {
     if (abortSignal?.aborted) return cancelResume()
     await failStep(
@@ -406,7 +425,8 @@ async function continueAfterDecision(
       run,
       workflow,
       updated,
-      'tool_registry_unavailable_after_resume',
+      typeof (err as { reason?: unknown } | null)?.reason === 'string'
+        ? (err as { reason: string }).reason : 'tool_registry_unavailable_after_resume',
       err instanceof Error ? err.message : String(err),
     )
     return { status: 'failed', runId: run.id }
@@ -435,10 +455,10 @@ async function continueAfterDecision(
     ? ((await query<{ kind: 'primary' | 'standard' | 'app' }>('SELECT kind FROM assistants WHERE id = $1', [toolAssistantId])).rows[0]?.kind ?? 'standard')
     : undefined
   const execution = runtimeScope?.executionContext
-  const resumedExecution = execution && abortSignal
+  const resumedExecution = bound?.executionContext ?? (execution && abortSignal
     ? { ...execution, lifecycle: { ...execution.lifecycle,
         abortSignal: AbortSignal.any([execution.lifecycle.abortSignal, abortSignal]) } }
-    : execution
+    : execution)
   const toolContext: ToolContext = {
     userId: run.triggeredBy ?? workflow.createdBy,
     assistantId: toolAssistantId,
@@ -483,7 +503,12 @@ async function continueAfterDecision(
       toolContext.abortSignal.throwIfAborted()
       return tool.execute(validatedInput, toolContext)
     }
-    result = await (runtimeScope?.executeWithAuthority ? runtimeScope.executeWithAuthority(execute) : execute())
+    const executeWithAuthority = bound?.executeWithAuthority ?? runtimeScope?.executeWithAuthority
+    result = await (executeWithAuthority ? executeWithAuthority(execute) : execute())
+    if (bound) {
+      scopeAccumulator.note(result.scopeEvidence)
+      await bound.assertEvidence(scopeAccumulator.evidence)
+    }
   } catch (err) {
     if (abortSignal?.aborted) return cancelResume()
     const reason = (err as { reason?: unknown } | null)?.reason
@@ -496,7 +521,7 @@ async function continueAfterDecision(
     await failStep(deps, run, workflow, updated, 'tool_returned_error_after_resume', String(result.data))
     return { status: 'failed', runId: run.id }
   }
-  scopeAccumulator.note(result.scopeEvidence)
+  if (!bound) scopeAccumulator.note(result.scopeEvidence)
 
   // Mark the gated step completed and advance the run past it.
   await deps.runStore.updateStepRun(updated.workflowStepRunId, {
@@ -525,7 +550,8 @@ async function continueAfterDecision(
     }
     const deliver = deps.executorDeps.deliverToChannel
     const delivery = await deliverToolCallNotification({
-      step: { id: notification.stepId, deliver: notification.deliver, deliveryText: notification.deliveryText },
+      step: { id: notification.stepId, deliver: bound ? { ...notification.deliver, channelId: bound.channelId } : notification.deliver,
+        deliveryText: notification.deliveryText },
       output: result.data,
       scope: notification.scope,
       run,
@@ -535,8 +561,9 @@ async function continueAfterDecision(
       deps: {
         abortSignal: toolContext.abortSignal,
         deliverToChannel: deliver && (params => {
-          const send = () => {
+          const send = async () => {
             toolContext.abortSignal.throwIfAborted()
+            await bound?.assertEvidence(evidence)
             return deliver(params)
           }
           return runtimeScope?.executeWithAuthority ? runtimeScope.executeWithAuthority(send) : send()

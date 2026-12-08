@@ -18,15 +18,22 @@ import { randomUUID } from 'node:crypto'
 import { setTimeout as wait } from 'node:timers/promises'
 import express from 'express'
 import request from 'supertest'
-import { afterAll, describe, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import type { LLMProvider, Message, SessionOptions, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
+import type { LLMProvider, Message, SessionOptions, StopReason, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
 import { webSearchTool } from '@use-brian/core/tools/base/web-search.js'
+import { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
+import { createDbAnalyticsStore } from '../../db/analytics-store.js'
+import { assistantRoutes } from '../assistants.js'
+import { listAssistants } from '../list-assistants.js'
+import { requireAuth } from '../../auth/middleware.js'
+import { createTokens } from '../../auth/jwt.js'
 import { askQuestionTool } from '@use-brian/agent-runtime/tools/base/ask-question.js'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { FeedCompositionError } from '@use-brian/doc-model/feed.js'
 import { createInProcessRequester } from './helpers.js'
+import { NativeReplyPresentation } from '../native-reply-presentation.js'
 
 // The transcription backend is a network call; the route's handling of its result is under test.
 vi.mock('@use-brian/core/media/preflight.js', async (original) => ({
@@ -41,6 +48,10 @@ const { chatRoutes, runSessionResume } = await import('../chat.js')
 const { createSessionResumeReplay } = await import('../session-resume-replay.js')
 const providerClosing = await import('../chat-provider-error.js')
 const feedAdmission = await import('../../content-planning/collaboration-service.js')
+const attendedAudience = await import('../../context-scope/attended-audience.js')
+const { AuthorityChangedError } = await import('../../context-scope/authority-lease.js')
+const { ContextVerificationUnavailableError } = await import('../../context-scope/delivery-failure.js')
+const { DeliveryAudienceUnverifiedError } = await import('../../context-scope/delivery-authority.js')
 const { FeedCollaborationError } = await import('../../db/feed-collaboration-store.js')
 const { sessionRoutes } = await import('../sessions.js')
 const { sessionQuestionRoutes } = await import('../sessions-questions.js')
@@ -72,8 +83,8 @@ function provider(chunks: ProviderRound, calls: Calls, background?: LLMProvider[
       return (async function* () { yield* turn })()
     } } } }
 }
-const text = (value: string): StreamChunk[] => [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: value },
-  { type: 'message_end', stopReason: 'end_turn', usage }]
+const text = (value: string, stopReason: StopReason = 'end_turn'): StreamChunk[] => [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: value },
+  { type: 'message_end', stopReason, usage }]
 const callTool = (id: string, name: string): StreamChunk[] => [
   { type: 'message_start', model: 'fixture' }, { type: 'tool_use_start', id, name },
   { type: 'tool_use_delta', id, input: '{}' }, { type: 'tool_use_end', id },
@@ -120,6 +131,57 @@ async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool],
 }
 
 describe.sequential('[COMP:api/chat-route] native original reply publication', () => {
+  it.each(['checkout timeout', 'revoked authority'] as const)('holds staged frames and reports a background presentation failure: %s', async kind => {
+    const staged = 'Fictional text awaiting verification.'
+    const later = 'Fictional text after failed verification.'
+    const verification = new ContextVerificationUnavailableError(
+      'pool_timeout', new Error('timeout exceeded when trying to connect'), 'pool_checkout',
+    )
+    const failure = kind === 'checkout timeout'
+      ? new DeliveryAudienceUnverifiedError(undefined, 'verification_error', verification)
+      : new AuthorityChangedError()
+    let finishCheck!: () => void
+    const checked = new Promise<void>(resolve => { finishCheck = resolve })
+    const start = NativeReplyPresentation.prototype.start
+    let armed = false
+    const presentation = vi.spyOn(NativeReplyPresentation.prototype, 'start').mockImplementation(function (this: NativeReplyPresentation, authorize) {
+      start.call(this, async () => {
+        if (!armed) return authorize()
+        armed = false
+        const admission = vi.spyOn(attendedAudience, 'admitAttendedAudienceEvidence').mockRejectedValueOnce(failure)
+        try { await authorize() } finally {
+          admission.mockRestore()
+          finishCheck()
+        }
+      })
+    })
+    const h = await harness(() => (async function* (): AsyncGenerator<StreamChunk> {
+      yield { type: 'message_start', model: 'fixture' }
+      yield { type: 'text_delta', text: staged }
+      // Suspend the producer while the timed presentation batch does its own read.
+      armed = true
+      await Promise.race([checked, wait(3000, undefined, { ref: false }).then(() => {
+        throw new Error('The presentation batch did not check its audience.')
+      })])
+      yield { type: 'text_delta', text: later }
+      yield { type: 'message_end', stopReason: 'end_turn', usage }
+    })())
+    try {
+      const raw = await h.send({ message: 'Review the fictional notes.' })
+      expect(frames(raw, 'error')).toEqual([expect.objectContaining({
+        code: kind === 'checkout timeout' ? 'context_verification_unavailable' : 'authority_changed',
+      })])
+      expect(raw).not.toContain('timeout exceeded when trying to connect')
+      expect(frames(raw, 'text_delta')).toEqual([])
+      expect(frames(raw, 'assistant_message_saved')).toEqual([])
+      expect(JSON.stringify(h.publishSessionEvent.mock.calls)).not.toContain(staged)
+      expect((await h.stored()).map(row => row.role)).toEqual(['user'])
+    } finally {
+      presentation.mockRestore()
+      await h.f.cleanup()
+    }
+  })
+
   it('delivers tool results, reasoning, citations and the accepted goal in order before the committed answer', async () => {
     const { createGoal } = await import('../../db/goals.js')
     const { goalAcceptedMeta } = await import('../../goals/acknowledgement.js')
@@ -218,6 +280,150 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
 describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
   const privateMarker = 'Fictional private upstream response from restricted.example'
 
+  it('explains a refused first personal chat and delivers the greeting with a permitted assistant', async () => {
+    const f = await persistentContextFixture()
+    const member = f.firstId
+    const permitted = randomUUID()
+    const calls: Calls = []
+    const analytics = new AnalyticsLogger(createDbAnalyticsStore())
+    const reply = 'Hello from the fictional help desk.'
+    const title = vi.fn(async function* () { yield* text('Help desk greeting') })
+    try {
+      await f.pool.query("UPDATE workspaces SET plan='pro', department_read_v2=true WHERE id=$1", [f.workspaceId])
+      await f.pool.query("INSERT INTO assistants(id,name,workspace_id,kind,clearance) VALUES($1,'Help desk',$2,'standard','internal')", [permitted, f.workspaceId])
+      const device = (await authSessionStore.create(member, { deviceLabel: 'Fixture browser', userAgent: null, ipAddress: null }))!
+      const secret = 'fixture-personal-chat-secret'
+      const token = createTokens(member, secret, device).accessToken
+      const app = express()
+      app.use(express.json(), requireAuth(secret))
+      app.get('/api/assistants', listAssistants)
+      app.use('/api/assistants', assistantRoutes({ capabilityStore: createDbCapabilityStore() }))
+      app.use('/api/chat', chatRoutes({ provider: provider(() => text(reply), calls, title),
+        memoryStore: createDbMemoryStore(), capabilityStore: createDbCapabilityStore(), analytics,
+        systemPrompt: 'Fictional help desk.', tools: new Map(), pendingApprovalsStore: createPendingApprovalsStore() }))
+      app.use('/api/sessions', sessionRoutes())
+      const send = createInProcessRequester(app)
+      const post = (path: string, body: object) => send(path, { method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const list = (url: string) => send(url, { headers: { Authorization: `Bearer ${token}` } })
+      const directory = `/api/assistants?workspaceId=${f.workspaceId}`
+      const discover = directory + '&purpose=chat'
+      const otherWorkspace = randomUUID()
+      await f.pool.query("INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Other directory',$2)", [otherWorkspace, f.ownerId])
+      try {
+        expect((await list(`/api/assistants?purpose=chat&workspaceId=${otherWorkspace}`)).status).toBe(404)
+        expect((await list(`/api/assistants?workspaceId=${otherWorkspace}`)).status).toBe(404)
+      } finally { await f.pool.query('DELETE FROM workspaces WHERE id=$1', [otherWorkspace]) }
+      const blocked = randomUUID()
+      await f.pool.query(`INSERT INTO assistants(id,name,workspace_id,kind,clearance,blocked_user_ids)
+        VALUES($1,'Private helper',$2,'standard','internal',ARRAY[$3::uuid])`, [blocked, f.workspaceId, member])
+      for (const path of [directory + '&workspaceId=' + f.workspaceId, '/api/assistants?workspaceId=']) {
+        expect((await list(path)).status).toBe(400)
+      }
+      const discovery = await list(discover)
+      expect(discovery.status).toBe(200)
+      expect(await discovery.json()).toEqual({ purpose: 'chat', eligibility: 'creation', workspaceId:f.workspaceId, contextGroupId:null, contextProjectId:null, audience: 'personal', assistants: [
+        { id: permitted, name: 'Help desk', kind: 'standard', appType: null, iconSeed: expect.any(Number) },
+      ] })
+      for (const path of [directory, '/api/assistants']) {
+        const result = await list(path)
+        expect(result.status).toBe(200)
+        expect(await result.json()).toMatchObject({ purpose: 'directory', assistants: [{ id: permitted, name: 'Help desk' }] })
+      }
+      for (const id of [blocked, f.assistantId, randomUUID()]) {
+        expect((await list('/api/assistants/' + id)).status).toBe(403)
+      }
+      expect(await (await list('/api/assistants/' + permitted)).json()).toMatchObject({ id: permitted, name: 'Help desk' })
+      const projectId = randomUUID()
+      await f.pool.query(`INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by)
+        VALUES($1,$2,'Operations','operations',$3)`, [projectId, f.workspaceId, f.ownerId])
+      const inProject = discover + '&contextProjectId=' + projectId
+      expect(await (await list(inProject)).json()).toEqual({ purpose: 'chat', eligibility: 'creation', workspaceId:f.workspaceId, contextGroupId:null, contextProjectId:projectId, audience: 'personal', assistants: [] })
+      await f.pool.query('INSERT INTO workspace_project_members(project_id,user_id) VALUES($1,$2)', [projectId, member])
+      expect(await (await list(inProject)).json()).toMatchObject({ assistants: [{ id: permitted }] })
+      const rooms = await list(`/api/sessions/workspace?workspaceId=${f.workspaceId}`)
+      expect(rooms.status).toBe(200)
+      expect(await rooms.json()).toContainEqual(expect.objectContaining({ id: f.session.id, assistantId: null }))
+      const room = await list(`/api/sessions/${f.session.id}`)
+      expect(room.status).toBe(200)
+      expect(await room.json()).toMatchObject({ id: f.session.id, assistantId: null })
+      const visibleRoom = await list(`/api/sessions/${f.session.id}/mentionable`)
+      expect(visibleRoom.status).toBe(200)
+      expect(await visibleRoom.json()).toMatchObject({ purpose: 'chat', assistants: [{ id: permitted, name: 'Help desk' }] })
+      expect((await list('/api/assistants?purpose=chat')).status).toBe(400)
+      expect((await list(discover + '&contextGroupId=invalid')).status).toBe(400)
+      await f.pool.query('UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1', [permitted, member])
+      expect(await (await list(discover)).json()).toEqual({ purpose: 'chat', eligibility: 'creation', workspaceId:f.workspaceId, contextGroupId:null, contextProjectId:null, audience: 'personal', assistants: [] })
+      expect(await (await list(directory)).json()).toEqual({ purpose: 'directory', assistants: [] })
+      await f.pool.query("UPDATE assistants SET blocked_user_ids='{}' WHERE id=$1", [permitted])
+      const greeting = { workspaceId: f.workspaceId, sessionAudience: 'personal', appOrigin: 'chat', message: 'Hi' }
+      const refused = await (await post('/api/chat', { ...greeting, assistantId: f.assistantId })).text()
+      const error = { code: 'personal_chat_access_denied', error: expect.stringMatching(/choose another assistant or context/i) }
+      expect(frames(refused, 'error')).toEqual([{ ...error, turnId: null }])
+      expect(calls).toHaveLength(0)
+      expect(title).not.toHaveBeenCalled()
+      await analytics.flush()
+      const events = await f.pool.query(`SELECT event_name, metadata->>'reason' AS reason, session_id
+        FROM analytics_events WHERE user_id=$1
+          AND event_name IN ('chat_turn_refused','chat_route_error')`, [member])
+      expect(events.rows).toEqual([{ event_name: 'chat_turn_refused', reason: error.code, session_id: null }])
+
+      const precreate = await post('/api/sessions/personal', { workspaceId: f.workspaceId, assistantId: f.assistantId, channelId: randomUUID() })
+      expect(precreate.status).toBe(404)
+      expect(await precreate.json()).toMatchObject({ error: 'context_not_available', code: error.code, message: error.error })
+      expect((await f.pool.query('SELECT id FROM sessions WHERE workspace_id=$1 AND user_id=$2', [f.workspaceId, member])).rows).toEqual([])
+
+      const channelId = randomUUID()
+      const bound = await post('/api/sessions/personal', { assistantId: permitted, workspaceId: f.workspaceId, channelId, contextProjectId: projectId })
+      expect(bound.status).toBe(201)
+      const locked = await f.pool.query('UPDATE sessions SET context_locked_at=now() WHERE channel_id=$1 RETURNING id', [channelId])
+      await f.pool.query("UPDATE workspace_projects SET status='archived' WHERE id=$1", [projectId])
+      expect(await (await list(inProject)).json()).toMatchObject({ assistants: [] })
+      expect(await (await list(`/api/sessions/${locked.rows[0].id}/mentionable`)).json()).toMatchObject({
+        purpose: 'chat', assistants: [{ id: permitted, name: 'Help desk' }],
+      })
+
+      const department = randomUUID(), privateAssistant = randomUUID()
+      await f.pool.query(`INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key)
+        VALUES($1,$2,'Local team',$3,'team',$1::uuid::text,'team:'||$1::uuid::text)`, [department, f.workspaceId, f.ownerId])
+      await f.pool.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin)
+        VALUES($1,$2,'user',$3,'internal','store')`, [f.workspaceId, department, member])
+      await f.pool.query(`INSERT INTO assistants(id,name,workspace_id,kind,clearance,placement_department_id)
+        VALUES($1,'Team helper',$2,'standard','internal',$3)`, [privateAssistant, f.workspaceId, department])
+      expect(await (await list(discover)).json()).toMatchObject({
+        assistants: expect.arrayContaining([expect.objectContaining({ id: privateAssistant })]),
+      })
+      expect(await (await list(discover + '&audience=workspace')).json()).toMatchObject({
+        purpose: 'chat', audience: 'workspace', assistants: [{ id: permitted }],
+      })
+
+      const privateRoster = () => list(`/api/sessions/${locked.rows[0].id}/mentionable`)
+      const publicAssistant = randomUUID()
+      await f.pool.query("INSERT INTO assistants(id,name,workspace_id,clearance) VALUES($1,'General help',$2,'public')", [publicAssistant, f.workspaceId])
+      expect(await (await privateRoster()).json()).toMatchObject({ assistants: expect.arrayContaining([
+        expect.objectContaining({ id: privateAssistant }), expect.objectContaining({ id: publicAssistant }),
+      ]) })
+      expect(await (await list(`/api/sessions/${f.session.id}/mentionable`)).json()).toMatchObject({ assistants: [{ id: permitted }] })
+
+      const accepted = await (await post('/api/chat', { ...greeting, assistantId: permitted })).text()
+      expect(frames(accepted, 'error')).toEqual([])
+      expect(frames(accepted, 'text_delta').map(delta => delta.text).join('')).toBe(reply)
+      expect(calls.length).toBeGreaterThan(0)
+      const saved = await f.pool.query(`SELECT m.role,m.content FROM session_messages m
+        JOIN sessions s ON s.id=m.session_id WHERE s.workspace_id=$1 AND s.user_id=$2 AND s.assistant_id=$3
+        ORDER BY m.sequence_num`, [f.workspaceId, member, permitted])
+      expect(saved.rows).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: 'user', content: expect.arrayContaining([expect.objectContaining({ text: greeting.message })]) }),
+        expect.objectContaining({ role: 'assistant', content: expect.arrayContaining([expect.objectContaining({ text: reply })]) }),
+      ]))
+      await f.pool.query('UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1', [permitted, member])
+      const retained = await list(`/api/sessions?scope=workspace&channels=all&workspaceId=${f.workspaceId}`)
+      expect(retained.status).toBe(200)
+      expect(await retained.json()).toContainEqual(expect.objectContaining({ assistantId: null }))
+
+    } finally { await analytics.shutdown(); await f.cleanup() }
+  })
+
   it.each([
     { error: new Error(privateMarker), expected: { error: 'Something went wrong' } },
     { error: Object.assign(new Error(privateMarker), { code: 'ENOTFOUND' }),
@@ -287,7 +493,7 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
     } finally { closing.mockRestore(); await h.f.cleanup() }
   })
 
-  it('answers from a confirmed tool receipt when the main provider fails and reloads the same answer', async () => {
+  it.each(['throws', 'truncates twice'])('answers from confirmed tool receipts when the main provider %s', async (failure) => {
     const receipt = 'The fictional project is green.'
     const execute = vi.fn(async () => ({ data: receipt }))
     const read = buildTool({ name: 'readFictionalProject', description: 'Read the fictional project status.',
@@ -300,20 +506,29 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
     const h = await harness(round => {
       if (round === 0) return toolRound('read_fictional_history', CONVERSATION_CONTEXT_TOOL)
       if (round === 1) return toolRound('read_fictional_project', read.name)
+      if (failure === 'truncates twice') {
+        if (round === 2) return text('First draft stops halfway', 'incomplete')
+        if (round === 3) return toolRound('read_fictional_project_again', read.name)
+        if (round === 4) return text('Second draft stops halfway', 'incomplete')
+      }
       throw new Error(privateMarker)
     }, [read], recover)
     const fallback = vi.spyOn(providerClosing, 'closeProviderError')
     try {
-      const raw = await h.send({ message: 'Check the fictional project status.' })
-      expect(execute).toHaveBeenCalledOnce()
+      const raw = await h.send({ message: 'Check the fictional project status.', appOrigin: 'chat' })
+      expect(execute).toHaveBeenCalledTimes(failure === 'throws' ? 1 : 2)
       expect(recover.mock.calls.filter(([options]) => options.systemPrompt?.startsWith('Answer the user'))).toHaveLength(1)
       expect(fallback).not.toHaveBeenCalled()
       expect(frames(raw, 'error')).toEqual([])
       expect(frames(raw, 'done')).toHaveLength(1)
-      expect(frames(raw, 'text_delta').map(frame => frame.text)).toEqual([receipt])
-      expect(raw.lastIndexOf('event: assistant_message_saved')).toBeLessThan(raw.indexOf('event: text_delta'))
+      expect(frames(raw, 'notice').some(frame => frame.code === 'provider_retry_available')).toBe(false)
+      expect(frames(raw, 'reply_complete')).toEqual([])
+      expect(frames(raw, 'text_delta').at(-1)?.text).toContain(receipt)
+      expect(raw.lastIndexOf('event: assistant_message_saved')).toBeLessThan(raw.lastIndexOf('event: text_delta'))
       const rows = await h.stored()
       expect(rows.filter(row => row.role === 'assistant' && JSON.stringify(row.content).includes(receipt))).toHaveLength(1)
+      const completed = await h.f.pool.query('SELECT 1 FROM native_turn_completions WHERE session_id=$1 AND published_reply', [h.session.id])
+      expect(completed.rowCount).toBe(0)
       expect(raw).not.toContain(privateMarker)
     } finally { fallback.mockRestore(); await h.f.cleanup() }
   })
@@ -321,15 +536,59 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
   it('stores and shows a single safe closing when no tool receipt supports an answer', async () => {
     const h = await harness(() => { throw new Error(privateMarker) })
     try {
-      const raw = await h.send({ message: 'Summarize the fictional notes.' })
+      const raw = await h.send({ message: 'Summarize the fictional notes.', appOrigin: 'chat' })
       const message = 'The model connection failed before it could compose a final response. The response may be incomplete. Please try again.'
       expect(frames(raw, 'text_delta').map(frame => frame.text)).toEqual([message])
       expect(frames(raw, 'error')).toEqual([])
       expect(frames(raw, 'done')).toHaveLength(1)
+      expect(frames(raw, 'notice')).toContainEqual({
+        code: 'provider_retry_available',
+        turnId: frames(raw, 'done')[0]!.turnId,
+        sourceMessageId: frames(raw, 'user_message_saved')[0]!.id,
+      })
       expect((await h.stored()).filter(row => row.role === 'assistant')).toEqual([
         { role: 'assistant', content: [{ type: 'text', text: message }] },
       ])
       expect(raw).not.toContain(privateMarker)
+    } finally { await h.f.cleanup() }
+  })
+
+  it('resends the original attachment and rejects a retry of a superseded turn', async () => {
+    const h = await harness(round => {
+      if (round === 0) throw new Error(privateMarker)
+      return text('The fictional notes are ready.')
+    })
+    try {
+      const file = await h.fileStore.cache({ sessionId: h.session.id, workspaceId: h.f.workspaceId, userId: h.f.ownerId,
+        fileName: 'notes.txt', mimeType: 'text/plain', content: 'Fictional notes body.', sizeBytes: 21 })
+      const send = { message: 'Summarize these notes.', appOrigin: 'chat', fileIds: [file.id] }
+      const failed = await h.send(send)
+      const retryOfTurnId = frames(failed, 'notice').find(frame => frame.code === 'provider_retry_available')?.turnId
+      expect(retryOfTurnId).toMatch(/^[a-f0-9]{64}$/)
+      const firstRows = await h.stored()
+      const retried = await h.send({ ...send, retryOfTurnId })
+      expect(frames(retried, 'text_delta')).toContainEqual({ text: 'The fictional notes are ready.' })
+      const rows = await h.stored()
+      expect(rows.slice(0, firstRows.length)).toEqual(firstRows)
+      expect(rows.filter(row => row.role === 'user')).toEqual([firstRows[0], firstRows[0]])
+      expect(JSON.stringify(h.calls.at(-1)?.messages.at(-1))).toContain('Fictional notes body.')
+      const stale = await h.send({ ...send, retryOfTurnId })
+      expect(frames(stale, 'error')[0]?.code).toBe('stale_turn_retry')
+      expect(await h.stored()).toEqual(rows)
+    } finally { await h.f.cleanup() }
+  })
+
+  it('rejects a retry with an unavailable file before saving any new input', async () => {
+    const h = await harness(() => { throw new Error(privateMarker) })
+    try {
+      const failed = await h.send({ message: 'Summarize these notes.', appOrigin: 'chat' })
+      const retryOfTurnId = frames(failed, 'notice').find(frame => frame.code === 'provider_retry_available')?.turnId
+      expect(retryOfTurnId).toMatch(/^[a-f0-9]{64}$/)
+      const before = await h.stored()
+      const retry = await h.send({ message: 'Summarize these notes.', appOrigin: 'chat', retryOfTurnId, fileIds: [randomUUID()] })
+      expect(frames(retry, 'error')[0]?.code).toBe('retry_attachments_unavailable')
+      expect(frames(retry, 'user_message_saved')).toEqual([])
+      expect(await h.stored()).toEqual(before)
     } finally { await h.f.cleanup() }
   })
 
@@ -416,10 +675,16 @@ describe.sequential('[COMP:api/session-display-history] a suspended question sur
   })
 
   it('stores the question round with its text and payload; live frames, /pending and history agree', async () => {
-    const h = await harness(() => [{ type: 'message_start', model: 'fixture' },
-      { type: 'tool_use_start', id: 'call_fictional_ask', name: 'askQuestion' },
-      { type: 'tool_use_delta', id: 'call_fictional_ask', input: JSON.stringify({ question: QUESTION, options: OPTIONS }) },
-      { type: 'tool_use_end', id: 'call_fictional_ask' }, { type: 'message_end', stopReason: 'tool_use', usage }])
+    const h = await harness(round => round === 0
+      ? toolRound('read_question_context', CONVERSATION_CONTEXT_TOOL)
+      : [{ type: 'message_start', model: 'fixture' },
+        { type: 'tool_use_start', id: 'call_fictional_ask', name: 'askQuestion' },
+        { type: 'tool_use_delta', id: 'call_fictional_ask', input: JSON.stringify({ question: QUESTION, options: OPTIONS }) },
+        { type: 'tool_use_end', id: 'call_fictional_ask' }, { type: 'message_end', stopReason: 'tool_use', usage }])
+    const questionRound = (rows: Array<{ role: string; content: unknown }>) => rows
+      .filter(row => row.role === 'assistant' && Array.isArray(row.content))
+      .map(row => row.content as Array<Record<string, unknown>>)
+      .find(blocks => blocks.some(block => block.type === 'tool_use' && block.name === 'askQuestion')) ?? []
     try {
       const raw = await h.send({ message: 'Run the fictional colour check.' })
       // Live: the question streams as text and the confirmation frame carries the payload.
@@ -428,8 +693,7 @@ describe.sequential('[COMP:api/session-display-history] a suspended question sur
       expect(confirmation?.input).toEqual({ question: QUESTION, options: OPTIONS })
 
       // Stored: the suspended round keeps its text block and the full tool input.
-      const rows = await h.stored()
-      const round = rows.find(row => row.role === 'assistant')!.content as Array<Record<string, unknown>>
+      const round = questionRound(await h.stored())
       expect(round).toEqual(expect.arrayContaining([{ type: 'text', text: QUESTION },
         expect.objectContaining({ type: 'tool_use', id: 'call_fictional_ask', name: 'askQuestion', input: { question: QUESTION, options: OPTIONS } })]))
 
@@ -439,7 +703,7 @@ describe.sequential('[COMP:api/session-display-history] a suspended question sur
 
       // History read (the private presentation the page reloads after `done`).
       const history = (await request(h.app).get(`/sessions/${h.session.id}/messages`).expect(200)).body as Array<{ role: string; content: Array<Record<string, unknown>> }>
-      const shown = history.find(row => row.role === 'assistant')!.content
+      const shown = questionRound(history)
       expect(shown.filter(block => block.type === 'text').map(block => block.text)).toEqual([QUESTION])
       expect(shown.find(block => block.type === 'tool_use')).toMatchObject({ name: 'askQuestion', input: { question: QUESTION, options: OPTIONS } })
     } finally { await h.f.cleanup() }
@@ -478,6 +742,197 @@ describe.sequential('[COMP:api/chat-route] attachment-only input is stored as se
       expect(history.find(row => row.role === 'user')!.content.map(block => block.text).join('').trim()).toBe('[voice] Please summarise the fictional plan.')
       expect(h.calls[0]!.runtime).not.toContain(GUARD)
       expect(JSON.stringify(h.calls[0]!.messages)).not.toContain(GUARD)
+    } finally { await h.f.cleanup() }
+  })
+})
+
+describe.sequential('[COMP:api/chat-route] bound private responder below the conversation cap', () => {
+  it.each(['internal', 'public'])('delivers and persists replies from the bound %s assistant', async clearance => {
+    const { initializeConversationVisibility, conversationReadersActive, promptMemorySectionsActive } = await import('../../db/conversation-visibility.js')
+    await initializeConversationVisibility()
+    expect(conversationReadersActive()).toBe(true)
+    expect(promptMemorySectionsActive()).toBe(true)
+
+    const firstMessage = 'The east gallery opens tomorrow.'
+    const firstReply = 'I will remember the gallery opening.'
+    const followUp = 'Which gallery opens tomorrow?'
+    const followUpReply = 'The east gallery opens tomorrow.'
+    const title = 'East Gallery Opening'
+    const h = await harness(round => round === 0 ? toolRound('read_gallery_context', CONVERSATION_CONTEXT_TOOL)
+      : text(round === 1 ? firstReply : followUpReply), [], async function* (options) {
+      if (options.systemPrompt?.startsWith('Summarize this conversation')) yield* text(title)
+    })
+    const { pool, workspaceId } = h.f
+    const assistantId = randomUUID()
+    try {
+      await pool.query(`INSERT INTO assistants(id, name, workspace_id, clearance, kind)
+        VALUES($1, 'Gallery helper', $2, $3, 'standard')`, [assistantId, workspaceId, clearance])
+      const created = await request(h.app).post('/sessions/personal').send({ workspaceId, assistantId, channelId: randomUUID() }).expect(201)
+      const sessionId = created.body.session.id as string
+      const cap = async () => (await pool.query('SELECT cap FROM conversation_envelopes WHERE session_id=$1', [sessionId])).rows
+      expect(await cap()).toEqual([{ cap: 'confidential' }])
+
+      for (const [message, reply] of [[firstMessage, firstReply], [followUp, followUpReply]]) {
+        const turn = await h.send({ sessionId, assistantId, message })
+        expect(frames(turn, 'error')).toEqual([])
+        expect(frames(turn, 'text_delta').map(frame => frame.text).join('')).toBe(reply)
+        expect(frames(turn, 'done')).toHaveLength(1)
+        if (message === firstMessage) expect(frames(turn, 'title_update')).toEqual([{ sessionId, title }])
+      }
+
+      expect(JSON.stringify(h.calls.at(-1)?.messages)).toContain(firstReply)
+      const history = await request(h.app).get(`/sessions/${sessionId}/messages`).expect(200)
+      const dialogue = history.body.flatMap((row: { role: string; content: Array<{ type: string; text?: string }> }) =>
+        row.content.filter(block => block.type === 'text').map(block => [row.role, block.text]))
+      expect(dialogue).toEqual([
+        ['user', firstMessage], ['assistant', firstReply],
+        ['user', followUp], ['assistant', followUpReply],
+      ])
+      expect(await cap()).toEqual([{ cap: 'confidential' }])
+    } finally { await h.f.cleanup() }
+  })
+})
+
+describe.sequential('[COMP:api/chat-route] selected shared Project responder', () => {
+  it('delivers and persists a reply with the selected eligible Project participant', async () => {
+    const { initializeConversationVisibility } = await import('../../db/conversation-visibility.js')
+    await initializeConversationVisibility()
+    const reply = 'The shared review is ready.'
+    const h = await harness(() => text(reply), [], undefined, 'workspace')
+    const { pool, workspaceId, ownerId, assistantId } = h.f
+    const project = randomUUID(), peer = randomUUID()
+    try {
+      await pool.query('UPDATE workspaces SET department_read_v2=true,project_shared_spaces=true WHERE id=$1',[workspaceId])
+      await pool.query("INSERT INTO assistants(id,name,workspace_id,clearance,kind) VALUES($1,'Review helper',$2,'confidential','standard')",[peer,workspaceId])
+      await pool.query("INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by) VALUES($1,$2,'Shared Review','shared review',$3)",[project,workspaceId,ownerId])
+      await pool.query("INSERT INTO project_shared_scopes(project_id,workspace_id,origin,created_by) VALUES($1,$2,'created',$3)",[project,workspaceId,ownerId])
+      await pool.query("INSERT INTO project_shared_owners(workspace_id,project_id,user_id) VALUES($1,$2,$3)",[workspaceId,project,ownerId])
+      for (const id of [assistantId,peer]) await pool.query("INSERT INTO project_shared_members(workspace_id,project_id,principal_kind,assistant_id,origin) VALUES($1,$2,'assistant',$3,'invited')",[workspaceId,project,id])
+      const sessionId = (await request(h.app).post('/sessions/workspace').send({workspaceId,assistantId,contextProjectId:project}).expect(201)).body.id
+      const roster = await request(h.app).get(`/sessions/${sessionId}/mentionable`).expect(200)
+      expect(roster.body.assistants).toContainEqual(expect.objectContaining({id:peer}))
+      await request(h.app).patch(`/sessions/${sessionId}/assistant`).send({assistantId:peer}).expect(200)
+      const turn = await h.send({sessionId,assistantId:peer,message:'Review the shared plan.'})
+      expect(frames(turn,'error')).toEqual([])
+      expect(frames(turn,'text_delta').map(frame => frame.text).join('')).toBe(reply)
+      expect(frames(turn,'done')).toHaveLength(1)
+      const rows = (await pool.query("SELECT content FROM session_messages WHERE session_id=$1 AND role='assistant'",[sessionId])).rows
+      expect(rows).toEqual([{content:expect.arrayContaining([expect.objectContaining({text:reply})])}])
+      await pool.query("DELETE FROM project_shared_members WHERE project_id=$1 AND assistant_id=$2",[project,peer])
+      const denied = await h.send({sessionId,assistantId:peer,message:'Continue the review.'})
+      expect(frames(denied,'error')).toContainEqual(expect.objectContaining({code:'context_not_available'}))
+      expect(frames(denied,'text_delta')).toEqual([])
+    } finally {
+      await pool.query('DELETE FROM project_shared_scopes WHERE project_id=$1',[project])
+      await h.f.cleanup()
+    }
+  })
+})
+
+// Boot switches conversation visibility for the process. Run these production-mode replays last.
+describe.sequential('[COMP:api/chat-route] native project transcript', () => {
+  beforeAll(async () => {
+    const { initializeConversationVisibility, conversationReadersActive } = await import('../../db/conversation-visibility.js')
+    await initializeConversationVisibility()
+    expect(conversationReadersActive()).toBe(true)
+  })
+
+  async function createProjectRoom(h: Awaited<ReturnType<typeof harness>>) {
+    const { pool, workspaceId, ownerId, assistantId } = h.f
+    const projectId = randomUUID()
+    await pool.query('UPDATE workspaces SET department_read_v2=true, project_shared_spaces=false WHERE id=$1', [workspaceId])
+    await pool.query(`INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by)
+      VALUES($1,$2,'Field Review','field review',$3)`, [projectId, workspaceId, ownerId])
+    await pool.query("INSERT INTO workspace_project_members(project_id,user_id,role) VALUES($1,$2,'lead')", [projectId, ownerId])
+    const create = await request(h.app).post('/sessions/workspace').send({ workspaceId, assistantId, contextProjectId: projectId })
+    expect(create.status, JSON.stringify(create.body)).toBe(201)
+    expect(create.body.contextProjectId).toBe(projectId)
+    return { sessionId: create.body.id as string, projectId }
+  }
+
+  it('delivers and saves a reply in a project-bound workspace chat', async () => {
+    const note = 'The field review is scheduled.'
+    const message = 'Summarise our field review.'
+    const reply = 'The field review is ready.'
+    const h = await harness(() => text(reply), [], undefined, 'workspace')
+    const { pool, workspaceId } = h.f
+    try {
+      const { sessionId, projectId } = await createProjectRoom(h)
+      const { addSessionMessage } = await import('../../db/sessions.js')
+      const withheldText = 'Earlier restricted field notes.'
+      const prior = await addSessionMessage({
+        sessionId, role: 'user', content: [{ type: 'text', text: withheldText }], senderUserId: h.f.ownerId,
+        scope: { ...h.f.envelope, projectIds: [projectId] },
+      })
+      const quarantined = await pool.query('SELECT reason FROM conversation_message_quarantine WHERE message_id=$1', [prior.id])
+      expect(quarantined.rows).toEqual([{ reason: 'outside_boundary' }])
+
+      const limitedAssistant = randomUUID()
+      await pool.query(`INSERT INTO assistants(id,workspace_id,name,clearance) VALUES($1,$2,'Field helper','internal')`,
+        [limitedAssistant, workspaceId])
+      await pool.query('INSERT INTO assistant_project_grants(assistant_id,project_id) VALUES($1,$2)', [limitedAssistant, projectId])
+      const refused = await h.send({ sessionId, assistantId: limitedAssistant, message })
+      expect(frames(refused, 'error')).toMatchObject([{ code: 'assistant_clearance_below_conversation' }])
+      expect(h.calls).toHaveLength(0)
+
+      const raw = await h.send({ sessionId, message })
+      expect(frames(raw, 'error')).toEqual([])
+      expect(frames(raw, 'text_delta').map(delta => delta.text).join('')).toBe(reply)
+      const posted = await request(h.app).post(`/sessions/${sessionId}/messages`).send({ message: note })
+      expect(posted.status, JSON.stringify(posted.body)).toBe(201)
+      const history = await request(h.app).get(`/sessions/${sessionId}/messages`)
+      expect(history.status).toBe(200)
+      expect(JSON.stringify(h.calls)).not.toContain(withheldText)
+      expect(JSON.stringify(history.body)).not.toContain(withheldText)
+      expect(history.body).toEqual(expect.arrayContaining([
+        expect.objectContaining({ role: 'user', content: [{ type: 'text', text: message }] }),
+        expect.objectContaining({ role: 'assistant', content: [{ type: 'text', text: reply }] }),
+        expect.objectContaining({ role: 'user', content: [{ type: 'text', text: note }] }),
+      ]))
+      const saved = await pool.query(`SELECT role,content,project_ids FROM session_messages
+        WHERE session_id=$1 ORDER BY sequence_num`, [sessionId])
+      expect(saved.rows).toMatchObject([
+        { role: 'user', content: [{ type: 'text', text: withheldText }], project_ids: [projectId] },
+        { role: 'user', content: [{ type: 'text', text: message }], project_ids: [] },
+        { role: 'assistant', content: [{ type: 'text', text: reply }], project_ids: [] },
+        { role: 'user', content: [{ type: 'text', text: note }], project_ids: [] },
+      ])
+    } finally { await h.f.cleanup() }
+  })
+
+  it('delivers the resumed reply in a project-bound workspace chat', async () => {
+    const h = await harness(() => [
+      { type: 'message_start', model: 'fixture' },
+      { type: 'tool_use_start', id: 'confirm_colour', name: 'askQuestion' },
+      { type: 'tool_use_delta', id: 'confirm_colour', input: JSON.stringify({ question: QUESTION, options: OPTIONS }) },
+      { type: 'tool_use_end', id: 'confirm_colour' },
+      { type: 'message_end', stopReason: 'tool_use', usage },
+    ], [askQuestionTool], undefined, 'workspace')
+    try {
+      const { sessionId } = await createProjectRoom(h)
+      const raw = await h.send({ sessionId, message: 'Ask which colour to use for the field review.' })
+      expect(frames(raw, 'error')).toEqual([])
+      expect(frames(raw, 'tool_confirmation_required')).toMatchObject([{ toolName: 'askQuestion' }])
+
+      const store = createDbSessionResumeStore()
+      const checkpoint = await store.getBySessionId(sessionId)
+      expect(checkpoint).toMatchObject({ suspendedToolName: 'askQuestion' })
+      const approvalId = checkpoint!.approvalId
+      const answer = await request(h.app).post(`/sessions/${sessionId}/answer/${approvalId}`).send({ answer: 'Blue' })
+      expect(answer.status, JSON.stringify(answer.body)).toBe(200)
+      expect(answer.body.resume.kind).toBe('enqueued')
+
+      const reply = 'Blue is selected for the field review.'
+      const replay = createSessionResumeReplay({ sessionResumeStore: store, provider: provider(() => text(reply), []),
+        tools: new Map(), systemPrompt: 'Fictional field review.', resolveWorkspaceCustomLlm: null,
+        resolveWorkspaceByoGeminiKey: null, buildWorkspaceProvider: null })
+      const result = await runSessionResume({ sessionResumeStore: store, pendingApprovalsStore: createPendingApprovalsStore(), replay },
+        { sessionId, approvalId })
+      expect(result).toMatchObject({ status: 'completed' })
+      const history = await request(h.app).get(`/sessions/${sessionId}/messages`).expect(200)
+      expect(history.body).toContainEqual(expect.objectContaining({
+        role: 'assistant', content: expect.arrayContaining([{ type: 'text', text: reply }]),
+      }))
     } finally { await h.f.cleanup() }
   })
 })

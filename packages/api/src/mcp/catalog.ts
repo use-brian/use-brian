@@ -27,7 +27,8 @@ import {
   type LocalToolResolution,
 } from '@use-brian/core/mcp/tool-search.js'
 import { createKnowledgeTools, type KnowledgeWriteCaptureRule } from '@use-brian/core/tools/base/knowledge.js'
-import { resolveWorkspaceToolPolicy, resolveToolPolicy, type ToolPolicy as Policy } from '@use-brian/agent-runtime/mcp/policy.js'
+import { inheritRoutineCalendarRead } from '@use-brian/core/engine/routine-read-ownership.js'
+import { hasToolConfirmation, resolveWorkspaceToolPolicy, resolveToolPolicy, type ToolPolicy as Policy } from '@use-brian/agent-runtime/mcp/policy.js'
 import { classifyTool, defaultPolicy } from '@use-brian/agent-runtime/mcp/classifier.js'
 import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import { canRead, isSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
@@ -49,13 +50,13 @@ import { query } from '../db/client.js'
 import type { ConnectorGrantStore } from '../db/connector-grant-store.js'
 import { workspaceConnectorPolicyId } from '../db/workspace-tool-policy-store.js'
 import type { ConnectorInstance, ConnectorInstanceStore } from '../db/connector-instance-store.js'
-import type { ConnectorStore } from '../db/connector-store.js'
+import type { ConnectorStore, McpConnector } from '../db/connector-store.js'
 import {
   buildKnowledgeCapturePrompt,
   matchKnowledgeCaptureRules,
   type KnowledgeCaptureRuleStore,
 } from '../knowledge/capture-rules.js'
-import { connectorBindingFingerprint, connectorBindingKey, type Activation, type FamilySelection } from './activation.js'
+import { connectorBindingDestinationAllowed, connectorBindingFingerprint, connectorBindingKey, instanceBindingFingerprint, type Activation, type FamilySelection } from './activation.js'
 import { connectorReconnectNotice } from './connector-health.js'
 import {
   cliDescriptorSourceKey,
@@ -72,7 +73,7 @@ import { CHANNEL_CONNECTOR_ACCOUNT_IDENTIFIED_SQL, CHANNEL_CONNECTOR_PROVIDERS, 
 import { getConnectorConfig } from '../connector-config.js'
 import { CHAT_ARCHIVE_REVIEW_TOOL, CHAT_ARCHIVE_SEARCH_TOOL, CHAT_ARCHIVE_TOOLS } from '../chat-archive/tool-catalog.js'
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
-import { CapabilityCatalogUnavailableError, CONNECTOR_SCOPE_RESTRICTION } from './discovery-diagnostics.js'
+import { CapabilityCatalogUnavailableError, CONNECTOR_DESTINATION_RESTRICTION, CONNECTOR_SCOPE_RESTRICTION } from './discovery-diagnostics.js'
 import type { ProviderFamily, ProviderModule, ToolDescriptor } from './providers/types.js'
 import { NOT_CONNECTED_CAPABILITIES, notConnectedNotice } from './providers/notices.js'
 import { instanceToolSuffix, NOT_CONNECTED_DISPLAY_NAME } from './tool-names.js'
@@ -251,7 +252,7 @@ export type CatalogActivationPlan = Readonly<{
   bindingFingerprints: ReadonlyMap<string, string>
   descriptors: readonly CatalogDescriptor[]
   descriptorLifecycle: DescriptorLifecycle
-  agentmailInboxIds?: readonly string[]
+  agentmailPolicies?: ReadonlyMap<string, ReadonlyMap<string, Policy>>
 }>
 
 /**
@@ -350,7 +351,7 @@ export type PrepareCapabilityCatalogInput = {
     connectorStore: Pick<ConnectorStore, 'list'>
     connectorInstanceStore?: Pick<ConnectorInstanceStore, 'listByWorkspaceSystem'>
     connectorGrantStore?: Pick<ConnectorGrantStore, 'listForTargetSystem'>
-    assistantConnectorStore?: Pick<AssistantConnectorStore, 'listForAssistant'>
+    assistantConnectorStore?: Pick<AssistantConnectorStore, 'listForAssistant' | 'isEnabled'>
   }
   /** Bulk policy read; defaults to one system SQL statement. */
   policyReader?: CatalogPolicyReader
@@ -407,6 +408,8 @@ export type CapabilityCatalog = {
   profile: SurfaceProfile
   /** A local metadata read failed; the visible projection cannot attest availability. */
   incomplete?: true
+  /** A global account, grant, enablement or policy read could not establish the ceiling. */
+  permissionsUnavailable?: true
   /** Sources for `buildToolIndex`. Native and dynamic sources are lazy. */
   sources: LocalSource[]
   /** Options the search pair must be built with for this surface. */
@@ -506,7 +509,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
   const empty = (): CapabilityCatalog => {
     const plan: CatalogActivationPlan = { profile, assistantId, assistantTeamId: workspaceId, connectorUserId,
       admitted: [], bindingFingerprints: new Map(), descriptors: [], descriptorLifecycle: lifecycle }
-    return { profile, incomplete: true, sources: [], searchOptions: { keepDynamicToolsDirect: profile.keepDynamicToolsDirect, exposeLocalReadTools: profile.exposeLocalReadTools },
+    return { profile, incomplete: true, permissionsUnavailable: true, sources: [], searchOptions: { keepDynamicToolsDirect: profile.keepDynamicToolsDirect, exposeLocalReadTools: profile.exposeLocalReadTools },
       descriptors: [], direct: { descriptors: [], tools: [] }, unavailable, searchableSources: [],
       admittedConnectorIds: new Set(), admittedBindings: new Map(), plan,
       activate: async () => { throw new CapabilityActivationUnavailableError() },
@@ -530,6 +533,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
   // 2. One exposure-gated instance and grant listing.
   const admittedBindings = new Map<string, string>()
   const admittedConnectorIds = new Set<string>()
+  const restrictedConnectorIds = new Set<string>()
   const exposureAllowed = (binding: ConnectorContextBinding): boolean => {
     const key = connectorBindingKey(binding)
     const fingerprint = connectorBindingFingerprint(binding)
@@ -538,6 +542,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
     const allowed = (runtimeAuthority?.allows(binding) ?? true) && connectorExposureAllowed(contextScope, binding)
       && (bindingMaximum === undefined || bindingMaximum[key] === fingerprint)
     if (!allowed) {
+      if (typeof instance.provider === 'string' && instance.connected === true) restrictedConnectorIds.add(instance.provider)
       // Report once per turn, without connector identity, scope values or counts.
       if (!unavailable.includes(CONNECTOR_SCOPE_RESTRICTION)) {
         console.info('[mcp-catalog] connector discovery scope restriction', {
@@ -545,6 +550,13 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
         })
       }
       note(CONNECTOR_SCOPE_RESTRICTION)
+      return false
+    }
+    if (!connectorBindingDestinationAllowed(input.executionContext, binding)) {
+      if (typeof instance.provider === 'string' && instance.connected === true) {
+        restrictedConnectorIds.add(instance.provider)
+        note(CONNECTOR_DESTINATION_RESTRICTION)
+      }
       return false
     }
     if (!admittedBindings.has(key)) {
@@ -566,7 +578,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
         if (!includesConnector(row.connectorId)) continue
         admitted.push({ lane: 'personal', instanceId: row.id, provider: row.connectorId, label: row.name, url: row.url,
           custom: row.custom, connected: row.connected, config: row.config ?? {}, updatedAt: row.updatedAt ?? null,
-          createdAt: row.createdAt ?? null, connectedEmail: row.connectedEmail, personalRow: row })
+          createdAt: row.createdAt ?? null, connectedEmail: row.connectedEmail, personalRow: structuredClone(row) })
         if (row.connected) admittedConnectorIds.add(row.connectorId)
       }
     } catch (error) {
@@ -648,7 +660,7 @@ async function prepareCatalogAccess(input: PrepareCapabilityCatalogInput, archiv
     : { kind: 'user' as const, userId: row.grantedByUserId ?? connectorUserId }
 
   return { profile, assistantId, workspaceId, connectorUserId, contextScope, onlyNativeConnector, includesConnector, runtimeActorId,
-    lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, admitted, listingFailed, incomplete,
+    lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, restrictedConnectorIds, admitted, listingFailed, incomplete,
     archivePoliciesAvailable: !listingFailed && enablementRows !== null && policyRows !== null,
     assignedAgentmailIds, isEnabled, policyFor, principalOf } as const
 }
@@ -753,7 +765,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   const access = await prepareCatalogAccess(input)
   if (access.empty) return access.empty
   const { profile, assistantId, workspaceId, connectorUserId, contextScope, onlyNativeConnector, includesConnector, runtimeActorId,
-    lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, admitted, listingFailed,
+    lifecycle, unavailable, note, runtimeAuthority, admittedBindings, admittedConnectorIds, restrictedConnectorIds, admitted, listingFailed,
     assignedAgentmailIds, isEnabled, policyFor, principalOf } = access
   let incomplete = access.incomplete
   const workspaceChatArchive = await readWorkspaceArchiveGrants(input, access).catch(error => {
@@ -769,7 +781,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   // 6a. Static native descriptors, by winning lane per provider.
   const nativeRecords = new Map(staticNativeDescriptorRecords(input.providers ?? [], onlyNativeConnector).map((record) => [record.connectorId, record]))
   const nativeSources: Array<{ connectorId: string; descriptors: CatalogDescriptor[] }> = []
-  let agentmailInboxIds: string[] | undefined
+  const agentmailPolicies = new Map<string, Map<string, Policy>>()
   const configured = input.isConnectorConfigured ?? deploymentServesConnector
   for (const [connectorId, record] of nativeRecords) {
     // Assistant Email registers one schema across every inbox assigned to the assistant.
@@ -784,15 +796,19 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
       }
       const inboxes = assignedInboxes.filter(row => isEnabled(`agentmail:${row.instanceId}`, connectorId))
       if (!inboxes.length) continue
-      agentmailInboxIds = inboxes.map(row => row.instanceId).sort()
+      for (const row of inboxes) agentmailPolicies.set(row.instanceId, new Map())
       const bindings = inboxes.map(row => [row.instanceId, row.connectedEmail ?? row.label, row.createdAt?.getTime()])
         .sort((a, b) => String(a[0]).localeCompare(String(b[0])))
       const version = nativeToolVersion(record.version, bindings)
       const tools = record.tools.flatMap((tool): CatalogDescriptor[] => {
-        // One schema accepts an inbox argument. The selected inbox is rechecked with the actual input.
-        const policies = inboxes.map(row => policyFor({ kind: 'workspace' }, {
-          assistantServer: `agentmail:${row.instanceId}`, appServer: connectorId, toolName: tool.name, fallback: tool.defaultPolicy,
-        }))
+        // Discovery exposes one schema. Execution uses the selected inbox's original policy.
+        const policies = inboxes.map(row => {
+          const policy = policyFor({ kind: 'workspace' }, {
+            assistantServer: `agentmail:${row.instanceId}`, appServer: connectorId, toolName: tool.name, fallback: tool.defaultPolicy,
+          })
+          agentmailPolicies.get(row.instanceId)!.set(tool.name, policy)
+          return policy
+        })
         const effective = policies.includes('allow') ? 'allow' : policies.includes('ask') ? 'ask' : 'block'
         if (effective === 'block') return []
         const descriptor: CatalogDescriptor = { ...tool, canonicalName: tool.name, serverName: connectorId,
@@ -825,7 +841,8 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     const healthy = chosen.filter((row) => row.healthStatus !== 'auth_failed')
     const bound = MULTI_INSTANCE_CONNECTOR_IDS.has(connectorId) ? healthy : healthy.slice(0, 1)
     if (bound.length === 0) {
-      if (chosen.length === 0 && officialEnabled.has(connectorId) && !listingFailed && announcesNotConnected(connectorId)) note(catalogNotConnectedNotice(connectorId))
+      if (chosen.length === 0 && officialEnabled.has(connectorId) && !listingFailed
+        && !restrictedConnectorIds.has(connectorId) && announcesNotConnected(connectorId)) note(catalogNotConnectedNotice(connectorId))
       continue
     }
     const sourceDescriptors: CatalogDescriptor[] = []
@@ -976,7 +993,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     profile, assistantId, assistantTeamId: workspaceId, connectorUserId, runtimeActorId,
     executionContext: input.executionContext, scopeAccumulator: input.scopeAccumulator, contextScope, runtimeAuthority,
     admitted, bindingFingerprints: admittedBindings, descriptors, descriptorLifecycle: lifecycle,
-    agentmailInboxIds,
+    agentmailPolicies,
   }
   type Activated = { tools: Tool[]; records: readonly DescriptorRecord[]; sourceTools?: Readonly<Record<string, readonly Tool[]>> }
   const activations = new Map<string, Promise<Activated>>()
@@ -996,6 +1013,39 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   const currentRecord = (source: DynamicSource, records: readonly DescriptorRecord[]) =>
     records.find((record) => record.sourceKey === source.ref.sourceKey) ?? lifecycle.read(source.ref)
 
+  // The selected operation keeps the prepared approval floor. Check its
+  // current switch at execution, including after a confirmation pause. The
+  // provider enforces any stricter current policy on the same operation.
+  function bindSelectedTool(tool: Tool, descriptor: CatalogDescriptor, provider: string): Tool {
+    // Assistant Email resolves its governance key and approval floor from fromInbox.
+    if (descriptor.family === 'agentmail' || profile.surface !== 'web' && profile.surface !== 'channel') return tool
+    const account = descriptor.lane === 'personal' ? admitted.find(row => row.instanceId === descriptor.instanceId)?.personalRow : undefined
+    const fingerprint = (row: McpConnector) => instanceBindingFingerprint({ ...row, provider: row.connectorId, scope: 'user', userId: connectorUserId })
+    const originalAccount = account && fingerprint(account)
+    const requiresApproval = descriptor.effectivePolicy === 'ask'
+    return inheritRoutineCalendarRead(tool, { ...tool,
+      ...(requiresApproval ? { async resolveConfirmation(context: ToolContext, args?: unknown) {
+        await tool.resolveConfirmation?.(context, args)
+        return true
+      } } : {}),
+      async execute(args, context) {
+        if (account) {
+          const accounts = await input.stores.connectorStore.list(connectorUserId, account.id)
+          const current = accounts.find(row => row.id === account.id)
+          if (!current || !current.connected || fingerprint(current) !== originalAccount) throw new AuthorityChangedError()
+        }
+        if (descriptor.origin !== 'dynamic' && input.stores.assistantConnectorStore && !await input.stores.assistantConnectorStore.isEnabled(
+          assistantId, descriptor.governanceId, provider)) {
+          return { data: 'This connector is disabled for this assistant. The operation did not run.', isError: true }
+        }
+        if (requiresApproval && !hasToolConfirmation(context, tool.name, args)) {
+          return { data: 'This operation needs approval in this turn. The operation did not run.', isError: true }
+        }
+        return tool.execute(args, context)
+      },
+    })
+  }
+
   const resolveNative = async (name: string): Promise<LocalToolResolution> => {
     let result
     try {
@@ -1014,7 +1064,9 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
       throw error
     }
     const tool = result.tools.find((candidate) => candidate.name === name)
-    return tool ? { status: 'ready', tool } : { status: 'unavailable', reason: 'it is no longer available to this assistant' }
+    const descriptor = descriptors.find(candidate => candidate.name === name && candidate.origin !== 'dynamic')
+    return tool && descriptor ? { status: 'ready', tool: bindSelectedTool(tool, descriptor, descriptor.serverName) }
+      : { status: 'unavailable', reason: 'it is no longer available to this assistant' }
   }
   const resolveDynamic = (source: DynamicSource) => async (name: string): Promise<LocalToolResolution> => {
     let result
@@ -1035,7 +1087,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     if (record.version && !current) return { status: 'unavailable', reason: `${source.label} no longer offers it to this assistant` }
     if (!tool) return { status: 'unavailable', reason: `${source.label} could not be reached` }
     return current
-      ? { status: 'ready', tool, version: current.version, descriptor: localDescriptor(current) }
+      ? { status: 'ready', tool: bindSelectedTool(tool, current, source.row.provider), version: current.version, descriptor: localDescriptor(current) }
       : { status: 'ready', tool }
   }
   async function resolveSuspendedDynamicTool(name: string, target?: ConnectorResumeTarget): Promise<Tool | undefined> {
@@ -1056,10 +1108,15 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     return resolved.status === 'ready' && resolved.version === tool.version ? resolved.tool : undefined
   }
 
-  const discoverDynamic = async (source: DynamicSource): Promise<LocalToolDescriptor[]> => {
+  async function readDynamicRecord(source: DynamicSource): Promise<DescriptorRecord> {
     const result = await activateWithRecords({ sourceKeys: [source.ref.sourceKey] })
-    const record = currentRecord(source, result.records)
-    if (!record.version) throw new Error(`${source.label}: discovery returned no descriptors`)
+    const record = result.records.find(candidate => candidate.sourceKey === source.ref.sourceKey)
+    if (!record?.version || record.availability !== 'fresh') throw new CapabilityCatalogUnavailableError()
+    return record
+  }
+
+  const discoverDynamic = async (source: DynamicSource): Promise<LocalToolDescriptor[]> => {
+    const record = await readDynamicRecord(source)
     const found = dynamicDescriptors(source, record.tools)
     descriptors.push(...found.filter((descriptor) => !descriptors.some((existing) =>
       existing.sourceKey === descriptor.sourceKey && existing.name === descriptor.name)))
@@ -1122,6 +1179,7 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
   return {
     profile,
     ...(incomplete ? { incomplete: true } : {}),
+    ...(!access.archivePoliciesAvailable ? { permissionsUnavailable: true } : {}),
     sources: indexed,
     searchOptions: { keepDynamicToolsDirect: profile.keepDynamicToolsDirect, exposeLocalReadTools: profile.exposeLocalReadTools },
     descriptors,
@@ -1134,7 +1192,37 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     ...(restrictedSearchToolNames ? { restrictedSearchToolNames, unrestrictedSources: sources } : {}),
     ...(knowledgeCapturePrompt ? { knowledgeCapturePrompt } : {}),
     plan,
-    activate: async (selection) => (await activateWithRecords(selection)).tools,
+    async activate(selection) {
+      if (profile.surface === 'web' || profile.surface === 'channel') {
+        if (selection.toolNames && !selection.families && !selection.sourceKeys) {
+          const selected = await Promise.all(selection.toolNames.map(resolveNative))
+          return selected.flatMap(result => result.status === 'ready' ? [result.tool] : [])
+        }
+        // Direct chat aliases use the same source-specific authority as the
+        // search dispatcher, while preserving each provider's public adapter.
+        const families = selection.families
+        if (families?.length && families.every(family => family === 'remote-mcp' || family === 'cli')) {
+          const targets = dynamicSources.filter(source => families.includes(source.ref.family))
+          const perSource = await Promise.all(targets.map(async source => {
+            let result
+            try { result = await activateWithRecords({ sourceKeys: [source.ref.sourceKey] }) } catch (error) {
+              if (error instanceof CapabilityActivationUnavailableError || isImplementationUnavailable(error)) return []
+              throw error
+            }
+            const record = currentRecord(source, result.records)
+            const approved = dynamicDescriptors(source, record.tools)
+            return result.tools.flatMap(tool => {
+              const descriptor = approved.find(entry => entry.name === tool.name || legacyMcpToolName(source.label, entry.name) === tool.name)
+              return descriptor ? [bindSelectedTool(tool, descriptor, source.row.provider)] : []
+            })
+          }))
+          const aliases = new Map<string, Tool | null>()
+          for (const tool of perSource.flat()) aliases.set(tool.name, aliases.has(tool.name) ? null : tool)
+          return [...aliases.values()].filter((tool): tool is Tool => tool !== null)
+        }
+      }
+      return (await activateWithRecords(selection)).tools
+    },
     resolveSuspendedDynamicTool,
   }
 }

@@ -52,8 +52,10 @@ import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import {
   listWorkspaceAssistants,
   type WorkspaceAssistantSummary,
+  type ChatRosterContext,
 } from "@/lib/api/views";
 import {
+  fetchMentionableRoster,
   listPersonalSessions,
   fetchSessionMessages,
   type DocSessionMessage,
@@ -220,7 +222,7 @@ async function deleteChatSessionsSnapshot(
  */
 export function isAuthoritativeRosterDenial(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
-  const status = /:\s*(\d{3})\s*$/.exec(error.message)?.[1];
+  const status = "status" in error ? String(error.status) : /:\s*(\d{3})\s*$/.exec(error.message)?.[1];
   return status === "401" || status === "403" || status === "404";
 }
 
@@ -228,7 +230,7 @@ export function isAuthoritativeRosterDenial(error: unknown): boolean {
 async function readChatResource<T>(fetch: () => Promise<T>): Promise<T> {
   try { return await fetch(); }
   catch (error) {
-    if (isAuthoritativeRosterDenial(error)) throw new SurfaceCacheEvictionError(error);
+    if (isAuthoritativeRosterDenial(error) || (error instanceof Error && error.message === "Chat assistant roster unavailable")) throw new SurfaceCacheEvictionError(error);
     throw error;
   }
 }
@@ -495,6 +497,8 @@ export type ChatSessionsData = {
   assistants: WorkspaceAssistantSummary[];
   /** The roster fetch has settled (with rows or with an error). */
   assistantsLoaded: boolean;
+  rosterConfirmed: boolean;
+  refreshChatRoster: () => Promise<WorkspaceAssistantSummary[] | undefined>;
   /** `null` only when NOTHING is cached in memory or on disk - the one state
    *  that paints the rail skeleton. */
   personal: DocSession[] | null;
@@ -510,19 +514,33 @@ export type ChatSessionsData = {
 
 const EMPTY_ASSISTANTS: WorkspaceAssistantSummary[] = [];
 
+export function useChatSessionRoster(workspaceId: string, sessionId: string | null) {
+  const key = sessionId ? `${chatRosterCacheKey(workspaceId)}:room:${sessionId}` : null;
+  const resource = useLeasedResource(key, () => readChatResource(() => fetchMentionableRoster(workspaceId, sessionId!)));
+  const refresh = resource.refresh;
+  const refreshBinding = useCallback(() => {
+    if (key) evictSurfaceCacheKey(key);
+    return refresh();
+  }, [key, refresh]);
+  return { ...resource, refreshBinding };
+}
+
+export function useChatAssistantRoster(workspaceId: string | null, context: ChatRosterContext = {}) {
+  return useLeasedResource<WorkspaceAssistantSummary[]>(workspaceId ? chatRosterCacheKey(workspaceId, context) : null, () =>
+    readChatResource(() => listWorkspaceAssistants(workspaceId!, "chat", context)),
+  );
+}
+
 export function useChatSessionsData(
   workspaceId: string | null | undefined,
 ): ChatSessionsData {
   const wid = workspaceId || null;
-  const rosterKey = wid ? chatRosterCacheKey(wid) : null;
   const sessionsKey = wid ? chatSessionsCacheKey(wid) : null;
   const sharedKey = wid ? chatSharedSessionsCacheKey(wid) : null;
 
   useChatListHold(sessionsKey);
   useChatListHold(sharedKey);
-  const roster = useLeasedResource<WorkspaceAssistantSummary[]>(rosterKey, () =>
-    readChatResource(() => listWorkspaceAssistants(wid as string)),
-  );
+  const roster = useChatAssistantRoster(wid);
   const personal = useLeasedResource<DocSession[]>(sessionsKey, () =>
     fetchPersonalChatSessions(wid as string),
   );
@@ -616,6 +634,8 @@ export function useChatSessionsData(
       ? persisted!.expiresAt - CHAT_OFFLINE_AUTHORITY_MS : undefined,
     assistants: roster.data ?? EMPTY_ASSISTANTS,
     assistantsLoaded: roster.data !== undefined || roster.error !== undefined,
+    rosterConfirmed: roster.data !== undefined && !roster.error,
+    refreshChatRoster: refreshRoster,
     personal: presentedPersonal ?? null,
     shared: presentedShared ?? null,
     personalError: personal.error ?? roster.error,

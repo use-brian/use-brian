@@ -19,6 +19,7 @@ import { CheckSquare, FileText, Users } from "lucide-react";
 import {
   daysUntilPrune,
   derivePageIcon,
+  listWorkspaceAssistants,
   newBlockId,
   renderBinding,
 } from "../api/views";
@@ -143,5 +144,31 @@ describe("[COMP:app-web/views-sdk] derivePageIcon", () => {
   it("a typed view resolved without a page nameOrigin uses its entity glyph", () => {
     // e.g. a `child_page` link passes only { entity, viewType }.
     expect(derivePageIcon({ entity: "contacts", viewType: "table" })).toBe(Users);
+  });
+});
+
+describe("[COMP:app-web/views-sdk] chat assistant directory", () => {
+  it("requires the server's chat projection and routes both context axes", async () => {
+    const rows = [{ id: "fictional-helper", name: "Fictional helper" }];
+    authFetchMock.mockResolvedValueOnce(Response.json({ assistants: rows }));
+    await expect(listWorkspaceAssistants("work", "chat")).rejects.toThrow("Chat assistant roster unavailable");
+    authFetchMock.mockResolvedValueOnce(Response.json({ assistants: rows }));
+    await expect(listWorkspaceAssistants("work")).rejects.toThrow("Cached surface access denied");
+    authFetchMock.mockResolvedValueOnce(Response.json({ purpose: "directory", assistants: rows }));
+    await expect(listWorkspaceAssistants("work")).resolves.toEqual(rows);
+    const scoped = { purpose: "chat", eligibility: "creation", workspaceId: "work", audience: "personal", contextGroupId: "team", contextProjectId: "project", assistants: [] };
+    for (const mismatch of [{ workspaceId: "other" }, { contextGroupId: null }, { contextProjectId: null }, { eligibility: undefined }]) {
+      authFetchMock.mockResolvedValueOnce(Response.json({ ...scoped, ...mismatch }));
+      await expect(listWorkspaceAssistants("work", "chat", { contextGroupId: "team", contextProjectId: "project" })).rejects.toThrow("Chat assistant roster unavailable");
+    }
+    authFetchMock.mockResolvedValueOnce(Response.json(scoped));
+    await expect(listWorkspaceAssistants("work", "chat", { contextGroupId: "team", contextProjectId: "project" })).resolves.toEqual([]);
+    const url = new URL(authFetchMock.mock.lastCall![0], "http://localhost");
+    expect(Object.fromEntries(url.searchParams)).toEqual({ workspaceId: "work", purpose: "chat", contextGroupId: "team", contextProjectId: "project" });
+    authFetchMock.mockResolvedValueOnce(Response.json({ purpose: "chat", audience: "personal", assistants: rows }));
+    await expect(listWorkspaceAssistants("work", "chat", { audience: "workspace" })).rejects.toThrow("Chat assistant roster unavailable");
+    authFetchMock.mockResolvedValueOnce(Response.json({ ...scoped, audience: "workspace", contextGroupId: null, contextProjectId: null }));
+    await expect(listWorkspaceAssistants("work", "chat", { audience: "workspace" })).resolves.toEqual([]);
+    expect(new URL(authFetchMock.mock.lastCall![0], "http://localhost").searchParams.get("audience")).toBe("workspace");
   });
 });

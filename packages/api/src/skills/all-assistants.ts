@@ -104,6 +104,7 @@ export async function materialiseAllAssistants(
     skill.workspaceId,
     skill.rowId,
     false,
+    ids,
   )
 
   return { converted: true, enabledAssistantIds: wanted }

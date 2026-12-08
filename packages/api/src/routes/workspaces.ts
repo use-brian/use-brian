@@ -318,11 +318,11 @@ export function workspaceRoutes({
         userId,
         `SELECT id, name, icon_seed AS "iconSeed", clearance, kind, app_type AS "appType"
          FROM assistants
-         WHERE workspace_id = $1
+         WHERE workspace_id = $1 AND public.assistant_visible_to_member($2, id)
          ORDER BY
            CASE kind WHEN 'primary' THEN 0 WHEN 'standard' THEN 1 ELSE 2 END,
            created_at ASC`,
-        [req.params.workspaceId],
+        [req.params.workspaceId, userId],
       )
 
       const primary = assistants.rows.find((a) => a.kind === 'primary')

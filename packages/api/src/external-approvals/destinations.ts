@@ -38,7 +38,7 @@ export async function destinationIntegrations(client:PoolClient, workspaceId:str
 /** Caller owns the transaction and has set app.current_user_id locally. No history or credential reads. */
 export async function discoverExternalDestinations(client:PoolClient,workspaceId:string,assistantId:string,userId:string):Promise<DestinationInventory> {
   const allowed = await client.query(`SELECT a.id FROM assistants a JOIN workspace_members wm ON wm.workspace_id=a.workspace_id
-    WHERE a.workspace_id=$1 AND a.id=$2 AND wm.user_id=$3 AND public.assistant_placement_visible($3,a.id) FOR SHARE OF a,wm`,[workspaceId,assistantId,userId])
+    WHERE a.workspace_id=$1 AND a.id=$2 AND wm.user_id=$3 AND public.assistant_visible_to_member($3,a.id) FOR SHARE OF a,wm`,[workspaceId,assistantId,userId])
   if (!allowed.rows.length) return {destinations:[],connections:[]}
   const sessions = (await client.query<{sessionId:string;channelType:string;channelId:string}>(`SELECT s.id AS "sessionId",s.channel_type AS "channelType",s.channel_id AS "channelId"
     FROM sessions s WHERE s.workspace_id=$1 AND s.assistant_id=$2 AND ${destinationConversationSql} AND ${destinationReadSql}

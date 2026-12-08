@@ -17,6 +17,27 @@ async function fixture(operation,options={}){const directory=await mkdtemp(join(
  async function call(path,body,user=userA,options={}){const response=await fetch(origin+path,{method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token,'X-UseBrian-Actor-Assertion':options.assertion??assertion(path,body,user,options.claims)},body:JSON.stringify(body)});return{status:response.status,body:await response.json()}}
  try{origin=await app.listen();await operation({app,call,assertion,file,state,origin,keys,token,async restart(){await app.close();app=await createReferenceSourceServer(serverOptions);origin=await app.listen()},rotate(){keyActive=false}})}finally{await app.close();await rm(directory,{recursive:true,force:true})}}
 const read=(fields=['title'],retentionMode='governed')=>({type:'invoice',id:'invoice-a',fields,retentionMode})
+test('signed bounded MCP and HTTP reads check destination labels before returning values',()=>fixture(async({call,app})=>{
+ const department='team:'+randomUUID()
+ await app.store.transaction(state=>{state.records[0].labels.compartments=[department]})
+ const input={id:ref.id,fields:['title']}
+ const operationId=randomUUID()
+ const bound={operationId,clearance:'confidential',compartments:[],projectIds:[],retentionMode:'governed'}
+ for(const path of ['/mcp','/http/read']){
+  const request=compartments=>{
+   const _meta={'ub.source.v1':{intent:'read',bound:{...bound,compartments}}}
+   return path==='/http/read'?{input,_meta}:{jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'readRecord',arguments:input,_meta}}
+  }
+  const denied=await call(path,request([]))
+  assert.equal(denied.status,403)
+  assert.doesNotMatch(JSON.stringify(denied.body),/Fictional order/)
+  const allowed=await call(path,request([department]))
+  assert.equal(allowed.status,200)
+  const envelope=path==='/http/read'?allowed.body.envelope:allowed.body.result._meta['ub.source.v1']
+  assert.equal(envelope.readOperationId,operationId)
+  assert.deepEqual(envelope.resources[0].labels.compartments,[department])
+ }
+},{dispatchCommands:true}))
 test('[COMP:examples/application-references] signed dispatch durably enqueues once without changing parent versions and rechecks current source authority',()=>fixture(async({call,file,app,restart})=>{
  const input={type:ref.type,id:ref.id,fields:['title'],expectedVersion:'1',expectedPolicyVersion:'1',destination:'source_outbox',idempotencyKey:randomUUID()}
  const authorization={version:'ub.source.v1',operationId:randomUUID(),effect:{tool:'dispatchRecord',input,idempotencyKey:input.idempotencyKey},items:[{itemId:randomUUID(),resource:ref,fields:['title'],action:'mutate',retentionMode:'governed'}],recipients:[{recipientId:randomUUID(),subject:{kind:'human',id:userA,executingAssistantId:assistantId}}]}
@@ -54,7 +75,7 @@ test('[COMP:examples/application-references] signed dispatch durably enqueues on
 test('[COMP:examples/application-references] real source HTTP distinguishes same-department readers and the source UI uses identical ACL',()=>fixture(async({call,origin})=>{assert.equal((await call('/records/read',read(['title','cost']))).status,200);assert.equal((await call('/records/read',read(['cost']),userB)).status,403);assert.equal((await call('/records/read',read(),userB)).status,200);assert.equal((await call('/records/read',read(),userC)).status,403);const ui=await fetch(origin+'/ui/records/read',{method:'POST',headers:{'x-source-user':'fictional-session','Content-Type':'application/json'},body:JSON.stringify(read(['cost']))});assert.equal(ui.status,403)}))
 test('canonical source client discovers and reconciles an independent signed dispatch',()=>fixture(async({app,origin,keys,token,file,call})=>{
  const {createSourceAccessClient}=await import('../../../packages/api/dist/application-platform/source-access.js')
- const {createExecutionContext}=await import('../../../packages/core/dist/security/execution-context.js')
+ const {createExecutionContext}=await import('../../../packages/agent-runtime/dist/security/execution-context.js')
  const execution=createExecutionContext({identity:{kind:'attended',principal:{kind:'workspace_member',userId:userA,authenticationKind:'native_session'}},ownership:{kind:'workspace',workspaceId},access:{workspaceId,userId:userA,assistantId,assistantKind:'primary',clearance:'confidential',compartments:[],mutationCompartments:[],projectIds:[],visibilityAssistantIds:[]},authority:{assertCurrent:async()=>{},execute:async operation=>operation()},writeDefaults:{compartments:[],projectIds:[]},lifecycle:{sessionId:randomUUID(),channelId:'dispatch-wire-test',channelType:'web',abortSignal:new AbortController().signal}})
  const client=createSourceAccessClient(execution,{issuer:'https://brain.example',audience:'https://source.example',workspaceId,connectorInstanceId,mcpUrl:origin+'/mcp',sourceBaseUrl:origin,httpReadPath:'/http/read',tenant:'fictional-source',bindingRevision:'1',subject:{kind:'human',id:userA,executingAssistantId:assistantId}},{now:()=>Date.now(),admit:async()=>({bindingRevision:'1',actor:{kind:'human',userId:userA,authenticationKind:'native_session'}}),loadActiveKey:async()=>({kid:'reference-key',privateKey:keys.privateKey,notBefore:Math.floor(Date.now()/1000)-1}),keyCurrent:async()=>true},{headers:{Authorization:'Bearer '+token}})
  await app.store.transaction(state=>{state.grants[0].model=true})
@@ -109,7 +130,7 @@ test('named services require their own exact source mapping and keep its narrowe
 // The transport and source ACL are real. Only Brian execution/key-admission ports are synthetic here.
 test('canonical current source client reads the real HTTP wire only with explicit field-scoped model rights',()=>fixture(async({app,origin,keys,token})=>{
  const {createSourceAccessClient,trustedSourceEnvelope}=await import('../../../packages/api/dist/application-platform/source-access.js')
- const {createExecutionContext}=await import('../../../packages/core/dist/security/execution-context.js')
+ const {createExecutionContext}=await import('../../../packages/agent-runtime/dist/security/execution-context.js')
  const execution=createExecutionContext({identity:{kind:'attended',principal:{kind:'workspace_member',userId:userA,authenticationKind:'native_session'}},ownership:{kind:'workspace',workspaceId},access:{workspaceId,userId:userA,assistantId,assistantKind:'primary',clearance:'confidential',compartments:[],mutationCompartments:[],projectIds:[],visibilityAssistantIds:[]},authority:{assertCurrent:async()=>{},execute:async operation=>operation()},writeDefaults:{compartments:[],projectIds:[]},lifecycle:{sessionId:randomUUID(),channelId:'reference-source-test',channelType:'web',abortSignal:new AbortController().signal}})
  const client=createSourceAccessClient(execution,{issuer:'https://brain.example',audience:'https://source.example',workspaceId,connectorInstanceId,mcpUrl:origin+'/mcp',sourceBaseUrl:origin,httpReadPath:'/records/read',tenant:'fictional-source',bindingRevision:'1',subject:{kind:'human',id:userA,executingAssistantId:assistantId}},{now:()=>Date.now(),admit:async()=>({bindingRevision:'1',actor:{kind:'human',userId:userA,authenticationKind:'native_session'}}),loadActiveKey:async()=>({kid:'reference-key',privateKey:keys.privateKey,notBefore:Math.floor(Date.now()/1000)-1}),keyCurrent:async()=>true},{headers:{Authorization:'Bearer '+token}})
  await assert.rejects(()=>client.readHttp(read()),{code:'source_access_denied'})

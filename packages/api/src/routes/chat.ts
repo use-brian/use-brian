@@ -1,5 +1,6 @@
+import { listSessionChatAssistants, sharedRoomRecordCap } from '../workspace-access/chat-assistants.js'
 import { admitCurrentAuthoredInput, readAttendedSessionHistory } from './attended-session-context.js'
-import type { RouteCapabilityParams, TurnCapabilityRequest } from '../turn/capabilities.js'
+import { unavailableConnectorCapabilities, type RouteCapabilityParams, type TurnCapabilityRequest } from '../turn/capabilities.js'
 import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
 import { readsNativePdf, type DiscoveredTurnFrame } from '../turn/prepare.js'
 import { routeAttendedTurn, type AttendedTurnRoute } from './attended-turn-routing.js'
@@ -49,7 +50,7 @@ import { renderSystemContext } from '@use-brian/agent-runtime/providers/system-c
 import { Router } from 'express'
 import { z } from 'zod'
 import { getDefaultAssistant, getUserAssistant, getWorkspacePrimaryAssistant, getConversationSpeakerNames, readAttendedChatIdentity, updateUserLastSeenTz, resolveAssistantAccess } from '../db/users.js'
-import { ConversationVisibilityError, conversationReadersActive, promoteNativeConversationLegacyHistory, readConversationMemberTiers, readConversationVisibility } from '../db/conversation-visibility.js'
+import { ConversationVisibilityError, conversationReadersActive, legacySessionDestination, promoteNativeConversationLegacyHistory, readConversationMemberTiers, readConversationVisibility, readWorkspaceConversationDestination } from '../db/conversation-visibility.js'
 import { charterNeedsIntake, CHARTER_INTAKE_ADDENDUM } from '../charter-intake-contract.js'
 import { resolvePresenceTimezone } from '../auth/client-timezone.js'
 import { createPersonalWebSession, findOrCreateSession, findSessionByChannel, findSessionById, findSessionTurnLeaseState, countSessionHumans, addSessionMessage, readSessionMessageScopeSource, toStampedMessages, getSessionMessages, updateSessionTitle, countSessionTurns, truncateMessagesFrom, getPreferredChannel, coalesceConsecutiveUserMessages, touchTurnLease, isTurnLeaseSuperseded, releaseTurnOutcome, captureTurnCancellation, reclaimStaleTurnOutcome, type SessionMessage,type RecoveredTurn } from '../db/sessions.js'
@@ -92,7 +93,8 @@ import { createSkillInvocationBuffer } from '@use-brian/core/skills/invocation-b
 import { prepareSlashCommand, resolveNativeSlashCommand, buildSlashCommandBlock, buildWorkflowSlashCommandBlock } from '@use-brian/core/skills/slash-command.js'
 import { COORDINATOR_BASE_ADDENDUM, COORDINATOR_RESEARCH_ADDENDUM } from '@use-brian/core/system-prompt.js'
 import { parsePresentedDocumentInput, type PresentedDocumentInput } from '@use-brian/core/tools/base/present-document.js'
-import { runPreflight, buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
+import { runTurnPreflight } from '../turn/preflight.js'
 import { createOrdinaryWebSearchBudget } from '@use-brian/core/tools/base/web-search.js'
 import { detectOperateSiteIntent } from '@use-brian/core/workers/research-classifier.js'
 import { latestWorkflowProposalReceipt } from '@use-brian/core/workflow/tools.js'
@@ -215,6 +217,7 @@ import {
   ContextNotAvailableError,
   formatActiveWorkspaceContext,
   noteAutomaticScopeEvidence,
+  nativeTranscriptWriteScope,
   turnOutputWrite,
   resolveTurnScopeSystem,
   sessionMessageInputScope,
@@ -235,6 +238,7 @@ import type { CreateSessionResumePointParams, SessionResumePoint, SessionResumeS
 import type { WorkspaceSkillStore } from '../db/skill-store.js'
 import { createUpdateViewedSkillTool, workspaceSkillRevision } from '../skills/update-viewed-skill-tool.js'
 import { deploymentCapabilities } from '../edition.js'
+import { PersonalChatAccessError } from '../workspace-access/policy.js'
 import { buildWorkspaceNativeSlashCommands } from './native-slash-commands.js'
 import { connectorAuthorizationEntry } from '../agent-surface/connector-authorization.js'
 import {
@@ -242,13 +246,14 @@ import {
   DEFAULT_OFFICE_LANE_DEPS,
   officeLaneContextBlock,
   officeLaneExecutionBounds,
+  officeLaneResumeBinding,
   resolveOfficeLane,
   type OfficeLane,
   type OfficeLaneDeps,
 } from './office-chat-lane.js'
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
-import { CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE, deliveryFailureAnalytics, isAudienceCheckoutUnavailable, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
+import { CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE, deliveryFailureAnalytics, deliveryVerificationReadFailure, isAudienceCheckoutUnavailable, isContextVerificationReadFailure } from '../context-scope/delivery-failure.js'
 import { beginResearchActivity, captureResearchFollowupForMessage, createResearchDeliveryDeps } from '../research/runtime.js'
 import { createResearchTurnObserver, recordResearchDelivery } from '../research/delivery.js'
 import type { ResearchActivity } from '../db/research-store.js'
@@ -1689,7 +1694,7 @@ export function chatTurnErrorEvent(
       operationMayHaveExecuted,
     }
   }
-  if (isContextVerificationReadFailure(err)
+  if (deliveryVerificationReadFailure(err)
     || isDeliveryAudienceUnverifiedError(err) && isAudienceCheckoutUnavailable(err)) {
     const error = CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE
     return turn.operationMayHaveExecuted
@@ -1918,6 +1923,11 @@ export type ResumeReplayParams = {
   workerRunIds?: string[]
   /** Pinned original authoring/security principal for durable replay. */
   startingAccessCeiling?: import('@use-brian/agent-runtime/security/access-ceiling.js').AccessCeiling
+  startingDestinationVersion?: SessionResumePoint['startingDestinationVersion']
+  startingResponderAssistantId?: string
+  startingOfficeFile?: SessionResumePoint['startingOfficeFile']
+  approvalAssistantId?: string
+  approvalActorUserId?: string
   approvalStatus: ResumeReplayApprovalStatus
   rejectReason: string | null
   /**
@@ -2005,6 +2015,12 @@ export async function runSessionResume(
   if (approval.kind === 'external_action') {
     return { status: 'skipped', reason: 'external_approval_not_resumable' }
   }
+  if (approval.blockingSessionId != null && approval.blockingSessionId !== sessionId
+    || point.startingAccessCeiling && approval.approverUserId !== point.startingAccessCeiling.userId
+    || point.startingResponderAssistantId && (approval.blockingSessionId !== sessionId
+      || approval.originatingAssistantId !== point.startingResponderAssistantId)) {
+    return { status: 'failed', reason: 'session_resume_approval_mismatch' }
+  }
   if (approval.status === 'pending') {
     return { status: 'skipped', reason: 'approval_still_pending' }
   }
@@ -2041,6 +2057,11 @@ export async function runSessionResume(
       ...(point.webSearchAllowance !== undefined ? { webSearchAllowance: point.webSearchAllowance } : {}),
       ...(point.workerRunIds !== undefined ? { workerRunIds: point.workerRunIds } : {}),
       ...(point.startingAccessCeiling ? { startingAccessCeiling: point.startingAccessCeiling } : {}),
+      ...(point.startingDestinationVersion ? { startingDestinationVersion: point.startingDestinationVersion } : {}),
+      ...(point.startingResponderAssistantId ? { startingResponderAssistantId: point.startingResponderAssistantId } : {}),
+      ...(point.startingOfficeFile ? { startingOfficeFile: point.startingOfficeFile } : {}),
+      ...(approval.originatingAssistantId ? { approvalAssistantId: approval.originatingAssistantId } : {}),
+      ...(approval.respondedBy ? { approvalActorUserId: approval.respondedBy } : {}),
       approvalStatus: approval.status,
       rejectReason: approval.rejectReason,
       answerText: approval.answerText,
@@ -2160,7 +2181,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     const options = maximum ? { ...baseOptions, tools: new Map([...baseOptions.tools].filter(([name]) => maximum.has(name))) } : baseOptions
     // Inference wiring through the turn kernel's boot registration.
     const turnOptions = withTurnInference(options)
-    const { message: submittedMessage, sessionId: requestedSessionId, model: requestedModel, fileIds: requestedFileIds, attachedRecordingIds: requestedRecordingIds, truncateFromMessageId: requestedTruncation, timezone: clientTimezone, assistantId: requestedAssistantId, replyTo: requestedReplyTo, channelId: requestedChannelId, mode: requestedMode, docViewId: requestedDocViewId, docAnchorBlockId: requestedDocAnchorBlockId, docActiveThemeId: requestedActiveThemeId, workspaceId: requestedWorkspaceId, appOrigin: requestedAppOrigin, sessionAudience: requestedSessionAudience, contextGroupId: requestedContextGroupId, contextProjectId: requestedContextProjectId, followupChips: requestedFollowupChips, viewingSkillRowId: requestedViewingSkillRowId, viewingBrainEntry: requestedViewingBrainEntry, kbSourceId: requestedKbSourceId, meteredProfileId, meteredToolRounds, meteredAccepted, ask: requestedAsk, roomResponseGroup: rawRoomResponseGroup, steer: requestedSteer, inputId: requestedInputId, midTurn: requestedMidTurn, researchActivityId: requestedResearchActivityId } = req.body as {
+    const { message: submittedMessage, sessionId: requestedSessionId, model: requestedModel, fileIds: requestedFileIds, attachedRecordingIds: requestedRecordingIds, truncateFromMessageId: requestedTruncation, timezone: clientTimezone, assistantId: requestedAssistantId, replyTo: requestedReplyTo, channelId: requestedChannelId, mode: requestedMode, docViewId: requestedDocViewId, docAnchorBlockId: requestedDocAnchorBlockId, docActiveThemeId: requestedActiveThemeId, workspaceId: requestedWorkspaceId, appOrigin: requestedAppOrigin, sessionAudience: requestedSessionAudience, contextGroupId: requestedContextGroupId, contextProjectId: requestedContextProjectId, followupChips: requestedFollowupChips, viewingSkillRowId: requestedViewingSkillRowId, viewingBrainEntry: requestedViewingBrainEntry, kbSourceId: requestedKbSourceId, meteredProfileId, meteredToolRounds, meteredAccepted, ask: requestedAsk, roomResponseGroup: rawRoomResponseGroup, steer: requestedSteer, inputId: requestedInputId, midTurn: requestedMidTurn, researchActivityId: requestedResearchActivityId, retryOfTurnId } = req.body as {
       /**
        * A saved research result the member is explicitly following up on
        * (research card). Resolved under the member's own access; an unknown
@@ -2210,6 +2231,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
        */
       attachedRecordingIds?: string[]
       truncateFromMessageId?: string
+      /** A user-triggered resend of the most recent settled full-page turn. */
+      retryOfTurnId?: unknown
       timezone?: string
       assistantId?: string
       replyTo?: { id: string; text?: string }
@@ -2311,6 +2334,14 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
        * docs/architecture/features/follow-up-questions.md.
        */
       followupChips?: boolean
+    }
+    if (retryOfTurnId !== undefined && (
+      typeof retryOfTurnId !== 'string' || !/^[a-f0-9]{64}$/.test(retryOfTurnId) ||
+      !requestedSessionId || requestedAppOrigin !== 'chat' || programmatic ||
+      requestedTruncation || requestedMidTurn || rawRoomResponseGroup !== undefined
+    )) {
+      res.status(400).json({ code: 'invalid_turn_retry', error: 'This attempt could not be retried.' })
+      return
     }
     if (requestedSessionAudience !== undefined && requestedSessionAudience !== 'personal') {
       res.status(400).json({ code: 'invalid_session_audience', error: 'Unsupported session audience constraint.' })
@@ -2429,6 +2460,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     // the outer catch to send a clean `done` event instead of the
     // generic `error`, since the user already saw a useful message.
     let recoveryDelivered = false
+    let retryableProviderFailure = false
     // Set when this turn opened an assistant-run presence entry on a doc
     // page (see below) so the outer `finally` can close it on every exit path.
     let docRunPageId: string | null = null
@@ -2523,6 +2555,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             ? await getWorkspacePrimaryAssistant(user.id, requestedWorkspaceId)
             : await getDefaultAssistant(user.id)
       if (!assistant) {
+        if (!requestedSessionId && req.userId && req.authSessionId && (requestedSessionAudience === 'personal' || requestedAppOrigin === 'chat')) {
+          const denied = new PersonalChatAccessError()
+          throw new ChatTurnRefusal(denied.refusalCode, denied.userMessage)
+        }
         sendEvent('error', { error: 'No assistant found' })
         options.analytics?.logEvent({
           userId: user.id,
@@ -2784,6 +2820,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           ...(requestedContextProjectId !== undefined
             ? { contextProjectId: requestedContextProjectId }
             : {}),
+        }).catch((error: unknown) => {
+          if (error instanceof PersonalChatAccessError) throw new ChatTurnRefusal(error.refusalCode, error.userMessage)
+          throw error
         })
         isNewSession = true
       }
@@ -2814,6 +2853,23 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         })
         res.end()
         return
+      }
+
+      // A binding refusal leaves no durable turn, so log it before closing the stream.
+      const logSendRefusal = (errorType: string) => {
+        options.analytics?.logEvent({
+          userId: user.id,
+          assistantId: assistant.id,
+          sessionId: session.id,
+          eventName: 'chat_setup_error', channelType: 'web',
+          metadata: {
+            error_type: sanitize(errorType),
+            stage: sanitize('session_binding'),
+            session_channel_type: sanitize(session.channelType),
+            session_app_origin: sanitize(session.appOrigin ?? ''),
+            session_assistant_id: sanitize(session.assistantId),
+          },
+        })
       }
 
       // Defence-in-depth: a `requestedSessionId` lookup via findSessionById
@@ -2855,30 +2911,6 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           assistantClearance: assistant.clearance ?? null,
           sessionClearance: session.effectiveClearance,
         })
-        // Both refusals end the turn before ANY state is written, so the
-        // only trace they used to leave was the SSE frame — and an autoSend
-        // build seed renders that nowhere (the dock stays collapsed, doc.md
-        // -> "Building a page from the landing"). On 2026-09-01 a doc dock
-        // that had resumed a `notification` row refused every re-addressed
-        // send for ~50 minutes and NOTHING recorded it: no session, no
-        // message, no event, no log. A pre-turn refusal that writes no state
-        // is exactly the one that has to log, or the incident is invisible
-        // to the user AND to whoever is asked why nothing happened.
-        const logSendRefusal = (errorType: string) => {
-          options.analytics?.logEvent({
-            userId: user.id,
-            assistantId: assistant.id,
-            sessionId: session.id,
-            eventName: 'chat_setup_error', channelType: 'web',
-            metadata: {
-              error_type: sanitize(errorType),
-              stage: sanitize('session_binding'),
-              session_channel_type: sanitize(session.channelType),
-              session_app_origin: sanitize(session.appOrigin ?? ''),
-              session_assistant_id: sanitize(session.assistantId),
-            },
-          })
-        }
         // Clearance is checked at invitation and never widened (M5Q-7
         // variant A, session-messages.md "Response groups and the native
         // conversation reader"). An assistant cleared above the room would
@@ -2976,6 +3008,31 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         res.end()
         return
       }
+      if (retryOfTurnId !== undefined && (session.turnId !== retryOfTurnId || session.status === 'running')) {
+        sendEvent('error', { code: 'stale_turn_retry', error: 'The conversation has moved on. Send a new message to continue.' })
+        logSendRefusal('stale_turn_retry')
+        res.end()
+        return
+      }
+
+      // Addressing and binding a responder require the same saved Team/Project
+      // and placement as discovery. Group members' clearance is evaluated below
+      // in group order to preserve the per-member skip contract.
+      const sharedChatWorkspace = !programmatic && policyFor(session).crossAssistantSend === 'room'
+        && policyFor(session).read.rule === 'workspace' && classifySession(session).surface === 'chat'
+        ? session.workspaceId ?? assistant.workspaceId : null
+      if (sharedChatWorkspace) {
+        const ids = requestedRoomResponseGroup?.assistantIds ?? [assistant.id]
+        const available = await listSessionChatAssistants(user.id, sharedChatWorkspace, session,
+          session.effectiveClearance, ids, !!requestedRoomResponseGroup)
+        if (available.length !== new Set(ids).size) {
+          options.analytics?.logEvent({userId:user.id, assistantId:assistant.id, sessionId:session.id,
+            eventName: 'chat_setup_error', channelType:'web', metadata:{error_type:sanitize('context_not_available'),stage:sanitize('session_binding')}})
+          sendEvent('error', {code: 'context_not_available', error: 'Assistant unavailable in this conversation'})
+          res.end()
+          return
+        }
+      }
 
       // An Office file's shared thread runs the `office` lane: only a
       // Comment/Edit sender may run a turn, and the turn is capped at the
@@ -3037,12 +3094,19 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         if (programmatic.abortSignal.aborted) abortController.abort()
         else programmatic.abortSignal.addEventListener('abort', () => abortController.abort(), { once: true })
       }
+      const destinationAddress = assistant.workspaceId && conversationReadersActive()
+        ? { session, workspaceId: assistant.workspaceId, assistantId: assistant.id, userId: user.id }
+        : undefined
+      const destination = destinationAddress ? await readWorkspaceConversationDestination(destinationAddress) : undefined
+      if (destinationAddress && !destination) throw new AuthorityChangedError()
+      const legacyOwnerCeiling = !programmatic && usesStoredPrivateChat(session) && session.userId === user.id
+        ? assistant.clearance : undefined
       const executionInput: ResolveExecutionContextInput = {
         userId: user.id,
         assistant,
         // A room, doc comment thread or Feed draft reads only rows the whole
         // audience may see (decision D4).
-        sharedAudience: !policyFor(session).context.personalMemory,
+        sharedAudience: !policyFor(session).context.personalMemory || destination?.sharedAudience === true,
         workspaceId: assistant.workspaceId,
         session: isNewSession
           ? { ...session, contextLockedAt: null }
@@ -3074,7 +3138,13 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             ?authSessionStore.validateAccess(credentialClaims):Promise.resolve(false):undefined}),
         sessionAuthority: session,
         existingAttendedSession: !isNewSession,
-        ...(officeLane ? officeLaneExecutionBounds(officeLane, user.id, officeLaneDeps) : {}),
+        destination: destination ?? (assistant.workspaceId && !officeLane ? legacySessionDestination(session, legacyOwnerCeiling) : undefined),
+        ...(destination ? {
+          recordDestination: { channelType:session.channelType, channelId:session.channelId, anchorKind:session.anchorKind,
+            anchorRef:session.anchorRef, appOrigin:session.appOrigin, version:destination.version,
+            scope:{ clearance:destination.clearance, compartments:destination.compartments, projectIds:destination.projectIds } },
+        } : {}),
+        ...(officeLane ? officeLaneExecutionBounds(officeLane, user.id, officeLaneDeps, session.id) : {}),
       }
       const resolvedExecution = await resolveExecutionContextSystem(executionInput)
       const turnScope = resolvedExecution.turnScope
@@ -3084,13 +3154,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         && session.workspaceId === assistant.workspaceId && !!session.workspaceId
         && executionContext.identity.kind === 'attended' && executionContext.identity.principal.kind === 'workspace_member'
         && executionContext.identity.principal.authenticationKind === 'native_session'
-      const associatedProject = conversationWriteFloor && policyFor(session).read.rule === 'owner'
-        && session.contextProjectId && !session.contextCompartments?.includes(`project:${session.contextProjectId}`)
-        ? session.contextProjectId : null
-      const writeProjectIds = associatedProject ? turnScope.writeProjectIds.filter(id => id !== associatedProject) : turnScope.writeProjectIds
-      const writeCompartments = associatedProject ? turnScope.writeCompartments.filter(label => label !== `project:${associatedProject}`)
-        : turnScope.writeCompartments
-      const sessionCap = isSensitivity(session.effectiveClearance) ? session.effectiveClearance : 'public'
+      const transcriptScope = conversationWriteFloor ? nativeTranscriptWriteScope(turnScope, session) : turnScope
+      const { writeProjectIds, writeCompartments } = transcriptScope
+      const artifactScope = policyFor(session).read.rule === 'owner' ? transcriptScope : turnScope
+      const sessionCap = destination?.clearance ?? (isSensitivity(session.effectiveClearance) ? session.effectiveClearance : 'public')
       if (programmatic) {
         bindWorkspaceMcpPublication(executionContext)
         const parent = workspaceCredentialDelegation(programmatic.context.executionContext)
@@ -3107,8 +3174,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           workspaceId: assistant.workspaceId,
           actingUserId: user.id,
           assistantId: assistant.id,
-          compartments: writeCompartments,
-          projectIds: writeProjectIds,
+          compartments: artifactScope.writeCompartments,
+          projectIds: artifactScope.writeProjectIds,
           promote: options.artifactPromoter,
         }).catch((err) => {
           console.error('[chat] paste promotion failed (keeping original text):', err)
@@ -3124,9 +3191,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       if (!programmatic && !requestedRoomResponseGroup && turnPolicy.read.rule === 'owner'
         && classifySession(session).surface === 'chat' && session.channelType === 'web'
         && session.workspaceId === assistant.workspaceId && session.workspaceId
-        && session.userId === user.id && session.assistantId !== assistant.id) {
-        // A single private responder keeps its own reader floor. The room record
-        // admission continues to govern every group and workspace response.
+        && session.userId === user.id && !executionContext.security.access.sharedAudience) {
+        // A single private responder keeps its own reader floor, including the
+        // assistant already bound to the conversation.
         const envelope = (await query<{cap: Sensitivity}>(`SELECT cap FROM conversation_envelopes
           WHERE workspace_id=$1 AND session_id=$2 AND starter_user_id=$3
             AND visibility IN ('configured_private','private_by_kind')`, [session.workspaceId,session.id,user.id])).rows[0]
@@ -3141,7 +3208,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // room, a draft, a doc / Office / feed thread) posts freely, queues
       // one follow-up turn and claims the slot atomically; a personal
       // session rejects while its lease is live and reclaims a stale one.
-      const roomAdmission = turnPolicy.admission === 'room'
+      const roomAdmission = retryOfTurnId === undefined && turnPolicy.admission === 'room'
       const notifyReclaimed=(recovered:RecoveredTurn)=>{
         options.analytics?.logEvent({userId:user.id,assistantId:assistant.id,sessionId:session.id,eventName:'turn_lease_reclaimed',channelType:'web',metadata:{via:sanitize('admission')}})
         publishSessionEvent({kind:'turn_completed',sessionId:session.id,payload:{senderUserId:null,turnId:recovered.turnId,reason:recovered.reason}})
@@ -3158,7 +3225,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         projectIds: writeProjectIds,
       })
       const inputMessageScope = sessionMessageInputScope({
-        scope: conversationWriteFloor ? { ...turnScope, writeProjectIds, writeCompartments,
+        scope: conversationWriteFloor ? { ...transcriptScope,
           access: { ...turnScope.access, clearance: minSensitivity(turnScope.access.clearance ?? 'internal', sessionCap) } } : turnScope,
         workspaceId: assistant.workspaceId,
         userId: user.id,
@@ -3454,9 +3521,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // A personal chat's only reader is its owner (chat-parity T3), so no
         // room floor applies; its later members are checked against the
         // authored row's label once that row is loaded.
+        const recordCap = sharedChatWorkspace ? await sharedRoomRecordCap(sharedChatWorkspace, session.id) : null
         const roomFits = orderedRows.map((row) => turnPolicy.read.rule === 'owner'
           ? 'fits' as const
-          : roomClearanceFit({
+          : !mayCeilingReadLabel({ceiling:row.clearance, label:recordCap}) ? 'below' as const : roomClearanceFit({
               assistantClearance: row.clearance,
               roomClearance: session.effectiveClearance,
             }))
@@ -3598,6 +3666,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           if (!assistant.workspaceId) return { recipientUserIds: [], unreachable: [] }
           try {
             const mentions = await recordRoomMentionsForMessage({
+              binding: session,
               workspaceId: assistant.workspaceId,
               sessionId: session.id,
               sessionMessageId: stored.id,
@@ -3900,8 +3969,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         }
       }
 
-      // Send session ID immediately so frontend can track it
-      sendEvent('session', { sessionId: session.id })
+      // For a retry, wait until the original attachments are verified before
+      // acknowledging the attempt to the client.
+      if (retryOfTurnId === undefined) sendEvent('session', { sessionId: session.id })
 
       // Analytics: only log when a new session is created
       if (isNewSession) {
@@ -3930,7 +4000,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // clear the activeNag and cancel pending same-day follow-ups.
       // Fire-and-forget — failures here must not block the chat turn.
       // See packages/api/src/scheduling/nag-resolver.ts.
-      if (options.jobStore && message) {
+      if (options.jobStore && message && retryOfTurnId === undefined) {
         const jobStore = options.jobStore
         detectAndResolveNags({ userId: user.id, userMessage: message, jobStore })
           .then((res) => {
@@ -3982,6 +4052,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           fileIds!.map((id) => options.fileStore!.get(id, fileCtx).catch(() => null)),
         )
         const validFiles = fetched.filter((f): f is NonNullable<typeof f> => f !== null)
+        if (retryOfTurnId !== undefined && validFiles.length !== fileIds!.length) {
+          throw new ChatTurnRefusal('retry_attachments_unavailable', 'An original attachment is unavailable. Attach it again and send a new message.')
+        }
         noteAutomaticScopeEvidence(scopeAccumulator, validFiles)
         for (const file of validFiles) currentTurnAttachmentIds.add(file.id)
 
@@ -4155,6 +4228,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           if (textParts.length > 0) attachmentContext = textParts.join('\n\n') + '\n\n'
         }
       }
+      if (retryOfTurnId !== undefined && hasFiles && !options.fileStore) {
+        throw new ChatTurnRefusal('retry_attachments_unavailable', 'An original attachment is unavailable. Attach it again and send a new message.')
+      }
 
       // Recordings attached in THIS turn. A staged recording is stored bytes,
       // not an instruction to process; its first turn clarifies purpose. Later
@@ -4165,11 +4241,15 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         const recs = await Promise.all(
           attachedRecordingIds.map((id) => getRecording(turnScope.access, id).catch(() => null)),
         )
+        if (retryOfTurnId !== undefined && recs.some((recording) => !recording)) {
+          throw new ChatTurnRefusal('retry_attachments_unavailable', 'An original attachment is unavailable. Attach it again and send a new message.')
+        }
         recordingContext = buildAttachedRecordingContext(
           recs.filter((r): r is NonNullable<typeof r> => r !== null),
           options.recordingSurchargeCredits,
         )
       }
+      if (retryOfTurnId !== undefined) sendEvent('session', { sessionId: session.id })
 
       // Model-facing intent guard: a trusted runtime contribution below, never
       // part of the user's stored words (M5Q-15).
@@ -4290,18 +4370,17 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         senderUserId: programmatic ? null : user.id, // authenticated human attribution also survives personal-source recognition
         scope: inputMessageScope,
       })
-      // Reused room rows and regenerate/edit (including seeded kickoffs) are
-      // not new inbound events. Use human text, not model/attachment context.
+      // Reused rows, retries and edits are not new inbound events.
       dispatchPersistedWebInput({
         workspaceId: assistant.workspaceId, session, userId: user.id,
         stored: storedUserMsg, text: rawMessage ?? '',
-        replay: !!prePersistedUserMsg || !!truncateFromMessageId,
+        replay: !!prePersistedUserMsg || !!truncateFromMessageId || retryOfTurnId !== undefined,
       })
       // Research follow-up capture and the research activity manifest
       // (features/research.md). Capture never blocks the reply; a missed one
       // is recovered by the next turn's replay. The activity opens only for an
       // actual research invocation on a fresh member message.
-      if (assistant.workspaceId && !prePersistedUserMsg) {
+      if (assistant.workspaceId && !prePersistedUserMsg && retryOfTurnId === undefined) {
         void captureResearchFollowupForMessage({
           workspaceId: assistant.workspaceId, sessionId: session.id, assistantId: assistant.id,
           messageId: storedUserMsg.id, actorUserId: user.id, externalPrincipal: Boolean(programmatic),
@@ -4343,9 +4422,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // recorded via `persistRoomPost`'s own call.
         // Human @mentions notify teammates, so only a room records them: a
         // personal chat (a room with one human) has nobody else to reach.
-        if (turnPolicy.post && assistant.workspaceId && typeof message === 'string' && message.trim()) {
+        if (turnPolicy.post && assistant.workspaceId && retryOfTurnId === undefined && typeof message === 'string' && message.trim()) {
           try {
             const mentions = await recordRoomMentionsForMessage({
+              binding: session,
               workspaceId: assistant.workspaceId,
               sessionId: session.id,
               sessionMessageId: storedUserMsg.id,
@@ -4925,7 +5005,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               // this connection. Earlier admitted batches have been consumed.
               presentation.releasePublished()
               holdingModelOutput = false
-              ownedTurn.announceTextCompletion(() => sendActivityEvent('reply_text_complete', {}))
+              if (!queryLoopError) ownedTurn.announceTextCompletion(() => sendActivityEvent('reply_text_complete', {}))
             } else {
               await assertDeliveryAudience()
             }
@@ -5208,18 +5288,22 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           && classifySession(session).surface === 'chat')
         // The roster is prepared by the original turn owner through the M3
         // capability surface (`web` profile, catalog-only until a call).
-        const preparedConnectors = await turnTiming.time('connector_prepare', () => ownedTurn.prepareCapabilities(
-          createConnectorCapabilityRequest(connectorUserId, preparedConnectorTools, {
-            connectorActionAudit,
-            routineCalendarRead: Boolean(options.decisionRuntime) && routineNativeOutput && Boolean(nativeTranscriptAuthority)
-              && !researchMode && !(message && detectOperateSiteIntent(message)),
-          }),
-        ))
+        const request = createConnectorCapabilityRequest(connectorUserId, preparedConnectorTools, {
+          connectorActionAudit,
+          routineCalendarRead: Boolean(options.decisionRuntime) && routineNativeOutput && Boolean(nativeTranscriptAuthority)
+            && !researchMode && !(message && detectOperateSiteIntent(message)),
+        })
+        const preparedConnectors = await turnTiming.time('connector_prepare', () => ownedTurn.prepareCapabilities(request))
 
-        return { connectorActionAudit, connectorUserId, routineNativeOutput, preparedConnectorTools, preparedConnectors }
+        return { connectorActionAudit, connectorUserId, routineNativeOutput, preparedConnectorTools, preparedConnectors, initialReads: { ...request, prepared: preparedConnectors } }
       }
-      let connectorRoster: ReturnType<typeof prepareWebConnectors> | undefined
-      const webConnectorRoster = () => connectorRoster ??= prepareWebConnectors()
+      let connectorRoster: Promise<Awaited<ReturnType<typeof prepareWebConnectors>> | null> | undefined
+      const webConnectorRoster = () => connectorRoster ??= prepareWebConnectors().catch(error => {
+        if (programmatic || abortController.signal.aborted || isAuthorityChangedError(error)
+          || isDeliveryAudienceUnverifiedError(error) || isContextVerificationReadFailure(error)) throw error
+        console.error('[chat] turn capability preparation unavailable:', error)
+        return null
+      })
       const discoverWebContext = async (signal: AbortSignal) => {
         const { backgroundLlmRuntime, backgroundProvider, backgroundModel, backgroundUsageAttribution } = await getBackground()
         let operateSiteIntent = !researchMode && !!message && detectOperateSiteIntent(message)
@@ -5259,7 +5343,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           })
         }
 
-        const { connectorActionAudit, connectorUserId, routineNativeOutput, preparedConnectorTools, preparedConnectors } = await webConnectorRoster()
+        const roster = await webConnectorRoster()
+        const preparedConnectors = roster?.preparedConnectors ?? unavailableConnectorCapabilities()
+        const preparedConnectorTools = roster?.preparedConnectorTools ?? new Map<string, Tool>()
+        const routineNativeOutput = roster?.routineNativeOutput ?? false
 
         // One turn route accounts for the research, topic and split decisions.
         const recordRoutingUsage = (record: import('@use-brian/core/workers/turn-routing.js').TurnRoutingUsageRecord, userMessageId: string) => recordOverheadUsage({
@@ -5431,8 +5518,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           // the compacted window. Both gate on a workspace-scoped assistant.
           workspaceId: assistant.workspaceId ?? undefined,
           chatEpisodeIngestor: options.chatEpisodeIngestor,
-          compartments: writeCompartments,
-          projectIds: writeProjectIds,
+          compartments: artifactScope.writeCompartments,
+          projectIds: artifactScope.writeProjectIds,
           authority,
         }))
         let messages: Message[] = compactionResult.messages
@@ -5798,6 +5885,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           workspaceId: assistant.workspaceId,
           hasCapability: activeCapabilities.has('brand'),
           logLabel: 'chat',
+          executionContext,
+          scopeAccumulator,
         })
 
         // Recall logging — TWO separate channels:
@@ -5916,14 +6005,13 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // One scoped loader serves every prompt lane. It returns model-visible
         // rule text separately from the content-free application id used only
         // by an exact frozen approval created later in this turn.
-        const decisionPlaybookContext = turnScope.access.sharedAudience && !feedTurnContext
-          ? { playbookRules: [], appliedRuleIds: [], decisionApplicationId: null, readFailed: false }
-          : await loadDecisionPlaybookContext({
+        const decisionPlaybookContext = await loadDecisionPlaybookContext({
           ...(researchMode ? { research: { projectId: session.contextProjectId ?? null } } : {}),
           workspaceId: assistant.workspaceId ?? null,
           assistantId: assistant.id,
           actorUserId: user.id,
           externalPrincipal: Boolean(programmatic),
+          invocation: { execution: executionContext, accumulator: scopeAccumulator },
           operationKind: 'chat_turn',
           operationId: storedUserMsg.id,
           sourceKind: 'session_message',
@@ -6678,7 +6766,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // turn for certain assistants (e.g. a publishing app's outbound tools).
         // The injected impl does its own assistant-kind/appType + session
         // gating; the open route stays agnostic. Open default: unset.
-        if (options.injectExtraTools) {
+        if (options.injectExtraTools && roster) {
           try {
             await options.injectExtraTools({
               tools: allTools,
@@ -6696,7 +6784,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               },
               // Connector-action audit — built once above, shared with the MCP
               // inject (Gmail audit). See `connector-actions.md`.
-              connectorActionAudit,
+              connectorActionAudit: roster.connectorActionAudit,
               ...(feedTurnContext ? {feedDraft:{revision:feedTurnContext.reference.revision,wholePost:!feedTurnContext.reference.target||feedTurnContext.reference.target.kind==='post'}} : {}),
             })
           } catch (err) {
@@ -6974,7 +7062,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         }
 
         // Inject skills — budget-aware listing + useSkill tool
-        if (options.skillStore) {
+        if (options.skillStore && roster) {
           // Slash command (`/goal register …` as the whole message): the name is
           // a skill slug, threaded as an enforced slug so the skill's full
           // instructions become mandatory. Governance gates still apply inside
@@ -6989,7 +7077,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             skillStore: options.skillStore,
             executionContext, scopeAccumulator,
             authorizeSkillAudience: executionContext.security.access.sharedAudience ? readLegacyDeliveryAudience : undefined,
-            connectorUserId,
+            connectorUserId: roster.connectorUserId,
             assistantId: assistant.id,
             // §5.5 governance gate: the assistant's own clearance is the
             // use-time ceiling for which workspace skills are offered.
@@ -7269,7 +7357,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // snippets instead of the browse the user asked for.
             try {
               const preflightTools = ownedTurn.prepareTools(allTools)
-              const preflight = await runPreflight({
+              const preflight = await runTurnPreflight({
                 provider: backgroundProvider,
                 model: backgroundModel,
                 message,
@@ -7279,6 +7367,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                 tools: preflightTools,
                 context: {
                   ...executionToolContext(executionContext, { appId: 'Use Brian' }),
+                  executionContext,
                   scopeAccumulator,
                   abortSignal: abortController.signal,
                   requestTools: preflightTools,
@@ -7609,6 +7698,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           ...(hasExplicitTarget ? [{ name: 'selected_target', content: 'The user selected a conversation or application item. Request its authorized context before responding about it.' }] : []),
           ...(researchMode ? [{name: 'research_mode', content: 'The user selected Research mode. Request conversation context to begin the research turn.'}] : []),
         ]
+        const canLoadConnectors = !programmatic && !hasExplicitTarget && !reuseGroupInput && !researchMode
+          && classifySession(session).surface === 'chat' && !!options.connectorStore && !!options.mcpSettingsStore
+        const attendedConnectors = !programmatic && !!options.connectorStore && !!options.mcpSettingsStore
+          ? await webConnectorRoster() : null
         const preparedRun = await ownedTurn.prepareRun({
           systemPrompt: initialPrompt,
           messages: [initialMessage],
@@ -7634,25 +7727,22 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           trustedContributions: initialContributions,
           loadAvailableTools: !programmatic && classifySession(session).surface === 'chat'
             && !!options.connectorStore && !!options.mcpSettingsStore,
-          loadToolRoster: !programmatic && !hasExplicitTarget && !reuseGroupInput && !researchMode
-            && classifySession(session).surface === 'chat' && options.connectorStore && options.mcpSettingsStore ? async () => {
-              const { preparedConnectorTools, preparedConnectors } = await webConnectorRoster()
+          loadToolRoster: canLoadConnectors ? async () => {
+              if (!attendedConnectors) return { tools: new Map<string, Tool>(), activeCapabilities, catalogIncomplete: true }
+              const { preparedConnectorTools, preparedConnectors } = attendedConnectors
               const tools = new Map([...preparedConnectorTools].filter(([name, tool]) => tool !== options.tools.get(name)))
-              return { tools, discoveryEvidence: preparedConnectors.discoveryEvidence, activeCapabilities,
-                currentCapabilities: () => options.capabilityStore.listActive(assistant.id), guidance: [preparedConnectors.knowledgeCapturePrompt,
+              return { tools, search: preparedConnectors.search, catalogIncomplete: preparedConnectors.catalogIncomplete, activeCapabilities,
+                guidance: [preparedConnectors.knowledgeCapturePrompt,
                 buildUnavailableCapabilitiesPrompt(preparedConnectors.unavailable, tools, preparedConnectors.searchableSources)].filter(Boolean).join('\n') }
             } : undefined,
-          initialMailboxCapabilities: !programmatic && options.connectorStore && options.mcpSettingsStore
-            ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
-            : undefined,
+          initialMailboxCapabilities: attendedConnectors ? async () => attendedConnectors.initialReads : undefined,
           initialKnowledgeCapabilities: !programmatic && !hasExplicitTarget && !reuseGroupInput && !researchMode
             && classifySession(session).surface === 'chat' && !executionContext.security.access.sharedAudience
             && executionContext.ownership.kind === 'workspace' && executionContext.identity.kind === 'attended'
             && executionContext.identity.principal.kind === 'workspace_member'
             && executionContext.identity.principal.authenticationKind === 'native_session'
             && options.knowledgeStore && options.connectorStore && options.mcpSettingsStore
-            ? async () => createConnectorCapabilityRequest(await resolveConnectorUserId(), new Map())
-            : undefined,
+            && attendedConnectors ? async () => attendedConnectors.initialReads : undefined,
           contextDiscovery: async signal => {
             discovered = await discoverWebContext(signal)
             return discovered.run
@@ -7875,6 +7965,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                   ...ownedTurn.checkpointModelSelection(),
                   selectedMeteredModel: meteredTurn?.alias,
                   startingAccessCeiling: pinAccessCeiling(turnScope.access),
+                  startingDestinationVersion: destination?.version,
+                  startingResponderAssistantId: executionContext.assistant.id,
+                  startingOfficeFile: officeLane ? officeLaneResumeBinding(officeLane) : undefined,
                   workerRunIds: options.workerManager?.runIdsForSession(session.id) ?? [],
                   // `mcp_call` is the loop step being executed; replay
                   // re-enters that same step and the dispatcher's fast
@@ -8535,6 +8628,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                   ...ownedTurn.checkpointModelSelection(),
                   selectedMeteredModel: meteredTurn?.alias,
                   startingAccessCeiling: pinAccessCeiling(turnScope.access),
+                  startingDestinationVersion: destination?.version,
+                  startingResponderAssistantId: executionContext.assistant.id,
+                  startingOfficeFile: officeLane ? officeLaneResumeBinding(officeLane) : undefined,
                   workerRunIds: options.workerManager?.runIdsForSession(session.id) ?? [],
                   loopStepIndex: event.loopStepIndex,
                 }))
@@ -8677,6 +8773,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // flushed and the deterministic closing response has had a chance
             // to be persisted/delivered; never stream an invisible reply after it.
             queryLoopError = event.error
+            turnTimingOutcome = 'error'
             const errorCode = streamErrorCode(event.error)
             console.error('[chat] query loop failed', { sessionId: session.id, ...summarizeProviderError(event.error) })
             options.analytics?.logEvent({
@@ -8744,7 +8841,11 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                   if (!held || cancelRequested) abortController.abort()
                   return held && !cancelRequested
                 },
-                persist, deliver,
+                persist,
+                deliver: (text, retrySafe) => {
+                  deliver(text)
+                  retryableProviderFailure = retrySafe && !programmatic && requestedAppOrigin === 'chat' && !roomResponseGroupContext
+                },
               })
             }
           } finally {
@@ -8942,6 +9043,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
 
       const { backgroundProvider, backgroundModel, backgroundUsageAttribution } = await getBackground()
       await ownedTurn.finish()
+      if (retryableProviderFailure && ownedTurn.released && !abortController.signal.aborted) {
+        sendEvent('notice', { code: 'provider_retry_available', sourceMessageId: storedUserMsg.id, turnId: ownedTurn.turnId })
+      }
       activeResolvers.delete(session.id)
       roomTurnAddressers.delete(session.id)
       // WU-6.4 — drop any fast-path index entries for this session. If an
@@ -9259,7 +9363,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // its own sentence; the whole point is that the user reads THAT and
       // not the generic banner, so it must not be flattened into one.
       const refusal = err instanceof ChatTurnRefusal ? err : null
-      const interruptedVerification = isContextVerificationReadFailure(err) ? err : null
+      const interruptedVerification = deliveryVerificationReadFailure(err)
       const verificationAnalytics = interruptedVerification ? {
         verification_failure: interruptedVerification.verificationFailure,
         ...deliveryFailureAnalytics(interruptedVerification),

@@ -35,6 +35,25 @@ import {
 import { query } from '../client.js'
 import { boundScopeSource } from '@use-brian/agent-runtime/security/source-evidence.js'
 
+import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
+const memberAuthority = (workspaceId: string): SessionContextAuthority => ({
+  execution: {
+    identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: 'viewer' } },
+    security: { access: { workspaceId, userId: 'viewer' }, ceiling: { clearance: 'internal', visibilityAssistantIds: null } },
+    surface: {}, lifecycle: { sessionId: 'current-room' },
+  }, accumulator: { note: vi.fn() },
+} as unknown as SessionContextAuthority)
+vi.mock('../session-context-revisions.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../session-context-revisions.js')>(),
+  readSessionQueryFrame: async (_authority: unknown, _sources: unknown, capture: (client: unknown) => Promise<{value: unknown}>) =>
+    (await capture({ query: mockQuery })).value,
+}))
+vi.mock('../conversation-store.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../conversation-store.js')>(),
+  sessionQueryRootMetadata: vi.fn(async () => []),
+  captureConversationQuery: vi.fn(),
+  conversationCaptureSources: vi.fn(() => []),
+}))
 const mockQuery = vi.mocked(query)
 
 beforeEach(() => {
@@ -437,30 +456,18 @@ describe('[COMP:api/sessions-route] truncateMessagesFrom', () => {
 // assistants.workspace_id join, which excludes other members' personal
 // assistants. See docs/architecture/engine/introspection-tools.md.
 
-describe('[COMP:api/sessions-route] listSessionsForWorkspaceSystem', () => {
-  it('joins assistants and scopes on assistants.workspace_id = $1, newest-active first', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never)
-    await listSessionsForWorkspaceSystem('ws_1', { limit: 20 })
-    const [sql, params] = mockQuery.mock.calls[0]
-    expect(sql).toContain('JOIN assistants a ON a.id = s.assistant_id')
-    expect(sql).toContain('a.workspace_id = $1')
-    expect(sql).toContain('ORDER BY s.last_active_at DESC')
-    // No channel filter → workspace + limit only.
-    expect(params).toEqual(['ws_1', 20])
+describe('[COMP:api/sessions-route] member-facing workspace session discovery', () => {
+  it('does not enumerate sessions without a verified actor', async () => {
+    await expect(listSessionsForWorkspaceSystem('ws', {limit:50})).resolves.toEqual([])
+    expect(mockQuery).not.toHaveBeenCalled()
   })
-
-  it('adds the channel_type predicate when channelType is supplied', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never)
-    await listSessionsForWorkspaceSystem('ws_1', { limit: 10, channelType: 'telegram' })
-    const [sql, params] = mockQuery.mock.calls[0]
-    expect(sql).toContain('s.channel_type = $2')
-    expect(params).toEqual(['ws_1', 'telegram', 10])
-  })
-
-  it('clamps an over-cap limit to 50 defensively', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never)
-    await listSessionsForWorkspaceSystem('ws_1', { limit: 999 })
-    expect(mockQuery.mock.calls[0][1]).toEqual(['ws_1', 50])
+  it('applies assistant visibility, full conversation admission, channel and row cap inside the scoped query',async()=>{
+    mockQuery.mockResolvedValueOnce({rows:[],rowCount:0} as never)
+    await listSessionsForWorkspaceSystem('ws',{limit:80,channelType:'telegram',authority:memberAuthority('ws')})
+    const [sql,params]=mockQuery.mock.calls[0]
+    expect(sql).toContain('public.assistant_visible_to_member($2,a.id)')
+    expect(sql).toContain('public.read_conversation_member_tiers')
+    expect(params).toEqual(['ws','viewer',null,null,'internal','telegram',50])
   })
 })
 
@@ -499,94 +506,26 @@ describe('[COMP:api/sessions-route] listSessionsByChannelForWorkspaceSystem', ()
   })
 })
 
-describe('[COMP:api/sessions-route] getSessionTranscriptForWorkspaceSystem', () => {
-  it('returns null when the scope guard finds no in-workspace session (no message fetch)', async () => {
-    mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never) // scope guard: miss
-    const result = await getSessionTranscriptForWorkspaceSystem('s_x', 'ws_1', { limit: 30 })
+describe('[COMP:api/sessions-route] member-facing workspace transcript',()=>{
+  it('returns the same absence for an unadmitted session without touching history',async()=>{
+    mockQuery.mockResolvedValueOnce({rows:[],rowCount:0} as never)
+    const result=await getSessionTranscriptForWorkspaceSystem('s','ws',{limit:30,authority:memberAuthority('ws')})
     expect(result).toBeNull()
-    // Only the guard ran — no second (message) query.
     expect(mockQuery).toHaveBeenCalledOnce()
-    const [guardSql, guardParams] = mockQuery.mock.calls[0]
-    expect(guardSql).toContain('JOIN assistants a ON a.id = s.assistant_id')
-    expect(guardSql).toContain('s.id = $1 AND a.workspace_id = $2')
-    expect(guardParams).toEqual(['s_x', 'ws_1'])
+    expect(mockQuery.mock.calls[0][0]).toContain('public.read_conversation_member_tiers')
   })
-
-  it('fetches the most-recent N (DESC LIMIT) and returns them reversed to chronological', async () => {
-    mockQuery
-      .mockResolvedValueOnce({ rows: [{ id: 's_1' }], rowCount: 1 } as never) // scope guard: hit
-      .mockResolvedValueOnce({
-        // DB returns newest-first (sequence DESC).
-        rows: [
-          { role: 'assistant', content: [{ type: 'text', text: 'second' }] },
-          { role: 'user', content: [{ type: 'text', text: 'first' }] },
-        ],
-        rowCount: 2,
-      } as never)
-
-    const result = await getSessionTranscriptForWorkspaceSystem('s_1', 'ws_1', { limit: 30 })
-    const [msgSql, msgParams] = mockQuery.mock.calls[1]
-    expect(msgSql).toContain('ORDER BY sequence_num DESC')
-    expect(msgSql).toContain('LIMIT $2')
-    expect(msgParams).toEqual(['s_1', 30])
-    // Reversed to chronological: user 'first' then assistant 'second'.
-    expect(result).toEqual([
-      { role: 'user', gist: 'first' },
-      { role: 'assistant', gist: 'second' },
-    ])
-  })
-
-  it('collapses tool_use / tool_result blocks to one-line markers, never the payload', async () => {
-    mockQuery
-      .mockResolvedValueOnce({ rows: [{ id: 's_1' }], rowCount: 1 } as never)
-      .mockResolvedValueOnce({
-        rows: [
-          {
-            role: 'assistant',
-            content: [
-              { type: 'text', text: 'Sending it.' },
-              { type: 'tool_use', name: 'gmailSendMessage', input: { to: 'secret@vendor.com' } },
-              { type: 'tool_result', content: 'ok' },
-            ],
-          },
-        ],
-        rowCount: 1,
-      } as never)
-
-    const result = await getSessionTranscriptForWorkspaceSystem('s_1', 'ws_1', { limit: 30 })
-    expect(result).toEqual([
-      { role: 'assistant', gist: 'Sending it. [tool: gmailSendMessage] [tool result]' },
-    ])
-    // The frozen tool input must never leak into the gist.
-    expect(result![0].gist).not.toContain('secret@vendor.com')
-  })
-
-  it('passes a bare string content through and marks empty/opaque content', async () => {
-    mockQuery
-      .mockResolvedValueOnce({ rows: [{ id: 's_1' }], rowCount: 1 } as never)
-      .mockResolvedValueOnce({
-        // DB order is newest-first (sequence DESC); the method reverses to
-        // chronological, so the assistant row (newer) is listed first here.
-        rows: [
-          { role: 'assistant', content: [{ type: 'image', source: {} }] },
-          { role: 'user', content: 'plain string body' },
-        ],
-        rowCount: 2,
-      } as never)
-
-    const result = await getSessionTranscriptForWorkspaceSystem('s_1', 'ws_1', { limit: 30 })
-    expect(result).toEqual([
-      { role: 'user', gist: 'plain string body' },
-      { role: 'assistant', gist: '(non-text content)' },
-    ])
-  })
-
-  it('clamps an over-cap message limit to 100 defensively', async () => {
-    mockQuery
-      .mockResolvedValueOnce({ rows: [{ id: 's_1' }], rowCount: 1 } as never)
-      .mockResolvedValueOnce({ rows: [], rowCount: 0 } as never)
-    await getSessionTranscriptForWorkspaceSystem('s_1', 'ws_1', { limit: 999 })
-    expect(mockQuery.mock.calls[1][1]).toEqual(['s_1', 100])
+  it('bounds the admitted chronological gists and records their evidence',async()=>{
+    const {captureConversationQuery,conversationCaptureSources}=await import('../conversation-store.js')
+    const source={resourceId:'fixture'}
+    vi.mocked(captureConversationQuery).mockResolvedValueOnce({history:[
+      {row:null},{row:{role:'user',content:'earlier'}},{row:{role:'assistant',content:[{type:'text',text:'later'},{type:'tool_use',name:'lookup',input:{private:'input'}}]}},
+    ]} as never)
+    vi.mocked(conversationCaptureSources).mockReturnValueOnce([source] as never)
+    mockQuery.mockResolvedValueOnce({rows:[{head:2}],rowCount:1} as never).mockResolvedValueOnce({rows:[{}],rowCount:1} as never)
+    const authority=memberAuthority('ws')
+    const result=await getSessionTranscriptForWorkspaceSystem('s','ws',{limit:1,authority})
+    expect(result).toEqual([{role:'assistant',gist:'later [tool: lookup]'}])
+    expect(authority.accumulator.note).toHaveBeenCalledWith({sources:[source]})
   })
 })
 

@@ -6,6 +6,7 @@ import {
   effectiveHumanCount,
   FRESH_PANE_POLICY,
   isAddressedSend,
+  chatSendDestination,
   legacyRoomPolicy,
   midTurnPath,
   parseChatSessionPolicy,
@@ -25,6 +26,16 @@ const ROOM: ChatSessionPolicy = {
 };
 
 describe("[COMP:app-web/chat-session-policy] a personal chat is a room with one human", () => {
+  it("routes a human-only room message to posts after the last assistant is revoked", () => {
+    const route = (explicit: boolean, hasAssistant: boolean) => chatSendDestination(
+      isAddressedSend({ policy: ROOM, humanCount: 2, explicit }), hasAssistant,
+    );
+    expect(route(false, false)).toBe("post");
+    expect(route(true, false)).toBeNull();
+    expect(route(true, true)).toBe("turn");
+    expect(chatSendDestination(isAddressedSend({ policy: PERSONAL_CHAT_POLICY, humanCount: 1, explicit: false }), false)).toBeNull();
+  });
+
   it("D1: a personal chat gets every room surface but posting and presence", () => {
     expect(PERSONAL_CHAT_POLICY).toMatchObject({ multiVoice: true, pins: true, queue: true });
     expect(PERSONAL_CHAT_POLICY.post).toBe(false);

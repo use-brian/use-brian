@@ -9,9 +9,9 @@ import { WORKSPACE_SEARCH_FAMILIES, type WorkspaceSearchFamily, type WorkspaceSe
 import { useT, format } from '@/lib/i18n/client'
 import { useWorkspaceContext } from '@/lib/workspace-context'
 import { usePrimaryAssistant } from '@/contexts/primary-assistant'
-import { listWorkspaceAssistants, type WorkspaceAssistantSummary } from '@/lib/api/views'
+import type { WorkspaceAssistantSummary } from '@/lib/api/views'
 import { readActiveAssistantId, resolveDraftAssistantId } from '@/lib/active-assistant'
-import { ASSISTANT_REFRESH_EVENT } from '@/lib/assistant-events'
+import { useChatAssistantRoster } from '@/lib/chat-surface-data'
 import { SURFACE_CACHE_SPINE_EVENTS } from '@/lib/surface-cache-invalidation'
 import { searchWorkspace, previewWorkspaceSearchItem, type SearchItemPreview } from '@/lib/api/workspace-search'
 import { selectWorkspaceSearchAction, type SearchSelection } from '@/lib/workspace-search-selection'
@@ -24,7 +24,7 @@ export function WorkspaceSearchDialog({workspaceId,open,onClose}:{workspaceId:st
   const [result,setResult]=useState<WorkspaceSearchResponse|null>(null),[state,setState]=useState<'loading'|'error'|'partial'|'complete'>('complete')
   const [selection,setSelection]=useState<SearchSelection>({key:null,deliberate:false})
   const [preview,setPreview]=useState<SearchItemPreview|null>(null),[previewError,setPreviewError]=useState(false),[phonePreview,setPhonePreview]=useState(false)
-  const [roster,setRoster]=useState<WorkspaceAssistantSummary[]|null>(null),[recipient,setRecipient]=useState<WorkspaceAssistantSummary|null>(null)
+  const roster = useChatAssistantRoster(open ? workspaceId : null)
   const [sending,setSending]=useState(false),[opening,setOpening]=useState(false),[more,setMore]=useState(false)
   const input=useRef<HTMLInputElement>(null),generation=useRef(0),submission=useRef(false), mounted=useRef(true),listId=useId()
   const paginationAbort=useRef<AbortController|null>(null)
@@ -34,15 +34,7 @@ export function WorkspaceSearchDialog({workspaceId,open,onClose}:{workspaceId:st
     return list.find(item=>item.id===id)??null
   }
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;generation.current++}},[])
-  useEffect(()=>{
-    if (!open) return
-    let active=true
-    const refresh=()=>{setRoster(null);setRecipient(null);void listWorkspaceAssistants(workspaceId).then(list=>{if(active){setRoster(list);setRecipient(resolve(list))}}).catch(()=>{if(active)setRoster([])})}
-    refresh();window.addEventListener(ASSISTANT_REFRESH_EVENT,refresh)
-    return()=>{active=false;window.removeEventListener(ASSISTANT_REFRESH_EVENT,refresh)}
-    // Roster is always loaded anew when opening or after an authority signal.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[open,workspaceId,primary.assistantId])
+  const recipient = roster.data ? resolve(roster.data) : null
   const invalidate=()=>{paginationAbort.current?.abort();generation.current++;setResult(null);setPreview(null);setPreviewError(false);setSelection({key:null,deliberate:false});setState('loading');setPhonePreview(false)}
   useEffect(()=>{
     if (!open) return
@@ -84,16 +76,17 @@ export function WorkspaceSearchDialog({workspaceId,open,onClose}:{workspaceId:st
   const choose=(key:string)=>setSelection({key,deliberate:true})
   const ask=async()=>{
     if(submission.current||!recipient||!query.trim()||state==='loading')return
+    const identity=generation.current
     submission.current=true;setSending(true)
     try {
-      const list=await listWorkspaceAssistants(workspaceId)
-      if(!mounted.current)return
-      const current=resolve(list);setRoster(list);setRecipient(current)
+      const list=await roster.refresh()
+      if(!mounted.current || identity!==generation.current || !list)return
+      const current=resolve(list)
       if(current?.id!==recipient.id)return // Show the repaired recipient before another explicit submission.
       const requestId=stashChatHandoff({workspaceId,assistantId:current.id,text:query,ts:Date.now()})
       if (!requestId) return
       router.push(personalChatHandoffPath(workspaceId,current.id,requestId));onClose();setQuery('')
-    } catch {if(mounted.current){setRoster([]);setRecipient(null)}}
+    } catch { /* Leave the search text in place for another attempt. */ }
     finally {submission.current=false;if(mounted.current)setSending(false)}
   }
   const openItem=async(item:WorkspaceSearchItem)=>{
@@ -167,7 +160,7 @@ export function WorkspaceSearchDialog({workspaceId,open,onClose}:{workspaceId:st
                 </div>)}
                 <div role="option" id={optionId('ask')} aria-selected={selection.key==='ask'} className={`rounded-lg ${selection.key==='ask'?'bg-accent':''}`}>
                   <button type="button" disabled={!recipient||state==='loading'||sending} onFocus={()=>choose('ask')} onClick={()=>{choose('ask');void ask()}} className="flex min-h-8 max-md:min-h-11 w-full items-center gap-3 rounded-lg p-3 text-left hover:bg-muted disabled:opacity-50">
-                    <Send className="size-4 shrink-0"/><span><span className="block text-sm font-medium">{recipient?format(t.ask,{assistant:recipient.name}):roster===null?t.assistantLoading:t.noAssistant}</span><span className="block text-xs text-muted-foreground">{t.privateHint}</span></span>
+                    <Send className="size-4 shrink-0"/><span><span className="block text-sm font-medium">{recipient?format(t.ask,{assistant:recipient.name}):roster.loading?t.assistantLoading:t.noAssistant}</span><span className="block text-xs text-muted-foreground">{t.privateHint}</span></span>
                   </button>
                 </div>
               </div>

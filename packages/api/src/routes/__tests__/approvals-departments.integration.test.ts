@@ -54,6 +54,7 @@ describe('[COMP:api/pending-approvals-store] real departmental approval reads', 
     app.use('/api/approvals',approvalsRoutes({approvalsStore:store,workspaceStore:createWorkspaceStore(),bridgeDeps:{} as ApprovalBridgeDeps,emailReviewContext:async()=>null}))
     const read=async(user:string)=>(await request(app).get('/api/approvals').query({workspaceId:workspace}).set('x-fixture-user',user).expect(200)).body.approvals
     expect((await read(viewer)).map((row:{id:string})=>row.id)).toEqual([approval.id])
+    expect((await read(viewer))[0].originatingAssistantId).toBeNull()
     expect(await store.getById(viewer,privateApproval.id)).toBeNull()
     expect(await read(admin)).toEqual([])
     expect(await read(owner)).toEqual([])

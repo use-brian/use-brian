@@ -158,12 +158,12 @@ export function createCrmDeliveryReadStore(run?: Run): DeliveryReadPort {
         }
         const ap=commercialVisibility(viewer.userId,workspaceId,'t',3,'read',viewer.access)
         const work=(await executeRead(viewer.userId,`SELECT t.title,t.status,coalesce(a.name,u.name) AS executor,
-          fu.name AS followup FROM tasks t LEFT JOIN assistants a ON a.id=t.executor_assistant_id
+          fu.name AS followup FROM tasks t LEFT JOIN assistants a ON a.id=t.executor_assistant_id AND public.assistant_visible_to_member($${ap.nextIdx+1},a.id)
           LEFT JOIN workspace_members wm ON wm.id=t.assignee_id AND wm.workspace_id=t.workspace_id LEFT JOIN users u ON u.id=wm.user_id
           LEFT JOIN workspace_members fm ON fm.id=t.follow_up_member_id AND fm.workspace_id=t.workspace_id LEFT JOIN users fu ON fu.id=fm.user_id
           WHERE t.workspace_id=$1 AND t.id=$2 AND t.valid_to IS NULL AND t.retracted_at IS NULL AND NOT t.scope_held AND ${ap.sql}
             AND crm_delivery_envelope_visible(t.workspace_id,t.user_id,t.assistant_id,t.sensitivity,t.compartments,t.project_ids,$${ap.nextIdx}::uuid) FOR SHARE OF t`,
-          [workspaceId,taskId,...ap.params,viewer.chatId??null])).rows[0]
+          [workspaceId,taskId,...ap.params,viewer.chatId??null,viewer.userId])).rows[0]
         if(work)linkedWork.push({id:link.id,kind:link.kind,title:goalTitle??work.title as string,status:goalStatus??work.status as string,taskId,
           executorLabel:work.executor as string|null,followUpLabel:work.followup as string|null})
       }

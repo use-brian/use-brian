@@ -20,6 +20,7 @@ import { ambientSurfaceLine } from '@use-brian/core/doc/soul.js'
 import type { AccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import type { ResolvedOfficeAccess } from '../office/access.js'
+import type { OfficeResumeBinding } from '../db/session-resume-store.js'
 import {
   findOfficeArtifactForSessionSystem,
   latestOfficeJobSystem,
@@ -110,6 +111,18 @@ export function officeLaneMaximumAccess(lane: Pick<OfficeLane, 'artifact'>, user
   }
 }
 
+export function officeLaneResumeBinding(lane: OfficeLane): OfficeResumeBinding {
+  return {
+    artifactId: lane.artifact.id,
+    canEdit: lane.access.canEdit,
+    scope: {
+      clearance: lane.artifact.sensitivity,
+      compartments: [...lane.artifact.compartments].sort(),
+      projectIds: [...lane.artifact.projectIds].sort(),
+    },
+  }
+}
+
 /** Everything a file-chat turn persists carries the file's labels. */
 export function officeLaneWriteDefaults(lane: Pick<OfficeLane, 'artifact'>): { compartments: string[]; projectIds: string[] } {
   return { compartments: [...lane.artifact.compartments], projectIds: [...lane.artifact.projectIds] }
@@ -175,11 +188,23 @@ export function bindOfficeLaneTools(tools: Map<string, Tool>, source: ReadonlyMa
  * maximum ceiling, re-checked live so a revoked reader stops tool execution,
  * and the file's labels as the write defaults.
  */
-export function officeLaneExecutionBounds(lane: OfficeLane, userId: string, deps: Pick<OfficeLaneDeps, 'resolveAccess'>) {
+export function officeLaneExecutionBounds(lane: OfficeLane, userId: string,
+  deps: Pick<OfficeLaneDeps, 'resolveAccess'> & Partial<Pick<OfficeLaneDeps, 'findLink' | 'getArtifact'>>, sessionId?: string) {
   const maximumAccess = officeLaneMaximumAccess(lane, userId)
   return {
     maximumAccess,
-    maximumAccessCurrent: async () => (await deps.resolveAccess(userId, lane.artifact.id)) ? maximumAccess : null,
+    surfaceDestination: maximumAccess,
+    maximumAccessCurrent: async () => {
+      if (!(await deps.resolveAccess(userId, lane.artifact.id))?.canComment) return null
+      if (sessionId && deps.findLink) {
+        const link = await deps.findLink(sessionId)
+        if (link?.artifactId !== lane.artifact.id || link.workspaceId !== lane.artifact.workspaceId) return null
+      }
+      if (!deps.getArtifact) return maximumAccess
+      const artifact = await deps.getArtifact(lane.artifact.id)
+      if (!artifact || artifact.id !== lane.artifact.id || artifact.workspaceId !== lane.artifact.workspaceId) return null
+      return officeLaneMaximumAccess({ artifact }, userId)
+    },
     pinnedWriteDefaults: officeLaneWriteDefaults(lane),
   }
 }

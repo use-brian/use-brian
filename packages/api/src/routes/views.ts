@@ -1020,7 +1020,7 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
     res.status(201).json({ grant, token, sharePath: `/share/${token}` })
   })
 
-  // GET /views/:id/grants — list the page's live link grants (no token hashes).
+  // GET /views/:id/grants — list the page's grants (no token hashes).
   router.get('/views/:id/grants', async (req, res) => {
     const userId = (req as { userId?: string }).userId
     if (!userId) return unauthorized(res)
@@ -1032,7 +1032,25 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
       opts.pageGrantStore.listIdentityGrants(userId, view.id),
       opts.pageGrantStore.getPublishState(userId, view.id),
     ])
-    res.json({ grants, identityGrants, publish })
+    const userRefs = identityGrants.flatMap(({ principalType, principalRef }) =>
+      principalType === 'user' && principalRef ? [principalRef.toLowerCase()] : [])
+    const members = userRefs.length
+      ? await opts.workspaceStore.listMembers(userId, view.workspaceId, userRefs)
+      : []
+    const membersById = new Map(members.map(member => [member.userId, member]))
+    const labeledGrants = identityGrants.map(grant => {
+      const member = grant.principalType === 'user' && grant.principalRef
+        ? membersById.get(grant.principalRef.toLowerCase())
+        : undefined
+      return {
+        ...grant,
+        principalLabel: grant.principalType === 'user'
+          ? member?.userName?.trim() || member?.email?.trim() || null
+          : grant.principalLabel,
+        principalAvatarUrl: member?.avatarUrl ?? null,
+      }
+    })
+    res.json({ grants, identityGrants: labeledGrants, publish })
   })
 
   // POST /views/:id/publish — publish the page to one universal web URL

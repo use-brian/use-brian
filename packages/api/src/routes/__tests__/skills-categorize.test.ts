@@ -32,7 +32,7 @@ const skillStore = {
 }
 
 const workspaceStore = { getRole: vi.fn() }
-const workspaceSkillStore = { listForWorkspace: vi.fn(), update: vi.fn(), getByIdSystem: vi.fn() }
+const workspaceSkillStore = { listForWorkspace: vi.fn(), update: vi.fn(), getByIdForMember: vi.fn() }
 
 /** The slice of the stream options these tests read back. */
 type StreamOpts = { messages: Array<{ role: string; content: string }> }

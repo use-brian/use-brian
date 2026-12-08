@@ -64,7 +64,7 @@ describe('[COMP:api/telegram-linking-route] Telegram linking routes', () => {
     const res = await request(app).get('/api/assistants/someone-elses/telegram/link-status')
     expect(res.status).toBe(403)
     expect(res.body.linkedAccount).toBeUndefined()
-    expect(linkedAccountStore.findByAssistant).not.toHaveBeenCalled()
+    expect(linkedAccountStore.listForUser).not.toHaveBeenCalled()
   })
 
   it('gates on the URL assistantId, not the caller id', async () => {
@@ -122,8 +122,8 @@ describe('[COMP:api/telegram-linking-route] Telegram linking routes', () => {
     })
     const app = createTestApp('/api/assistants/:assistantId/telegram', router, { userId: 'u_1' })
 
-    linkedAccountStore.findByAssistant.mockResolvedValueOnce(
-      { provider: 'telegram', providerId: '12345' },
+    linkedAccountStore.listForUser.mockResolvedValueOnce(
+      [{ assistantId: 'a_1', provider: 'telegram', providerId: '12345' }],
     )
 
     const res = await request(app).get('/api/assistants/a_1/telegram/link-status')
@@ -138,7 +138,7 @@ describe('[COMP:api/telegram-linking-route] Telegram linking routes', () => {
     })
     const app = createTestApp('/api/assistants/:assistantId/telegram', router, { userId: 'u_1' })
 
-    linkedAccountStore.findByAssistant.mockResolvedValueOnce(null)
+    linkedAccountStore.listForUser.mockResolvedValueOnce([])
     linkCodeStore.getByUserAndAssistant.mockResolvedValueOnce(null)
 
     const res = await request(app).get('/api/assistants/a_1/telegram/link-status')
@@ -153,7 +153,7 @@ describe('[COMP:api/telegram-linking-route] Telegram linking routes', () => {
     })
     const app = createTestApp('/api/assistants/:assistantId/telegram', router, { userId: 'u_1' })
 
-    linkedAccountStore.findByAssistant.mockResolvedValueOnce(null)
+    linkedAccountStore.listForUser.mockResolvedValueOnce([])
     linkCodeStore.getByUserAndAssistant.mockResolvedValueOnce({
       code: 'XYZ789',
       expiresAt: new Date(Date.now() + 60_000).toISOString(), // 1 min from now
@@ -172,7 +172,7 @@ describe('[COMP:api/telegram-linking-route] Telegram linking routes', () => {
     })
     const app = createTestApp('/api/assistants/:assistantId/telegram', router, { userId: 'u_1' })
 
-    linkedAccountStore.findByAssistant.mockResolvedValueOnce(null)
+    linkedAccountStore.listForUser.mockResolvedValueOnce([])
     linkCodeStore.getByUserAndAssistant.mockResolvedValueOnce({
       code: 'XYZ789',
       expiresAt: new Date(Date.now() - 60_000).toISOString(), // 1 min ago
@@ -191,7 +191,7 @@ describe('[COMP:api/telegram-linking-route] Telegram linking routes', () => {
     })
     const app = createTestApp('/api/assistants/:assistantId/telegram', router, { userId: 'u_1' })
 
-    linkedAccountStore.findByAssistant.mockResolvedValueOnce(null)
+    linkedAccountStore.listForUser.mockResolvedValueOnce([])
     linkCodeStore.getByUserAndAssistant.mockResolvedValueOnce({
       code: 'XYZ789',
       expiresAt: new Date(Date.now() + 60_000).toISOString(),

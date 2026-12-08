@@ -48,7 +48,7 @@ export function summarizeProviderError(error: unknown): ProviderErrorSummary {
   if (category !== 'unknown' || httpStatus !== null) return { category, httpStatus }
   if (/^Stream idle for \d+ms\b/.test(message) || (field(error, 'code') === 'stalled' && /^stalled: no progress for \d+s /.test(message))) category = 'idle_timeout'
   else if (field(error, 'name') === 'AbortError') category = 'aborted'
-  else if (message === 'No response body from Gemini API') category = 'incomplete_stream'
+  else if (field(error, 'code') === 'incomplete_stream' || message === 'No response body from Gemini API') category = 'incomplete_stream'
   else {
     let current = error
     for (let depth = 0; depth < 5 && current; depth++) {

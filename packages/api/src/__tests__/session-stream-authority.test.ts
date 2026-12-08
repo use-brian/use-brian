@@ -24,6 +24,25 @@ describe('[COMP:api/session-stream-authority] open stream revocation', () => {
     guard.run(send); await flush(); guard.dispose(); resolve(true); await flush()
     expect(send).not.toHaveBeenCalled(); expect(close).not.toHaveBeenCalled()
   })
+  it('keeps a viewer projection in order and discards its result after disconnect', async () => {
+    let resolve!: (value: string) => void
+    const project = () => new Promise<string>(done => { resolve = done })
+    const seen: string[] = []
+    const guard = createSessionStreamAuthority(async () => true, vi.fn())
+    guard.run(value => seen.push(value!), project)
+    guard.run(() => seen.push('next'))
+    await flush()
+    expect(seen).toEqual([])
+    resolve('visible')
+    await flush()
+    expect(seen).toEqual(['visible', 'next'])
+    guard.run(value => seen.push(value!), project)
+    await flush()
+    guard.dispose()
+    resolve('late')
+    await flush()
+    expect(seen).toEqual(['visible', 'next'])
+  })
   it('bounds stalled authority checks and ignores a late successful read', async () => {
     vi.useFakeTimers()
     let resolve!: (allowed: boolean) => void

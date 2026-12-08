@@ -10,20 +10,6 @@
  * the three call sites (`POST /:id/messages`, `POST /api/chat`,
  * `PATCH /:id/messages/:messageId`) can't drift.
  *
- * Deliberately imports only `./db/client.js` (raw `query`) and
- * `./db/doc-notifications-store.js` (the room-mention store, itself only
- * dependent on `client.js`) — NOT `./db/users.js` or `./db/workspace-store.js`.
- * Several route tests mock those two modules with partial export lists
- * (no `listAccessibleAssistants` / `createWorkspaceStore`); pulling them in
- * here would make `chat.ts`/`sessions.ts` import chains resolve `undefined`
- * factories in suites that never intended to exercise room mentions. Roster
- * rows are fetched with two direct, narrow queries instead (see
- * `fetchRoomMentionRosters`), and defensively filtered — several existing
- * route tests stub `client.js`'s `query()` with a single canned row shape
- * for EVERY call, so a roster query can come back with a row that has no
- * usable `name`; treating that as "no such target" (not a crash) is what
- * keeps this addition invisible to suites that don't mock it.
- *
  * [COMP:api/room-mentions]
  */
 
@@ -34,6 +20,7 @@ import {
   MAX_ROOM_RESPONDERS,
   type MentionSpan,
 } from '@use-brian/shared/mention-matching'
+import { listSessionChatAssistants, type ChatAssistant, type ExistingChatBinding } from './workspace-access/chat-assistants.js'
 import { query } from './db/client.js'
 import { createDbDocNotificationsStore } from './db/doc-notifications-store.js'
 
@@ -49,18 +36,6 @@ type RoomMentionCandidate =
   | ({ mentionKind: 'member' } & RoomMentionMember)
 
 /**
- * The room's assistant + member rosters, straight off the DB — the workspace
- * assistant list (not access-filtered: every workspace member reaches every
- * workspace assistant, so filtering by the actor is a no-op that would just
- * add a dependency on `listAccessibleAssistants`) and every workspace member
- * with their clearance (system read — full-roster visibility, same shape as
- * `WorkspaceStore.listMembers`, reimplemented narrowly here per the module
- * header's import-surface note).
- *
- * Rows missing a usable id/name are dropped rather than passed to the
- * matcher, which would throw on `undefined.trim()`.
- */
-/**
  * Exported for `GET /api/sessions/:id/mentionable` (T-H4), which needs the
  * SAME two rosters this module resolves mentions against — reusing this
  * keeps the roster query and the matcher's roster from drifting apart.
@@ -68,12 +43,11 @@ type RoomMentionCandidate =
 export async function fetchRoomMentionRosters(
   workspaceId: string,
   userId: string,
-): Promise<{ assistants: RoomMentionAssistant[]; members: RoomMentionMember[] }> {
+  binding: ExistingChatBinding = {},
+  roomClearance?: Sensitivity | null,
+): Promise<{ assistants: ChatAssistant[]; members: RoomMentionMember[] }> {
   const [assistantRows, memberRows] = await Promise.all([
-    query<{ id: string; name: string | null }>(
-      `SELECT id, name FROM assistants WHERE workspace_id = $1 AND public.assistant_placement_visible($2,id)`,
-      [workspaceId, userId],
-    ),
+    listSessionChatAssistants(userId, workspaceId, binding, roomClearance),
     query<{ id: string; name: string | null; clearance: Sensitivity | null }>(
       `SELECT wm.user_id AS id, u.name AS name, wm.clearance
          FROM workspace_members wm
@@ -82,8 +56,8 @@ export async function fetchRoomMentionRosters(
       [workspaceId],
     ),
   ])
-  const assistants = assistantRows.rows.filter(
-    (r): r is { id: string; name: string } =>
+  const assistants = assistantRows.filter(
+    (r) =>
       typeof r.id === 'string' && typeof r.name === 'string' && r.name.trim().length > 0,
   )
   const members = memberRows.rows.filter(
@@ -197,6 +171,7 @@ function clampPreview(preview: string): string {
  * only that POST should call this.
  */
 export async function recordRoomMentionsForMessage(params: {
+  binding?: ExistingChatBinding
   workspaceId: string
   sessionId: string
   sessionMessageId: string
@@ -204,7 +179,8 @@ export async function recordRoomMentionsForMessage(params: {
   actorUserId: string
   sessionClearance: Sensitivity | null | undefined
 }): Promise<RecordRoomMentionsResult> {
-  const { assistants, members } = await fetchRoomMentionRosters(params.workspaceId, params.actorUserId)
+  if (!params.text.includes('@')) return { recipientUserIds: [], unreachable: [] }
+  const { assistants, members } = await fetchRoomMentionRosters(params.workspaceId, params.actorUserId, params.binding, params.sessionClearance ?? null)
   const resolved = resolveRoomMentions({
     text: params.text,
     actorUserId: params.actorUserId,
@@ -260,6 +236,7 @@ export type ReconcileRoomMentionsResult = {
  *    unread; a read row survives, per the store)
  */
 export async function reconcileRoomMentionsForEdit(params: {
+  binding?: ExistingChatBinding
   workspaceId: string
   sessionId: string
   sessionMessageId: string
@@ -268,7 +245,8 @@ export async function reconcileRoomMentionsForEdit(params: {
   actorUserId: string
   sessionClearance: Sensitivity | null | undefined
 }): Promise<ReconcileRoomMentionsResult> {
-  const { assistants, members } = await fetchRoomMentionRosters(params.workspaceId, params.actorUserId)
+  if (!params.oldText.includes('@') && !params.newText.includes('@')) return { added: [], removed: [], unreachable: [] }
+  const { assistants, members } = await fetchRoomMentionRosters(params.workspaceId, params.actorUserId, params.binding, params.sessionClearance ?? null)
   const resolveFor = (text: string) =>
     resolveRoomMentions({
       text,

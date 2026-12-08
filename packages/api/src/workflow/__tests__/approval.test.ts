@@ -424,7 +424,7 @@ function cancellationRunScope(signal = new AbortController().signal) {
   }
 }
 
-async function toolNotificationFixture() {
+async function toolNotificationFixture(prepareToolDelivery?: ExecutorDeps['prepareToolDelivery']) {
   const stores = makeStores(), approvals = fakeApprovalsStore(), audit = fakeAuditStore()
   const source = (suffix: string) => ({
     workspaceId: WORKSPACE_ID, userId: null, assistantId: null, sensitivity: 'internal' as const,
@@ -443,6 +443,7 @@ async function toolNotificationFixture() {
     resolvePrimary: async () => PRIMARY_ASSISTANT_ID,
     buildToolRegistry: async () => new Map([[tool.name, tool]]),
     resolveRunScope: async () => ({ ...cancellationRunScope(), inputScopeEvidence: inputEvidence }),
+    prepareToolDelivery,
   }
   const deps: ApprovalBridgeDeps = { ...executorDeps, approvalsStore: approvals, auditStore: audit,
     deliveries: async () => {}, executorDeps }
@@ -462,6 +463,38 @@ async function toolNotificationFixture() {
 }
 
 describe('[COMP:workflow/approval] deterministic tool notifications', () => {
+  it('requires a new run when an earlier approval lacks its verified destination binding', async () => {
+    const f = await toolNotificationFixture()
+    const prepareToolDelivery = vi.fn(async () => { throw new Error('Unexpected destination resolution') })
+    f.deps.executorDeps.prepareToolDelivery = prepareToolDelivery
+    const registry = vi.spyOn(f.deps, 'buildToolRegistry')
+    expect(await resumeFromApproval(f.deps, f.approvals.rows[0].id, 'approved', USER_ID)).toMatchObject({ status: 'failed' })
+    expect(f.stepRuns[0].error).toMatchObject({ reason: 'delivery_audience_unverified', message: expect.stringContaining('Start a new workflow run') })
+    expect(prepareToolDelivery).not.toHaveBeenCalled()
+    expect(registry).not.toHaveBeenCalled()
+    expect(f.execute).not.toHaveBeenCalled()
+  })
+
+  it('checks the frozen delivery binding before rebuilding the approval registry', async () => {
+    const prepare: NonNullable<ExecutorDeps['prepareToolDelivery']> = async input => {
+      if (input.destinationBinding) throw Object.assign(new Error('Destination changed.'), { reason: 'delivery_audience_unverified' })
+      return { channelId: input.deliver.channelId, destinationBinding: 'pinned-delivery', turnScope: input.turnScope!,
+        executionContext: input.executionContext!, executeWithAuthority: operation => operation(), assertEvidence: async () => {} }
+    }
+    const prepareToolDelivery = vi.fn(prepare)
+    const f = await toolNotificationFixture(prepareToolDelivery)
+    const registry = vi.spyOn(f.deps, 'buildToolRegistry')
+    expect(f.approvals.rows[0].approvalPayload).toMatchObject({ toolNotification: { destinationBinding: 'pinned-delivery' } })
+    const step = f.workflow.definition.steps[0]
+    if (step.type !== 'tool_call') throw new Error('fixture tool step missing')
+    step.deliver = { channelType: 'slack', channelId: 'C_OTHER' }
+    expect(await resumeFromApproval(f.deps, f.approvals.rows[0].id, 'approved', USER_ID)).toMatchObject({ status: 'failed' })
+    expect(prepareToolDelivery).toHaveBeenLastCalledWith(expect.objectContaining({ destinationBinding: 'pinned-delivery',
+      deliver: { channelType: 'slack', channelId: 'C_REVIEWED' } }))
+    expect(registry).not.toHaveBeenCalled()
+    expect(f.execute).not.toHaveBeenCalled()
+  })
+
   it('freezes the reviewed destination and template, persists the effect and all source evidence before one delivery', async () => {
     const f = await toolNotificationFixture()
     const step = f.workflow.definition.steps[0]

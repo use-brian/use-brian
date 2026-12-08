@@ -10,8 +10,10 @@ vi.mock('@/lib/offline/idb', async importOriginal => ({
 vi.mock('@/lib/offline/feed-offline',()=>({FEED_LOCAL_CHANGED:'fixture-local',setFeedDetailAccess:vi.fn(),adoptFeedServerCopy:vi.fn(),readLocalFeedPost:async()=>null,mergeLocalFeedSessions:(...args:unknown[])=>state.merge(...args)}));
 import {useFeedCollaboration,useFeedLearning} from '../feed-collaboration';
 import {loadSurfaceCache,resetSurfaceCache,markSurfaceCacheStale,readSurfaceCache,useCachedResource} from '../surface-cache';
-import {loadFeedWorkspaceRecord,loadFeedPlatformSessions} from '../feed-surface-cache';
+import {loadFeedWorkspaceRecord,loadFeedPlatformSessions,feedSessionsRecordPath,feedWorkspaceRecordPath} from '../feed-surface-cache';
 import {feedCollaborationCacheKey,feedLearningCacheKey,feedSessionsCacheKey,feedWorkspaceCacheKey} from '../surface-prefetch';
+import {expireFeedMemberAuthority,feedMemberGeneration,feedMemberScope,feedWorkspaceLifecycle} from "../offline/feed-member-authority";
+const workspace = () => ({workspaceId:"w", scope:feedMemberScope("w"),generation:feedMemberGeneration("w"),authorizedUntil:Date.now()+60_000,assistants:[{id:"a"}],profiles:[]});
 let root:Root,host:HTMLDivElement;
 function Probe({kind}:{kind:'collaboration'|'learning'}){
  const collaboration=useFeedCollaboration('w','a','s',kind==='collaboration');
@@ -66,7 +68,7 @@ describe('[COMP:app-web/feed-surface-cache] known collaboration denial',()=>{
   const list=[{assistantId:'a',sessions:[row]}];
   const collab=feedCollaborationCacheKey('w','a','s');
   const sessions=feedSessionsCacheKey('w','threads');
-  await loadSurfaceCache(feedWorkspaceCacheKey('w'),async()=>({assistants:[{id:'a'}],profiles:[]}));
+  await loadSurfaceCache(feedWorkspaceCacheKey('w'),async()=>workspace());
   await loadSurfaceCache(sessions,async()=>list);
   await loadSurfaceCache(collab,async()=>({copy:null}));
   state.merge.mockImplementation(async()=>[row]);
@@ -88,7 +90,8 @@ describe('[COMP:app-web/feed-surface-cache] known collaboration denial',()=>{
   const row={id:'s',title:'Protected disk draft'};
   state.http.mockImplementation(async()=>new Response('{}',{status:403}));
   await act(async()=>root.render(<Probe kind="collaboration"/>));
-  state.disk.set('feed:cache:viewer:record:feed-sessions:w:threads',{feedAuthority:1,confirmedAt:Date.now(),value:[{assistantId:'a',sessions:[row]}]});
+  await loadSurfaceCache(feedWorkspaceCacheKey('w'), async()=>workspace());
+  state.disk.set(`feed:cache:viewer:${feedSessionsRecordPath('w','threads')}`,{feedAuthority:1,confirmedAt:Date.now(),value:[{assistantId:'a',sessions:[row]}]});
   state.merge.mockImplementation(async()=>[row]);
   state.http.mockImplementation(()=>new Promise(()=>{}));
   await act(async()=>root.render(<><Probe kind="collaboration"/><SessionProbe/></>));
@@ -98,6 +101,38 @@ describe('[COMP:app-web/feed-surface-cache] known collaboration denial',()=>{
 });
 
 describe('[COMP:app-web/feed-surface-cache] workspace denial',()=>{
+ it('restores only a current member projection offline and forgets it after a visibility change', async () => {
+  const key = feedWorkspaceCacheKey('w');
+  const envelope = (value: unknown) => ({ feedAuthority: 1, confirmedAt: Date.now(), value });
+  const copy = {...workspace(), name:'Current workspace'};
+  const path = `feed:cache:viewer:${feedWorkspaceRecordPath('w')}`;
+  state.disk.set('feed:cache:viewer:record:feed-workspace:w', envelope({...copy,name:'Legacy workspace'}));
+  state.disk.set('feed:cache:viewer:/api/distribution/team/w/profiles', envelope({profiles:[{assistantId:'legacy'}]}));
+  state.http.mockImplementation(() => new Promise(() => {}));
+  state.disk.set(path, envelope(copy));
+  await loadSurfaceCache(key, () => loadFeedWorkspaceRecord('w', key), feedWorkspaceLifecycle);
+  expect(readSurfaceCache(key).data).toMatchObject({name:'Current workspace'});
+  resetSurfaceCache();
+  expireFeedMemberAuthority('w');
+  state.http.mockImplementation(async () => new Response('{}', {status:503}));
+  await loadSurfaceCache(key, () => loadFeedWorkspaceRecord('w', key), feedWorkspaceLifecycle);
+  expect(readSurfaceCache(key).data).toBeUndefined();
+ });
+
+ it('evicts an authorized disk seed when a rolling server supplies legacy profiles', async () => {
+  const key = feedWorkspaceCacheKey('w');
+  const path = `feed:cache:viewer:${feedWorkspaceRecordPath('w')}`;
+  state.disk.set(path, {feedAuthority:1, confirmedAt:Date.now(),value:{...workspace(),name:'Current workspace'}});
+  let reply!: (value:Response)=>void;
+  state.http.mockImplementation((url:string) => url.endsWith('/profiles') ? new Promise<Response>(resolve => {reply=resolve;})
+   : Promise.resolve(new Response(JSON.stringify(url.includes('/assistants?') ? {purpose:'directory',assistants:[]} : {id:'w',name:'Team',role:'member'}))));
+  await loadSurfaceCache(key, () => loadFeedWorkspaceRecord('w',key), feedWorkspaceLifecycle);
+  expect(readSurfaceCache(key).data).toMatchObject({name:'Current workspace'});
+  reply(new Response(JSON.stringify({profiles:[]})));
+  await vi.waitFor(() => expect(readSurfaceCache(key).data).toBeUndefined());
+  expect(state.disk.has(path)).toBe(false);
+ });
+
  it.each([false,true])('settles the workspace denial with warm=%s',async warm=>{
   const key='feed-workspace:w:viewer';
   if(warm)await loadSurfaceCache(key,async()=>({name:'Protected workspace',profiles:[]}));

@@ -33,7 +33,7 @@ import {
   fetchDepartments, removeDepartmentEdge, removeDepartmentOwner, setDepartmentEdge, setHomeDepartment,
   type DepartmentClearance, type DepartmentDirectoryEntry, type DepartmentEdge, type DepartmentHome, type DepartmentPrincipal,
 } from "@/lib/api/departments";
-import { useLeasedResource } from "@/lib/offline/surface-content-cache";
+import { leaseSurfaceContent, surfaceContentRemaining, useLeasedResource } from "@/lib/offline/surface-content-cache";
 
 const CLEARANCES: DepartmentClearance[] = ["public", "internal", "confidential"];
 type Names = Map<string, string>;
@@ -73,7 +73,8 @@ const loadEdges = (workspaceId: string, departmentId: string): Promise<Departmen
  */
 export function warmDepartmentsSection(workspaceId: string, userId: string) {
   warmSurfaceCache(departmentDirectoryCacheKey(workspaceId, userId), () => loadDirectory(workspaceId));
-  warmSurfaceCache(assistantsCacheKey(workspaceId), () => listAssistants(workspaceId));
+  warmSurfaceCache(assistantsCacheKey(workspaceId), () => leaseSurfaceContent(() => listAssistants(workspaceId)),
+    undefined, { expiresInMs: surfaceContentRemaining, keepInflightOnExpiry: true });
   warmSurfaceCache(workspaceAccessCacheKey(workspaceId, userId), () => fetchWorkspaceAccess(workspaceId));
   void listWorkspaceMembers(workspaceId).catch(() => {});
 }

@@ -5,11 +5,8 @@
 // document in v2; a plain doc "template" is just a skeleton, a blueprint is a
 // template that knows how to fill itself), runs a bounded server-side model
 // loop, and produces a readable brief PAGE plus extracted brain rows, all with
-// provenance. It is a thin SIBLING of the inter-assistant `queryLoop` driver
-// (packages/api/src/inter-assistant/executor.ts), NOT an extension of it — the
-// A2A executor's caller/callee identity, leaf invariant, deferred confirmations
-// and fan-out do not apply to a source-driven run, and threading them through
-// would fork every branch.
+// provenance. This loop owns synthesis. A conversation-bound research fill
+// carries the execution and evidence of the turn that gathered its findings.
 //
 // Reuse, not reinvention: entity writes go through the core save* tools
 // (`source='extracted'`), so they surface in Brain Reviews for free; the page is
@@ -34,6 +31,7 @@ import type { Ops } from '@use-brian/core/doc/page-types.js'
 import type { DocPageStore } from '@use-brian/core/doc/tools.js'
 import { buildUndoEntry } from '@use-brian/core/doc/undo.js'
 import { queryLoop } from '@use-brian/core/engine/query-loop-defaults.js'
+import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import {
   resolveResearchBudget,
   type ResearchDepthConfig,
@@ -49,7 +47,9 @@ import {
 import type { LLMProvider, Message, TokenUsage } from '@use-brian/agent-runtime/providers/types.js'
 import type { AssistantKind } from '@use-brian/agent-runtime/security/access-context.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
-import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { destinationAllowsScope, type ExecutionDestinationScope } from '@use-brian/agent-runtime/security/destination-scope.js'
+import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { extractCitations, type CitationIndex } from '@use-brian/shared'
 import type {
   BlueprintRecord,
@@ -57,6 +57,11 @@ import type {
   BlueprintRecordStore,
 } from '../db/blueprint-records-store.js'
 import { bindToolsToAgentAccess } from '../context-scope/agent-access-tools.js'
+import { AuthorityChangedError } from '../context-scope/authority-lease.js'
+import { admitModelSourceEvidence } from '../application-platform/model-source-authority.js'
+import { assertSynthesisSourceRetention } from './source-retention.js'
+import { assertScopeEvidenceFitsCeiling, validateAudienceScopeEvidence } from '../context-scope/caller-evidence.js'
+import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
 
 export type SynthesisSourceKind = 'recording' | 'brain' | 'research'
 
@@ -168,6 +173,8 @@ export type SynthesizeDeps = {
   providerKeySource: 'user' | 'platform'
   inputTokenLimit?: number
   maxTokens?: number
+  /** The original conversation when a turn hands its gathered findings to synthesis. */
+  invocation?: SessionContextAuthority
   /** The source-retrieval tool (searchRecording), pre-bound to the source + actor. */
   sourceTool: Tool
   /**
@@ -396,13 +403,48 @@ export async function synthesizeFromSource(
   target: SynthesisTarget,
   deps: SynthesizeDeps,
 ): Promise<SynthesisResult> {
+  const invocation = deps.invocation
+  const spec = blueprint.kind === 'document' ? (blueprint.spec ?? null) : null
+  const recordStore = spec ? deps.blueprintRecordStore : undefined
+  const recordPath = Boolean(spec && recordStore)
+  let artifactScope: ExecutionDestinationScope | undefined
+  const recordReader = (workspaceId: string, sensitivity: string, compartments: string[], projectIds: string[]) => ({
+    workspaceId, userId: '', clearance: clearanceOfSource(sensitivity), compartments, projectIds,
+    mutationCompartments: [], visibilityAssistantIds: [],
+  })
+  const admit = async (context: ToolContext) => {
+    await admitModelSourceEvidence(context, 'context')
+    await assertInitialReadEvidenceCurrent(context.executionContext)
+    const accumulator = invocation?.accumulator
+    if (accumulator && !destinationAllowsScope(artifactScope, accumulator)) throw new AuthorityChangedError()
+    if (accumulator) {
+      const evidence = accumulator.evidence
+      if (recordPath) assertScopeEvidenceFitsCeiling(evidence,
+        recordReader(source.workspaceId, accumulator.sensitivity, accumulator.compartments, accumulator.projectIds), 'audience')
+      await assertSynthesisSourceRetention(source.workspaceId, evidence.sources ?? [])
+    }
+  }
+  let invocationContext: ToolContext | undefined
+  if (invocation) {
+    const { execution, accumulator } = invocation
+    const { access } = execution.security
+    if (access.userId !== source.userId || execution.assistant.id !== source.assistantId
+      || execution.ownership.kind !== 'workspace' || execution.ownership.workspaceId !== source.workspaceId) {
+      throw new AuthorityChangedError()
+    }
+    invocationContext = { ...executionToolContext(execution, { appId: 'Use Brian' }), scopeAccumulator: accumulator,
+      admitModelInput: admit, admitModelOutput: admit }
+    accumulator.note(execution.security.provenance)
+    accumulator.note({ sensitivity: clearanceOfSource(source.sensitivity), compartments: source.compartments, projectIds: source.projectIds })
+    await admit(invocationContext)
+    const { sensitivity, compartments, projectIds } = accumulator
+    artifactScope = { clearance: sensitivity, compartments, projectIds }
+    source = { ...source, sensitivity: source.sensitivity === 'private' ? 'private' : sensitivity, compartments, projectIds }
+  }
   // The RECORD path: a typed contract + a record store ⇒ the record is the
   // artifact and `writeField` the sink; the page (when rendered) is projected
   // from the record after the loop. Without either, the legacy page-authoring
   // flow runs untouched (skill-body blueprints, older deploys, engine tests).
-  const spec = blueprint.kind === 'document' ? (blueprint.spec ?? null) : null
-  const recordStore = spec ? deps.blueprintRecordStore : undefined
-  const recordPath = Boolean(spec && recordStore)
   const renderPage = !recordPath || target.renderPage !== false
   if (renderPage && (source.projectIds?.length ?? 0) > 1) {
     throw new Error('A page can carry only one Project; cross-Project synthesis must remain record-only')
@@ -486,6 +528,19 @@ export async function synthesizeFromSource(
       source.userId,
       written,
       deps.citationIndex,
+      invocation ? async (client, receiving) => {
+        const { workspaceId, sensitivity, compartments, projectIds } = receiving
+        if (workspaceId !== source.workspaceId) throw new AuthorityChangedError()
+        const evidence = invocation.accumulator.evidence
+        try {
+          await assertSynthesisSourceRetention(workspaceId, evidence.sources ?? [], client)
+          await validateAudienceScopeEvidence(evidence, recordReader(workspaceId, sensitivity, compartments, projectIds), client)
+        } catch (cause) {
+          throw Object.assign(new AuthorityChangedError(), { cause })
+        }
+        if (JSON.stringify(evidence) !== JSON.stringify(invocation.accumulator.evidence)) throw new AuthorityChangedError()
+        invocation.execution.lifecycle.abortSignal.throwIfAborted()
+      } : undefined,
     )
     tools.set(writeField.name, writeField)
   } else if (pageId) {
@@ -507,12 +562,12 @@ export async function synthesizeFromSource(
   let truncated = false
   let summary = ''
   let toolCallCount = 0
-  const scopeAccumulator = new ContextScopeAccumulator({
+  const scopeAccumulator = invocation?.accumulator ?? new ContextScopeAccumulator({
     sensitivity: clearanceOfSource(source.sensitivity),
     compartments: source.compartments ?? [],
     projectIds: source.projectIds ?? [],
   })
-  const scopedTools = bindToolsToAgentAccess(tools, {
+  const scopedTools = bindToolsToAgentAccess(tools, invocation?.execution.security.access ?? {
     clearance: clearanceOfSource(source.sensitivity),
     compartments: source.compartmentGrant ?? null,
     projectIds: source.projectGrant ?? null,
@@ -550,8 +605,6 @@ export async function synthesizeFromSource(
         channelId: source.sourceId,
         workspaceId: source.workspaceId,
         assistantKind: source.assistantKind,
-        docViewId: pageId ?? undefined, // pins patchPage / getCurrentPage / renderView (legacy path)
-        abortSignal: abort.signal,
         activeCapabilities: new Set(['crm', 'tasks']),
         clearance: clearanceOfSource(source.sensitivity),
         compartments: source.compartmentGrant ?? null,
@@ -561,6 +614,9 @@ export async function synthesizeFromSource(
         assistantDefaultCompartments: source.compartments ?? [],
         assistantProjectIds: source.projectGrant ?? null,
         assistantDefaultProjectIds: source.projectIds ?? [],
+        ...invocationContext,
+        docViewId: pageId ?? undefined, // pins patchPage / getCurrentPage / renderView (legacy path)
+        abortSignal: invocationContext ? AbortSignal.any([abort.signal, invocationContext.abortSignal]) : abort.signal,
         scopeAccumulator,
       },
       maxTurns: budget.maxTurns,
@@ -597,6 +653,7 @@ export async function synthesizeFromSource(
   let recordStatus: 'complete' | 'incomplete' | null = null
   let missing: string[] = []
   if (recordPath && spec && recordStore && record) {
+    if (invocationContext) await admit(invocationContext)
     const values: BlueprintRecordFields = Object.fromEntries(written)
     const completeness = recordCompleteness(spec.fields, values)
     recordStatus = completeness.status
@@ -612,15 +669,18 @@ export async function synthesizeFromSource(
             text: 'This fill hit its budget before finishing; the record may be partial.',
           })
         }
-        await deps.projectRecordPage({ userId: source.userId, pageId, blocks })
+        const projected = await deps.projectRecordPage({ userId: source.userId, pageId, blocks })
+        if (invocation && !projected) pageId = null
       } catch (err) {
         console.warn('[synthesis] page projection failed (record kept):', err)
+        if (invocation) pageId = null
       }
     }
     await recordStore.finalize(source.userId, record.id, {
       status: completeness.status,
       missing: completeness.missing,
       pageId,
+      ...(invocation && !pageId ? { detachPage: true as const } : {}),
     })
   }
 
@@ -649,6 +709,7 @@ function buildWriteFieldTool(
   userId: string,
   written: Map<string, unknown>,
   citationIndex?: CitationIndex,
+  admit?: Parameters<BlueprintRecordStore['mergeFields']>[4],
 ): Tool {
   const keyList = spec.fields
     .map((f) => `"${f.key}" (${f.type}${f.required ? ', required' : ''})`)
@@ -694,7 +755,6 @@ function buildWriteFieldTool(
           isError: true,
         }
       }
-      written.set(field.key, validated.value)
       // Resolve the moments this text cites into typed pointers. Keyed even when
       // empty: re-calling a key OVERWRITES its value, so its citations must be
       // overwritten too — carrying the previous call's moments onto replacement
@@ -702,7 +762,13 @@ function buildWriteFieldTool(
       const citations: BlueprintRecordCitations | undefined = citationIndex
         ? { [field.key]: extractCitations(String(validated.value), citationIndex) }
         : undefined
-      await store.mergeFields(userId, record.id, { [field.key]: validated.value }, citations)
+      const patch = { [field.key]: validated.value }
+      if (admit) {
+        if (!await store.mergeFields(userId, record.id, patch, citations, admit)) throw new AuthorityChangedError()
+      } else {
+        await store.mergeFields(userId, record.id, patch, citations)
+      }
+      written.set(field.key, validated.value)
       const remainingRequired = spec.fields
         .filter((f) => f.required && !written.has(f.key))
         .map((f) => f.key)

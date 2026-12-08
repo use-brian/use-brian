@@ -643,7 +643,12 @@ it("loads an older Project independently and creates a chat with its backend sco
   expect(container!.textContent).toContain("Older Project chat");
   const create = container!.querySelector('button[aria-label="New chat in Sample Project"]') as HTMLButtonElement;
   await act(async () => { create.click(); });
-  expect(sessionApi.createWorkspaceSession).toHaveBeenCalledWith("workspace-1", undefined, { contextGroupId: null, contextProjectId: "project-1" });
+  expect(viewApi.listWorkspaceAssistants).toHaveBeenCalledWith("workspace-1", "chat", { audience: "workspace", contextProjectId: "project-1" });
+  expect(sessionApi.createWorkspaceSession).toHaveBeenCalledWith("workspace-1", "assistant-1", { contextGroupId: null, contextProjectId: "project-1" });
+  sessionApi.createWorkspaceSession.mockClear();
+  viewApi.listWorkspaceAssistants.mockResolvedValueOnce([]);
+  await act(async () => create.click());
+  expect(sessionApi.createWorkspaceSession).not.toHaveBeenCalled();
 });
 
 describe("[COMP:app-web/sidebar-panel-chat] group disclosure persistence", () => {

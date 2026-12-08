@@ -342,6 +342,16 @@ afterEach(() => { vi.restoreAllMocks() })
 
 const FIXTURES = { workspace: workspaceFixture, personal: personalFixture, policy: policyFixture }
 
+it.each(['channel', 'workspace-mcp'] as const)('keeps the original tools if %s preparation fails during registration', async surface => {
+  const opts = options(workspaceFixture(), {})
+  const original = [...opts.tools]
+  const search = await import('@use-brian/core/mcp/tool-search.js')
+  const failure = new Error('Catalog index unavailable')
+  vi.spyOn(search, 'buildToolIndex').mockImplementationOnce(() => { throw failure })
+  await expect(composeSurfaceCapabilities(surface, opts)).rejects.toBe(failure)
+  expect([...opts.tools]).toEqual(original)
+})
+
 it('[COMP:api/mcp-catalog] withholds first-step Knowledge search when the surface excludes it', async () => {
   const lanes = workspaceFixture()
   const opts = options(lanes, { restrictSearchToToolNames: ['browseKnowledge'] })

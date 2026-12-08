@@ -1,8 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { listWorkspaceAssistants, type WorkspaceAssistantSummary } from "@/lib/api/views";
-import { ASSISTANT_REFRESH_EVENT, type AssistantRefreshDetail } from "@/lib/assistant-events";
+import { useState } from "react";
+import type { WorkspaceAssistantSummary } from "@/lib/api/views";
+import { useChatAssistantRoster } from "@/lib/chat-surface-data";
 import { readActiveAssistantId, resolveDraftAssistantId, writeActiveAssistantId } from "@/lib/active-assistant";
 import { useT } from "@/lib/i18n/client";
 import { AssistantAvatar } from "@/components/assistant-avatar";
@@ -10,28 +10,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/u
 
 /** [COMP:app-web/comment-assistant-picker] Shared Page comment voice choice. */
 export function useCommentAssistant(workspaceId: string, primary?: string) {
-  const [snapshot, setSnapshot] = useState<{ workspaceId: string; rows: WorkspaceAssistantSummary[] }>({ workspaceId, rows: [] });
-  const roster = snapshot.workspaceId === workspaceId ? snapshot.rows : [];
+  const roster = useChatAssistantRoster(primary ? workspaceId : null).data ?? [];
   const [pick, setPick] = useState(() => ({ workspaceId, id: readActiveAssistantId(workspaceId) }));
-  useEffect(() => {
-    if (!primary) return;
-    let disposed = false;
-    let revision = 0;
-    const reload = async () => {
-      const request = ++revision;
-      try {
-        const rows = await listWorkspaceAssistants(workspaceId);
-        if (!disposed && request === revision) setSnapshot({ workspaceId, rows });
-      } catch { /* A roster failure cannot broaden authority; sends still require admission. */ }
-    };
-    const refresh = (event: Event) => {
-      const detail = (event as CustomEvent<AssistantRefreshDetail>).detail;
-      if (!detail?.workspaceId || detail.workspaceId === workspaceId) void reload();
-    };
-    void reload();
-    window.addEventListener(ASSISTANT_REFRESH_EVENT, refresh);
-    return () => { disposed = true; window.removeEventListener(ASSISTANT_REFRESH_EVENT, refresh); };
-  }, [workspaceId, primary]);
   const selectedId = resolveDraftAssistantId({
     persisted: pick.workspaceId === workspaceId ? pick.id : readActiveAssistantId(workspaceId),
     primary: primary ?? null,

@@ -5,11 +5,12 @@ import {readNativeTitleGroupEvidence,type NativeTitleHead} from '../application-
 import { readPersistentSessionContextAncestors } from '../db/session-context-ancestry.js'
 import {
   intersectAccessCeilings,
+  accessScopeVisibilityFailure as visibilityFailure,
+  accessScopeLabelFailure as labelFailure,
   type AccessCeiling,
 } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import {
   ContextScopeAccumulator,
-  scopeGrantContains,
   type ScopeEvidence,
 } from '@use-brian/agent-runtime/security/context-scope.js'
 import {
@@ -19,7 +20,6 @@ import {
 } from '@use-brian/agent-runtime/security/derived-scope.js'
 import {
   maxSensitivity,
-  RANK,
   isSensitivity,
 } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { getPool } from '../db/client.js'
@@ -27,7 +27,7 @@ import { readExternalSourceAncestors } from '../application-platform/external-so
 import { readApplicationFieldAncestors } from '../application-platform/field-evidence.js'
 import { readCurrentScopeSources } from '../db/derived-scope-store.js'
 import type { PoolClient } from 'pg'
-import { deliveryFailureMetadata, type DeliveryFailureMetadata, type DeliveryVerificationPhase } from './delivery-failure.js'
+import { contextVerificationUnavailable, projectDeliveryFailureMetadata, type DeliveryFailureMetadata, type DeliveryVerificationPhase } from './delivery-failure.js'
 import { readPageThreadAudienceAuthority, type PageThreadAudience } from './page-thread-audience.js'
 import { enterOptionalEvidenceSlot, yieldOptionalEvidence } from './optional-evidence.js'
 import type { ClosureAdmission } from './admission-closure.js'
@@ -61,56 +61,21 @@ export type ScopeEvidenceError = Error & DeliveryFailureMetadata & {
 }
 
 function unavailable(kind: 'caller' | 'audience', diagnostic: ScopeEvidenceFailure, cause?: unknown, phase?: DeliveryVerificationPhase): ScopeEvidenceError {
-  return Object.assign(new Error(kind === 'caller'
+  const interruption = kind === 'audience' && phase === 'native_proof' && diagnostic === 'source_unverifiable'
+    ? contextVerificationUnavailable(cause, phase) : undefined
+  const failure = Object.assign(new Error(kind === 'caller'
     ? 'The source context is unavailable. Start a new request with current access.'
     : 'The destination audience cannot receive this output under its current access.', cause === undefined ? undefined : { cause }), {
     reason: kind === 'caller' ? 'caller_evidence_unavailable' as const : 'delivery_audience_unverified' as const,
     retrySafe: false as const,
     diagnostic,
-    ...deliveryFailureMetadata(cause, phase),
   })
+  return projectDeliveryFailureMetadata(failure, interruption ?? cause, phase)
 }
 
 export function scopeEvidenceFailureOf(error: unknown): ScopeEvidenceFailure | undefined {
   const diagnostic = (error as { diagnostic?: unknown } | null)?.diagnostic
   return typeof diagnostic === 'string' ? diagnostic as ScopeEvidenceFailure : undefined
-}
-
-/** One envelope's visibility, judged alone against the receiver. */
-function visibilityFailure(scope: ResourceScope, ceiling: AccessCeiling): ScopeEvidenceFailure | null {
-  if (scope.workspaceId !== ceiling.workspaceId) return 'workspace'
-  if (scope.userId !== null && scope.userId !== ceiling.userId) return 'user_visibility'
-  if (scope.assistantId !== null && !scopeGrantContains(ceiling.visibilityAssistantIds, [scope.assistantId])) {
-    return 'assistant_visibility'
-  }
-  return null
-}
-
-function labelFailure(
-  labels: Pick<ResourceScope, 'sensitivity' | 'compartments' | 'projectIds'>,
-  ceiling: AccessCeiling,
-): ScopeEvidenceFailure | null {
-  if (!scopeGrantContains(ceiling.projectIds, labels.projectIds)) return 'projects'
-  const v2=ceiling.departmentRead
-  if(v2){
-    const departments=labels.compartments.filter(label=>label.startsWith('team:')).map(label=>label.slice(5))
-    if(departments.some(id=>!Object.hasOwn(v2.departments,id)
-      || v2.contextDepartment!==null && v2.contextDepartment!==id
-      || v2.binding!==null && !v2.binding.includes(id)))return 'teams'
-    // Shared Project labels: admitted for this ceiling (member or read
-    // oversight) and inside a credential binding; never a tier.
-    const projects=labels.compartments.filter(label=>label.startsWith('project:')).map(label=>label.slice(8))
-    if(projects.some(id=>!v2.projects?.[id] || v2.binding!==null && !v2.binding.includes(id)))return 'teams'
-    if(RANK[labels.sensitivity]>RANK[v2.cap??'confidential']
-      || (departments.length===0 ? RANK[labels.sensitivity]>RANK[v2.base]
-        : departments.some(id=>RANK[labels.sensitivity]>RANK[v2.departments[id]])))return 'clearance'
-    return null
-  }
-  if (RANK[labels.sensitivity] > RANK[ceiling.clearance]) return 'clearance'
-  // A legacy ceiling has no Project admission, even as a universe grant.
-  if (labels.compartments.some(label => label.startsWith('project:'))) return 'teams'
-  if (!scopeGrantContains(ceiling.compartments, labels.compartments)) return 'teams'
-  return null
 }
 
 function checkedEvidenceInput(evidence:ScopeEvidence,ceiling:AccessCeiling,kind:'caller'|'audience',

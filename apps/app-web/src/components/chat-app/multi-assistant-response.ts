@@ -97,6 +97,13 @@ export function partitionRoomMentions<T extends RoomMentionTarget>(
   return { assistants, members };
 }
 
+/** Retain the identity of an assistant already addressed in this draft until
+ * its mention is removed. A roster refresh can remove or replace a name. */
+export function draftAssistantMentions(text: string, previous: RoomMentionTarget[], current: RoomMentionTarget[]) {
+  const previousIds = new Set(previous.map(row => row.id));
+  return partitionRoomMentions(text, [...previous, ...current.filter(row => !previousIds.has(row.id))]).assistants;
+}
+
 /**
  * Is the composer's assistant chip a live PICKER, or a static label?
  *

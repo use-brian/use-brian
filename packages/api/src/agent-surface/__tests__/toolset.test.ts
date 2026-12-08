@@ -27,7 +27,7 @@ vi.mock('../../db/client.js', () => ({
   queryWithRLS: vi.fn().mockResolvedValue({ rows: [{ id: 'a-1' }] }),
 }))
 
-import { query } from '../../db/client.js'
+import { queryWithRLS } from '../../db/client.js'
 import { bandOf, isControlPlaneWrite, TIER2_WRITE_BANDS } from '../banding.js'
 import { buildAgentToolset } from '../toolset.js'
 import { createAgentWriteTools } from '../write-tools.js'
@@ -512,10 +512,10 @@ describe('[COMP:agent-surface/write-tools] enableSkill / disableSkill — the sk
     }
   }
 
-  /** Next `query()` answer = the workspace_skills lookup. */
-  function skillRow(row: { name: string; isCurrent?: boolean } | null) {
-    vi.mocked(query).mockResolvedValueOnce({
-      rows: row ? [{ isCurrent: true, ...row }] : [],
+  /** Next member-scoped answer for the skill and assistant. */
+  function skillRow(row: { name: string; isCurrent?: boolean; targetAvailable?: boolean } | null) {
+    vi.mocked(queryWithRLS).mockResolvedValueOnce({
+      rows: row ? [{ isCurrent: true, targetAvailable: true, ...row }] : [],
     } as never)
   }
 
@@ -532,6 +532,15 @@ describe('[COMP:agent-surface/write-tools] enableSkill / disableSkill — the sk
     expect(text).toContain('listSkills')
     expect(text).toContain('Do NOT retry this exact id')
     expect(text).toContain('Nothing was enabled or disabled')
+    expect(enable).not.toHaveBeenCalled()
+  })
+
+  it('withholds enablement when the assistant is outside the member directory', async () => {
+    const { enableSkill, enable } = makeSkillDeps()
+    skillRow({ name: 'Team procedure', targetAvailable: false })
+    const result = await enableSkill.execute({ skillId: SKILL }, ctx())
+    expect(result.isError).toBe(true)
+    expect(result.data).toContain('listAssistants')
     expect(enable).not.toHaveBeenCalled()
   })
 

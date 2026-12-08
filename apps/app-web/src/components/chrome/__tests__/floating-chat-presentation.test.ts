@@ -318,6 +318,7 @@ describe("[COMP:app-web/floating-chat] notice codes map to existing copy", () =>
     [{ code: "error", errorCode: "upstream_connection_reset" } as const, tChatApp.upstreamConnectionReset],
     [{ code: "error", errorCode: "upstream_connection_reset", customEndpoint: true } as const, tChatApp.upstreamConnectionResetCustom],
     [{ code: "error", errorCode: "upstream_unreachable" } as const, tChatApp.upstreamUnreachable],
+    [{ code: "error", errorCode: "personal_chat_access_denied", message: "Server fallback." } as const, tChatApp.personalChatAccessDenied],
     [{ code: "error", errorCode: "session_assistant_mismatch" } as const, tChatApp.sessionRebound],
     [{ code: "error", errorCode: "stream_interrupted" } as const, t.streamInterrupted],
     [{ code: "error", errorCode: "stream_failed" } as const, t.streamInterrupted],

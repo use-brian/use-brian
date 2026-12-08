@@ -69,7 +69,7 @@ const skillStore = {
 
 const workspaceSkillStore = {
   listForWorkspace: vi.fn(),
-  getByIdSystem: vi.fn(),
+  getByIdForMember: vi.fn(),
 }
 
 const enablementStore = {
@@ -204,7 +204,7 @@ describe('[COMP:routes/assistant-workspace-skills] Assistant-side workspace skil
 
   describe('POST /:assistantId/workspace-skills/:id/enable', () => {
     it('writes the allowlist, keyed by row UUID', async () => {
-      workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill())
+      workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill())
 
       const res = await request(makeApp()).post('/api/assistants/a-1/workspace-skills/row-1/enable')
 
@@ -213,7 +213,7 @@ describe('[COMP:routes/assistant-workspace-skills] Assistant-side workspace skil
     })
 
     it('clears a stale legacy veto so the toggle actually takes effect', async () => {
-      workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill())
+      workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill())
       skillStore.listForAssistant.mockResolvedValueOnce([{ skillId: 'weekly-digest', enabled: false }])
 
       await request(makeApp()).post('/api/assistants/a-1/workspace-skills/row-1/enable')
@@ -222,7 +222,7 @@ describe('[COMP:routes/assistant-workspace-skills] Assistant-side workspace skil
     })
 
     it('leaves the legacy table alone when there is no conflicting row', async () => {
-      workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill())
+      workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill())
       skillStore.listForAssistant.mockResolvedValueOnce([])
 
       await request(makeApp()).post('/api/assistants/a-1/workspace-skills/row-1/enable')
@@ -235,7 +235,7 @@ describe('[COMP:routes/assistant-workspace-skills] Assistant-side workspace skil
       // The allowlist PK is (workspace_skill_id, assistant_id) and its FKs check
       // existence, not workspace equality — so a member of two workspaces could
       // otherwise attach workspace A's skill to workspace B's assistant.
-      workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill({ workspaceId: OTHER_WS }))
+      workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill({ workspaceId: OTHER_WS }))
 
       const res = await request(makeApp()).post('/api/assistants/a-1/workspace-skills/row-1/enable')
 
@@ -246,7 +246,7 @@ describe('[COMP:routes/assistant-workspace-skills] Assistant-side workspace skil
 
   describe('POST /:assistantId/workspace-skills/:id/disable', () => {
     it('deletes the allowlist row', async () => {
-      workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill())
+      workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill())
 
       const res = await request(makeApp()).post('/api/assistants/a-1/workspace-skills/row-1/disable')
 
@@ -258,7 +258,7 @@ describe('[COMP:routes/assistant-workspace-skills] Assistant-side workspace skil
       // Writing `false` would mint a fresh veto row, which then silently defeats
       // a later enable from the skill editor's allowlist-only Access tab. The
       // disable path must never create a veto.
-      workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill())
+      workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill())
       skillStore.listForAssistant.mockResolvedValueOnce([{ skillId: 'weekly-digest', enabled: true }])
 
       await request(makeApp()).post('/api/assistants/a-1/workspace-skills/row-1/disable')
@@ -268,7 +268,7 @@ describe('[COMP:routes/assistant-workspace-skills] Assistant-side workspace skil
     })
 
     it('never writes to the legacy table on either path', async () => {
-      workspaceSkillStore.getByIdSystem.mockResolvedValue(wsSkill())
+      workspaceSkillStore.getByIdForMember.mockResolvedValue(wsSkill())
       skillStore.listForAssistant.mockResolvedValue([{ skillId: 'weekly-digest', enabled: true }])
 
       await request(makeApp()).post('/api/assistants/a-1/workspace-skills/row-1/enable')
@@ -278,7 +278,7 @@ describe('[COMP:routes/assistant-workspace-skills] Assistant-side workspace skil
     })
 
     it('404s a skill belonging to another workspace', async () => {
-      workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill({ workspaceId: OTHER_WS }))
+      workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill({ workspaceId: OTHER_WS }))
 
       const res = await request(makeApp()).post('/api/assistants/a-1/workspace-skills/row-1/disable')
 

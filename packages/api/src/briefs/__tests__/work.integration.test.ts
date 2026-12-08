@@ -55,9 +55,13 @@ describe('[COMP:api/brief-work] viewer-bound work projection (real PG + RLS)', (
     })
     let w = await readWorkProjection(f.people.member, f.workspaceId, { kind: 'personal' })
     expect(w.sections.myWork).toEqual([expect.objectContaining({
-      taskId: task.id, executor: { kind: 'assistant', assistantId: f.assistants.brian, name: 'Brian' },
+      taskId: task.id, executor: { kind: 'assistant', assistantId: null, name: null },
       followUp: expect.objectContaining({ source: 'explicit' }), reasons: ['follow_up'],
     })])
+    expect(JSON.stringify(w)).not.toContain(f.assistants.brian)
+    await f.q("UPDATE workspace_members SET clearance='confidential' WHERE workspace_id=$1 AND user_id=$2",[f.workspaceId,f.people.member])
+    expect((await readWorkProjection(f.people.member, f.workspaceId, { kind: 'personal' })).sections.myWork[0].executor)
+      .toEqual({ kind: 'assistant', assistantId: f.assistants.brian, name: 'Brian' })
     // The Department owner is not the fallback once an explicit human exists.
     expect((await readWorkProjection(f.people.financeLead, f.workspaceId, { kind: 'personal' })).counts.myWork).toBe(0)
     await pool.query(`INSERT INTO goals (workspace_id, host_type, host_id, outcome, done_when, means, status, blocker_reason, created_by_user_id, confirmed_at)

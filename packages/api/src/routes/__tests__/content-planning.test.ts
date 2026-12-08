@@ -91,7 +91,7 @@ describe('[COMP:feed/content-planning-routes] OSS planning wire contract', () =>
     const response = await request(app(fakeStore()))
       .get('/api/distribution/team/workspace-1/profiles')
       .expect(200)
-    expect(response.body).toEqual({ profiles: [] })
+    expect(response.body).toEqual({ purpose: 'member-assistant-profiles', profiles: [] })
   })
 
   it('approves a pending draft into the manual ready queue', async () => {

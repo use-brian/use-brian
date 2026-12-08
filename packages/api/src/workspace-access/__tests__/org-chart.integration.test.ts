@@ -13,7 +13,7 @@ async function fixture() {
   for (const [id,name] of [[owner,'Owner'],[member,'Member'],[colleague,'Colleague']]) await pool.query('INSERT INTO users(id,auth_provider_id,name) VALUES($1::uuid,$1::text,$2)',[id,name])
   await pool.query(`INSERT INTO workspaces(id,name,owner_user_id) VALUES($1,'Organization fixture',$2)`,[workspaceId,owner])
   for (const id of [owner,member,colleague]) await pool.query(`INSERT INTO workspace_members(workspace_id,user_id,role,team_scope_mode) VALUES($1,$2,$3,'assigned')`,[workspaceId,id,id===owner?'owner':'member'])
-  await pool.query(`INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind) VALUES($1,'Research assistant',$2,$3,'standard')`,[assistant,owner,workspaceId])
+  await pool.query(`INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance) VALUES($1,'Research assistant',$2,$3,'standard','internal')`,[assistant,owner,workspaceId])
   const run=(command:OrganizationCommand,actor=owner)=>executeOrganizationCommand(workspaceId,actor,command)
   const unit=async(name:string,parentId:string|null=null,visibility:'members'|'workspace'='members',teamId:string|null=null)=>{
     const result=await run({type:'org.unit.save',name,parentId,teamId,directoryVisibility:visibility,position:0})
@@ -94,6 +94,19 @@ describe('[COMP:api/organization-chart] real directory and hierarchy transaction
     expect(member.canManage).toBe(false)
     await expect(f.unit('Root')).resolves.toBeDefined()
     await expect(f.run({type:'org.unit.save',name:'Unauthorized',parentId:null,teamId:null,directoryVisibility:'workspace',position:0},f.member)).rejects.toThrow('admin_required')
+  })
+  it('omits a restricted assistant from a published unit, its placements and manager choices',async()=>{
+    const f=await fixture(),unit=await f.unit('Published',null,'workspace')
+    await f.place(unit.id,null,f.assistant,{accountableUserId:f.member})
+    await pool.query("UPDATE assistants SET clearance='confidential' WHERE id=$1",[f.assistant])
+    await pool.query("UPDATE workspace_members SET clearance='internal' WHERE workspace_id=$1 AND user_id=$2",[f.workspaceId,f.member])
+    const visible=async()=>JSON.stringify(await getOrganizationChart(f.workspaceId,f.member))
+    expect(await visible()).toContain(unit.id)
+    expect(await visible()).not.toContain(f.assistant)
+    await pool.query("UPDATE workspace_members SET role='admin' WHERE workspace_id=$1 AND user_id=$2",[f.workspaceId,f.member])
+    expect(await visible()).toContain(f.assistant)
+    await pool.query('UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1',[f.assistant,f.member])
+    expect(await visible()).not.toContain(f.assistant)
   })
   it('A14 projects visible descendants to the root without hidden ancestors, siblings or edge endpoints',async()=>{
     const f=await fixture(),hidden=await f.unit('Private division'),visible=await f.unit('Published department',hidden.id,'workspace')

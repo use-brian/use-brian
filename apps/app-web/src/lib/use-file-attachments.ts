@@ -470,7 +470,10 @@ export function useFileAttachments(
         method: "POST",
         body: formData,
       });
-      if (!res.ok) throw new Error("upload failed");
+      if (!res.ok) {
+        const failure = await res.json().catch(() => null);
+        throw new Error(failure?.code === "personal_chat_access_denied" ? failure.code : rejectCopyRef.current.uploadFailed);
+      }
       const data = (await res.json()) as UploadResponse;
       // An old upload must not adopt its session into a different pane.
       if (startedGeneration !== target.generation ||

@@ -1,10 +1,14 @@
+import { listSessionChatAssistants } from '../workspace-access/chat-assistants.js'
+import { gateLegacySessionRead } from '../session-read-authority.js'
+import { conversationReadersActive } from './conversation-visibility.js'
+import { introspectionSessionScope, introspectionSessionPredicate } from './introspection-session-authority.js'
 import {z} from 'zod'
 import { publishNativeSessionMessage } from './conversation-store.js'
 import { publicConversationBindingValues, type PublicTurnConversationBinding } from './public-conversation.js'
 import { exactTelegramQuoteSql, type TelegramTextWindow } from './verified-channel-record.js'
 import { hostObservationReplay } from '@use-brian/shared'
 import { readSessionContextRevisions, writeSessionContextRevision, type SessionContextRevision } from './session-context-revisions.js'
-import { classifySession, sessionKindSql } from '../session-kind.js'
+import { classifySession, policyFor, sessionKindSql } from '../session-kind.js'
 import type pg from 'pg'
 import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import {
@@ -1126,17 +1130,38 @@ export async function renameSession(sessionId: string, title: string): Promise<v
  * is needed — see docs/architecture/features/chat-app.md → "Choosing an
  * assistant".
  *
- * Authorization is the caller's (`gateSessionRead` + the workspace/clearance
- * checks in the route); this is the dumb write.
+ * Recheck candidate eligibility and current room scope in the transaction that
+ * writes the binding. Serialize competing writes and evaluate audience grants
+ * against one snapshot. The ordinary application role has SELECT-only access
+ * to workspace rooms. Use the same trusted metadata writer as room creation,
+ * with the caller's read authority and responder eligibility checked explicitly.
  */
-export async function rebindSessionAssistant(
-  sessionId: string,
-  assistantId: string,
-): Promise<void> {
-  await query(
-    `UPDATE sessions SET assistant_id = $1 WHERE id = $2`,
-    [assistantId, sessionId],
-  )
+export async function rebindSessionAssistant(sessionId: string, assistantId: string, actorUserId: string): Promise<boolean> {
+  const client = await getPool().connect()
+  try {
+    await client.query('BEGIN ISOLATION LEVEL SERIALIZABLE')
+    await applyRLSGucs(client, actorUserId)
+    const session = (await client.query<Session>(`SELECT ${SESSION_CREATE_PROJECTION}
+      FROM sessions WHERE id=$1 FOR UPDATE`, [sessionId])).rows[0]
+    if (!session || !policyFor(session).post) { await client.query('ROLLBACK'); return false }
+    const workspaceId = session.workspaceId ?? (await client.query<{workspace_id:string|null}>(
+      'SELECT workspace_id FROM assistants WHERE id=$1', [session.assistantId],
+    )).rows[0]?.workspace_id
+    if (!workspaceId) { await client.query('ROLLBACK'); return false }
+    const allowed = conversationReadersActive()
+      ? (await client.query("SELECT 1 FROM public.read_conversation_member_tiers(ARRAY[$1::uuid],false) WHERE tier='full'", [sessionId])).rowCount
+      : !(await gateLegacySessionRead(actorUserId, session, (sql, values) => client.query(sql, values)))
+    const candidates = allowed && await listSessionChatAssistants(actorUserId, workspaceId, session,
+      session.effectiveClearance, [assistantId], false, client)
+    if (!candidates || !candidates.length) { await client.query('ROLLBACK'); return false }
+    await client.query('UPDATE sessions SET assistant_id=$1 WHERE id=$2', [assistantId, sessionId])
+    await client.query('COMMIT')
+    return true
+  } catch (error) {
+    await client.query('ROLLBACK')
+    if ((error as {code?:string}).code === '40001') return false
+    throw error
+  } finally { client.release() }
 }
 
 /**
@@ -2074,14 +2099,8 @@ export function preferredDeliveryChannelSql(): string {
 
 // ── Introspection: workspace session history (audit §6-a) ────────────
 //
-// Backs the `listWorkspaceSessions` / `readSessionTranscript` introspection
-// tools (SessionHistoryIntrospectionPort in @use-brian/core). The workspace
-// primary may read the workspace's assistants' transcripts. Both reads scope
-// via the `assistants.workspace_id = $1` join — which structurally EXCLUDES
-// other members' personal assistants (their `workspace_id` is NULL or a
-// different workspace), the §6-a workspace boundary. These are system reads
-// (no RLS userId): the passed workspace + the join are the only bound. See
-// docs/architecture/engine/introspection-tools.md → "Session history".
+// Both tools use the caller's verified member authority and current audience.
+// See docs/architecture/engine/introspection-tools.md.
 
 /** One session-list row for the introspection tool (assistant name joined). */
 export type WorkspaceSessionSummary = {
@@ -2101,51 +2120,33 @@ export type WorkspaceTranscriptMessage = {
 }
 
 /**
- * List recent sessions belonging to the workspace's assistants, newest-active
- * first. Scoped by the `assistants.workspace_id = $1` join (§6-a boundary) —
- * a teammate's PERSONAL assistant is never returned. Optional `channelType`
- * narrows to one channel. `limit` is clamped by the caller (tool) and again
- * defensively here.
+ * List readable sessions with a visible assistant, newest-active first.
  */
 export async function listSessionsForWorkspaceSystem(
   workspaceId: string,
-  opts: { limit: number; channelType?: string },
+  opts: { limit: number; channelType?: string; authority?: SessionContextAuthority },
 ): Promise<WorkspaceSessionSummary[]> {
-  const limit = Math.max(1, Math.min(opts.limit, 50))
-  const conditions = ['a.workspace_id = $1', 'a.placement_department_id IS NULL', "s.recording_revision IS NULL", "session_recording_read_allowed(s.id)"]
-  const values: unknown[] = [workspaceId]
-  let paramIdx = 2
-
-  if (opts.channelType) {
-    conditions.push(`s.channel_type = $${paramIdx}`)
-    values.push(opts.channelType)
-    paramIdx++
-  }
-
-  values.push(limit)
-  const result = await query<WorkspaceSessionSummary>(
-    `SELECT s.id,
-            s.assistant_id  AS "assistantId",
-            a.name          AS "assistantName",
-            s.channel_type  AS "channelType",
-            s.status,
-            s.created_at    AS "createdAt",
-            s.last_active_at AS "lastActiveAt"
-     FROM sessions s
-     JOIN assistants a ON a.id = s.assistant_id
-     WHERE ${conditions.join(' AND ')}
-     ORDER BY s.last_active_at DESC
-     LIMIT $${paramIdx}`,
-    values,
-  )
-  return result.rows
+  const { authority } = opts
+  const scope = introspectionSessionScope(workspaceId, authority)
+  if (!authority || !scope) return []
+  const { readSessionQueryFrame } = await import('./session-context-revisions.js')
+  return readSessionQueryFrame(authority, [], async client => {
+    const { rows } = await client.query<WorkspaceSessionSummary>(
+      `SELECT s.id,s.assistant_id AS "assistantId",a.name AS "assistantName",
+              s.channel_type AS "channelType",s.status,s.created_at AS "createdAt",s.last_active_at AS "lastActiveAt"
+       FROM sessions s JOIN assistants a ON a.id=s.assistant_id
+       WHERE ${introspectionSessionPredicate} AND ($6::text IS NULL OR s.channel_type=$6)
+       ORDER BY s.last_active_at DESC,s.id LIMIT $7`,
+      [...scope, opts.channelType ?? null, Math.max(1, Math.min(opts.limit, 50))])
+    return { value: rows, sources: [] }
+  })
 }
 
 /**
  * The sessions that make up ONE conversation on a user channel — every
  * session whose `(channel_type, channel_id)` equals the given target and
  * whose assistant belongs to `workspaceId` (same `assistants.workspace_id`
- * join / §6-a boundary as `listSessionsForWorkspaceSystem`; a teammate's
+ * join; a teammate's
  * personal assistant bound to the same chat is never returned). A multi-bot
  * chat yields one row per assistant, newest-active first.
  *
@@ -2181,49 +2182,40 @@ export async function listSessionsByChannelForWorkspaceSystem(params: {
 }
 
 /**
- * Read the most-recent `limit` messages of ONE session, chronological, as
- * text-only gists — ONLY IF the session belongs to a workspace assistant of
- * `workspaceId`. Returns:
- *   - `null`  when no session with that id belongs to the workspace (unknown
- *             id OR out-of-scope session — the caller renders an identical
- *             not-found message either way, so this is not an existence
- *             oracle).
- *   - `[]`    when the session is in scope but has no messages.
- *   - rows    otherwise (tool_use / tool_result blocks collapsed to one-line
- *             markers; never the full payload).
- *
- * Two queries: a scope guard (does this id belong to a workspace assistant?)
- * then the message fetch — mirrors the file's other resolve-then-act reads.
+ * Read admitted recent messages of one visible session and record their evidence.
+ * Returns null for both unknown and inaccessible sessions.
  */
 export async function getSessionTranscriptForWorkspaceSystem(
   sessionId: string,
   workspaceId: string,
-  opts: { limit: number },
+  opts: { limit: number; authority?: SessionContextAuthority },
 ): Promise<WorkspaceTranscriptMessage[] | null> {
-  const limit = Math.max(1, Math.min(opts.limit, 100))
-
-  // Scope guard: the session must exist AND its assistant must be in this
-  // workspace. Anything else is an honest miss (returns null → not-found).
-  const scope = await query<{ id: string }>(
-    `SELECT s.id
-     FROM sessions s
-     JOIN assistants a ON a.id = s.assistant_id
-     WHERE s.id = $1 AND a.workspace_id = $2 AND s.recording_revision IS NULL AND session_recording_read_allowed(s.id)
-     LIMIT 1`,
-    [sessionId, workspaceId],
-  )
-  if (scope.rows.length === 0) return null
-
-  // Most-recent N, then reverse to chronological (oldest first in the result).
-  const result = await query<{ role: string; content: unknown }>(
-    `SELECT role, content
-     FROM session_messages
-     WHERE session_id = $1
-     ORDER BY sequence_num DESC
-     LIMIT $2`,
-    [sessionId, limit],
-  )
-  return result.rows.reverse().map((r) => ({ role: r.role, gist: gistMessageContent(r.content) }))
+  const { authority } = opts
+  const scope = introspectionSessionScope(workspaceId, authority)
+  if (!authority || !scope) return null
+  const { readSessionQueryFrame } = await import('./session-context-revisions.js')
+  const { captureConversationQuery, conversationCaptureSources, sessionQueryRootMetadata } = await import('./conversation-store.js')
+  const eligible = `FROM sessions s JOIN assistants a ON a.id=s.assistant_id WHERE s.id=$6 AND ${introspectionSessionPredicate}`
+  const params = [...scope, sessionId]
+  // Resolve metadata only. The payload acquisition below revalidates membership inside
+  // its own transaction and records the actual field/dependency evidence for delivery.
+  const head = await readSessionQueryFrame(authority, [], async client => {
+    const { rows } = await client.query<{ head: number }>(`SELECT coalesce((SELECT max(m.sequence_num)
+      FROM session_messages m WHERE m.session_id=s.id),0) AS head ${eligible}`, params)
+    return { value: rows[0]?.head ?? null, sources: [] }
+  })
+  if (head === null) return null
+  const roots = await sessionQueryRootMetadata(workspaceId, sessionId, head, 0)
+  const frame = await readSessionQueryFrame(authority, roots, async client => {
+    if (!(await client.query(`SELECT 1 ${eligible}`, params)).rowCount) return { value: null, sources: [] }
+    const captured = await captureConversationQuery(client, workspaceId, { sessionId, throughSequence: head, topicThroughSequence: 0 })
+    const sources = conversationCaptureSources(captured, workspaceId)
+    const messages = captured.history.flatMap(({ row }) => row ? [{ role: row.role, gist: gistMessageContent(row.content) }] : [])
+    return { value: { messages: messages.slice(-Math.max(1, Math.min(opts.limit, 100))), sources }, sources }
+  })
+  if (!frame) return null
+  authority.accumulator.note({ sources: frame.sources })
+  return frame.messages
 }
 
 /**

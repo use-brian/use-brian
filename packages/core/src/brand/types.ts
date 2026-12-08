@@ -117,9 +117,9 @@ export type BrandStore = {
   /**
    * Resolve one brand. An empty `ref` returns the workspace default (or null
    * when the workspace has no brands). Returns null when the ref names
-   * nothing the user can see.
+   * nothing the user can see. A model-facing read supplies its clearance.
    */
-  get(userId: string, workspaceId: string, ref?: BrandRef): Promise<BrandDetail | null>
+  get(userId: string, workspaceId: string, ref?: BrandRef, clearance?: BrandSensitivity): Promise<BrandDetail | null>
 
   create(userId: string, workspaceId: string, input: BrandCreateInput): Promise<BrandDetail>
 

@@ -36,12 +36,17 @@ vi.mock('../../context-scope/resolve-turn-scope.js', () => {
   }
 })
 vi.mock('../mcp-bridge.js', () => ({ buildWorkflowToolRegistry: vi.fn() }))
+vi.mock('../channel-delivery.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../channel-delivery.js')>(),
+  resolveWorkflowDeliveryDestination: vi.fn(async ({ channelId }) => ({ channelId, binding: 'Fixture question destination', sharedAudience: false,
+    scope: { clearance: 'internal', compartments: [], projectIds: [] }, isCurrent: async () => true })),
+}))
 import { buildWorkflowToolRegistry } from '../mcp-bridge.js'
 vi.mock('../../db/client.js', async (original) => ({ ...(await original<typeof import('../../db/client.js')>()), query: vi.fn(async () => ({ rows: [{ channel_id: 'peer@s.whatsapp.net' }] })) }))
 import { query } from '../../db/client.js'
 import { findOrCreateSession, addSessionMessage } from '../../db/sessions.js'
 import type { AuthorizeDeliveryAudience } from '../../context-scope/delivery-authority.js'
-import { createWorkflowChannelDelivery, type WorkflowChannelDeliveryOptions } from '../channel-delivery.js'
+import { createWorkflowChannelDelivery, resolveWorkflowDeliveryDestination, type WorkflowChannelDeliveryOptions } from '../channel-delivery.js'
 import { maybeHandleChannelWorkflowContext, type ChannelWorkflowContextParams } from '../../routes/channel-workflow-context.js'
 import type { ChannelIntegrationStore } from '../../db/channel-integrations.js'
 import type { ChannelQuestion, ChannelQuestionStore } from '../channel-questions.js'
@@ -97,6 +102,17 @@ describe('durable question delivery → scoped inbound → pinned action', () =>
     expect(await maybeHandleChannelWorkflowContext({ ...f.params, messageText: 'PROD', replyToMessageId: f.nativeReply })).toBe('Your answer was sent.')
     expect(execute).toHaveBeenCalledExactlyOnceWith({ version: 7, answer: 'prod' }, expect.objectContaining({ channelType }))
   })
+  it('leaves a recognized question unclaimed if its destination contracts during tool preparation', async () => {
+    const f = fixture('slack')
+    await f.deliver()
+    let current = true
+    vi.mocked(resolveWorkflowDeliveryDestination).mockResolvedValueOnce({ channelId: f.params.channelId, binding: 'Fixture question destination', sharedAudience: false,
+      scope: { clearance: 'internal', compartments: [], projectIds: [] }, session:{id:'delivery-session',anchorKind:'none'}, isCurrent: async () => current })
+    vi.mocked(buildWorkflowToolRegistry).mockImplementationOnce(async () => { current = false; return new Map() })
+    expect(await maybeHandleChannelWorkflowContext({ ...f.params, messageText: `wq:${f.token} 2` })).toContain('unavailable')
+    expect(f.store.consume).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
 })
 
 const scopeEvidence = { sensitivity: 'internal' as const, compartments: ['restricted'], projectIds: [] }
@@ -105,7 +121,8 @@ describe('scoped workflow question authorization compatibility', () => {
     const f = fixture(channelType, channelType === 'whatsapp')
     const authorize = vi.fn<AuthorizeDeliveryAudience>(async () => ({ allowed: false, reason: 'delivery_audience_unverified' }))
     expect(await f.deliver({ authorizeDeliveryAudience: authorize }, scopeEvidence)).toEqual({ status: 'skipped', channelType, reason: 'delivery_audience_unverified' })
-    expect(authorize).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'workspace', assistantId: 'assistant', userId: 'actor', channelType, channelId: f.params.channelId, channelIntegrationId: 'integration', recipientType: undefined, scopeEvidence })
+    expect(authorize).toHaveBeenCalledExactlyOnceWith({ workspaceId: 'workspace', assistantId: 'assistant', userId: 'actor', channelType, channelId: f.params.channelId, channelIntegrationId: 'integration', recipientType: undefined, scopeEvidence,
+      ...((channelType === 'slack' || channelType === 'feishu') && { sessionChannelId: f.params.channelId + ':thread:native-root' }) })
     expect(findOrCreateSession).not.toHaveBeenCalled()
     expect(addSessionMessage).not.toHaveBeenCalled()
     expect(f.store.create).not.toHaveBeenCalled()
@@ -115,7 +132,7 @@ describe('scoped workflow question authorization compatibility', () => {
   it('uses the authorized WhatsApp JID/integration for question binding, transcript and send', async () => {
     const f = fixture('whatsapp', true)
     const authorize = vi.fn<AuthorizeDeliveryAudience>(async () => {
-      expect(query).toHaveBeenCalledWith(expect.stringContaining('user_id = $2'), ['assistant', 'actor'])
+      expect(query).toHaveBeenCalledWith(expect.stringMatching(/user_id\s*=\s*\$2/), ['assistant', 'actor', 'whatsapp'])
       expect(findOrCreateSession).not.toHaveBeenCalled()
       expect(addSessionMessage).not.toHaveBeenCalled()
       expect(f.store.create).not.toHaveBeenCalled()

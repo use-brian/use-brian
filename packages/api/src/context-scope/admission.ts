@@ -15,7 +15,8 @@ import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import type { DocPageRead } from '@use-brian/core/doc/tools.js'
 import type { Session } from '../db/sessions.js'
 import { admitModelSourceEvidence } from '../application-platform/model-source-authority.js'
-import { DeliveryAudienceUnverifiedError } from './delivery-authority.js'
+import { AuthorityChangedError } from './authority-lease.js'
+import { DeliveryAudienceUnverifiedError, sharedProjectRecipientGrant } from './delivery-authority.js'
 import { getApplicationExecutionBinding } from '../application-platform/execution-context.js'
 import { classifySession, policyFor } from '../session-kind.js'
 import { roomAudienceCeiling } from '../routes/_room-binding.js'
@@ -36,9 +37,11 @@ export type TurnDeliveryAdmission={
  readonly checkRecordPublicationFloor:(context:ToolContext)=>boolean
  dispose():void
 }
-const deliveryBindings=new WeakMap<TurnDeliveryAdmission,(context:ToolContext)=>boolean>()
-export function ownsTurnDeliveryAdmission(admission:TurnDeliveryAdmission,context:ToolContext):boolean{
- return deliveryBindings.get(admission)?.(context)??false
+const deliveryBindings = new WeakMap<TurnDeliveryAdmission, (context: ToolContext) => void>()
+export function assertTurnDeliveryAdmissionCurrent(admission: TurnDeliveryAdmission, context: ToolContext): void {
+  const assertCurrent = deliveryBindings.get(admission)
+  if (!assertCurrent) throw new AuthorityChangedError()
+  assertCurrent(context)
 }
 
 /** One current sink admission bound to the original execution and destination.
@@ -81,21 +84,34 @@ export function createTurnDeliveryAdmission(
   // Department grants identify the executing human, not an anonymous audience.
   // The recipient keeps the already intersected room labels; SQL retains the
   // original actor grant when it intersects that room with the execution.
-  if (shared) delete recipient.departmentRead
+  if (shared) {
+    const projectGrant = sharedProjectRecipientGrant(ceiling, session)
+    if (projectGrant) recipient.departmentRead = projectGrant
+    else delete recipient.departmentRead
+  }
   const authority = execution.security.authority
   const pageRecipient = page ? roomAudienceCeiling(ceiling.workspaceId, session) : undefined
   const destination = { workspaceId: execution.security.access.workspaceId, assistantId: execution.assistant.id,
     userId: actor, channelType: session.channelType, channelId: session.channelId, sessionId: session.id,
     recipientType: policyFor(session).deliveryCeiling.recipientType }
-  let invalid = false, closed = false
+  let failure: { error: unknown } | undefined
+  let closed = false
   const refuse = (): never => { throw new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable') }
+  const assertNoFailure = () => { if (failure) throw failure.error }
+  const rememberFailure = (error: unknown): never => {
+    failure ??= { error }
+    throw error
+  }
+  const isOpen = () => !closed && !execution.lifecycle.abortSignal.aborted
+  const isBound = (context: ToolContext) => isOpen() && context.executionContext === execution
+    && context.authority === authority && execution.security.authority === authority
+    && context.scopeAccumulator === accumulator && execution.security.ceiling === ceiling
+    && JSON.stringify(ceiling) === ceilingFootprint && execution.lifecycle.sessionId === destination.sessionId
+    && execution.lifecycle.channelId === destination.channelId && execution.lifecycle.channelType === destination.channelType
+    && !context.abortSignal?.aborted
   const assertIdentity = (context: ToolContext) => {
-    if (closed || invalid || context.executionContext !== execution || context.authority !== authority
-      || execution.security.authority !== authority || context.scopeAccumulator !== accumulator
-      || execution.security.ceiling !== ceiling || JSON.stringify(ceiling) !== ceilingFootprint
-      || execution.lifecycle.sessionId !== destination.sessionId || execution.lifecycle.channelId !== destination.channelId
-      || execution.lifecycle.channelType !== destination.channelType
-      || context.abortSignal?.aborted || execution.lifecycle.abortSignal.aborted) refuse()
+    if (!isBound(context)) refuse()
+    assertNoFailure()
   }
   const checkEvidence = (evidence: ScopeEvidence): Promise<ScopeEvidence> => page && pageRecipient
     ? tryAdmitNativePageTurnDelivery(execution, evidence, pageRecipient, 'frame').then(result => result ?? page(evidence))
@@ -103,7 +119,10 @@ export function createTurnDeliveryAdmission(
         { directHumanSource: !shared, turnDestinationSessionId: destination.sessionId })
   const admitBuffered = createOriginalReplyAdmission({
     accumulator, admitEvidence: checkEvidence,
-    assertBound: () => { if (closed || invalid || execution.lifecycle.abortSignal.aborted) refuse() },
+    assertBound: () => {
+      if (!isOpen()) refuse()
+      assertNoFailure()
+    },
   })
   const superseded = (footprint: string, admitted?: ScopeEvidence) => {
     if (JSON.stringify(accumulator.evidence) === footprint) return false
@@ -130,8 +149,7 @@ export function createTurnDeliveryAdmission(
         }
         return refuse()
       } catch (error) {
-        invalid = true
-        throw error
+        return rememberFailure(error)
       }
     }, async authorizePageModelInput(context: ToolContext) {
       try {
@@ -147,8 +165,7 @@ export function createTurnDeliveryAdmission(
         }
         return refuse()
       } catch (error) {
-        invalid = true
-        throw error
+        return rememberFailure(error)
       }
     } } : {}),
     checkRecordPublicationFloor(context: ToolContext) {
@@ -162,9 +179,8 @@ export function createTurnDeliveryAdmission(
         assertScopeEvidenceFitsCeiling(evidence, recipient, 'audience')
         return true
       } catch (error) {
-        invalid = true
-        throw error instanceof DeliveryAudienceUnverifiedError ? error
-          : Object.assign(new DeliveryAudienceUnverifiedError(undefined,'source_unverifiable',error),{cause:error})
+        return rememberFailure(error instanceof DeliveryAudienceUnverifiedError ? error
+          : Object.assign(new DeliveryAudienceUnverifiedError(undefined,'source_unverifiable',error),{cause:error}))
       }
     },
     async authorizeBufferedDelivery(context: ToolContext) {
@@ -173,8 +189,7 @@ export function createTurnDeliveryAdmission(
         await admitBuffered()
         assertIdentity(context)
       } catch (error) {
-        invalid = true
-        throw error
+        return rememberFailure(error)
       }
     },
     async authorizeDelivery(context: ToolContext) {
@@ -190,12 +205,15 @@ export function createTurnDeliveryAdmission(
         }
         refuse()
       } catch (error) {
-        invalid = true
-        throw error
+        return rememberFailure(error)
       }
     },
   })
-  deliveryBindings.set(admission,context=>{try{assertIdentity(context);return true}catch{return false}})
+  deliveryBindings.set(admission, context => {
+    if (!isBound(context)) throw new AuthorityChangedError()
+    // A timed presentation batch can have failed while the producer was waiting.
+    assertNoFailure()
+  })
   if(execution.lifecycle.abortSignal.aborted)dispose()
   else execution.lifecycle.abortSignal.addEventListener('abort',dispose,{once:true})
   return admission

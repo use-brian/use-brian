@@ -11,11 +11,12 @@
  */
 import { createAgentmailTools, type AgentmailToolApi } from '@use-brian/core/tools/base/agentmail.js'
 import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
-import { readToolPolicies } from '@use-brian/agent-runtime/mcp/policy.js'
+import { readToolPolicies, type ToolPolicy } from '@use-brian/agent-runtime/mcp/policy.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import type { EmailInboxProvider } from '../../agentmail/provider.js'
 import { renderEmailBody } from '@use-brian/channels'
 import type { ConnectorActionAudit, ConnectorActionPreflight } from '../../connector-action-port.js'
+import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
 import { enforceLiveToolPolicy } from '../activation.js'
 import type { ProviderModule, ProviderActivationContext } from './types.js'
 import { describeFactoryTools, inertPort, memoDescribe } from './describe.js'
@@ -30,11 +31,17 @@ import { runLanes } from './lanes.js'
 // (OFFICIAL_CONNECTOR_TOOLS), the selected inbox’s tool policy, then advisory
 // connector_actions classification + audit.
 
+type PreparedInbox = {
+  address: string
+  governanceId: string
+  instanceId: string
+  policies: ReadonlyMap<string, ToolPolicy>
+  isCurrent(): Promise<boolean>
+}
+
 async function collectAgentmailTools(params: {
   provider: EmailInboxProvider
-  /** Handled inboxes, oldest first — the first is the default sender. */
-  inboxes: Array<{ address: string; governanceId: string; instanceId: string }>
-  currentInboxIds: () => Promise<string[]>
+  inboxes: PreparedInbox[]
   settingsStore: McpSettingsStore
   userId: string
   workspaceId: string
@@ -91,29 +98,22 @@ async function collectAgentmailTools(params: {
     }
   }
 
-  const byAddress = new Map(inboxes.map(inbox => [inbox.address.toLowerCase(), inbox]))
-  const assertInboxCurrent = async (address: string) => {
-    const inbox = byAddress.get(address.toLowerCase())
-    if (!inbox || !(await params.currentInboxIds()).includes(inbox.instanceId)) {
-      throw new Error('The assistant no longer handles this inbox.')
-    }
+  const inboxAtAddress = (address: string) => inboxes.find(inbox => inbox.address === address.trim().toLowerCase())
+  const selectedInbox = (input: unknown) => {
+    const from = typeof input === 'object' && input && 'fromInbox' in input ? input.fromInbox : undefined
+    return typeof from === 'string' && from ? inboxAtAddress(from) : inboxes[0]
   }
   const deliveryContext = (address: string) => ({
     userId, workspaceId: params.workspaceId,
-    connectorInstanceId: byAddress.get(address.toLowerCase())?.instanceId,
+    connectorInstanceId: inboxAtAddress(address)?.instanceId,
   })
 
   const api: AgentmailToolApi = {
     async listInboxes() {
-      const current = new Set(await params.currentInboxIds())
-      // The default is pinned when the family activates. A reassignment
-      // cannot silently use another sender for the same invocation.
-      if (!current.has(inboxes[0]!.instanceId)) throw new Error('The assistant inbox assignment changed.')
-      return inboxes.flatMap((inbox, i) => current.has(inbox.instanceId)
-        ? [{ address: inbox.address, isDefault: i === 0 }] : [])
+      // The original default and allowed addresses stay fixed for this turn.
+      return inboxes.map((inbox, i) => ({ address: inbox.address, isDefault: i === 0 }))
     },
     async send(p) {
-      await assertInboxCurrent(p.inboxAddress)
       const auditPayload = {
         from: p.inboxAddress,
         to: p.to,
@@ -146,7 +146,6 @@ async function collectAgentmailTools(params: {
       )
     },
     async searchThreads(p) {
-      await assertInboxCurrent(p.inboxAddress)
       const result = await provider.listThreads(p.inboxAddress, {
         limit: p.limit,
         senders: p.senders,
@@ -165,7 +164,6 @@ async function collectAgentmailTools(params: {
       }))
     },
     async createDraft(p) {
-      await assertInboxCurrent(p.inboxAddress)
       const auditPayload = {
         from: p.inboxAddress,
         to: p.to,
@@ -203,14 +201,23 @@ async function collectAgentmailTools(params: {
   }
 
   for (const tool of createAgentmailTools(api)) {
+    const run = tool.execute
+    tool.execute = async (input, context) => {
+      const inbox = selectedInbox(input)
+      if (!inbox || !await inbox.isCurrent()) return { data: 'This assistant inbox is unavailable.', isError: true }
+      try {
+        return await run(input, context)
+      } finally {
+        if (!await inbox.isCurrent().catch(() => false)) throw new AuthorityChangedError(!tool.isReadOnly)
+      }
+    }
     enforceLiveToolPolicy(tool, async input => {
-      // The factory resolves omitted senders to the pinned oldest inbox. An unknown sender cannot execute.
-      const from = typeof input === 'object' && input && 'fromInbox' in input ? input.fromInbox : undefined
-      const inbox = typeof from === 'string' && from ? byAddress.get(from.trim().toLowerCase()) : inboxes[0]
-      if (!inbox) return 'block'
+      const inbox = selectedInbox(input)
+      const prepared = inbox?.policies.get(tool.name)
+      if (!inbox || !prepared || prepared === 'block') return 'block'
       const [setting] = await readToolPolicies(settingsStore, { assistantId, userId, serverName: inbox.governanceId,
         assistantFallbackServerName: 'agentmail' }, [{ name: tool.name, defaultPolicy: tool.requiresConfirmation ? 'ask' : 'allow' }])
-      return setting!.effectivePolicy
+      return setting!.effectivePolicy === 'allow' ? prepared : setting!.effectivePolicy
     })
     tools.set(tool.name, tool)
   }
@@ -223,8 +230,7 @@ async function collectAgentmailTools(params: {
 export type AgentmailLane = {
   workspaceId: string
   provider: EmailInboxProvider
-  inboxes: Array<{ address: string; governanceId: string; instanceId: string }>
-  currentInboxIds: () => Promise<string[]>
+  inboxes: PreparedInbox[]
   settingsStore: McpSettingsStore
   userId: string
   supersedes?: readonly string[]
@@ -236,7 +242,6 @@ export async function activateAgentmailLane(ctx: ProviderActivationContext, lane
     workspaceId: lane.workspaceId,
     provider: lane.provider,
     inboxes: lane.inboxes,
-    currentInboxIds: lane.currentInboxIds,
     settingsStore: lane.settingsStore,
     userId: lane.userId,
     assistantId: ctx.assistantId,

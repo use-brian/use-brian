@@ -27,7 +27,8 @@ import type { GDriveFilesStore } from '@use-brian/core/tools/base/gdrive-files.j
 import type { FilesApi } from '@use-brian/core/workspace-files/api.js'
 import type { EngineHooks } from '@use-brian/agent-runtime/engine/hooks.js'
 import type { McpSettingsStore } from '@use-brian/agent-runtime/mcp/types.js'
-import type { TurnScope } from '@use-brian/agent-runtime/security/context-scope.js'
+import type { ContextScopeAccumulator, TurnScope } from '@use-brian/agent-runtime/security/context-scope.js'
+import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { buildSourceServiceWorkflowTools } from './source-service.js'
 import { surfaceProfile } from '../mcp/catalog.js'
@@ -99,6 +100,8 @@ export async function buildWorkflowToolRegistry(
     userTimezone?: string
     workspaceConsent?: WorkspaceMcpConsent
     turnScope?: TurnScope
+    executionContext?: ExecutionContext
+    scopeAccumulator?: ContextScopeAccumulator
   },
 ): Promise<Map<string, Tool> & { discoveryWarnings?: readonly string[] }> {
   if(scope.turnScope){const service=await buildSourceServiceWorkflowTools(scope.turnScope);if(service)return service}
@@ -142,6 +145,8 @@ export async function buildWorkflowToolRegistry(
     profile: surfaceProfile('workflow', scope.workspaceConsent ? { restrictSearchToToolNames: scope.workspaceConsent.operationNames } : {}),
     assistant: { id: scope.assistantId, workspaceId: scope.workspaceId },
     connectorUserId: scope.userId,
+    executionContext: scope.executionContext,
+    scopeAccumulator: scope.scopeAccumulator,
     contextScope: scope.turnScope,
     bindingMaximum: scope.workspaceConsent?.connectorBindings,
     stores: {

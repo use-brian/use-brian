@@ -14,7 +14,7 @@ import type { Session } from '../../db/sessions.js'
 import type { AuthorizeDeliveryAudience } from '../delivery-authority.js'
 import { createAttendedDeliveryAudienceAuthorizer, admitAttendedAudienceEvidence } from '../attended-audience.js'
 import { getApplicationExecutionBinding } from '../../application-platform/execution-context.js'
-import { createTurnDeliveryAdmission, ownsTurnDeliveryAdmission } from '../admission.js'
+import { createTurnDeliveryAdmission } from '../admission.js'
 
 vi.mock('../attended-audience.js', () => ({
   createAttendedDeliveryAudienceAuthorizer: vi.fn(),

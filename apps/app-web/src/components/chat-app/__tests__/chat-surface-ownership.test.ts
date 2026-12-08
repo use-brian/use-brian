@@ -65,6 +65,57 @@ function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
+describe("[COMP:app-web/chat-surface] room picker write refusal", () => {
+  function picker() {
+    const scope = {
+      activeSessionId: "room", rosterIdentity: "room", currentRosterIdentity: { current: "room" },
+      pickEpoch: { current: 0 }, workspaceId: "work", panePolicy: { post: true },
+      sessionAssistantRef: { current: new Map() }, setPickingFor: vi.fn(), setRejectedPickFor: vi.fn(),
+      setError: vi.fn(), refreshChatRoster: vi.fn(), rebindWorkspaceSessionAssistant: vi.fn(),
+      patchSharedChatSessions: vi.fn(), dispatchChatSessionsRefresh: vi.fn(), refreshSessionBinding: vi.fn(),
+      t: { roomAssistantChangeFailed: "write failed", draftAssistantChanged: "update recipient" },
+    };
+    const pick = evaluate<(id: string) => Promise<void>>(callback("pickAssistant"), scope);
+    return { ...scope, pick };
+  }
+
+  it.each([
+    { refreshed: [], message: "update recipient" },
+    { refreshed: [{ id: "voice" }], message: "write failed" },
+    { refreshed: undefined, message: "write failed" },
+  ])("explains a failed write using only the confirmed roster ($message)", async ({ refreshed, message }) => {
+    const host = picker();
+    host.refreshChatRoster.mockResolvedValueOnce([{ id: "voice" }]).mockResolvedValueOnce(refreshed);
+    host.rebindWorkspaceSessionAssistant.mockRejectedValue(new Error("refused"));
+    await host.pick("voice");
+    expect(host.rebindWorkspaceSessionAssistant).toHaveBeenCalledWith("room", "voice");
+    expect(host.refreshChatRoster).toHaveBeenCalledTimes(2);
+    expect(host.setError).toHaveBeenLastCalledWith(message);
+    expect(host.sessionAssistantRef.current.get("room")).toBeNull();
+  });
+
+  it.each(["navigate", "reselect"])("drops a late rejection refresh after %s", async (action) => {
+    const host = picker();
+    const checking = deferred<void>();
+    const oldRoster = deferred<{ id: string }[]>();
+    host.refreshChatRoster.mockResolvedValueOnce([{ id: "voice" }])
+      .mockImplementationOnce(() => { checking.resolve(); return oldRoster.promise; })
+      .mockResolvedValueOnce([{ id: "other" }]);
+    host.rebindWorkspaceSessionAssistant.mockRejectedValueOnce(new Error("refused")).mockResolvedValueOnce(undefined);
+    const old = host.pick("voice");
+    await checking.promise;
+    if (action === "navigate") host.currentRosterIdentity.current = "another room";
+    else await host.pick("other");
+    host.setError.mockClear();
+    host.setPickingFor.mockClear();
+    oldRoster.resolve([]);
+    await old;
+    expect(host.setError).not.toHaveBeenCalled();
+    expect(host.setPickingFor).not.toHaveBeenCalled();
+    if (action === "reselect") expect(host.sessionAssistantRef.current.get("room")).toBe("other");
+  });
+});
+
 function base() {
   const sessionIdRef = { current: "A" as string | null };
   const sessionEpochRef = { current: 1 };
@@ -81,6 +132,38 @@ function base() {
   };
 }
 afterEach(() => vi.useRealTimers());
+
+describe("[COMP:app-web/chat-surface] reply attribution", () => {
+  const bound = { id: "bound", name: "Project assistant", iconSeed: 21 };
+  const answering = { id: "answering", name: "Research assistant", iconSeed: 42 };
+  const cases = [
+    { label: "an answerer from the session roster", roster: [bound, answering], general: [], name: answering.name, icon: answering.id },
+    { label: "session adoption while the roster loads", roster: undefined, general: [answering], name: answering.name, icon: answering.id },
+    { label: "a confirmed session roster without the answerer", roster: [bound], general: [answering], name: "Assistant", icon: null },
+    { label: "a denied session roster", roster: undefined, general: [answering], denied: true, name: "Assistant", icon: null },
+    { label: "an externally published reply", roster: [bound, answering], general: [answering], publisher: "External author", name: "External author", icon: null },
+  ];
+
+  it.each(cases)("renders $label", ({ roster, general, denied, publisher, name, icon }) => {
+    const scope = {
+      React, activeAssistant: bound, activeSessionId: "session", assistants: roster ?? [], generalAssistants: general,
+      mentionRoster: roster ? { assistants: roster } : undefined,
+      sessionRoster: { error: denied ? Object.assign(new Error("denied"), { status: 403 }) : undefined },
+      publishedAssistantLabel: "Assistant",
+      AssistantAvatar: ({ id, iconSeed }: { id: string; iconSeed: number }) =>
+        React.createElement("span", { "data-avatar": id, "data-seed": iconSeed }),
+      Sparkles: () => React.createElement("span", { "data-neutral-avatar": true }),
+    };
+    const replyAuthorFor = evaluate(declaration("replyAuthorFor").initializer!.getText(tree), scope);
+    const presentation = { ...scope, replyAuthorFor };
+    const nameFor = evaluate(declaration("assistantNameFor").initializer!.getText(tree), presentation);
+    const avatarFor = evaluate(declaration("avatarFor").initializer!.getText(tree), presentation);
+    const html = renderToString(avatarFor(answering.id, publisher));
+    expect(nameFor(answering.id, publisher)).toBe(name);
+    if (icon) expect(html).toContain(`data-avatar="${icon}" data-seed="${answering.iconSeed}"`);
+    else expect(html).toContain("data-neutral-avatar");
+  });
+});
 
 /** A page-profile conversation over fake transports, as the registry builds it. */
 function pageConversation(opts: { sessionId?: string | null; room?: boolean; onFrame?: (frame: ClassifiedTurnFrame) => void } = {}) {
@@ -451,7 +534,7 @@ function frameObserver(overrides: Record<string, unknown> = {}) {
     controllerRef: { current: { getSnapshot: () => ({ turnId: TURN_A }) } },
     followSeenRef: { current: { running: false, completed: false } }, resetRemoteLog: vi.fn(), markRoomSeen: vi.fn(),
     remoteLogRef: { current: EMPTY_LOG as EventLog }, remoteSeq: 0, mintRemoteId: () => `rev-${scope.remoteSeq++}`, setRemoteEvents: vi.fn(),
-    remoteToolIdsRef: { current: new Set() }, remoteNarratedRef: { current: new Set() }, patchSharedChatSessions: vi.fn(),
+    remoteToolIdsRef: { current: new Set() }, remoteNarratedRef: { current: new Set() }, patchSharedChatSessions: vi.fn(), refreshSessionBinding: vi.fn(),
     reloadShared: vi.fn(), panePolicy: { post: false }, refreshPendingInput: vi.fn(),
     window: { dispatchEvent: vi.fn() }, CustomEvent: class { constructor(public type: string, public init: unknown) {} },
     ...overrides,
@@ -636,6 +719,10 @@ describe("[COMP:app-web/chat-sessions-cache] stream completion ownership", () =>
     frame("follow", "assistant_changed", { assistantId: "assistant-2" });
     expect(scope.sessionAssistantRef.current.get("A")).toBe("assistant-2");
     expect(scope.patchSharedChatSessions).toHaveBeenCalledOnce();
+    frame("follow", "assistant_changed", { assistantId: null });
+    expect(scope.sessionAssistantRef.current.has("A")).toBe(true);
+    expect(scope.sessionAssistantRef.current.get("A")).toBeNull();
+    expect(scope.refreshSessionBinding).toHaveBeenCalledTimes(2);
   });
 
   it("A to B to A mid-turn: the turn keeps running in its own conversation and is shown again on return", async () => {
@@ -752,7 +839,7 @@ function hydrationScope(overrides: Record<string, unknown> = {}) {
     setStartingShared: vi.fn(), resetEventLog: vi.fn(), resetRemoteLog: vi.fn(),
     controllerRef: { current: leaving as { getSessionId: () => string; getSnapshot: () => { transcript: { messages: unknown[] } }; stop: unknown; dispose: unknown } },
     chat: { state: { sessionId: "A", messages: [] as unknown[] }, loadMessages: vi.fn() },
-    att: { clear: vi.fn() }, setError: vi.fn(), setReplyTo: vi.fn(), setSelectionQuote: vi.fn(),
+    att: { clear: vi.fn() }, setError: vi.fn(), setReplyTo: vi.fn(), setSelectionQuote: vi.fn(), setAskedAssistantId: vi.fn(),
     freshChannelIdRef: { current: null }, setFreshPaneKey: vi.fn(), setPickedAssistantId: vi.fn(), handoffAssistantRef: { current: null },
     readCachedTranscript: vi.fn().mockReturnValue(undefined), writeTranscriptCache: vi.fn(),
     loadTranscript: vi.fn(() => new Promise(() => {})),

@@ -1,3 +1,5 @@
+import { SurfaceCacheEvictionError } from "@/lib/surface-cache";
+import { readAssistantDirectory } from "@/lib/api/studio";
 import type { FeedLinkedInConnectionSummary } from '@use-brian/shared';
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
@@ -154,6 +156,7 @@ export type FeedProfile = FeedLinkedInConnectionSummary & {
 };
 
 type ProfilesApiResponse = {
+  purpose?: string;
   profiles?: Array<FeedLinkedInConnectionSummary & {
     canPublishMedia?: boolean;
     assistantId: string;
@@ -179,8 +182,11 @@ type ProfilesApiResponse = {
 export async function fetchFeedTeamProfiles(
   workspaceId: string,
 ): Promise<FeedProfile[]> {
-  const body = await feedCachedJson<ProfilesApiResponse>(`/api/distribution/team/${workspaceId}/profiles`);
-  return (body.profiles ?? []).map((p) => ({
+  const body = await feedCachedJson<ProfilesApiResponse>(`/api/distribution/team/${workspaceId}/profiles`, { requireNetwork: true, persist: false });
+  if (body?.purpose !== "member-assistant-profiles" || !Array.isArray(body.profiles)) {
+    throw new SurfaceCacheEvictionError(new Error("Feed profiles unavailable"));
+  }
+  return body.profiles.map((p) => ({
     destinationId: p.destinationId, authorKind: p.authorKind, authorUrn: p.authorUrn, connectionStatus: p.connectionStatus, canPublishAs: p.canPublishAs, capabilities: p.capabilities, canPublishMedia: p.canPublishMedia,
     assistantId: p.assistantId,
     platform: p.platform,
@@ -196,18 +202,12 @@ export async function fetchFeedTeamProfiles(
 }
 
 /** Distribution assistants are open planning identities, connected or not. */
-export async function fetchFeedDistributionAssistants(
-  workspaceId: string,
-): Promise<Array<{ id: string; name: string }>> {
+export async function fetchFeedAssistantDirectory(workspaceId: string) {
   const body = await feedCachedJson<{
+    purpose?: string;
     assistants?: Array<{ id: string; name: string; kind?: string; appType?: string }>;
-  }>(`/api/assistants?workspaceId=${encodeURIComponent(workspaceId)}`);
-  if (!Array.isArray(body?.assistants)) throw new Error("Invalid Feed assistant list");
-  return body.assistants
-    .filter((assistant) =>
-      assistant.kind === "app" && assistant.appType === "distribution"
-    )
-    .map((assistant) => ({ id: assistant.id, name: assistant.name }));
+  }>(`/api/assistants?workspaceId=${encodeURIComponent(workspaceId)}`, { requireNetwork: true, persist: false });
+  return readAssistantDirectory(body);
 }
 
 /**

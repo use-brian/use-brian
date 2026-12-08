@@ -52,7 +52,7 @@ const workspaceSkillStore = {
   listForWorkspace: vi.fn(),
   confirmSkill: vi.fn(),
   create: vi.fn(),
-  getByIdSystem: vi.fn(),
+  getByIdForMember: vi.fn(),
   update: vi.fn(),
   delete: vi.fn(),
   publish: vi.fn(),
@@ -339,7 +339,7 @@ describe('[COMP:api/skills-route] POST /:id/confirm', () => {
 
   it('confirms the skill with the acting user + workspace + row id', async () => {
     workspaceStore.getRole.mockResolvedValueOnce('member')
-    workspaceSkillStore.confirmSkill.mockResolvedValueOnce(undefined)
+    workspaceSkillStore.confirmSkill.mockResolvedValueOnce(true)
     const res = await request(wsApp()).post('/api/skills/row-1/confirm').send({ workspaceId: 'w-1' })
     expect(res.status).toBe(200)
     expect(res.body).toEqual({ ok: true })
@@ -471,10 +471,10 @@ describe('[COMP:api/skills-route] PATCH /:id — D2 trust + sensitivity', () => 
 // store pinned resolvePrimaryWorkspace() (personal first), so the UPDATE/DELETE
 // matched zero rows → 404 "Skill not found" and Delete silently no-op'd. When
 // the workspace stores are injected the mutation routes must derive the
-// workspace from the skill ROW (getByIdSystem) + gate on membership.
+// workspace from the skill ROW (getByIdForMember) + gate on membership.
 describe('[COMP:api/skills-route] PATCH / DELETE — workspace derived from the skill row', () => {
   it('PATCH updates in the SKILL workspace, not the caller primary workspace', async () => {
-    workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(
+    workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(
       wsSkill({ rowId: 'row-1', workspaceId: 'w-team' }),
     )
     workspaceStore.getRole.mockResolvedValueOnce('admin')
@@ -497,11 +497,11 @@ describe('[COMP:api/skills-route] PATCH / DELETE — workspace derived from the 
   })
 
   it('PATCH 404s on a missing row and on a non-member (never touches update)', async () => {
-    workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(null)
+    workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(null)
     const gone = await request(wsApp()).patch('/api/skills/ghost').send({ name: 'X' })
     expect(gone.status).toBe(404)
 
-    workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill({ workspaceId: 'w-team' }))
+    workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill({ workspaceId: 'w-team' }))
     workspaceStore.getRole.mockResolvedValueOnce(null)
     const notMember = await request(wsApp()).patch('/api/skills/row-1').send({ name: 'X' })
     expect(notMember.status).toBe(404)
@@ -510,7 +510,7 @@ describe('[COMP:api/skills-route] PATCH / DELETE — workspace derived from the 
   })
 
   it('DELETE hard-deletes in the SKILL workspace (was a silent no-op before)', async () => {
-    workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(
+    workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(
       wsSkill({ rowId: 'row-1', workspaceId: 'w-team' }),
     )
     workspaceStore.getRole.mockResolvedValueOnce('admin')
@@ -532,16 +532,16 @@ describe('[COMP:api/skills-route] GET/PUT /:id/access', () => {
   })
 
   it('returns 404 for a missing skill or a non-member', async () => {
-    workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(null)
+    workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(null)
     expect((await request(fullApp()).get('/api/skills/row-x/access')).status).toBe(404)
 
-    workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill())
+    workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill())
     workspaceStore.getRole.mockResolvedValueOnce(null)
     expect((await request(fullApp()).get('/api/skills/row-1/access')).status).toBe(404)
   })
 
   it('GET merges workspace assistants with the enablement rows', async () => {
-    workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill())
+    workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill())
     workspaceStore.getRole.mockResolvedValueOnce('member')
     listWorkspaceAssistants.mockResolvedValueOnce([
       { id: 'a-1', name: 'Gm' },
@@ -559,7 +559,7 @@ describe('[COMP:api/skills-route] GET/PUT /:id/access', () => {
   })
 
   it('PUT applies the desired set: enables missing, disables removed, ignores foreign ids', async () => {
-    workspaceSkillStore.getByIdSystem.mockResolvedValueOnce(wsSkill())
+    workspaceSkillStore.getByIdForMember.mockResolvedValueOnce(wsSkill())
     workspaceStore.getRole.mockResolvedValueOnce('member')
     listWorkspaceAssistants.mockResolvedValueOnce([
       { id: 'a-1', name: 'Gm' },
@@ -597,10 +597,12 @@ describe('[COMP:api/skills-route] GET/PUT /:id/access', () => {
 describe('[COMP:api/skills-route] GET /workspace — library projection', () => {
   it('projects library columns + enabledAssistantIds from the bulk enablement query', async () => {
     workspaceStore.getRole.mockResolvedValueOnce('member')
+    listWorkspaceAssistants.mockResolvedValueOnce([{ id: 'a-1' }, { id: 'a-2' }])
     const last = new Date('2026-06-09T10:00:00.000Z')
     workspaceSkillStore.listForWorkspace.mockResolvedValueOnce([
       wsSkill({
         rowId: 'row-1',
+        originatingAssistantId: 'restricted',
         lastInvokedAt: last,
         invocations: 7,
         succeeded: 6,
@@ -612,6 +614,7 @@ describe('[COMP:api/skills-route] GET /workspace — library projection', () => 
     enablementStore.listForSkillIds.mockResolvedValueOnce([
       { workspaceSkillId: 'row-1', assistantId: 'a-1' },
       { workspaceSkillId: 'row-1', assistantId: 'a-2' },
+      { workspaceSkillId: 'row-1', assistantId: 'restricted' },
     ])
     const res = await request(fullApp()).get('/api/skills/workspace?workspaceId=w-1')
     expect(res.status).toBe(200)
@@ -619,6 +622,7 @@ describe('[COMP:api/skills-route] GET /workspace — library projection', () => 
     expect(res.body.skills[0]).toMatchObject({
       rowId: 'row-1',
       enabledAssistantIds: ['a-1', 'a-2'],
+      originatingAssistantId: null,
       lastInvokedAt: last.toISOString(),
       invocations: 7,
       succeeded: 6,

@@ -13,7 +13,7 @@ export async function assertExternalDestination(client:PoolClient,source:Externa
     FROM sessions s JOIN assistants a ON a.id=s.assistant_id AND a.workspace_id=s.workspace_id
     WHERE s.id=$1 AND s.workspace_id=$2 AND s.assistant_id=$3 AND ${destinationConversationSql}
     ${userId ? `AND EXISTS(SELECT 1 FROM workspace_members wm WHERE wm.workspace_id=s.workspace_id AND wm.user_id=$4)
-      AND public.assistant_placement_visible($4,a.id) AND ${destinationReadSql}`:''} FOR SHARE OF s,a`,
+      AND public.assistant_visible_to_member($4,a.id) AND ${destinationReadSql}`:''} FOR SHARE OF s,a`,
     userId ? [source.destinationSessionId,source.workspaceId,source.assistantId,userId] : [source.destinationSessionId,source.workspaceId,source.assistantId])
   const row=rows.rows[0]
   if (!row || row.channelType!==source.channelType) throw deny()

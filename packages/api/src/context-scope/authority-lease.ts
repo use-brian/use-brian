@@ -6,12 +6,13 @@ import {
   intersectAccessCeilings,
   type AccessCeiling,
 } from '@use-brian/agent-runtime/security/access-ceiling.js'
-import { AuthoritySourceSchema } from '@use-brian/agent-runtime/security/authority-source.js'
+import { AuthoritySourceSchema, ConversationDestinationSourceSchema, type ConversationDestinationSource } from '@use-brian/agent-runtime/security/authority-source.js'
 import type { ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { CurrentAuthorityBoundary } from '@use-brian/agent-runtime/tools/types.js'
 import type { Session } from '../db/sessions.js'
 import { operationCeilingsFromMembership } from '../db/workspace-store.js'
 import { query } from '../db/client.js'
+import { readWorkspaceConversationDestination } from '../db/conversation-visibility.js'
 import type { PolicyEpoch } from './policy-epoch.js'
 import { readSessionAuthorityFacts,decodeSessionAuthorityFacts,type SessionAuthorityFactsInput } from './session-authority-facts.js'
 import { resolveLiveAccessCeilingSystem, type ResolveTurnScopeDeps } from './resolve-turn-scope.js'
@@ -197,6 +198,10 @@ export function createSessionAuthorityLease(input: {
   credentialCurrent?: () => Promise<boolean>
   /** Re-resolve a recipient/surface ceiling at every authority boundary. */
   maximumAccessCurrent?: () => Promise<AccessCeiling | null>
+  /** Verify the record originally bound to this execution. */
+  destinationCurrent?: () => Promise<boolean>
+  /** Durable native record proof. Arbitrary destination callbacks cannot be restored. */
+  recordDestination?: ConversationDestinationSource
   /** Construction-pinned native/application field and configuration metadata. */
   policy?: PolicyEpoch
 }): AuthorityLease {
@@ -217,12 +222,24 @@ export function createSessionAuthorityLease(input: {
     contextLockedAt: input.session.contextLockedAt?.toISOString() ?? null,
     workspaceId: input.starting.workspaceId,
   }
+  const recordDestination = input.recordDestination ? ConversationDestinationSourceSchema.parse(input.recordDestination) : undefined
+  if (recordDestination && !sessionAuthorityDestinationMatches(sessionBinding, recordDestination)) throw new AuthorityChangedError()
+  const verifyRecordDestination = async () => {
+    if (!recordDestination) return true
+    const current = await readWorkspaceConversationDestination({ session: { id: expected.id, ...recordDestination },
+      workspaceId: expected.workspaceId, assistantId: expected.executingAssistantId, userId: expected.authorityUserId }, recordDestination.version)
+    return !!current && current.clearance === recordDestination.scope.clearance
+      && JSON.stringify([...current.compartments].sort()) === JSON.stringify([...recordDestination.scope.compartments].sort())
+      && JSON.stringify([...current.projectIds].sort()) === JSON.stringify([...recordDestination.scope.projectIds].sort())
+  }
   const factsInput:SessionAuthorityFactsInput={sessionId:expected.id,assistantId:expected.executingAssistantId,
     workspaceId:expected.workspaceId,userId:expected.authorityUserId,credential:nativeCredential,
     includePolicy:!!input.policy,includeDepartments:input.memberMode!=='assistant'&&input.memberMode!=='external'}
   const resolveFacts=async(facts:SessionFacts)=>{
     const {session,assistant,credentialCurrent,policy}=facts
     if (!session || !assistant || !credentialCurrent || input.policy && !input.policy.matches(policy)) return null
+    if (input.destinationCurrent && !await input.destinationCurrent()) return null
+    if (recordDestination && !await verifyRecordDestination()) return null
     const currentLock = session.contextLockedAt?.toISOString() ?? null
     if (!sessionReadBindingCurrent(sessionBinding,session,expected.contextLockedAt)
       || (assistant.workspaceId ?? '') !== expected.workspaceId) return null
@@ -244,7 +261,7 @@ export function createSessionAuthorityLease(input: {
     const maximum = input.maximumAccessCurrent ? await input.maximumAccessCurrent() : current
     // Scope evaluation consumes the complete statement snapshot. Only an opaque
     // recipient callback opens an independent read interval requiring closure.
-    if (input.maximumAccessCurrent && input.policy && !await input.policy.isCurrent()) return null
+    if ((input.maximumAccessCurrent || input.destinationCurrent || recordDestination) && input.policy && !await input.policy.isCurrent()) return null
     return maximum ? intersectAccessCeilings(current, { ...maximum, userId: current.userId }) : null
   }
   const state=createAuthorityState(input.starting,async()=>{
@@ -259,12 +276,12 @@ export function createSessionAuthorityLease(input: {
   const invocation = lease.snapshotSource!()
   lease.snapshotNativeSessionCredential = () => nativeCredential ? { ...nativeCredential } : null
   lease.snapshotSource = () => {
-    if (!input.durableSessionSource || expected.contextLockedAt === null || input.credentialCurrent || input.maximumAccessCurrent
+    if (!input.durableSessionSource || expected.contextLockedAt === null || input.credentialCurrent || input.maximumAccessCurrent || input.destinationCurrent
       ||nativeCredential&&nativeCredential.userId!==expected.authorityUserId) return { ...invocation }
     const snapshot = AuthoritySourceSchema.safeParse({ version: 1, kind: 'session', invocationId: invocation.invocationId, ...expected,
       contextLockedAt: expected.contextLockedAt, memberMode: input.memberMode ?? 'enforce',
       ignoreSessionBinding: input.ignoreSessionBinding ?? false, systemRead: input.systemRead ?? false,
-      ...sourceRead,...(nativeCredential?{nativeCredential}:{}) })
+      ...sourceRead,...(nativeCredential?{nativeCredential}:{}),...(recordDestination?{recordDestination}:{}) })
     return snapshot.success ? snapshot.data : { ...invocation }
   }
   return lease

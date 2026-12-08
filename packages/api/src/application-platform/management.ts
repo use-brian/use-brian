@@ -227,7 +227,7 @@ export class ApplicationManagementService {
   private async nativeSchemaExecution(actorId: string,workspaceId: string,assistantId?: string,signal?: AbortSignal) {
     const selected = await this.transaction(actorId,workspaceId,async client => {
       const result=await client.query<{ id: string }>(`SELECT id FROM assistants WHERE workspace_id=$1
-        AND ($2::uuid IS NULL AND kind='primary' OR id=$2) AND assistant_placement_visible($3,id) ORDER BY id LIMIT 1`,
+        AND ($2::uuid IS NULL AND kind='primary' OR id=$2) AND assistant_visible_to_member($3,id) ORDER BY id LIMIT 1`,
         [workspaceId,assistantId ?? null,actorId])
       if (!result.rows[0]) throw new ApplicationPlatformError('access_unavailable','The management assistant is unavailable.')
       return result.rows[0].id
@@ -301,7 +301,7 @@ export class ApplicationManagementService {
     // Check native governance before even creating public OAuth client metadata.
     const assistantId = await this.transaction(actorId, input.workspaceId, async client => {
       const result = await client.query<{ id: string }>(`SELECT id FROM assistants WHERE workspace_id=$1
-        AND ($2::uuid IS NULL AND kind='primary' OR id=$2) AND assistant_placement_visible($3,id) ORDER BY id LIMIT 1`,
+        AND ($2::uuid IS NULL AND kind='primary' OR id=$2) AND assistant_visible_to_member($3,id) ORDER BY id LIMIT 1`,
       [input.workspaceId, input.executingAssistantId ?? null, actorId])
       if (!result.rows[0]) throw new ApplicationPlatformError('access_unavailable', 'The application assistant is unavailable.')
       return result.rows[0].id
@@ -311,7 +311,7 @@ export class ApplicationManagementService {
     return this.transaction(actorId, input.workspaceId, async client => {
       // Recheck the binding after registration's await. Public OAuth registry
       // metadata alone has no app/resource rights if this transaction refuses.
-      if (!(await client.query('SELECT id FROM assistants WHERE id=$1 AND workspace_id=$2 AND assistant_placement_visible($3,id) FOR SHARE',
+      if (!(await client.query('SELECT id FROM assistants WHERE id=$1 AND workspace_id=$2 AND assistant_visible_to_member($3,id) FOR SHARE',
         [assistantId, input.workspaceId, actorId])).rows[0]) throw new ApplicationPlatformError('access_unavailable', 'The application assistant is unavailable.')
       const result = await client.query(`INSERT INTO application_clients(workspace_id,module_key,name,client_mode,origins,redirect_uris,
         home_app_id,oauth_client_id,executing_assistant_id,created_by_user_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${clientColumns}`,

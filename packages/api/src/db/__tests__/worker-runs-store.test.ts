@@ -19,6 +19,19 @@ vi.mock('../client.js', () => ({
 import { createDbWorkerRunsStore } from '../worker-runs-store.js'
 import { query } from '../client.js'
 
+import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
+const memberAuthority = (workspaceId: string): SessionContextAuthority => ({
+  execution: {
+    identity: { kind: 'attended', principal: { kind: 'workspace_member', userId: 'viewer' } },
+    security: { access: { workspaceId, userId: 'viewer' }, ceiling: { clearance: 'internal', visibilityAssistantIds: null } },
+    surface: {}, lifecycle: { sessionId: 'current-room' },
+  }, accumulator: { note: vi.fn() },
+} as unknown as SessionContextAuthority)
+vi.mock('../session-context-revisions.js', () => ({
+  readSessionQueryFrame: async (_authority: unknown, _sources: unknown, capture: (client: unknown) => Promise<{value: unknown}>) =>
+    (await capture({ query: mockQuery })).value,
+}))
+
 const mockQuery = vi.mocked(query)
 const store = createDbWorkerRunsStore()
 
@@ -230,8 +243,6 @@ describe('[COMP:api/worker-runs-store] listRecentForWorkspace', () => {
         {
           id: '77777777-7777-7777-7777-777777777777',
           status: 'completed',
-          description: 'd1',
-          prompt: 'p1',
           sessionId: 'sess-9',
           createdAt: new Date('2026-07-07T08:00:00Z'),
           updatedAt: new Date('2026-07-07T08:05:00Z'),
@@ -239,16 +250,16 @@ describe('[COMP:api/worker-runs-store] listRecentForWorkspace', () => {
       ],
       rowCount: 1,
     } as never)
-    const rows = await store.listRecentForWorkspace('ws-1', 20)
+    const rows = await store.listRecentForWorkspace('ws-1', 20, memberAuthority('ws-1'))
     const [sql, values] = mockQuery.mock.calls[0] as [string, unknown[]]
-    expect(sql).toContain('FROM worker_runs')
-    expect(sql).toContain('WHERE workspace_id = $1')
-    expect(sql).toContain('ORDER BY created_at DESC')
-    expect(sql).toContain('LIMIT $2')
+    expect(sql).toContain('public.read_member_worker_status(s.id,$6)')
+    expect(sql).toContain('public.assistant_visible_to_member($2,a.id)')
+    expect(sql).toContain('ORDER BY w.created_at DESC')
+    expect(sql).toContain('LIMIT $6')
     // Summary read — never walks the heavy JSONB history / result body.
-    expect(sql).not.toContain('history_json')
+    expect(sql).not.toMatch(/prompt|description|history_json/)
     expect(sql).not.toContain('result')
-    expect(values).toEqual(['ws-1', 20])
+    expect(values).toEqual(['ws-1','viewer',null,null,'internal',20])
     expect(rows[0]).toMatchObject({
       id: '77777777-7777-7777-7777-777777777777',
       status: 'completed',
@@ -258,8 +269,8 @@ describe('[COMP:api/worker-runs-store] listRecentForWorkspace', () => {
 
   it('defensively clamps an over-cap limit to 50', async () => {
     mockQuery.mockResolvedValueOnce({ rows: [], rowCount: 0 } as never)
-    await store.listRecentForWorkspace('ws-1', 999)
+    await store.listRecentForWorkspace('ws-1', 999, memberAuthority('ws-1'))
     const [, values] = mockQuery.mock.calls[0] as [string, unknown[]]
-    expect(values).toEqual(['ws-1', 50])
+    expect(values).toEqual(['ws-1','viewer',null,null,'internal',50])
   })
 })

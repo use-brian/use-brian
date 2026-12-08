@@ -1,9 +1,6 @@
 /**
  * Pure decisions for a public page's social thumbnail: which marks to draw,
- * how to clip the title, and the absolute image URL crawlers should fetch.
- *
- * The image itself is square so a messaging app's square crop still shows the
- * workspace mark, the page icon, and the title together.
+ * and the absolute image URL crawlers should fetch.
  *
  * [COMP:app-web/page-social-image]
  */
@@ -11,13 +8,9 @@
 import { isImageIcon } from "@use-brian/shared/page-icon";
 import { normalizeHostHeader } from "@/lib/site-hosts";
 
-export const SOCIAL_IMAGE_SIZE = { width: 1200, height: 1200 } as const;
-const SOCIAL_IMAGE_FALLBACK_TITLE = "Shared page";
-
-const TITLE_CODEPOINTS = 64;
+export const SOCIAL_IMAGE_SIZE = { width: 256, height: 256 } as const;
 
 export type SocialCardInput = {
-  title?: string | null;
   icon?: string | null;
   workspaceIcon?: { url?: string | null; seed?: number | null } | null;
 };
@@ -25,15 +18,6 @@ export type SocialCardInput = {
 export type PageMark =
   | { kind: "emoji"; emoji: string }
   | { kind: "glyph" };
-
-/** Collapse whitespace and cap the title so the card stays two lines. */
-export function socialCardTitle(title: string | null | undefined): string {
-  const clean = (title ?? "").replace(/\s+/g, " ").trim();
-  const value = clean || SOCIAL_IMAGE_FALLBACK_TITLE;
-  const points = [...value];
-  if (points.length <= TITLE_CODEPOINTS) return value;
-  return `${points.slice(0, TITLE_CODEPOINTS - 3).join("")}...`;
-}
 
 /**
  * Emoji icons draw on the card. Image tokens stay the public-page document

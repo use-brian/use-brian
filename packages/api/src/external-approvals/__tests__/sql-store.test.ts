@@ -41,6 +41,7 @@ beforeAll(async()=>{
     CREATE TABLE channel_assistants(id uuid PRIMARY KEY,channel_id uuid,assistant_id uuid,external_surface_id text,model_alias text);
     CREATE TABLE linked_identities(id uuid PRIMARY KEY,user_id uuid,provider text,provider_id text);
     CREATE FUNCTION assistant_placement_visible(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT true';
+    CREATE FUNCTION assistant_visible_to_member(uuid,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT assistant_placement_visible($1,$2)';
     CREATE FUNCTION pg_advisory_xact_lock(bigint) RETURNS void LANGUAGE sql AS 'SELECT';
     CREATE TABLE pending_approvals(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),workspace_id uuid,kind text,approver_user_id uuid,originating_assistant_id uuid,
       tool_name text,arguments jsonb,approval_payload jsonb,delivery_channel_type text,delivery_channel_id text,expires_at timestamptz,

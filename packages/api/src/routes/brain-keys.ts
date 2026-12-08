@@ -1,3 +1,4 @@
+import { keyConsentSummary } from '../workspace-mcp/consent.js'
 import type { WorkspaceMcpProfile } from '../workspace-mcp/profile.js'
 import {notifyWorkspaceChange} from '../brain-stream/notify.js'
 import { withExternalKeyActor } from '../db/external-key-admission.js'
@@ -115,7 +116,7 @@ export function brainKeysRoutes(opts: Options): Router {
     if (!workspaceId) return
     try {
       const keys = await opts.brainKeyStore.listForWorkspace(req.userId!, workspaceId)
-      res.json({ keys })
+      res.json({ keys: keys.map(key => ({ ...key, workspaceMcpConsent: keyConsentSummary(key.workspaceMcpConsent) })) })
     } catch (err) {
       console.error('[brain-keys] list failed:', err)
       res.status(500).json({ error: 'Failed to list brain keys' })
@@ -170,7 +171,7 @@ export function brainKeysRoutes(opts: Options): Router {
       // `key` (plaintext) is returned ONLY here — never again.
       res.json({
         id: created.id,
-        workspaceMcpConsent: created.workspaceMcpConsent,
+        workspaceMcpConsent: keyConsentSummary(created.workspaceMcpConsent),
         name: created.name,
         key: created.plaintext,
         prefix: created.prefix,
@@ -215,7 +216,7 @@ export function brainKeysRoutes(opts: Options): Router {
         () => opts.brainKeyStore.rotate(req.userId!, workspaceId, keyId))
       if (!created) { res.status(404).json({ error: 'Brain key not found' }); return }
       const { plaintext, ...row } = created
-      res.json({ ...row, key: plaintext })
+      res.json({ ...row, workspaceMcpConsent: keyConsentSummary(row.workspaceMcpConsent), key: plaintext })
     } catch (err) {
       if ((err as Error).message.startsWith('external_key_')) {
         res.status(409).json({ error: 'external_key_admission_required' }); return

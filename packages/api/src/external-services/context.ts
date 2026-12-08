@@ -58,20 +58,34 @@ async function loadExternalServicePrincipal(workspaceId: string, userId: string,
 export async function loadExternalServiceAccessSystem(workspaceId: string, userId: string): Promise<ExternalServiceAccess | null> {
   return (await loadExternalServicePrincipal(workspaceId,userId))?.access ?? null
 }
-export async function authenticateExternalService(token: string, serviceId: string, { includeIdentity = false }: { includeIdentity?: boolean } = {}): Promise<ExternalServiceContext | null> {
-  if (token.length>128 || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(serviceId)) return null
+/** Bind one bearer to one request. Only the cryptographic proof is reusable;
+ * the stored hash, grant and principal are read again at each check.
+ */
+export function createExternalServiceRequestAuthenticator(token: string, serviceId: string, { includeIdentity = false }: { includeIdentity?: boolean } = {}): () => Promise<ExternalServiceContext | null> {
+  if (token.length>128 || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(serviceId)) return async () => null
   const parsed=parseOAuthBearerToken(token,'oat')
-  if (!parsed || !/^[A-Za-z0-9_-]{43}$/.test(parsed.secret)) return null
+  if (!parsed || !/^[A-Za-z0-9_-]{43}$/.test(parsed.secret)) return async () => null
   const store=createDbOAuthAuthorizationStore({audience:'service',serviceId})
-  const row=await store.getByIdSystem(parsed.id)
-  if (!row?.accessTokenHash || row.revokedAt || !row.accessTokenExpiresAt || row.accessTokenExpiresAt.getTime()<=Date.now()) return null
-  try { if (!await verifySecret(parsed.secret,row.accessTokenHash)) return null } catch { return null }
-  const principal=await loadExternalServicePrincipal(row.workspaceId,row.userId,includeIdentity)
-  if (!principal) return null
-  const fresh=await store.getByIdSystem(parsed.id)
-  if (!fresh || fresh.revokedAt || fresh.accessTokenHash!==row.accessTokenHash || !fresh.accessTokenExpiresAt || fresh.accessTokenExpiresAt.getTime()<=Date.now()) return null
-  const { access, displayName } = principal
-  const context={version:1 as const,serviceId,authorizationId:row.id,scope:row.scope,...access}
-  return {...context,revision:createHash('sha256').update(JSON.stringify(context)).digest('hex'),
-    ...(displayName && displayName.length <= 256 ? { identity: { displayName } } : {})}
+  let verifiedHash: string | undefined
+  return async () => {
+    const row=await store.getByIdSystem(parsed.id)
+    if (!row?.accessTokenHash || row.revokedAt || !row.accessTokenExpiresAt || row.accessTokenExpiresAt.getTime()<=Date.now()) return null
+    if (verifiedHash !== row.accessTokenHash) {
+      try { if (!await verifySecret(parsed.secret,row.accessTokenHash)) return null } catch { return null }
+      verifiedHash = row.accessTokenHash
+    }
+    const principal=await loadExternalServicePrincipal(row.workspaceId,row.userId,includeIdentity)
+    if (!principal) return null
+    const fresh=await store.getByIdSystem(parsed.id)
+    if (!fresh || fresh.revokedAt || fresh.accessTokenHash!==row.accessTokenHash || !fresh.accessTokenExpiresAt || fresh.accessTokenExpiresAt.getTime()<=Date.now()
+      || fresh.userId!==row.userId || fresh.workspaceId!==row.workspaceId || fresh.scope!==row.scope) return null
+    const { access, displayName } = principal
+    const context={version:1 as const,serviceId,authorizationId:row.id,scope:row.scope,...access}
+    return {...context,revision:createHash('sha256').update(JSON.stringify(context)).digest('hex'),
+      ...(displayName && displayName.length <= 256 ? { identity: { displayName } } : {})}
+  }
+}
+
+export async function authenticateExternalService(token: string, serviceId: string, options?: { includeIdentity?: boolean }): Promise<ExternalServiceContext | null> {
+  return createExternalServiceRequestAuthenticator(token, serviceId, options)()
 }

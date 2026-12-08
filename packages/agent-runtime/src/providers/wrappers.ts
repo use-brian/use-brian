@@ -342,7 +342,8 @@ function detectSingleTokenRepeat(buffer: string, minRepeat = 10): boolean {
 
 /**
  * Sliding window of ~100 words, tracks 4-gram frequencies.
- * If any 4-gram appears 3+ times, the model is looping.
+ * Three appearances of a 4-gram in the same prose segment or list item
+ * indicate repetition. Repeated field labels across records are normal.
  * Returns the index in the text where the loop started (for trimming).
  */
 const NGRAM_SIZE = 4
@@ -351,8 +352,21 @@ const WINDOW_SIZE = 100 // words
 
 /** Layout-only tokens outside tables are not prose. */
 const TABLE_SCAFFOLD_TOKEN = /^[|:-]+$/
+const LAYOUT_ROW_LIMIT = 512
 
 type TextSpan = { start: number; end: number }
+type LayoutRow = { key: string; end: number }
+
+function repeatedBlockEnd(rows: readonly LayoutRow[]): number | undefined {
+  const n = rows.length
+  for (let period = 1; period * 3 <= n; period++) {
+    let equal = true
+    for (let i = n - period * 2; i < n; i++) {
+      if (rows[i].key !== rows[i - period].key) { equal = false; break }
+    }
+    if (equal) return rows[n - period * 2 - 1].end
+  }
+}
 
 /**
  * Recognize pipe-led rows immediately (including an unfinished streaming row).
@@ -363,7 +377,7 @@ type TextSpan = { start: number; end: number }
  */
 function tableLayout(text: string, detectLoops = false, initialActive = false): { spans: TextSpan[]; cleanEnd?: number; active: boolean } {
   const spans: TextSpan[] = []
-  let rows: Array<{ key: string; end: number }> = []
+  let rows: LayoutRow[] = []
   let active = initialActive
   let offset = 0
   let previous: TextSpan | undefined
@@ -385,18 +399,11 @@ function tableLayout(text: string, detectLoops = false, initialActive = false): 
       if (complete && row) {
         rows.push({ key: JSON.stringify(cells), end })
         // Bound structural work too, even for a window full of tiny rows.
-        if (rows.length > 512) rows = rows.slice(-512)
+        if (rows.length > LAYOUT_ROW_LIMIT) rows = rows.slice(-LAYOUT_ROW_LIMIT)
         if (detectLoops && !delimiter && cleanEnd === undefined) {
-          const n = rows.length
           // Three adjacent identical rows OR multi-row blocks. Compare whole
           // rows, never repeated cells; changing a field/account breaks equality.
-          for (let period = 1; period * 3 <= n; period++) {
-            let equal = true
-            for (let j = n - period * 2; j < n; j++) {
-              if (rows[j].key !== rows[j - period].key) { equal = false; break }
-            }
-            if (equal) { cleanEnd = rows[n - period * 2 - 1].end; break }
-          }
+          cleanEnd = repeatedBlockEnd(rows)
         }
       }
     } else if (line.trim()) {
@@ -436,11 +443,6 @@ function tableLayout(text: string, detectLoops = false, initialActive = false): 
  * parity, but a single text run cannot reach 64 KB under the 4096/8192
  * output-token caps.
  */
-function endsInsideFence(text: string): boolean {
-  const spans = fencedSpans(text)
-  return spans.length > 0 && spans[spans.length - 1].end === text.length
-}
-
 function fencedSpans(text: string): Array<{ start: number; end: number }> {
   const spans: Array<{ start: number; end: number }> = []
   const markers = /^ {0,3}(`{3,}|~{3,})[^\n]*$/gm
@@ -459,7 +461,61 @@ function fencedSpans(text: string): Array<{ start: number; end: number }> {
   return spans
 }
 
-type Token = { text: string; end: number }
+const LIST_ITEM = /^ {0,3}(?:\d{1,9}[.)]|[-+*])(?:[ \t]+|$)/m
+
+/** Scope phrases to the current item, but compare only complete items as rows. */
+function listLayout(text: string, excluded: TextSpan[], detectLoops: boolean, atEnd = false): { spans: TextSpan[]; cleanEnd?: number } {
+  const spans: TextSpan[] = []
+  if (!LIST_ITEM.test(text)) return { spans }
+
+  let item: { start: number; end: number; markerWidth: number } | undefined
+  let rows: LayoutRow[] = []
+  let cleanEnd: number | undefined
+  let offset = 0
+  let excludedIndex = 0
+
+  function finishItem() {
+    if (!item) return
+    spans.push({ start: item.start, end: item.end })
+    if (detectLoops && cleanEnd === undefined) {
+      const key = text.slice(item.start + item.markerWidth, item.end).split('\n').map(line => line.trim()).join('\n').trim()
+      if (key) {
+        rows.push({ key, end: item.end })
+        if (rows.length > LAYOUT_ROW_LIMIT) rows = rows.slice(-LAYOUT_ROW_LIMIT)
+        cleanEnd = repeatedBlockEnd(rows)
+      }
+    }
+    item = undefined
+  }
+
+  for (const line of text.split('\n')) {
+    const start = offset
+    const end = Math.min(text.length, offset + line.length + 1)
+    offset = end
+    if (!line.trim()) continue
+
+    while (excludedIndex < excluded.length && excluded[excludedIndex].end <= start) excludedIndex++
+    if (excludedIndex < excluded.length && excluded[excludedIndex].start < end) {
+      finishItem()
+      rows = []
+    } else if (item && (line.search(/\S/) >= item.markerWidth || line.startsWith('\t'))) {
+      item.end = end
+    } else {
+      finishItem()
+      const marker = LIST_ITEM.exec(line)
+      if (marker) {
+        item = { start, end, markerWidth: marker[0].length }
+      } else {
+        rows = []
+      }
+    }
+  }
+  if (atEnd) finishItem()
+  else if (item) spans.push({ start: item.start, end: item.end })
+  return { spans, cleanEnd }
+}
+
+type Token = { text: string; end: number; segment: number }
 
 /**
  * Splits into content tokens, carrying each token's exact end offset in the
@@ -467,25 +523,28 @@ type Token = { text: string; end: number }
  * recovered it with `fullText.indexOf(word)`, which could resolve to an
  * earlier identical word and trim to the wrong place.
  */
-function tokenize(text: string, tableSpans: TextSpan[]): Token[] {
-  const fences = [...fencedSpans(text), ...tableSpans].sort((a, b) => a.start - b.start)
-  let f = 0
+function tokenize(text: string, excluded: TextSpan[], itemSpans: TextSpan[]): Token[] {
+  let excludedIndex = 0
+  let itemIndex = 0
   const tokens: Token[] = []
   const re = /\S+/g
   let m: RegExpExecArray | null
   while ((m = re.exec(text)) !== null) {
     const end = m.index + m[0].length
     // Tokens and spans are both in ascending order — one merge pass.
-    while (f < fences.length && fences[f].end <= m.index) f++
-    if (f < fences.length && m.index < fences[f].end && end > fences[f].start) continue
+    while (excludedIndex < excluded.length && excluded[excludedIndex].end <= m.index) excludedIndex++
+    if (excludedIndex < excluded.length && end > excluded[excludedIndex].start) continue
     if (TABLE_SCAFFOLD_TOKEN.test(m[0])) continue
-    tokens.push({ text: m[0], end })
+    while (itemIndex < itemSpans.length && itemSpans[itemIndex].end <= m.index) itemIndex++
+    const inItem = itemIndex < itemSpans.length && m.index >= itemSpans[itemIndex].start
+    // Odd segments are list items. Even segments are the surrounding prose.
+    tokens.push({ text: m[0], end, segment: itemIndex * 2 + Number(inItem) })
   }
   return tokens
 }
 
-function detectNgramRepetition(text: string, tableSpans: TextSpan[]): { looping: boolean; cleanEnd: number } {
-  const tokens = tokenize(text, tableSpans)
+function detectNgramRepetition(text: string, excluded: TextSpan[], itemSpans: TextSpan[]): { looping: boolean; cleanEnd: number } {
+  const tokens = tokenize(text, excluded, itemSpans)
   // Sliding window of the last WINDOW_SIZE tokens (or all of them if shorter).
   const window = tokens.length < WINDOW_SIZE ? tokens : tokens.slice(-WINDOW_SIZE)
   return checkNgrams(window, text)
@@ -497,7 +556,10 @@ function checkNgrams(tokens: Token[], fullText: string): { looping: boolean; cle
   const counts = new Map<string, { count: number; firstEnd: number }>()
 
   for (let i = 0; i <= tokens.length - NGRAM_SIZE; i++) {
-    let ngram = tokens[i].text
+    const first = tokens[i]
+    const last = tokens[i + NGRAM_SIZE - 1]
+    if (first.segment !== last.segment) continue
+    let ngram = `${first.segment}:${first.text}`
     for (let j = 1; j < NGRAM_SIZE; j++) ngram += ' ' + tokens[i + j].text
     const entry = counts.get(ngram)
     if (entry) {
@@ -507,7 +569,7 @@ function checkNgrams(tokens: Token[], fullText: string): { looping: boolean; cle
         return { looping: true, cleanEnd: entry.firstEnd }
       }
     } else {
-      counts.set(ngram, { count: 1, firstEnd: tokens[i + NGRAM_SIZE - 1].end })
+      counts.set(ngram, { count: 1, firstEnd: last.end })
     }
   }
 
@@ -536,7 +598,7 @@ function checkNgrams(tokens: Token[], fullText: string): { looping: boolean; cle
 const RESTART_ANCHOR_CHARS = 48 // opening fingerprint length
 const RESTART_MIN_BUFFER = 200 // don't fingerprint a tiny prefix
 
-export function detectBlockRestart(buffer: string, tableSpans = tableLayout(buffer).spans): { looping: boolean; cleanEnd: number } {
+export function detectBlockRestart(buffer: string, structuredSpans = tableLayout(buffer).spans): { looping: boolean; cleanEnd: number } {
   if (buffer.length < RESTART_MIN_BUFFER) return { looping: false, cleanEnd: buffer.length }
   // Skip leading whitespace so the fingerprint is dense text, not indentation.
   let start = 0
@@ -547,9 +609,9 @@ export function detectBlockRestart(buffer: string, tableSpans = tableLayout(buff
   if (anchor.length < RESTART_ANCHOR_CHARS) return { looping: false, cleanEnd: buffer.length }
   // A verbatim reappearance of the opening fingerprint, searched past its own
   // span, means the model restarted its answer. Trim to the first clean copy.
-  // A table header is not an answer fingerprint: separate account tables
-  // legitimately share it. Complete-row/block detection handles table loops.
-  if (tableSpans.some(span => span.start < start + RESTART_ANCHOR_CHARS && span.end > start)) {
+  // Tables and list items may share their openings while their values vary.
+  // Complete-row/block detection handles structural repetition.
+  if (structuredSpans.some(span => span.start < start + RESTART_ANCHOR_CHARS && span.end > start)) {
     return { looping: false, cleanEnd: buffer.length }
   }
   const second = buffer.indexOf(anchor, start + RESTART_ANCHOR_CHARS)
@@ -560,7 +622,7 @@ export function detectBlockRestart(buffer: string, tableSpans = tableLayout(buff
 // ── Text loop prevention wrapper ───────────────────────────────
 
 type RepetitionDetected = {
-  type: 'degenerate' | 'ngram' | 'table' | 'restart'
+  type: 'degenerate' | 'ngram' | 'table' | 'list' | 'restart'
   cleanText: string
   /**
    * Whether this attempt already yielded text or tool content downstream. Once it
@@ -748,14 +810,16 @@ async function* streamWithDetection(
       // Single-char repeats are layout inside a fence (`==========` dividers,
       // `──────` borders), so that half stays off there; control-char spam is
       // never legitimate anywhere.
+      const fences = fencedSpans(textBuffer)
       if (detectDegenerateTokens(textBuffer)
-        || (!endsInsideFence(textBuffer) && detectSingleTokenRepeat(textBuffer))) {
+        || (fences.at(-1)?.end !== textBuffer.length && detectSingleTokenRepeat(textBuffer))) {
         const clean = textBuffer.replace(/[\x08\u200B\u200C\u200D\uFEFF]+$/, '').trimEnd()
         const lastUsage = await drainForUsage(stream)
         return { type: 'degenerate', cleanText: clean, emittedContent, lastUsage }
       }
 
-      const layout = tableLayout(textBuffer, !boundedJson && chunk.text.includes('\n'), tableAtWindowStart)
+      const hasNewLine = chunk.text.includes('\n')
+      const layout = tableLayout(textBuffer, !boundedJson && hasNewLine, tableAtWindowStart)
       if (!boundedJson) {
         const { cleanEnd } = layout
         if (cleanEnd !== undefined) {
@@ -764,10 +828,17 @@ async function* streamWithDetection(
         }
       }
 
+      const excluded = [...fences, ...layout.spans].sort((a, b) => a.start - b.start)
+      const items = boundedJson ? { spans: [] } : listLayout(textBuffer, excluded, hasNewLine)
+      if (items.cleanEnd !== undefined) {
+        const lastUsage = await drainForUsage(stream)
+        return { type: 'list', cleanText: textBuffer.slice(0, items.cleanEnd), emittedContent, lastUsage }
+      }
+
       // Check for n-gram repetition (only after enough text). The word-count
       // gate is allocation-free; detection runs on the bounded window above.
       if (!boundedJson && approxWordCount(textBuffer) >= 20) {
-        const { looping, cleanEnd } = detectNgramRepetition(textBuffer, layout.spans)
+        const { looping, cleanEnd } = detectNgramRepetition(textBuffer, excluded, items.spans)
         if (looping) {
           const lastUsage = await drainForUsage(stream)
           return { type: 'ngram', cleanText: textBuffer.slice(0, cleanEnd), emittedContent, lastUsage }
@@ -776,7 +847,7 @@ async function* streamWithDetection(
 
       // Check for whole-answer restarts (loops longer than the n-gram window).
       if (textBuffer.length >= RESTART_MIN_BUFFER) {
-        const restart = detectBlockRestart(textBuffer, layout.spans)
+        const restart = detectBlockRestart(textBuffer, [...layout.spans, ...items.spans])
         if (restart.looping) {
           const lastUsage = await drainForUsage(stream)
           return {
@@ -791,11 +862,16 @@ async function* streamWithDetection(
       yield chunk
       emittedContent = true
     } else {
-      // EOF completes a final row even without a trailing newline.
+      // EOF also completes a table row or list item without a trailing newline.
       if (chunk.type === 'message_end' && !boundedJson) {
-        const { cleanEnd } = tableLayout(textBuffer + '\n', true, tableAtWindowStart)
-        if (cleanEnd !== undefined) {
-          return { type: 'table', cleanText: textBuffer.slice(0, cleanEnd), emittedContent, lastUsage: chunk.usage }
+        const table = tableLayout(textBuffer + '\n', true, tableAtWindowStart)
+        if (table.cleanEnd !== undefined) {
+          return { type: 'table', cleanText: textBuffer.slice(0, table.cleanEnd), emittedContent, lastUsage: chunk.usage }
+        }
+        const excluded = [...fencedSpans(textBuffer), ...table.spans].sort((a, b) => a.start - b.start)
+        const items = listLayout(textBuffer, excluded, true, true)
+        if (items.cleanEnd !== undefined) {
+          return { type: 'list', cleanText: textBuffer.slice(0, items.cleanEnd), emittedContent, lastUsage: chunk.usage }
         }
       }
       if (chunk.type !== 'message_start' && chunk.type !== 'message_end') {

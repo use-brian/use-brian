@@ -439,6 +439,21 @@ describe('[COMP:app-web/surface-cache] disposable protected resources',()=>{
     await vi.advanceTimersByTimeAsync(501);
     expect(readSurfaceCache('media').data).toBeUndefined();expect(dispose).toHaveBeenCalledExactlyOnceWith('blob:first');
   });
+  it('releases an expired handle when an identical renewal beats the eviction timer', async () => {
+    type Resource = { url: string; deadline: number };
+    const dispose = vi.fn();
+    const renewResource = vi.fn((previous: Resource, next: Resource) => ({...next, url: previous.url}));
+    const lifecycle = { dispose, renewResource, expiresInMs: (value: Resource) => value.deadline - Date.now() };
+    const expired = { url: 'blob:old', deadline: Date.now() + 1000 };
+    await loadSurfaceCache('media', async () => expired, lifecycle);
+    // A suspended browser can advance its wall clock before dispatching timers.
+    vi.setSystemTime(expired.deadline + 1);
+    const fresh = { url: 'blob:new', deadline: Date.now() + 1000 };
+    await loadSurfaceCache('media', async () => fresh, lifecycle);
+    expect(renewResource).not.toHaveBeenCalled();
+    expect(dispose).toHaveBeenCalledExactlyOnceWith(expired);
+    expect(readSurfaceCache('media').data).toBe(fresh);
+  });
   it('disposes replacement, denial and reset resources exactly once',async()=>{
     const dispose=vi.fn(),options={dispose,expiresInMs:()=>1000};
     await loadSurfaceCache('media',async()=>'first',options);

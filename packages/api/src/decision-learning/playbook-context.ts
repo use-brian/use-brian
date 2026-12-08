@@ -8,6 +8,10 @@
 
 import { PLAYBOOK_BLOCK_CHAR_CAP, type FeedLearningScope } from '@use-brian/shared'
 import type { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
+import type { ContextScopeAccumulator, ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
+import { destinationAllowsScope } from '@use-brian/agent-runtime/security/destination-scope.js'
+import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { isSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 
 import {
   listActivePlaybookRulesForActor,
@@ -15,6 +19,7 @@ import {
 } from '../db/playbook-store.js'
 import { appendDecisionApplication } from '../db/decision-provenance-store.js'
 import { listResearchLessonsForTurn, type ResearchPromptLesson } from '../research/learning.js'
+import { assertScopeEvidenceFitsCeiling } from '../context-scope/caller-evidence.js'
 
 type Sensitivity = PlaybookPromptRule['decisionSensitivity']
 
@@ -104,11 +109,26 @@ function maximumSensitivity(rules: readonly PlaybookPromptRule[]): Sensitivity {
   )
 }
 
+function ruleFloor(rule: PlaybookPromptRule) {
+  return { sensitivity: rule.decisionSensitivity, compartments: rule.decisionCompartments ?? [], projectIds: rule.decisionProjectIds ?? [] }
+}
+
+function admittedFloor(rule: PlaybookPromptRule, execution: ExecutionContext): ScopeEvidence | undefined {
+  const floor = ruleFloor(rule)
+  if (!isSensitivity(floor.sensitivity) || !destinationAllowsScope(execution.security.destination, floor)) return undefined
+  try {
+    const evidence = { ...floor, sensitivity: floor.sensitivity }
+    assertScopeEvidenceFitsCeiling(evidence, execution.security.ceiling, 'caller')
+    return evidence
+  } catch { return undefined }
+}
+
 export async function loadDecisionPlaybookContext(params: {
   workspaceId: string | null
   assistantId: string
   actorUserId: string | null
   externalPrincipal: boolean
+  invocation?: { execution: ExecutionContext; accumulator: ContextScopeAccumulator; sharedAudience?: boolean }
   operationKind: string
   operationId: string
   /** Feed shared review intersects the current draft audience before selection. */
@@ -128,12 +148,19 @@ export async function loadDecisionPlaybookContext(params: {
    */
   research?: { projectId: string | null }
 }): Promise<DecisionPlaybookContext> {
+  const execution = params.invocation?.execution
+  const scope = execution ? { execution, sharedAudience: !!(params.invocation?.sharedAudience || execution.security.access.sharedAudience) } : undefined
+  const readFailure = { playbookRules: [], appliedRuleIds: [], decisionApplicationId: null, readFailed: true }
+  if (execution && (execution.assistant.id !== params.assistantId || execution.security.access.userId !== params.actorUserId
+    || (execution.security.access.workspaceId || null) !== params.workspaceId)) return readFailure
   let loaded: PlaybookPromptRule[]
   try {
+    await execution?.security.authority.assertCurrent()
     loaded = await listActivePlaybookRulesForActor({
       assistantId: params.assistantId,
       actorUserId: params.actorUserId,
       externalPrincipal: params.externalPrincipal,
+      ...(scope && { scope }),
     })
   } catch (err) {
     console.error(`[${params.logLabel}] scoped playbook read failed:`, err)
@@ -147,12 +174,7 @@ export async function loadDecisionPlaybookContext(params: {
         metadata: {},
       })
     }
-    return {
-      playbookRules: [],
-      appliedRuleIds: [],
-      decisionApplicationId: null,
-      readFailed: true,
-    }
+    return readFailure
   }
 
   // Research lessons ride the same loader and cap. A failed lesson read omits
@@ -166,6 +188,7 @@ export async function loadDecisionPlaybookContext(params: {
         assistantId: params.assistantId,
         projectId: params.research.projectId,
         externalPrincipal: params.externalPrincipal,
+        ...(scope && { scope }),
       })
     } catch (err) {
       console.error(`[${params.logLabel}] research lesson read failed:`, err)
@@ -173,19 +196,26 @@ export async function loadDecisionPlaybookContext(params: {
   }
   const researchRules: PlaybookPromptRule[] = researchLessons.map((lesson) => ({
     id: lesson.id, rule: lesson.rule, createdBy: 'research_reflection',
-    appliesToUserId: null, applicabilityKind: 'general', applicabilityKey: null,
-    decisionSensitivity: lesson.sensitivity, feedScope: null, decisionCompartments: [], decisionProjectIds: [],
+    appliesToUserId: lesson.appliesToUserId, applicabilityKind: 'general', applicabilityKey: null,
+    decisionSensitivity: lesson.sensitivity, feedScope: null, decisionCompartments: lesson.compartments, decisionProjectIds: lesson.projectIds,
   }))
   const researchRank = new Map(researchLessons.map((lesson) => [lesson.id, lesson.scope === 'user' ? 0 : 1]))
 
+  const allowedActor = (rule: PlaybookPromptRule) => rule.appliesToUserId === null || (
+    !params.externalPrincipal && !scope?.sharedAudience && params.actorUserId !== null && rule.appliesToUserId === params.actorUserId
+  )
+  const floors = new Map<string, ScopeEvidence>()
   const ordered = [...loaded
     .filter(rule => !params.allowedRuleIds || params.allowedRuleIds.includes(rule.id))
-    .filter((rule) => rule.appliesToUserId === null || (
-      !params.externalPrincipal
-      && params.actorUserId !== null
-      && rule.appliesToUserId === params.actorUserId
-    ))
     .filter((rule) => isApplicable(rule, params.applicability)), ...researchRules]
+    .filter(allowedActor)
+    .filter(rule => {
+      if (!execution) return true
+      const floor = admittedFloor(rule, execution)
+      if (!floor) return false
+      floors.set(rule.id, floor)
+      return true
+    })
     .map((rule, index) => ({ rule, index }))
     .sort((left, right) =>
       (researchRank.get(left.rule.id) ?? orderRank(left.rule, params.applicability))
@@ -195,6 +225,15 @@ export async function loadDecisionPlaybookContext(params: {
   const selected = fitWholeRules(ordered)
   const decisionRules = selected.filter((rule) =>
     (rule.createdBy === 'decision_reflection' && rule.appliesToUserId !== null) || researchRank.has(rule.id))
+
+  if (execution && selected.length > 0) {
+    try { await execution.security.authority.assertCurrent() }
+    catch (err) {
+      console.error(`[${params.logLabel}] scoped playbook authority changed:`, err)
+      return readFailure
+    }
+    for (const rule of selected) params.invocation?.accumulator.note(floors.get(rule.id))
+  }
 
   let decisionApplicationId: string | null = null
   if (params.recordApplication !== false && decisionRules.length > 0 && params.actorUserId && !params.externalPrincipal) {

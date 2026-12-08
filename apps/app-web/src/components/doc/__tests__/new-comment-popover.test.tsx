@@ -19,7 +19,7 @@ afterEach(async () => {
   anchor?.remove();
 });
 
-async function mount(hasAssistant = true) {
+async function mount(hasAssistant = true, columnRight?: () => number) {
   host = document.createElement("div");
   anchor = document.createElement("span");
   anchor.textContent = "Selected summary";
@@ -30,7 +30,7 @@ async function mount(hasAssistant = true) {
   await act(async () => root.render(
     <I18nProvider locale="en" dict={en}>
       <NewCommentPopover anchorEl={anchor} quote="Selected summary"
-        workspaceId="ws-fixture" hasAssistant={hasAssistant}
+        workspaceId="ws-fixture" hasAssistant={hasAssistant} columnRight={columnRight}
         onSubmit={onSubmit} onDismiss={onDismiss} />
     </I18nProvider>,
   ));
@@ -46,6 +46,27 @@ const aiToggle = () => document.querySelector<HTMLButtonElement>(`button[aria-la
 const send = () => document.querySelector<HTMLButtonElement>(`button[aria-label="${en.comments.send}"]`)!;
 
 describe("[COMP:app-web/new-comment-popover] selection draft", () => {
+  it("keeps the right-margin composer visible beside full-height workspace navigation", async () => {
+    const shell = document.createElement("div");
+    shell.innerHTML = `<header data-doc-topbar data-doc-chrome></header>
+      <nav data-workspace-app-rail data-doc-chrome></nav>`;
+    document.body.append(shell);
+    vi.spyOn(shell.querySelector("header")!, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 0, window.innerWidth, 40));
+    vi.spyOn(shell.querySelector("nav")!, "getBoundingClientRect")
+      .mockReturnValue(new DOMRect(0, 40, 56, window.innerHeight - 40));
+    try {
+      await mount(true, () => 640);
+      const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog.style.left).toBe("648px");
+      expect(dialog.style.top).toBe("40px");
+      expect(parseFloat(dialog.style.maxHeight)).toBeGreaterThan(160);
+      expect(document.activeElement).toBe(dialog.querySelector("textarea"));
+    } finally {
+      shell.remove();
+    }
+  });
+
   it("opens and focuses the positioned composer without creating a thread; Escape dismisses", async () => {
     const { onSubmit, onDismiss } = await mount();
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Selected summary");

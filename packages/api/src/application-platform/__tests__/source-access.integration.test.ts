@@ -13,6 +13,7 @@ import type { LLMProvider, Message } from '@use-brian/agent-runtime/providers/ty
 import { wrapFallback } from '@use-brian/agent-runtime/providers/wrap-fallback.js'
 import { ContextScopeAccumulator, scopeEvidenceFromRows } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
+import type { ExecutionDestinationScope } from '@use-brian/agent-runtime/security/destination-scope.js'
 import { executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { bindScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import type { Tool } from '@use-brian/agent-runtime/tools/types.js'
@@ -24,6 +25,7 @@ import { bindSessionContextRetainedAuthority } from '../../db/session-context-re
 import { readApplicationFieldAncestors } from '../field-evidence.js'
 import { validateAudienceScopeEvidence, validateCallerScopeEvidence } from '../../context-scope/caller-evidence.js'
 import { runPersistedFixtureTurn as runAssistantTurn } from '../../turn/__tests__/fixtures/owned-turn.js'
+import { assertInitialReadEvidenceCurrent } from '../../turn/initial-read-authority.js'
 import { readCurrentScopeSources, validateDerivedWriteInputs, validateDerivedMemoryInputs, validateDerivedEntityInputs, recordDerivedResource } from '../../db/derived-scope-store.js'
 import { activatePinnedExternalSourceOperation, bindTrustedSourceRead, pinExternalSourceOperation } from '../source-store.js'
 import { createConnectorSourceRuntimeFactory, configureConnectorSourceRuntimeFactory } from '../source-runtime.js'
@@ -40,6 +42,7 @@ import { createConnectorRuntimeAuthority } from '../connector-runtime-authority.
 import { createConnectorActorKeyStore } from '../connector-actor-keys.js'
 import { createConnectorActorFetch } from '../connector-actor-transport.js'
 import { createSourceAccessClient, trustedSourceEnvelope } from '../source-access.js'
+import { admitModelSourceEvidence } from '../model-source-authority.js'
 import { callRemoteMcpTool } from '../../mcp/client.js'
 import { ApplicationManagementService } from '../management.js'
 import { ApplicationPlatformService } from '../service.js'
@@ -93,7 +96,8 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
   it.each(['owner reviewed connector admission','source receipt currentness','retained derivation authority',
     ...Array.from({length:8},(_,index)=>`canonical ancestry cohort ${index+1}`),
     'bounded ancestry and immutable metadata','compound and personal model audiences','live model context and delivery',
-    'revoked model identities','physical model retry','RPC history admission','discovery effects and source lifecycle'])(
+    'revoked model identities','physical model retry','RPC history admission','prepared catalog and signed source invocation', 'destination-bounded source read',
+    'discovery effects and source lifecycle'])(
     '%s',async step => {
       protocol ??= sourceScenario()
       expect((await protocol.next()).value).toBe(step)
@@ -157,9 +161,16 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
         consumeReplay: independentSourceReplayConsumer(sourcePool), trustedKey: async kid => { const jwk = (await keys.publicJwks(issuer)).keys.find(key => key.kid === kid)
           return jwk ? { key: createPublicKey({ key: jwk, format: 'jwk' }) } : null } })
       let verifiedAuthentication: string | undefined
+      const catalogActors: string[] = []
+      const invokedActors: string[] = []
       source = await startIndependentSource({ pool: sourcePool, tenant: 'fixture-tenant', transportToken, pathPrefix: '/api', verifyActor: async (assertion, request) => {
         const actor = await verify(assertion, request)
         verifiedAuthentication = actor.actor.kind === 'human' ? actor.actor.authenticationKind : undefined
+        if (actor.actor.kind === 'human' && request.target === '/api/mcp' && request.body.byteLength) {
+          const { method } = JSON.parse(Buffer.from(request.body).toString())
+          if (method === 'tools/list') catalogActors.push(actor.actor.userId)
+          if (method === 'tools/call') invokedActors.push(actor.actor.userId)
+        }
         return actor
       },
         uiSessions: new Map([['first-ui-session',{ kind: 'human', id: first, executingAssistantId: assistant }],['second-ui-session',{ kind: 'human', id: second, executingAssistantId: assistant }]]) })
@@ -200,7 +211,7 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
       expect((await queryWithRLS(owner, "SELECT application_runtime_qualified($1,'connector_source') AS ready", [workspace])).rows[0].ready).toBe(false)
       expect((await queryWithRLS(first, 'SELECT id FROM connector_source_profiles WHERE workspace_id=$1', [workspace])).rows).toEqual([])
       yield 'owner reviewed connector admission'
-      async function client(userId: string, authenticationKind: 'native_session' | 'verified_channel' | 'credential_attribution' | null = 'native_session') {
+      async function client(userId: string, authenticationKind: 'native_session' | 'verified_channel' | 'credential_attribution' | null = 'native_session', destination?: ExecutionDestinationScope) {
         // Canonical native writers start with their real owned session and
         // its stored ceiling. Independent read/credential negative profiles
         // retain their intentional nonpersisted invocation shape.
@@ -212,6 +223,7 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
         const session = persisted ? (await findSessionById(invocationSessionId))! : undefined
         const execution = (await resolveExecutionContextSystem({ userId, workspaceId: workspace, assistant: (await findAssistantById(assistant))!, memberMode: 'member',
           identity: { kind: 'attended', principal: { kind: 'workspace_member', userId, ...(authenticationKind ? { authenticationKind } : {}) } }, ownership: { kind: 'workspace', workspaceId: workspace },
+          destination,
           ...(session ? { session, sessionAuthority: session } : {}),
           lifecycle: { sessionId: invocationSessionId, sessionPersisted: Boolean(session), channelId: invocationSessionId, channelType: 'test', abortSignal: new AbortController().signal } })).executionContext
         const native = await createConnectorRuntimeAuthority({ workspaceId: workspace, assistantId: assistant, initiatingUserId: userId })
@@ -225,7 +237,7 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
       }
       let one = await client(first), two = await client(second), unknown = await client(unmapped), outsider = await client(foreign)
       const retainedCoordinator = createRetainedSourceAuthorityCoordinator({ factory: createConnectorSourceRuntimeFactory({ issuer, keys, instances }), instances })
-      const ui = async (session: string, fields: string) => fetch(`${source!.url}/ui/records/order-1?fields=${fields}`, { headers: { Authorization: `Bearer ${session}` } })
+      const ui = async (session: string, fields: string, id = 'order-1') => fetch(`${source!.url}/ui/records/${id}?fields=${fields}`, { headers: { Authorization: `Bearer ${session}` } })
       expect(await (await ui('first-ui-session','cost')).json()).toEqual({ cost: '37.25' }); expect((await ui('second-ui-session','cost')).status).toBe(403)
       const read = await one.access.readMcp('readRecord', { id: 'order-1', fields: ['description','cost'] })
       expect(JSON.stringify(read.result)).toContain('37.25'); expect(read.result).not.toHaveProperty('_meta')
@@ -749,6 +761,133 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
         expect(unwired.counts()).toEqual({ sessions: 0,requests: 0 }); expect(source.counters.authorizations).toBe(beforeUnwired)
       } finally { configureConnectorSourceRuntimeFactory(undefined) }
       yield 'RPC history admission'
+
+      const searchCatalog = async (userId: string, destination?: ExecutionDestinationScope) => {
+        const { execution } = await client(userId, 'verified_channel', destination)
+        const scopeAccumulator = new ContextScopeAccumulator()
+        const tools = new Map<string, Tool>()
+        const surface = await composeSurfaceCapabilities('channel', {
+          userId: owner, assistantId: assistant, assistantTeamId: workspace, tools,
+          connectorStore: createDbConnectorStore(encryptionKey), connectorInstanceStore: instances,
+          connectorGrantStore: createConnectorGrantStore(), settingsStore: createDbMcpSettingsStore(),
+          connectorSourceRuntimeFactory: sourceRuntimeFactory, executionContext: execution, scopeAccumulator,
+          contextScope: { effectiveCompartments: execution.security.ceiling.compartments,
+            effectiveProjectIds: execution.security.ceiling.projectIds, access: execution.security.access },
+          actorIdentity: { channel: 'feishu', userId },
+        })
+        const context = { ...executionToolContext(execution, { appId: 'Fixture' }), scopeAccumulator }
+        const result = await surface.search!.execute({ query: `connector:${instance.id} readRecord` }, context)
+        expect(result.isError).not.toBe(true)
+        expect(result.data).toEqual(expect.stringContaining('readRecord'))
+        expect(scopeAccumulator.evidence.sources ?? []).toEqual([])
+        return {
+          result: String(result.data),
+          modelFrame: () => assertInitialReadEvidenceCurrent(execution),
+          admitModel: () => admitModelSourceEvidence(context, 'context'),
+          read: (fields: string[], id = 'order-1') => tools.get('mcp_call')!.execute({
+            server: `connector:${instance.id}`, tool: 'readRecord', args: { id, fields },
+          }, context),
+          scopeAccumulator,
+        }
+      }
+      const { reads, effects } = source.counters
+      const firstList = catalogActors.length
+      const initial = await searchCatalog(first)
+      expect(initial.result).toContain('"cost"')
+      const afterDiscovery = catalogActors.length
+      expect(afterDiscovery).toBeGreaterThan(firstList)
+      await initial.modelFrame()
+      await initial.modelFrame()
+      expect(catalogActors).toHaveLength(afterDiscovery)
+      expect(new Set(catalogActors.slice(firstList))).toEqual(new Set([first]))
+      expect(verifiedAuthentication).toBe('verified_channel')
+      const calledBefore = invokedActors.length
+      expect(JSON.stringify(await initial.read(['cost']))).toContain('37.25')
+      expect(invokedActors.slice(calledBefore)).toEqual([first])
+      expect(catalogActors.slice(afterDiscovery)).toEqual([first])
+      expect(initial.scopeAccumulator.evidence.sources).toHaveLength(1)
+
+      const expectDeniedRead = async (catalog: Awaited<ReturnType<typeof searchCatalog>>, field: string) => {
+        const result = await catalog.read([field]).catch((error: unknown) => {
+          expect(error).toSatisfy((failure: { reason?: string; code?: string }) =>
+            failure.reason === 'authority_changed' || failure.code === 'source_unavailable' || failure.code === 'source_access_denied')
+          return { isError: true }
+        })
+        expect(result.isError).toBe(true)
+        expect(catalog.scopeAccumulator.evidence.sources ?? []).toEqual([])
+      }
+      const beforeContraction = await searchCatalog(first)
+      const directExecution = (await client(first, 'verified_channel')).execution
+      const direct = await sourceRuntimeFactory({ workspaceId: workspace, instanceId: instance.id, execution: directExecution,
+        accumulator: new ContextScopeAccumulator(), headers: { Authorization: `Bearer ${transportToken}` } })
+      const prepared = (await direct!.discover('Selected source')).tools.find(tool => tool.name === 'readRecord')!
+      const descriptionRead = { id: 'order-1', fields: ['description'] }
+      const beforeAnnotation = invokedActors.length
+      await expect(direct!.call('readRecord', descriptionRead, undefined, { ...prepared, readOnlyHint: false }))
+        .rejects.toMatchObject({ code: 'source_unavailable' })
+      expect(invokedActors).toHaveLength(beforeAnnotation)
+      const beforeField = catalogActors.length
+      try {
+        await sourcePool.query("UPDATE grants SET fields=ARRAY['description'] WHERE account_id=$1 AND record_id='order-1'", [first])
+        await beforeContraction.modelFrame()
+        expect(catalogActors).toHaveLength(beforeField)
+        await expect(direct!.call('readRecord', descriptionRead, undefined, prepared))
+          .rejects.toMatchObject({ code: 'source_unavailable' })
+        expect(invokedActors).toHaveLength(beforeAnnotation)
+        await expectDeniedRead(beforeContraction, 'cost')
+        const narrowed = await searchCatalog(first)
+        expect(narrowed.result).not.toContain('"cost"')
+        await sourcePool.query("DELETE FROM grants WHERE account_id=$1 AND record_id='order-1'", [first])
+        await expectDeniedRead(narrowed, 'description')
+
+        const secondCatalog = await searchCatalog(second)
+        expect(secondCatalog.result).not.toContain('"cost"')
+        const calledBySecond = invokedActors.length
+        expect(JSON.stringify(await secondCatalog.read(['description']))).toContain('Fictional parts')
+        expect(invokedActors.slice(calledBySecond)).toEqual([second])
+        expect(secondCatalog.scopeAccumulator.evidence.sources).toHaveLength(1)
+      } finally {
+        await sourcePool.query("DELETE FROM grants WHERE account_id=$1 AND record_id='order-1'", [first])
+        await sourcePool.query("INSERT INTO grants(kind,account_id,record_id,fields,actions) VALUES('human',$1,'order-1',$2,$3)", [first,['description','cost'],actions])
+      }
+      const beforeRotation = await searchCatalog(first)
+      const signedBeforeRotation = catalogActors.length
+      try {
+        await instances.updateCredentialsSystem(instance.id, { type: 'bearer', token: 'fictional-rotated-credential' })
+        await expectDeniedRead(beforeRotation, 'cost')
+        expect(catalogActors).toHaveLength(signedBeforeRotation)
+      } finally {
+        await instances.updateCredentialsSystem(instance.id, { type: 'bearer', token: transportToken })
+      }
+      expect(source.counters).toMatchObject({ reads: reads + 2, effects })
+      yield 'prepared catalog and signed source invocation'
+
+      await sourcePool.query("INSERT INTO records(id,kind,data,compartments) VALUES('order-2','purchase',$1,$2)",
+        [{ description: 'Fictional restricted result' }, [`team:${randomUUID()}`]])
+      await sourcePool.query("INSERT INTO grants(kind,account_id,record_id,fields,actions) VALUES('human',$1,'order-2',$2,$3)", [first,['description'],actions])
+      expect(await (await ui('first-ui-session','description', 'order-2')).json()).toEqual({ description: 'Fictional restricted result' })
+      const bounded = await searchCatalog(first, { clearance: 'confidential', compartments: [`team:${department}`], projectIds: [] })
+      const readCount = source.counters.reads
+      const deniedRead = await bounded.read(['description'], 'order-2')
+      expect(deniedRead).toMatchObject({ isError: true, data: expect.stringContaining('could not be verified for this conversation') })
+      expect(JSON.stringify(deniedRead)).not.toContain('Fictional restricted result')
+      expect(source.counters.reads).toBe(readCount)
+      expect(bounded.scopeAccumulator.evidence.sources ?? []).toEqual([])
+      expect((await pool.query("SELECT opaque_id FROM external_source_resources WHERE profile_id=$1 AND opaque_id='order-2'", [sourceProfile])).rows).toEqual([])
+      expect(JSON.stringify(await bounded.read(['description']))).toContain('Fictional parts')
+      expect(bounded.scopeAccumulator.evidence.sources).toHaveLength(1)
+      configureConnectorSourceRuntimeFactory(sourceRuntimeFactory, { instances })
+      try {
+        await bounded.admitModel()
+        await sourcePool.query("UPDATE grants SET actions=array_remove(actions,'context') WHERE account_id=$1 AND record_id='order-1'", [first])
+        await expect(bounded.admitModel()).rejects.toMatchObject({ reason: 'authority_changed', retrySafe: false })
+      } finally {
+        configureConnectorSourceRuntimeFactory(undefined)
+        await sourcePool.query("UPDATE grants SET actions=$2 WHERE account_id=$1 AND record_id='order-1'", [first,actions])
+        await sourcePool.query("DELETE FROM grants WHERE record_id='order-2'")
+        await sourcePool.query("DELETE FROM records WHERE id='order-2'")
+      }
+      yield 'destination-bounded source read'
 
       const inject = async (userId: string, includeExecution = true, authenticationKind: 'native_session' | 'verified_channel' = 'native_session', includeFactory = true) => {
         const actor = await client(userId, authenticationKind), scopeAccumulator = new ContextScopeAccumulator(), tools = new Map<string, Tool>()

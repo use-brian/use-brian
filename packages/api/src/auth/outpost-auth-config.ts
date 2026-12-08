@@ -3,6 +3,7 @@ import { domainToASCII } from 'node:url'
 export type OutpostAuthConfigInput = {
   OUTPOST_LOCAL_OWNER_USER_ID?: string
   OUTPOST_LOCAL_OWNER_EMAIL?: string
+  OUTPOST_AUTH_ALLOWED_EMAIL_DOMAINS?: string
   OUTPOST_AUTH_EMAIL_ENABLED?: boolean
   OUTPOST_AUTH_OIDC_ENABLED?: boolean
   OUTPOST_OIDC_SUBJECT_IDENTITY_ENABLED?: boolean
@@ -24,6 +25,7 @@ export type OutpostAuthConfigInput = {
 }
 
 export type OutpostAuthConfig = {
+  allowedEmailDomains?: ReadonlySet<string>
   localOwner?: { userId: string; email: string }
   emailEnabled: boolean
   oidcEnabled: boolean
@@ -87,6 +89,14 @@ export function validateOutpostAuthConfig(
   }
   if (profile !== 'outpost') return undefined
 
+  const configuredDomains = input.OUTPOST_AUTH_ALLOWED_EMAIL_DOMAINS
+  const allowedEmailDomains = configuredDomains === undefined ? undefined : new Set(
+    configuredDomains.split(',').map((value) => {
+      const domain = canonicalEmailDomain(value.trim())
+      if (!domain) throw new Error('OUTPOST_AUTH_ALLOWED_EMAIL_DOMAINS requires exact email domains')
+      return domain
+    }),
+  )
   const emailEnabled = input.OUTPOST_AUTH_EMAIL_ENABLED ?? true
   const oidcEnabled = input.OUTPOST_AUTH_OIDC_ENABLED ?? false
   if (!emailEnabled && !oidcEnabled) {
@@ -104,7 +114,8 @@ export function validateOutpostAuthConfig(
     }
   }
 
-  if (!oidcEnabled) return { emailEnabled, oidcEnabled, ...(localOwner ? { localOwner } : {}) }
+  const base = { emailEnabled, oidcEnabled, ...(allowedEmailDomains ? { allowedEmailDomains } : {}) }
+  if (!oidcEnabled) return { ...base, ...(localOwner ? { localOwner } : {}) }
 
   requireValues(input, [
     'OUTPOST_OIDC_ISSUER_URL',
@@ -138,8 +149,7 @@ export function validateOutpostAuthConfig(
   )
 
   return {
-    emailEnabled,
-    oidcEnabled,
+    ...base,
     oidc: {
       issuerUrl,
       clientId: input.OUTPOST_OIDC_CLIENT_ID!.trim(),
@@ -209,7 +219,8 @@ export function parseOidcEnrollmentConfig(
     }
     if (hasDomain) {
       if (typeof raw.emailDomain !== 'string') throw new Error('OUTPOST_OIDC_WORKSPACE_MAPPINGS emailDomain is invalid')
-      const emailDomain = normalizeEmailDomain(raw.emailDomain)
+      const emailDomain = canonicalEmailDomain(raw.emailDomain)
+      if (!emailDomain) throw new Error('OUTPOST_OIDC_WORKSPACE_MAPPINGS emailDomain is invalid')
       return { emailDomain, workspaceId: raw.workspaceId.toLowerCase() }
     }
     if (!groupClaim) throw new Error('OUTPOST_OIDC_WORKSPACE_MAPPINGS groupClaim is required for group rules')
@@ -233,7 +244,7 @@ export function matchedOidcWorkspaceIds(
 ): string[] {
   if (enrollment.mode !== 'mapped') return []
   const rawEmailDomain = identity.email?.split('@').at(-1)
-  const emailDomain = rawEmailDomain ? domainToASCII(rawEmailDomain).toLowerCase() : undefined
+  const emailDomain = rawEmailDomain ? canonicalEmailDomain(rawEmailDomain) : undefined
   const groups = new Set(enrollment.groupClaim === identity.groupClaim ? identity.groups ?? [] : [])
   return [...new Set(enrollment.rules
     .filter((rule) => (rule.emailDomain !== undefined && rule.emailDomain === emailDomain)
@@ -241,16 +252,24 @@ export function matchedOidcWorkspaceIds(
     .map((rule) => rule.workspaceId))]
 }
 
-function normalizeEmailDomain(raw: string): string {
-  if (raw.trim() !== raw || raw.length > 253 || raw.includes('@')) {
-    throw new Error('OUTPOST_OIDC_WORKSPACE_MAPPINGS emailDomain is invalid')
-  }
+// Validate host characters before WHATWG/IDNA conversion, which otherwise accepts URL delimiters.
+function canonicalEmailDomain(raw: string): string | undefined {
+  if (!raw || raw.length > 253 || /[^\p{L}\p{M}\p{N}.\-]/u.test(raw)) return undefined
   const domain = domainToASCII(raw).toLowerCase()
   const labels = domain.split('.')
-  if (labels.length < 2 || labels.some((label) => !/^(?!-)[a-z0-9-]{1,63}(?<!-)$/.test(label))) {
-    throw new Error('OUTPOST_OIDC_WORKSPACE_MAPPINGS emailDomain is invalid')
-  }
+  if (domain.length > 253 || labels.length < 2 || labels.some((label) => !/^(?!-)[a-z0-9-]{1,63}(?<!-)$/.test(label))) return undefined
   return domain
+}
+
+export function isOutpostEmailDomainAllowed(domains: ReadonlySet<string> | undefined, email: string | undefined): boolean {
+  if (!domains) return true
+  if (typeof email !== 'string' || email.length > 254) return false
+  const [local, host, ...rest] = email.split('@')
+  if (!host || rest.length || !local || Buffer.byteLength(local) > 64) return false
+  // An unquoted dot-atom identifies one mailbox even when passed to an SMTP address parser.
+  if (local.split('.').some((part) => !/^[\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~-]+$/u.test(part))) return false
+  const domain = canonicalEmailDomain(host)
+  return domain !== undefined && domains.has(domain)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -10,6 +10,8 @@
  */
 
 import type { AccessContext } from '@use-brian/agent-runtime/security/access-context.js'
+import { destinationAllowsScope } from '@use-brian/agent-runtime/security/destination-scope.js'
+import { minSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import {
   buildAccessPredicate,
   buildExecutionVisibilityPredicate,
@@ -72,6 +74,10 @@ export function buildMemoryAccessPredicate(
   if (!self.compartment.startsWith('client:')) {
     throw new Error('buildMemoryAccessPredicate: client self compartment must use the client: namespace')
   }
+  const { destination } = self
+  if (!destinationAllowsScope(destination, { sensitivity: 'public', compartments: [self.compartment], projectIds: [] })) {
+    return { ...ordinary, sql: `(${ordinary.sql}) AND ${holding}` }
+  }
 
   const alias = options?.alias
   if (alias !== undefined && !IDENTIFIER_RE.test(alias)) {
@@ -79,14 +85,16 @@ export function buildMemoryAccessPredicate(
   }
   const p = alias ? `${alias}.` : ''
   const i = ordinary.nextIdx
+  const projects = destination?.projectIds
+  const projectClause = projects ? ` AND ${p}project_ids <@ $${i + 5}::uuid[]` : ''
   const selfSql =
     `${p}workspace_id = $${i}` +
     ` AND ${p}user_id = $${i + 1}` +
     ` AND ${p}assistant_id = $${i + 2}` +
     ` AND sensitivity_rank(${p}sensitivity) <= sensitivity_rank($${i + 3})` +
-    ` AND ${p}compartments = ARRAY[$${i + 4}]::text[]`
+    ` AND ${p}compartments = ARRAY[$${i + 4}]::text[]${projectClause}`
 
-  const visibility=buildExecutionVisibilityPredicate(ctx,{...options,startIdx:i+5})
+  const visibility=buildExecutionVisibilityPredicate(ctx,{...options,startIdx:i + (projects ? 6 : 5)})
   return {
     sql: `((${ordinary.sql}) OR (${selfSql}${visibility.sql==='TRUE'?'':` AND ${visibility.sql}`})) AND ${holding}`,
     params: [
@@ -94,8 +102,9 @@ export function buildMemoryAccessPredicate(
       ctx.workspaceId,
       ctx.userId,
       ctx.assistantId,
-      'internal',
+      minSensitivity('internal', destination?.clearance ?? 'internal'),
       self.compartment,
+      ...(projects ? [projects] : []),
       ...visibility.params,
     ],
     nextIdx: visibility.nextIdx,

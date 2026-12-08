@@ -38,7 +38,7 @@
 
 import { Router } from 'express'
 import { z } from 'zod'
-import { query } from '../db/client.js'
+import { query, queryWithRLS } from '../db/client.js'
 import {
   extractionSpecSchema,
   extractionSpecToBlocks,
@@ -283,28 +283,13 @@ export function skillRoutes({
   const researchLimiter =
     researchRateLimiter ?? createRateLimiter({ maxRequests: 10, windowMs: 3600_000 })
 
-  /**
-   * The assistants a skill is currently offered to, as the client should render
-   * them.
-   *
-   * Two representations answer this question (mig 492) and only one of them is
-   * rows: an `all_assistants` skill is offered to every assistant in the
-   * workspace and carries no `workspace_skill_enablement` row at all. Reading
-   * the allowlist alone therefore reports the most-shared skills in the
-   * workspace as shared with nobody — every toggle off, in a panel whose whole
-   * job is to show who has it.
-   *
-   * Falls back to the raw rows when the workspace assistant list is
-   * unavailable (minimal mounts / tests), which is the pre-445 answer.
-   */
-  async function resolveEnabledAssistantIds(
-    userId: string,
-    skill: WorkspaceSkill,
-  ): Promise<string[]> {
-    if (skill.allAssistants && listWorkspaceAssistants) {
-      const assistants = await listWorkspaceAssistants(userId, skill.workspaceId)
-      return assistants.map((a) => a.id)
-    }
+  async function visibleAssistantIds(userId: string, workspaceId: string): Promise<Set<string>> {
+    const assistants = await listWorkspaceAssistants?.(userId, workspaceId) ?? []
+    return new Set(assistants.map((assistant) => assistant.id))
+  }
+
+  async function resolveEnabledAssistantIds(userId: string, skill: WorkspaceSkill, visible: Set<string>): Promise<string[]> {
+    if (skill.allAssistants) return [...visible]
     if (!workspaceSkillEnablementStore) return []
     const rows = await workspaceSkillEnablementStore.listForSkill(skill.rowId, {
       actingUserId: userId,
@@ -317,6 +302,7 @@ export function skillRoutes({
   function projectWorkspaceSkill(
     s: WorkspaceSkill,
     enabledAssistantIds: string[],
+    visible = new Set(enabledAssistantIds),
   ) {
     return {
       rowId: s.rowId,
@@ -333,7 +319,7 @@ export function skillRoutes({
       inductionSource: s.inductionSource,
       sensitivity: s.sensitivity,
       sensitivityOverridden: s.sensitivityOverridden,
-      originatingAssistantId: s.originatingAssistantId ?? null,
+      originatingAssistantId: s.originatingAssistantId && visible.has(s.originatingAssistantId) ? s.originatingAssistantId : null,
       verifiedByUserId: s.verifiedByUserId ?? null,
       verifiedAt: s.verifiedAt ? s.verifiedAt.toISOString() : null,
       rederivationCount: s.rederivationCount,
@@ -347,7 +333,7 @@ export function skillRoutes({
       // including future assistants" from "everyone who happens to exist" —
       // the two look identical in the id list and behave differently the
       // moment another assistant is created (mig 492).
-      enabledAssistantIds,
+      enabledAssistantIds: enabledAssistantIds.filter((id) => visible.has(id)),
       allAssistants: s.allAssistants,
       lastInvokedAt: s.lastInvokedAt ? s.lastInvokedAt.toISOString() : null,
       invocations: s.invocations,
@@ -613,18 +599,8 @@ export function skillRoutes({
           enabledBySkill.set(row.workspaceSkillId, list)
         }
       }
-      // mig 492: an `all_assistants` skill carries no rows, so the bulk read
-      // above returns nothing for it. Resolve those against the workspace's
-      // assistant list once (not per skill) — otherwise the library renders the
-      // workspace's most-shared skills with an empty assistant count.
-      if (visible.some((s) => s.allAssistants) && listWorkspaceAssistants) {
-        const everyAssistantId = (await listWorkspaceAssistants(userId, workspaceId)).map(
-          (a) => a.id,
-        )
-        for (const s of visible) {
-          if (s.allAssistants) enabledBySkill.set(s.rowId, everyAssistantId)
-        }
-      }
+      const directory = visible.length ? await visibleAssistantIds(userId, workspaceId) : new Set<string>()
+      const allVisibleIds = [...directory]
       // Origin-aware induction provenance: one bulk read of the ACTIVE
       // skill → workflow `learned_from` edges so the editors can render
       // "distilled from workflow X" / "skills learned from this workflow's
@@ -633,15 +609,15 @@ export function skillRoutes({
       const learnedFrom = new Map<string, { id: string; name: string }>()
       if (visible.length > 0) {
         try {
-          const edges = await query<{
+          const edges = await queryWithRLS<{
             skill_id: string
             workflow_id: string
             workflow_name: string
-          }>(
+          }>(userId,
             `SELECT el.source_id AS skill_id, w.id AS workflow_id, w.name AS workflow_name
              FROM entity_links el
-             JOIN workflows w ON w.id = el.target_id
-             WHERE el.workspace_id = $1
+             JOIN workflows w ON w.id = el.target_id AND w.workspace_id = el.workspace_id
+             WHERE w.lifecycle_state NOT IN ('deleted', 'trash') AND el.workspace_id = $1
                AND el.source_kind = 'skill'
                AND el.target_kind = 'workflow'
                AND el.edge_type = 'learned_from'
@@ -659,7 +635,7 @@ export function skillRoutes({
       const projected = visible.map((s) => {
         const wf = learnedFrom.get(s.rowId)
         return {
-          ...projectWorkspaceSkill(s, enabledBySkill.get(s.rowId) ?? []),
+          ...projectWorkspaceSkill(s, s.allAssistants ? allVisibleIds : enabledBySkill.get(s.rowId) ?? [], directory),
           ...(wf ? { learnedFromWorkflowId: wf.id, learnedFromWorkflowName: wf.name } : {}),
         }
       })
@@ -1272,7 +1248,7 @@ export function skillRoutes({
     | { kind: 'not-found' }
   > {
     if (!workspaceSkillStore || !workspaceStore) return { kind: 'legacy' }
-    const skill = await workspaceSkillStore.getByIdSystem(skillRowId)
+    const skill = await workspaceSkillStore.getByIdForMember(userId, skillRowId)
     if (!skill) return { kind: 'not-found' }
     const role = await workspaceStore.getRole(userId, skill.workspaceId)
     if (!role) return { kind: 'not-found' }
@@ -1332,8 +1308,9 @@ export function skillRoutes({
         // An `allAssistants` skill carries NO rows, so reading the allowlist
         // would report it as offered to nobody — resolve it the same way every
         // other projection does (see `resolveEnabledAssistantIds`).
-        const enabledAssistantIds = await resolveEnabledAssistantIds(userId, updated)
-        res.json(projectWorkspaceSkill(updated, enabledAssistantIds))
+        const directory = await visibleAssistantIds(userId, scope.workspaceId)
+        const enabledAssistantIds = await resolveEnabledAssistantIds(userId, updated, directory)
+        res.json(projectWorkspaceSkill(updated, enabledAssistantIds, directory))
         return
       }
 
@@ -1399,7 +1376,9 @@ export function skillRoutes({
     if (!role) { res.status(404).json({ error: 'Not found' }); return }
 
     try {
-      await workspaceSkillStore.confirmSkill(userId, workspaceId, req.params.id)
+      if (!await workspaceSkillStore.confirmSkill(userId, workspaceId, req.params.id)) {
+        res.status(404).json({ error: 'Skill not found' }); return
+      }
       res.json({ ok: true })
     } catch (err) {
       console.error('[skills] confirm failed:', err)
@@ -1413,7 +1392,7 @@ export function skillRoutes({
   // skill-centric dual of Studio's assistant-centric enable toggle. Both
   // write the same `workspace_skill_enablement` allowlist. `:id` is the
   // skill ROW UUID. Membership derived from the skill's own workspace via
-  // `getByIdSystem` + `getRole` — no workspaceId in the request.
+  // `getByIdForMember` + `getRole` — no workspaceId in the request.
 
   async function resolveAccessContext(
     userId: string,
@@ -1425,7 +1404,7 @@ export function skillRoutes({
     if (!workspaceSkillStore || !workspaceStore || !workspaceSkillEnablementStore || !listWorkspaceAssistants) {
       return { ok: false, status: 501, error: 'Skill access management is not available' }
     }
-    const skill = await workspaceSkillStore.getByIdSystem(skillRowId)
+    const skill = await workspaceSkillStore.getByIdForMember(userId, skillRowId)
     if (!skill) return { ok: false, status: 404, error: 'Skill not found' }
     const role = await workspaceStore.getRole(userId, skill.workspaceId)
     if (!role) return { ok: false, status: 404, error: 'Skill not found' }

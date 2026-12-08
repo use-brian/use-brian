@@ -33,10 +33,11 @@ import { buildConnectorAuthHeaders, type ActorIdentity } from './auth-headers.js
 import { hasToolConfirmation, readToolPolicies, type ToolPolicy } from '@use-brian/agent-runtime/mcp/policy.js'
 import { policyBlockedToolResult } from '@use-brian/agent-runtime/engine/decline-copy.js'
 import { connectorInstanceGovernanceId, type ConnectorInstanceStore } from '../db/connector-instance-store.js'
-import { CONNECTOR_SCOPE_RESTRICTION, CONNECTOR_SOURCE_RESTRICTION } from './discovery-diagnostics.js'
+import { CONNECTOR_DESTINATION_RESTRICTION, CONNECTOR_SCOPE_RESTRICTION, CONNECTOR_SOURCE_RESTRICTION } from './discovery-diagnostics.js'
 import { createConnectorRuntimeAuthority } from '../application-platform/connector-runtime-authority.js'
 import { createHash } from 'node:crypto'
 import { AuthorityChangedError } from '../context-scope/authority-lease.js'
+import { connectorFloorFits } from '../context-scope/connector-read-limit.js'
 import { connectorExposureAllowed, type ConnectorContextBinding, type ConnectorTurnGrant } from '../context-scope/connector-exposure.js'
 import { instanceToolSuffix, type ConnectorInstanceRef } from './tool-names.js'
 import type { ProviderModule, ProviderActivationContext, ActivationAuthority, ProviderFamily } from './providers/types.js'
@@ -191,6 +192,17 @@ export function connectorBindingFingerprint(binding: ConnectorContextBinding): s
   return digest([instanceBindingFingerprint(instance), row.instance ? exposureBindingFingerprint(row) : null])
 }
 
+/** Known capability floor: account sensitivity and the effective workspace exposure. */
+export function connectorBindingDestinationAllowed(execution: ExecutionContext | undefined, binding: ConnectorContextBinding & {
+  sensitivity?: unknown; instance?: { sensitivity?: unknown }
+}): boolean {
+  return connectorFloorFits(execution, {
+    sensitivity: (binding.instance ?? binding).sensitivity,
+    compartments: binding.compartments,
+    projectIds: binding.projectIds,
+  })
+}
+
 // ── Turn authority ────────────────────────────────────────────
 
 type RuntimeAuthority = Awaited<ReturnType<typeof createConnectorRuntimeAuthority>>
@@ -241,7 +253,7 @@ export interface TurnAuthority extends ActivationAuthority {
   /** Digest of the pins held for one instance; part of the discovery cache key. */
   bindingCacheKey(instanceId: string | null | undefined): string
   /** Runtime-authority wrapper for one activated tool (identity without a runtime authority). */
-  wrapTool(tool: Tool, discoveryBindings?: readonly ConnectorContextBinding[]): Tool
+  wrapTool(tool: Tool, options?: { discoveryBindings?: readonly ConnectorContextBinding[]; preparedSearch?: boolean }): Tool
   /**
    * Wrap every tool in `tools` that is not identical to its `originalTools`
    * entry, keep routine-calendar adapters pointing at the wrapped tool, then
@@ -274,9 +286,15 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
   const noteProtectedUnavailable = () => {
     if (!unavailable.includes(CONNECTOR_SOURCE_RESTRICTION)) unavailable.push(CONNECTOR_SOURCE_RESTRICTION)
   }
+  const assertDestinationCurrent = async () => {
+    if (executionContext?.security.destination) await executionContext.security.authority.assertCurrent()
+  }
   const sourceRuntimes = new Map<string, Promise<ConnectorSourceRuntime | null>>()
-  const sourceRuntime = (instanceId: string | null | undefined, headers: Record<string, string>) => {
-    if (!instanceId || !assistantTeamId || !connectorSourceRuntimeFactory) return Promise.resolve(null)
+  const sourceRuntime = async (instanceId: string | null | undefined, headers: Record<string, string>) => {
+    // Both protected and legacy remote routes pass here before discovery,
+    // cache use, and dispatch, including activation before a tool executes.
+    await assertDestinationCurrent()
+    if (!instanceId || !assistantTeamId || !connectorSourceRuntimeFactory) return null
     if (executionContext && (executionContext.assistant.id !== assistantId || executionContext.security.access.userId !== runtimeActorId)) throw new AuthorityChangedError()
     let pending = sourceRuntimes.get(instanceId)
     if (!pending) {
@@ -319,8 +337,8 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
       bindingsInvalid = true; throw new AuthorityChangedError(mayHaveExecuted)
     }
     try {
-      const grants = [...pinnedBindings.values()].some(binding => binding.grant)
-        ? await connectorGrantStore!.listForTargetSystem('workspace', assistantTeamId!) : []
+      const grantIds = [...pinnedBindings].flatMap(([key, binding]) => binding.grant ? [key.slice('grant:'.length)] : [])
+      const grants = grantIds.length ? await connectorGrantStore!.listForTargetSystem('workspace', assistantTeamId!, grantIds) : []
       await Promise.all([...pinnedBindings].map(async ([key, expected]) => {
         const current = await connectorInstanceStore!.getSystem(expected.instanceId)
         if (!current || instanceBindingFingerprint(current as unknown as Record<string, unknown>) !== expected.instance) throw new AuthorityChangedError(mayHaveExecuted)
@@ -332,7 +350,8 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
         }
         // Fingerprints prove metadata identity, not the current reader/audience.
         // Recheck exposure at invocation and return, including ambient narrowing.
-        if (!(runtimeAuthority?.allows(binding) ?? true) || !connectorExposureAllowed(contextScope, binding)) {
+        if (!(runtimeAuthority?.allows(binding) ?? true) || !connectorExposureAllowed(contextScope, binding)
+          || !connectorBindingDestinationAllowed(executionContext, expected.grant ? { ...binding, instance: current } : current)) {
           throw new AuthorityChangedError(mayHaveExecuted)
         }
       }))
@@ -367,14 +386,16 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
     const instance = (row.instance ?? row) as Record<string, unknown>
     const key = connectorBindingKey(binding)
     const fingerprint = connectorBindingFingerprint(binding)
-    const allowed = allowedByScope
-      && (bindingMaximum === undefined || bindingMaximum[key] === fingerprint)
+    const permittedBinding = allowedByScope && (bindingMaximum === undefined || bindingMaximum[key] === fingerprint)
+    const allowed = permittedBinding && connectorBindingDestinationAllowed(executionContext, binding)
     if (allowed) {
       onAdmittedBinding?.(key, fingerprint)
       if (typeof instance.provider === 'string' && instance.connected === true && instance.healthStatus !== 'auth_failed') admittedConnectorIds.add(instance.provider)
     }
     if (allowed) pinBinding(binding)
-    if (!allowed && !scopeRejectionReported) {
+    if (permittedBinding && !allowed) {
+      if (!unavailable.includes(CONNECTOR_DESTINATION_RESTRICTION)) unavailable.push(CONNECTOR_DESTINATION_RESTRICTION)
+    } else if (!allowed && !scopeRejectionReported) {
       scopeRejectionReported = true
       unavailable.push(CONNECTOR_SCOPE_RESTRICTION)
       console.info('[mcp-inject] connector discovery scope restriction', {
@@ -391,11 +412,11 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
   // must still be the original invocation's actor/assistant/workspace (and,
   // with protected sources bound, the same execution context and
   // accumulator); pins are re-checked before the effect and after it.
-  function wrapTool(tool: Tool, discoveryBindings: readonly ConnectorContextBinding[] = []): Tool {
-    if (!runtimeAuthority) return tool
+  function wrapTool(tool: Tool, { discoveryBindings = [], preparedSearch = false }: { discoveryBindings?: readonly ConnectorContextBinding[]; preparedSearch?: boolean } = {}): Tool {
+    if (!runtimeAuthority && !executionContext) return tool
     const authority = runtimeAuthority
     const assertActor = (context: ToolContext, mayHaveExecuted = false) => {
-      if (protectedSources.size > 0 && (context.executionContext !== executionContext || context.scopeAccumulator !== scopeAccumulator)) {
+      if ((executionContext || protectedSources.size > 0) && (context.executionContext !== executionContext || context.scopeAccumulator !== scopeAccumulator)) {
         throw new AuthorityChangedError(mayHaveExecuted)
       }
       const canonical = context.executionContext?.security.access
@@ -404,10 +425,19 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
         throw new AuthorityChangedError(mayHaveExecuted)
       }
       if (runtimeActorId && (context.userId !== runtimeActorId || context.assistantId !== assistantId
-        || context.workspaceId !== assistantTeamId)) throw new AuthorityChangedError(mayHaveExecuted)
+        || (context.workspaceId ?? null) !== (assistantTeamId ?? null))) throw new AuthorityChangedError(mayHaveExecuted)
     }
     const invoke = <T>(context: ToolContext, operation: () => Promise<T>): Promise<T> => {
       assertActor(context)
+      if (preparedSearch && executionContext) {
+        context.abortSignal.throwIfAborted()
+        const search = executionContext.security.destination ? executionContext.security.authority.execute(operation) : operation()
+        return search.then(result => {
+          context.abortSignal.throwIfAborted()
+          assertActor(context)
+          return result
+        })
+      }
       const admitted = async () => {
         // Discovery can serve catalog metadata without activating a family.
         // Pin its original bindings at the effect, before returning that metadata.
@@ -419,9 +449,8 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
         assertActor(context, true)
         return result
       }
-      return context.executionContext
-        ? context.executionContext.security.authority.execute(() => authority.execute(admitted))
-        : authority.execute(admitted)
+      const run = () => authority ? authority.execute(admitted) : admitted()
+      return context.executionContext ? context.executionContext.security.authority.execute(run) : run()
     }
     const wrapped: Tool = { ...tool,
       execute: (input, context) => invoke(context, () => tool.execute(input, context)),
@@ -437,6 +466,7 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
   }
 
   async function assertActivationCurrent(): Promise<void> {
+    await assertDestinationCurrent()
     if (!runtimeAuthority) return
     await runtimeAuthority.assertCurrent()
     await assertBindingsCurrent()
@@ -541,6 +571,7 @@ export function createActivation(params: {
     const provider = providers[family] as ProviderModule<unknown> | undefined
     const pending = (async () => {
       if (!provider) throw new Error(`No provider module is registered for connector family "${family}".`)
+      if (family !== 'remote-mcp' && ctx.authority.executionContext?.security.destination) await authority.assertActivationCurrent()
       const result = await provider.activate(ctx, instances)
       const built = Array.isArray(result) ? result : result.tools
       const records = Array.isArray(result) ? [] : result.records ?? []

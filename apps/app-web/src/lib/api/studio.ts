@@ -17,6 +17,7 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
  * shared rail concerns (list + create) live here.
  */
 
+import { SurfaceCacheEvictionError } from "@/lib/surface-cache";
 import { authFetch } from "@/lib/auth-fetch";
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
@@ -32,11 +33,20 @@ export type StudioAssistantSummary = {
   iconSeed?: number | null;
   /** `primary` is the workspace's Brian (preselected in shared Project creation, D21). */
   kind?: string | null;
+  role?: string;
 };
+
+/** A server predating directory filtering may return a broader list. */
+export function readAssistantDirectory<T>(data: {purpose?: string; assistants?: T[]} | null): T[] {
+  if (data?.purpose !== "directory" || !Array.isArray(data.assistants)) {
+    throw new SurfaceCacheEvictionError(new Error("Assistant directory unavailable"));
+  }
+  return data.assistants;
+}
 
 export async function listAssistants(
   workspaceId: string,
-  options?: {signal?: AbortSignal; requireSuccess?: boolean},
+  options?: { signal?: AbortSignal },
 ): Promise<StudioAssistantSummary[]> {
   // `?workspaceId=` scopes the list server-side, so the response already
   // contains only this workspace's assistants — no client-side filter.
@@ -47,16 +57,16 @@ export async function listAssistants(
     {signal:options?.signal},
   );
   if (!res.ok) {
-    if(options?.requireSuccess)throw Object.assign(new Error("assistants_unavailable"),{status:res.status});
-    return [];
+    const error = Object.assign(new Error("assistants_unavailable"), { status: res.status });
+    if ([401, 403, 404].includes(res.status)) throw new SurfaceCacheEvictionError(error);
+    throw error;
   }
   const data = (await res.json()) as {
     assistants?: Array<
       Partial<StudioAssistantSummary> & { id: string; name: string }
     >;
   };
-  if (!Array.isArray(data.assistants)) return [];
-  return data.assistants.map(normalizeAssistant);
+  return readAssistantDirectory(data).map(normalizeAssistant);
 }
 
 /**
@@ -96,6 +106,7 @@ function normalizeAssistant(
     clearance: a.clearance ?? null,
     iconSeed: typeof a.iconSeed === "number" ? a.iconSeed : null,
     kind: typeof a.kind === "string" ? a.kind : null,
+    role: a.role,
   };
 }
 
@@ -109,6 +120,7 @@ export async function createAssistant(
   name: string,
   charter?: { mission?: string; audience?: string; success?: string; instructions?: string },
   placementDepartmentId?: string | null,
+  clearance?: "public" | "internal",
 ): Promise<StudioAssistantSummary> {
   const hasCharter = charter && Object.values(charter).some((v) => v && v.trim());
   const res = await authFetch(
@@ -116,7 +128,7 @@ export async function createAssistant(
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, ...(hasCharter ? { charter } : {}), ...(placementDepartmentId ? { placementDepartmentId } : {}) }),
+      body: JSON.stringify({ name, ...(hasCharter ? { charter } : {}), ...(placementDepartmentId ? { placementDepartmentId } : {}), ...(clearance ? { clearance } : {}) }),
     },
   );
   if (!res.ok) {

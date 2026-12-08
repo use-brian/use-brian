@@ -109,6 +109,13 @@ describe("[COMP:app-web/chat-surface] controller notice copy", () => {
       .toBe(en.chatApp.deliveryAudienceBlocked);
   });
 
+  it.each([en, ja, zh, zhCN])("localizes a personal chat refusal and preserves other context errors", (copy) => {
+    const notice = { code: "error", errorCode: "personal_chat_access_denied", message: "Server fallback." } as const;
+    expect(pageNoticeCopy(notice, copy, quiet)?.text).toBe(copy.chatApp.personalChatAccessDenied);
+    expect(pageNoticeCopy({ ...notice, errorCode: "context_not_available", message: "Choose an active department." }, copy, quiet)?.text)
+      .toBe("Choose an active department.");
+  });
+
   it("keeps verify-first copy when the server withholds the shared-chat resend hint", () => {
     const copy = { chatApp: en.chatApp, chat: en.chat };
     const message = "The current destination is not authorized for this response. If you asked me to take an action, check whether it went through before asking again.";

@@ -184,6 +184,7 @@ function grantGroupIds(team: ContextTeam, teams: ContextTeam[]): string[] {
 
 async function loadAssistant(
   workspaceId: string,
+  userId: string,
   assistantId?: string,
 ): Promise<TurnScopeAssistant | null> {
   const result = await query<{
@@ -205,11 +206,11 @@ async function loadAssistant(
             project_scope_mode AS "projectScopeMode",
             default_project_id AS "defaultProjectId"
        FROM assistants
-      WHERE workspace_id = $1
+      WHERE workspace_id = $1 AND public.assistant_visible_to_member($3,id)
         AND ($2::uuid IS NOT NULL AND id = $2 OR $2::uuid IS NULL AND kind = 'primary')
       ORDER BY CASE WHEN kind = 'primary' THEN 0 ELSE 1 END
       LIMIT 1`,
-    [workspaceId, assistantId ?? null],
+    [workspaceId, assistantId ?? null, userId],
   )
   return result.rows[0] ?? null
 }
@@ -777,7 +778,7 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
     const assistantId = typeof req.query.assistantId === 'string'
       ? req.query.assistantId
       : undefined
-    const assistant = await loadAssistant(access.workspaceId, assistantId)
+    const assistant = await loadAssistant(access.workspaceId, access.userId, assistantId)
     if (!assistant) {
       res.status(404).json({ error: 'not_found' })
       return null

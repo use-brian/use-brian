@@ -25,7 +25,7 @@ export type CreateExternalApprovalSource = z.infer<typeof createExternalApproval
 export type ExternalApprovalSourceActor = { userId: string; sessionId: string }
 export interface ExternalApprovalSourceManagementStore {
   destinations?(actor: ExternalApprovalSourceActor, workspaceId:string, assistantId:string):Promise<DestinationInventory>
-  list(workspaceId: string): Promise<PublicExternalApprovalSource[]>
+  list(workspaceId: string, userId: string): Promise<PublicExternalApprovalSource[]>
   create(actor: ExternalApprovalSourceActor, workspaceId: string, input: CreateExternalApprovalSource): Promise<{ source: PublicExternalApprovalSource; token: string }>
   rotate(actor: ExternalApprovalSourceActor, workspaceId: string, sourceId: string): Promise<{ source: PublicExternalApprovalSource; token: string }>
   revoke(actor: ExternalApprovalSourceActor, workspaceId: string, sourceId: string): Promise<void>
@@ -86,7 +86,7 @@ export function createExternalApprovalSourceRegistry(options: {
   async function validateBinding(c: PoolClient, actor: ExternalApprovalSourceActor, workspaceId: string, input: z.infer<typeof legacySourceSchema>) {
     const member = await c.query('SELECT user_id FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 FOR SHARE', [workspaceId,input.approverUserId])
     const assistant = await c.query(`SELECT id FROM assistants WHERE workspace_id=$1 AND id=$2
-      AND public.assistant_placement_visible($3,id) AND public.assistant_placement_visible($4,id) FOR SHARE`,
+      AND public.assistant_visible_to_member($3,id) AND public.assistant_visible_to_member($4,id) FOR SHARE`,
     [workspaceId,input.assistantId,actor.userId,input.approverUserId])
     if (!member.rows.length || !assistant.rows.length) throw unavailable()
   }
@@ -103,8 +103,8 @@ export function createExternalApprovalSourceRegistry(options: {
       const row = (await pool().query<ExternalApprovalSource>(`SELECT ${privateColumns} FROM workspace_external_approval_sources WHERE token_sha256=$1 AND revoked_at IS NULL`, [digest(header.slice(7))])).rows[0]
       return row ? sourceRow(row) : null
     },
-    async list(workspaceId: string): Promise<PublicExternalApprovalSource[]> {
-      return (await pool().query<PublicExternalApprovalSource>(`SELECT ${publicColumns} FROM workspace_external_approval_sources WHERE workspace_id=$1 ORDER BY created_at,id`, [workspaceId])).rows.map(publicRow)
+    async list(workspaceId: string, userId: string): Promise<PublicExternalApprovalSource[]> {
+      return (await pool().query<PublicExternalApprovalSource>(`SELECT ${publicColumns} FROM workspace_external_approval_sources WHERE workspace_id=$1 AND public.assistant_visible_to_member($2,assistant_id) ORDER BY created_at,id`, [workspaceId,userId])).rows.map(publicRow)
     },
     async create(actor: ExternalApprovalSourceActor, workspaceId: string, raw: CreateExternalApprovalSource) {
       const input = createExternalApprovalSourceSchema.parse(raw)
@@ -157,7 +157,7 @@ export function createExternalApprovalSourceRegistry(options: {
     async rotate(actor: ExternalApprovalSourceActor, workspaceId: string, sourceId: string) {
       return transaction(actor,workspaceId,async c => {
         const current = (await c.query<PublicExternalApprovalSource>(`SELECT ${publicColumns} FROM workspace_external_approval_sources
-          WHERE workspace_id=$1 AND id=$2 AND revoked_at IS NULL FOR UPDATE`, [workspaceId,sourceId])).rows[0]
+          WHERE workspace_id=$1 AND id=$2 AND revoked_at IS NULL AND public.assistant_visible_to_member($3,assistant_id) FOR UPDATE`, [workspaceId,sourceId,actor.userId])).rows[0]
         if (!current) throw unavailable()
         if (current.audience==='conversation_members') await assertExternalDestination(c,{...current,tokenSha256:''},actor.userId)
         else {
@@ -174,7 +174,7 @@ export function createExternalApprovalSourceRegistry(options: {
     async revoke(actor: ExternalApprovalSourceActor, workspaceId: string, sourceId: string) {
       await transaction(actor,workspaceId,async c => {
         const row = (await c.query(`UPDATE workspace_external_approval_sources SET revoked_by=$3,revoked_at=clock_timestamp()
-          WHERE workspace_id=$1 AND id=$2 AND revoked_at IS NULL RETURNING id`, [workspaceId,sourceId,actor.userId])).rows[0]
+          WHERE workspace_id=$1 AND id=$2 AND revoked_at IS NULL AND public.assistant_visible_to_member($3,assistant_id) RETURNING id`, [workspaceId,sourceId,actor.userId])).rows[0]
         if (!row) throw unavailable()
       })
     },

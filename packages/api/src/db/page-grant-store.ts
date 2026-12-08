@@ -71,7 +71,7 @@ export const PUBLISH_ROLES: readonly PublishRole[] = ['view', 'comment']
 
 export type PublishState = { published: boolean; indexable: boolean; role: PublishRole }
 
-/** A non-link (identity) grant hydrated with a display label for the Share tab. */
+/** A non-link grant. The Share route resolves user labels through the workspace roster. */
 export type DetailedGrant = PageGrant & {
   principalRef: string | null
   principalLabel: string | null
@@ -80,7 +80,7 @@ export type DetailedGrant = PageGrant & {
 export type PageGrantStore = {
   createLinkGrant(input: CreateLinkGrantInput): Promise<{ grant: PageGrant; token: string }>
   listGrants(userId: string, pageId: string): Promise<PageGrant[]>
-  /** user/group/workspace grants on a page, hydrated with a display label. */
+  /** User/group/workspace grants on a page, with labels for groups and the workspace. */
   listIdentityGrants(userId: string, pageId: string): Promise<DetailedGrant[]>
   /** Upsert a user/group/workspace grant at a role (one active grant per principal). */
   upsertIdentityGrant(input: {
@@ -208,13 +208,11 @@ export function createDbPageGrantStore(): PageGrantStore {
     },
 
     async listIdentityGrants(userId, pageId) {
-      // Only user/group/workspace principals — link grants have a token-hash
-      // principal_ref (not a uuid), and live in the "Anyone with link" tab.
+      // This read admits grants under RLS. User profiles are self-only under
+      // RLS, so the Share route resolves them from the admitted workspace roster.
       const result = await queryWithRLS<
         GrantRow & {
           principalRef: string | null
-          userName: string | null
-          userEmail: string | null
           groupName: string | null
         }
       >(
@@ -223,10 +221,9 @@ export function createDbPageGrantStore(): PageGrantStore {
                 pg.principal_ref AS "principalRef", pg.role, pg.label, pg.indexable,
                 pg.created_by AS "createdBy", pg.expires_at AS "expiresAt",
                 pg.revoked_at AS "revokedAt", pg.created_at AS "createdAt",
-                u.name AS "userName", u.email AS "userEmail", g.name AS "groupName"
+                g.name AS "groupName"
            FROM page_grants pg
-           LEFT JOIN users u ON pg.principal_type = 'user' AND u.id = pg.principal_ref::uuid
-           LEFT JOIN workspace_groups g ON pg.principal_type = 'group' AND g.id = pg.principal_ref::uuid
+           LEFT JOIN workspace_groups g ON g.id = CASE WHEN pg.principal_type = 'group' THEN pg.principal_ref::uuid END
           WHERE pg.page_id = $1
             AND pg.principal_type IN ('user','group','workspace')
             AND pg.revoked_at IS NULL
@@ -238,7 +235,7 @@ export function createDbPageGrantStore(): PageGrantStore {
         principalRef: row.principalRef,
         principalLabel:
           row.principalType === 'user'
-            ? (row.userName ?? row.userEmail ?? null)
+            ? null
             : row.principalType === 'group'
               ? (row.groupName ?? null)
               : 'Everyone in the workspace',

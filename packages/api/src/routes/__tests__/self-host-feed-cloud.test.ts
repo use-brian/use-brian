@@ -7,10 +7,22 @@ import {
   createSelfHostFeedCloudPublisher,
   publicFeedCloudLink,
   selfHostFeedManagedDistributionRoutes,
+  selfHostFeedCloudRoutes,
+  selfHostFeedOAuthRelayRoutes,
 } from '../self-host-feed-cloud.js'
+
+const memberAssistant = vi.hoisted(() => vi.fn())
+vi.mock('../../db/users.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../db/users.js')>(), getUserAssistant: memberAssistant,
+}))
+vi.mock('../../db/workspace-store.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../db/workspace-store.js')>(), getWorkspaceMembershipSystem: async () => ({ role:'admin', canDraft:true }),
+}))
 
 const WORKSPACE_ID = '11111111-1111-4111-8111-111111111111'
 const ASSISTANT_ID = '22222222-2222-4222-8222-222222222222'
+
+memberAssistant.mockImplementation(async () => ({ workspaceId: WORKSPACE_ID, id: ASSISTANT_ID, name:'Local Voice',kind:'app',appType:'distribution',clearance:'public' }))
 
 function draft(overrides: Partial<SavedContentDraft> = {}): SavedContentDraft {
   return {
@@ -85,7 +97,7 @@ describe('[COMP:api/self-host-feed-cloud-link] local managed delivery', () => {
       expect(String(url)).toBe(
         `https://api.usebrian.example/api/self-host-feed/gateway/distribution/team/${WORKSPACE_ID}/profiles`,
       )
-      return new Response(JSON.stringify({ profiles: [] }), {
+      return new Response(JSON.stringify({ purpose:'member-assistant-profiles', profiles: [{assistantId:'other',assistant:{id:'other'}}] }), {
         status: 200,
         headers: {
           'content-type': 'application/json',
@@ -95,20 +107,51 @@ describe('[COMP:api/self-host-feed-cloud-link] local managed delivery', () => {
     })
     const cloudStore = store()
     const app = express()
-    app.use(express.json())
+    app.use(express.json(), (req,_res,next) => { req.userId='viewer'; next() })
     app.use('/api/distribution', selfHostFeedManagedDistributionRoutes({
       store: cloudStore,
       fetchImpl: fetchImpl as typeof fetch,
     }))
     await request(app)
       .get(`/api/distribution/team/${WORKSPACE_ID}/profiles`)
-      .expect(200, { profiles: [] })
+      .expect(200, { purpose:'member-assistant-profiles', profiles: [] })
     expect(fetchImpl).toHaveBeenCalledTimes(1)
     expect(cloudStore.touchEntitlement).toHaveBeenCalledWith({
       workspaceId: WORKSPACE_ID,
       plan: 'pro',
       entitlements: { publishing: true },
     })
+  })
+
+  it('hides an inaccessible binding in status, profiles, OAuth and lifecycle operations', async () => {
+    const cloudStore = store(), fetchImpl = vi.fn()
+    const record = (await cloudStore.getWithCredential(WORKSPACE_ID))!
+    record.link.deviceCode = 'pending'
+    record.credential.deviceSecret = 'test-secret'
+    vi.mocked(cloudStore.get).mockResolvedValue(record.link)
+    vi.mocked(cloudStore.getWithCredential).mockResolvedValue(record)
+    const app = express()
+    app.use(express.json(), (req,_res,next) => { req.userId='viewer'; next() })
+    app.use('/distribution', selfHostFeedManagedDistributionRoutes({store:cloudStore,fetchImpl}))
+    app.use('/oauth',selfHostFeedOAuthRelayRoutes('threads',{store:cloudStore,fetchImpl}))
+    app.use('/link',selfHostFeedCloudRoutes({store:cloudStore,fetchImpl,localAppUrl:'https://local.example',cloudBaseUrl:'https://cloud.example'}))
+    const admin = `/link/${WORKSPACE_ID}`
+    memberAssistant.mockResolvedValueOnce(null)
+    await request(app).get(`${admin}/status`).expect(200,{state:'unlinked'})
+    memberAssistant.mockResolvedValueOnce(null)
+    await request(app).get(`/distribution/team/${WORKSPACE_ID}/profiles`).expect(200,{purpose:'member-assistant-profiles',profiles:[]})
+    memberAssistant.mockResolvedValueOnce(null)
+    await request(app).get(`/distribution/${ASSISTANT_ID}`).expect(404)
+    memberAssistant.mockResolvedValueOnce(null)
+    await request(app).get('/oauth/authorize').query({assistantId:ASSISTANT_ID}).expect(400)
+    memberAssistant.mockResolvedValueOnce(null)
+    await request(app).post(`${admin}/start`).send({assistantId:ASSISTANT_ID}).expect(404)
+    memberAssistant.mockResolvedValueOnce(null)
+    await request(app).post(`${admin}/poll`).expect(409)
+    memberAssistant.mockResolvedValueOnce(null)
+    await request(app).delete(admin).expect(200,{ok:true,state:'unlinked'})
+    expect(cloudStore.remove).not.toHaveBeenCalled()
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('publishes a supported approved draft with a stable scoped request', async () => {
@@ -149,6 +192,13 @@ describe('[COMP:api/self-host-feed-cloud-link] local managed delivery', () => {
       status: 'posted',
       permalink: 'https://threads.example/post-1',
     })
+  })
+
+  it('keeps a draft from a different local assistant out of the linked account', async () => {
+    const fetchImpl = vi.fn()
+    const publish = createSelfHostFeedCloudPublisher({store:store(),fetchImpl,resolveAssistant:async()=>({workspaceId:WORKSPACE_ID})})
+    await expect(publish(draft({assistantId:'another-voice'}))).resolves.toEqual({status:'manual',reason:'cloud_link_unavailable'})
+    expect(fetchImpl).not.toHaveBeenCalled()
   })
 
   it('keeps unsupported media drafts in the manual queue without a cloud call', async () => {

@@ -24,8 +24,11 @@
 import { Router } from 'express'
 import { randomUUID } from 'node:crypto'
 import multer from 'multer'
+import { DOCUMENT_FORMATS, documentFormatFromMetadata } from '@use-brian/core/files/document-formats.js'
+import { type convertToPdfWithLibreOffice, LibreOfficeError } from '@use-brian/core/files/libreoffice.js'
 import type { FilesApi, FilesContext } from '@use-brian/core/workspace-files/api.js'
-import { isAllowedMime } from './files.js'
+import { createAttachmentPdfRenderer, isGenericPdf } from '../files/attachment-pdf.js'
+import { isAllowedMime, setMediaReadHeaders } from './files.js'
 import type { getWorkspaceFileReadProjection } from '../db/workspace-files.js'
 import { workspaceFileReadRevision } from '../files/files-api.js'
 
@@ -56,6 +59,7 @@ export type DocFilesDeps = {
   filesApi: FilesApi
   membership: DocFilesMembership
   readProjection: typeof getWorkspaceFileReadProjection
+  convertPdf?: typeof convertToPdfWithLibreOffice
 }
 
 /**
@@ -76,6 +80,7 @@ function sanitizeFilename(name: string): string {
 export function docFilesRoutes(deps: DocFilesDeps): Router {
   const { filesApi, membership } = deps
   const router = Router({ mergeParams: true })
+  const renderPdf = createAttachmentPdfRenderer(deps.convertPdf)
 
   // ── POST /:workspaceId/upload ───────────────────────────────────
   router.post('/:workspaceId/upload', upload.array('files', MAX_FILES_PER_REQUEST), async (req, res) => {
@@ -189,6 +194,18 @@ export function docFilesRoutes(deps: DocFilesDeps): Router {
         return
       }
       const revision=workspaceFileReadRevision(result.value.file)
+      const { file } = result.value
+      let { bytes } = result.value
+      let mime = file.mime
+      if (req.query.as === 'pdf' && mime !== 'application/pdf') {
+        const format = documentFormatFromMetadata(mime, file.name)
+        if (!format || (format === 'pdf' && !isGenericPdf(mime, bytes))) {
+          res.status(415).json({ error: 'This file type has no PDF preview', code: 'preview_unsupported' })
+          return
+        }
+        if (format !== 'pdf') bytes = await renderPdf(workspaceId, bytes, DOCUMENT_FORMATS[format].extensions[0]!)
+        mime = 'application/pdf'
+      }
       const projectionStarted=performance.now()
       const projection=await deps.readProjection({workspaceId,userId,assistantId:userId,assistantKind:'standard',clearance:member.clearance},id)
       const validForMs=Math.floor((projection?.validForMs??0)-(performance.now()-projectionStarted))
@@ -196,12 +213,15 @@ export function docFilesRoutes(deps: DocFilesDeps): Router {
         res.status(404).json({error:'File not found'})
         return
       }
-      res.setHeader('X-Brian-Media-Valid-For-Ms',String(Math.min(30_000,validForMs)))
-      res.append('Access-Control-Expose-Headers','X-Brian-Media-Valid-For-Ms')
-      res.setHeader('Content-Type', result.value.file.mime)
-      res.setHeader('Content-Length', String(result.value.bytes.length))
-      res.send(result.value.bytes)
+      setMediaReadHeaders(res, bytes, validForMs)
+      res.setHeader('Content-Type', mime)
+      res.setHeader('Content-Length', String(bytes.length))
+      res.send(bytes)
     } catch (err) {
+      if (err instanceof LibreOfficeError) {
+        res.status(err.code === 'timeout' ? 504 : 503).json({ error: 'PDF preview could not be generated', code: 'pdf_unavailable' })
+        return
+      }
       console.error('[doc-files] byte-read failed:', err)
       res.status(500).json({ error: 'Failed to load file' })
     }

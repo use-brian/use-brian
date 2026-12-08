@@ -181,11 +181,17 @@ describe('[COMP:api/public-turn] complete public operation ownership',()=>{
     expect(run.res.body).toMatchObject({ error: 'context_verification_unavailable' })
     expect(requests).toHaveLength(0)
   })
-  it.each(['json', 'sse'] as const)('reports a final source checkout failure to the %s caller', async delivery => {
+  it.each([
+    ['json', 'checkout'], ['sse', 'checkout'], ['json', 'statement'], ['sse', 'statement'],
+  ] as const)('reports a failed final source proof to the %s caller (%s)', async (delivery, failure) => {
     const { DeliveryAudienceUnverifiedError } = await import('../../context-scope/delivery-authority.js')
+    const { ContextVerificationUnavailableError } = await import('../../context-scope/delivery-failure.js')
+    const error = failure === 'checkout'
+      ? new DeliveryAudienceUnverifiedError(undefined, 'verification_error', { verificationPhase: 'pool_checkout' })
+      : new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable',
+        new ContextVerificationUnavailableError('statement_timeout', new Error('PRIVATE SQL'), 'native_proof'))
     mocks.usage.mockImplementationOnce(async () => {
-      mocks.audience.mockRejectedValueOnce(new DeliveryAudienceUnverifiedError(undefined, 'verification_error',
-        { verificationPhase: 'pool_checkout' }))
+      mocks.audience.mockRejectedValueOnce(error)
     })
     const run = start({ delivery })
     await run.promise

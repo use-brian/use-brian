@@ -88,7 +88,8 @@ export async function discoverCliSources(
         const cached = lifecycle.read(ref)
         let server: McpServerConfig
         if (cached.availability === 'fresh' && !options.refreshDescriptors) {
-          server = { name: inst.name, url: '', tools: cached.tools.map((tool) => ({ name: tool.name, description: tool.description,
+          options.records?.push(cached)
+          server = { name: inst.name, url: '', tools: cached.tools.map((tool) => ({ name: tool.name, description: tool.description, readOnlyHint: tool.readOnlyHint,
             inputSchema: tool.inputSchema.kind === 'json-schema' ? tool.inputSchema.schema : { type: 'object' } })) }
         } else {
           try {
@@ -113,8 +114,16 @@ export async function discoverCliSources(
           userId: inst.policyUserId,
           appLevelAssistantId: APP_LEVEL_ASSISTANT_ID,
           policyServerName: inst.policyServerName,
-          callMcpTool: (_serverName, toolName, input) =>
-            callCliMcpTool(serverParams, toolName, input),
+          async callMcpTool(_serverName, toolName, input) {
+            if (assistantConnectorStore && !await assistantConnectorStore.isEnabled(assistantId, governanceId, 'cli')) {
+              throw new Error('This connector is disabled for this assistant. The operation did not run.')
+            }
+            const current = await connectorInstanceStore.getAuthCredentialsSystem(inst.id)
+            if (current?.type !== 'cli' || current.binaryPath !== creds.binaryPath || JSON.stringify(current.args) !== JSON.stringify(creds.args)) {
+              throw new Error('The selected CLI connection changed before the operation could run.')
+            }
+            return callCliMcpTool(serverParams, toolName, input)
+          },
         })
 
         // The search gateway already scopes tools by server, so expose the

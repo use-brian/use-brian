@@ -2,7 +2,7 @@
  * [COMP:api/departmental-readiness]
  */
 import type { DepartmentalReadiness } from '@use-brian/shared'
-import { CONTEXT_SCOPE_ENFORCEMENT_VERSION, getContextReadinessSystem, type ContextReadiness, type ContextReadinessCheckId, type ReadinessQuery } from '../context-scope/context-readiness.js'
+import { CONTEXT_SCOPE_ENFORCEMENT_VERSION, getContextReadinessSystem, type ContextReadiness, type ContextReadinessCheckId, type ContextReadinessOptions, type ReadinessQuery } from '../context-scope/context-readiness.js'
 
 const REQUIRED_VERSION = 2
 const REQUIRED_CAPABILITIES: readonly ContextReadinessCheckId[] = [
@@ -39,6 +39,7 @@ export function departmentalReadiness(evidence: ContextReadiness): DepartmentalR
 export async function getDepartmentalReadinessSystem(
   workspaceId: string,
   queryFn?: ReadinessQuery,
+  coverageOptions: Pick<ContextReadinessOptions,'scopeReviewCoveragePurpose'|'observedScopeReviewCoverage'> = {},
 ): Promise<DepartmentalReadiness> {
   // A known-old binary cannot qualify. Avoid full inventory scans on every
   // access-panel refresh just to rediscover that immutable release fact.
@@ -46,5 +47,5 @@ export async function getDepartmentalReadinessSystem(
     return departmentalReadiness({ enforcementVersion: CONTEXT_SCOPE_ENFORCEMENT_VERSION,
       readyForActivation: false, checks: [], legacyGeneral: {} })
   }
-  return departmentalReadiness(await getContextReadinessSystem(workspaceId, queryFn, { legacyInventory: false }))
+  return departmentalReadiness(await getContextReadinessSystem(workspaceId, queryFn, { legacyInventory: false, ...coverageOptions }))
 }

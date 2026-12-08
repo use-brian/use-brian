@@ -33,8 +33,11 @@
  */
 
 import { buildBrandContext } from '@use-brian/core/brand/context-builder.js'
+import { readBrandForExecution } from '@use-brian/core/brand/tools.js'
 import type { BrandStore } from '@use-brian/core/brand/types.js'
-import { getBrandStore } from '../db/brand-store.js'
+import type { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
+import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { getBrandStore, readApprovedBrandForPublication } from '../db/brand-store.js'
 
 export async function resolveBrandContext(params: {
   userId: string
@@ -43,16 +46,28 @@ export async function resolveBrandContext(params: {
   hasCapability: boolean
   /** Prefix for the warning log, e.g. 'chat' or the channel type. */
   logLabel: string
+  executionContext?: ExecutionContext
+  scopeAccumulator?: ContextScopeAccumulator
+  /** The original HTTP owner has enabled full assistant context for this credential. */
+  publishApproved?: true
   /** Test seam. Defaults to the shared pg-backed store. */
   store?: BrandStore
 }): Promise<string | null> {
   const { userId, workspaceId, hasCapability, logLabel } = params
   if (!workspaceId || !hasCapability) return null
-  const store = params.store ?? getBrandStore()
-
   try {
-    const brand = await store.get(userId, workspaceId)
+    const executionContext = params.executionContext
+    if (params.publishApproved) {
+      if (executionContext?.security.access.userId !== userId
+        || executionContext.security.access.workspaceId !== workspaceId) return null
+      const published = await readApprovedBrandForPublication(executionContext)
+      if (!published) return null
+      params.scopeAccumulator?.note({ sensitivity: published.sensitivity })
+      return buildBrandContext(published)
+    }
+    const brand = await readBrandForExecution(params.store ?? getBrandStore(), { userId, workspaceId, executionContext })
     if (!brand || !brand.activeRecord || brand.activeVersion === null) return null
+    params.scopeAccumulator?.note({ sensitivity: brand.sensitivity })
     return buildBrandContext({
       name: brand.name,
       slug: brand.slug,

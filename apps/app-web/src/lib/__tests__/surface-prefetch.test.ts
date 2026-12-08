@@ -167,8 +167,8 @@ describe("[COMP:app-web/surface-prefetch] Surface prefetch keys", () => {
   it("keys the Studio section lists workspace-first with the viewer appended", () => {
     user.id = "u1";
     expect(channelsCacheKey("w1")).toBe("channels:w1:u1");
-    expect(assistantsCacheKey("w1")).toBe("assistants:w1:u1");
-    expect(assistantDetailCacheKey("w1", "a1")).toBe("assistant:w1:u1:a1");
+    expect(assistantsCacheKey("w1")).toBe("assistants:w1:u1:http%3A%2F%2Fapi.example:directory");
+    expect(assistantDetailCacheKey("w1", "a1")).toBe("assistant:w1:u1:http%3A%2F%2Fapi.example:a1");
     expect(workspaceMembershipCacheKey("w1")).toBe("workspace-membership:w1:u1");
     expect(kbSourcesCacheKey("w1")).toBe("kb-sources:w1:u1");
     expect(kbInstancesCacheKey("w1")).toBe("kb-instances:w1:u1");
@@ -246,7 +246,7 @@ describe("[COMP:app-web/surface-prefetch] every warm key is a key its surface re
     // read it through the one Chat data hook.
     chat: {
       source: "lib/chat-surface-data.ts",
-      builder: "chatRosterCacheKey(wid)",
+      builder: "chatRosterCacheKey(workspaceId, context)",
     },
     // The Live icon warms the roster; the sidebar and the surface both read
     // it through the one roster hook.
@@ -308,8 +308,8 @@ describe("[COMP:app-web/surface-prefetch] every warm key is a key its surface re
 
   it("keys the Feed surfaces workspace-first with the viewer, and its families match the spine and the local signal", () => {
     user.id = "u1";
-    expect(feedWorkspaceCacheKey("w1")).toBe("feed-workspace:w1:u1");
-    expect(feedSessionsCacheKey("w1", "threads")).toBe("feed-sessions:w1:u1:threads");
+    expect(feedWorkspaceCacheKey("w1")).toMatch(/^feed-workspace:w1:u1:.+:member-v1$/);
+    expect(feedSessionsCacheKey("w1", "threads")).toMatch(/^feed-sessions:w1:u1:.+:member-v1:threads$/);
     expect(feedPlanCacheKey("w1", "a1", "2026-09")).toBe("feed-plan:w1:u1:a1:2026-09");
     // The spine marks `feed-workspace:<wid>`; the local posts-changed signal
     // marks the whole sessions family (it fires with no workspace in hand).
@@ -318,7 +318,7 @@ describe("[COMP:app-web/surface-prefetch] every warm key is a key its surface re
     expect(feedSessionsCacheKey("w1", "threads").startsWith("feed-sessions:w1")).toBe(true);
     // The warm fills the record the shell gate reads; the loader is reached
     // through a dynamic import so the feed SDK never closes a cycle here.
-    expect(warmTargetFor("feed", "w1").key).toBe("feed-workspace:w1:u1");
+    expect(warmTargetFor("feed", "w1").key).toMatch(/^feed-workspace:w1:u1:.+:member-v1$/);
   });
 
   it("the Studio warm fills the connectors list, viewer-suffixed like every RLS-scoped list", () => {

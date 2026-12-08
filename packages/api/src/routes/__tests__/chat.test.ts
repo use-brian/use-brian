@@ -656,9 +656,9 @@ describe('[COMP:api/chat-route] updateViewedSkill', () => {
 
   it('is confirmation-gated and updates only the closed-over skill row', async () => {
     const update = vi.fn(async () => ({ name: 'Updated skill', state: 'active' }))
-    const getByIdSystem = vi.fn(async () => original)
+    const getByIdForMember = vi.fn(async () => original)
     const tool = createUpdateViewedSkillTool({
-      workspaceSkillStore: { getByIdSystem, update } as never,
+      workspaceSkillStore: { getByIdForMember, update } as never,
       workspaceId: 'workspace-1',
       skillRowId: 'skill-1',
       skillName: 'Original skill',
@@ -689,7 +689,7 @@ describe('[COMP:api/chat-route] updateViewedSkill', () => {
   it('rejects empty updates and fails closed on a workspace mismatch', async () => {
     const update = vi.fn()
     const tool = createUpdateViewedSkillTool({
-      workspaceSkillStore: { getByIdSystem: vi.fn(), update } as never,
+      workspaceSkillStore: { getByIdForMember: vi.fn(), update } as never,
       workspaceId: 'workspace-1',
       skillRowId: 'skill-1',
       skillName: 'Original skill',
@@ -712,7 +712,7 @@ describe('[COMP:api/chat-route] updateViewedSkill', () => {
   it('keeps a hidden boot-registry instance for durable approval replay', async () => {
     const update = vi.fn(async () => ({ name: 'Updated skill', state: 'active' }))
     const tool = createUpdateViewedSkillTool({
-      workspaceSkillStore: { getByIdSystem: vi.fn(async () => original), update } as never,
+      workspaceSkillStore: { getByIdForMember: vi.fn(async () => original), update } as never,
     })
 
     expect(tool.hiddenFromModel).toBe(true)
@@ -743,7 +743,7 @@ describe('[COMP:api/chat-route] updateViewedSkill', () => {
     }
     const update = vi.fn()
     const tool = createUpdateViewedSkillTool({
-      workspaceSkillStore: { getByIdSystem: vi.fn(async () => current), update } as never,
+      workspaceSkillStore: { getByIdForMember: vi.fn(async () => current), update } as never,
       workspaceId: 'workspace-1',
       skillRowId: 'skill-1',
       skillName: 'Original skill',
@@ -773,7 +773,7 @@ describe('[COMP:api/chat-route] updateViewedSkill', () => {
     const confidential = { ...original, sensitivity: 'confidential' as const }
     const update = vi.fn()
     const tool = createUpdateViewedSkillTool({
-      workspaceSkillStore: { getByIdSystem: vi.fn(async () => confidential), update } as never,
+      workspaceSkillStore: { getByIdForMember: vi.fn(async () => confidential), update } as never,
       workspaceId: 'workspace-1',
       skillRowId: 'skill-1',
       skillName: 'Original skill',
@@ -804,7 +804,7 @@ describe('[COMP:api/chat-route] updateViewedSkill', () => {
     function scopedTool(overrides: Record<string, unknown> = {}) {
       return createUpdateViewedSkillTool({
         workspaceSkillStore: {
-          getByIdSystem: vi.fn(async () => original),
+          getByIdForMember: vi.fn(async () => original),
           update: vi.fn(),
         } as never,
         workspaceId: 'workspace-1',
@@ -856,7 +856,7 @@ describe('[COMP:api/chat-route] updateViewedSkill', () => {
     it('an archived or deleted skill says so and forbids the retry', async () => {
       const result = await scopedTool({
         workspaceSkillStore: {
-          getByIdSystem: vi.fn(async () => ({ ...original, state: 'archived' })),
+          getByIdForMember: vi.fn(async () => ({ ...original, state: 'archived' })),
           update: vi.fn(),
         } as never,
       }).execute({ skillRowId: 'skill-1', expectedRevision: revision, description: 'New' }, context)
@@ -870,7 +870,7 @@ describe('[COMP:api/chat-route] updateViewedSkill', () => {
     it('a clearance refusal names both levels and says no retry can pass', async () => {
       const result = await scopedTool({
         workspaceSkillStore: {
-          getByIdSystem: vi.fn(async () => ({ ...original, sensitivity: 'confidential' })),
+          getByIdForMember: vi.fn(async () => ({ ...original, sensitivity: 'confidential' })),
           update: vi.fn(),
         } as never,
         assistantClearance: 'public',
@@ -885,7 +885,7 @@ describe('[COMP:api/chat-route] updateViewedSkill', () => {
     it('a lost write race is reported as unsaved, not as saved', async () => {
       const result = await scopedTool({
         workspaceSkillStore: {
-          getByIdSystem: vi.fn(async () => original),
+          getByIdForMember: vi.fn(async () => original),
           update: vi.fn(async () => null),
         } as never,
       }).execute({ skillRowId: 'skill-1', expectedRevision: revision, description: 'New' }, context)

@@ -108,9 +108,21 @@ export async function registerAssistants(scope: AssistantsScope) {
       let question: import('@use-brian/agent-runtime/tools/base/ask-question.js').AssistantQuestion | undefined
       let decisionApplicationId: string | null = null
       let scopeEvidence: import('@use-brian/agent-runtime/security/context-scope.js').ScopeEvidence | undefined
+      let deliveryDestination: import('@use-brian/core/a2a/types.js').ConsultResponse['deliveryDestination']
       let liveGoalId: string | null = null
       if (request.workflowRunId) {
         const run = await workflowRunStore.getRunSystem(request.workflowRunId)
+        const reply = request.deliver?.replyToTrigger
+        if (reply) {
+          const trigger = run?.input.trigger as Record<string, unknown> | undefined
+          if (!run || run.status !== 'running' || run.triggerKind !== 'event' || run.workflowId !== request.workflowId
+            || run.workspaceId !== request.target.workspaceId || trigger?.sourceType !== 'channel' || trigger.provider !== 'whatsapp'
+            || trigger.channelId !== request.deliver?.channelId || trigger.channelIntegrationId !== request.deliver?.channelIntegrationId
+            || trigger.actorId !== reply.actorId || trigger.providerAccountId !== reply.providerAccountId || trigger.occurredAt !== reply.occurredAt
+            || (trigger.isGroupChat === true ? 'group' : 'individual') !== reply.recipientType) {
+            throw Object.assign(new Error('The workflow reply destination could not be verified.'), { reason: 'invalid_trigger_reply' })
+          }
+        }
         const candidate = run?.input && typeof run.input === 'object'
           ? (run.input as Record<string, unknown>).goalId
           : null
@@ -126,6 +138,8 @@ export async function registerAssistants(scope: AssistantsScope) {
         callerAssistantId: request.caller.assistantId,
         callerUserId: request.caller.userId,
         callerAccessCeiling: request.callerAccessCeiling,
+        callerDestination: request.callerDestination,
+        callerSharedAudience: request.callerSharedAudience,
         callerScopeEvidence: request.callerScopeEvidence,
         callerWorkspaceDelegation: request.callerWorkspaceDelegation,
         calleeAssistantId: request.target.assistantId,
@@ -161,6 +175,7 @@ export async function registerAssistants(scope: AssistantsScope) {
           : undefined,
         onDecisionApplication: (id) => { decisionApplicationId = id },
         onScopeEvidence: (evidence) => { scopeEvidence = evidence },
+        onDeliveryDestination: (target) => { deliveryDestination = target },
         onQuestion: (value) => { question = value },
         onActivity: liveGoalId
           ? (frame) => publishGoalActivity(liveGoalId!, frame)
@@ -170,6 +185,7 @@ export async function registerAssistants(scope: AssistantsScope) {
         text,
         question,
         scopeEvidence,
+        deliveryDestination,
         ...(decisionApplicationId
           ? {
               artifacts: [{

@@ -23,6 +23,7 @@
  * [COMP:app-web/sidebar-panel-feed]
  */
 
+import { feedWorkspaceLifecycle } from "@/lib/offline/feed-member-authority";
 import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
@@ -37,6 +38,7 @@ import {
 import {
   loadFeedPlatformSessions,
   loadFeedWorkspaceRecord,
+  feedSessionAssistantIds,
   type FeedPlatformSessions,
   type FeedWorkspaceRecord,
 } from "@/lib/feed-surface-cache";
@@ -78,27 +80,25 @@ import { Skeleton } from "@/components/skeleton";
 import { joinTeamspace, listJoinableTeamspaces, type JoinableTeamspace } from "@/lib/api/teamspaces";
 import { useSidebarData } from "@/components/doc/doc-sidebar-data";
 import { requestSidebarClose } from "@/lib/sidebar-close";
-import { useLeasedResource } from "@/lib/offline/surface-content-cache";
+import { useLeasedResource, useSurfaceContentRenewal } from "@/lib/offline/surface-content-cache";
 
 export function FeedSidebarPanel({ workspaceId }: { workspaceId: string }) {
   const t = useT();
   const tf = t.feedPage;
   const pathname = usePathname() ?? "";
   const router = useRouter();
-  const { feedProfiles, reloadSidebar } = useSidebarData();
+  const { reloadSidebar } = useSidebarData();
 
-  // The Feed shell's workspace record, read from the SAME cache key the
-  // `FeedProfilesProvider` reads (instant-navigation N2): the assistant set
-  // for the post list comes from it, and it doubles as the profiles source
-  // when the sidebar-data projection has not resolved yet. A warm key paints
-  // synchronously; a cold one answers from IndexedDB in milliseconds.
+  // Both the profile rail and its post list use the shell's member-scoped record.
   const workspaceKey = feedWorkspaceCacheKey(workspaceId);
   const workspace = useCachedResource<FeedWorkspaceRecord>(workspaceKey, () =>
     loadFeedWorkspaceRecord(workspaceId, workspaceKey),
+    feedWorkspaceLifecycle,
   );
+  useSurfaceContentRenewal(workspace.refresh, workspace.data !== undefined);
   const profiles = useMemo(
-    () => feedProfiles ?? workspace.data?.profiles ?? [],
-    [feedProfiles, workspace.data],
+    () => workspace.data?.profiles ?? [],
+    [workspace.data],
   );
 
   // ── Current platform ────────────────────────────────────────────────────
@@ -171,8 +171,11 @@ export function FeedSidebarPanel({ workspaceId }: { workspaceId: string }) {
       }),
   );
   const items = useMemo<PostQueueItem[]>(
-    () => buildPostQueue(sessionsResource.data ?? []),
-    [sessionsResource.data],
+    () => {
+      const allowed = new Set(workspace.data ? feedSessionAssistantIds(workspace.data) : []);
+      return buildPostQueue((sessionsResource.data ?? []).filter(row => allowed.has(row.assistantId)));
+    },
+    [sessionsResource.data, workspace.data],
   );
   const [filter, setFilter] = useState<PostQueueFilter>("all");
 

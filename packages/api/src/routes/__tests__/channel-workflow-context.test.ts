@@ -13,12 +13,14 @@ vi.mock('../../workflow/channel-questions.js', () => ({ createChannelQuestionSto
 vi.mock('../../db/workspace-store.js', () => ({ getWorkspaceRoleSystem: vi.fn() }))
 vi.mock('../../context-scope/resolve-turn-scope.js', () => ({ resolveTurnScopeSystem: vi.fn(), resolveLiveAccessCeilingSystem: vi.fn() }))
 vi.mock('../../workflow/mcp-bridge.js', () => ({ buildWorkflowToolRegistry: vi.fn() }))
+vi.mock('../../workflow/channel-delivery.js', () => ({ resolveWorkflowDeliveryDestination: vi.fn() }))
 vi.mock('../channel-workflow-replies.js', () => ({ maybeHandleChannelWorkflowReply: vi.fn(async () => null) }))
 import { configureChannelWorkflowReplies, maybeHandleChannelWorkflowContext, type ChannelWorkflowContextParams } from '../channel-workflow-context.js'
 import { maybeHandleChannelWorkflowReply } from '../channel-workflow-replies.js'
 import { getWorkspaceRoleSystem } from '../../db/workspace-store.js'
 import { resolveTurnScopeSystem, resolveLiveAccessCeilingSystem } from '../../context-scope/resolve-turn-scope.js'
 import { buildWorkflowToolRegistry } from '../../workflow/mcp-bridge.js'
+import { resolveWorkflowDeliveryDestination } from '../../workflow/channel-delivery.js'
 import type { ApprovalBridgeDeps } from '../../workflow/approval.js'
 import type { ChannelQuestion } from '../../workflow/channel-questions.js'
 const params = (): ChannelWorkflowContextParams => ({
@@ -65,10 +67,14 @@ describe('production workflow context assembly', () => {
     vi.mocked(resolveLiveAccessCeilingSystem).mockResolvedValue(access)
     vi.mocked(resolveTurnScopeSystem).mockResolvedValue({ access, effectiveCompartments: ['a'], writeCompartments: [], effectiveProjectIds: ['p'], writeProjectIds: [] } as never)
     vi.mocked(buildWorkflowToolRegistry).mockResolvedValue(new Map())
+    vi.mocked(getWorkspaceRoleSystem).mockResolvedValue('member')
+    const destination = { clearance: 'public' as const, compartments: [], projectIds: [] }
+    vi.mocked(resolveWorkflowDeliveryDestination).mockResolvedValue({ channelId: 'channel', binding: 'live-fixture', sharedAudience: true,
+      scope: destination, session: { id: 'delivery-session', anchorKind: 'none' }, isCurrent: async () => true })
     const p = { ...params(), connectorAuthority: 'assistant' as const, abortController: new AbortController() }
     await maybeHandleChannelWorkflowContext(p)
     const input = vi.mocked(maybeHandleChannelWorkflowReply).mock.calls[0][0]
-    const binding = { token: 'token', channelId: 'channel' } as ChannelQuestion
+    const binding = { token: 'token', ...input.address } as ChannelQuestion
     const first = await input.loadResponseContext(binding)
     await input.loadResponseContext(binding)
     expect(resolveTurnScopeSystem).toHaveBeenCalledTimes(2)
@@ -82,8 +88,15 @@ describe('production workflow context assembly', () => {
     expect(first.context.mutationCompartments).toEqual([])
     expect(first.context.visibilityAssistantIds).toEqual(['assistant'])
     expect(first.context.authority).toBeDefined()
-    expect(buildWorkflowToolRegistry).toHaveBeenCalledWith(expect.objectContaining({ firstParty: new Map() }), expect.objectContaining({ userId: 'actor', assistantId: 'assistant' }))
-    expect(first.context).toMatchObject({ userId: 'actor', assistantId: 'assistant', channelType: 'slack', channelId: 'channel', compartments: ['a'] })
+    expect(resolveWorkflowDeliveryDestination).toHaveBeenCalledWith(expect.objectContaining({ channelIntegrationId: 'integration', channelId: 'channel' }), undefined, { existingOnly: true })
+    expect(buildWorkflowToolRegistry).toHaveBeenCalledWith(expect.objectContaining({ firstParty: new Map() }), expect.objectContaining({
+      userId: 'actor', assistantId: 'assistant', executionContext: first.context.executionContext, scopeAccumulator: first.context.scopeAccumulator,
+    }))
+    expect(first.context).toMatchObject({ userId: 'actor', assistantId: 'assistant', channelType: 'slack', channelId: 'channel',
+      clearance: 'public', compartments: [], projectIds: [], sharedAudience: true, executionContext: { security: { destination } } })
+    vi.mocked(resolveWorkflowDeliveryDestination).mockResolvedValue(null)
+    await expect(input.loadResponseContext(binding)).rejects.toThrow('destination unavailable')
+    expect(buildWorkflowToolRegistry).toHaveBeenCalledTimes(2)
   })
 })
 

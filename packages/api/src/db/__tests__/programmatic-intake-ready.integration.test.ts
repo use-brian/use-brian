@@ -85,6 +85,14 @@ async function fixture(beforeExtract?:()=>Promise<void>, memories:object[]=[], e
  return {actor,w,a,key,session,team,p,post,enqueue,auth,ingest,consume,process,app,token}
 }
 describe('ready configured intake: production HTTP configuration, real enqueue and consumer',()=>{
+ it('redacts an inaccessible capture assistant from key management and refuses to rotate its secret', async()=>{
+  const f=await fixture(), keys=createDbBrainKeyStore()
+  expect(await keys.listForWorkspace(f.actor,f.w)).toContainEqual(expect.objectContaining({id:f.key,captureAssistantId:f.a,captureProfileId:f.p}))
+  await getPool().query('UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1',[f.a,f.actor])
+  expect(await keys.listForWorkspace(f.actor,f.w)).toContainEqual(expect.objectContaining({id:f.key,captureAssistantId:null,captureProfileId:null}))
+  expect(await withExternalKeyActor(f.actor,f.session,()=>keys.rotate(f.actor,f.w,f.key))).toBeNull()
+  expect(await keys.getByIdSystem(f.key)).toMatchObject({captureAssistantId:f.a,captureProfileId:f.p})
+ })
  it('pins Simple intake through assistant default and mode changes, retries exactly once',async()=>{
   const f=await fixture()
   await f.enqueue(f.auth,{eventId:'one',sessionId:'source',content:'Pinned intake payload'})

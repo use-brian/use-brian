@@ -275,11 +275,25 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (850 entries, `8374_telegram_recording_receipt_identity.sql`).
+head (856 entries, `8380_scope_review_inventory_observation.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8374 classification successor; it never adopts
+roster through the registered 8380 classification successor. It never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
+
+Migration 8379 authenticates the shared Page dependency reader and the restored
+thin file guard. Its verifier reconstructs the reader using the receiving
+installation's canonical lineage and edge-dispatch fingerprints. Historical
+release 8363 retains its own verifier and migration receipt.
+
+Migration 8380 authenticates the scope-review inventory reader, its statement
+snapshot contract, and its owner-only execute grant. Both releases retain the
+existing table and trigger classifications.
+
+Migration 8377 verifies the parent and ordinary and fused message snapshots
+used to publish and read native workspace chats linked to focus-only Projects.
+
+Migration 8375 authenticates the assistant visibility helper, the shared Project principal guard, and the row-level policies on assistants and channel bindings. Migration 8376 authenticates the definition, ownership and grants of the member-visible worker status reader. Transfer keeps the existing table classifications.
 
 Migrations 8373 and 8374 authenticate the Telegram approval-set function, installation-bound input continuity and the index for reviewed recorder identity. Input continuity stays on its originating installation. Reviewed recording receipts remain durable.
 

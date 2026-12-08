@@ -1,5 +1,9 @@
 import {randomUUID} from 'node:crypto'
-import {afterAll,describe,expect,it} from 'vitest'
+import {afterAll,describe,expect,it,vi} from 'vitest'
+import {z} from 'zod'
+import {buildTool} from '@use-brian/agent-runtime/tools/types.js'
+import {pinAccessCeiling} from '@use-brian/agent-runtime/security/access-ceiling.js'
+import type {LLMProvider} from '@use-brian/agent-runtime/providers/types.js'
 import express from 'express'
 import request from 'supertest'
 import {getPool,getAppPool} from '../client.js'
@@ -9,13 +13,18 @@ import {gateSessionRead} from '../../session-read-authority.js'
 import {selectCandidateSessions} from '../../workers/skill-review-worker.js'
 import {liveWorkRoutes} from '../../routes/live-work.js'
 import {sessionRoutes} from '../../routes/sessions.js'
-import {officeLaneExecutionBounds,type OfficeLane} from '../../routes/office-chat-lane.js'
+import {DEFAULT_OFFICE_LANE_DEPS,officeLaneExecutionBounds,officeLaneResumeBinding,resolveOfficeLane,type OfficeLane} from '../../routes/office-chat-lane.js'
+import {runSessionResume} from '../../routes/chat.js'
+import {createSessionResumeReplay} from '../../routes/session-resume-replay.js'
 import {resolveExecutionContextSystem} from '../../context-scope/execution-context.js'
 import type {ResolvedTurnScope} from '../../context-scope/resolve-turn-scope.js'
 import type {ResolvedOfficeAccess} from '../../office/access.js'
 import {resolveOfficeAccess} from '../../office/access.js'
-import {initializeConversationVisibility,conversationReadersActive} from '../conversation-visibility.js'
-import {addSessionMessage} from '../sessions.js'
+import {initializeConversationVisibility,conversationReadersActive,readWorkspaceConversationDestination} from '../conversation-visibility.js'
+import {addSessionMessage,getSessionMessages,readSessionById} from '../sessions.js'
+import {createPendingApprovalsStore} from '../pending-approvals-store.js'
+import {createDbSessionResumeStore} from '../session-resume-store.js'
+import {findAssistantById} from '../users.js'
 import {authSessionStore} from '../auth-session-store.js'
 import {createTokens} from '../../auth/jwt.js'
 import {requireAuth} from '../../auth/middleware.js'
@@ -123,6 +132,82 @@ describe('[COMP:api/office-chat-lane] a lane read never exceeds the file',()=>{
     expect(await getMemoryById(inLane,plain.id)).not.toBeNull()
     expect(await getMemoryById(inLane,secret.id)).toBeNull()
     expect(await getMemoryById(inLane,finance.id)).toBeNull()
+  })
+
+  it.each(['unchanged', 'view only', 'reclassified'] as const)('fences cold Office approval replay when the file is %s', async scenario => {
+    await initializeConversationVisibility()
+    const f = await fixture()
+    try {
+      const { sessionId } = await ensureOfficeArtifactSessionSystem({ artifactId:f.artifact, assistantId:f.assistant, userId:f.member })
+      const session = (await readSessionById(sessionId))!
+      const assistant = (await findAssistantById(f.assistant))!
+      const admitted = await resolveOfficeLane({ userId:f.member, sessionId }, DEFAULT_OFFICE_LANE_DEPS)
+      if ('refused' in admitted) throw new Error(admitted.refused.code)
+      const record = (await readWorkspaceConversationDestination({
+        session, workspaceId:f.workspace, assistantId:f.assistant, userId:f.member,
+      }))!
+      const { executionContext } = await resolveExecutionContextSystem({
+        userId:f.member, assistant, session, sessionAuthority:session, sharedAudience:true,
+        identity:{kind:'attended',principal:{kind:'workspace_member',userId:f.member}},
+        ownership:{kind:'workspace',workspaceId:f.workspace},
+        lifecycle:{sessionId,channelType:'web',channelId:session.channelId,abortSignal:new AbortController().signal},
+        recordDestination:{channelType:session.channelType,channelId:session.channelId,anchorKind:session.anchorKind,
+          anchorRef:session.anchorRef,appOrigin:session.appOrigin,version:record.version,
+          scope:{clearance:record.clearance,compartments:record.compartments,projectIds:record.projectIds}},
+        ...officeLaneExecutionBounds(admitted.lane, f.member, DEFAULT_OFFICE_LANE_DEPS, sessionId),
+      })
+      const approvals = createPendingApprovalsStore()
+      const checkpoints = createDbSessionResumeStore()
+      const input = {artifactId:f.artifact}
+      const approval = await approvals.createToolInvocation({
+        workspaceId:f.workspace,blockingSessionId:sessionId,originatingAssistantId:f.assistant,approverUserId:f.member,
+        toolName:'reviseOfficeArtifact',arguments:input,approvalPayload:{},deliveryChannelType:'web',
+      })
+      const startingOfficeFile = officeLaneResumeBinding(admitted.lane)
+      await checkpoints.create({
+        sessionId,approvalId:approval.id,suspendedToolName:'reviseOfficeArtifact',suspendedToolInput:input,loopStepIndex:1,
+        workerRunIds:[],startingAccessCeiling:pinAccessCeiling(executionContext.security.access),
+        startingDestinationVersion:record.version,startingResponderAssistantId:f.assistant,startingOfficeFile,
+      })
+      expect((await checkpoints.getByApprovalId(approval.id))?.startingOfficeFile).toEqual(startingOfficeFile)
+      await approvals.respond(approval.id,'approved',f.member)
+      if (scenario === 'view only') {
+        await pool.query("UPDATE office_artifacts SET default_workspace_role='view' WHERE id=$1",[f.artifact])
+        expect((await resolveOfficeAccess(f.member,f.artifact))?.canComment).toBe(false)
+      }
+      if (scenario === 'reclassified') await pool.query("UPDATE office_artifacts SET sensitivity='public' WHERE id=$1",[f.artifact])
+
+      const perform = vi.fn(async () => ({data:'Fictional revision receipt'}))
+      const tool = buildTool({name:'reviseOfficeArtifact',description:'Fictional file revision',requiresCapability:'office',
+        inputSchema:z.object({artifactId:z.string().uuid()}),execute:perform})
+      const modelRequests: string[] = []
+      const model: LLMProvider = {
+        name:'office-resume-fixture',models:['fictional-office-model'],
+        stream() {throw new Error('Unexpected stateless model request')},
+        createSession() {return {async *send(messages) {
+          modelRequests.push(JSON.stringify(messages))
+          yield {type:'message_start',model:'fictional-office-model'}
+          yield {type:'text_delta',text:'The Office revision was queued.'}
+          yield {type:'message_end',stopReason:'end_turn',usage:{inputTokens:1,outputTokens:1}}
+        }}},
+      }
+      const replay = createSessionResumeReplay({provider:model,systemPrompt:'Fictional Office fixture',tools:new Map([[tool.name,tool]]),
+        resolveWorkspaceCustomLlm:null,resolveWorkspaceByoGeminiKey:null,buildWorkspaceProvider:null})
+      const run = () => runSessionResume({sessionResumeStore:checkpoints,pendingApprovalsStore:approvals,replay},{sessionId,approvalId:approval.id})
+      if (scenario === 'unchanged') {
+        expect(await run()).toEqual({status:'completed'})
+        expect(perform).toHaveBeenCalledOnce()
+        expect(modelRequests.join()).toContain('Fictional revision receipt')
+        expect(JSON.stringify(await getSessionMessages(sessionId))).toContain('The Office revision was queued.')
+      } else {
+        await expect(run()).rejects.toMatchObject({code:'session_resume_authority_unavailable'})
+        expect(perform).not.toHaveBeenCalled()
+        expect(modelRequests).toEqual([])
+      }
+    } finally {
+      await pool.query('DELETE FROM workspaces WHERE id=$1',[f.workspace])
+      await pool.query('DELETE FROM users WHERE id=ANY($1::uuid[])',[[f.owner,f.member,f.denied]])
+    }
   })
 })
 

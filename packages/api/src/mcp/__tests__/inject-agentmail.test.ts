@@ -68,6 +68,7 @@ async function injectAgentmail(over: {
   })
   const connectorInstanceStore = {
     listByWorkspaceSystem: vi.fn(async () => INSTANCES),
+    getSystem: vi.fn(async (id: string) => INSTANCES.find(instance => instance.id === id) ?? null),
     getCredentialsSystem: vi.fn(async () => null),
     getAuthCredentialsSystem: vi.fn(async () => null),
   }
@@ -126,6 +127,48 @@ describe('[COMP:tools/agentmail] Channel-owned mailbox injection', () => {
     expect(provider.listThreads).toHaveBeenCalledOnce()
   })
 
+  it.each(['allow', 'block', 'ask'] as const)('keeps the prepared %s policy on the requested inbox after its other inbox is removed', async prepared => {
+    let opsPolicy: string = prepared
+    const { tools, provider } = await injectAgentmail({ folded: true, handled: ['inbox-primary', 'inbox-ops'],
+      policy: (server, tool) => tool === 'agentmailSearchThreads' && server === 'agentmail:inbox-ops' ? opsPolicy : undefined })
+    opsPolicy = 'allow'
+    listHandledInstances.mockResolvedValue(['inbox-ops'])
+    const call = tools.get('mcp_call')!
+    const args = { server: 'agentmail', tool: 'agentmailSearchThreads', args: { fromInbox: 'ops@agentmail.to' } }
+    const result = await call.execute(args, {} as never)
+    expect(Boolean(result.isError)).toBe(prepared !== 'allow')
+    expect(provider.listThreads).toHaveBeenCalledTimes(prepared === 'allow' ? 1 : 0)
+    const defaultResult = await call.execute({ ...args, args: {} }, {} as never)
+    expect(defaultResult.isError).toBe(true)
+    expect(provider.listThreads).toHaveBeenCalledTimes(prepared === 'allow' ? 1 : 0)
+  })
+
+  it('keeps an inbox assigned after preparation out of the sender choices', async () => {
+    const { tools, provider } = await injectAgentmail({ folded: true })
+    listHandledInstances.mockResolvedValue(['inbox-primary', 'inbox-ops'])
+    const call = tools.get('mcp_call')!
+    const route = { server: 'agentmail', tool: 'agentmailSearchThreads' }
+    expect((await call.execute({ ...route, args: { fromInbox: 'ops@agentmail.to' } }, {} as never)).isError).toBe(true)
+    expect((await call.execute({ ...route, args: {} }, {} as never)).isError).toBeFalsy()
+    expect(provider.listThreads).toHaveBeenCalledOnce()
+  })
+
+  it('uses a newly granted inbox operation only in a fresh turn', async () => {
+    let opsPolicy = 'block'
+    const setup = { folded: true, handled: ['inbox-primary', 'inbox-ops'],
+      policy: (server: string, tool: string) => tool === 'agentmailSearchThreads' && server === 'agentmail:inbox-ops' ? opsPolicy : undefined }
+    const prepared = await injectAgentmail(setup)
+    opsPolicy = 'allow'
+    const route = { server: 'agentmail', tool: 'agentmailSearchThreads', args: { fromInbox: 'ops@agentmail.to' } }
+    expect((await prepared.tools.get('mcp_call')!.execute(route, {} as never)).isError).toBe(true)
+    expect(prepared.provider.listThreads).not.toHaveBeenCalled()
+
+    const fresh = await injectAgentmail(setup)
+    expect((await fresh.tools.get('mcp_call')!.execute(route, {} as never)).isError).toBeFalsy()
+    expect(fresh.provider.listThreads).toHaveBeenCalledOnce()
+    expect(listHandledInstances).toHaveBeenLastCalledWith('workspace-1', 'assistant-1', 'inbox-ops')
+  })
+
   it('rechecks the selected sender policy, including the default sender and the provider fallback', async () => {
     let policy = 'allow'
     const { tools, provider } = await injectAgentmail({ handled: ['inbox-primary', 'inbox-ops'],
@@ -145,6 +188,20 @@ describe('[COMP:tools/agentmail] Channel-owned mailbox injection', () => {
     policy = 'block'
     expect((await send.execute(selected, { confirmedToolName: send.name } as never)).isError).toBe(true)
     expect(provider.sendMessage).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves an uncertain send outcome if its own inbox was reassigned during delivery', async () => {
+    const { tools, provider } = await injectAgentmail()
+    provider.sendMessage.mockImplementationOnce(async () => {
+      listHandledInstances.mockResolvedValue([])
+      return { messageId: 'message-1', threadId: 'thread-1' }
+    })
+    const send = tools.get('agentmailSendMessage')!
+    await expect(send.execute({ to: ['contact@example.com'], subject: 'Review', body: 'Hello' },
+      { confirmedToolName: send.name } as never)).rejects.toMatchObject({
+      reason: 'authority_changed', operationMayHaveExecuted: true,
+    })
+    expect(provider.sendMessage).toHaveBeenCalledOnce()
   })
 
   it('treats payload classification as advisory after the selected inbox policy admits the send', async () => {

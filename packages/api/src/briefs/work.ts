@@ -37,7 +37,7 @@ type WorkScope = { kind: 'personal' } | { kind: 'department' | 'project'; id: st
 
 type WorkExecutor =
   | { kind: 'person'; memberId: string; name: string | null }
-  | { kind: 'assistant'; assistantId: string; name: string | null }
+  | { kind: 'assistant'; assistantId: string | null; name: string | null }
   | { kind: 'unassigned' }
 
 type WorkFollowUp =
@@ -212,7 +212,7 @@ async function project(
       taskId: row.id, title: row.title, status: row.status,
       due: row.due ? row.due.toISOString() : null, home,
       executor: executor.kind === 'person' ? { ...executor, name: members.get(executor.memberId) ?? null }
-        : executor.kind === 'assistant' ? { ...executor, name: assistants.get(executor.assistantId) ?? null }
+        : executor.kind === 'assistant' ? { kind: 'assistant', assistantId: assistants.has(executor.assistantId) ? executor.assistantId : null, name: assistants.get(executor.assistantId) ?? null }
         : executor,
       followUp: followUp.source === 'explicit' || followUp.source === 'executor'
         ? { source: followUp.source, memberId: followUp.memberId, name: members.get(followUp.memberId) ?? null }
@@ -242,7 +242,7 @@ async function namesOfAssistants(viewerUserId: string, workspaceId: string, rows
   if (ids.length === 0) return new Map()
   const result = await query<{ id: string; name: string }>(
     `SELECT id, name FROM assistants
-      WHERE workspace_id=$1 AND id = ANY($2::uuid[]) AND public.assistant_placement_visible($3, id)`,
+      WHERE workspace_id=$1 AND id = ANY($2::uuid[]) AND public.assistant_visible_to_member($3, id)`,
     [workspaceId, ids, viewerUserId])
   return new Map(result.rows.map(r => [r.id, r.name]))
 }

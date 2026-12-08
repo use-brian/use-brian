@@ -8,12 +8,13 @@ import { beginClosureAdmission } from '../context-scope/admission-closure.js'
 /** Fresh source permission at model input/output boundaries. [COMP:api/external-source-access] */
 import { isConversationEvidenceRoot } from './conversation-evidence.js'
 import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
+import { destinationAllowsScope } from '@use-brian/agent-runtime/security/destination-scope.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import { getAppPool, applyRLSGucs, rollbackAndRelease, runWithAgentAccess } from '../db/client.js'
-import { validateCallerScopeEvidence, validateAudienceScopeEvidence } from '../context-scope/caller-evidence.js'
+import { assertScopeEvidenceFitsCeiling, validateCallerScopeEvidence, validateAudienceScopeEvidence } from '../context-scope/caller-evidence.js'
 import { readExternalSourceAncestors } from './external-source-ancestry.js'
 import { assertPreparedExternalSourceAuthorityCurrent, pinPreparedExternalSourceAuthority } from './retained-source-authority.js'
 import { getSharedRetainedSourceAuthority } from './source-runtime.js'
@@ -49,15 +50,23 @@ function sourceAuthorityError(error: unknown): SourceProtocolError {
 export async function admitModelSourceEvidence(context: ToolContext, action: 'context' | 'deliver', narrowingGuard?: () => Promise<void>): Promise<void> {
   const validate = action === 'deliver' ? validateAudienceScopeEvidence : validateCallerScopeEvidence
   const execution = context.executionContext
+  const assertDestination = (evidence: ScopeEvidence) => {
+    if (!destinationAllowsScope(execution?.security.destination, {
+      sensitivity: evidence.sensitivity ?? 'public', compartments: evidence.compartments ?? [], projectIds: evidence.projectIds ?? [],
+    })) denied()
+  }
   try {
     for (let candidate = 0; candidate < MAX_ADMISSION_CANDIDATES; candidate++) {
     assertAdmissionCurrent(context)
     const accumulated = context.scopeAccumulator?.evidence
     let evidence = new ContextScopeAccumulator(execution?.security.provenance)
     evidence.note(accumulated)
+    assertDestination(evidence.evidence)
     let sources = evidence.evidence.sources ?? []
     if (!sources.length) {
       if(narrowingGuard)denied()
+      if (execution?.security.destination) assertScopeEvidenceFitsCeiling(evidence.evidence, execution.security.ceiling,
+        action === 'deliver' ? 'audience' : 'caller')
       const before=JSON.stringify(context.scopeAccumulator?.evidence)
       await context.authority?.assertCurrent()
       assertAdmissionCurrent(context)
@@ -79,12 +88,14 @@ export async function admitModelSourceEvidence(context: ToolContext, action: 'co
         :undefined
       assertAdmissionCurrent(context)
       if(!recordFrame){
+        assertDestination(current)
         if(supersededAdmission(accumulator,originalEvidence,current))return false
         accumulator.note(current);return true
       }
       const combined=new ContextScopeAccumulator(current)
       combined.note({sources:recordFrame.sources})
       assertConversationFloor(combined.evidence,recordFrame.destination)
+      assertDestination(combined.evidence)
       if(supersededAdmission(accumulator,originalEvidence,combined.evidence))return false
       accumulator.note(combined.evidence)
       return true

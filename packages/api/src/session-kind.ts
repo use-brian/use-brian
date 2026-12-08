@@ -665,6 +665,7 @@ export const sessionKindSql = {
         AND ${alias}.visibility IN('owner','personal') AND ${alias}.mode IS DISTINCT FROM 'draft'`,
   /** Explicit envelope audience. SQL comparisons preserve NULL refusal. */
   workspaceEnvelope: (alias: string): string => `${alias}.visibility='workspace'`,
+  configuredPrivateEnvelope: (alias: string): string => `${alias}.visibility='configured_private'`,
   privateEnvelope: (alias: string): string => `${alias}.visibility<>'workspace'`,
   /**
    * A human conversation (`lane='conversation'`): not one of the machine-lane
