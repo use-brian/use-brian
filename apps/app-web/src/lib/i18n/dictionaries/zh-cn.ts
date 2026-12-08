@@ -8123,6 +8123,8 @@ export const zhCN: Dictionary = {
     upstreamConnectionResetCustom: "工作空间的自定义模型端点连接中断了，请再试一次。",
     upstreamUnreachable: "无法连接至模型端点，请稍后再试。",
     upstreamUnreachableCustom: "无法连接至工作空间的自定义模型端点，请到工作空间的模型设置确认端点是否正常运作。",
+    retryAttachmentsUnavailable: "无法访问原始附件。请重新添加附件，再发送新消息。",
+    retryStale: "对话已有更新。请发送新消息以继续。",
     sessionRebound: "该对话属于另一位助理，已为你开启新的对话，请再发送一次消息。",
     viewSwitchAria: "对话范围",
     viewPersonal: "个人",

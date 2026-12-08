@@ -121,6 +121,70 @@ describe("[COMP:app-web/conversation-controller] retained access invalidation", 
   });
 });
 
+describe("[COMP:app-web/conversation-controller] failed send retry", () => {
+  it("replays the original attachments and options once, independent of composer callbacks", async () => {
+    const t = setup();
+    const onAccepted = vi.fn();
+    const onRejected = vi.fn();
+    const prompt = {
+      text: "Review the attached notes",
+      assistantId: "assistant-1",
+      fileIds: ["file-1"],
+      recordingIds: ["recording-1"],
+      bodyExtras: { appOrigin: "chat", model: "max", replyTo: { id: "earlier", text: "quoted" } },
+    };
+    const original = t.controller.send({ presentationId: "page-1", ...prompt, onAccepted, onRejected });
+    await settle();
+    const stream = t.net.lastChat().sse;
+    stream.send("session", { sessionId: "s-1", turnId: TURN_A });
+    stream.send("user_message_saved", { id: "row-user-1" });
+    stream.send("notice", { code: "provider_retry_available", turnId: TURN_A, sourceMessageId: "row-user-1" });
+    await settle();
+    expect(t.state().failedSendAvailable).toBe(false);
+    stream.send("reply_complete", { turnId: TURN_A });
+    stream.close();
+    expect(await original).toBe("completed");
+    expect(t.state().failedSendAvailable).toBe(true);
+
+    const retrying = t.controller.retryFailedSend("page-1");
+    expect(await t.controller.retryFailedSend("page-1")).toBe("invalid");
+    await settle();
+    expect(t.net.chats).toHaveLength(2);
+    const retry = t.net.lastChat();
+    expect(retry.body).toMatchObject({
+      message: prompt.text, assistantId: prompt.assistantId, sessionId: "s-1",
+      fileIds: prompt.fileIds, attachedRecordingIds: prompt.recordingIds,
+      retryOfTurnId: TURN_A, ...prompt.bodyExtras,
+    });
+    expect(retry.body).not.toHaveProperty("truncateFromMessageId");
+    expect(t.state().transcript.messages[0]?.id).toBe("row-user-1");
+    retry.sse.send("session", { sessionId: "s-1", turnId: TURN_B });
+    retry.sse.send("user_message_saved", { id: "row-user-2" });
+    retry.sse.send("done", { turnId: TURN_B });
+    retry.sse.close();
+    expect(await retrying).toBe("completed");
+    expect(onAccepted).toHaveBeenCalledOnce();
+    expect(onRejected).not.toHaveBeenCalled();
+    expect(t.state().failedSendAvailable).toBe(false);
+    t.controller.dispose();
+  });
+
+  it("ignores a marker for the wrong user row and a transport drop", async () => {
+    const t = setup();
+    const sent = t.controller.send({ presentationId: "page-1", text: "Check", bodyExtras: { appOrigin: "chat" } });
+    await settle();
+    const { sse } = t.net.lastChat();
+    sse.send("session", { sessionId: "s-1", turnId: TURN_A });
+    sse.send("user_message_saved", { id: "row-user-1" });
+    sse.send("notice", { code: "provider_retry_available", turnId: TURN_A, sourceMessageId: "different-row" });
+    sse.close();
+    expect(await sent).toBe("disconnected");
+    expect(await t.controller.retryFailedSend("page-1")).toBe("invalid");
+    expect(t.net.chats).toHaveLength(1);
+    t.controller.dispose();
+  });
+});
+
 describe("[COMP:app-web/conversation-controller] unified Stop", () => {
   it("waits for the pending start, keeps reading the direct stream, and aborts only on confirmation", async () => {
     const t = setup();

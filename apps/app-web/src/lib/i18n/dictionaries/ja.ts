@@ -8297,6 +8297,8 @@ export const ja: Dictionary = {
     upstreamConnectionResetCustom: "ワークスペースのカスタムモデルエンドポイントとの接続が切断されました。もう一度お試しください。",
     upstreamUnreachable: "モデルのエンドポイントに接続できませんでした。しばらくしてからもう一度お試しください。",
     upstreamUnreachableCustom: "ワークスペースのカスタムモデルエンドポイントに接続できませんでした。ワークスペースのモデル設定でエンドポイントが稼働しているか確認してください。",
+    retryAttachmentsUnavailable: "元の添付ファイルを利用できません。添付し直して、新しいメッセージを送信してください。",
+    retryStale: "会話が進んでいます。続けるには新しいメッセージを送信してください。",
     sessionRebound:
       "その会話は別のアシスタントのものです。新しい会話を開始しました。メッセージをもう一度送信してください。",
     viewSwitchAria: "チャットの範囲",

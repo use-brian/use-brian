@@ -427,7 +427,7 @@ type PageNoticeCopy = {
     | "turnReconnecting" | "errorGeneric" | "turnReclaimed" | "turnFailed" | "turnStoppedBy" | "turnStopped"
     | "turnStoppedByYou" | "queuedNotice" | "stopTurnFailed" | "confirmNotAllowed" | "assistantClearanceBlocked" | "personalChatAccessDenied"
     | "deliveryAudienceBlocked" | "upstreamConnectionReset" | "upstreamConnectionResetCustom" | "upstreamUnreachable"
-    | "upstreamUnreachableCustom" | "clearanceBelowRejectedRoom" | "clearanceBelowRejectedMessage"
+    | "upstreamUnreachableCustom" | "retryAttachmentsUnavailable" | "retryStale" | "clearanceBelowRejectedRoom" | "clearanceBelowRejectedMessage"
     | "clearanceBelowSkippedRoom" | "clearanceBelowSkippedMessage">;
   chat: Pick<Dictionary["chat"],
     | "turnReconnectFailed" | "noticePostReplyAuthorityChanged" | "noticeCustomModelImageFallback"
@@ -501,6 +501,8 @@ export const pageNoticeCopy = (
       return { slot: "error", text: copy.chatApp.confirmNotAllowed };
     case "error": {
       const custom = notice.customEndpoint === true;
+      if (notice.errorCode === "retry_attachments_unavailable") return { slot: "error", text: copy.chatApp.retryAttachmentsUnavailable };
+      if (notice.errorCode === "stale_turn_retry") return { slot: "error", text: copy.chatApp.retryStale };
       if (notice.errorCode === "personal_chat_access_denied") return { slot: "error", text: copy.chatApp.personalChatAccessDenied };
       if (notice.errorCode === "assistant_clearance_exceeds_room") return { slot: "error", text: copy.chatApp.assistantClearanceBlocked };
       if (notice.errorCode === "assistant_clearance_below_conversation") {
@@ -2866,6 +2868,21 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
     if(!draft.sessionId){setPickedContextProjectId(draft.contextProjectId??null);setPickedContextGroupId(draft.contextGroupId??null);}
   };
 
+  const retryFailedSend = async () => {
+    const sessionId = sessionIdRef.current;
+    const owner = controllerRef.current;
+    if (!sessionId || sessionId !== activeSessionId || !owner || owner !== controller) return;
+    const state = owner.getSnapshot();
+    if (!state.failedSendAvailable || state.turnId !== convo?.turnId || conversationFor(sessionId) !== owner) return;
+    followTranscriptRef.current = true;
+    supersedeHistoryRead();
+    setError(null);
+    setStopRequestedHere(null);
+    resetEventLog();
+    await owner.retryFailedSend(presentationIdRef.current!);
+    dispatchChatSessionsRefresh(workspaceId);
+  };
+
   const retryUserMessage = useCallback(
     (messageId: string) => {
       if (stream.inFlight()) return;
@@ -4535,6 +4552,16 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
               <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 {shownError}
               </div>
+            )}
+            {convo?.failedSendAvailable && activeSessionId && historyRecoverySessionId !== activeSessionId && (
+              <button
+                type="button"
+                onClick={() => void retryFailedSend()}
+                className="inline-flex min-h-11 w-fit items-center gap-2 rounded-md border border-border px-3 text-sm font-medium text-foreground hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 md:min-h-8"
+              >
+                <RotateCw className="size-3.5" aria-hidden />
+                {tChat.retry}
+              </button>
             )}
             {activeSessionId && historyRecoverySessionId === activeSessionId && !transcriptCold && (
               <ChatLegacyHistory key={`${workspaceId}:${activeSessionId}`} workspaceId={workspaceId} sessionId={activeSessionId} fallback={t.historyUnavailable}>

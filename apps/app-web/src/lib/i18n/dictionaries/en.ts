@@ -8526,6 +8526,8 @@ export const en = {
     upstreamConnectionResetCustom: "Your workspace custom model endpoint dropped the connection. Please try again.",
     upstreamUnreachable: "The model endpoint could not be reached. Please try again in a moment.",
     upstreamUnreachableCustom: "Your workspace custom model endpoint could not be reached. Check that it is online in your workspace model settings.",
+    retryAttachmentsUnavailable: "An original attachment is unavailable. Attach it again and send a new message.",
+    retryStale: "The conversation has moved on. Send a new message to continue.",
     // The dock held a session bound to a different assistant (a resume that
     // attached a row this surface cannot re-address). We drop that binding
     // and tell the user to send again, so the fix is one tap, not a reload.

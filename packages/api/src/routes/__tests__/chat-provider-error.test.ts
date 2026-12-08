@@ -15,7 +15,7 @@ function setup(turnCount = 0) {
     hasDeliveredText: false, alreadyDelivered: false, signal: controller.signal,
     canWrite: vi.fn(async () => true),
     persist: vi.fn(async (text: string) => { rows.push(text); events.push('persist') }),
-    deliver: vi.fn((_text: string) => { events.push('text_delta') }),
+    deliver: vi.fn((_text: string, _retrySafe: boolean) => { events.push('text_delta') }),
   }
   return { options, controller, events, rows }
 }
@@ -32,7 +32,7 @@ describe('provider-error closing response', () => {
     expect(rows[0]).toContain('may be incomplete')
     expect(rows[0]).toContain('before retrying actions')
     expect(rows[0].length).toBeLessThan(500)
-    expect(options.deliver).toHaveBeenCalledWith(rows[0])
+    expect(options.deliver).toHaveBeenCalledWith(rows[0], false)
   })
 
   it('persists and delivers a bounded zero-turn timeout response', async () => {
@@ -40,6 +40,7 @@ describe('provider-error closing response', () => {
     expect(await closeProviderError(options)).toBe(true)
     expect(rows[0]).toContain('response may be incomplete')
     expect(rows[0]).not.toContain('tool activity')
+    expect(options.deliver).toHaveBeenCalledWith(rows[0], true)
   })
 
   it.each(['delivered', 'buffered'] as const)('closes even an existing %s partial answer', async (kind) => {
@@ -128,6 +129,7 @@ describe('provider-error closing response', () => {
     await closeProviderError({ ...options, operationMayHaveExecuted: true })
     expect(rows[0]).toContain('check whether it went through before asking again')
     expect(rows[0]).not.toMatch(/results already recorded|Please try again/)
+    expect(options.deliver).toHaveBeenCalledWith(rows[0], false)
   })
 
 })

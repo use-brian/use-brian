@@ -13,7 +13,7 @@ export async function closeProviderError(options: {
   signal: AbortSignal
   canWrite: () => Promise<boolean>
   persist: (text: string) => Promise<void>
-  deliver: (text: string) => void
+  deliver: (text: string, retrySafe: boolean) => void
 }): Promise<boolean> {
   // Streamed text (and even a buffered text turn) is not proof of a
   // completed answer when the engine reports failure. Always close explicitly.
@@ -35,6 +35,6 @@ export async function closeProviderError(options: {
       ? ' The tool activity and results already recorded are preserved in this conversation, but the request may be incomplete. No additional tools were run to produce this message. Review the existing results before retrying actions that may already have completed.'
       : `${category === 'incomplete_stream' ? '' : ' The response may be incomplete.'} ${options.operationMayHaveExecuted ? CHECK_TURN_ACTION_OUTCOME : 'Please try again.'}`)
   await options.persist(text)
-  if (!options.signal.aborted) options.deliver(text)
+  if (!options.signal.aborted) options.deliver(text, !hasTools && options.operationMayHaveExecuted !== true)
   return true
 }

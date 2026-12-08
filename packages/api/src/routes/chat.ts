@@ -2181,7 +2181,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     const options = maximum ? { ...baseOptions, tools: new Map([...baseOptions.tools].filter(([name]) => maximum.has(name))) } : baseOptions
     // Inference wiring through the turn kernel's boot registration.
     const turnOptions = withTurnInference(options)
-    const { message: submittedMessage, sessionId: requestedSessionId, model: requestedModel, fileIds: requestedFileIds, attachedRecordingIds: requestedRecordingIds, truncateFromMessageId: requestedTruncation, timezone: clientTimezone, assistantId: requestedAssistantId, replyTo: requestedReplyTo, channelId: requestedChannelId, mode: requestedMode, docViewId: requestedDocViewId, docAnchorBlockId: requestedDocAnchorBlockId, docActiveThemeId: requestedActiveThemeId, workspaceId: requestedWorkspaceId, appOrigin: requestedAppOrigin, sessionAudience: requestedSessionAudience, contextGroupId: requestedContextGroupId, contextProjectId: requestedContextProjectId, followupChips: requestedFollowupChips, viewingSkillRowId: requestedViewingSkillRowId, viewingBrainEntry: requestedViewingBrainEntry, kbSourceId: requestedKbSourceId, meteredProfileId, meteredToolRounds, meteredAccepted, ask: requestedAsk, roomResponseGroup: rawRoomResponseGroup, steer: requestedSteer, inputId: requestedInputId, midTurn: requestedMidTurn, researchActivityId: requestedResearchActivityId } = req.body as {
+    const { message: submittedMessage, sessionId: requestedSessionId, model: requestedModel, fileIds: requestedFileIds, attachedRecordingIds: requestedRecordingIds, truncateFromMessageId: requestedTruncation, timezone: clientTimezone, assistantId: requestedAssistantId, replyTo: requestedReplyTo, channelId: requestedChannelId, mode: requestedMode, docViewId: requestedDocViewId, docAnchorBlockId: requestedDocAnchorBlockId, docActiveThemeId: requestedActiveThemeId, workspaceId: requestedWorkspaceId, appOrigin: requestedAppOrigin, sessionAudience: requestedSessionAudience, contextGroupId: requestedContextGroupId, contextProjectId: requestedContextProjectId, followupChips: requestedFollowupChips, viewingSkillRowId: requestedViewingSkillRowId, viewingBrainEntry: requestedViewingBrainEntry, kbSourceId: requestedKbSourceId, meteredProfileId, meteredToolRounds, meteredAccepted, ask: requestedAsk, roomResponseGroup: rawRoomResponseGroup, steer: requestedSteer, inputId: requestedInputId, midTurn: requestedMidTurn, researchActivityId: requestedResearchActivityId, retryOfTurnId } = req.body as {
       /**
        * A saved research result the member is explicitly following up on
        * (research card). Resolved under the member's own access; an unknown
@@ -2231,6 +2231,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
        */
       attachedRecordingIds?: string[]
       truncateFromMessageId?: string
+      /** A user-triggered resend of the most recent settled full-page turn. */
+      retryOfTurnId?: unknown
       timezone?: string
       assistantId?: string
       replyTo?: { id: string; text?: string }
@@ -2332,6 +2334,14 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
        * docs/architecture/features/follow-up-questions.md.
        */
       followupChips?: boolean
+    }
+    if (retryOfTurnId !== undefined && (
+      typeof retryOfTurnId !== 'string' || !/^[a-f0-9]{64}$/.test(retryOfTurnId) ||
+      !requestedSessionId || requestedAppOrigin !== 'chat' || programmatic ||
+      requestedTruncation || requestedMidTurn || rawRoomResponseGroup !== undefined
+    )) {
+      res.status(400).json({ code: 'invalid_turn_retry', error: 'This attempt could not be retried.' })
+      return
     }
     if (requestedSessionAudience !== undefined && requestedSessionAudience !== 'personal') {
       res.status(400).json({ code: 'invalid_session_audience', error: 'Unsupported session audience constraint.' })
@@ -2450,6 +2460,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     // the outer catch to send a clean `done` event instead of the
     // generic `error`, since the user already saw a useful message.
     let recoveryDelivered = false
+    let retryableProviderFailure = false
     // Set when this turn opened an assistant-run presence entry on a doc
     // page (see below) so the outer `finally` can close it on every exit path.
     let docRunPageId: string | null = null
@@ -3004,6 +3015,11 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         res.end()
         return
       }
+      if (retryOfTurnId !== undefined && (session.turnId !== retryOfTurnId || session.status === 'running')) {
+        sendEvent('error', { code: 'stale_turn_retry', error: 'The conversation has moved on. Send a new message to continue.' })
+        res.end()
+        return
+      }
 
       // Addressing and binding a responder require the same saved Team/Project
       // and placement as discovery. Group members' clearance is evaluated below
@@ -3198,7 +3214,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // room, a draft, a doc / Office / feed thread) posts freely, queues
       // one follow-up turn and claims the slot atomically; a personal
       // session rejects while its lease is live and reclaims a stale one.
-      const roomAdmission = turnPolicy.admission === 'room'
+      const roomAdmission = retryOfTurnId === undefined && turnPolicy.admission === 'room'
       const notifyReclaimed=(recovered:RecoveredTurn)=>{
         options.analytics?.logEvent({userId:user.id,assistantId:assistant.id,sessionId:session.id,eventName:'turn_lease_reclaimed',channelType:'web',metadata:{via:sanitize('admission')}})
         publishSessionEvent({kind:'turn_completed',sessionId:session.id,payload:{senderUserId:null,turnId:recovered.turnId,reason:recovered.reason}})
@@ -3959,8 +3975,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         }
       }
 
-      // Send session ID immediately so frontend can track it
-      sendEvent('session', { sessionId: session.id })
+      // For a retry, wait until the original attachments are verified before
+      // acknowledging the attempt to the client.
+      if (retryOfTurnId === undefined) sendEvent('session', { sessionId: session.id })
 
       // Analytics: only log when a new session is created
       if (isNewSession) {
@@ -3989,7 +4006,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // clear the activeNag and cancel pending same-day follow-ups.
       // Fire-and-forget — failures here must not block the chat turn.
       // See packages/api/src/scheduling/nag-resolver.ts.
-      if (options.jobStore && message) {
+      if (options.jobStore && message && retryOfTurnId === undefined) {
         const jobStore = options.jobStore
         detectAndResolveNags({ userId: user.id, userMessage: message, jobStore })
           .then((res) => {
@@ -4041,6 +4058,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           fileIds!.map((id) => options.fileStore!.get(id, fileCtx).catch(() => null)),
         )
         const validFiles = fetched.filter((f): f is NonNullable<typeof f> => f !== null)
+        if (retryOfTurnId !== undefined && validFiles.length !== fileIds!.length) {
+          throw new ChatTurnRefusal('retry_attachments_unavailable', 'An original attachment is unavailable. Attach it again and send a new message.')
+        }
         noteAutomaticScopeEvidence(scopeAccumulator, validFiles)
         for (const file of validFiles) currentTurnAttachmentIds.add(file.id)
 
@@ -4214,6 +4234,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           if (textParts.length > 0) attachmentContext = textParts.join('\n\n') + '\n\n'
         }
       }
+      if (retryOfTurnId !== undefined && hasFiles && !options.fileStore) {
+        throw new ChatTurnRefusal('retry_attachments_unavailable', 'An original attachment is unavailable. Attach it again and send a new message.')
+      }
 
       // Recordings attached in THIS turn. A staged recording is stored bytes,
       // not an instruction to process; its first turn clarifies purpose. Later
@@ -4224,11 +4247,15 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         const recs = await Promise.all(
           attachedRecordingIds.map((id) => getRecording(turnScope.access, id).catch(() => null)),
         )
+        if (retryOfTurnId !== undefined && recs.some((recording) => !recording)) {
+          throw new ChatTurnRefusal('retry_attachments_unavailable', 'An original attachment is unavailable. Attach it again and send a new message.')
+        }
         recordingContext = buildAttachedRecordingContext(
           recs.filter((r): r is NonNullable<typeof r> => r !== null),
           options.recordingSurchargeCredits,
         )
       }
+      if (retryOfTurnId !== undefined) sendEvent('session', { sessionId: session.id })
 
       // Model-facing intent guard: a trusted runtime contribution below, never
       // part of the user's stored words (M5Q-15).
@@ -4349,18 +4376,17 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         senderUserId: programmatic ? null : user.id, // authenticated human attribution also survives personal-source recognition
         scope: inputMessageScope,
       })
-      // Reused room rows and regenerate/edit (including seeded kickoffs) are
-      // not new inbound events. Use human text, not model/attachment context.
+      // Reused rows, retries and edits are not new inbound events.
       dispatchPersistedWebInput({
         workspaceId: assistant.workspaceId, session, userId: user.id,
         stored: storedUserMsg, text: rawMessage ?? '',
-        replay: !!prePersistedUserMsg || !!truncateFromMessageId,
+        replay: !!prePersistedUserMsg || !!truncateFromMessageId || retryOfTurnId !== undefined,
       })
       // Research follow-up capture and the research activity manifest
       // (features/research.md). Capture never blocks the reply; a missed one
       // is recovered by the next turn's replay. The activity opens only for an
       // actual research invocation on a fresh member message.
-      if (assistant.workspaceId && !prePersistedUserMsg) {
+      if (assistant.workspaceId && !prePersistedUserMsg && retryOfTurnId === undefined) {
         void captureResearchFollowupForMessage({
           workspaceId: assistant.workspaceId, sessionId: session.id, assistantId: assistant.id,
           messageId: storedUserMsg.id, actorUserId: user.id, externalPrincipal: Boolean(programmatic),
@@ -4402,7 +4428,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // recorded via `persistRoomPost`'s own call.
         // Human @mentions notify teammates, so only a room records them: a
         // personal chat (a room with one human) has nobody else to reach.
-        if (turnPolicy.post && assistant.workspaceId && typeof message === 'string' && message.trim()) {
+        if (turnPolicy.post && assistant.workspaceId && retryOfTurnId === undefined && typeof message === 'string' && message.trim()) {
           try {
             const mentions = await recordRoomMentionsForMessage({
               binding: session,
@@ -8821,7 +8847,11 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
                   if (!held || cancelRequested) abortController.abort()
                   return held && !cancelRequested
                 },
-                persist, deliver,
+                persist,
+                deliver: (text, retrySafe) => {
+                  deliver(text)
+                  retryableProviderFailure = retrySafe && !programmatic && requestedAppOrigin === 'chat' && !roomResponseGroupContext
+                },
               })
             }
           } finally {
@@ -9019,6 +9049,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
 
       const { backgroundProvider, backgroundModel, backgroundUsageAttribution } = await getBackground()
       await ownedTurn.finish()
+      if (retryableProviderFailure && ownedTurn.released && !abortController.signal.aborted) {
+        sendEvent('notice', { code: 'provider_retry_available', sourceMessageId: storedUserMsg.id, turnId: ownedTurn.turnId })
+      }
       activeResolvers.delete(session.id)
       roomTurnAddressers.delete(session.id)
       // WU-6.4 — drop any fast-path index entries for this session. If an

@@ -459,12 +459,13 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
     }, [read], recover)
     const fallback = vi.spyOn(providerClosing, 'closeProviderError')
     try {
-      const raw = await h.send({ message: 'Check the fictional project status.' })
+      const raw = await h.send({ message: 'Check the fictional project status.', appOrigin: 'chat' })
       expect(execute).toHaveBeenCalledTimes(failure === 'throws' ? 1 : 2)
       expect(recover.mock.calls.filter(([options]) => options.systemPrompt?.startsWith('Answer the user'))).toHaveLength(1)
       expect(fallback).not.toHaveBeenCalled()
       expect(frames(raw, 'error')).toEqual([])
       expect(frames(raw, 'done')).toHaveLength(1)
+      expect(frames(raw, 'notice').some(frame => frame.code === 'provider_retry_available')).toBe(false)
       expect(frames(raw, 'reply_complete')).toEqual([])
       expect(frames(raw, 'text_delta').at(-1)?.text).toContain(receipt)
       expect(raw.lastIndexOf('event: assistant_message_saved')).toBeLessThan(raw.lastIndexOf('event: text_delta'))
@@ -479,15 +480,59 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
   it('stores and shows a single safe closing when no tool receipt supports an answer', async () => {
     const h = await harness(() => { throw new Error(privateMarker) })
     try {
-      const raw = await h.send({ message: 'Summarize the fictional notes.' })
+      const raw = await h.send({ message: 'Summarize the fictional notes.', appOrigin: 'chat' })
       const message = 'The model connection failed before it could compose a final response. The response may be incomplete. Please try again.'
       expect(frames(raw, 'text_delta').map(frame => frame.text)).toEqual([message])
       expect(frames(raw, 'error')).toEqual([])
       expect(frames(raw, 'done')).toHaveLength(1)
+      expect(frames(raw, 'notice')).toContainEqual({
+        code: 'provider_retry_available',
+        turnId: frames(raw, 'done')[0]!.turnId,
+        sourceMessageId: frames(raw, 'user_message_saved')[0]!.id,
+      })
       expect((await h.stored()).filter(row => row.role === 'assistant')).toEqual([
         { role: 'assistant', content: [{ type: 'text', text: message }] },
       ])
       expect(raw).not.toContain(privateMarker)
+    } finally { await h.f.cleanup() }
+  })
+
+  it('resends the original attachment and rejects a retry of a superseded turn', async () => {
+    const h = await harness(round => {
+      if (round === 0) throw new Error(privateMarker)
+      return text('The fictional notes are ready.')
+    })
+    try {
+      const file = await h.fileStore.cache({ sessionId: h.session.id, workspaceId: h.f.workspaceId, userId: h.f.ownerId,
+        fileName: 'notes.txt', mimeType: 'text/plain', content: 'Fictional notes body.', sizeBytes: 21 })
+      const send = { message: 'Summarize these notes.', appOrigin: 'chat', fileIds: [file.id] }
+      const failed = await h.send(send)
+      const retryOfTurnId = frames(failed, 'notice').find(frame => frame.code === 'provider_retry_available')?.turnId
+      expect(retryOfTurnId).toMatch(/^[a-f0-9]{64}$/)
+      const firstRows = await h.stored()
+      const retried = await h.send({ ...send, retryOfTurnId })
+      expect(frames(retried, 'text_delta')).toContainEqual({ text: 'The fictional notes are ready.' })
+      const rows = await h.stored()
+      expect(rows.slice(0, firstRows.length)).toEqual(firstRows)
+      expect(rows.filter(row => row.role === 'user')).toEqual([firstRows[0], firstRows[0]])
+      expect(JSON.stringify(h.calls.at(-1)?.messages.at(-1))).toContain('Fictional notes body.')
+      const stale = await h.send({ ...send, retryOfTurnId })
+      expect(frames(stale, 'error')[0]?.code).toBe('stale_turn_retry')
+      expect(await h.stored()).toEqual(rows)
+    } finally { await h.f.cleanup() }
+  })
+
+  it('rejects a retry with an unavailable file before saving any new input', async () => {
+    const h = await harness(() => { throw new Error(privateMarker) })
+    try {
+      const failed = await h.send({ message: 'Summarize these notes.', appOrigin: 'chat' })
+      const retryOfTurnId = frames(failed, 'notice').find(frame => frame.code === 'provider_retry_available')?.turnId
+      expect(retryOfTurnId).toMatch(/^[a-f0-9]{64}$/)
+      const before = await h.stored()
+      const retry = await h.send({ message: 'Summarize these notes.', appOrigin: 'chat', retryOfTurnId, fileIds: [randomUUID()] })
+      expect(frames(retry, 'error')[0]?.code).toBe('retry_attachments_unavailable')
+      expect(frames(retry, 'user_message_saved')).toEqual([])
+      expect(await h.stored()).toEqual(before)
     } finally { await h.f.cleanup() }
   })
 
