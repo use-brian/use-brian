@@ -3366,10 +3366,10 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   const projectId = activeSessionId ? activeContextSession?.contextProjectId : creationContext.projectId;
   const projectGuidance = projectId && <div className="flex flex-wrap items-center justify-center gap-x-2 px-2 text-center text-sm text-muted-foreground">
     <span>{t.projectAssistantHelp}</span>
-    <Link className="inline-flex min-h-11 items-center underline" href={`/w/${workspaceId}/projects/${projectId}`}>{t.openProject}</Link>
+    <Link className="inline-flex min-h-8 items-center underline max-md:min-h-11" href={`/w/${workspaceId}/projects/${projectId}`}>{t.openProject}</Link>
   </div>;
   const askControl = askVisible && lostAskTarget ? (
-    <button type="button" className="min-h-11 px-2 text-xs underline" onClick={() => setAskedAssistantId(null)}>{t.cancelAsk}</button>
+    <button type="button" className="min-h-8 px-2 text-xs underline max-md:min-h-11" onClick={() => setAskedAssistantId(null)}>{t.cancelAsk}</button>
   ) : askVisible && activeAssistant && (
     <button
       type="button"
@@ -3458,7 +3458,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
             {tChat.switchAssistantTitle}
           </p>
           {pickerConfirmedFor !== rosterIdentity && (pickerReadFailed ?
-            <button type="button" className="min-h-11 w-full rounded-md px-2 text-left text-sm" onClick={() => openAssistantPicker(true)}>{tChat.retry}</button> :
+            <button type="button" className="min-h-8 w-full rounded-md px-2 text-left text-sm max-md:min-h-11" onClick={() => openAssistantPicker(true)}>{tChat.retry}</button> :
             <div aria-busy="true" className="m-2 h-4 w-28 animate-pulse rounded bg-muted" />)}
           {pickerConfirmedFor === rosterIdentity && assistants.map((a) => (
             <button
