@@ -16,13 +16,14 @@ import { searchWorkspaceFiles } from '../db/workspace-files.js'
 import { findAssistantById } from '../db/users.js'
 import { serveStatelessMcp } from '../brain-mcp/stateless.js'
 import type { BrainTool } from '../brain-mcp/tools.js'
-import { authenticateExternalService, type ExternalServiceContext } from './context.js'
+import { createExternalServiceRequestAuthenticator, type ExternalServiceContext } from './context.js'
 
 const queryKeys = ['get', 'get_companies', 'query', 'file_candidates', 'member_candidates'] as const
 const commandKeys = ['create_company', 'create_contact', 'patch_company', 'patch_contact'] as const
 const queryInput = z.object({ key: z.enum(queryKeys), input: applicationJsonSchema }).strict()
 const commandInput = z.object({ key: z.enum(commandKeys), command: applicationCommandSchema }).strict()
 type Dispatcher = Pick<ApplicationPlatformService, 'query' | 'command' | 'reconcile'>
+type AuthenticateRequest = () => Promise<ExternalServiceContext | null>
 
 function maximum(context: ExternalServiceContext): AccessCeiling {
   return { workspaceId: context.workspaceId, userId: context.userId, clearance: context.clearance,
@@ -35,9 +36,9 @@ function maximum(context: ExternalServiceContext): AccessCeiling {
  * The workspace's visible primary assistant may narrow the canonical owner scope.
  * No native-session claim or ERP module registration is manufactured here.
  */
-async function resolve(context: ExternalServiceContext, token: string, signal: AbortSignal): Promise<ExecutionContext> {
+async function resolve(context: ExternalServiceContext, authenticate: AuthenticateRequest, signal: AbortSignal): Promise<ExecutionContext> {
   const current = async () => {
-    const next = await authenticateExternalService(token, context.serviceId)
+    const next = await authenticate()
     return next?.revision === context.revision && next.authorizationId === context.authorizationId ? next : null
   }
   const row = (await getPool().query<{ id: string }>(`SELECT id FROM assistants WHERE workspace_id=$1 AND kind='primary'
@@ -56,13 +57,13 @@ async function resolve(context: ExternalServiceContext, token: string, signal: A
 }
 
 export function externalServiceCanonicalRoutes(options: {
-  authenticate?: typeof authenticateExternalService
+  authenticate?: (token: string, serviceId: string) => ReturnType<AuthenticateRequest>
   resolve?: (context: ExternalServiceContext, token: string, signal: AbortSignal) => Promise<ExecutionContext>
   service?: Dispatcher
   searchFiles?: typeof searchWorkspaceFiles
   listMembers?: WorkspaceStore['listMembers']
 } = {}): Router {
-  const router = Router({ mergeParams: true }), authenticate = options.authenticate ?? authenticateExternalService
+  const router = Router({ mergeParams: true })
   // Construction is lazy: importing an auth-only router must not open a database.
   let dispatcher = options.service
   const service = () => dispatcher ??= new ApplicationPlatformService([createExternalServiceNativeApplicationModule()])
@@ -136,9 +137,11 @@ export function externalServiceCanonicalRoutes(options: {
     try {
       const id = z.string().uuid().parse((req.params as Record<string, string>).serviceId), header = req.headers.authorization
       if (typeof header !== 'string' || !/^Bearer [A-Za-z0-9_-]+$/.test(header) || header.length > 256) { res.status(401).json({ error: 'authentication_required', effect: 'none', retrySafe: false }); return }
-      const token = header.slice(7), context = await authenticate(token, id)
+      const token = header.slice(7)
+      const authenticate = options.authenticate?.bind(undefined, token, id) ?? createExternalServiceRequestAuthenticator(token, id)
+      const context = await authenticate()
       if (!context || context.serviceId !== id) { res.status(401).json({ error: 'authentication_required', effect: 'none', retrySafe: false }); return }
-      const execution = await (options.resolve ?? resolve)(context, token, controller.signal)
+      const execution = options.resolve ? await options.resolve(context, token, controller.signal) : await resolve(context, authenticate, controller.signal)
       if (mode === 'mcp') {
         const tool = (name: string, operation: 'query' | 'command' | 'reconcile', inputSchema: BrainTool['inputSchema']): BrainTool => ({
           name, description: operation === 'query' ? 'Read canonical Brian records under current workspace and field permissions.'
