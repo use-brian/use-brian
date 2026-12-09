@@ -255,7 +255,7 @@ describe('[COMP:engine/model-input-authority] every model boundary', () => {
     const p = provider({ overflow: true }), last = provider()
     let sends = 0
     const lease = vi.fn(async () => { throw new Error('No renewed lease') })
-    const execute = vi.fn(async <T>(op: () => Promise<T>) => { await lease(); return op() })
+    const execute = vi.fn(async () => { await lease() })
     const proof = vi.fn(async () => {})
     vi.mocked(compactConversation).mockImplementationOnce(async options => {
       await options.assertInputAuthority?.()
@@ -264,7 +264,8 @@ describe('[COMP:engine/model-input-authority] every model boundary', () => {
     const value: LLMProvider = { ...p.value, createSession: () => ({
       send: () => ++sends === 1 ? p.send() : last.send(),
     }) }
-    await run(value, { ...context(createLoopInputAdmission(proof)), authority: { assertCurrent: lease, execute },
+    await run(value, { ...context(createLoopInputAdmission(proof)), authority: { assertCurrent: lease,
+      execute: async <T>(operation: () => Promise<T>): Promise<T> => { await execute(); return operation() } },
       admitModelOutput: async () => {} }, { compactModel: 'mock-model' })
     expect(compactConversation).toHaveBeenCalledTimes(1)
     expect(sends).toBe(2)
