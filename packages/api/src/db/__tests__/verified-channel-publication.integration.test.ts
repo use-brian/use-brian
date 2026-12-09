@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import type { PoolClient } from 'pg'
 import { afterAll,beforeAll,describe,expect,it } from 'vitest'
 import { persistentContextFixture } from '../../application-platform/__tests__/fixtures/persistent-context.js'
-import { applyRLSGucs,getAppPool,getPool,queryWithRLS,rollbackAndRelease } from '../client.js'
+import { applyRLSGucs,getAppPool,getPool,queryWithRLS,rollbackAndRelease,withRLSTransaction } from '../client.js'
 import { initializeConversationVisibility,verifiedChannelPublicationActive } from '../conversation-visibility.js'
 import { claimTurnLease,findOrCreateSession } from '../sessions.js'
 import { pinVerifiedChannelPublication,type ChannelRecordPublication } from '../verified-channel-record.js'
@@ -15,6 +15,51 @@ await assertLocalFixture()
 describe('[COMP:api/conversation-visibility] verified provider publication pin',()=>{
   beforeAll(async()=>{await initializeConversationVisibility();expect(verifiedChannelPublicationActive()).toBe(true)})
   afterAll(async()=>{await getAppPool().end();await getPool().end()})
+
+  it('projects only admitted text from exact current provider messages on the ordinary connection',async()=>{
+    const f=await persistentContextFixture()
+    try {
+      const session=await findOrCreateSession({assistantId:f.assistantId,userId:f.ownerId,channelType:'telegram',channelId:'15550001333'})
+      const contents=[
+        [{type:'text',text:'First public line',providerSignature:'private signature'},
+          {type:'text',text:{private:'not dialogue'}},{type:'image',data:'private bytes'},
+          {type:'text',text:'Second public line'}],
+        'Before <attached_file name="A">file quotes </attached_file> inside its own text</attached_file>after',
+        'Visible<attached_file name="unfinished"',
+        '<attached_file>private body without closing tag',
+        [{type:'image',data:'private bytes'}],
+        [{type:'text',text:'Private to the original speaker'}],
+        [{type:'text',text:'hidden'},{type:'tool_result',content:'tool bytes'}],
+        [{type:'text',text:'hidden'},{type:'host_observation',text:'host bytes'}],
+      ]
+      const {rows}=await f.pool.query<{id:string;sequence:number;digest:string}>(`
+        INSERT INTO session_messages(session_id,role,content,sequence_num,workspace_id,user_id,
+          sensitivity,compartments,project_ids,scope_version,scope_held)
+        SELECT $1,'assistant',content,ord,$2,CASE WHEN ord=6 THEN $3::uuid END,'internal','{}','{}',1,false
+        FROM jsonb_array_elements($4::jsonb) WITH ORDINALITY input(content,ord)
+        RETURNING id,sequence_num AS sequence,encode(sha256(convert_to(content::text,'UTF8')),'hex') AS digest`,
+      [session.id,f.workspaceId,f.ownerId,JSON.stringify(contents)])
+      rows.sort((a,b)=>a.sequence-b.sequence)
+      const ids=rows.map(row=>row.id),sequences=rows.map(row=>row.sequence),digests=rows.map(row=>row.digest)
+      const sql='SELECT * FROM public.read_conversation_dialogue_text($1,$2,$3,$4,$5) ORDER BY sequence'
+      const params=[f.workspaceId,session.id,ids,sequences,digests]
+      const expected=['First public line\nSecond public line','Before','Visible',null,null,'Private to the original speaker']
+        .map((body,index)=>({id:ids[index],role:'assistant',sequence:sequences[index],body}))
+      expect((await queryWithRLS(f.ownerId,sql,params)).rows).toEqual(expected)
+      expect((await queryWithRLS(f.ownerId,'SELECT content FROM session_messages WHERE id=$1',[ids[0]])).rows).toEqual([])
+      await withRLSTransaction(f.ownerId,async client=>{
+        await client.query("SELECT set_config('app.agent_shared_audience','true',true)")
+        expect((await client.query(sql,params)).rows).toEqual(expected.slice(0,-1))
+      })
+      expect((await queryWithRLS(f.firstId,sql,params)).rows).toEqual([])
+      for(const [requestedSequences,requestedDigests] of [
+        [[sequences[1]],[digests[0]]],[[0],[digests[0]]],[[-2147483648],[digests[0]]],
+        [[sequences[0]],['0'.repeat(64)]],[[],[digests[0]]],
+      ]) {
+        expect((await queryWithRLS(f.ownerId,sql,[f.workspaceId,session.id,[ids[0]],requestedSequences,requestedDigests])).rows).toEqual([])
+      }
+    } finally {await f.cleanup()}
+  })
 
   it('checks an exact private recipient without carrying recipient grants into the reply write',async()=>{
     const f=await persistentContextFixture()

@@ -284,7 +284,7 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
       WHERE p.pronamespace='public'::regnamespace AND (p.proname LIKE 'project_harness_%' OR p.proname LIKE 'harness_execution_%'
        OR p.proname LIKE 'capture_native_prompt_memory_sections_%' OR p.proname LIKE 'observe_native_prompt_memory_field_%'
        OR p.proname LIKE 'read_native_memory_query_projection_%' OR p.proname IN('conversation_dag','application_native_source_edges_dispatch',
-        'capture_private_transcript','read_private_legacy_history','read_private_session_display','capture_recent_native_dialogue','recent_native_dialogue_content'))
+        'capture_private_transcript','read_private_legacy_history','read_private_session_display','capture_recent_native_dialogue','recent_native_dialogue_content','read_conversation_dialogue_text'))
       ORDER BY p.oid`)).rows,
      connectorConstraints:(await client.query(`SELECT conname,pg_get_constraintdef(oid) definition,convalidated FROM pg_constraint WHERE conrelid='public.connector_instance'::regclass ORDER BY conname`)).rows,
      index:(await client.query(`SELECT pg_get_indexdef(to_regclass('public.application_field_observation_sources_by_resource')) AS definition`)).rows,
@@ -306,6 +306,10 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
       ['teams-subscription-grant','GRANT SELECT ON public.msgraph_archive_subscriptions TO app_user','installation_additional_catalog_changed'],
       ['teams-chats-disable-rls','ALTER TABLE public.msgraph_archive_chats DISABLE ROW LEVEL SECURITY','installation_additional_catalog_changed'],
       ['teams-chats-receipt',`DELETE FROM public._migrations WHERE name='8364_msgraph_archive_chats.sql'`,'portable_successor_migration_tail_missing'],
+     ]:[]),
+     ...(head>='8381_conversation_dialogue_text.sql'?[
+      ['channel-dialogue-reader-grant','GRANT EXECUTE ON FUNCTION public.read_conversation_dialogue_text(uuid,uuid,uuid[],integer[],text[]) TO PUBLIC','installation_additional_catalog_changed'],
+      ['channel-dialogue-receipt',`DELETE FROM public._migrations WHERE name='8381_conversation_dialogue_text.sql'`,'portable_successor_migration_tail_missing'],
      ]:[]),
      ...(head>='8380_scope_review_inventory_observation.sql'?[
       ['scope-review-inventory-grant','GRANT EXECUTE ON FUNCTION public.read_scope_review_inventory_entry(uuid,text,uuid,boolean) TO app_user','scope_review_inventory_reader_changed'],

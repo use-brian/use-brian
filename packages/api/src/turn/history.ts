@@ -35,7 +35,7 @@ import {readRetainedConversationTextFrame} from '../db/session-context-revisions
 import { clipRecent, recentDialogueLimit, recentDialogueScanLimit } from './recent-dialogue.js'
 import {privateHistoryText} from '../db/session-legacy-history.js'
 import {privateTranscriptText, readPrivateTranscript} from '../db/private-transcript.js'
-import {previousRecentTextBoundary,recentTextSlots,recentTextDigest,selectVerifiedChannelRecentText,selectVerifiedChannelRecentTextWindows,type TelegramTextWindow} from '../db/verified-channel-record.js'
+import {previousRecentTextBoundary,recentTextSlots,selectVerifiedChannelRecentText,selectVerifiedChannelRecentTextWindows,type TelegramTextWindow} from '../db/verified-channel-record.js'
 import {assertScopeEvidenceFitsCeiling,scopeEvidenceFailureOf} from '../context-scope/caller-evidence.js'
 import { ContextVerificationUnavailableError, isAudienceScopeRestriction } from '../context-scope/delivery-failure.js'
 
@@ -363,19 +363,20 @@ export async function readRecentChannelText(source: TelegramHistorySource, windo
   const witness: RecentChannelTextWitness = { window, fingerprint: JSON.stringify(selection) }
   const sources = [...candidatesById.values()].map(candidate => candidate.source)
   const entries = !sources.length ? new Map<string, TranscriptText>() : await readRetainedConversationTextFrame(authority, sources, async client => {
-    const { rows } = await client.query<{ id: string; role: TranscriptText['role']; sequence: number; digest: string; content: unknown }>(`SELECT
-      m.id,m.role,m.sequence_num AS sequence,${recentTextDigest} AS digest,m.content
-      FROM session_messages m WHERE m.workspace_id=$1 AND m.session_id=$2 AND m.id=ANY($3::uuid[])
-        AND m.scope_held IS NOT TRUE ORDER BY m.sequence_num`,
-    [execution.security.access.workspaceId, execution.lifecycle.sessionId, sources.map(source => source.resourceId)])
+    const candidates = [...candidatesById.values()]
+    const { rows } = await client.query<{ id: string; role: TranscriptText['role']; sequence: number; body: string | null }>(
+      'SELECT id, role, sequence, body FROM public.read_conversation_dialogue_text($1,$2,$3,$4,$5)',
+      [execution.security.access.workspaceId, execution.lifecycle.sessionId, candidates.map(row => row.source.resourceId),
+        candidates.map(row => row.sequence), candidates.map(row => row.digest)],
+    )
     if (rows.length !== candidatesById.size) throw new DerivedScopeError('scope_source_changed')
     const textById = new Map<string, TranscriptText>()
     for (const row of rows) {
       const candidate = candidatesById.get(row.id)
-      if (!candidate || row.sequence !== candidate.sequence || row.role !== candidate.role || row.digest !== candidate.digest) {
+      if (!candidate || row.sequence !== candidate.sequence || row.role !== candidate.role) {
         throw new DerivedScopeError('scope_source_changed')
       }
-      const text = privateHistoryText(row.content, row.role)
+      const text = row.body?.trim()
       if (text) textById.set(row.id, { role: row.role, text })
     }
     return textById

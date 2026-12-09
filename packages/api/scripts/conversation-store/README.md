@@ -275,9 +275,9 @@ deferred column or the whole row become `suspended:restoration-placeholder`.
 Any new table, sequence, insert/update trigger or FORCE-RLS policy refuses
 import until the roster is regenerated and reviewed. The builder also refuses an
 inventory whose `ledgerCount` differs from the fresh chain and records the chain
-head (856 entries, `8380_scope_review_inventory_observation.sql`).
+head (857 entries, `8381_conversation_dialogue_text.sql`).
 `--current-head` composes the reviewed classification from the immutable 8334
-roster through the registered 8380 classification successor. It never adopts
+roster through the registered 8381 classification successor. It never adopts
 membership or ledger counts from the live catalog. Explicit `--inventory` and
 historical `--cohort` generation remain available.
 
@@ -288,7 +288,8 @@ release 8363 retains its own verifier and migration receipt.
 
 Migration 8380 authenticates the scope-review inventory reader, its statement
 snapshot contract, and its owner-only execute grant. Both releases retain the
-existing table and trigger classifications.
+existing table and trigger classifications. Migration 8381 authenticates the bounded
+channel dialogue reader, including its definition, owner and execute grants.
 
 Migration 8377 verifies the parent and ordinary and fused message snapshots
 used to publish and read native workspace chats linked to focus-only Projects.

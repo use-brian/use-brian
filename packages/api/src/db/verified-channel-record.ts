@@ -156,7 +156,7 @@ const recentTextSelectionSchema = z.object({
   quote: recentTextCandidateSchema.nullable(),
 }).strict()
 
-export const recentTextDigest = "encode(sha256(convert_to(m.content::text,'UTF8')),'hex')"
+const recentTextDigest = "encode(sha256(convert_to(m.content::text,'UTF8')),'hex')"
 export type TelegramTextWindow = Readonly<{ beforeSequence: number; quoteId?: string; includeUnaddressedDialogue?: boolean }>
 
 /** Resolve one original provider address in the exact session or return no

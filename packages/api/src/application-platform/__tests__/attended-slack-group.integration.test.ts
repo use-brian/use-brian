@@ -13,6 +13,8 @@ import { persistentContextFixture } from './fixtures/persistent-context.js'
 const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/local-fixture.mjs', import.meta.url).href)
 await assertLocalFixture()
 
+const signature = 'fictional-private-provider-signature'
+
 describe.sequential('[COMP:api/channel-room] approved Slack group research admission', () => {
   let fixture: Awaited<ReturnType<typeof persistentContextFixture>> | undefined
   beforeAll(async () => { await initializeConversationVisibility(); expect(conversationAnchorWriteAdmissionActive()).toBe(true) })
@@ -75,7 +77,8 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
             expect(held.rowCount).toBe(1)
           }
           mainSends++
-          yield { type: 'text_delta' as const, text: 'Fictional admitted group response' }
+          yield { type: 'text_delta' as const, text: mainSends === 1 ? 'Fictional admitted group response' : `Fictional handoff reply ${mainSends}`,
+            providerSignature: signature }
           yield { type: 'message_end' as const, stopReason: 'end_turn' as const, usage }
         })() } }
       },
@@ -118,15 +121,19 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
     const room = (await current.f.pool.query('SELECT visibility,anchor_kind,effective_clearance FROM sessions WHERE id=$1', [current.sessionRef.id])).rows[0]
     expect(room).toMatchObject({ visibility: 'workspace', anchor_kind: 'channel', effective_clearance: 'internal' })
   })
-  it.each(['group thread', 'direct chat'])('includes delivered Slack dialogue older than eight positions with the next question in the same %s', async destination => {
+  it.each(['group thread', 'direct chat'])('includes visible text from signed Slack replies older than eight positions in the same %s', async destination => {
     const direct = destination === 'direct chat'
     const current = await setup({ direct })
     await current.f.pool.query("UPDATE users SET name='Fictional Observer' WHERE id=$1", [current.f.ownerId])
     const question = 'Please summarize the fictional calibration.'
     const followup = 'What was my original calibration request?'
     await current.run(question)
+    const stored = await current.f.pool.query(`SELECT content FROM session_messages
+      WHERE session_id=$1 AND channel_message_id='1790000001.1' AND role='assistant'`, [current.sessionRef.id])
+    expect(stored.rows).toEqual([{ content: [{ type: 'text', text: 'Fictional admitted group response', providerSignature: signature }] }])
     for (let index = 1; index <= 4; index++) {
       await current.run(`Record handoff number ${index}.`, `1790000002.00000${index}`)
+      expect(current.errors).toEqual([])
     }
     await current.run(followup, '1790000003.000001')
     expect(current.errors).toEqual([])
@@ -135,6 +142,8 @@ describe.sequential('[COMP:api/channel-room] approved Slack group research admis
     expect(messages).toHaveLength(11)
     expect(messages[0]).toEqual({ role: 'user', content: direct ? question : `[Fictional Observer] ${question}` })
     expect(messages[1]).toEqual({ role: 'assistant', content: current.responses[0] })
+    expect(JSON.stringify(current.requests)).not.toContain(signature)
+    expect(current.responses).toEqual(['Fictional admitted group response', ...[2, 3, 4, 5, 6].map(n => `Fictional handoff reply ${n}`)])
     expect(JSON.stringify(messages.at(-1)?.content)).toContain(followup)
   })
   it('withholds the Slack follow-up when the previous reply is held after model dispatch', async () => {
