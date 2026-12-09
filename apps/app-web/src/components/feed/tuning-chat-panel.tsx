@@ -892,7 +892,7 @@ export const TuningChatPanel = forwardRef<
                 </span>
                 <div className="flex-1 min-w-0 text-[14px] leading-[1.6] text-foreground break-words pt-0.5 space-y-1.5">
                   {quotedMessage(msg.replyTo)}
-                  <ChatActivitySummary tools={msg.toolsUsed ?? []} durationMs={msg.activityDurationMs} />
+                  <ChatActivitySummary tools={msg.toolsUsed ?? []} notes={msg.activityNotes} durationMs={msg.activityDurationMs} />
                   {msg.text && (
                     <div className="chat-markdown prose prose-sm dark:prose-invert max-w-none">
                       <ChatMarkdown text={msg.text} />
@@ -928,7 +928,7 @@ export const TuningChatPanel = forwardRef<
                 />
               </span>
               <div className="flex-1 min-w-0 pt-0.5 space-y-2">
-                <ChatActivityFeed events={turn.log.events} tools={turn.tools} replyStreaming={!!streamingText} replyPhase={turn.replyPhase} researchPhase={turn.researchPhase} startedAt={turn.startedAt} />
+                <ChatActivityFeed events={turn.log.events} tools={turn.tools} notes={turn.notes} replyText={streamingText} replyPhase={turn.replyPhase} researchPhase={turn.researchPhase} startedAt={turn.startedAt} />
                 {streamingText ? (
                   <div className="text-[14px] leading-[1.6] text-foreground break-words chat-markdown prose prose-sm dark:prose-invert max-w-none">
                     <ChatMarkdown text={streamingText} />

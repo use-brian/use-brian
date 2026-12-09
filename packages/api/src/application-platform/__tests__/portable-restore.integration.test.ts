@@ -83,7 +83,8 @@ describe.skipIf(phase!=='source').sequential('[COMP:api/portable-restore] portab
    const device=async(userId:string,label:string)=>{const d=(await authSessionStore.create(userId,{deviceLabel:label,userAgent:null,ipAddress:null}))!;return{userId,sessionId:d.id,authVersion:d.authVersion}}
    const owner=await device(f.ownerId,'Fictional portable owner')
    actors[(personal?'private':'shared')+'-owner']=owner
-   actors[(personal?'private':'shared')+'-member']=await device(f.firstId,'Fictional portable member')
+   // Match the confidential assistant's clearance so the read tests session admission.
+   actors[(personal?'private':'shared')+'-member']=await device(f.secondId,'Fictional portable member')
    const session=personal?await createPersonalWebSession({assistantId:f.assistantId,userId:f.ownerId,workspaceId:f.workspaceId,channelType:'web',channelId:randomUUID(),appOrigin:'chat'},
     {actorUserId:f.ownerId,authSessionId:owner.sessionId,authVersion:owner.authVersion}):f.session
    const scope={...f.envelope,userId:personal?f.ownerId:null}
@@ -284,7 +285,7 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
       WHERE p.pronamespace='public'::regnamespace AND (p.proname LIKE 'project_harness_%' OR p.proname LIKE 'harness_execution_%'
        OR p.proname LIKE 'capture_native_prompt_memory_sections_%' OR p.proname LIKE 'observe_native_prompt_memory_field_%'
        OR p.proname LIKE 'read_native_memory_query_projection_%' OR p.proname IN('conversation_dag','application_native_source_edges_dispatch',
-        'capture_private_transcript','read_private_legacy_history','read_private_session_display','capture_recent_native_dialogue','recent_native_dialogue_content'))
+        'capture_private_transcript','read_private_legacy_history','read_private_session_display','capture_recent_native_dialogue','recent_native_dialogue_content','read_conversation_dialogue_text'))
       ORDER BY p.oid`)).rows,
      connectorConstraints:(await client.query(`SELECT conname,pg_get_constraintdef(oid) definition,convalidated FROM pg_constraint WHERE conrelid='public.connector_instance'::regclass ORDER BY conname`)).rows,
      index:(await client.query(`SELECT pg_get_indexdef(to_regclass('public.application_field_observation_sources_by_resource')) AS definition`)).rows,
@@ -306,6 +307,10 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
       ['teams-subscription-grant','GRANT SELECT ON public.msgraph_archive_subscriptions TO app_user','installation_additional_catalog_changed'],
       ['teams-chats-disable-rls','ALTER TABLE public.msgraph_archive_chats DISABLE ROW LEVEL SECURITY','installation_additional_catalog_changed'],
       ['teams-chats-receipt',`DELETE FROM public._migrations WHERE name='8364_msgraph_archive_chats.sql'`,'portable_successor_migration_tail_missing'],
+     ]:[]),
+     ...(head>='8381_conversation_dialogue_text.sql'?[
+      ['channel-dialogue-reader-grant','GRANT EXECUTE ON FUNCTION public.read_conversation_dialogue_text(uuid,uuid,uuid[],integer[],text[]) TO PUBLIC','installation_additional_catalog_changed'],
+      ['channel-dialogue-receipt',`DELETE FROM public._migrations WHERE name='8381_conversation_dialogue_text.sql'`,'portable_successor_migration_tail_missing'],
      ]:[]),
      ...(head>='8380_scope_review_inventory_observation.sql'?[
       ['scope-review-inventory-grant','GRANT EXECUTE ON FUNCTION public.read_scope_review_inventory_entry(uuid,text,uuid,boolean) TO app_user','scope_review_inventory_reader_changed'],
@@ -341,14 +346,16 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
       ['packed-memory-release-receipt',`DELETE FROM public._migrations WHERE name='8352_packed_memory_observation.sql'`,'portable_successor_migration_tail_missing'],
      ]:[]),
      ...(head>='8351_scope_derivation_parent_lookup.sql'?[
-      ['derivation-lookup-metadata',`ALTER FUNCTION public.application_native_source_edges_dispatch(uuid,text,uuid,text) COST 101`,'conversion_predecessor_changed: application_native_source_edges_dispatch'],
+      ['derivation-lookup-metadata',`ALTER FUNCTION public.application_native_source_edges_dispatch(uuid,text,uuid,text) COST 101`,
+       head>='8379_shared_page_dependency_leaf_proof.sql'?'shared_page_dependency_consumer_changed':'conversion_predecessor_changed: application_native_source_edges_dispatch'],
       ['derivation-observation-index-missing',`DROP INDEX public.application_field_observation_sources_by_resource`,'scope_derivation_lookup_index_changed'],
       ['derivation-observation-index-key',`DROP INDEX public.application_field_observation_sources_by_resource;
        CREATE INDEX application_field_observation_sources_by_resource ON public.application_field_observation_sources(workspace_id,version,resource_id)`,'scope_derivation_lookup_index_changed'],
       ['derivation-lookup-release-receipt',`DELETE FROM public._migrations WHERE name='8351_scope_derivation_parent_lookup.sql'`,'portable_successor_migration_tail_missing'],
      ]:[]),
      ...(head>='8350_conversation_graph_ordinal_edges.sql'?[
-      ['ordinal-graph-metadata',`ALTER FUNCTION public.conversation_dag(uuid,jsonb,jsonb) COST 101`,'conversion_predecessor_changed: conversation_dag'],
+      ['ordinal-graph-metadata',`ALTER FUNCTION public.conversation_dag(uuid,jsonb,jsonb) COST 101`,
+       head>='8379_shared_page_dependency_leaf_proof.sql'?'shared_page_dependency_consumer_changed':'conversion_predecessor_changed: conversation_dag'],
       ['ordinal-graph-release-receipt',`DELETE FROM public._migrations WHERE name='8350_conversation_graph_ordinal_edges.sql'`,'portable_successor_migration_tail_missing'],
      ]:[]),
      ...(head>='8349_verified_telegram_knowledge_delivery.sql'?[
@@ -406,7 +413,7 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
        if(text==='ROLLBACK')return client.query('ROLLBACK TO SAVEPOINT authentication_probe')
        return client.query(text,values)
       }}
-      await expect(authenticatePinnedRelease(owner)).rejects.toThrow(error)
+       await expect.soft(authenticatePinnedRelease(owner),name).rejects.toThrow(error)
      }finally{await client.query('ROLLBACK')}
      expect(await snapshot()).toBe(before)
      results.push({name:head.slice(0,4)+'-authentication-'+name,passed:true,detail:error+'; transaction rolled back, state unchanged'})

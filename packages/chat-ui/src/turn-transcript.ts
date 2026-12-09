@@ -360,7 +360,7 @@ export function buildTurnTranscriptMessage(
     ? tools.length > 0 && state.startedAt != null ? Math.max(0, now - state.startedAt) : undefined
     : state.startedAt != null ? now - state.startedAt : undefined
   const activityNotes = tools.length > 0 ? finalizeTurnActivityNotes(state.notes, finalText) : undefined
-  const activityReasoning = tools.length > 0 ? state.reasoning.trim() || undefined : undefined
+  const activityReasoning = state.reasoning.trim() || undefined
   return {
     id: (options.preferSavedMessageId ? state.savedMessageId : null) ?? `assistant-${now}`,
     role: 'assistant',

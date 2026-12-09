@@ -726,10 +726,10 @@ export function createConversationController(options: ConversationControllerOpti
         break;
       case "assistant_message_saved":
         activity = reduceTurnTranscriptFrame(activity, event, payload, adapterFor(run.originator, run.profile), run.profile);
-        dispatch({ type: "stream/saved" });
+        dispatch({ type: "stream/saved", text: activity.text });
         break;
       case "reply_text_complete":
-        dispatch({ type: "stream/text-complete" });
+        dispatch({ type: "stream/text-complete", text: activity.text });
         break;
       case "text_delta": {
         activity = reduceTurnTranscriptFrame(activity, event, payload, adapterFor(run.originator, run.profile), run.profile);
@@ -919,7 +919,10 @@ export function createConversationController(options: ConversationControllerOpti
     run.result = "disconnected";
     coordinator.disconnect(run.identity);
     markUncertain(run.sessionId);
-    mirror = { ...emptyMirror(), active: true, text: activity.text, assistantId: run.assistantId, startedAt: activity.startedAt };
+    mirror = {
+      ...emptyMirror(), active: true, text: transcript.streamingText, reasoning: activity.reasoning,
+      replyPhase: transcript.replyPhase, activity, assistantId: run.assistantId, startedAt: activity.startedAt,
+    };
     dispatch({ type: "stream/abort" });
     activity = turnTranscriptReducer(activity, { type: "reset", startedAt: null });
     clearNotice("queued");
@@ -1388,8 +1391,11 @@ export function createConversationController(options: ConversationControllerOpti
       case "snapshot": {
         if (!acceptsMirror) break;
         const replyPhase = payload.replyPhase === "saving" || payload.replyPhase === "finishing" ? payload.replyPhase : "generating";
+        const text = str(payload.text) ?? "";
         mirror = {
-          ...mirror, active: true, text: str(payload.text) ?? "", reasoning: str(payload.reasoning) ?? mirror.reasoning,
+          ...mirror, active: true, text: text || (replyPhase === "generating" ? "" : mirror.activity.text),
+          activity: text ? { ...mirror.activity, text, pendingAnswerReset: false } : mirror.activity,
+          reasoning: str(payload.reasoning) ?? mirror.reasoning,
           replyPhase, assistantId: str(payload.assistantId) ?? mirror.assistantId,
           senderUserId: sender ?? mirror.senderUserId,
         };
@@ -1400,15 +1406,16 @@ export function createConversationController(options: ConversationControllerOpti
         if (!acceptsMirror) break;
         const inner = String(payload.event);
         if (inner === "input_applied" && typeof payload.inputId === "string") {
+          mirror = { ...mirror, text: "", reasoning: "", replyPhase: "generating", activity: initialTurnTranscript };
           const entry = takeQueued(payload.inputId, current.sessionId);
           const messageId = str(payload.messageId) ?? `queued-${payload.inputId}`;
           if (entry && !transcript.messages.some((item) => item.id === messageId)) {
             dispatch({ type: "message/append", message: { id: messageId, role: "user", text: entry.text, timestamp: new Date(scheduler.now()) } });
           }
         } else if (inner === "reply_text_complete") {
-          mirror = { ...mirror, replyPhase: "saving" };
+          mirror = { ...mirror, replyPhase: "saving", text: mirror.activity.text };
         } else if (inner === "assistant_message_saved") {
-          mirror = { ...mirror, replyPhase: "finishing" };
+          mirror = { ...mirror, replyPhase: "finishing", text: mirror.activity.text };
         } else if (inner === "status") {
           const phase = payload.phase === "research_detected" ? "detected"
             : payload.phase === "research_starting" ? "starting"
@@ -1427,7 +1434,15 @@ export function createConversationController(options: ConversationControllerOpti
           settleConfirmation(current.identity, payload.toolCallId, payload.decision);
         } else {
           const profile = profileOf(null) === "dock" ? DOCK_TURN_TRANSCRIPT : FULL_PAGE_TURN_TRANSCRIPT;
-          mirror = { ...mirror, active: true, activity: reduceTurnTranscriptFrame(mirror.activity, inner, payload, adapterFor(null, profile), profile) };
+          const progressText = inner === "tool_start" ? str(payload.progressText) : undefined;
+          const previous = progressText && !mirror.activity.tools.some(tool => tool.id === payload.id)
+            ? { ...mirror.activity, text: progressText, pendingAnswerReset: false }
+            : mirror.activity;
+          const next = reduceTurnTranscriptFrame(previous, inner, payload, adapterFor(null, profile), profile);
+          mirror = {
+            ...mirror, active: true, activity: next,
+            ...(armsAnswerReset(previous, next) ? { text: "", replyPhase: "generating" } : {}),
+          };
         }
         break;
       }

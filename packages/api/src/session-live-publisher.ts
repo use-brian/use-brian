@@ -40,6 +40,8 @@ export const STREAM_TEXT_CAP = 4_000
 export const STREAM_REASONING_CAP = 1_500
 /** Tool-input JSON cap for mirrored activity events. */
 const ROOM_ACTIVITY_INPUT_CAP = 4_000
+/** Leave room for escaped characters and event metadata in PostgreSQL NOTIFY. */
+const ROOM_PROGRESS_TEXT_CAP = 1_000
 
 export type TurnStreamAttribution = { senderUserId: string | null; assistantId: string }
 
@@ -48,8 +50,8 @@ export type TurnStreamPublisher = {
   onTextDelta(text: string): void
   /** Live reasoning flowed: accumulate the tail, publish throttled. */
   onReasoningDelta(text: string): void
-  /** A tool started before any reply text: surface its raw name, publish now. */
-  onToolStart(name: string): void
+  /** Close the current text segment and return its capped commentary for the tool event. */
+  onToolStart(name: string): string | undefined
   /** An applied user input starts a new answer segment immediately. */
   resetAnswer(): void
   /** Display-only completion state; never releases the running turn. */
@@ -98,7 +100,7 @@ export function createTurnStreamPublisher(params: {
       sessionId: params.sessionId,
       payload: {
         turnId:params.turnId?.()??null,
-        text: pendingAnswerReset ? '' : text.slice(-STREAM_TEXT_CAP),
+        text: pendingAnswerReset && replyPhase === 'generating' ? '' : text.slice(-STREAM_TEXT_CAP),
         activity,
         replyPhase,
         ...(attribution
@@ -125,13 +127,16 @@ export function createTurnStreamPublisher(params: {
       reasoning += delta
       publish(false)
     },
-    onToolStart(name: string): void {
+    onToolStart(name: string): string | undefined {
       replyPhase = 'generating'
+      const progress = pendingAnswerReset ? '' : text.trim()
       pendingAnswerReset = true
       if (!text) {
         activity = name
         publish(true)
       }
+      return !progress ? undefined : progress.length <= ROOM_PROGRESS_TEXT_CAP
+        ? progress : `${progress.slice(0, ROOM_PROGRESS_TEXT_CAP)}…`
     },
     resetAnswer(): void {
       replyPhase = 'generating'

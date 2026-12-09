@@ -298,7 +298,6 @@ export function GoalExecutionActivity({
       <ChatActivityFeed
         events={state.log.events}
         tools={state.tools}
-        replyStreaming={false}
         startedAt={state.startedAt}
       />
     </div>

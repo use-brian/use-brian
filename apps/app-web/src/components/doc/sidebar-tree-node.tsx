@@ -205,7 +205,7 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
           isActive
             ? "doc-nav-active"
             : "text-sidebar-foreground/80 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground",
-          dropOnto.isOver ? "ring-1 ring-sidebar-foreground" : "",
+          dropOnto.isOver ? "doc-nav-drop-target" : "",
           drag.isDragging ? "opacity-50" : "",
         ].join(" ")}
       >

@@ -3752,11 +3752,12 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           await emitStatus(event.message, true)
           publishChannelActivity('status', { message: event.message })
           break
-        case 'tool_start':
+        case 'tool_start': {
           await observeToolProgress(event)
-          turnStream.onToolStart(event.name)
-          publishChannelActivity('tool_start', { id: event.id, name: event.name })
+          const progressText = turnStream.onToolStart(event.name)
+          publishChannelActivity('tool_start', { id: event.id, name: event.name, ...(progressText ? { progressText } : {}) })
           break
+        }
         case 'tool_input':
           await observeToolProgress(event)
           publishChannelActivity('tool_input', { id: event.id, name: event.name, input: event.input })

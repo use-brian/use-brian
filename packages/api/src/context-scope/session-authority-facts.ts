@@ -52,13 +52,24 @@ export function sessionAuthorityFactsParameters(input:SessionAuthorityFactsInput
     credential?.authVersion??null,credential?.userId??null,input.includeDepartments??true,input.includePolicy??false]
 }
 
-export async function readSessionAuthorityFacts(input:SessionAuthorityFactsInput) {
-  const result=await query<{facts:unknown}>('SELECT read_session_authority_facts($1,$2,$3,$4,$5,$6,$7,$8,$9) AS facts',sessionAuthorityFactsParameters(input))
+type AuthorityPrincipal = Pick<SessionAuthorityFactsInput, 'workspaceId' | 'userId' | 'assistantId'>
+
+async function readAuthorityFacts(input: AuthorityPrincipal, parameters: unknown[]) {
+  const result=await query<{facts:unknown}>('SELECT read_session_authority_facts($1,$2,$3,$4,$5,$6,$7,$8,$9) AS facts',parameters)
   if(result.rows.length!==1)throw new Error('authority_unavailable')
   return decodeSessionAuthorityFacts(input,result.rows[0].facts)
 }
 
-export function decodeSessionAuthorityFacts(input:SessionAuthorityFactsInput,raw:unknown) {
+export function readSessionAuthorityFacts(input:SessionAuthorityFactsInput) {
+  return readAuthorityFacts(input, sessionAuthorityFactsParameters(input))
+}
+
+/** An unbound request has no session, native credential or session scope to load. */
+export function readUnboundAuthorityFacts(input: AuthorityPrincipal) {
+  return readAuthorityFacts(input, [input.workspaceId, input.userId, input.assistantId, null, null, null, null, true, false])
+}
+
+export function decodeSessionAuthorityFacts(input:AuthorityPrincipal,raw:unknown) {
   const parsed=facts.parse(raw)
   const department=parsed.department===null ? undefined : {workspaceId:input.workspaceId,userId:input.userId,
     assistantId:input.assistantId,loaded:decodeDepartmentSnapshot({workspaceId:input.workspaceId,userId:input.userId,

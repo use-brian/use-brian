@@ -975,7 +975,7 @@ describe("[COMP:app-web/turn-reconnect] returning sender outcomes", () => {
     vi.useFakeTimers();
     vi.setSystemTime(start + 45_000);
     const html = renderToString(React.createElement(I18nProvider, { locale: "en", dict: en,
-      children: React.createElement(ChatActivityFeed, { events: [], tools: [], startedAt: state().mirror.startedAt, replyStreaming: false }),
+      children: React.createElement(ChatActivityFeed, { events: [], tools: [], startedAt: state().mirror.startedAt }),
     }));
     expect(html).toContain("45s");
     vi.useRealTimers();
@@ -1132,7 +1132,7 @@ describe("[COMP:app-web/turn-reconnect] returning sender outcomes", () => {
       const node = evaluate<React.ReactNode>(expression, {
         React, remoteActive: true, chat: { state: { isStreaming: false } },
         avatarFor: () => null, remoteAssistantId: null, ChatActivityFeed,
-        remoteEvents: [], remoteTools: [], remoteText: "", remoteResearchPhase: null, remoteReplyPhase: "generating", remoteStartedAt: null,
+        remoteEvents: [], remoteTools: [], remoteNotes: [], remoteText: "", remoteResearchPhase: null, remoteReplyPhase: "generating", remoteStartedAt: null,
       });
       const html = renderToString(React.createElement(I18nProvider, { locale, dict, children: node }));
       expect(html).toContain(dict.chat.thinking);
@@ -1168,7 +1168,7 @@ describe("[COMP:app-web/chat-activity] reply finalization display", () => {
     const state = { isStreaming: true, streamingText: "Hello.", replyPhase };
     const node = evaluate<React.ReactNode>(expression, {
       React, chat: { state }, avatarFor: () => null, convo: { liveAssistantId: "assistant" },
-      ChatActivityFeed, streamingEvents: [], toolTimeline: [], researchPhase: null, turnStartedAt: null,
+      ChatActivityFeed, streamingEvents: [], toolTimeline: [], activity: { notes: [] }, researchPhase: null, turnStartedAt: null,
       MARKDOWN_CLS: "answer", ChatMarkdown: ({ text }: { text: string }) => React.createElement("p", null, text),
       CHAT_MARKDOWN_COMPONENTS: {}, REMARK_PLUGINS: [], citations: [],
     });

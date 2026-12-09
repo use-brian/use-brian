@@ -60,6 +60,10 @@ describe('[COMP:api/external-services] canonical service transport', () => {
       .set('MCP-Protocol-Version', '2025-03-26').send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} })
     expect(response.status).toBe(200)
     expect(response.text).toContain('canonicalQuery'); expect(response.text).not.toContain('canonicalCommand')
+    expect(response.text).toContain('get_files')
+    const input = {ids: [context.workspaceId]}
+    expect((await f.post('query', {key: 'get_files', input})).status).toBe(200)
+    expect(f.service.query).toHaveBeenCalledWith(f.execution, 'native', 'get_files', input)
   })
   it('advertises bounded canonical file candidates through the shared MCP query vocabulary',async()=>{
     const f=fixture('read')
