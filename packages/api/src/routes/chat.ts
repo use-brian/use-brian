@@ -1,7 +1,7 @@
 import { listSessionChatAssistants, sharedRoomRecordCap } from '../workspace-access/chat-assistants.js'
 import { admitCurrentAuthoredInput, readAttendedSessionHistory } from './attended-session-context.js'
 import { unavailableConnectorCapabilities, type RouteCapabilityParams, type TurnCapabilityRequest } from '../turn/capabilities.js'
-import { assertInitialReadEvidenceCurrent, assertOriginalReplyInitialReadsAdmitted } from '../turn/initial-read-authority.js'
+import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
 import { readsNativePdf, type DiscoveredTurnFrame } from '../turn/prepare.js'
 import { routeAttendedTurn, type AttendedTurnRoute } from './attended-turn-routing.js'
 import {bindPrivateResponderTranscript,privateTranscriptText,resumePrivateLegacySession,PRIVATE_TRANSCRIPT_INSTRUCTION} from '../db/private-transcript.js'
@@ -3304,7 +3304,6 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           await permissionContext.authorizeBufferedDelivery({
             ...executionToolContext(executionContext, { appId: 'turn-delivery' }), scopeAccumulator,
           })
-          assertOriginalReplyInitialReadsAdmitted(executionContext)
         } else {
           await assertDeliveryAudience()
           await assertInitialReadEvidenceCurrent(executionContext)
@@ -7680,9 +7679,11 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             preselected: route.research.toolNames,
             input: {
               messages: [bindScopeSources<Message>({ role: 'user', content: rawMessage }, [storedUserSource])],
-              assertInputAuthority: () => admitModelInput({
-                ...executionToolContext(executionContext, { appId: 'native-tool-selection' }), scopeAccumulator: selectionScope,
-              }),
+              assertInputAuthority: () => permissionContext
+                ? ownedTurn.admitOriginalLoopInput()
+                : admitModelInput({
+                    ...executionToolContext(executionContext, { appId: 'native-tool-selection' }), scopeAccumulator: selectionScope,
+                  }),
             },
             llm: { provider: backgroundProvider, modelId: backgroundModel },
             onResult: async selection => {
@@ -7818,6 +7819,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             })
           },
         })
+        if (permissionContext) await getBackground()
         if (bufferModelOutput) {
           presentation.start(authorizePresentation)
           abortController.signal.addEventListener('abort', () => presentation.dispose(), { once: true })
@@ -8966,18 +8968,18 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             })
             let synthesised: string | null = null
             try {
-              await assertInitialReadEvidenceCurrent(executionContext)
+              if (!permissionContext) await assertInitialReadEvidenceCurrent(executionContext)
               const synthesise = () => composeEmptyTurnSynthesis({
                 provider: backgroundProvider,
                 pendingAssistantTurns,
                 userText: userMessageText,
                 conversationHistory: discovered?.messages.slice(0, -1) ?? [],
-                channelType: 'web',
+                channelType: 'web', signal: abortController.signal,
+                ...(permissionContext ? { assertInputAuthority: () => ownedTurn.admitOriginalLoopInput() } : {}),
               })
               let result: Awaited<ReturnType<typeof composeEmptyTurnSynthesis>>
               if (permissionContext) {
-                const context = { ...executionToolContext(executionContext, { appId: 'empty-turn-synthesis' }), scopeAccumulator }
-                await admitModelInput(context)
+                await ownedTurn.admitOriginalLoopInput()
                 result = await synthesise()
               } else result = await authority.execute(synthesise)
               if (result) {

@@ -41,6 +41,7 @@ import type { SessionContextAuthority } from '@use-brian/core/memory/session-sta
 import type { QueryOutputProvenance } from '@use-brian/agent-runtime/engine/output-provenance.js'
 import {
   assertModelOutputAuthority,
+  createLoopInputAdmission,
   CONVERSATION_CONTEXT_TOOL,
   MODEL_HIDDEN_PARAM_MARKER,
   type QueryEvent,
@@ -353,6 +354,7 @@ class AssistantTurnOwner {
   private backgroundPreparationStarted = false
   private preparedBackgroundModel: PreparedBackgroundModel | undefined
   private recoveryContext: ToolContext | undefined
+  private originalLoopInput: (() => Promise<void>) | undefined
   private recoveryMessage: Promise<ComposeRecoveryMessageResult | null> | undefined
   private recoveryPreparationReceipts = new Set<string>()
   private potentialToolEffect = false
@@ -1023,7 +1025,8 @@ class AssistantTurnOwner {
       outcome => {
         this.producerOutcome = outcome
         if (outcome === 'failed' && interactiveSink) this.interactiveToolDispatchClosed = true
-      }, this.frame, interactiveSink ? observeInteractiveEvent : undefined))
+      }, this.frame, interactiveSink ? observeInteractiveEvent : undefined,
+      admission => { this.originalLoopInput = admission }))
       .catch(error => {
         this.producerOutcome = 'failed'
         if (interactiveSink) this.interactiveToolDispatchClosed = true
@@ -1053,6 +1056,13 @@ class AssistantTurnOwner {
     return selection ? structuredClone(selection) : { kind: 'empty', reason: 'no_model_output' }
   }
 
+  /** Original-loop continuation only. A new turn receives its own initial proof. */
+  async admitOriginalLoopInput(): Promise<void> {
+    this.params.abortController.signal.throwIfAborted()
+    if (this.closed || !this.originalLoopInput) throw new AuthorityChangedError()
+    await this.originalLoopInput()
+  }
+
   /** One interactive synthesis, from this turn's already paired tool results. */
   recoverInteractiveReply(request: {
     reason: 'failed' | 'empty'
@@ -1077,7 +1087,7 @@ class AssistantTurnOwner {
       if (permissionContext) {
         if (this.sinkKind !== 'sse') throw new AuthorityChangedError()
         assertTurnDeliveryAdmissionCurrent(permissionContext, context)
-        await assertInitialReadEvidenceCurrent(context.executionContext)
+        await this.admitOriginalLoopInput()
       } else {
         await authorizeDestination()
         await assertInitialReadEvidenceCurrent(context.executionContext)
@@ -1091,7 +1101,7 @@ class AssistantTurnOwner {
       preparationReceipts: this.recoveryPreparationReceipts,
       beforeDispatch: () => this.frame('model_input', async () => {
         signal.throwIfAborted()
-        await admitModelSourceEvidence(context, 'context')
+        if (!permissionContext) await admitModelSourceEvidence(context, 'context')
         await assertDestination()
       }),
     }).then(async recovered => {
@@ -1100,7 +1110,7 @@ class AssistantTurnOwner {
       if (permissionContext) {
         signal.throwIfAborted()
         await permissionContext.authorizeBufferedDelivery(context)
-        assertOriginalReplyInitialReadsAdmitted(context.executionContext)
+        await this.admitOriginalLoopInput()
       } else await assertDestination()
       return recovered
     }))
@@ -1265,7 +1275,8 @@ export async function openAssistantTurn(params: OpenAssistantTurnParams): Promis
 }
 
 async function runAssistantTurnLoop(collector: TurnOutputCollector, params: AssistantTurnLoopInput,onResult?:(result:TurnLoopResult)=>void,observeUsage?:(snapshot:QueryUsageSnapshot)=>void,onProducerTerminal?:(outcome: 'completed' | 'failed')=>void,
-  frame: TurnSqlFrame = (_id, fn) => fn(), onAdmittedEvent?: (event: QueryEvent) => void): Promise<TurnLoopResult> {
+  frame: TurnSqlFrame = (_id, fn) => fn(), onAdmittedEvent?: (event: QueryEvent) => void,
+  onLoopInputAdmission?: (admit: () => Promise<void>) => void): Promise<TurnLoopResult> {
   const original = {
     execution: params.loop.context.executionContext,
     authority: params.loop.context.authority,
@@ -1331,6 +1342,8 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
     if (params.budget) await params.budget()
     // Loop and sink failures propagate unchanged: the runner's own error path
     // renders them. The lease is released in `finally` either way.
+    const nativeLoop = !!(originalReply && permissions)
+    let admitLoopInput: (current: ToolContext) => Promise<void>
     const admitOutput = async (current: ToolContext, admitted?: () => void, eventKind?: QueryEvent['type']) => {
       const execution = current.executionContext, accumulator = current.scopeAccumulator
       if(params.loop.context.admitModelOutput){
@@ -1340,7 +1353,10 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       if (current.executionContext !== execution || current.scopeAccumulator !== accumulator) {
         throw Object.assign(new Error('The model context authority changed.'), { reason: 'authority_changed' as const,retrySafe: false })
       }
-      if (originalReply) {
+      if (nativeLoop) {
+        await assertSinkOutputAuthority(current, eventKind)
+        await admitLoopInput(current)
+      } else if (originalReply) {
         // A retained read may enroll new evidence while its check is pending.
         // Obtain both proofs for the same data before fencing physical output.
         for (let attempt = 0; ; attempt++) {
@@ -1356,11 +1372,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       }
       admitted?.()
     }
-    const context = { ...params.loop.context,
-      abortSignal: params.loop.context.abortSignal
-        ? AbortSignal.any([params.loop.context.abortSignal, params.abortController.signal])
-        : params.abortController.signal,
-      admitModelInput: (current: ToolContext) => frame('model_input', async () => {
+    const admitInput = (current: ToolContext) => frame('model_input', async () => {
         const execution = current.executionContext, accumulator = current.scopeAccumulator
         assertPermissionContextBinding(current)
         if (permissions?.authorizePageModelInput) {
@@ -1382,7 +1394,16 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
         }
         await admitModelSourceEvidence(current, 'context')
         await assertInitialReadEvidenceCurrent(current.executionContext)
-      }),admitModelOutput: admitOutput }
+      })
+    admitLoopInput = nativeLoop
+      ? createLoopInputAdmission(admitInput, assertPermissionContextBinding)
+      : admitInput
+    const context = { ...params.loop.context,
+      abortSignal: params.loop.context.abortSignal
+        ? AbortSignal.any([params.loop.context.abortSignal, params.abortController.signal])
+        : params.abortController.signal,
+      admitModelInput: admitLoopInput, admitModelOutput: admitOutput }
+    if (nativeLoop) onLoopInputAdmission?.(() => admitLoopInput(context))
     const deliver = (current: ToolContext, event?: QueryEvent, provenance?: QueryOutputProvenance): Promise<void> => frame('output_admission', async () => {
       if (event?.type === 'error') {
         producerFailed = true
@@ -1400,7 +1421,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       await assertModelOutputAuthority(checked, {
         assertCurrent() {
           assertPermissionContextBinding(current)
-          if (originalReply) assertOriginalReplyInitialReadsAdmitted(current.executionContext)
+          if (originalReply && !nativeLoop) assertOriginalReplyInitialReadsAdmitted(current.executionContext)
           if (current.executionContext !== original.execution || current.authority !== original.authority
             || checked.executionContext !== original.execution || checked.authority !== original.authority
             || checked.scopeAccumulator !== original.accumulator
@@ -1450,6 +1471,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       })
     })
     try {
+      if (nativeLoop) await admitLoopInput(context)
       for await (const _event of queryLoop({
         ...params.loop,
         context,

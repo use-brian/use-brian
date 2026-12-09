@@ -59,6 +59,8 @@ export type EmptyTurnSynthesisParams = {
   /** Provider-ready transcript before the current user turn. */
   conversationHistory: Message[]
   channelType: string
+  signal?: AbortSignal
+  assertInputAuthority?: () => Promise<void>
 }
 
 export type EmptyTurnSynthesisResult = {
@@ -204,9 +206,23 @@ export async function composeEmptyTurnSynthesis(
     2,
   )
 
+  let admissionFailure: { error: unknown } | undefined
+  const assertCurrent = async () => {
+    if (admissionFailure) throw admissionFailure.error
+    try {
+      params.signal?.throwIfAborted()
+      await params.assertInputAuthority?.()
+      params.signal?.throwIfAborted()
+    } catch (error) {
+      admissionFailure ??= { error }
+      throw error
+    }
+  }
+  await assertCurrent()
   try {
     const response = await collectStream(
       params.provider.stream({
+        assertInputAuthority: assertCurrent, signal: params.signal,
         model: SYNTHESIS_MODEL,
         systemPrompt: SYSTEM_PROMPT,
         messages: [{ role: 'user', content: payload }],
@@ -224,6 +240,7 @@ export async function composeEmptyTurnSynthesis(
         temperature: 0.3,
       }),
     )
+    await assertCurrent()
     const text = response.content
       .filter((b): b is { type: 'text'; text: string } => b.type === 'text')
       .map((b) => b.text)
@@ -232,6 +249,8 @@ export async function composeEmptyTurnSynthesis(
     if (text.length === 0) return null
     return { text, usage: response.usage, model: response.model || SYNTHESIS_MODEL }
   } catch (err) {
+    if (admissionFailure) throw admissionFailure.error
+    params.signal?.throwIfAborted()
     console.warn(
       `[${params.channelType}] composeEmptyTurnSynthesis failed; falling back to canned banner:`,
       err,

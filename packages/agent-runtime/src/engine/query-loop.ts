@@ -9,6 +9,8 @@ import { createToolDiscovery } from './tool-discovery.js'
 import { getHeapStatistics } from 'node:v8'
 import { renderSystemContext } from '../providers/system-context.js'
 import { isInputAuthorityError, ownsInputAdmission, captureInputAdmissionProvider } from '../providers/input-authority.js'
+import { isLoopInputAdmission } from './loop-input-admission.js'
+export { createLoopInputAdmission } from './loop-input-admission.js'
 import type { LLMProvider, Message, ContentBlock, TokenUsage, StreamChunk, AssistantResponse, SendOptions, ThinkingLevel, ToolDefinition, ToolSchemaRegistration, ToolParameter } from '../providers/types.js'
 import type { Tool, ToolContext, ToolResultMeta, WorkerResult } from '../tools/types.js'
 import type { AwaitingApprovalEvent, ConfirmationResolver, ToolConfirmationRequest } from '../mcp/types.js'
@@ -78,11 +80,14 @@ const invalidModelContexts = new WeakSet<object>()
 export async function assertModelInputAuthority(context: ToolContext): Promise<void> {
   return assertModelAuthority(context, 'input')
 }
-/** Keep sticky refusal and live leases during preparation. An audited provider
- * owns the unchanged complete source check at dispatch, not an earlier receipt. */
+/** Keep sticky refusal during preparation. Live profiles delegate the complete
+ * source check to audited dispatch; loop profiles run their complete host hook. */
 async function assertModelInputPreparation(context: ToolContext, provider: QueryLoopOptions['provider'],
   model: string, messages: Message[]): Promise<void> {
-  return assertModelAuthority(context, 'input', ownsInputAdmission(provider, { model, messages }) ? async () => true : undefined)
+  // A loop-start proof is a complete host hook, even for audited drivers.
+  // Their preparation shortcut otherwise performs fresh live lease checks.
+  return assertModelAuthority(context, 'input', !isLoopInputAdmission(context.admitModelInput)
+    && ownsInputAdmission(provider, { model, messages }) ? async () => true : undefined)
 }
 /** The final host sink uses the same sticky boundary as streamed loop events. */
 export async function assertModelOutputAuthority(context: ToolContext, delivery?: {
@@ -913,6 +918,15 @@ async function* queryLoopCore(
       const readSignal = AbortSignal.any([context.abortSignal, signal, readLifetime.signal])
       const assertCurrent = async () => {
         await assertModelInputAuthority(context)
+        // A loop-start proof covers accumulated context, not a new tool read.
+        // Keep the action/read lease live at dispatch and on return, without
+        // reauthorizing all accumulated input sources.
+        if (isLoopInputAdmission(context.admitModelInput)) {
+          await assertModelAuthority(context, 'input', async () => {
+            await context.authority?.assertCurrent()
+            return false // The branded host hook still checks local continuation.
+          })
+        }
         readSignal.throwIfAborted()
       }
       await assertCurrent()
@@ -1509,9 +1523,10 @@ async function* queryLoopCore(
               systemPrompt: renderSystemContext({ systemPrompt, runtimeSystemContext }),
             })
           }
-          const compactResult = context.authority
+          const compactResult = context.authority && !isLoopInputAdmission(context.admitModelInput)
             ? await context.authority.execute(compact)
             : await compact()
+          if (isLoopInputAdmission(context.admitModelInput)) await assertModelInputAuthority(context)
           debugDocumentFlow('compaction', { sessionId: context.sessionId, model, turn, before: nextMessages, messages: [compactResult.boundaryMessage] })
           nextMessages = [compactResult.boundaryMessage]
           if (options.stateless) statelessHistory = [compactResult.boundaryMessage]
