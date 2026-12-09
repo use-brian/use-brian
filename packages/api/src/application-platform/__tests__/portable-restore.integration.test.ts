@@ -346,7 +346,8 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
       ['packed-memory-release-receipt',`DELETE FROM public._migrations WHERE name='8352_packed_memory_observation.sql'`,'portable_successor_migration_tail_missing'],
      ]:[]),
      ...(head>='8351_scope_derivation_parent_lookup.sql'?[
-      ['derivation-lookup-metadata',`ALTER FUNCTION public.application_native_source_edges_dispatch(uuid,text,uuid,text) COST 101`,'conversion_predecessor_changed: application_native_source_edges_dispatch'],
+      ['derivation-lookup-metadata',`ALTER FUNCTION public.application_native_source_edges_dispatch(uuid,text,uuid,text) COST 101`,
+       head>='8379_shared_page_dependency_leaf_proof.sql'?'shared_page_dependency_consumer_changed':'conversion_predecessor_changed: application_native_source_edges_dispatch'],
       ['derivation-observation-index-missing',`DROP INDEX public.application_field_observation_sources_by_resource`,'scope_derivation_lookup_index_changed'],
       ['derivation-observation-index-key',`DROP INDEX public.application_field_observation_sources_by_resource;
        CREATE INDEX application_field_observation_sources_by_resource ON public.application_field_observation_sources(workspace_id,version,resource_id)`,'scope_derivation_lookup_index_changed'],
@@ -411,7 +412,7 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
        if(text==='ROLLBACK')return client.query('ROLLBACK TO SAVEPOINT authentication_probe')
        return client.query(text,values)
       }}
-      await expect(authenticatePinnedRelease(owner)).rejects.toThrow(error)
+       await expect.soft(authenticatePinnedRelease(owner),name).rejects.toThrow(error)
      }finally{await client.query('ROLLBACK')}
      expect(await snapshot()).toBe(before)
      results.push({name:head.slice(0,4)+'-authentication-'+name,passed:true,detail:error+'; transaction rolled back, state unchanged'})
