@@ -83,7 +83,8 @@ describe.skipIf(phase!=='source').sequential('[COMP:api/portable-restore] portab
    const device=async(userId:string,label:string)=>{const d=(await authSessionStore.create(userId,{deviceLabel:label,userAgent:null,ipAddress:null}))!;return{userId,sessionId:d.id,authVersion:d.authVersion}}
    const owner=await device(f.ownerId,'Fictional portable owner')
    actors[(personal?'private':'shared')+'-owner']=owner
-   actors[(personal?'private':'shared')+'-member']=await device(f.firstId,'Fictional portable member')
+   // Match the confidential assistant's clearance so the read tests session admission.
+   actors[(personal?'private':'shared')+'-member']=await device(f.secondId,'Fictional portable member')
    const session=personal?await createPersonalWebSession({assistantId:f.assistantId,userId:f.ownerId,workspaceId:f.workspaceId,channelType:'web',channelId:randomUUID(),appOrigin:'chat'},
     {actorUserId:f.ownerId,authSessionId:owner.sessionId,authVersion:owner.authVersion}):f.session
    const scope={...f.envelope,userId:personal?f.ownerId:null}
