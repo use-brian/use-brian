@@ -1,8 +1,9 @@
 # Chat reply streaming and reload
 
-Brian must deliver a saved, currently authorized reply both on its live stream
-and after a browser reload. A database row alone does not establish that the
-current reader may see its source-dependent content.
+Native web chat admits context for the original reply before each model pass.
+Immediate presentation, transcript retention and later history reads are separate
+decisions: a visible answer need not have been saved, and a database row alone
+does not establish that a later reader may see its source-dependent content.
 
 ## Streaming under backpressure
 
@@ -19,50 +20,80 @@ Coalescing reduces work when the consumer is behind. It does not shorten the
 provider's inference time. The authorization path depends on the response type,
 as described below.
 
-## Response delivery snapshots
+## Native web reply authorization
 
-Native authenticated web chats use one request permission context. It owns the
-selected execution permissions and derives delivery receipts from that same
-selection; there is no independent delivery permission loader or subscription.
-Its methods separate action selection (`beforeAction`) from destination/source
-admission (`authorizeDelivery`). Resolve user and assistant access before reading
-context. For shared web rooms, also
-intersect the stored room clearance, Department labels and Project scope before
-constructing prompt and tool authority. Exclude user-private rows. Shared Project
-rooms retain their additional Department exclusion. Office file conversations
-keep their file ceiling; provider groups keep their separate approved audience.
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant R as Native chat route
+    participant S as Scope resolver
+    participant C as Scoped history and context
+    participant A as Live input authority
+    participant M as Model
+    participant T as Tools
+    participant P as Retention and later history
+    U->>R: Send message
+    R->>S: Resolve actor, assistant, session and stored destination
+    S-->>R: Scoped access, pinned ceiling and local bindings
+    R->>C: Read permitted history and context
+    C-->>R: Admitted content and source evidence
+    loop Each model pass including recovery and empty synthesis
+        R->>A: Check current authority, input sources and retained reads
+        A-->>R: Admit input or refuse
+        R->>M: Dispatch admitted input with no separate recipient authorization
+        opt Tool call
+            M-->>R: Tool request
+            R->>T: Live authority and scoped tool checks
+            T-->>R: Checked result and new source evidence
+            Note over R,A: New sources require admission at the next model input
+        end
+        M-->>R: Original reply output
+        R-->>U: Release under local bindings with no fresh recipient authorization
+    end
+    R-->>U: Release final pending frames
+    R->>P: Independently attempt live retention and publication
+    P-->>R: Saved or refused or failed
+    U->>P: Read history later
+    P-->>U: Content only after current viewer and source checks
+```
 
-On the first native output, admit the source evidence against the pinned
-recipient limit. Subsequent text or reasoning events with the same evidence
-reuse that response's admission. They do not resolve the destination again or
-resubmit all accumulated sources. When a tool adds an observation, admit only
-the new source observations and the complete accumulated label floor before
-releasing its output. A changed source version is a new observation.
+Eligible native web turns use a `TurnDeliveryAdmission` bound to the original
+execution, evidence accumulator and stored destination. Scoped context reads
+remain restricted. Every model pass checks **current authority, input-source
+admission and retained initial reads**, including follow-up passes after tool
+results and recovery/empty-turn synthesis. Model preparation explicitly checks
+live authority. These checks do not promise database snapshot atomicity.
 
-A delivery receipt belongs to one selected execution, accumulator, destination
-and permission ceiling. A new action selection discards old cached receipts,
-without changing completed results or the executions held by in-flight actions.
-Those older executions must receive fresh delivery admission before reusing a
-receipt. Cancellation, replacement of bindings, or failed delivery admission
-refuses output. A delivery failure stays invalid for the request. The kernel
-checks runtime ownership; a copied owner or custom callback cannot opt in.
+There is **no separate original-recipient or stored-audience authorization** at
+model dispatch, output staging or physical release. There is no cached audience
+proof to seed or reuse. Native original-reply calls use the local original-reply
+check rather than full delivery-audience authorization.
+`authorizeBufferedDelivery` checks identity, ownership and cancellation only,
+with sticky refusal and disposal enforced. Generic `authorizeDelivery` remains
+for other delivery policies.
 
-Independent connector ancestry, unsupported source families, non-native callers,
-Office/feed anchors and non-web destinations keep the existing live delivery
-protocol. Native fields that reveal independent ancestry also switch permanently
-to that protocol for the response. A cached native admission is never external
-source delivery consent.
+Newly read tool sources remain subject to live tool/read checks and the next
+model-input source admission, not a separate reply-audience proof. Revocation or
+reclassification after input admission does not independently block original
+reply release. Each next model pass is live again and can refuse.
 
-This is a delivery optimization, not a database permission freeze. Model input,
-tool execution, authentication and authority leases still use their existing
-checks. Source holds, retention and canonical publication/write-lineage checks
-remain in place. A live permission change can still stop the current response.
-Full next-response-only permission semantics requires a separate database
-read-admission design; the JavaScript execution snapshot alone cannot provide it.
-The [action and delivery admission contract](action-permission-snapshots.md)
-keeps tool authority with the executor and native output with one destination-bound
-`TurnDeliveryAdmission`. The unused request selection cache and its invalidation
-subscriber are removed. Every output still receives fresh complete admission.
+Private replies remain locally bound to the original session and destination.
+Shared-room restrictions, including exclusion of user-private context and
+shared Project scope limits, remain context-read limits. Optional context source
+admission and Page anchor/input-source checks remain too. None creates a separate
+reply-audience step. Local execution/destination/ceiling bindings, Stop, disposal
+and sticky refusal still prevent further release. This policy does not authorize
+forwarding to a new destination. Other channels and fallback policies are
+unchanged; see the [action and delivery contract](action-permission-snapshots.md).
+
+Final pending frames are released **before** the independent authenticated
+retention/publication attempt. That transaction still checks live retention,
+may impose audience constraints and derives stored scope; it does not qualify
+physical release of those frames.
+Revocation after generation can therefore leave a visible answer but no saved
+reply, with an error from retention/publication. Bytes already sent cannot be
+recalled. Saving does not grant later read access: history reads still check
+current viewer and source authority.
 
 ## Authenticated transcript reads
 
@@ -80,9 +111,10 @@ current session-read gate and do not create another session.
 The 2026-11-04 attachment failure was a staging-session insert refused by
 `personal_session_admission_required`, before PDF parsing began.
 
-### Delivery refusals at the model boundary
+### Refusals and authenticated history boundaries
 
-An output boundary must preserve a structured `delivery_audience_unverified`
+For policies that perform delivery-audience authorization, an output boundary
+must preserve a structured `delivery_audience_unverified`
 refusal so the chat route can report the existing destination-access error.
 It must still invalidate that execution and prevent later output. An input
 failure retains the generic model-context refusal, and private diagnostics
@@ -142,13 +174,15 @@ discovery grants no permission, and no authorization result is cached between ca
 
 - Burst notifications coalesce under a paused consumer with unchanged text,
   bounded combined chunks, and preserved reasoning/tool/completion order.
-- Native web output admits unchanged evidence once; new tool evidence is checked
-  before release, without resubmitting the previously admitted sources.
-- Shared web room input authority cannot exceed the stored audience.
-- Snapshot identity, cancellation, sticky failures and live execution revocation
-  remain enforced; independent sources retain per-event delivery admission.
-- Current source and recipient revocation still blocks the next emitted chunk
-  on the existing live-delivery paths.
+- Each native model pass checks live authority, input sources and retained reads,
+  including recovery/empty synthesis. No separate recipient authorization runs
+  at dispatch, output staging or release.
+- Shared-room context reads, optional context source admission and Page
+  anchor/input-source checks remain scoped. Tool reads and subsequent model
+  input admit new sources without a separate reply-audience proof.
+- Binding, ceiling, cancellation and sticky refusal are enforced. Final pending
+  frames precede independent retention/publication, whose failure does not
+  retract the visible answer.
 - Reload returns a saved assistant reply with protected native dependencies to
   its authorized reader, and refuses a withdrawn or unrelated reader.
 - Admission is checked again after asynchronous response preparation.
