@@ -354,7 +354,8 @@ describe.skipIf(phase!=='target').sequential('[COMP:api/portable-restore] authen
       ['derivation-lookup-release-receipt',`DELETE FROM public._migrations WHERE name='8351_scope_derivation_parent_lookup.sql'`,'portable_successor_migration_tail_missing'],
      ]:[]),
      ...(head>='8350_conversation_graph_ordinal_edges.sql'?[
-      ['ordinal-graph-metadata',`ALTER FUNCTION public.conversation_dag(uuid,jsonb,jsonb) COST 101`,'conversion_predecessor_changed: conversation_dag'],
+      ['ordinal-graph-metadata',`ALTER FUNCTION public.conversation_dag(uuid,jsonb,jsonb) COST 101`,
+       head>='8379_shared_page_dependency_leaf_proof.sql'?'shared_page_dependency_consumer_changed':'conversion_predecessor_changed: conversation_dag'],
       ['ordinal-graph-release-receipt',`DELETE FROM public._migrations WHERE name='8350_conversation_graph_ordinal_edges.sql'`,'portable_successor_migration_tail_missing'],
      ]:[]),
      ...(head>='8349_verified_telegram_knowledge_delivery.sql'?[
