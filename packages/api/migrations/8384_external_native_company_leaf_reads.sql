@@ -8,22 +8,31 @@ RETURNS TABLE(ord integer, value jsonb)
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, public, pg_temp AS $$
 DECLARE
   fixed_fields constant text[] := ARRAY['domain','name'];
+  actor uuid := nullif(current_setting('app.current_user_id',true),'')::uuid;
   candidates jsonb;
   leaves jsonb;
 BEGIN
   IF p_type IS DISTINCT FROM 'company' THEN
     RAISE EXCEPTION 'invalid_value' USING ERRCODE='22023';
   END IF;
+  IF w IS NULL OR actor IS NULL
+    OR nullif(current_setting('app.agent_actor_id',true),'') IS DISTINCT FROM actor::text
+    OR nullif(current_setting('app.agent_workspace_id',true),'') IS DISTINCT FROM w::text
+    OR NOT EXISTS (
+      SELECT 1 FROM public.workspace_members m WHERE m.workspace_id=w AND m.user_id=actor
+    ) THEN
+    RAISE EXCEPTION 'access_unavailable' USING ERRCODE='42501';
+  END IF;
   IF cardinality(ids) BETWEEN 1 AND 101 AND array_position(ids,NULL) IS NULL
     AND cardinality(fields)=2 AND fixed_fields <@ fields THEN
+    -- The leaf owner locks and revalidates these versions after its own admission checks.
     WITH requested AS MATERIALIZED (SELECT DISTINCT requested.id FROM unnest(ids) AS requested(id)),
-      locked AS MATERIALIZED (
+      records AS MATERIALIZED (
         SELECT e.id,e.scope_version FROM requested r JOIN public.entities e
           ON e.workspace_id=w AND e.id=r.id AND e.kind='company'
-        ORDER BY e.id FOR SHARE OF e
       )
-    SELECT jsonb_agg(jsonb_build_object('id',l.id,'version',l.scope_version::text) ORDER BY l.id)
-    INTO candidates FROM locked l
+    SELECT jsonb_agg(jsonb_build_object('id',r.id,'version',r.scope_version::text) ORDER BY r.id)
+    INTO candidates FROM records r
     HAVING count(*)=(SELECT count(*) FROM requested);
     IF candidates IS NOT NULL THEN
       leaves:=public.application_native_crm_query_leaves(w,p_type,candidates,fixed_fields,true,'read');

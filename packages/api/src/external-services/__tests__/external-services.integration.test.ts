@@ -635,6 +635,21 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   expect(refused.body.records).toBeUndefined()
   expect(await point(first)).toEqual(firstPoint)
  })
+ it.each(['workspace','actor','membership'])('requires the exact Company batch SQL caller to have a current %s binding',async mismatch=>{
+  const client=await getAppPool().connect()
+  const actor=mismatch==='membership'?outsider:member
+  try {
+   await client.query('BEGIN')
+   await client.query(`SELECT set_config('app.current_user_id',$1,true),
+    set_config('app.agent_actor_id',$2,true),set_config('app.agent_workspace_id',$3,true)`,
+   [actor,mismatch==='actor'?outsider:actor,mismatch==='workspace'?randomUUID():workspaceId])
+   await expect(client.query(`SELECT * FROM read_external_native_company_records($1,'company',$2,ARRAY['domain','name'])`,
+    [workspaceId,[randomUUID()]])).rejects.toMatchObject({code:'42501',message:'access_unavailable'})
+  } finally {
+   await client.query('ROLLBACK')
+   client.release()
+  }
+ })
  it('applies the current assistant default Project admission to canonical company reads',async()=>{
   const service=await register(),c=await connect(service),base=`/api/external-services/${service.id}/canonical`
   const post=(kind:string,body:object)=>request(app).post(`${base}/${kind}`).set('Authorization',`Bearer ${c.token}`).send(body)
