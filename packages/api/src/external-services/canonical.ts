@@ -1,6 +1,6 @@
 /** External services use canonical owners, never install an ERP module. [COMP:api/external-services] */
 import { randomUUID } from 'node:crypto'
-import express, { Router } from 'express'
+import express, { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import type { AccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
@@ -11,6 +11,7 @@ import { createExternalServiceNativeApplicationModule } from '../application-pla
 import { resolveExecutionContextSystem } from '../context-scope/execution-context.js'
 import { AuthorityChangedError, resolveUnboundMemberAccessCeilingSystem } from '../context-scope/authority-lease.js'
 import { getPool } from '../db/client.js'
+import { chatDatabaseTimingSnapshot, withChatDatabaseTiming } from '../db/chat-database-timing.js'
 import { createWorkspaceStore,type WorkspaceStore } from '../db/workspace-store.js'
 import { searchWorkspaceFiles } from '../db/workspace-files.js'
 import { findAssistantById } from '../db/users.js'
@@ -23,8 +24,35 @@ const queryKeys = ['get', 'get_companies', 'query', 'file_candidates', 'member_c
 const commandKeys = ['create_company', 'create_contact', 'patch_company', 'patch_contact'] as const
 const queryInput = z.object({ key: z.enum(queryKeys), input: applicationJsonSchema }).strict()
 const commandInput = z.object({ key: z.enum(commandKeys), command: applicationCommandSchema }).strict()
+type HttpMode = 'query' | 'command' | 'reconcile'
+const recordKindInput = z.object({ type: z.enum(['company', 'person', 'deal', 'task', 'file', 'workspace_member']) })
+const recordKindByOperation = {
+  get_companies: 'company', get_files: 'file', file_candidates: 'file', member_candidates: 'workspace_member',
+  create_company: 'company', create_contact: 'person', patch_company: 'company', patch_contact: 'person',
+} as const satisfies Record<Exclude<typeof queryKeys[number], 'get' | 'query'> | typeof commandKeys[number], string>
 type Dispatcher = Pick<ApplicationPlatformService, 'query' | 'command' | 'reconcile'>
 type AuthenticateRequest = () => Promise<ExternalServiceContext | null>
+
+function withCanonicalHttpTiming(mode: HttpMode, req: Request, res: Response, handle: () => Promise<void>) {
+  const started = performance.now()
+  const keys = mode === 'query' ? queryKeys : commandKeys
+  const operation = keys.find(key => key === req.body?.key) ?? 'unknown'
+  const recordKind = operation === 'get' || operation === 'query'
+    ? recordKindInput.safeParse(req.body.input).data?.type ?? 'unknown'
+    : operation === 'unknown' ? 'unknown' : recordKindByOperation[operation]
+  return withChatDatabaseTiming(async () => {
+    try {
+      await handle()
+    } finally {
+      console.info(JSON.stringify({
+        component: 'external-service-canonical', mode, operation, recordKind,
+        status: res.headersSent ? res.statusCode : null,
+        elapsedMs: Math.round(performance.now() - started),
+        ...chatDatabaseTimingSnapshot(),
+      }))
+    }
+  })
+}
 
 function maximum(context: ExternalServiceContext): AccessCeiling {
   return { workspaceId: context.workspaceId, userId: context.userId, clearance: context.clearance,
@@ -130,7 +158,7 @@ export function externalServiceCanonicalRoutes(options: {
       : error instanceof AuthorityChangedError && error.operationMayHaveExecuted ? 'uncertain' : 'none',
     retrySafe: !committed && error instanceof ApplicationPlatformError && error.retrySafe,
   })
-  for (const mode of ['query', 'command', 'reconcile', 'mcp'] as const) router.post(`/canonical/${mode}`, async (req, res) => {
+  const handle = async (mode: HttpMode | 'mcp', req: Request, res: Response) => {
     let committed = false
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 60_000)
     timeout.unref()
@@ -170,6 +198,10 @@ export function externalServiceCanonicalRoutes(options: {
       const body = failure(error, committed)
       res.status(body.error === 'invalid_value' ? 400 : body.error === 'record_version_conflict' ? 409 : 403).json(body)
     } finally { clearTimeout(timeout) }
-  })
+  }
+  for (const mode of ['query', 'command', 'reconcile'] as const) {
+    router.post(`/canonical/${mode}`, (req, res) => withCanonicalHttpTiming(mode, req, res, () => handle(mode, req, res)))
+  }
+  router.post('/canonical/mcp', (req, res) => handle('mcp', req, res))
   return router
 }

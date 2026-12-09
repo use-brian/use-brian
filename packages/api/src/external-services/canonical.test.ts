@@ -5,6 +5,7 @@ import { externalServiceCanonicalRoutes } from './canonical.js'
 import type { ExternalServiceContext } from './context.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { ApplicationPlatformError } from '@use-brian/shared'
+import { bindPoolConnectContext, instrumentPoolClient } from '../db/client.js'
 
 const serviceId = '10000000-0000-4000-8000-000000000001'
 const context = { version: 1, serviceId, workspaceId: '10000000-0000-4000-8000-000000000002',
@@ -36,6 +37,53 @@ describe('[COMP:api/external-services] canonical service transport', () => {
     f.authenticate.mockResolvedValueOnce({ ...context, serviceId: context.workspaceId })
     expect((await f.post('query', { key: 'get', input: {} })).status).toBe(401)
     expect(f.resolve).not.toHaveBeenCalled(); expect(f.service.query).not.toHaveBeenCalled()
+  })
+  it('logs allowlisted HTTP operations and database timings for success and refusal', async () => {
+    const f = fixture()
+    const sql = 'SELECT private_value WHERE private_id = $1'
+    const dbError = new Error('private database message')
+    class Client {
+      async query(_sql: string, _params: string[]) { throw dbError }
+    }
+    const client = new Client()
+    class Pool {
+      async connect() { return client }
+    }
+    const pool = new Pool()
+    instrumentPoolClient(client as unknown as Parameters<typeof instrumentPoolClient>[0], 'app')
+    bindPoolConnectContext(pool as unknown as Parameters<typeof bindPoolConnectContext>[0], 'app')
+    f.service.query.mockImplementationOnce(async () => {
+      await (await pool.connect()).query(sql, [context.workspaceId])
+      return { records: [] }
+    })
+    const log = vi.spyOn(console, 'info').mockImplementation(() => {})
+    try {
+      expect((await f.post('query', { key: 'get', input: { type: 'file', id: context.workspaceId, fields: ['private_field'] } })).status).toBe(403)
+      const command = { key: 'patch_contact', command: { idempotencyKey: 'private_key', input: { name: 'Private Name' } } }
+      expect((await f.post('command', command)).status).toBe(200)
+      expect((await f.post('reconcile', command)).status).toBe(200)
+      f.service.query.mockRejectedValueOnce(new ApplicationPlatformError('invalid_value', 'Invalid private_type'))
+      expect((await f.post('query', { key: 'get', input: { type: 'private_type' } })).status).toBe(400)
+      expect((await request(f.app).post(`/api/external-services/${serviceId}/canonical/query`).send({ key: 'private_key' })).status).toBe(401)
+      expect((await f.post('query', { key: 'private_key' })).status).toBe(400)
+      expect((await request(f.app).post(`/api/external-services/${serviceId}/canonical/mcp`)).status).toBe(401)
+
+      const entry = { component: 'external-service-canonical', elapsedMs: expect.any(Number) }
+      expect(log.mock.calls.map(([message]) => JSON.parse(message))).toEqual([
+        { ...entry, mode: 'query', operation: 'get', recordKind: 'file', status: 403,
+          db_app_checkout_count: 1, db_app_checkout_failed_count: 0,
+          db_app_checkout_ms: expect.any(Number), db_app_checkout_max_ms: expect.any(Number),
+          db_app_query_count: 1, db_app_query_failed_count: 1,
+          db_app_query_ms: expect.any(Number), db_app_query_max_ms: expect.any(Number) },
+        { ...entry, mode: 'command', operation: 'patch_contact', recordKind: 'person', status: 200 },
+        { ...entry, mode: 'reconcile', operation: 'patch_contact', recordKind: 'person', status: 200 },
+        { ...entry, mode: 'query', operation: 'get', recordKind: 'unknown', status: 400 },
+        { ...entry, mode: 'query', operation: 'unknown', recordKind: 'unknown', status: 401 },
+        { ...entry, mode: 'query', operation: 'unknown', recordKind: 'unknown', status: 400 },
+      ])
+    } finally {
+      log.mockRestore()
+    }
   })
   it('requires write consent for mutations and reconciliation and rejects non-CRM commands', async () => {
     const f = fixture('read'), body = { key: 'create_company', command: { idempotencyKey: 'fixture', input: { name: 'Fictional' } } }
