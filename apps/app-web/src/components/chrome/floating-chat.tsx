@@ -634,7 +634,7 @@ export function observeDockBuildFrame(
   const followed = frame.stream === "follow" && frame.event === "activity";
   const event = followed ? String(frame.payload.event) : frame.event;
   const payload = frame.payload;
-  if ((frame.stream === "direct" && frame.event === "input_applied") || (frame.stream === "follow" && frame.event === "turn_started")) {
+  if (event === "input_applied" || (frame.stream === "follow" && event === "turn_started")) {
     resetDockBuildLog(owner);
     return;
   }
@@ -2735,7 +2735,8 @@ export function FloatingChat({
                 <ChatActivityFeed
                   events={streamingEvents}
                   tools={toolTimeline}
-                  replyStreaming={streamingText.length > 0}
+                  notes={liveActivity.notes}
+                  replyText={streamingText}
                   replyPhase={replyPhase}
                   researchPhase={researchPhase}
                   startedAt={turnStartedAt}

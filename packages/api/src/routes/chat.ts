@@ -8197,10 +8197,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           if (event.type === 'tool_start') {
             turnTiming.count('tool_call')
             toolBatchStartedAt ??= Date.now()
-            sendActivityEvent('tool_start', { id: event.id, name: event.name })
-            // Surface the running tool to a reconnected client before any reply
-            // text lands (the raw name; the client maps it to a friendly label).
-            turnStream.onToolStart(event.name)
+            const progressText = turnStream.onToolStart(event.name)
+            const tool = { id: event.id, name: event.name }
+            sendActivityEvent('tool_start', tool, progressText ? { ...tool, progressText } : tool)
           }
           if (event.type === 'tool_input') {
             if (event.name === 'presentDocument') {

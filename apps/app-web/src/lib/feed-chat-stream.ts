@@ -1,8 +1,9 @@
 /** Feed's display-only fold of the shared chat protocol. [COMP:app-web/feed-chat-stream] */
-import type { Message, ToolUsed, PendingConfirmation } from "@use-brian/chat-ui";
+import { finalizeTurnActivityNotes, type ActivityNote, type Message, type ToolUsed, type PendingConfirmation } from "@use-brian/chat-ui";
 import { appendReasoning, appendStep, EMPTY_LOG, removeToolSteps, updateStepText, type EventLog } from "./build-events";
 import { describeToolFromInput, type NarrationDict } from "./tool-narration";
-import { extractMessageText, parseMessageAttachments, extractToolUses, extractPresentedDocuments, parsePresentedDocumentPayload, type DocSessionMessage } from "./api/sessions";
+import { extractMessageText, parseMessageAttachments, extractPresentedDocuments, parsePresentedDocumentPayload, type DocSessionMessage } from "./api/sessions";
+import { collectToolResults, restoreAssistantActivity } from "./activity-receipt";
 import { coalesceAssistantRunMessages } from "@/components/chat-app/chat-transcript";
 
 export type FeedChatTurn = {
@@ -13,6 +14,7 @@ export type FeedChatTurn = {
   resetAnswer: boolean;
   log: EventLog;
   tools: ToolUsed[];
+  notes: ActivityNote[];
   workers: Record<string, string>;
   toolStarts: Record<string, number>;
   startedAt: number;
@@ -26,7 +28,7 @@ export type FeedChatTurn = {
 
 export function newFeedChatTurn(now = Date.now()): FeedChatTurn {
   return { text: "", visibleText: "", replyPhase: "generating", reasoning: "", resetAnswer: false, log: EMPTY_LOG,
-    tools: [], workers: {}, toolStarts: {}, startedAt: now, sequence: 0,
+    tools: [], notes: [], workers: {}, toolStarts: {}, startedAt: now, sequence: 0,
     researchPhase: null, citations: [], fileAttachments: [], documents: [] };
 }
 function feedEventPayload(data: unknown): Record<string, unknown> {
@@ -48,8 +50,13 @@ export function foldFeedChatEvent(previous: FeedChatTurn, event: string, data: R
     case "snapshot":
       if (data.replyPhase === "generating" || data.replyPhase === "saving" || data.replyPhase === "finishing") next.replyPhase = data.replyPhase;
       // The relay sends snapshots, never deltas. Repeated frames must not duplicate text.
-      if (typeof data.text === "string") next.text = next.visibleText = data.text;
-      next.resetAnswer = false;
+      if (typeof data.text === "string") {
+        if (data.text || !next.resetAnswer) {
+          next.text = data.text;
+          next.resetAnswer = false;
+        }
+        next.visibleText = next.replyPhase === "generating" ? data.text : next.text;
+      }
       if (typeof data.reasoning === "string") {
         next.reasoning = data.reasoning;
         next.log = appendReasoning(next.log, next.reasoning, mint);
@@ -76,6 +83,13 @@ export function foldFeedChatEvent(previous: FeedChatTurn, event: string, data: R
       next.tools = [...next.tools, { id, name, status: "running", ...narration, workerId, workerDescription: workerId ? next.workers[workerId] : undefined }];
       next.toolStarts = { ...next.toolStarts, [id]: now };
       next.log = appendStep(next.log, narration.description, mint, { toolId: id });
+      if (typeof data.progressText === "string" && data.progressText) {
+        next.text = data.progressText;
+        next.resetAnswer = false;
+      }
+      if (!next.resetAnswer && next.text.trim()) {
+        next.notes = [...next.notes, { id: `note-${id}`, text: next.text.trim(), beforeToolId: id }];
+      }
       next.reasoning = "";
       next.resetAnswer = true;
       next.visibleText = "";
@@ -105,9 +119,11 @@ export function foldFeedChatEvent(previous: FeedChatTurn, event: string, data: R
       break;
     case "reply_text_complete":
       if (next.replyPhase === "generating") next.replyPhase = "saving";
+      next.visibleText = next.text;
       break;
     case "assistant_message_saved":
       if (id) next.replyPhase = "finishing";
+      if (id) next.visibleText = next.text;
       next.messageId = id || next.messageId;
       break;
     case "citation":
@@ -138,7 +154,7 @@ export function foldFeedChatEvent(previous: FeedChatTurn, event: string, data: R
 export function feedTurnMessage(turn: FeedChatTurn, now = Date.now()): Message | null {
   if (!turn.text.trim() && !turn.tools.length && !turn.documents.length && !turn.fileAttachments.length && !turn.citations.length) return null;
   return { id: turn.messageId ?? `assistant-${turn.startedAt}`, role: "assistant", text: turn.text,
-    timestamp: new Date(now), toolsUsed: turn.tools, citations: turn.citations,
+    timestamp: new Date(now), toolsUsed: turn.tools, activityNotes: finalizeTurnActivityNotes(turn.notes, turn.text), citations: turn.citations,
     fileAttachments: turn.fileAttachments, documents: turn.documents, activityDurationMs: Math.max(0, now - turn.startedAt) };
 }
 
@@ -152,12 +168,13 @@ export function feedConfirmation(data: Record<string, unknown>, sessionId: strin
 }
 
 export function mapFeedTranscript(rows: DocSessionMessage[], dict: NarrationDict): Message[] {
+  const outcomes = collectToolResults(rows);
   return coalesceAssistantRunMessages(rows.filter(row => row.role === "user" || row.role === "assistant").map(row => ({
     id: row.id, role: row.role as "user" | "assistant", text: extractMessageText(row.content), timestamp: new Date(row.timestamp),
     senderAssistantId: row.senderAssistantId,
     ...(row.replyToText ? { replyTo: { text: row.replyToText } } : {}),
     attachments: row.role === "user" ? parseMessageAttachments(row.content).attachments.map(file => ({ id: file.id, fileName: file.name, mimeType: file.mime, localPreviewUrl: file.dataUrl })) : [],
-    toolsUsed: row.role === "assistant" ? extractToolUses(row.content).map(tool => ({ id: tool.id, name: tool.name, status: "done" as const, ...describeToolFromInput(tool.name, tool.input, dict) })) : [],
+    ...(row.role === "assistant" ? restoreAssistantActivity(row.content, outcomes, dict, row.id) : { toolsUsed: [] }),
     documents: extractPresentedDocuments(row.content), fileAttachments: row.attachments,
   })).filter(row => row.text.trim() || row.toolsUsed.length || row.documents.length || row.attachments.length || row.fileAttachments?.length));
 }

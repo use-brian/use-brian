@@ -16,11 +16,9 @@
  *   │ ┆ ◌ Searching "middle mile"                          │  ← running spinner
  *   └──────────────────────────────────────────────────────┘
  *
- * Collapsed (default) the body is a rolling tail — the last few events under
- * a top fade mask. Expanding shows the full scrollable log. Once reply text
- * starts streaming the body auto-hides (the reply is the show) and the
- * header settles into a one-line receipt; an explicit user toggle always
- * wins over the auto behavior.
+ * The timeline stays open during generation and adds each captured note
+ * before its tool step. Reply text completion replaces it with a collapsed
+ * receipt the reader can reopen.
  *
  * `<ChatActivitySummary>` is the completed-turn receipt on the message
  * bubble: a one-line label summarized by kind ("Searched once and ran 9
@@ -39,10 +37,10 @@
  * feed". [COMP:app-web/chat-activity]
  */
 
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { Check, ChevronRight, ExternalLink, RotateCcw } from "lucide-react";
 import { PaneUrlAnchor } from "@/components/chat-app/chat-link-routing";
-import { ChatMarkdown, type ActivityNote, type CitationSource, type ToolUsed } from "@use-brian/chat-ui";
+import { ChatMarkdown, finalizeTurnActivityNotes, type ActivityNote, type CitationSource, type ToolUsed } from "@use-brian/chat-ui";
 import type { BuildEvent } from "@/lib/build-events";
 import {
   buildReceiptItems,
@@ -341,8 +339,13 @@ function StepRow({
   );
 }
 
-/** How many trailing events the collapsed rolling tail shows. */
-const TAIL_SIZE = 3;
+function ActivityNoteRow({ note }: { note: ActivityNote }) {
+  return (
+    <div className="chat-markdown prose prose-sm dark:prose-invert min-w-0 max-w-none [overflow-wrap:anywhere] text-xs leading-snug text-muted-foreground [&_p]:my-0.5 [&_strong]:font-medium">
+      <ChatMarkdown text={note.text} />
+    </div>
+  );
+}
 
 /**
  * Live activity block for the streaming turn. Renders nothing once the reply
@@ -351,7 +354,8 @@ const TAIL_SIZE = 3;
 export function ChatActivityFeed({
   events,
   tools,
-  replyStreaming,
+  notes,
+  replyText = "",
   replyPhase = "generating",
   researchPhase,
   startedAt,
@@ -361,8 +365,8 @@ export function ChatActivityFeed({
   events: BuildEvent[];
   /** Tool timeline — joined to step events by `toolId` for status/duration. */
   tools: ToolUsed[];
-  /** Reply text has started streaming — auto-collapse to the header. */
-  replyStreaming: boolean;
+  notes?: ActivityNote[];
+  replyText?: string;
   /** Text completion does not release foreground turn ownership. */
   replyPhase?: "generating" | "saving" | "finishing";
   researchPhase?: ResearchPhase | null;
@@ -372,17 +376,13 @@ export function ChatActivityFeed({
   defaultExpanded?: boolean;
 }) {
   const t = useT();
-  // Tri-state: null = auto (tail while working, header-only once the reply
-  // streams); boolean = the user's explicit choice, which always wins.
-  const [userExpanded, setUserExpanded] = useState<boolean | null>(
-    defaultExpanded ? true : null,
-  );
+  const [expanded, setExpanded] = useState(true);
   // Live rows open to their Input / Output like receipt rows do.
   const [openSteps, setOpenSteps] = useState<Set<string>>(() => new Set());
   const elapsed = useElapsed(replyPhase === "generating" ? startedAt : null);
-  const logRef = useRef<HTMLDivElement | null>(null);
 
   const toolById = new Map(tools.map((tool) => [tool.id, tool]));
+  const noteByToolId = new Map(notes?.map(note => [note.beforeToolId, note]));
   const runningTool = tools.find((tool) => tool.status === "running");
   const failedIds = terminalFailureIds(tools);
   const disclosureFor = (toolId: string): StepDisclosure => ({
@@ -399,26 +399,25 @@ export function ChatActivityFeed({
     showLabel: t.chat.activity.showDetails,
     hideLabel: t.chat.activity.hideDetails,
   });
-  const hasActivity = events.length > 0 || tools.length > 0;
-
-  const expanded = userExpanded === true;
-  const showTail = userExpanded == null ? !replyStreaming : expanded;
-
-  // Auto-scroll the expanded log as events arrive.
-  useEffect(() => {
-    const el = logRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [events.length, expanded]);
-
   // Saving and session bookkeeping are not another user-visible work phase.
   // Keep the finished answer's receipt while the transport still owns the run.
   if (replyPhase !== "generating") {
     return <ChatActivitySummary tools={tools}
+      notes={finalizeTurnActivityNotes(notes, replyText)}
       reasoning={events.filter(event => event.kind === "reasoning").map(event => event.text).join("\n")}
       defaultExpanded={defaultExpanded} />;
   }
   // Pure-text turn with the reply already streaming: nothing to show.
-  if (replyStreaming && !hasActivity) return null;
+  if (replyText && events.length === 0 && tools.length === 0) return null;
+
+  // A followed stream can inherit tool state before its event log reconnects.
+  const eventToolIds = new Set(events.map(event => event.toolId));
+  const timeline: BuildEvent[] = [
+    ...tools.filter(tool => !eventToolIds.has(tool.id)).map(tool => ({
+      id: `tool-${tool.id}`, kind: "step" as const, text: tool.description ?? tool.name, toolId: tool.id, url: tool.url,
+    })),
+    ...events,
+  ];
 
   // The most specific "what is happening right now" line.
   const runningLabel = runningTool
@@ -426,79 +425,74 @@ export function ChatActivityFeed({
         runningTool.detail ? ` · ${runningTool.detail}` : ""
       }`
     : null;
-  const headerLabel = replyStreaming
-    ? t.chat.activity.writing
-    : (runningLabel ??
+  const headerLabel = runningLabel ??
+      (replyText ? t.chat.activity.writing : null) ??
       (researchPhase ? t.chat.researchStatus[researchPhase] : null) ??
-      (tools.length > 0 ? t.chat.toolNarration.working : t.chat.thinking));
+      (tools.length > 0 ? t.chat.toolNarration.working : t.chat.thinking);
 
-  const visible = expanded ? events : events.slice(-TAIL_SIZE);
+  const status = <>
+    <span role="status" aria-live="polite" className="chat-shimmer-text min-w-0 truncate text-xs font-medium">
+      {headerLabel}
+    </span>
+    {elapsed ? (
+      <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/50">
+        {elapsed}
+      </span>
+    ) : null}
+  </>;
 
   return (
-    <div role="status" aria-live="polite" className="min-w-0 text-xs">
-      <button
+    <div className="min-w-0 text-xs">
+      {timeline.length > 0 ? <button
         type="button"
-        onClick={() => setUserExpanded(userExpanded === true ? false : true)}
-        aria-expanded={expanded || showTail}
+        onClick={() => setExpanded((value) => !value)}
+        aria-expanded={expanded}
         aria-label={expanded ? t.chat.activity.hide : t.chat.activity.show}
-        className="group flex w-full min-w-0 items-center gap-2 py-0.5 text-left"
+        className="group flex min-h-11 w-full min-w-0 items-center gap-2 py-0.5 text-left md:min-h-0"
       >
-        <span className={cn("min-w-0 truncate text-xs font-medium", replyPhase === "generating" ? "chat-shimmer-text" : "text-muted-foreground")}>
-          {headerLabel}
-        </span>
-        {elapsed ? (
-          <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground/50">
-            {elapsed}
-          </span>
-        ) : null}
+        {status}
         <ChevronRight
           aria-hidden
           className={cn(
             "size-3 shrink-0 text-muted-foreground/40 transition-transform duration-200 group-hover:text-muted-foreground",
-            (expanded || (showTail && userExpanded == null && events.length > 0)) &&
-              "rotate-90",
+            expanded && "rotate-90",
           )}
         />
-      </button>
+      </button> : <div className="flex min-w-0 items-center gap-2 py-0.5">{status}</div>}
 
-      {showTail && visible.length > 0 ? (
-        <div
-          ref={logRef}
-          className={cn(
-            "mt-1 flex flex-col gap-1 border-l-2 border-border/60 pl-3",
-            expanded
-              ? "max-h-64 overflow-y-auto pr-1"
-              : "[mask-image:linear-gradient(to_bottom,transparent_0,black_18px)]",
-          )}
-        >
-          {visible.map((event) =>
-            event.kind === "reasoning" ? (
+      {expanded && timeline.length > 0 ? (
+        <div className="mt-1 flex min-w-0 flex-col gap-1.5 border-l-2 border-border/60 pl-3">
+          {timeline.map((event) => {
+            if (event.kind === "reasoning") return (
               <div
                 key={event.id}
-                className="min-w-0 truncate text-xs italic leading-snug text-muted-foreground/70 animate-in fade-in slide-in-from-bottom-1 duration-300 motion-reduce:animate-none"
+                className="min-w-0 truncate text-xs italic leading-snug text-muted-foreground/70"
               >
                 {event.text}
               </div>
-            ) : (
-              <div
-                key={event.id}
-                className="animate-in fade-in slide-in-from-bottom-1 duration-300 motion-reduce:animate-none"
-              >
+            );
+            const note = event.toolId ? noteByToolId.get(event.toolId) : undefined;
+            // One tool can produce several build steps. Show its note once.
+            if (event.toolId) noteByToolId.delete(event.toolId);
+            const tool = event.toolId ? toolById.get(event.toolId) : undefined;
+            return (
+              <Fragment key={event.id}>
+                {note ? <ActivityNoteRow note={note} /> : null}
                 <StepRow
                   text={event.text}
-                  detail={event.toolId ? toolById.get(event.toolId)?.detail : undefined}
+                  detail={tool?.detail}
                   url={event.url}
-                  tool={event.toolId ? toolById.get(event.toolId) : undefined}
+                  tool={tool}
                   live
-                  showError={expanded}
+                  showError
                   retriedLabel={t.chat.activity.retried}
                   failedLabel={t.chat.activity.failed}
                   terminalFailure={!!event.toolId && failedIds.has(event.toolId)}
                   expandable={event.toolId ? disclosureFor(event.toolId) : undefined}
                 />
-              </div>
-            ),
-          )}
+              </Fragment>
+            );
+          })}
         </div>
       ) : null}
     </div>
@@ -532,10 +526,10 @@ export function ChatActivitySummary({
   const [openGroups, setOpenGroups] = useState<Set<string>>(() => new Set());
   const [openInputs, setOpenInputs] = useState<Set<string>>(() => new Set());
   const [thinkingOpen, setThinkingOpen] = useState(false);
-  if (tools.length === 0) return null;
+  if (tools.length === 0 && !reasoning) return null;
   const failedIds = terminalFailureIds(tools);
 
-  const summary = summarizeActivity(tools, t.chat.activity);
+  const summary = summarizeActivity(tools, t.chat.activity) || t.chat.activity.thinking;
   const label =
     durationMs != null
       ? format(t.chat.activity.receipt, {
@@ -580,19 +574,7 @@ export function ChatActivitySummary({
   );
 
   const renderItem = (item: ReceiptItem) => {
-    if (item.kind === "note") {
-      // The model narrates in markdown ("**Step 2:** listing…"), so render it
-      // rather than showing the asterisks; muted + italic marks it as prose
-      // that was not the answer.
-      return (
-        <div
-          key={item.note.id}
-          className="chat-markdown prose prose-sm dark:prose-invert min-w-0 max-w-none break-words text-xs italic leading-snug text-muted-foreground/70 [&_p]:my-0.5 [&_strong]:font-medium [&_strong]:text-muted-foreground"
-        >
-          <ChatMarkdown text={item.note.text} />
-        </div>
-      );
-    }
+    if (item.kind === "note") return <ActivityNoteRow key={item.note.id} note={item.note} />;
     if (item.kind === "step") return stepRow(item.tool);
     const open = openGroups.has(item.key);
     const failures = item.tools.filter((tool) => tool.status === "retried").length;
@@ -643,7 +625,7 @@ export function ChatActivitySummary({
         type="button"
         onClick={() => setExpanded((v) => !v)}
         aria-expanded={expanded}
-        className="group flex items-center gap-1.5 py-0.5 text-left text-[11px] text-muted-foreground/60 transition-colors hover:text-muted-foreground"
+        className="group flex min-h-11 items-center gap-1.5 py-0.5 text-left text-[11px] text-muted-foreground/60 transition-colors hover:text-muted-foreground md:min-h-0"
       >
         <ChevronRight
           aria-hidden
@@ -654,13 +636,8 @@ export function ChatActivitySummary({
         />
         <span className="truncate">{label}</span>
       </button>
-      <div
-        className={cn(
-          "overflow-hidden transition-all duration-300 ease-in-out",
-          expanded ? "mt-1 max-h-[4000px] opacity-100" : "max-h-0 opacity-0",
-        )}
-      >
-        <div className="flex flex-col gap-1 border-l-2 border-border/60 pl-3">
+      {expanded ? (
+        <div className="mt-1 flex flex-col gap-1.5 border-l-2 border-border/60 pl-3">
           {reasoning ? (
             <div className="min-w-0">
               <button
@@ -687,7 +664,7 @@ export function ChatActivitySummary({
           ) : null}
           {items.map(renderItem)}
         </div>
-      </div>
+      ) : null}
     </div>
   );
 }

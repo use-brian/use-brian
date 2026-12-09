@@ -73,7 +73,6 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
       <ChatActivityFeed
         events={[step("t1", "Searching \"middle mile\"")]}
         tools={[tool("t1", { status: "running", description: 'Searching "middle mile"' })]}
-        replyStreaming={false}
         startedAt={null}
       />,
     );
@@ -83,7 +82,7 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
 
   it("falls back to Thinking… before any activity arrives", () => {
     const html = wrap(
-      <ChatActivityFeed events={[]} tools={[]} replyStreaming={false} startedAt={null} />,
+      <ChatActivityFeed events={[]} tools={[]} startedAt={null} />,
     );
     expect(html).toContain(dict.chat.thinking);
   });
@@ -93,7 +92,6 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
       <ChatActivityFeed
         events={[step("t1", "Ran getWorkflow")]}
         tools={[tool("t1")]}
-        replyStreaming={false}
         startedAt={null}
       />,
     );
@@ -105,7 +103,6 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
       <ChatActivityFeed
         events={[]}
         tools={[]}
-        replyStreaming={false}
         researchPhase="starting"
         startedAt={null}
       />,
@@ -124,7 +121,6 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
             errorMessage: "workflow not found",
           }),
         ]}
-        replyStreaming={false}
         startedAt={null}
         defaultExpanded
       />,
@@ -141,7 +137,6 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
           tool("t1", { name: "proposeWorkflow", status: "retried", errorMessage: "workflow not found" }),
           tool("t2", { name: "proposeWorkflow", status: "done" }),
         ]}
-        replyStreaming={false}
         startedAt={null}
         defaultExpanded
       />,
@@ -155,7 +150,6 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
       <ChatActivityFeed
         events={[reasoning("r1", "deciding which workflow to load")]}
         tools={[]}
-        replyStreaming={false}
         startedAt={null}
       />,
     );
@@ -163,34 +157,58 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
     expect(html).toContain("deciding which workflow to load");
   });
 
-  it("settles to the Writing header once the reply streams (auto mode hides the body)", () => {
+  it("keeps earlier commentary and tool statuses visible while the next text streams", () => {
     const html = wrap(
       <ChatActivityFeed
-        events={[step("t1", "Ran getWorkflow")]}
-        tools={[tool("t1")]}
-        replyStreaming
+        events={[step("t1", "Reading the workspace"), step("t2", "Searching for records"), step("t3", "Comparing results"), step("t4", "Checking the source")]}
+        tools={[tool("t1"), tool("t2"), tool("t3"), tool("t4")]}
+        notes={[{ id: "n1", text: "**First**, I’ll look up the records.", beforeToolId: "t1" }]}
+        replyText="Final answer."
         startedAt={null}
       />,
     );
     expect(html).toContain(dict.chat.activity.writing);
-    expect(html).not.toContain("Ran getWorkflow");
+    expect(html).toContain("<strong>First</strong>");
+    expect(html.indexOf("look up the records")).toBeLessThan(html.indexOf("Reading the workspace"));
+    expect(html).toContain("Checking the source");
+    expect(html).toContain('aria-expanded="true"');
+  });
+
+  it("collapses on final text completion and reopens without duplicating the answer", () => {
+    const props = {
+      events: [step("t1", "Searching"), step("t2", "Saving")],
+      tools: [tool("t1"), tool("t2")],
+      notes: [
+        { id: "n1", text: "I’ll check the source.", beforeToolId: "t1" },
+        { id: "n2", text: "The answer.", beforeToolId: "t2" },
+      ],
+      replyPhase: "saving" as const,
+      replyText: "The answer.",
+      startedAt: null,
+    };
+    const collapsed = wrap(<ChatActivityFeed {...props} />);
+    expect(collapsed).toContain('aria-expanded="false"');
+    expect(collapsed).not.toContain("check the source");
+    const reopened = wrap(<ChatActivityFeed {...props} defaultExpanded />);
+    expect(reopened.indexOf("check the source")).toBeLessThan(reopened.indexOf("desc-t1"));
+    expect(reopened).not.toContain("The answer.");
   });
 
   it("renders nothing for a pure-text turn once the reply streams", () => {
     const html = wrap(
-      <ChatActivityFeed events={[]} tools={[]} replyStreaming startedAt={null} />,
+      <ChatActivityFeed events={[]} tools={[]} replyText="Final answer." startedAt={null} />,
     );
     expect(html).toBe("");
   });
 
   it.each(["saving", "finishing"] as const)("does not hold a plain reply behind a %s status", (replyPhase) => {
-    const html = wrap(<ChatActivityFeed events={[]} tools={[]} replyStreaming replyPhase={replyPhase} startedAt={null} />);
+    const html = wrap(<ChatActivityFeed events={[]} tools={[]} replyText="Final answer." replyPhase={replyPhase} startedAt={null} />);
     expect(html).toBe("");
   });
 
   it.each(["saving", "finishing"] as const)("keeps the completed tool receipt during %s without a busy status", (replyPhase) => {
     const html = wrap(<ChatActivityFeed events={[step("t1", "Searching")]} tools={[tool("t1")]}
-      replyStreaming replyPhase={replyPhase} startedAt={Date.now() - 5000} />);
+      replyText="Final answer." replyPhase={replyPhase} startedAt={Date.now() - 5000} />);
     expect(html).toContain("Searched");
     for (const waiting of ["chat-shimmer-text", 'role="status"', dict.chat.activity.writing,
       dict.chat.activity.savingReply, dict.chat.activity.finishingReply]) expect(html).not.toContain(waiting);
@@ -198,7 +216,7 @@ describe("[COMP:app-web/chat-activity] Live feed", () => {
 
   it("exposes a polite live region", () => {
     const html = wrap(
-      <ChatActivityFeed events={[]} tools={[]} replyStreaming={false} startedAt={null} />,
+      <ChatActivityFeed events={[]} tools={[]} startedAt={null} />,
     );
     expect(html).toMatch(/role="status"/);
     expect(html).toMatch(/aria-live="polite"/);
@@ -219,7 +237,6 @@ describe("[COMP:app-web/chat-activity] Live feed parity", () => {
             input: { server: "shopify", tool: "shopifyListOrders", args: { query: "name:#1042" } },
           }),
         ]}
-        replyStreaming={false}
         startedAt={null}
         defaultExpanded
       />,

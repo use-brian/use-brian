@@ -122,6 +122,21 @@ describe('[COMP:api/session-live-publisher] turn_stream snapshots', () => {
     expect((events.at(-1)!.payload as { text: string }).text).toBe('Answer to the queued input.')
   })
 
+  it('captures tool commentary suppressed by snapshot throttling and restores a settled answer after bookkeeping', () => {
+    const { events, publisher } = harness()
+    publisher.onTextDelta('I will ')
+    publisher.onTextDelta('read both sources.')
+    expect(events).toHaveLength(1)
+    expect(publisher.onToolStart('searchKnowledge')).toBe('I will read both sources.')
+    expect(publisher.onToolStart('readKnowledgeEntry')).toBeUndefined()
+    publisher.onTextDelta('x'.repeat(1300))
+    expect(publisher.onToolStart('readKnowledgeEntry')).toBe(`${'x'.repeat(1000)}…`)
+    publisher.onTextDelta('The answer.')
+    expect(publisher.onToolStart('saveMemory')).toBe('The answer.')
+    publisher.setReplyPhase('saving')
+    expect(events.at(-1)?.payload).toMatchObject({ text: 'The answer.', replyPhase: 'saving' })
+  })
+
   it('bare snapshot carries no reasoning or attribution keys', () => {
     const { events, publisher } = harness()
     publisher.onTextDelta('hi')

@@ -1030,6 +1030,7 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
   const remoteResearchPhase = mirror?.researchPhase ?? null;
   const remoteStartedAt = mirror?.startedAt ?? null;
   const remoteTools: ToolUsed[] = mirror?.activity.tools ?? EMPTY_TOOLS;
+  const remoteNotes = mirror?.activity.notes;
   const remoteAssistantId = mirror?.assistantId ?? null;
   /** This tab's own personal turn, re-attached after a reload or a dropped
    *  direct stream: no direct POST paints it, yet the conversation's turn is
@@ -2250,7 +2251,9 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
         followSeenRef.current.running = true;
         const kind = text(payload.event);
         const id = text(payload.id);
-        if (kind === "tool_start" && id && text(payload.name) && !remoteToolIdsRef.current.has(id)) {
+        if (kind === "input_applied") {
+          resetRemoteLog();
+        } else if (kind === "tool_start" && id && text(payload.name) && !remoteToolIdsRef.current.has(id)) {
           remoteToolIdsRef.current.add(id);
           remoteLogRef.current = appendStep(
             remoteLogRef.current,
@@ -4247,9 +4250,9 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                       </span>
                     )}
                     {m.replyTo ? quotedBlock(m.replyTo, false) : null}
-                    {m.toolsUsed?.length ? (
+                    {m.toolsUsed?.length || m.activityReasoning ? (
                       <ChatActivitySummary
-                        tools={m.toolsUsed}
+                        tools={m.toolsUsed ?? EMPTY_TOOLS}
                         notes={m.activityNotes}
                         reasoning={m.activityReasoning}
                         durationMs={m.activityDurationMs}
@@ -4357,7 +4360,8 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                   <ChatActivityFeed
                     events={streamingEvents}
                     tools={toolTimeline}
-                    replyStreaming={chat.state.streamingText.length > 0}
+                    notes={activity.notes}
+                    replyText={chat.state.streamingText}
                     replyPhase={chat.state.replyPhase}
                     researchPhase={researchPhase}
                     startedAt={turnStartedAt}
@@ -4406,7 +4410,8 @@ export function ChatSurface({ workspaceId }: { workspaceId: string }) {
                   <ChatActivityFeed
                     events={remoteEvents}
                     tools={remoteTools}
-                    replyStreaming={remoteText.length > 0}
+                    notes={remoteNotes}
+                    replyText={remoteText}
                     replyPhase={remoteReplyPhase}
                     researchPhase={remoteResearchPhase}
                     startedAt={remoteStartedAt}
