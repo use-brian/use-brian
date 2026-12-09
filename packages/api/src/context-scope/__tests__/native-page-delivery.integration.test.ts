@@ -110,7 +110,8 @@ describe.sequential('[COMP:api/page-thread-audience] native Page access withdraw
         expect(removed).toBe(true)
         expect(dispatched).toBe(scenario==='during-delivery')
         expect(body.includes(partial)).toBe(scenario==='during-delivery')
-        expect(body).not.toContain(remaining)
+        // Already-admitted Page output is deliverable; retention stays live.
+        expect(body.includes(remaining)).toBe(scenario==='during-delivery')
         expect(body).toContain('event: error')
         expect(durable.map(row=>row.role)).toEqual(['user'])
       }

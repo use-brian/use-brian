@@ -131,7 +131,7 @@ async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool],
 }
 
 describe.sequential('[COMP:api/chat-route] native original reply publication', () => {
-  it.each(['checkout timeout', 'revoked authority'] as const)('holds staged frames and reports a background presentation failure: %s', async kind => {
+  it.each(['checkout timeout', 'revoked authority'] as const)('releases pre-admitted frames without another context read despite a later %s', async kind => {
     const staged = 'Fictional text awaiting verification.'
     const later = 'Fictional text after failed verification.'
     const verification = new ContextVerificationUnavailableError(
@@ -149,7 +149,10 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
         if (!armed) return authorize()
         armed = false
         const admission = vi.spyOn(attendedAudience, 'admitAttendedAudienceEvidence').mockRejectedValueOnce(failure)
-        try { await authorize() } finally {
+        try {
+          await authorize()
+          expect(admission).not.toHaveBeenCalled()
+        } finally {
           admission.mockRestore()
           finishCheck()
         }
@@ -158,7 +161,7 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
     const h = await harness(() => (async function* (): AsyncGenerator<StreamChunk> {
       yield { type: 'message_start', model: 'fixture' }
       yield { type: 'text_delta', text: staged }
-      // Suspend the producer while the timed presentation batch does its own read.
+      // Suspend the producer while the timed batch reuses the input admission.
       armed = true
       await Promise.race([checked, wait(3000, undefined, { ref: false }).then(() => {
         throw new Error('The presentation batch did not check its audience.')
@@ -168,14 +171,12 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
     })())
     try {
       const raw = await h.send({ message: 'Review the fictional notes.' })
-      expect(frames(raw, 'error')).toEqual([expect.objectContaining({
-        code: kind === 'checkout timeout' ? 'context_verification_unavailable' : 'authority_changed',
-      })])
+      expect(frames(raw, 'error')).toEqual([])
       expect(raw).not.toContain('timeout exceeded when trying to connect')
-      expect(frames(raw, 'text_delta')).toEqual([])
-      expect(frames(raw, 'assistant_message_saved')).toEqual([])
-      expect(JSON.stringify(h.publishSessionEvent.mock.calls)).not.toContain(staged)
-      expect((await h.stored()).map(row => row.role)).toEqual(['user'])
+      expect(frames(raw, 'text_delta').map(value => value.text).join('')).toBe(staged + later)
+      expect(frames(raw, 'assistant_message_saved')).toHaveLength(1)
+      expect(JSON.stringify(h.publishSessionEvent.mock.calls)).toContain(staged)
+      expect((await h.stored()).map(row => row.role)).toEqual(['user', 'assistant'])
     } finally {
       presentation.mockRestore()
       await h.f.cleanup()
@@ -237,7 +238,7 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
     } finally { await h.f.cleanup() }
   })
 
-  it.each([false, true])('requires a current device before releasing and publishing pending private chunks (revoke=%s)', async revoke => {
+  it.each([false, true])('releases admitted private text but requires a current device for retention (revoke=%s)', async revoke => {
     const first = 'Fictional uncommitted cobalt text.'
     const last = ' Fictional final blue text.'
     let beforeFinal!: () => Promise<void>
@@ -261,10 +262,9 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
       const streamed = frames(raw, 'text_delta').map(value => value.text)
       const assistant = (await h.stored()).filter(row => row.role === 'assistant')
       if (revoke) {
-        expect(streamed).toEqual([])
-        expect(raw).not.toContain(first)
-        expect(raw).not.toContain(last)
-        expect(JSON.stringify(h.publishSessionEvent.mock.calls)).not.toContain(first)
+        expect(streamed.join('')).toBe(first + last)
+        expect(JSON.stringify(h.publishSessionEvent.mock.calls)).toContain(first)
+        expect(frames(raw, 'assistant_message_saved')).toEqual([])
         expect(assistant).toHaveLength(0)
         expect(frames(raw, 'error')).toHaveLength(1)
       } else {
