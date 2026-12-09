@@ -9,7 +9,7 @@ import { ApplicationPlatformService } from '../application-platform/service.js'
 import { bindExternalServiceReceiptIdentity } from '../application-platform/external-service-receipt-identity.js'
 import { createExternalServiceNativeApplicationModule } from '../application-platform/native-adapters.js'
 import { resolveExecutionContextSystem } from '../context-scope/execution-context.js'
-import { AuthorityChangedError } from '../context-scope/authority-lease.js'
+import { AuthorityChangedError, resolveUnboundMemberAccessCeilingSystem } from '../context-scope/authority-lease.js'
 import { getPool } from '../db/client.js'
 import { createWorkspaceStore,type WorkspaceStore } from '../db/workspace-store.js'
 import { searchWorkspaceFiles } from '../db/workspace-files.js'
@@ -18,7 +18,8 @@ import { serveStatelessMcp } from '../brain-mcp/stateless.js'
 import type { BrainTool } from '../brain-mcp/tools.js'
 import { createExternalServiceRequestAuthenticator, type ExternalServiceContext } from './context.js'
 
-const queryKeys = ['get', 'get_companies', 'query', 'file_candidates', 'member_candidates'] as const
+export const externalServiceCanonicalCapabilities = ['get_files'] as const
+const queryKeys = ['get', 'get_companies', 'query', 'file_candidates', 'member_candidates', ...externalServiceCanonicalCapabilities] as const
 const commandKeys = ['create_company', 'create_contact', 'patch_company', 'patch_contact'] as const
 const queryInput = z.object({ key: z.enum(queryKeys), input: applicationJsonSchema }).strict()
 const commandInput = z.object({ key: z.enum(commandKeys), command: applicationCommandSchema }).strict()
@@ -36,7 +37,8 @@ function maximum(context: ExternalServiceContext): AccessCeiling {
  * The workspace's visible primary assistant may narrow the canonical owner scope.
  * No native-session claim or ERP module registration is manufactured here.
  */
-async function resolve(context: ExternalServiceContext, authenticate: AuthenticateRequest, signal: AbortSignal): Promise<ExecutionContext> {
+async function resolve(context: ExternalServiceContext, authenticate: AuthenticateRequest, signal: AbortSignal,
+  credentialCurrent?: () => Promise<boolean>): Promise<ExecutionContext> {
   const current = async () => {
     const next = await authenticate()
     return next?.revision === context.revision && next.authorizationId === context.authorizationId ? next : null
@@ -46,13 +48,13 @@ async function resolve(context: ExternalServiceContext, authenticate: Authentica
   const assistant = row && await findAssistantById(row.id)
   if (!assistant || assistant.workspaceId !== context.workspaceId) throw new ApplicationPlatformError('access_unavailable', 'The canonical workspace context is unavailable.')
   const execution = (await resolveExecutionContextSystem({ workspaceId: context.workspaceId, userId: context.userId, assistant, memberMode: 'member',
-    credentialCurrent: async () => !!await current(), maximumAccess: maximum(context),
+    credentialCurrent: credentialCurrent ?? (async () => !!await current()), maximumAccess: maximum(context),
     maximumAccessCurrent: async () => { const next = await current(); return next ? maximum(next) : null },
     identity: { kind: 'programmatic', principal: { kind: 'oauth_token', credentialId: context.authorizationId, actorUserId: context.userId }, credentialOwnerUserId: context.userId },
     ownership: { kind: 'workspace', workspaceId: context.workspaceId },
     ...(context.scope === 'read' ? { surface: { readOnly: true as const } } : {}),
     lifecycle: { sessionId: randomUUID(), sessionPersisted: false, channelId: 'external-service', channelType: 'web', abortSignal: signal },
-  })).executionContext
+  }, {resolveLive: resolveUnboundMemberAccessCeilingSystem})).executionContext
   return bindExternalServiceReceiptIdentity(execution, context)
 }
 
@@ -138,10 +140,12 @@ export function externalServiceCanonicalRoutes(options: {
       const id = z.string().uuid().parse((req.params as Record<string, string>).serviceId), header = req.headers.authorization
       if (typeof header !== 'string' || !/^Bearer [A-Za-z0-9_-]+$/.test(header) || header.length > 256) { res.status(401).json({ error: 'authentication_required', effect: 'none', retrySafe: false }); return }
       const token = header.slice(7)
-      const authenticate = options.authenticate?.bind(undefined, token, id) ?? createExternalServiceRequestAuthenticator(token, id)
+      const bearer = options.authenticate ? undefined : createExternalServiceRequestAuthenticator(token, id)
+      const authenticate = bearer ?? options.authenticate!.bind(undefined, token, id)
       const context = await authenticate()
       if (!context || context.serviceId !== id) { res.status(401).json({ error: 'authentication_required', effect: 'none', retrySafe: false }); return }
-      const execution = options.resolve ? await options.resolve(context, token, controller.signal) : await resolve(context, authenticate, controller.signal)
+      const execution = options.resolve ? await options.resolve(context, token, controller.signal)
+        : await resolve(context, authenticate, controller.signal, bearer && (() => bearer.credentialCurrent(context)))
       if (mode === 'mcp') {
         const tool = (name: string, operation: 'query' | 'command' | 'reconcile', inputSchema: BrainTool['inputSchema']): BrainTool => ({
           name, description: operation === 'query' ? 'Read canonical Brian records under current workspace and field permissions.'

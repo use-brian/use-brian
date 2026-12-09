@@ -1,6 +1,7 @@
 /** Canonical CRM/task storage adapters; no copied live records. [COMP:api/application-records] */
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type { PoolClient } from 'pg'
 import { applicationAuthorityCreationScope } from '@use-brian/core/application-platform/access.js'
 import type { ApplicationModuleDefinition, ApplicationOperationContext } from '@use-brian/core/application-platform/contracts.js'
@@ -19,6 +20,7 @@ import { readCurrentScopeSources } from '../db/derived-scope-store.js'
 
 const readInput=z.object({type:z.enum(['company','person','deal','task','file','workspace_member']),id:z.string().uuid(),fields:z.array(z.string().min(1).max(256)).max(256).refine(fields=>new Set(fields).size===fields.length).optional()}).strict()
 const companyPageInput = z.object({ids: z.array(z.string().uuid()).min(1).max(101)}).strict()
+const fileBatchInput = z.object({ids: z.array(z.string().uuid()).min(1).max(100)}).strict()
 const companyListFields = ['name', 'domain'] as const
 async function readCompanyPage(context: Context, ids: string[]) {
   const definition = (await resources(context)).find(item => item.typeKey === 'company')
@@ -26,6 +28,12 @@ async function readCompanyPage(context: Context, ids: string[]) {
     throw new ApplicationPlatformError('access_unavailable', 'The companies are unavailable.')
   }
   const records = await readCanonicalNativeRecords(canonicalGenericReadContext(context), definition, ids, companyListFields)
+  return bindScopeSources({records}, records.flatMap(record => boundScopeSources(record)))
+}
+async function readFileBatch(context: Context, ids: readonly string[]) {
+  const definition = (await resources(context)).find(item => item.typeKey === 'file')
+  if (!definition) throw new ApplicationPlatformError('access_unavailable', 'The files are unavailable.')
+  const records = await readCanonicalNativeRecords(canonicalGenericReadContext(context), definition, ids)
   return bindScopeSources({records}, records.flatMap(record => boundScopeSources(record)))
 }
 const queryInput=z.object({type:z.enum(['company','person','deal','task']),query:applicationQuerySchema}).strict()
@@ -265,12 +273,12 @@ export function createCanonicalNativeApplicationModule():ApplicationModuleDefini
  }
 }
 
-/** The fixed company directory projection is exposed by the external-service transport. */
+/** Exact company and file batches are available through the external-service transport. */
 export function createExternalServiceNativeApplicationModule(): ApplicationModuleDefinition<PoolClient> {
   const native = createCanonicalNativeApplicationModule()
   return {
     ...native,
-    application: {...native.application, queries: [...native.application.queries, 'get_companies']},
+    application: {...native.application, queries: [...native.application.queries, 'get_companies', 'get_files']},
     queries: {
       ...native.queries,
       get_companies: {
@@ -285,6 +293,18 @@ export function createExternalServiceNativeApplicationModule(): ApplicationModul
            throw new ApplicationPlatformError('access_unavailable', 'The companies changed.')
          }
        },
+      },
+      get_files: {
+        input: fileBatchInput,
+        authorize: async context => { await context.execution.security.authority.assertCurrent() },
+        execute: (context, raw) => readFileBatch(context, fileBatchInput.parse(raw).ids),
+        async authorizeResult(context, raw) {
+          const original = raw as {records: ApplicationRecordProjection[]}
+          const current = await readFileBatch(context, original.records.map(record => record.ref.id))
+          if (!isDeepStrictEqual(current.records, original.records)) {
+            throw new ApplicationPlatformError('access_unavailable', 'The files changed.')
+          }
+        },
       },
     },
   }

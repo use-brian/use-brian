@@ -99,12 +99,12 @@ export async function readCanonicalNativeRecord(context:CanonicalGenericReadCont
 
 /** Resolve these exact IDs in input order under one statement snapshot and the ordinary record/field policy. */
 export async function readCanonicalNativeRecords(context: CanonicalGenericReadContext,
-  definition: ApplicationResourceDefinition, ids: readonly string[], fields: readonly string[]): Promise<ApplicationRecordProjection[]> {
+  definition: ApplicationResourceDefinition, ids: readonly string[], fields?: readonly string[]): Promise<ApplicationRecordProjection[]> {
   if(definition.origin.kind !== 'native' || definition.origin.moduleKey !== 'native' || ids.length > 101) unavailable()
   const response = await runCanonicalReadLease(context, () => context.transaction.query<{value: unknown}>(
     `SELECT read_native_application_record($1, $2, requested.id, $4) AS value
        FROM unnest($3::uuid[]) WITH ORDINALITY AS requested(id, position) ORDER BY requested.position`,
-    [context.workspaceId, definition.typeKey, ids, [...fields]]))
+    [context.workspaceId, definition.typeKey, ids, fields ? [...fields] : null]))
   if(response.rows.length !== ids.length) unavailable()
   return response.rows.map((row, index) => projectNativeRecord(context, definition, ids[index], fields, row.value))
 }

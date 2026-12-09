@@ -5,7 +5,7 @@ import type { Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.
 import { query } from '../db/client.js'
 import { createDbOAuthAuthorizationStore, parseOAuthBearerToken } from '../db/oauth-authorization-store.js'
 import { verifySecret } from '../db/api-key-store.js'
-import { loadDepartmentSnapshot, resolveDepartmentReadGrant } from '../context-scope/department-resolver.js'
+import { decodeDepartmentSnapshot, resolveDepartmentReadGrant } from '../context-scope/department-resolver.js'
 
 export interface ExternalServiceAccess {
   workspaceId: string
@@ -31,52 +31,89 @@ export interface ExternalServiceContext extends ExternalServiceAccess {
 }
 /** Authentication/permission metadata only; no business payload on the system pool. */
 async function loadExternalServicePrincipal(workspaceId: string, userId: string, includeIdentity = false) {
-  const member = (await query<{role:string;departmentV2:boolean;shared:boolean;name:string|null}>(`SELECT m.role,w.department_read_v2 AS "departmentV2",w.project_shared_spaces AS shared,
-    CASE WHEN $3::boolean THEN u.name END AS name
-    FROM workspace_members m JOIN workspaces w ON w.id=m.workspace_id JOIN users u ON u.id=m.user_id AND u.auth_provider<>'channel'
-    WHERE m.workspace_id=$1 AND m.user_id=$2`,[workspaceId,userId,includeIdentity])).rows[0]
-  // Service context is defined against the canonical department model, never a role-expanded approximation.
-  if (!member?.departmentV2) return null
+  const member = (await query<{
+    role: string; shared: boolean; name: string | null; snapshot: unknown
+    departments: Array<{id: string; name: string; compartment: string}>
+    projects: Array<{id: string; name: string}>
+    compartments: string[] | null; mutationCompartments: string[] | null; legacyProjectIds: string[] | null
+  }>(`WITH principal AS MATERIALIZED (
+    SELECT m.role, w.project_shared_spaces AS shared, CASE WHEN $3::boolean THEN u.name END AS name,
+      read_session_department_facts($1,$2,NULL) AS snapshot,
+      effective_member_read_compartments($2,$1) AS compartments,
+      effective_member_team_compartments($2,$1) AS "mutationCompartments",
+      CASE WHEN w.project_shared_spaces OR m.role IN ('owner','admin') THEN NULL ELSE ARRAY(
+        SELECT p.id::text FROM workspace_project_members pm JOIN workspace_projects p ON p.id=pm.project_id
+        WHERE pm.user_id=$2 AND p.workspace_id=$1 AND p.status='active'
+      ) END AS "legacyProjectIds"
+    FROM workspace_members m JOIN workspaces w ON w.id=m.workspace_id
+    JOIN users u ON u.id=m.user_id AND u.auth_provider<>'channel'
+    WHERE m.workspace_id=$1 AND m.user_id=$2 AND w.department_read_v2
+  )
+  SELECT principal.*,
+    ARRAY(SELECT jsonb_build_object('id',g.id,'name',g.name,'compartment',g.compartment_key)
+      FROM workspace_groups g WHERE g.workspace_id=$1 AND g.kind='team' AND g.status='active'
+      AND g.id IN (SELECT (edge->>'departmentId')::uuid FROM jsonb_array_elements(snapshot->'edges') AS edge)
+      ORDER BY g.id) AS departments,
+    ARRAY(SELECT jsonb_build_object('id',p.id,'name',p.name)
+      FROM workspace_projects p WHERE p.workspace_id=$1 AND p.status='active'
+      AND CASE WHEN shared THEN
+        p.id IN (SELECT value::uuid FROM jsonb_array_elements_text(snapshot->'activeProjects'))
+      ELSE "legacyProjectIds" IS NULL OR p.id::text=ANY("legacyProjectIds") END
+      ORDER BY p.id) AS projects
+  FROM principal`, [workspaceId, userId, includeIdentity])).rows[0]
+  if (!member) return null
   const input = { workspaceId,userId,assistantId:null }
-  const loaded = await loadDepartmentSnapshot(query as <R>(sql:string,values:unknown[])=>Promise<{rows:R[]}>,input)
+  const loaded = decodeDepartmentSnapshot(input, member.snapshot)
   const departmentRead = resolveDepartmentReadGrant(loaded.snapshot,loaded.principal,input,new Date())
-  const departments=(await query<{id:string;compartment:string;name:string}>(`SELECT id,name,compartment_key AS compartment FROM workspace_groups
-    WHERE workspace_id=$1 AND kind='team' AND status='active' AND id=ANY($2::uuid[]) ORDER BY id`,[workspaceId,Object.keys(departmentRead.departments)])).rows
-  // Ensure inactive/deleted departments cannot survive in the exported map.
-  departmentRead.departments=Object.fromEntries(departments.map(d=>[d.id,departmentRead.departments[d.id]]))
-  const reach=(await query<{compartments:string[]|null;mutationCompartments:string[]|null;projectIds:string[]|null}>(`SELECT effective_member_read_compartments($2,$1) AS compartments,effective_member_team_compartments($2,$1) AS "mutationCompartments",
-    CASE WHEN $3::boolean THEN ARRAY(SELECT jsonb_object_keys($4::jsonb))
-      WHEN $5::boolean THEN NULL ELSE ARRAY(SELECT pm.project_id::text FROM workspace_project_members pm
-      JOIN workspace_projects p ON p.id=pm.project_id WHERE pm.user_id=$2 AND p.workspace_id=$1 AND p.status='active') END AS "projectIds"`,
-    [workspaceId,userId,member.shared,JSON.stringify(departmentRead.projects??{}),['owner','admin'].includes(member.role)])).rows[0]
-  const projects=(await query<{id:string;name:string}>(`SELECT id,name FROM workspace_projects
-    WHERE workspace_id=$1 AND status='active' AND ($2::text[] IS NULL OR id::text=ANY($2::text[])) ORDER BY id`,[workspaceId,reach.projectIds])).rows
+  // Candidate names come from the same snapshot. The reference predicate
+  // still decides which edges are current, including timed expiry and oversight.
+  const departments = member.departments.filter(d => Object.hasOwn(departmentRead.departments, d.id))
+  departmentRead.departments = Object.fromEntries(departments.map(d => [d.id, departmentRead.departments[d.id]]))
+  const projectIds = member.shared ? Object.keys(departmentRead.projects ?? {}) : member.legacyProjectIds
+  const admittedProjects = projectIds && new Set(projectIds)
+  const projects = member.projects.filter(p => !admittedProjects || admittedProjects.has(p.id))
   const access: ExternalServiceAccess = {workspaceId,userId,departmentNames:Object.fromEntries(departments.map(d=>[d.id,d.name])),projectNames:Object.fromEntries(projects.map(p=>[p.id,p.name])),role:member.role,clearance:departmentRead.base,departmentRead,departmentCompartments:Object.fromEntries(departments.map(d=>[d.id,d.compartment])),
-    compartments:reach.compartments?.sort()??null,mutationCompartments:reach.mutationCompartments?.sort()??null,projectIds:reach.projectIds?.sort()??null,projectMode:member.shared?'shared':'legacy'}
+    compartments:member.compartments?.sort()??null,mutationCompartments:member.mutationCompartments?.sort()??null,projectIds:projectIds?.sort()??null,projectMode:member.shared?'shared':'legacy'}
   return { access, displayName: member.name?.trim() }
 }
 export async function loadExternalServiceAccessSystem(workspaceId: string, userId: string): Promise<ExternalServiceAccess | null> {
   return (await loadExternalServicePrincipal(workspaceId,userId))?.access ?? null
 }
-/** Bind one bearer to one request. Only the cryptographic proof is reusable;
- * the stored hash, grant and principal are read again at each check.
- */
-export function createExternalServiceRequestAuthenticator(token: string, serviceId: string, { includeIdentity = false }: { includeIdentity?: boolean } = {}): () => Promise<ExternalServiceContext | null> {
-  if (token.length>128 || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(serviceId)) return async () => null
-  const parsed=parseOAuthBearerToken(token,'oat')
-  if (!parsed || !/^[A-Za-z0-9_-]{43}$/.test(parsed.secret)) return async () => null
+type ExternalServiceRequestAuthenticator = (() => Promise<ExternalServiceContext | null>) & {
+  credentialCurrent(expected: ExternalServiceContext): Promise<boolean>
+}
+
+/** Bind one bearer to one request. Only the bearer comparison is reusable. */
+export function createExternalServiceRequestAuthenticator(token: string, serviceId: string,
+  { includeIdentity = false }: { includeIdentity?: boolean } = {}): ExternalServiceRequestAuthenticator {
+  const parsed = token.length <= 128 && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(serviceId)
+    ? parseOAuthBearerToken(token, 'oat') : null
+  if (!parsed || !/^[A-Za-z0-9_-]{43}$/.test(parsed.secret)) {
+    return Object.assign(async () => null, {credentialCurrent: async () => false})
+  }
+  const {id, secret} = parsed
   const store=createDbOAuthAuthorizationStore({audience:'service',serviceId})
   let verifiedHash: string | undefined
-  return async () => {
-    const row=await store.getByIdSystem(parsed.id)
+  async function readCredential() {
+    const row=await store.getByIdSystem(id)
     if (!row?.accessTokenHash || row.revokedAt || !row.accessTokenExpiresAt || row.accessTokenExpiresAt.getTime()<=Date.now()) return null
     if (verifiedHash !== row.accessTokenHash) {
-      try { if (!await verifySecret(parsed.secret,row.accessTokenHash)) return null } catch { return null }
+      try { if (!await verifySecret(secret,row.accessTokenHash)) return null } catch { return null }
       verifiedHash = row.accessTokenHash
     }
+    return row
+  }
+  async function credentialCurrent(expected: ExternalServiceContext) {
+    const row = await readCredential()
+    return !!row && expected.serviceId === serviceId && row.id === expected.authorizationId
+      && row.userId === expected.userId && row.workspaceId === expected.workspaceId && row.scope === expected.scope
+  }
+  async function authenticate(): Promise<ExternalServiceContext | null> {
+    const row = await readCredential()
+    if (!row) return null
     const principal=await loadExternalServicePrincipal(row.workspaceId,row.userId,includeIdentity)
     if (!principal) return null
-    const fresh=await store.getByIdSystem(parsed.id)
+    const fresh=await store.getByIdSystem(row.id)
     if (!fresh || fresh.revokedAt || fresh.accessTokenHash!==row.accessTokenHash || !fresh.accessTokenExpiresAt || fresh.accessTokenExpiresAt.getTime()<=Date.now()
       || fresh.userId!==row.userId || fresh.workspaceId!==row.workspaceId || fresh.scope!==row.scope) return null
     const { access, displayName } = principal
@@ -84,6 +121,7 @@ export function createExternalServiceRequestAuthenticator(token: string, service
     return {...context,revision:createHash('sha256').update(JSON.stringify(context)).digest('hex'),
       ...(displayName && displayName.length <= 256 ? { identity: { displayName } } : {})}
   }
+  return Object.assign(authenticate, {credentialCurrent})
 }
 
 export async function authenticateExternalService(token: string, serviceId: string, options?: { includeIdentity?: boolean }): Promise<ExternalServiceContext | null> {
