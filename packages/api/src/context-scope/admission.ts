@@ -22,7 +22,6 @@ import { classifySession, policyFor } from '../session-kind.js'
 import { roomAudienceCeiling } from '../routes/_room-binding.js'
 import { admitAttendedAudienceEvidence } from './attended-audience.js'
 import { assertScopeEvidenceFitsCeiling } from './caller-evidence.js'
-import { createOriginalReplyAdmission } from '../turn/original-reply-admission.js'
 import { recordEvidenceParts } from './conversation-record-admission.js'
 import { tryAdmitNativePageTurnDelivery, tryReadNativePageTurnAnchor } from './native-page-delivery.js'
 
@@ -30,7 +29,7 @@ const deliveryBrand:unique symbol=Symbol('turn-delivery-admission')
 export type TurnDeliveryAdmission={
  readonly [deliveryBrand]:true
  readonly authorizeDelivery:(context:ToolContext)=>Promise<void>
- /** In-memory staging only. A fresh authenticated publication owns physical release. */
+ /** Local ownership and cancellation only. Context is admitted at model input. */
  readonly authorizeBufferedDelivery:(context:ToolContext)=>Promise<void>
  readonly authorizePageModelInput?:(context:ToolContext)=>Promise<boolean>
  readonly readPageAnchor?:(context:ToolContext,pageId:string)=>Promise<DocPageRead|null>
@@ -44,9 +43,9 @@ export function assertTurnDeliveryAdmissionCurrent(admission: TurnDeliveryAdmiss
   assertCurrent(context)
 }
 
-/** One current sink admission bound to the original execution and destination.
- * It retains no allow receipt or selected-permission state. It is not read, retention, mutation,
- * or publication authority.
+/** Sink admission bound to the original execution and destination.
+ * Original replies check ownership here, not a separate recipient permission.
+ * Context admission belongs to model input. This is not retention or write authority.
  * Native web Rooms, private chats and Page threads qualify. Their resolver
  * already bounds every read to the stored audience. Model input and writes
  * have independent current source and lineage checks.
@@ -117,13 +116,6 @@ export function createTurnDeliveryAdmission(
     ? tryAdmitNativePageTurnDelivery(execution, evidence, pageRecipient, 'frame').then(result => result ?? page(evidence))
     : admitAttendedAudienceEvidence(execution, evidence, recipient,
         { directHumanSource: !shared, turnDestinationSessionId: destination.sessionId })
-  const admitBuffered = createOriginalReplyAdmission({
-    accumulator, admitEvidence: checkEvidence,
-    assertBound: () => {
-      if (!isOpen()) refuse()
-      assertNoFailure()
-    },
-  })
   const superseded = (footprint: string, admitted?: ScopeEvidence) => {
     if (JSON.stringify(accumulator.evidence) === footprint) return false
     if (admitted) {
@@ -185,8 +177,6 @@ export function createTurnDeliveryAdmission(
     },
     async authorizeBufferedDelivery(context: ToolContext) {
       try {
-        assertIdentity(context)
-        await admitBuffered()
         assertIdentity(context)
       } catch (error) {
         return rememberFailure(error)

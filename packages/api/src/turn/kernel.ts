@@ -163,7 +163,7 @@ export type TurnSink = {
   /** Native web's exact destination owner. Input and writes are independent. */
   permissionContext?: TurnDeliveryAdmission
   /** The original sink owns its fixed destination and admits newly accumulated
-   * evidence. Native SSE independently authorizes each physical disclosure. */
+   * evidence. Native SSE presentation checks local ownership, not its audience. */
   originalReply?: true
   /** Observational timing only; mutation of authority/evidence refuses output. */
   onOutputAuthorityTiming?: (milliseconds:number)=>void
@@ -1060,9 +1060,10 @@ class AssistantTurnOwner {
     userText: string
     channelType: string
     authorizeDestination: () => Promise<void>
+    permissionContext?: TurnDeliveryAdmission
     recordUsage: (result: ComposeRecoveryMessageResult) => Promise<void>
   }): Promise<ComposeRecoveryMessageResult | null> {
-    const { reason, pendingAssistantTurns, userText, channelType, authorizeDestination, recordUsage } = request
+    const { reason, pendingAssistantTurns, userText, channelType, authorizeDestination, permissionContext, recordUsage } = request
     const signal = this.params.abortController.signal
     const model = this.preparedBackgroundModel, modelId = model?.model, context = this.recoveryContext
     if (this.closed || this.abortKind || this.recoveryMessage || !model || !modelId || !context
@@ -1073,8 +1074,14 @@ class AssistantTurnOwner {
     }
     const assertDestination = async () => {
       signal.throwIfAborted()
-      await authorizeDestination()
-      await assertInitialReadEvidenceCurrent(context.executionContext)
+      if (permissionContext) {
+        if (this.sinkKind !== 'sse') throw new AuthorityChangedError()
+        assertTurnDeliveryAdmissionCurrent(permissionContext, context)
+        await assertInitialReadEvidenceCurrent(context.executionContext)
+      } else {
+        await authorizeDestination()
+        await assertInitialReadEvidenceCurrent(context.executionContext)
+      }
       signal.throwIfAborted()
     }
     this.recoveryMessage = this.frame('follow_up', () => composeRecoveryMessage({
@@ -1090,7 +1097,11 @@ class AssistantTurnOwner {
     }).then(async recovered => {
       if (!recovered) return null
       await recordUsage(recovered)
-      await assertDestination()
+      if (permissionContext) {
+        signal.throwIfAborted()
+        await permissionContext.authorizeBufferedDelivery(context)
+        assertOriginalReplyInitialReadsAdmitted(context.executionContext)
+      } else await assertDestination()
       return recovered
     }))
     return this.recoveryMessage
@@ -1351,8 +1362,8 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
         : params.abortController.signal,
       admitModelInput: (current: ToolContext) => frame('model_input', async () => {
         const execution = current.executionContext, accumulator = current.scopeAccumulator
+        assertPermissionContextBinding(current)
         if (permissions?.authorizePageModelInput) {
-          assertPermissionContextBinding(current)
           const at = Date.now()
           const admitted = await permissions.authorizePageModelInput(current)
           if (admitted) {

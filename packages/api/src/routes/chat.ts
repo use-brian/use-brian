@@ -1,7 +1,7 @@
 import { listSessionChatAssistants, sharedRoomRecordCap } from '../workspace-access/chat-assistants.js'
 import { admitCurrentAuthoredInput, readAttendedSessionHistory } from './attended-session-context.js'
 import { unavailableConnectorCapabilities, type RouteCapabilityParams, type TurnCapabilityRequest } from '../turn/capabilities.js'
-import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
+import { assertInitialReadEvidenceCurrent, assertOriginalReplyInitialReadsAdmitted } from '../turn/initial-read-authority.js'
 import { readsNativePdf, type DiscoveredTurnFrame } from '../turn/prepare.js'
 import { routeAttendedTurn, type AttendedTurnRoute } from './attended-turn-routing.js'
 import {bindPrivateResponderTranscript,privateTranscriptText,resumePrivateLegacySession,PRIVATE_TRANSCRIPT_INSTRUCTION} from '../db/private-transcript.js'
@@ -3293,15 +3293,22 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         abortController.signal.throwIfAborted()
       } : undefined
       const assertDeliveryAudience = (): Promise<void> => {
-        if (permissionContext) return turnTiming.time('audience_check', () => permissionContext.authorizeDelivery({
+        if (permissionContext) return permissionContext.authorizeBufferedDelivery({
           ...executionToolContext(executionContext, { appId: 'turn-delivery' }), scopeAccumulator,
-        }))
+        })
         if (fallbackReply) return turnTiming.time('audience_check', fallbackReply)
         return assertLegacyDeliveryAudience()
       }
       const authorizePresentation = async () => {
-        await assertDeliveryAudience()
-        await assertInitialReadEvidenceCurrent(executionContext)
+        if (permissionContext) {
+          await permissionContext.authorizeBufferedDelivery({
+            ...executionToolContext(executionContext, { appId: 'turn-delivery' }), scopeAccumulator,
+          })
+          assertOriginalReplyInitialReadsAdmitted(executionContext)
+        } else {
+          await assertDeliveryAudience()
+          await assertInitialReadEvidenceCurrent(executionContext)
+        }
         abortController.signal.throwIfAborted()
       }
       const releasePresentationIfFull = () => presentation.releaseIfFull()
@@ -3894,9 +3901,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
 
       const ownedTurn = turnOwner
       if (attendedWeb) {
-        // Resolve fallback sinks before any model or tool runs; a merged Page
-        // source can need these same recipient ceilings later in the turn.
-        if (fallbackReply || pageBoundTurn) {
+        // Only fallback delivery policies need a separately resolved recipient.
+        // Eligible native replies use scoped input checks and local output ownership.
+        if (fallbackReply) {
           admitPinnedEvidence = await pinOriginalReplyRecipients(originalDestination, attendedDelivery ? {
             validateEvidence: (evidence, recipient) => admitAttendedAudienceEvidence(executionContext, evidence, recipient, {
               directHumanSource: true, turnDestinationSessionId: session.id, pageThreadSessionId: session.id,
@@ -3911,7 +3918,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       const originalLegacyKeyStore = options.llmProviderSettingsStore?.getPlaintextKeySystem.bind(options.llmProviderSettingsStore)
       const resolveOriginalLegacyKey = options.buildWorkspaceProvider && (originalLegacyResolver || originalLegacyKeyStore)
         ? originalLegacyResolver ?? ((workspaceId: string) => originalLegacyKeyStore!({ workspaceId, provider: 'gemini' })) : null
-      ownedTurn.bindModelPreparation({ kind: 'execution', toolProfile: 'web', execution: executionContext, scopeAccumulator, assertCurrent: assertDeliveryAudience },
+      ownedTurn.bindModelPreparation({ kind: 'execution', toolProfile: 'web', execution: executionContext, scopeAccumulator,
+        assertCurrent: permissionContext ? () => authority.assertCurrent() : assertDeliveryAudience },
         { provider: options.provider, configuredProviders: turnOptions.configuredProviders,
           resolveWorkspaceCustomLlm: turnOptions.resolveWorkspaceCustomLlm?.bind(turnOptions) ?? null,
           resolveLegacyByoKey: resolveOriginalLegacyKey,
@@ -4853,7 +4861,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           const { backgroundUsageAttribution } = await getBackground()
           const recovered = await ownedTurn.recoverInteractiveReply({
             reason: 'failed', pendingAssistantTurns, userText: userMessageText, channelType: 'web',
-            authorizeDestination: assertDeliveryAudience,
+            authorizeDestination: assertDeliveryAudience, permissionContext,
             recordUsage: ({ model, usage }) => recordOverheadUsage({
               usageStore: options.usageStore, userId: user.id, assistantId: assistant.id,
               sessionId: session.id, userMessageId: storedUserMsg.id, model, usage,
@@ -4867,9 +4875,18 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           return null
         }
       }
-      const saveClosingReply = async (text: string) => {
+      const saveClosingReply = async (text: string, presentAdmittedReply?: () => void) => {
         abortController.signal.throwIfAborted()
-        if (holdingModelOutput) await presentation.beforePublication()
+        const presentBeforeRetention = !!permissionContext && !!presentAdmittedReply
+        if (permissionContext && presentAdmittedReply) {
+          await authorizePresentation()
+          if (holdingModelOutput) {
+            await presentation.releaseCurrent()
+            await presentation.beforePublication()
+            holdingModelOutput = false
+          }
+          presentAdmittedReply()
+        } else if (holdingModelOutput) await presentation.beforePublication()
         else await assertDeliveryAudience()
         const [saved] = await ownedTurn.publish({ disposition: 'closing', write: publicationWrite(),
           native: nativeTranscriptAuthority, execute: operation => authority.execute(operation),
@@ -4877,7 +4894,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         if (holdingModelOutput) {
           presentation.releasePublished()
           holdingModelOutput = false
-        } else await assertDeliveryAudience()
+        } else if (!presentBeforeRetention) await assertDeliveryAudience()
         lastAssistantMessageId = saved.id
         return saved
       }
@@ -4982,7 +4999,12 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         const replyRow=[...assembled.assistantRows].find(([,row])=>row.isLast)?.[0] ?? null
         if (holdingModelOutput) {
           if (stoppedNativeBuffer) await presentation.discardStopped()
-          else await presentation.beforePublication()
+          else {
+            // Context was checked at model input, not against a reply audience.
+            // Retention is a separate decision and may fail after delivery.
+            await presentation.releaseCurrent()
+            await presentation.beforePublication()
+          }
         }
         await turnTiming.time('reply_publication', () => ownedTurn.publish({ disposition: 'reply', rows: assembled.rows, write: batchWrite,
           native: nativeTranscriptAuthority, execute: operation => authority.execute(operation), measure: turnTiming.time,
@@ -5001,8 +5023,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           const stopped = stoppedNativeBuffer || ownedTurn.abortKind === 'stop'
           if (savedTurns.length > 0 && !stopped) {
             if (holdingModelOutput) {
-              // The native commit qualified the remaining presentation for
-              // this connection. Earlier admitted batches have been consumed.
+              // Original-reply text was released before retention. Drain any
+              // remaining publication frames without replaying delivered text.
               presentation.releasePublished()
               holdingModelOutput = false
               if (!queryLoopError) ownedTurn.announceTextCompletion(() => sendActivityEvent('reply_text_complete', {}))
@@ -7813,7 +7835,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           // legacy/custom and eager fallback drivers retain the complete tools list.
           deferToolSchemas: true,
           context: {
-            ...(classifySession(session).anchor.kind === 'doc_thread'
+            ...(classifySession(session).anchor.kind === 'doc_thread' && !permissionContext
               ? { admitModelInput: assertLegacyDeliveryAudience } : {}),
             ...executionToolContext(executionContext, { appId: 'Use Brian' }),
             workerRuntime: customLlmRuntime
@@ -8072,9 +8094,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           turnInbox: turnInbox.port,
           },
           sink: { kind: 'sse', ...(permissionContext
-            ? { permissionContext, ...(bufferModelOutput
-                ? { originalReply: true as const, admitOutput: permissionContext.authorizeBufferedDelivery }
-                : { admitOutput: permissionContext.authorizeDelivery }),
+            ? { permissionContext, originalReply: true as const, admitOutput: permissionContext.authorizeBufferedDelivery,
                 onOutputAuthorityTiming: (ms: number) => turnTiming.add('audience_check', ms) }
             : fallbackReply ? { admitOutput: assertDeliveryAudience }
             : nativeTranscriptAuthority || pageBoundTurn ? { admitOutput: assertDeliveryAudience } : {}),
@@ -8814,8 +8834,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           let closingMirrored = false
           let closingDelivered = false
           try {
-            const persist = async (text: string) => {
-              const saved = await saveClosingReply(text)
+            const persist = async (text: string, admittedReply = false) => {
+              const saved = await saveClosingReply(text, admittedReply ? () => deliver(text) : undefined)
               closingPersisted = true
               announceClosingReply(saved)
               closingMirrored = true
@@ -8826,9 +8846,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             }
             const recovered = await recoverUsefulReply()
             if (recovered) {
-              await persist(recovered)
+              await persist(recovered, true)
               recoveryDelivered = true
-              if (!abortController.signal.aborted) deliver(recovered)
+              if (!permissionContext && !abortController.signal.aborted) deliver(recovered)
             } else {
               recoveryDelivered = await closeProviderError({
                 error: queryLoopError, turns: pendingAssistantTurns,
@@ -8947,13 +8967,19 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             let synthesised: string | null = null
             try {
               await assertInitialReadEvidenceCurrent(executionContext)
-              const result = await authority.execute(() => composeEmptyTurnSynthesis({
+              const synthesise = () => composeEmptyTurnSynthesis({
                 provider: backgroundProvider,
                 pendingAssistantTurns,
                 userText: userMessageText,
                 conversationHistory: discovered?.messages.slice(0, -1) ?? [],
                 channelType: 'web',
-              }))
+              })
+              let result: Awaited<ReturnType<typeof composeEmptyTurnSynthesis>>
+              if (permissionContext) {
+                const context = { ...executionToolContext(executionContext, { appId: 'empty-turn-synthesis' }), scopeAccumulator }
+                await admitModelInput(context)
+                result = await synthesise()
+              } else result = await authority.execute(synthesise)
               if (result) {
                 synthesised = result.text
                 await recordOverheadUsage({
@@ -8974,10 +9000,11 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               console.warn('[chat] empty-turn synthesis raised:', synthErr)
             }
             if (synthesised) {
-              await assertInitialReadEvidenceCurrent(executionContext)
-              const saved = await saveClosingReply(synthesised)
+              if (!permissionContext) await assertInitialReadEvidenceCurrent(executionContext)
+              const closingText = synthesised
+              const saved = await saveClosingReply(closingText, () => deliverClosingReply(closingText))
               announceClosingReply(saved)
-              deliverClosingReply(synthesised)
+              if (!permissionContext) deliverClosingReply(synthesised)
             } else {
               await assertDeliveryAudience()
               writeEvent('text_delta', {
@@ -9019,10 +9046,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         if (!queryLoopError && !recoveryDelivered) {
           const recovered = await recoverUsefulReply()
           if (recovered) {
-            const saved = await saveClosingReply(recovered)
+            const saved = await saveClosingReply(recovered, () => deliverClosingReply(recovered))
             recoveryDelivered = true
             announceClosingReply(saved)
-            if (!abortController.signal.aborted) deliverClosingReply(recovered)
+            if (!permissionContext && !abortController.signal.aborted) deliverClosingReply(recovered)
           }
         }
 
