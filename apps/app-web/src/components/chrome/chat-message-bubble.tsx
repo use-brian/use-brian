@@ -305,9 +305,9 @@ export function MessageBubble({
         </div>
       )}
       <div className="flex-1 min-w-0 pt-0.5 space-y-2.5">
-        {message.toolsUsed?.length ? (
+        {message.toolsUsed?.length || message.activityReasoning ? (
           <ChatActivitySummary
-            tools={message.toolsUsed}
+            tools={message.toolsUsed ?? []}
             notes={message.activityNotes}
             reasoning={message.activityReasoning}
             durationMs={message.activityDurationMs}

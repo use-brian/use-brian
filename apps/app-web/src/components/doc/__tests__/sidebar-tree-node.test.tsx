@@ -162,3 +162,23 @@ describe("[COMP:app-web/sidebar-tree-node] sibling insertion line", () => {
     expect(render(last, new Set())).toMatch(/data-sidebar-page-insertion="after"[^>]*bottom-0/);
   });
 });
+
+describe("[COMP:app-web/sidebar-tree-node] nesting drop target", () => {
+  it("highlights only the row under a center drop, including the selected row", () => {
+    const first = draftNode("First");
+    const second = draftNode("Second");
+    drop.overId = "First::onto";
+    expect(render(first, new Set(), 0, second)).toMatch(/doc-nav-active doc-nav-drop-target/);
+
+    drop.overId = "Second::onto";
+    const nested = render(first, new Set(), 0, second);
+    expect(nested.match(/doc-nav-drop-target/g)).toHaveLength(1);
+    expect(nested).toMatch(/doc-nav-drop-target[^>]*>.*title="Second"/);
+    expect(nested).not.toContain("data-sidebar-page-insertion");
+
+    drop.overId = "Second::before";
+    const reordered = render(first, new Set(), 0, second);
+    expect(reordered).toContain('data-sidebar-page-insertion="before"');
+    expect(reordered).not.toContain("doc-nav-drop-target");
+  });
+});

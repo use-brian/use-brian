@@ -1,16 +1,17 @@
 /** External services use canonical owners, never install an ERP module. [COMP:api/external-services] */
 import { randomUUID } from 'node:crypto'
-import express, { Router } from 'express'
+import express, { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import type { AccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
-import { ApplicationPlatformError, applicationCommandSchema, applicationJsonSchema } from '@use-brian/shared'
+import { ApplicationPlatformError, applicationCommandSchema, applicationJsonSchema, type ApplicationRecordProjection } from '@use-brian/shared'
 import { ApplicationPlatformService } from '../application-platform/service.js'
 import { bindExternalServiceReceiptIdentity } from '../application-platform/external-service-receipt-identity.js'
-import { createExternalServiceNativeApplicationModule } from '../application-platform/native-adapters.js'
+import { createExternalServiceNativeApplicationModule, externalCandidateFields, externalCandidateRecordsQuery } from '../application-platform/native-adapters.js'
 import { resolveExecutionContextSystem } from '../context-scope/execution-context.js'
-import { AuthorityChangedError } from '../context-scope/authority-lease.js'
+import { AuthorityChangedError, resolveUnboundMemberAccessCeilingSystem } from '../context-scope/authority-lease.js'
 import { getPool } from '../db/client.js'
+import { chatDatabaseTimingSnapshot, withChatDatabaseTiming } from '../db/chat-database-timing.js'
 import { createWorkspaceStore,type WorkspaceStore } from '../db/workspace-store.js'
 import { searchWorkspaceFiles } from '../db/workspace-files.js'
 import { findAssistantById } from '../db/users.js'
@@ -18,12 +19,40 @@ import { serveStatelessMcp } from '../brain-mcp/stateless.js'
 import type { BrainTool } from '../brain-mcp/tools.js'
 import { createExternalServiceRequestAuthenticator, type ExternalServiceContext } from './context.js'
 
-const queryKeys = ['get', 'get_companies', 'query', 'file_candidates', 'member_candidates'] as const
+export const externalServiceCanonicalCapabilities = ['get_files'] as const
+const queryKeys = ['get', 'get_companies', 'query', 'file_candidates', 'member_candidates', ...externalServiceCanonicalCapabilities] as const
 const commandKeys = ['create_company', 'create_contact', 'patch_company', 'patch_contact'] as const
 const queryInput = z.object({ key: z.enum(queryKeys), input: applicationJsonSchema }).strict()
 const commandInput = z.object({ key: z.enum(commandKeys), command: applicationCommandSchema }).strict()
+type HttpMode = 'query' | 'command' | 'reconcile'
+const recordKindInput = z.object({ type: z.enum(['company', 'person', 'deal', 'task', 'file', 'workspace_member']) })
+const recordKindByOperation = {
+  get_companies: 'company', get_files: 'file', file_candidates: 'file', member_candidates: 'workspace_member',
+  create_company: 'company', create_contact: 'person', patch_company: 'company', patch_contact: 'person',
+} as const satisfies Record<Exclude<typeof queryKeys[number], 'get' | 'query'> | typeof commandKeys[number], string>
 type Dispatcher = Pick<ApplicationPlatformService, 'query' | 'command' | 'reconcile'>
 type AuthenticateRequest = () => Promise<ExternalServiceContext | null>
+
+function withCanonicalHttpTiming(mode: HttpMode, req: Request, res: Response, handle: () => Promise<void>) {
+  const started = performance.now()
+  const keys = mode === 'query' ? queryKeys : commandKeys
+  const operation = keys.find(key => key === req.body?.key) ?? 'unknown'
+  const recordKind = operation === 'get' || operation === 'query'
+    ? recordKindInput.safeParse(req.body.input).data?.type ?? 'unknown'
+    : operation === 'unknown' ? 'unknown' : recordKindByOperation[operation]
+  return withChatDatabaseTiming(async () => {
+    try {
+      await handle()
+    } finally {
+      console.info(JSON.stringify({
+        component: 'external-service-canonical', mode, operation, recordKind,
+        status: res.headersSent ? res.statusCode : null,
+        elapsedMs: Math.round(performance.now() - started),
+        ...chatDatabaseTimingSnapshot(),
+      }))
+    }
+  })
+}
 
 function maximum(context: ExternalServiceContext): AccessCeiling {
   return { workspaceId: context.workspaceId, userId: context.userId, clearance: context.clearance,
@@ -36,7 +65,8 @@ function maximum(context: ExternalServiceContext): AccessCeiling {
  * The workspace's visible primary assistant may narrow the canonical owner scope.
  * No native-session claim or ERP module registration is manufactured here.
  */
-async function resolve(context: ExternalServiceContext, authenticate: AuthenticateRequest, signal: AbortSignal): Promise<ExecutionContext> {
+async function resolve(context: ExternalServiceContext, authenticate: AuthenticateRequest, signal: AbortSignal,
+  credentialCurrent?: () => Promise<boolean>): Promise<ExecutionContext> {
   const current = async () => {
     const next = await authenticate()
     return next?.revision === context.revision && next.authorizationId === context.authorizationId ? next : null
@@ -46,13 +76,13 @@ async function resolve(context: ExternalServiceContext, authenticate: Authentica
   const assistant = row && await findAssistantById(row.id)
   if (!assistant || assistant.workspaceId !== context.workspaceId) throw new ApplicationPlatformError('access_unavailable', 'The canonical workspace context is unavailable.')
   const execution = (await resolveExecutionContextSystem({ workspaceId: context.workspaceId, userId: context.userId, assistant, memberMode: 'member',
-    credentialCurrent: async () => !!await current(), maximumAccess: maximum(context),
+    credentialCurrent: credentialCurrent ?? (async () => !!await current()), maximumAccess: maximum(context),
     maximumAccessCurrent: async () => { const next = await current(); return next ? maximum(next) : null },
     identity: { kind: 'programmatic', principal: { kind: 'oauth_token', credentialId: context.authorizationId, actorUserId: context.userId }, credentialOwnerUserId: context.userId },
     ownership: { kind: 'workspace', workspaceId: context.workspaceId },
     ...(context.scope === 'read' ? { surface: { readOnly: true as const } } : {}),
     lifecycle: { sessionId: randomUUID(), sessionPersisted: false, channelId: 'external-service', channelType: 'web', abortSignal: signal },
-  })).executionContext
+  }, {resolveLive: resolveUnboundMemberAccessCeilingSystem})).executionContext
   return bindExternalServiceReceiptIdentity(execution, context)
 }
 
@@ -69,27 +99,44 @@ export function externalServiceCanonicalRoutes(options: {
   const service = () => dispatcher ??= new ApplicationPlatformService([createExternalServiceNativeApplicationModule()])
   router.use(express.json({ limit: '256kb' }))
   router.use('/canonical', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
+  async function readCandidates(execution: ExecutionContext, type: 'file' | 'workspace_member', ids: string[]) {
+    if (!ids.length) return []
+    if (ids.length === 1) {
+      const record = await service().query(execution, 'native', 'get', {type, id:ids[0], fields:externalCandidateFields[type]})
+      return [record as ApplicationRecordProjection]
+    }
+    const result = await service().query(execution, 'native', externalCandidateRecordsQuery, {type, ids}) as {records: ApplicationRecordProjection[]}
+    if (result.records.length !== ids.length || result.records.some((record, index) => record.ref.id !== ids[index] || record.ref.typeKey !== type)) {
+      throw new ApplicationPlatformError('access_unavailable', 'The candidates are unavailable.')
+    }
+    return result.records
+  }
+  function sameRevision(original: ApplicationRecordProjection, current: ApplicationRecordProjection) {
+    return original.ref.version === current.ref.version && original.policyVersion === current.policyVersion
+  }
   const invoke = async (execution: ExecutionContext, context: ExternalServiceContext, mode: 'query' | 'command' | 'reconcile', raw: unknown) => {
-    await execution.security.authority.assertCurrent()
+    // The native owner checks authority at transaction entry. An injected
+    // dispatcher has no transaction contract, and discovery runs before one.
+    if (options.service) await execution.security.authority.assertCurrent()
     if (mode === 'query') {
       const input = queryInput.parse(raw)
+      if (!options.service && (input.key === 'member_candidates' || input.key === 'file_candidates')) {
+        await execution.security.authority.assertCurrent()
+      }
       if (input.key === 'member_candidates') {
         const selection=z.object({query:z.string().trim().max(200).default(''),limit:z.number().int().min(1).max(100).default(50)}).strict().parse(input.input)
         const list=options.listMembers??createWorkspaceStore().listMembers
         const roster=await list(context.userId,context.workspaceId),needle=selection.query.toLocaleLowerCase()
         const label=(member:typeof roster[number])=>member.userName?.trim()||member.email||member.userId
         const selected=roster.filter(member=>!needle||label(member).toLocaleLowerCase().includes(needle)||member.userId===selection.query).slice(0,selection.limit)
-        const members=[]
-        for (const member of selected) {
-          const record=await service().query(execution,'native','get',{type:'workspace_member',id:member.userId,fields:['id']})
-          members.push({record,displayName:label(member)})
-        }
+        const ids=selected.map(member=>member.userId)
+        const records=await readCandidates(execution,'workspace_member',ids)
+        const members=records.map((record,index)=>({record,displayName:label(selected[index])}))
         const current=await list(context.userId,context.workspaceId)
+        const currentRecords=await readCandidates(execution,'workspace_member',ids)
         for (let index=0;index<selected.length;index++) {
           const member=current.find(member=>member.userId===selected[index].userId)
-          const record=await service().query(execution,'native','get',{type:'workspace_member',id:selected[index].userId,fields:['id']}) as {ref?:{version?:string};policyVersion?:string}
-          const original=members[index].record as typeof record
-          if (!member||label(member)!==members[index].displayName||!record.ref||record.ref.version!==original.ref?.version||record.policyVersion!==original.policyVersion)
+          if (!member||label(member)!==members[index].displayName||!sameRevision(records[index],currentRecords[index]))
             throw new ApplicationPlatformError('access_unavailable','The current workspace roster changed.')
         }
         await execution.security.authority.assertCurrent()
@@ -98,20 +145,11 @@ export function externalServiceCanonicalRoutes(options: {
       if (input.key === 'file_candidates') {
         const selection=z.object({query:z.string().trim().max(200).default(''),limit:z.number().int().min(1).max(100).default(50)}).strict().parse(input.input)
         const candidates=await (options.searchFiles??searchWorkspaceFiles)(execution.security.access,selection)
-        const fields=['name','mimeType','sizeBytes'],records=[]
-        for (const candidate of candidates) {
-          await execution.security.authority.assertCurrent()
-          const record=await service().query(execution,'native','get',{type:'file',id:candidate.id,fields})
-          records.push(record)
-        }
-        // Discovery metadata never becomes an outward projection. The canonical
-        // owner authenticates every returned file, including its final version.
-        for (let index=0;index<candidates.length;index++) {
-          const current=await service().query(execution,'native','get',{type:'file',id:candidates[index].id,fields}) as {ref?:{version?:string};policyVersion?:string}
-          const original=records[index] as typeof current
-          if (!current.ref||current.ref.version!==original.ref?.version||current.policyVersion!==original.policyVersion)
-            throw new ApplicationPlatformError('access_unavailable','The canonical file changed.')
-        }
+        const ids=candidates.map(candidate=>candidate.id)
+        if (ids.length) await execution.security.authority.assertCurrent()
+        // The native owner captures and reauthorizes this entire ordered cohort
+        // before the transaction and the transport's final access check return.
+        const records=await readCandidates(execution,'file',ids)
         await execution.security.authority.assertCurrent()
         return {records}
       }
@@ -128,7 +166,7 @@ export function externalServiceCanonicalRoutes(options: {
       : error instanceof AuthorityChangedError && error.operationMayHaveExecuted ? 'uncertain' : 'none',
     retrySafe: !committed && error instanceof ApplicationPlatformError && error.retrySafe,
   })
-  for (const mode of ['query', 'command', 'reconcile', 'mcp'] as const) router.post(`/canonical/${mode}`, async (req, res) => {
+  const handle = async (mode: HttpMode | 'mcp', req: Request, res: Response) => {
     let committed = false
     const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 60_000)
     timeout.unref()
@@ -138,10 +176,12 @@ export function externalServiceCanonicalRoutes(options: {
       const id = z.string().uuid().parse((req.params as Record<string, string>).serviceId), header = req.headers.authorization
       if (typeof header !== 'string' || !/^Bearer [A-Za-z0-9_-]+$/.test(header) || header.length > 256) { res.status(401).json({ error: 'authentication_required', effect: 'none', retrySafe: false }); return }
       const token = header.slice(7)
-      const authenticate = options.authenticate?.bind(undefined, token, id) ?? createExternalServiceRequestAuthenticator(token, id)
+      const bearer = options.authenticate ? undefined : createExternalServiceRequestAuthenticator(token, id)
+      const authenticate = bearer ?? options.authenticate!.bind(undefined, token, id)
       const context = await authenticate()
       if (!context || context.serviceId !== id) { res.status(401).json({ error: 'authentication_required', effect: 'none', retrySafe: false }); return }
-      const execution = options.resolve ? await options.resolve(context, token, controller.signal) : await resolve(context, authenticate, controller.signal)
+      const execution = options.resolve ? await options.resolve(context, token, controller.signal)
+        : await resolve(context, authenticate, controller.signal, bearer && (() => bearer.credentialCurrent(context)))
       if (mode === 'mcp') {
         const tool = (name: string, operation: 'query' | 'command' | 'reconcile', inputSchema: BrainTool['inputSchema']): BrainTool => ({
           name, description: operation === 'query' ? 'Read canonical Brian records under current workspace and field permissions.'
@@ -166,6 +206,10 @@ export function externalServiceCanonicalRoutes(options: {
       const body = failure(error, committed)
       res.status(body.error === 'invalid_value' ? 400 : body.error === 'record_version_conflict' ? 409 : 403).json(body)
     } finally { clearTimeout(timeout) }
-  })
+  }
+  for (const mode of ['query', 'command', 'reconcile'] as const) {
+    router.post(`/canonical/${mode}`, (req, res) => withCanonicalHttpTiming(mode, req, res, () => handle(mode, req, res)))
+  }
+  router.post('/canonical/mcp', (req, res) => handle('mcp', req, res))
   return router
 }

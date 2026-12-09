@@ -14,8 +14,8 @@ import { operationCeilingsFromMembership } from '../db/workspace-store.js'
 import { query } from '../db/client.js'
 import { readWorkspaceConversationDestination } from '../db/conversation-visibility.js'
 import type { PolicyEpoch } from './policy-epoch.js'
-import { readSessionAuthorityFacts,decodeSessionAuthorityFacts,type SessionAuthorityFactsInput } from './session-authority-facts.js'
-import { resolveLiveAccessCeilingSystem, type ResolveTurnScopeDeps } from './resolve-turn-scope.js'
+import { readSessionAuthorityFacts,readUnboundAuthorityFacts,decodeSessionAuthorityFacts,type SessionAuthorityFactsInput } from './session-authority-facts.js'
+import { resolveLiveAccessCeilingSystem, type ResolveTurnScopeDeps, type ResolveTurnScopeInput } from './resolve-turn-scope.js'
 
 /** A stale model context cannot be revived by granting access back later. */
 export class AuthorityChangedError extends Error {
@@ -174,6 +174,24 @@ export function sessionScopeDependencies(facts: SessionFacts): ResolveTurnScopeD
     resolveWorkspaceRole: async () => member?.role ?? null,
     ...(department ? {departmentRead:{query:query as NonNullable<ResolveTurnScopeDeps['departmentRead']>['query'],facts:department}} : {}),
   }
+}
+
+/** Reacquire unbound workspace member facts, then use the ordinary live scope resolver. */
+export async function resolveUnboundMemberAccessCeilingSystem(input: ResolveTurnScopeInput,
+  deps: ResolveTurnScopeDeps = {}): Promise<AccessCeiling> {
+  const workspaceId = input.workspaceId ?? input.assistant.workspaceId
+  if (!workspaceId || input.memberMode !== 'member' || input.session || input.key
+    || input.assistant.defaultWorkspaceGroupId || input.assistant.defaultProjectId) {
+    return resolveLiveAccessCeilingSystem(input, deps)
+  }
+  const facts = await readUnboundAuthorityFacts({workspaceId, userId: input.userId, assistantId: input.assistant.id})
+  if (!facts.assistant || facts.assistant.workspaceId !== workspaceId || !facts.member
+    || facts.member.departmentReadV2 === 'true' && !facts.department) throw new AuthorityChangedError()
+
+  const liveInput = {...input, assistant: facts.assistant}
+  // A new default binding needs the ordinary Team or Project record read.
+  return resolveLiveAccessCeilingSystem(liveInput, facts.assistant.defaultWorkspaceGroupId || facts.assistant.defaultProjectId
+    ? deps : sessionScopeDependencies(facts))
 }
 
 /** Build the live lease used by web, public/API and messaging turns. */

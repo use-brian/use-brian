@@ -34,6 +34,28 @@ async function startTurn(t: ReturnType<typeof setup>, text = "Hello") {
 }
 
 describe("[COMP:app-web/conversation-controller] paint batching", () => {
+  it("keeps commentary in activity and restores the final answer after a bookkeeping tool", async () => {
+    const t = setup();
+    const { sent, sse } = await startTurn(t);
+    sse.send("text_delta", { text: "I’ll look up the source." });
+    sse.send("tool_start", { id: "lookup", name: "searchKnowledge" });
+    sse.send("text_delta", { text: "The answer." });
+    sse.send("tool_start", { id: "save", name: "saveMemory" });
+    await settle();
+    expect(t.state().transcript.streamingText).toBe("");
+    expect(t.state().activity.notes.map(note => note.text)).toEqual(["I’ll look up the source.", "The answer."]);
+
+    sse.send("reply_text_complete", {});
+    await settle();
+    expect(t.state().transcript).toMatchObject({ isStreaming: true, replyPhase: "saving", streamingText: "The answer." });
+    sse.send("done", { turnId: TURN_A });
+    sse.close();
+    expect(await sent).toBe("completed");
+    expect(t.state().transcript.messages.at(-1)).toMatchObject({
+      text: "The answer.", activityNotes: [{ text: "I’ll look up the source.", beforeToolId: "lookup" }],
+    });
+  });
+
   it("coalesces deltas per frame and flushes synchronously before terminal frames", async () => {
     const t = setup();
     const { sent, sse } = await startTurn(t);
@@ -262,6 +284,34 @@ describe("[COMP:app-web/conversation-controller] unified Stop", () => {
 });
 
 describe("[COMP:app-web/conversation-controller] one reconnect policy", () => {
+  it("retains direct notes on handoff and captures later mirrored notes without a snapshot", async () => {
+    const t = setup();
+    const { sent, sse } = await startTurn(t);
+    sse.send("text_delta", { text: "Checking the first source." });
+    sse.send("tool_start", { id: "first", name: "searchKnowledge" });
+    await settle();
+    sse.close();
+    expect(await sent).toBe("disconnected");
+    expect(t.state().mirror).toMatchObject({ text: "", activity: { notes: [{ beforeToolId: "first" }] } });
+
+    const follow = t.net.lastFollow().sse!;
+    follow.send("status", { status: "running", turnId: TURN_A });
+    follow.send("activity", {
+      event: "tool_start", turnId: TURN_A, id: "second", name: "readKnowledgeEntry", progressText: "I’ll verify the citation.",
+    });
+    follow.send("snapshot", { text: "The result.", turnId: TURN_A });
+    follow.send("activity", { event: "reply_text_complete", turnId: TURN_A });
+    await settle();
+    expect(t.state().mirror).toMatchObject({
+      text: "The result.", replyPhase: "saving",
+      activity: { notes: [
+        { text: "Checking the first source.", beforeToolId: "first" },
+        { text: "I’ll verify the citation.", beforeToolId: "second" },
+      ] },
+    });
+    t.controller.dispose();
+  });
+
   it("disconnect moves to the mirror, follows, and flushes the queue only at done", async () => {
     const t = setup();
     const { sent, sse } = await startTurn(t);

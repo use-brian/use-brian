@@ -20,7 +20,7 @@
  * Do not hand-edit. `pnpm check` (`invariants/browser-extension-build-stamp`)
  * prints the value to paste when extension source moves.
  */
-export const CURRENT_EXTENSION_BUILD = 'ac058cf50a91'
+export const CURRENT_EXTENSION_BUILD = 'cd0d42a8dd22'
 
 /**
  * A reported build is stale unless it matches exactly.

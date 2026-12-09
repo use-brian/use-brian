@@ -43,8 +43,8 @@ export type ChatAction =
   | { type: 'stream/start' }
   | { type: 'stream/append'; text: string }
   | { type: 'stream/reset' }
-  | { type: 'stream/text-complete' }
-  | { type: 'stream/saved' }
+  | { type: 'stream/text-complete'; text?: string }
+  | { type: 'stream/saved'; text?: string }
   | { type: 'stream/finalize'; finalMessage: Message }
   | { type: 'stream/abort' }
   | { type: 'reply/set'; replyTo: ReplyTo | null }
@@ -149,10 +149,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
 
     case 'stream/text-complete':
       return state.isStreaming && state.replyPhase === 'generating'
-        ? { ...state, replyPhase: 'saving' } : state
+        ? { ...state, replyPhase: 'saving', streamingText: action.text ?? state.streamingText } : state
 
     case 'stream/saved':
-      return state.isStreaming ? { ...state, replyPhase: 'finishing' } : state
+      return state.isStreaming
+        ? { ...state, replyPhase: 'finishing', streamingText: action.text ?? state.streamingText } : state
 
     case 'stream/finalize':
       return {

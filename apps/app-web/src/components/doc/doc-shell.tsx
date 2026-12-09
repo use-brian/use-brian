@@ -1000,6 +1000,9 @@ export function DocShell({ workspaceId, assistantId }: ShellProps) {
   }
 
   const allRows = useMemo(() => [...saved, ...drafts], [saved, drafts]);
+  // A subtree move refreshes placement for every descendant in the sidebar
+  // even when the mounted page's detail has not been fetched again.
+  const headerPlacement = allRows.find((row) => row.id === pageView?.id) ?? pageView;
 
   // Recents + the landing cards (recents-or-freshest-saved) are owned by the
   // hoisted provider; the centre-pane landing reads `landingCards` from it.
@@ -1083,20 +1086,24 @@ export function DocShell({ workspaceId, assistantId }: ShellProps) {
             Phones wrap the action row below tabs without remounting controls. */}
         {!suggestedOpen && (
           <DocTopBar
-            pageHeader={!urlPanel && urlViewId && !activeError ? pageView ? (
+            pageHeader={!urlPanel && urlViewId && !activeError ? pageView && headerPlacement ? (
               <PageHeader
                 embedded
-                view={pageView}
+                view={{
+                  ...pageView,
+                  teamspaceId: headerPlacement.teamspaceId,
+                  sharedProjectId: headerPlacement.sharedProjectId,
+                }}
                 breadcrumb={breadcrumb}
                 teamspace={
-                  pageView.sharedProjectId
+                  headerPlacement.sharedProjectId
                     ? { name: format(copy.contextScope.sharedProjects.pageAudience, {
-                        name: projectRegistry.data?.find((p) => p.id === pageView.sharedProjectId)?.name ?? copy.contextScope.sharedProjects.badge }),
-                        icon: projectRegistry.data?.find((p) => p.id === pageView.sharedProjectId)?.icon ?? null }
-                  : pageView.teamspaceId === null
+                        name: projectRegistry.data?.find((p) => p.id === headerPlacement.sharedProjectId)?.name ?? copy.contextScope.sharedProjects.badge }),
+                        icon: projectRegistry.data?.find((p) => p.id === headerPlacement.sharedProjectId)?.icon ?? null }
+                  : headerPlacement.teamspaceId === null
                     ? null
                     : sidebar.teamspaces.find(
-                        (teamspace) => teamspace.id === pageView.teamspaceId,
+                        (teamspace) => teamspace.id === headerPlacement.teamspaceId,
                       )
                 }
                 provider={collab.provider}

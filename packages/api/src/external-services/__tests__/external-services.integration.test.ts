@@ -11,13 +11,17 @@ import {authSessionStore} from '../../db/auth-session-store.js'
 import {createTokens} from '../../auth/jwt.js'
 import {requireAuth} from '../../auth/middleware.js'
 import {externalServicesRoutes} from '../../routes/external-services.js'
-import {createWorkspaceFile} from '../../db/workspace-files.js'
+import {createWorkspaceFile,deleteWorkspaceFile} from '../../db/workspace-files.js'
 import {loadExternalServiceAccessSystem} from '../context.js'
+import {externalServiceCanonicalRoutes} from '../canonical.js'
 import {applicationOnboardingFromNextPath} from '../../application-platform/onboarding.js'
+import {createExternalServiceNativeApplicationModule,externalCandidateRecordsQuery} from '../../application-platform/native-adapters.js'
+import {ApplicationPlatformService} from '../../application-platform/service.js'
+import {boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
 const {assertLocalFixture}=await import(new URL('../../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
 await assertLocalFixture()
 describe('[COMP:api/external-services] native registered service OAuth and current authority',()=>{
- const pool=getPool(),workspaceId=randomUUID(),owner=randomUUID(),member=randomUUID(),outsider=randomUUID(),department=randomUUID(),otherDepartment=randomUUID(),project=randomUUID()
+ const pool=getPool(),workspaceId=randomUUID(),owner=randomUUID(),member=randomUUID(),outsider=randomUUID(),department=randomUUID(),otherDepartment=randomUUID(),project=randomUUID(),assistant=randomUUID()
  const secret='fictional-external-service-native-secret',redirectUri='https://erp.example/callback',clients:string[]=[]
  const app=express();app.use(express.json());app.use('/api/external-services',externalServicesRoutes({clientStore:createDbOAuthClientStore(),workspaceStore:createWorkspaceStore(),requireAuth:requireAuth(secret),signingSecret:secret,webAppUrl:'https://host.example',origins:['https://host.example']}))
  let ownerToken:string,memberToken:string,outsiderToken:string
@@ -35,7 +39,7 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   await pool.query("INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by) VALUES($1,$2,'Fictional project','fictional project',$3)",[project,workspaceId,owner])
   await pool.query("INSERT INTO project_shared_scopes(project_id,workspace_id,origin,status) VALUES($1,$2,'created','active')",[project,workspaceId])
   await pool.query("INSERT INTO project_shared_members(workspace_id,project_id,principal_kind,user_id,origin) VALUES($1,$2,'user',$3,'invited')",[workspaceId,project,member])
-  await pool.query("INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance) VALUES($1,'Fictional canonical assistant',$2,$3,'primary','internal')",[randomUUID(),owner,workspaceId])
+  await pool.query("INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance) VALUES($1,'Fictional canonical assistant',$2,$3,'primary','internal')",[assistant,owner,workspaceId])
   ownerToken=await native(owner);memberToken=await native(member);outsiderToken=await native(outsider)
  })
  afterAll(async()=>{await pool.query('DELETE FROM workspaces WHERE id=$1',[workspaceId]);if(clients.length)await pool.query('DELETE FROM oauth_clients WHERE client_id=ANY($1::text[])',[clients]);await pool.query('DELETE FROM users WHERE id=ANY($1::uuid[])',[[owner,member,outsider]]);await getAppPool().end();await pool.end()})
@@ -170,6 +174,33 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   expect(reduced.body.revision).not.toBe(before);expect(reduced.body.departmentRead.departments[department]).toBe('public')
   await pool.query("UPDATE department_edges SET clearance='confidential' WHERE department_id=$1 AND user_id=$2",[department,member])
  })
+ it('exports shared Project labels for live timed members and owner oversight',async()=>{
+  const service=await register(),memberGrant=await connect(service,'read'),ownerGrant=await connect(service,'read',ownerToken)
+  const read=async(token:string)=>{
+   const response=await request(app).get(`/api/external-services/${service.id}/context`).set('Authorization',`Bearer ${token}`)
+   expect(response.status,JSON.stringify(response.body)).toBe(200)
+   return response.body
+  }
+  await pool.query("UPDATE project_shared_members SET expires_at=now()+interval '10 minutes' WHERE project_id=$1 AND user_id=$2",[project,member])
+  try {
+   const active=await read(memberGrant.token), oversight=await read(ownerGrant.token)
+   expect(active.departmentRead.projects[project]).toBe('member')
+   expect(oversight.departmentRead.projects[project]).toBe('oversight')
+   for(const context of [active,oversight]){
+    expect(context.projectIds).toContain(project)
+    expect(context.projectNames[project]).toBe('Fictional project')
+   }
+   await pool.query("UPDATE project_shared_members SET expires_at=now()-interval '1 minute' WHERE project_id=$1 AND user_id=$2",[project,member])
+   const expired=await read(memberGrant.token)
+   expect(expired.departmentRead.projects?.[project]).toBeUndefined()
+   expect(expired.projectIds).not.toContain(project)
+   expect(expired.projectNames[project]).toBeUndefined()
+   expect(expired.revision).not.toBe(active.revision)
+   expect(await read(ownerGrant.token)).toEqual(oversight)
+  } finally {
+   await pool.query('UPDATE project_shared_members SET expires_at=NULL WHERE project_id=$1 AND user_id=$2',[project,member])
+  }
+ })
  it('rejects outsiders and reviewed access changes; recognizes service sign-in continuation',async()=>{
   const service=await register(),c=await consent(service)
   expect(await applicationOnboardingFromNextPath(`/oauth/authorize?application=${service.id}&service=1&req=${encodeURIComponent(c.signed)}`,secret)).toBe('application')
@@ -212,6 +243,10 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   const replay=await post('command',command);expect(replay.status,JSON.stringify(replay.body)).toBe(200);expect(replay.body).toEqual(created.body)
   const read=await post('query',{key:'get',input:{type:'company',id:ref.id,fields:['name','domain']}})
   expect(read.status,JSON.stringify(read.body)).toBe(200);expect(read.body.values.name).toBe('Fictional external client')
+  const batch=await post('query',{key:'get_companies',input:{ids:[ref.id]}})
+  expect(batch.status).toBe(200);expect(batch.body).toEqual({records:[read.body]})
+  const undeclared=await post('query',{key:'get',input:{type:'company',id:ref.id,fields:['undeclared']}})
+  expect(undeclared.status).toBe(403);expect(undeclared.body).toMatchObject({error:'access_unavailable',effect:'none'})
   const reconciled=await post('reconcile',command);expect(reconciled.status,JSON.stringify(reconciled.body)).toBe(200)
   expect(reconciled.body.state).toBe('applied')
   const update=await post('command',{key:'patch_company',command:{idempotencyKey:randomUUID(),expectedVersion:read.body.ref.version,input:{id:ref.id,patch:{name:'Fictional updated client'}}}})
@@ -225,17 +260,412 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   const fabricated=await post('query',{key:'get',input:{type:'company',id:randomUUID(),fields:['name']}});expect(fabricated.status).toBe(403)
   expect((await pool.query("SELECT count(*)::int AS n FROM application_clients WHERE workspace_id=$1 AND module_key='erp'",[workspaceId])).rows[0].n).toBe(0)
  })
+ it('preserves exact company query evidence for excluded rows and rejects drift before disclosure',async()=>{
+  const service=await register(),grant=await connect(service),route=`/api/external-services/${service.id}/canonical`
+  const post=(target:express.Express,kind:string,body:object)=>request(target).post(`${route}/${kind}`)
+   .set('Authorization',`Bearer ${grant.token}`).send(body)
+  async function company(name:string,domain?:string) {
+   const created=await post(app,'command',{key:'create_company',command:{idempotencyKey:randomUUID(),input:{name,...(domain?{domain}:{})}}})
+   expect(created.status,JSON.stringify(created.body)).toBe(200)
+   return created.body.resources[0] as {id:string;version:string}
+  }
+  const first=await company('Fictional %_ catalog A'),second=await company('Fictional %_ catalog B','directory.example')
+  const excluded=await company('Fictional ZZ catalog')
+  const query={fields:['name','domain'],filters:[{field:'name',op:'contains',value:'fICTIONAL %_ CATALOG'}],
+   sort:[{field:'name',direction:'asc'}],aggregate:[],limit:1}
+  const search=(target=app,selection:typeof query & {cursor?:string}=query)=>post(target,'query',{key:'query',input:{type:'company',query:selection}})
+  const page=await search()
+  expect(page.status,JSON.stringify(page.body)).toBe(200)
+  expect(page.body.records).toHaveLength(1)
+  const point=await post(app,'query',{key:'get',input:{type:'company',id:first.id,fields:['name','domain']}})
+  expect(point.status).toBe(200)
+  expect(page.body.records[0]).toEqual(point.body)
+  expect(page.body.records[0].values).toEqual({name:'Fictional %_ catalog A',domain:null})
+  expect(page.body.nextCursor).toEqual(expect.any(String))
+
+  const all=[first,second,excluded].map(({id,version})=>({id,version})),ids=all.map(record=>record.id)
+  const {rows:observed}=await pool.query(`SELECT o.source_id AS id,o.source_version AS version FROM application_field_resources r
+   JOIN application_field_observations o ON o.workspace_id=r.workspace_id AND o.resource_id=r.id
+   WHERE r.workspace_id=$1 AND r.type_key='company' AND r.selection='query' AND r.fields=ARRAY['name'] AND o.source_id=ANY($2::uuid[])`,[workspaceId,ids])
+  expect(observed).toHaveLength(3)
+  expect(observed).toEqual(expect.arrayContaining(all))
+  expect((await pool.query(`SELECT 1 FROM application_query_domains WHERE workspace_id=$1 AND type_key='company'
+   AND domain->'requiredFields'='["name"]'::jsonb AND domain->'candidates' @> $2::jsonb`,[workspaceId,JSON.stringify(all)])).rowCount).toBeGreaterThan(0)
+  const next=await search(app,{...query,cursor:page.body.nextCursor})
+  expect(next.status).toBe(200)
+  expect(next.body.records).toHaveLength(1)
+  expect(next.body.records[0]).toMatchObject({ref:{id:second.id,version:second.version},values:{domain:'directory.example'}})
+  expect(next.body.nextCursor).toBeUndefined()
+  const empty=await search(app,{...query,filters:[{field:'name',op:'contains',value:'Fictional unmatched catalog'}]})
+  expect(empty.status).toBe(200)
+  expect(empty.body).toEqual({records:[]})
+
+  const native=createExternalServiceNativeApplicationModule(),ownerQuery=native.queries.query
+  let changed=false
+  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,query:{...ownerQuery,
+   async execute(context,raw) {
+    const result=await ownerQuery.execute(context,raw)
+    const update=await context.transaction.query("UPDATE entities SET display_name='Fictional still excluded' WHERE workspace_id=$1 AND id=$2",[workspaceId,excluded.id])
+    changed=update.rowCount===1
+    return result
+   },
+  }}}])
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const refused=await search(racing)
+  expect(changed,JSON.stringify(refused.body)).toBe(true)
+  expect(refused.status,JSON.stringify(refused.body)).toBe(403)
+  expect(refused.body).toMatchObject({error:'access_unavailable',effect:'none'})
+  expect(refused.body.records).toBeUndefined()
+  expect((await pool.query('SELECT display_name FROM entities WHERE id=$1',[excluded.id])).rows[0].display_name).toBe('Fictional ZZ catalog')
+
+  const hidden=randomUUID()
+  await pool.query(`INSERT INTO entities(id,workspace_id,kind,display_name,source,user_id,created_by_user_id)
+   VALUES($1,$2,'company','Fictional %_ catalog 0','user',$3,$3)`,[hidden,workspaceId,owner])
+  const fallback=await search()
+  expect(fallback.status,JSON.stringify(fallback.body)).toBe(200)
+  expect(fallback.body).toEqual(page.body)
+  expect((await pool.query(`SELECT 1 FROM application_field_resources WHERE workspace_id=$1 AND resource_id=$2 AND selection='query'`,[workspaceId,hidden])).rowCount).toBe(0)
+ })
+ it('preserves related company evidence for the complete contact query cohort',async()=>{
+  const service=await register(),grant=await connect(service),route=`/api/external-services/${service.id}/canonical`
+  const post=(target:express.Express,kind:string,body:object)=>request(target).post(`${route}/${kind}`)
+   .set('Authorization',`Bearer ${grant.token}`).send(body)
+  async function create(key:'create_company'|'create_contact',input:object) {
+   const response=await post(app,'command',{key,command:{idempotencyKey:randomUUID(),input}})
+   expect(response.status,JSON.stringify(response.body)).toBe(200)
+   return response.body.resources[0] as {id:string;version:string}
+  }
+  const company=await create('create_company',{name:'Fictional linked company'})
+  const otherCompany=await create('create_company',{name:'Fictional excluded parent'})
+  const selected=await create('create_contact',{name:'Fictional linked contact',companyId:company.id})
+  const excluded=await create('create_contact',{name:'Fictional linked second contact',companyId:otherCompany.id})
+  const unlinked=await create('create_contact',{name:'Fictional unlinked contact'})
+  const body={key:'query',input:{type:'person',query:{fields:['name','email','phone','companyId'],filters:[
+   {field:'companyId',op:'eq',value:company.id},{field:'name',op:'contains',value:'Fictional linked'},
+  ],sort:[{field:'name',direction:'asc'}],limit:10}}}
+  const result=await post(app,'query',body)
+  expect(result.status,JSON.stringify(result.body)).toBe(200)
+  expect(result.body.records).toHaveLength(1)
+  expect(result.body.records[0]).toMatchObject({ref:{id:selected.id,version:selected.version},values:{companyId:company.id,email:null,phone:null}})
+  const {rows:observed}=await pool.query(`SELECT r.resource_id AS contact,o.source_version AS version,child.resource_id AS parent
+   FROM application_field_resources r
+   JOIN application_field_observations o ON o.workspace_id=r.workspace_id AND o.resource_id=r.id
+   LEFT JOIN application_field_observation_sources s ON s.workspace_id=o.workspace_id AND s.resource_id=o.resource_id AND s.version=o.version
+   LEFT JOIN application_field_resources child ON child.workspace_id=s.workspace_id AND child.id=s.source_id
+    AND child.type_key='company' AND child.selection='identity' AND child.fields='{}'::text[]
+   WHERE r.workspace_id=$1 AND r.type_key='person' AND r.selection='query'
+    AND r.fields=ARRAY['companyId','name'] AND r.resource_id=ANY($2::uuid[])`,[workspaceId,[selected.id,excluded.id,unlinked.id]])
+  expect(observed).toHaveLength(3)
+  expect(observed).toEqual(expect.arrayContaining([
+   {contact:selected.id,version:selected.version,parent:company.id},
+   {contact:excluded.id,version:excluded.version,parent:otherCompany.id},
+   {contact:unlinked.id,version:unlinked.version,parent:null},
+  ]))
+
+  const native=createExternalServiceNativeApplicationModule(),ownerQuery=native.queries.query
+  let changed=false
+  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,query:{...ownerQuery,
+   async execute(context,raw) {
+    const records=await ownerQuery.execute(context,raw)
+    const update=await context.transaction.query("UPDATE entities SET display_name='Fictional changed excluded parent' WHERE workspace_id=$1 AND id=$2",[workspaceId,otherCompany.id])
+    changed=update.rowCount===1
+    return records
+   },
+  }}}])
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const refused=await post(racing,'query',body)
+  expect(changed,JSON.stringify(refused.body)).toBe(true)
+  expect(refused.status,JSON.stringify(refused.body)).toBe(403)
+  expect(refused.body.records).toBeUndefined()
+  await pool.query('UPDATE entities SET user_id=$2 WHERE id=$1',[otherCompany.id,owner])
+  const withheld=await post(app,'query',body)
+  expect(withheld.status,JSON.stringify(withheld.body)).toBe(403)
+  expect(withheld.body).toMatchObject({error:'access_unavailable',effect:'none'})
+  expect(withheld.body.records).toBeUndefined()
+ })
  it('discovers only currently authorized file projections through the canonical owner',async()=>{
   const file=await createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional visible agreement.pdf',title:'Fictional visible agreement',mime:'application/pdf',sizeBytes:23,storageUri:'fixture://visible-agreement',createdByUserId:owner,compartments:[],projectIds:[],sensitivity:'internal'})
+  const appendix=await createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional agreement appendix.pdf',title:'Fictional agreement appendix',mime:'application/pdf',sizeBytes:29,storageUri:'fixture://visible-appendix',createdByUserId:owner,compartments:[],projectIds:[],sensitivity:'internal'})
   const privateFile=await createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional private agreement.pdf',title:'Fictional private agreement',mime:'application/pdf',sizeBytes:44,storageUri:'fixture://private-agreement',createdByUserId:owner,userId:owner,compartments:[],projectIds:[],sensitivity:'internal'})
   const service=await register(),c=await connect(service)
   const result=await request(app).post(`/api/external-services/${service.id}/canonical/query`).set('Authorization',`Bearer ${c.token}`).send({key:'file_candidates',input:{query:'agreement',limit:25}})
   expect(result.status,JSON.stringify(result.body)).toBe(200)
   expect(result.body.records.map((record:{ref:{id:string}})=>record.ref.id)).toContain(file.id)
+  expect(result.body.records.map((record:{ref:{id:string}})=>record.ref.id)).toContain(appendix.id)
   expect(result.body.records.map((record:{ref:{id:string}})=>record.ref.id)).not.toContain(privateFile.id)
   const projection=result.body.records.find((record:{ref:{id:string}})=>record.ref.id===file.id)
   expect(projection.values).toMatchObject({name:'Fictional visible agreement.pdf',mimeType:'application/pdf',sizeBytes:23})
   expect(JSON.stringify(result.body)).not.toContain('fixture://')
+  const point=await request(app).post(`/api/external-services/${service.id}/canonical/query`).set('Authorization',`Bearer ${c.token}`)
+   .send({key:'get',input:{type:'file',id:file.id,fields:['name','mimeType','sizeBytes']}})
+  expect(point.status).toBe(200)
+  expect(projection).toEqual(point.body)
+  const mcp=await request(app).post(`/api/external-services/${service.id}/canonical/mcp`).set('Authorization',`Bearer ${c.token}`)
+   .set('Accept','application/json, text/event-stream').send({jsonrpc:'2.0',id:1,method:'tools/call',
+    params:{name:'canonicalQuery',arguments:{key:'file_candidates',input:{query:'agreement',limit:25}}}})
+  expect(mcp.status).toBe(200)
+  const data=mcp.text.split('\n').find(line=>line.startsWith('data: '))
+  const response=data?JSON.parse(data.slice(6)):mcp.body
+  expect(JSON.parse(response.result.content[0].text)).toEqual(result.body)
+ })
+ it('withholds the entire candidate cohort if a selected file is withdrawn between owner reads',async()=>{
+  const name='Fictional batch-withdrawal evidence'
+  const file=(index:number)=>createWorkspaceFile(member,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',
+   name:`${name} ${index}.pdf`,title:name,mime:'application/pdf',sizeBytes:index,storageUri:`fixture://batch-${index}`,
+   createdByUserId:member,compartments:[],projectIds:[],sensitivity:'internal'})
+  const withdrawn=await file(1),remaining=await file(2)
+  const service=await register(),c=await connect(service,'read')
+  const native=createExternalServiceNativeApplicationModule(),batch=native.queries[externalCandidateRecordsQuery]
+  let removed=false
+  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,
+   [externalCandidateRecordsQuery]:{...batch,async execute(context,raw) {
+    const value=await batch.execute(context,raw)
+    const update=await context.transaction.query('UPDATE workspace_files SET valid_to=now() WHERE workspace_id=$1 AND id=$2',[workspaceId,withdrawn.id])
+    removed=update.rowCount===1
+    return value
+   }},
+  }}])
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const query={key:'file_candidates',input:{query:name,limit:25}}
+  const call=(target:express.Express)=>request(target).post(`/api/external-services/${service.id}/canonical/query`)
+   .set('Authorization',`Bearer ${c.token}`).send(query)
+  const denied=await call(racing)
+  expect(removed,JSON.stringify(denied.body)).toBe(true)
+  expect(denied.status,JSON.stringify(denied.body)).toBe(403)
+  expect(denied.body.records).toBeUndefined()
+  const current=await call(app)
+  expect(current.status).toBe(200)
+  expect(current.body.records.map((record:{ref:{id:string}})=>record.ref.id).sort()).toEqual([withdrawn.id,remaining.id].sort())
+ })
+ it('rechecks the roster fallback label before disclosing an unchanged canonical member',async()=>{
+  const email=`fictional-candidate-${owner}@example.test`
+  const [prior]= (await pool.query<{name:string|null;email:string|null}>('SELECT name,email FROM users WHERE id=$1',[owner])).rows
+  await pool.query("UPDATE users SET name=' ',email=$2 WHERE id=$1",[owner,email])
+  try {
+   const service=await register(),c=await connect(service,'read'),url=`/api/external-services/${service.id}/canonical/query`
+   const post=(target:express.Express,key:string,input:object)=>request(target).post(url).set('Authorization',`Bearer ${c.token}`).send({key,input})
+   const point=await post(app,'get',{type:'workspace_member',id:owner,fields:['id']})
+   expect(point.status).toBe(200)
+   const input={limit:2}
+   const original=await post(app,'member_candidates',input)
+   expect(original.status).toBe(200)
+   const selectOwner=(result:typeof original)=>result.body.members.find((item:{record:{ref:{id:string}}})=>item.record.ref.id===owner)
+   expect(original.body.members).toHaveLength(2)
+   expect(selectOwner(original)).toEqual({record:point.body,displayName:email})
+   const native=new ApplicationPlatformService([createExternalServiceNativeApplicationModule()])
+   let reads=0
+   const dispatcher={command:native.command.bind(native),reconcile:native.reconcile.bind(native),
+    async query(...args:Parameters<typeof native.query>){
+     const value=await native.query(...args)
+     if(++reads===1)await pool.query("UPDATE users SET email=NULL WHERE id=$1",[owner])
+     return value
+    }}
+   const racing=express()
+   racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+   const denied=await post(racing,'member_candidates',input)
+   expect(denied.status,JSON.stringify(denied.body)).toBe(403)
+   expect(reads).toBe(2)
+   expect(denied.body.members).toBeUndefined()
+   const current=await post(app,'member_candidates',input)
+   expect(current.status).toBe(200)
+   expect(current.body.members).toHaveLength(2)
+   expect(selectOwner(current)).toEqual({record:point.body,displayName:owner})
+  } finally {
+   await pool.query('UPDATE users SET name=$2,email=$3 WHERE id=$1',[owner,prior.name,prior.email])
+  }
+ })
+ it('advertises exact file batches only to authenticated callers and enforces point-read parity',async()=>{
+  const file=(name:string,userId?:string)=>createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',
+   name,mime:'application/pdf',sizeBytes:23,storageUri:`fixture://${randomUUID()}`,createdByUserId:owner,userId,
+   compartments:[],projectIds:[],sensitivity:'internal'})
+  const first=await file('Fictional contract.pdf'),second=await file('Fictional appendix.pdf'),privateFile=await file('Fictional private.pdf',owner)
+  const service=await register(),c=await connect(service,'read'),base=`/api/external-services/${service.id}`
+  const post=(key:string,input:object)=>request(app).post(`${base}/canonical/query`).set('Authorization',`Bearer ${c.token}`).send({key,input})
+  const context=await request(app).get(`${base}/context`).set('Authorization',`Bearer ${c.token}`)
+  expect(context.status).toBe(200)
+  expect(context.headers['x-brian-canonical-capabilities']).toBe('get_files')
+  expect(context.body).not.toHaveProperty('capabilities')
+  const anonymous=await request(app).get(`${base}/context`)
+  expect(anonymous.status).toBe(401)
+  expect(anonymous.headers['x-brian-canonical-capabilities']).toBeUndefined()
+
+  const ids=[second.id,first.id,second.id]
+  const exact=[]
+  for(const id of ids.slice(0,2)) {
+   const point=await post('get',{type:'file',id})
+   expect(point.status,JSON.stringify(point.body)).toBe(200)
+   exact.push(point.body)
+  }
+  const batch=await post('get_files',{ids})
+  expect(batch.status,JSON.stringify(batch.body)).toBe(200)
+  expect(batch.body).toEqual({records:[...exact,exact[0]]})
+  for(const deniedId of [privateFile.id,randomUUID()]) {
+   const point=await post('get',{type:'file',id:deniedId})
+   expect(point.status).toBe(403)
+   expect(point.body).toMatchObject({error:'access_unavailable',effect:'none'})
+   expect(point.body.values).toBeUndefined()
+   const denied=await post('get_files',{ids:[first.id,deniedId]})
+   expect(denied.status).toBe(403)
+   expect(denied.body).toMatchObject({error:'access_unavailable',effect:'none'})
+   expect(denied.body.records).toBeUndefined()
+  }
+  expect((await post('get_files',{ids:Array(101).fill(first.id)})).status).toBe(400)
+  expect(await deleteWorkspaceFile(owner,workspaceId,first.id)).toBe(true)
+  expect((await post('get_files',{ids})).status).toBe(403)
+  expect((await post('get_files',{ids:[second.id]})).body).toEqual({records:[exact[0]]})
+ })
+ it('keeps canonical file evidence for shared leaves and files with source ancestry',async()=>{
+  const file=(name:string)=>createWorkspaceFile(member,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',
+   name:`${name}.pdf`,mime:'application/pdf',sizeBytes:23,storageUri:`fixture://candidate-proof-${name}`,
+   createdByUserId:member,compartments:[],projectIds:[],sensitivity:'internal'})
+  const shared=await file('shared'),another=await file('another'),prior=await file('prior'),successor=await file('successor')
+  await pool.query('UPDATE workspace_files SET valid_to=now(),superseded_by=$2 WHERE workspace_id=$3 AND id=$1',[prior.id,successor.id,workspaceId])
+  const native=createExternalServiceNativeApplicationModule(),batch=native.queries.get_files
+  const compare=new ApplicationPlatformService([{...native,queries:{...native.queries,get_files:{...batch,
+   async execute(context,raw) {
+    const result=await batch.execute(context,raw) as {records:Array<{ref:{id:string}}>}
+    const ids=result.records.map(record=>record.ref.id)
+    const point=await context.transaction.query<{value:{sources:unknown[]}}>(
+     `SELECT read_native_application_record($1,'file',point.id,NULL) AS value
+      FROM unnest($2::uuid[]) WITH ORDINALITY point(id,ord) ORDER BY point.ord`,[workspaceId,ids])
+    expect(result.records.map(record=>boundScopeSources(record))).toEqual(point.rows.map(row=>row.value.sources))
+    return result
+   },
+  }}}])
+  const appWithProof=express()
+  appWithProof.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:compare}))
+  const service=await register(),grant=await connect(service,'read'),url=`/api/external-services/${service.id}/canonical/query`
+  for(const ids of [[shared.id,another.id,shared.id],[successor.id,shared.id,successor.id]]) {
+   const exact=await request(appWithProof).post(url).set('Authorization',`Bearer ${grant.token}`).send({key:'get_files',input:{ids}})
+   expect(exact.status,JSON.stringify(exact.body)).toBe(200)
+   expect(exact.body.records.map((record:{ref:{id:string}})=>record.ref.id)).toEqual(ids)
+  }
+ })
+ it.each(['get','get_files'])('withholds an authorized file projection from %s when the credential is revoked before disclosure',async key=>{
+  const file=await createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional scope change.pdf',
+   mime:'application/pdf',sizeBytes:23,storageUri:'fixture://scope-change',createdByUserId:owner,compartments:[],projectIds:[],sensitivity:'internal'})
+  const service=await register(),c=await connect(service,'read')
+  const native=new ApplicationPlatformService([createExternalServiceNativeApplicationModule()])
+  let revoked=false
+  const dispatcher={
+   command:native.command.bind(native),reconcile:native.reconcile.bind(native),
+   async query(...args:Parameters<typeof native.query>){
+    const result=await native.query(...args)
+    const response=await request(app).post(`${c.base}/revoke`).type('form').send({token:c.token})
+    revoked=response.status===200
+    return result
+   },
+  }
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const response=await request(racing).post(`/api/external-services/${service.id}/canonical/query`)
+   .set('Authorization',`Bearer ${c.token}`).send({key,input:key==='get'?{type:'file',id:file.id}:{ids:[file.id]}})
+  expect(revoked,JSON.stringify(response.body)).toBe(true)
+  expect(response.status,JSON.stringify(response.body)).toBe(403)
+  expect(response.body).toMatchObject({error:'grant_revoked',effect:'none'})
+  expect(response.body.records).toBeUndefined()
+  expect(response.body.values).toBeUndefined()
+ })
+ it('withholds a point projection when its source is withdrawn after capture',async()=>{
+  const file=await createWorkspaceFile(member,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional withdrawn agreement.pdf',
+   mime:'application/pdf',sizeBytes:23,storageUri:'fixture://withdrawn-agreement',createdByUserId:member,compartments:[],projectIds:[],sensitivity:'internal'})
+  const service=await register(),c=await connect(service,'read')
+  const native=createExternalServiceNativeApplicationModule(),get=native.queries.get
+  let withdrawn=false
+  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,get:{...get,
+   async execute(context, raw) {
+    const projection=await get.execute(context,raw)
+    const update=await context.transaction.query('UPDATE workspace_files SET valid_to=now() WHERE workspace_id=$1 AND id=$2',[workspaceId,file.id])
+    withdrawn=update.rowCount===1
+    return projection
+   },
+  }}}])
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const response=await request(racing).post(`/api/external-services/${service.id}/canonical/query`)
+   .set('Authorization',`Bearer ${c.token}`).send({key:'get',input:{type:'file',id:file.id}})
+  expect(withdrawn).toBe(true)
+  expect(response.status,JSON.stringify(response.body)).toBe(403)
+  expect(response.body).toMatchObject({error:'access_unavailable',effect:'none'})
+  expect(response.body.values).toBeUndefined()
+ })
+ it('preserves exact company batch order, omissions and authority through disclosure',async()=>{
+  const service=await register(),grant=await connect(service),route=`/api/external-services/${service.id}/canonical`
+  const post=(target:express.Express,kind:string,body:object)=>request(target).post(`${route}/${kind}`)
+   .set('Authorization',`Bearer ${grant.token}`).send(body)
+  async function company(name:string,domain?:string) {
+   const response=await post(app,'command',{key:'create_company',command:{idempotencyKey:randomUUID(),input:{name,...(domain?{domain}:{})}}})
+   expect(response.status,JSON.stringify(response.body)).toBe(200)
+   return response.body.resources[0].id as string
+  }
+  const first=await company('Fictional explicit company','exact.example'),second=await company('Fictional company without domain')
+  const ids=[second,first,second],batch=(target=app,requested=ids)=>post(target,'query',{key:'get_companies',input:{ids:requested}})
+  const result=await batch()
+  expect(result.status,JSON.stringify(result.body)).toBe(200)
+  const point=async(id:string)=>{
+   const response=await post(app,'query',{key:'get',input:{type:'company',id,fields:['name','domain']}})
+   expect(response.status).toBe(200)
+   return response.body
+  }
+  const firstPoint=await point(first),secondPoint=await point(second)
+  expect(result.body).toEqual({records:[secondPoint,firstPoint,secondPoint]})
+  expect(secondPoint.values.domain).toBeNull()
+  const unavailable=await batch(app,[first,randomUUID()])
+  expect(unavailable.status).toBe(403)
+  expect(unavailable.body.records).toBeUndefined()
+
+  const native=createExternalServiceNativeApplicationModule(),reader=native.queries.get_companies
+  let changed=false
+  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,get_companies:{...reader,
+   async execute(context,raw) {
+    const records=await reader.execute(context,raw)
+    const update=await context.transaction.query("UPDATE entities SET display_name='Fictional renamed exact company' WHERE workspace_id=$1 AND id=$2",[workspaceId,first])
+    changed=update.rowCount===1
+    return records
+   },
+  }}}])
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const refused=await batch(racing,[first,second])
+  expect(changed,JSON.stringify(refused.body)).toBe(true)
+  expect(refused.status,JSON.stringify(refused.body)).toBe(403)
+  expect(refused.body.records).toBeUndefined()
+  expect(await point(first)).toEqual(firstPoint)
+ })
+ it.each(['workspace','actor','membership'])('requires the exact Company batch SQL caller to have a current %s binding',async mismatch=>{
+  const client=await getAppPool().connect()
+  const actor=mismatch==='membership'?outsider:member
+  try {
+   await client.query('BEGIN')
+   await client.query(`SELECT set_config('app.current_user_id',$1,true),
+    set_config('app.agent_actor_id',$2,true),set_config('app.agent_workspace_id',$3,true)`,
+   [actor,mismatch==='actor'?outsider:actor,mismatch==='workspace'?randomUUID():workspaceId])
+   await expect(client.query(`SELECT * FROM read_external_native_company_records($1,'company',$2,ARRAY['domain','name'])`,
+    [workspaceId,[randomUUID()]])).rejects.toMatchObject({code:'42501',message:'access_unavailable'})
+  } finally {
+   await client.query('ROLLBACK')
+   client.release()
+  }
+ })
+ it('applies the current assistant default Project admission to canonical company reads',async()=>{
+  const service=await register(),c=await connect(service),base=`/api/external-services/${service.id}/canonical`
+  const post=(kind:string,body:object)=>request(app).post(`${base}/${kind}`).set('Authorization',`Bearer ${c.token}`).send(body)
+  const created=await post('command',{key:'create_company',command:{idempotencyKey:randomUUID(),input:{name:'Fictional project binding check'}}})
+  expect(created.status,JSON.stringify(created.body)).toBe(200)
+  const query={key:'get_companies',input:{ids:[created.body.resources[0].id]}}
+  expect((await post('query',query)).status).toBe(200)
+  await pool.query('UPDATE assistants SET default_project_id=$2 WHERE id=$1',[assistant,project])
+  try {
+   const denied=await post('query',query)
+   expect(denied.status).toBe(403)
+   expect(denied.body).toMatchObject({effect:'none'})
+  }finally{
+   await pool.query('UPDATE assistants SET default_project_id=NULL WHERE id=$1',[assistant])
+  }
+  expect((await post('query',query)).status).toBe(200)
  })
  it('retains read-only consent at canonical writes and enforces access-token expiry',async()=>{
   const service=await register(),c=await connect(service,'read')

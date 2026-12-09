@@ -30,7 +30,6 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Switch } from "@/components/ui/switch";
 import { useT, format } from "@/lib/i18n/client";
-import { useWorkspaceContext } from "@/lib/workspace-context";
 import { docPublicUrl } from "@/lib/doc-public-url";
 import { bestInternalShareLink } from "@/lib/api/internal-links";
 import { InternalLinkControl } from "@/components/internal-link-control";
@@ -56,6 +55,7 @@ import {
   type ShareMember,
   type SiteDomainRow,
   type SiteState,
+  type ViewMetadata,
   type WorkspaceGroup,
 } from "@/lib/api/views";
 
@@ -82,13 +82,27 @@ function RoleMenu({
   onRemove,
   t,
   includeFull = true,
+  savedOnly = false,
 }: {
   role: GrantRole;
-  onChange: (r: GrantRole) => void;
+  onChange?: (r: GrantRole) => void;
   onRemove?: () => void;
   t: ShareT;
   includeFull?: boolean;
+  savedOnly?: boolean;
 }) {
+  if (!onChange) {
+    return (
+      <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+        {savedOnly ? t.savedRole : roleLabel(role, t)}
+        {onRemove ? (
+          <button type="button" onClick={onRemove} className="min-h-11 rounded-md px-1.5 hover:bg-muted md:min-h-8">
+            {t.remove}
+          </button>
+        ) : null}
+      </span>
+    );
+  }
   const opts: GrantRole[] = includeFull ? ["full", "edit", "comment", "view"] : ["edit", "comment", "view"];
   return (
     <DropdownMenu>
@@ -388,16 +402,14 @@ function SlugRow({
 }
 
 export function ShareDialog({
-  pageId,
-  workspaceId,
+  page,
   currentUser,
-  canManageLinkAlias,
+  canManageShare,
   onPublishChanged,
 }: {
-  pageId: string;
-  workspaceId: string;
+  page: Pick<ViewMetadata, "id" | "workspaceId" | "teamspaceId" | "sharedProjectId">;
   currentUser: { id: string; name: string; avatarUrl?: string | null };
-  canManageLinkAlias: boolean;
+  canManageShare: boolean;
   /** Raised after a successful publish/unpublish so the page header can
    *  re-resolve its Published badge (the resolved state is cascade-aware,
    *  so the header re-fetches rather than trusting the direct flag). */
@@ -405,7 +417,9 @@ export function ShareDialog({
 }) {
   const dict = useT();
   const t = dict.docPage.share;
-  const workspace = useWorkspaceContext();
+  const { id: pageId, workspaceId, teamspaceId, sharedProjectId } = page;
+  const isPrivate = teamspaceId === null && !sharedProjectId;
+  const canEditRoles = canManageShare && !isPrivate;
 
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<Tab>("share");
@@ -697,65 +711,72 @@ export function ShareDialog({
 
         {tab === "share" ? (
           <div className="p-3">
-            {/* Invite row */}
-            <div className="flex items-center gap-2">
-              <input
-                value={inviteQuery}
-                onChange={(e) => setInviteQuery(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") {
-                    e.preventDefault();
-                    void handleInvite();
-                  }
-                }}
-                placeholder={t.invitePlaceholder}
-                className="min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-1.5 text-[16px] outline-none md:text-sm"
-              />
-              <button
-                type="button"
-                onClick={() => void handleInvite()}
-                disabled={!inviteQuery.trim()}
-                className="shrink-0 rounded-md bg-action px-3 py-1.5 text-sm font-medium text-action-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
-              >
-                {t.invite}
-              </button>
-            </div>
+            {isPrivate ? (
+              <p className="px-1 text-sm text-muted-foreground">{t.privatePageAccess}</p>
+            ) : canEditRoles ? (
+              <>
+                <p className="mb-2 px-1 text-sm text-muted-foreground">{t.rolesApplyToPageAudience}</p>
+                {/* Invite row */}
+                <div className="flex items-center gap-2">
+                  <input
+                    value={inviteQuery}
+                    onChange={(e) => setInviteQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleInvite();
+                      }
+                    }}
+                    placeholder={t.invitePlaceholder}
+                    className="min-w-0 flex-1 rounded-md border border-border bg-background px-3 py-1.5 text-[16px] outline-none md:text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleInvite()}
+                    disabled={!inviteQuery.trim()}
+                    className="shrink-0 rounded-md bg-action px-3 py-1.5 text-sm font-medium text-action-foreground transition-opacity hover:opacity-90 disabled:opacity-50"
+                  >
+                    {t.setRole}
+                  </button>
+                </div>
 
-            {/* Typeahead suggestions */}
-            {inviteQuery.trim() && (suggestions.members.length > 0 || suggestions.groups.length > 0) ? (
-              <ul className="mt-2 overflow-hidden rounded-md border border-border">
-                {suggestions.members.map((m) => (
-                  <li key={`m-${m.userId}`}>
-                    <button
-                      type="button"
-                      onClick={() => void grantUser(m.userId)}
-                      className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm hover:bg-muted"
-                    >
-                      <Avatar name={m.name ?? m.email ?? "?"} url={m.avatarUrl} />
-                      <span className="min-w-0 flex-1 truncate">{m.name ?? m.email ?? m.userId}</span>
-                    </button>
-                  </li>
-                ))}
-                {suggestions.groups.map((g) => (
-                  <li key={`g-${g.id}`}>
-                    <button
-                      type="button"
-                      onClick={() => void grantGroup(g.id)}
-                      className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm hover:bg-muted"
-                    >
-                      <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                        <Users className="size-3.5" aria-hidden />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate">
-                        {g.name}
-                        <span className="ml-1 text-xs text-muted-foreground">
-                          {format(t.groupSubtitle, { count: g.memberCount })}
-                        </span>
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+                {/* Typeahead suggestions */}
+                {inviteQuery.trim() && (suggestions.members.length > 0 || suggestions.groups.length > 0) ? (
+                  <ul className="mt-2 overflow-hidden rounded-md border border-border">
+                    {suggestions.members.map((m) => (
+                      <li key={`m-${m.userId}`}>
+                        <button
+                          type="button"
+                          onClick={() => void grantUser(m.userId)}
+                          className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm hover:bg-muted"
+                        >
+                          <Avatar name={m.name ?? m.email ?? "?"} url={m.avatarUrl} />
+                          <span className="min-w-0 flex-1 truncate">{m.name ?? m.email ?? m.userId}</span>
+                        </button>
+                      </li>
+                    ))}
+                    {suggestions.groups.map((g) => (
+                      <li key={`g-${g.id}`}>
+                        <button
+                          type="button"
+                          onClick={() => void grantGroup(g.id)}
+                          className="flex w-full items-center gap-2 px-2 py-1.5 text-left text-sm hover:bg-muted"
+                        >
+                          <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                            <Users className="size-3.5" aria-hidden />
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">
+                            {g.name}
+                            <span className="ml-1 text-xs text-muted-foreground">
+                              {format(t.groupSubtitle, { count: g.memberCount })}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </>
             ) : null}
 
             {/* Grantee list */}
@@ -776,8 +797,9 @@ export function ShareDialog({
                   <span className="min-w-0 flex-1 truncate text-sm">{g.principalLabel ?? t.memberUnavailable}</span>
                   <RoleMenu
                     role={g.role as GrantRole}
-                    onChange={(r) => void guard(() => updateGrantRole(pageId, g.id, r))()}
-                    onRemove={() => void guard(() => revokeGrant(pageId, g.id))()}
+                    savedOnly={isPrivate}
+                    onChange={canEditRoles ? (r) => void guard(() => updateGrantRole(pageId, g.id, r))() : undefined}
+                    onRemove={canManageShare ? () => void guard(() => revokeGrant(pageId, g.id))() : undefined}
                     t={t}
                   />
                 </li>
@@ -799,8 +821,9 @@ export function ShareDialog({
                     </span>
                     <RoleMenu
                       role={g.role as GrantRole}
-                      onChange={(r) => void guard(() => updateGrantRole(pageId, g.id, r))()}
-                      onRemove={() => void guard(() => revokeGrant(pageId, g.id))()}
+                      savedOnly={isPrivate}
+                      onChange={canEditRoles ? (r) => void guard(() => updateGrantRole(pageId, g.id, r))() : undefined}
+                      onRemove={canManageShare ? () => void guard(() => revokeGrant(pageId, g.id))() : undefined}
                       t={t}
                     />
                   </li>
@@ -809,25 +832,28 @@ export function ShareDialog({
             </ul>
 
             {/* General access */}
-            <div className="mt-3 border-t border-border pt-3">
+            {!isPrivate || workspaceGrant ? <div className="mt-3 border-t border-border pt-3">
               <div className="px-1 text-xs font-medium text-muted-foreground">{t.generalAccess}</div>
               <div className="mt-1 flex items-center gap-2 rounded-md px-1 py-1.5">
                 <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
                   <Users className="size-3.5" aria-hidden />
                 </span>
                 <span className="min-w-0 flex-1 truncate text-sm">
-                  {format(t.everyoneAt, { workspace: workspace.name })}
+                  {isPrivate ? t.workspaceDefault : t.pageAudience}
                 </span>
                 <RoleMenu
                   role={(workspaceGrant?.role as GrantRole) ?? "edit"}
-                  onChange={(r) => void setWorkspaceDefault(r)}
+                  savedOnly={isPrivate}
+                  onChange={canEditRoles ? (r) => void setWorkspaceDefault(r) : undefined}
                   onRemove={
-                    workspaceGrant ? () => void guard(() => revokeGrant(pageId, workspaceGrant.id))() : undefined
+                    canManageShare && workspaceGrant
+                      ? () => void guard(() => revokeGrant(pageId, workspaceGrant.id))()
+                      : undefined
                   }
                   t={t}
                 />
               </div>
-            </div>
+            </div> : null}
 
             {error ? <p role="alert" className="mt-2 break-all text-xs text-destructive">{error}</p> : null}
 
@@ -835,7 +861,7 @@ export function ShareDialog({
               <InternalLinkControl
                 workspaceId={workspaceId}
                 pageId={pageId}
-                canManage={canManageLinkAlias}
+                canManage={canManageShare}
               />
             </div>
 

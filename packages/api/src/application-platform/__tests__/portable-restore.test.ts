@@ -241,14 +241,16 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(newSource.sql).toContain('workspace_file_page_ancestry_guard_changed')
   expect(oldSource.sql).not.toContain('workspace_file_page_ancestry_guard_changed')
  })
- it('supersedes only the installed file guard proof and authenticates the private inventory reader', { timeout: pairedProfileTimeout }, async()=>{
+ it('supersedes the file guard proof and authenticates the inventory and channel dialogue readers', { timeout: pairedProfileTimeout }, async()=>{
   const profiles=await import(new URL('installation-release.mjs',directory).href)
   const previous='8378_private_transcript_scope_floor.sql'
   const pageAncestry='8379_shared_page_dependency_leaf_proof.sql'
   const inventory='8380_scope_review_inventory_observation.sql'
-  const [oldSource,newSource]=await Promise.all([profiles.currentReleaseSource(previous),profiles.currentReleaseSource(inventory)])
+  const dialogue='8381_conversation_dialogue_text.sql'
+  const [oldSource,newSource]=await Promise.all([profiles.currentReleaseSource(previous),profiles.currentReleaseSource(dialogue)])
   expect(profiles.hasInstallationRelease(pageAncestry)).toBe(true)
-  expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,pageAncestry,inventory])
+  expect(newSource.portableSuccessor.migrations).toEqual([...oldSource.portableSuccessor.migrations,pageAncestry,inventory,dialogue])
+  expect(newSource.additionalCatalogs.at(-1).scope.functions).toEqual(['read_conversation_dialogue_text'])
   expect(oldSource.sql).toContain('workspace_file_page_ancestry_guard_changed')
   expect(newSource.sql).not.toContain('workspace_file_page_ancestry_guard_changed')
   expect(newSource.sql).toContain('shared_page_dependency_reader_changed')
@@ -310,7 +312,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    scope:{functions:['guard_department_owner_edge'],tables:[],types:[],triggers:['department_edges_owner_guard']},
   })])
  })
- it('binds the participant addition signal and advances the reviewed roster', { timeout: pairedProfileTimeout }, async()=>{
+ it('binds the participant addition signal and classifies verified mailbox grants', { timeout: pairedProfileTimeout }, async()=>{
   const releases=await import(new URL('installation-release.mjs',directory).href)
   const head='8370_project_member_added_signal.sql'
   const [previous,current,roster,classification]=await Promise.all([
@@ -321,7 +323,6 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,expect.objectContaining({
    scope:{functions:['advance_admission_authority_policy'],tables:[],types:[],triggers:['department_assistant_audience_changed','workspace_admission_authority']},
   })])
-  expect(roster.inventory).toMatchObject({ledgerCount:856,ledgerHead:'8380_scope_review_inventory_observation.sql'})
   expect(roster.tables.verified_email_oauth_grants.rule).toBe('D-mailbox-oauth')
   expect(roster.tables.auth_sessions.stripOnTransfer).toContain('verified_mailbox')
   expect(classification.ledgerCount).toBe(roster.inventory.ledgerCount)

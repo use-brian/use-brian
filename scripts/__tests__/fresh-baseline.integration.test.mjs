@@ -114,11 +114,20 @@ test('[COMP:api/migration-order] fresh OSS baseline and full replay converge at 
         assert.equal((await owner.query('SELECT id FROM department_edges WHERE workspace_id=$1', [workspaceId])).rowCount, 0)
         assert.equal((await runMigrations({ databaseUrl: fixture.adminUrl })).appliedCount, 0)
         if (!replay) {
-          // A catalog change in the installed database must still fail release verification.
-          const cost = await owner.query("SELECT procost FROM pg_proc WHERE oid='public.crm_summary_provision_receipt_key()'::regprocedure")
-          await owner.query('ALTER FUNCTION public.crm_summary_provision_receipt_key() COST 12345')
-          await assert.rejects(authenticateConversationInstallation(owner), /crm_installation_catalog_changed/)
-          await owner.query('ALTER FUNCTION public.crm_summary_provision_receipt_key() COST ' + Number(cost.rows[0].procost))
+          // The release still rejects changes to its existing and new routines.
+          for (const [signature, expected] of [
+            ['public.crm_summary_provision_receipt_key()', /crm_installation_catalog_changed/],
+            ['public.application_native_crm_query_kernel_current()', /native_crm_query_kernel_catalog_changed/],
+            ['public.read_external_native_company_records(uuid,text,uuid[],text[])', /installation_additional_catalog_changed/],
+          ]) {
+            const { rows: [{ procost }] } = await owner.query('SELECT procost FROM pg_proc WHERE oid=$1::regprocedure', [signature])
+            await owner.query(`ALTER FUNCTION ${signature} COST 12345`)
+            try {
+              await assert.rejects(authenticateConversationInstallation(owner), expected)
+            } finally {
+              await owner.query(`ALTER FUNCTION ${signature} COST ${Number(procost)}`)
+            }
+          }
         }
         assert.equal((await runMigrations({ databaseUrl: fixture.adminUrl, migrationDirs: [forwardDir] })).appliedCount, 1)
         assert.equal((await owner.query('SELECT id FROM public.users WHERE id=$1',[id])).rows[0].id, id)

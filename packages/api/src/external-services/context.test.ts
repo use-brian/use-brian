@@ -14,7 +14,7 @@ vi.mock('../db/api-key-store.js', async importOriginal => {
   return { ...original, verifySecret: vi.fn(original.verifySecret) }
 })
 vi.mock('../context-scope/department-resolver.js', () => ({
-  loadDepartmentSnapshot: async () => ({}),
+  decodeDepartmentSnapshot: () => ({}),
   resolveDepartmentReadGrant: vi.fn(),
 }))
 
@@ -41,9 +41,8 @@ describe('[COMP:api/external-services] request-local bearer proof', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     getGrant.mockReset().mockResolvedValue(grant())
-    query.mockReset().mockImplementation(async (sql: string) => ({ rows: sql.includes('FROM workspace_members m JOIN workspaces')
-      ? [{ role: 'member', departmentV2: true, shared: true, name: null }]
-      : sql.includes('effective_member_read_compartments') ? [{ compartments: [], mutationCompartments: [], projectIds: [] }] : [] }))
+    query.mockReset().mockResolvedValue({ rows: [{role: 'member', shared: true, name: null, snapshot: {},
+      departments: [], projects: [], compartments: [], mutationCompartments: [], legacyProjectIds: null}] })
     vi.mocked(resolveDepartmentReadGrant).mockImplementation(() => ({ workspaceId, userId, assistantId: null,
       base: 'internal', departments: {}, contextDepartment: null, binding: null, cap: null }))
   })
@@ -61,6 +60,7 @@ describe('[COMP:api/external-services] request-local bearer proof', () => {
     expect(reduced?.revision).not.toBe(original?.revision)
     expect(verifySecret).toHaveBeenCalledTimes(1)
     expect(getGrant).toHaveBeenCalledTimes(6)
+    expect(query).toHaveBeenCalledTimes(3)
     expect(resolveDepartmentReadGrant).toHaveBeenCalledTimes(3)
 
     const anotherRequest = createExternalServiceRequestAuthenticator(token(originalSecret), serviceId)
@@ -80,6 +80,27 @@ describe('[COMP:api/external-services] request-local bearer proof', () => {
     expect(verifySecret).toHaveBeenNthCalledWith(2, originalSecret, rehashedOriginal)
     expect(verifySecret).toHaveBeenNthCalledWith(3, originalSecret, rotatedHash)
     expect(resolveDepartmentReadGrant).toHaveBeenCalledTimes(2)
+  })
+
+  it('checks the pinned credential separately before reacquiring the current principal', async () => {
+    const authenticate = createExternalServiceRequestAuthenticator(token(originalSecret), serviceId)
+    const context = (await authenticate())!
+    expect(await authenticate.credentialCurrent(context)).toBe(true)
+    expect(getGrant).toHaveBeenCalledTimes(3)
+    expect(query).toHaveBeenCalledTimes(1)
+    getGrant.mockResolvedValueOnce({...grant(), scope: 'read'})
+    expect(await authenticate.credentialCurrent(context)).toBe(false)
+    getGrant.mockResolvedValueOnce(grant(rotatedHash))
+    expect(await authenticate.credentialCurrent(context)).toBe(false)
+    query.mockResolvedValueOnce({rows: []})
+    expect(await authenticate()).toBeNull()
+  })
+
+  it('refuses malformed bearer tokens and service IDs before reading the grant', async () => {
+    expect(await createExternalServiceRequestAuthenticator(token(originalSecret), 'invalid')()).toBeNull()
+    expect(await createExternalServiceRequestAuthenticator(token('invalid'), serviceId)()).toBeNull()
+    expect(getGrant).not.toHaveBeenCalled()
+    expect(query).not.toHaveBeenCalled()
   })
 
   it('refuses late expiry, revocation, deleted binding and membership loss', async () => {
