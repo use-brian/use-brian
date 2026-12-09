@@ -100,10 +100,29 @@ export async function readCanonicalNativeRecord(context:CanonicalGenericReadCont
 /** Resolve these exact IDs in input order under one statement snapshot and the ordinary record/field policy. */
 export async function readCanonicalNativeRecords(context: CanonicalGenericReadContext,
   definition: ApplicationResourceDefinition, ids: readonly string[], fields?: readonly string[]): Promise<ApplicationRecordProjection[]> {
-  if(definition.origin.kind !== 'native' || definition.origin.moduleKey !== 'native' || ids.length > 101) unavailable()
-  const response = await runCanonicalReadLease(context, () => context.transaction.query<{value: unknown}>(
+  return readOrderedNativeRecords(context, definition, ids, fields,
     `SELECT read_native_application_record($1, $2, requested.id, $4) AS value
-       FROM unnest($3::uuid[]) WITH ORDINALITY AS requested(id, position) ORDER BY requested.position`,
+       FROM unnest($3::uuid[]) WITH ORDINALITY AS requested(id, position) ORDER BY requested.position`)
+}
+
+/** The external file and member owner preserves canonical point evidence and order. */
+export async function readExternalNativeFileMemberRecords(context: CanonicalGenericReadContext,
+  definition: ApplicationResourceDefinition, ids: readonly string[], fields?: readonly string[]): Promise<ApplicationRecordProjection[]> {
+  return readOrderedNativeRecords(context, definition, ids, fields,
+    'SELECT value FROM read_external_native_file_member_records($1, $2, $3, $4) ORDER BY ord')
+}
+
+/** The external Company owner captures its existing point projection in order. */
+export async function readExternalNativeCompanyRecords(context: CanonicalGenericReadContext,
+  definition: ApplicationResourceDefinition, ids: readonly string[], fields: readonly string[]): Promise<ApplicationRecordProjection[]> {
+  return readOrderedNativeRecords(context, definition, ids, fields,
+    'SELECT value FROM read_external_native_company_records($1, $2, $3, $4) ORDER BY ord')
+}
+
+async function readOrderedNativeRecords(context: CanonicalGenericReadContext, definition: ApplicationResourceDefinition,
+  ids: readonly string[], fields: readonly string[] | undefined, query: string): Promise<ApplicationRecordProjection[]> {
+  if(definition.origin.kind !== 'native' || definition.origin.moduleKey !== 'native' || ids.length > 101) unavailable()
+  const response = await runCanonicalReadLease(context, () => context.transaction.query<{value: unknown}>(query,
     [context.workspaceId, definition.typeKey, ids, fields ? [...fields] : null]))
   if(response.rows.length !== ids.length) unavailable()
   return response.rows.map((row, index) => projectNativeRecord(context, definition, ids[index], fields, row.value))
