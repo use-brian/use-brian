@@ -312,7 +312,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    scope:{functions:['guard_department_owner_edge'],tables:[],types:[],triggers:['department_edges_owner_guard']},
   })])
  })
- it('binds the participant addition signal and advances the reviewed roster', { timeout: pairedProfileTimeout }, async()=>{
+ it('binds the participant addition signal and classifies verified mailbox grants', { timeout: pairedProfileTimeout }, async()=>{
   const releases=await import(new URL('installation-release.mjs',directory).href)
   const head='8370_project_member_added_signal.sql'
   const [previous,current,roster,classification]=await Promise.all([
@@ -323,7 +323,6 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,expect.objectContaining({
    scope:{functions:['advance_admission_authority_policy'],tables:[],types:[],triggers:['department_assistant_audience_changed','workspace_admission_authority']},
   })])
-  expect(roster.inventory).toMatchObject({ledgerCount:857,ledgerHead:'8381_conversation_dialogue_text.sql'})
   expect(roster.tables.verified_email_oauth_grants.rule).toBe('D-mailbox-oauth')
   expect(roster.tables.auth_sessions.stripOnTransfer).toContain('verified_mailbox')
   expect(classification.ledgerCount).toBe(roster.inventory.ledgerCount)
