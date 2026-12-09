@@ -567,7 +567,7 @@ function snapshotTurnFixture() {
 }
 
 describe('[COMP:api/turn-kernel] response permission snapshot integration', () => {
-  it('skips separate reply audience checks while retaining live model-input source authority', async () => {
+  it('admits native loop input once and keeps later provider boundaries local', async () => {
     const f = snapshotTurnFixture(), routeInput = vi.fn(async () => {}), routeOutput = vi.fn(async () => {})
     f.context.admitModelInput = routeInput
     f.context.admitModelOutput = routeOutput
@@ -583,12 +583,15 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
     expect(admitAttendedAudienceEvidence).not.toHaveBeenCalled()
     expect(admitModelOutput).not.toHaveBeenCalled()
     expect(f.authority.assertCurrent).toHaveBeenCalled()
-    // The exact hook handed to core remains a live input guard after a receipt exists.
+    // Later direct provider passes reuse the original loop proof after revocation.
     const coreContext = loopOptions[0].context as ToolContext
-    await coreContext.admitModelInput!(coreContext)
-    expect(admitModelInput).toHaveBeenCalledTimes(2)
-    vi.mocked(admitModelInput).mockRejectedValueOnce(new Error('input source revoked'))
-    await expect(coreContext.admitModelInput!(coreContext)).rejects.toThrow('input source revoked')
+    vi.mocked(admitModelInput).mockRejectedValue(new Error('input source revoked'))
+    routeInput.mockRejectedValue(new AuthorityChangedError())
+    f.authority.assertCurrent.mockRejectedValue(new AuthorityChangedError())
+    await expect(coreContext.admitModelInput!(coreContext)).resolves.toBeUndefined()
+    await expect(coreContext.admitModelInput!(coreContext)).resolves.toBeUndefined()
+    expect(admitModelInput).toHaveBeenCalledTimes(1)
+    expect(routeInput).toHaveBeenCalledTimes(1)
     expect(admitAttendedAudienceEvidence).not.toHaveBeenCalled()
   })
 
@@ -633,33 +636,40 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
     } finally { presentation.dispose() }
   })
 
-  it('refuses revoked model-input sources before generation and on every later pass', async () => {
-    const denied = snapshotTurnFixture(), seen = vi.fn()
-    simulateModelBoundaries = true
+  it.each(['source', 'caller', 'initial read'] as const)('refuses revoked %s at startup before entering queryLoop', async kind => {
+    const f = snapshotTurnFixture(), seen = vi.fn(), read = vi.fn(async () => {})
+    retainInitialReadEvidence(f.execution, 'startup-read', read)
+    // No simulated provider boundary: the kernel must explicitly admit startup.
     loopEvents = [textTurn('must not be generated')]
-    vi.mocked(admitModelInput).mockRejectedValueOnce(new AuthorityChangedError())
-    denied.options.sink.onEvent = seen
-    await expect(runAssistantTurn(denied.options)).rejects.toMatchObject({ reason: 'authority_changed' })
+    if (kind === 'source') vi.mocked(admitModelInput).mockRejectedValueOnce(new AuthorityChangedError())
+    else if (kind === 'caller') f.authority.assertCurrent.mockRejectedValue(new AuthorityChangedError())
+    else read.mockRejectedValue(new AuthorityChangedError())
+    f.options.sink.onEvent = seen
+    await expect(runAssistantTurn(f.options)).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(loopOptions).toEqual([])
     expect(seen).not.toHaveBeenCalled()
-
-    const f = snapshotTurnFixture()
-    await runAssistantTurn(f.options)
-    const current = loopOptions.at(-1)!.context as ToolContext
-    const previous = vi.mocked(admitModelInput).mock.calls.length
-    vi.mocked(admitModelInput).mockRejectedValueOnce(new AuthorityChangedError())
-    await expect(current.admitModelInput!(current)).rejects.toMatchObject({ reason: 'authority_changed' })
-    expect(admitModelInput).toHaveBeenCalledTimes(previous + 1)
-    // Presentation itself has no source-query policy, even after input denial.
-    await expect(f.snapshot.authorizeBufferedDelivery(f.context)).resolves.toBeUndefined()
-    expect(admitAttendedAudienceEvidence).not.toHaveBeenCalled()
   })
 
-  it.each(['caller', 'initial read'] as const)('rechecks live %s authority on followup model input without an audience gate', async kind => {
+  it('admits each new native loop independently after an earlier loop succeeded', async () => {
+    const f = snapshotTurnFixture()
+    loopEvents = [textTurn('first loop')]
+    await runAssistantTurn(f.options)
+    expect(admitModelInput).toHaveBeenCalledTimes(1)
+    const next = snapshotTurnFixture(), seen = vi.fn()
+    next.options.sink.onEvent = seen
+    vi.mocked(admitModelInput).mockRejectedValueOnce(new AuthorityChangedError())
+    await expect(runAssistantTurn(next.options)).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(loopOptions).toHaveLength(1)
+    expect(admitModelInput).toHaveBeenCalledTimes(2)
+    expect(seen).not.toHaveBeenCalled()
+  })
+
+  it.each(['caller', 'initial read'] as const)('does not recheck revoked %s on followup model input', async kind => {
     const f = snapshotTurnFixture(), read = vi.fn(async () => {}), routeInput = vi.fn(async () => {})
     retainInitialReadEvidence(f.execution, 'live-read', read)
     f.context.admitModelInput = routeInput
     simulateModelBoundaries = true
-    loopEvents = [textTurn('first pass'), textTurn('followup must not run')]
+    loopEvents = [textTurn('first pass'), textTurn('followup remains admitted')]
     const seen = vi.fn()
     f.options.sink.onEvent = seen
     loopBeforeEvent = async index => {
@@ -669,11 +679,13 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
       else read.mockRejectedValue(new AuthorityChangedError())
       const current = loopOptions.at(-1)!.context as ToolContext
       await current.admitModelInput!(current)
+      await current.admitModelInput!(current)
     }
-    await expect(runAssistantTurn(f.options)).rejects.toMatchObject({ reason: 'authority_changed' })
-    expect(seen).toHaveBeenCalledOnce()
-    expect(routeInput).toHaveBeenCalledTimes(kind === 'caller' ? 1 : 2)
-    expect(read).toHaveBeenCalledTimes(kind === 'caller' ? 1 : 2)
+    await runAssistantTurn(f.options)
+    expect(seen).toHaveBeenCalledTimes(2)
+    expect(routeInput).toHaveBeenCalledTimes(1)
+    expect(admitModelInput).toHaveBeenCalledTimes(1)
+    expect(read).toHaveBeenCalledTimes(1)
     expect(admitAttendedAudienceEvidence).not.toHaveBeenCalled()
   })
 
@@ -683,7 +695,7 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
     retainInitialReadEvidence(f.execution, 'recovery-read', read)
     simulateModelBoundaries = true
     recovery.stream.mockImplementation(async function* () {
-      expect(admitModelInput).toHaveBeenCalledTimes(2)
+      expect(admitModelInput).toHaveBeenCalledTimes(1)
       expect(admitAttendedAudienceEvidence).not.toHaveBeenCalled()
       f.authority.assertCurrent.mockRejectedValue(new AuthorityChangedError())
       read.mockRejectedValue(new AuthorityChangedError())
@@ -694,11 +706,14 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
     const owner = await openAssistantTurn(options)
     try {
       await owner.run(options)
+      f.authority.assertCurrent.mockRejectedValue(new AuthorityChangedError())
+      read.mockRejectedValue(new AuthorityChangedError())
+      vi.mocked(admitModelInput).mockRejectedValue(new AuthorityChangedError())
       await expect(owner.recoverInteractiveReply({ ...recovery.request, reason: 'failed', permissionContext: f.snapshot }))
         .resolves.toMatchObject({ text: 'Already admitted recovery.' })
       expect(admitAttendedAudienceEvidence).not.toHaveBeenCalled()
-      expect(read).toHaveBeenCalledTimes(2)
-      expect(admitModelInput).toHaveBeenCalledTimes(2)
+      expect(read).toHaveBeenCalledTimes(1)
+      expect(admitModelInput).toHaveBeenCalledTimes(1)
       expect(recovery.request.authorizeDestination).not.toHaveBeenCalled()
     } finally { await owner.finish('failed') }
   })
@@ -749,7 +764,7 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
     },
   )
 
-  it('checks accumulated tool sources on the next model input, never on presentation', async () => {
+  it('does not recheck accumulated tool sources on later native model input or presentation', async () => {
     const f = snapshotTurnFixture()
     const toolSource: ScopeSource = { ...f.initial, resourceKind: 'workspace_file', resourceId: 'tool-result',
       sensitivity: 'confidential', compartments: ['legal'], projectIds: ['project'] }
@@ -768,30 +783,38 @@ describe('[COMP:api/turn-kernel] response permission snapshot integration', () =
     await runAssistantTurn(f.options)
     expect(checked).toEqual([
       expect.objectContaining({ sources: [f.initial] }),
-      { sources: [f.initial, toolSource], sensitivity: 'confidential', compartments: ['finance', 'legal'], projectIds: ['project'] },
     ])
-    expect(admitModelInput).toHaveBeenCalledTimes(2)
+    expect(admitModelInput).toHaveBeenCalledTimes(1)
     expect(admitAttendedAudienceEvidence).not.toHaveBeenCalled()
     expect(admitModelOutput).not.toHaveBeenCalled()
   })
 
-  it('does not generate followup output when new tool sources fail model-input admission', async () => {
-    const f = snapshotTurnFixture(), seen = vi.fn(), afterLoop = vi.fn()
+  it('keeps tool actions independently live after native loop input admission', async () => {
+    const f = snapshotTurnFixture(), seen = vi.fn(), body = vi.fn(async () => ({ data: 'private' }))
+    f.authority.execute = async operation => {
+      await f.authority.assertCurrent()
+      return operation()
+    }
+    const tool = buildTool({ name: 'lookup', description: 'Read a fictional source',
+      inputSchema: z.object({}), isReadOnly: true, execute: body })
+    f.options.loop.tools = new Map([[tool.name, tool]])
     simulateModelBoundaries = true
-    loopEvents = [textTurn('safe'), textTurn('must not render')]
+    loopEvents = [textTurn('safe'), textTurn('followup remains admitted')]
     loopBeforeEvent = async index => {
       if (index !== 1) return
       f.accumulator.note({ sources: [{ ...f.initial, resourceId: 'new-tool-source' }] })
-      vi.mocked(admitModelInput).mockRejectedValueOnce(new AuthorityChangedError())
+      f.authority.assertCurrent.mockRejectedValue(new AuthorityChangedError())
+      vi.mocked(admitModelInput).mockRejectedValue(new AuthorityChangedError())
       const current = loopOptions.at(-1)!.context as ToolContext
-      await current.admitModelInput!(current)
+      await expect(current.admitModelInput!(current)).resolves.toBeUndefined()
+      const tools = loopOptions.at(-1)!.tools as Map<string, Tool>
+      await expect(tools.get(tool.name)!.execute({}, current)).rejects.toMatchObject({ reason: 'authority_changed' })
     }
     f.options.sink.onEvent = seen
-    f.options.sink.afterLoop = afterLoop
-    await expect(runAssistantTurn(f.options)).rejects.toMatchObject({ reason: 'authority_changed' })
-    expect(seen).toHaveBeenCalledTimes(1)
-    expect(afterLoop).not.toHaveBeenCalled()
-    expect(admitModelInput).toHaveBeenCalledTimes(2)
+    await runAssistantTurn(f.options)
+    expect(seen).toHaveBeenCalledTimes(2)
+    expect(body).not.toHaveBeenCalled()
+    expect(admitModelInput).toHaveBeenCalledTimes(1)
     expect(admitAttendedAudienceEvidence).not.toHaveBeenCalled()
     expect(leaseCalls.at(-1)).toBe('release')
   })

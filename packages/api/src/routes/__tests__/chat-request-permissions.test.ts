@@ -18,7 +18,7 @@ describe('chat request permission ownership', () => {
     expect(source).toContain('originalReply: true as const, admitOutput: permissionContext.authorizeBufferedDelivery')
   })
 
-  it('uses only local original-reply presentation checks and live model preparation authority', () => {
+  it('uses local original-reply presentation checks and loop-owned native synthesis admission', () => {
     expect(source).not.toContain('authorizeReplyModelInput')
     expect(source).not.toContain('if (fallbackReply || pageBoundTurn)')
     expect(source).toMatch(/if \(fallbackReply\) \{\s*admitPinnedEvidence = await pinOriginalReplyRecipients/)
@@ -27,6 +27,19 @@ describe('chat request permission ownership', () => {
     expect(helper).not.toContain('authorizeDelivery(')
     expect(source).toContain('assertCurrent: permissionContext ? () => authority.assertCurrent() : assertDeliveryAudience')
     expect(source).toMatch(/permissionContext\s*\?\s*\{\s*permissionContext,\s*originalReply: true as const, admitOutput: permissionContext\.authorizeBufferedDelivery/)
+  })
+
+  it('prewarms native background preparation and reuses original loop admission for empty synthesis', () => {
+    const prewarm = source.indexOf('if (permissionContext) await getBackground()')
+    const synthesis = source.indexOf('const synthesise = () => composeEmptyTurnSynthesis(')
+    expect(prewarm).toBeGreaterThan(-1)
+    expect(synthesis).toBeGreaterThan(prewarm)
+    const dispatch = source.slice(synthesis, source.indexOf('if (result)', synthesis))
+    expect(dispatch).toMatch(/if \(permissionContext\) \{\s*await ownedTurn\.admitOriginalLoopInput\(\)\s*result = await synthesise\(\)/)
+    expect(dispatch).toContain('else result = await authority.execute(synthesise)')
+    expect(dispatch).not.toContain('assertInitialReadEvidenceCurrent')
+    expect(dispatch).not.toContain('admitModelSourceEvidence')
+    expect(source).toMatch(/assertInputAuthority: \(\) => permissionContext\s*\? ownedTurn\.admitOriginalLoopInput\(\)/)
   })
 
   it('registers the owner for cleanup immediately and disposes before awaited finalization', () => {

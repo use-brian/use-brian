@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { ContextScopeAccumulator } from '../../security/context-scope.js'
 import { buildTool, type ToolContext } from '../../tools/types.js'
 import type { LLMProvider, StreamChunk } from '../../providers/types.js'
-import { queryLoop, assertModelOutputAuthority, assertOutputOperationAuthority, type QueryEvent, type QueryLoopOptions } from '../query-loop.js'
+import { queryLoop, createLoopInputAdmission, assertModelOutputAuthority, assertOutputOperationAuthority, type QueryEvent, type QueryLoopOptions } from '../query-loop.js'
 import { NOOP_TURN_LEDGER } from '../turn-ledger.js'
 import { registerInputAdmissionOwner } from '../../providers/input-authority.js'
 vi.mock('../../compaction/compact.js', async importOriginal => ({
@@ -43,6 +43,54 @@ describe('[COMP:engine/model-input-authority] every model boundary', () => {
       tools: new Map(),ledger: NOOP_TURN_LEDGER,maxTurns: 2,context: ctx,...extra })) events.push(event)
     return events
   }
+  it.each([false, true])('retains one loop admission across audited provider passes (%s)', async stateless => {
+    const first = provider({ tool: true }), last = provider()
+    let sends = 0, revoked = false
+    const lease = vi.fn(async () => {})
+    const proof = vi.fn(async (current: ToolContext) => {
+      if (revoked) throw new Error('Withdrawn input source')
+      await current.authority?.assertCurrent()
+    })
+    const ctx = { ...context(createLoopInputAdmission(proof)),
+      authority: { assertCurrent: lease, execute: async <T>(op: () => Promise<T>) => op() },
+      // This test isolates input policy from the independently live output sink.
+      admitModelOutput: async () => {},
+    }
+    const guards: Array<(() => Promise<void>) | undefined> = []
+    const value = registerInputAdmissionOwner({ ...first.value,
+      async *stream(request) {
+        guards.push(request.assertInputAuthority)
+        await request.assertInputAuthority?.()
+        revoked = true
+        await request.assertInputAuthority?.()
+        yield* (++sends === 1 ? first.stream() : last.stream())
+      },
+      createSession(options) {
+        return { send: (messages, opts) => this.stream({ ...options, messages,
+          assertInputAuthority: opts?.assertInputAuthority ?? options.assertInputAuthority }) }
+      },
+    })
+    const observe = buildTool({ name: 'observe', description: 'Fixture', inputSchema: z.object({}),
+      isReadOnly: true, isConcurrencySafe: true, execute: async () => ({ data: 'ok' }) })
+    // API admission happens before the runtime narrows the signal with its watchdog.
+    await ctx.admitModelInput!(ctx)
+    const events = await run(value, ctx, { stateless, stallIdleMs: 1000, tools: new Map([['observe', observe]]) })
+    expect(events.some(event => event.type === 'text_delta')).toBe(true)
+    expect(sends).toBe(2)
+    expect(proof).toHaveBeenCalledTimes(1)
+    expect(lease).toHaveBeenCalledTimes(1)
+    expect(guards.every(guard => typeof guard === 'function')).toBe(true)
+  })
+
+  it.each([false, true])('refuses branded initial input before audited provider setup (%s)', async stateless => {
+    const p = provider(), proof = vi.fn(async () => { throw new Error('Denied') })
+    await expect(run(registerInputAdmissionOwner(p.value), context(createLoopInputAdmission(proof)), { stateless }))
+      .rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(proof).toHaveBeenCalledTimes(1)
+    expect(p.createSession).not.toHaveBeenCalled()
+    expect(p.stream).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])('buffers raw provider fragments but freshly refuses queued output after revocation (%s)', async stateless => {
     let produced = 0, closed = false, revoked = false
     const sentSignals: AbortSignal[] = []
@@ -176,6 +224,55 @@ describe('[COMP:engine/model-input-authority] every model boundary', () => {
     await expect(run(value, ctx, { tools: new Map([[observe.name, observe]]) })).rejects.toMatchObject({ reason: 'authority_changed' })
     expect(wire).not.toHaveBeenCalled()
   })
+  it.each(['dispatch', 'return'] as const)('keeps new branded tool reads live at %s', async boundary => {
+    const p = provider({ tool: true }), wire = vi.fn()
+    let revoked = false
+    const lease = vi.fn(async () => { if (revoked) throw new Error('New read denied') })
+    const proof = vi.fn(async () => {})
+    const value: LLMProvider = { ...p.value, async *stream(request) {
+      if (boundary === 'dispatch') revoked = true
+      await request.assertInputAuthority?.()
+      wire()
+      if (boundary === 'return') revoked = true
+      yield { type: 'message_start', model: 'mock-model' }
+      yield { type: 'text_delta', text: 'Withheld new read' }
+      yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 1, outputTokens: 1 } }
+    } }
+    const observe = buildTool({ name: 'observe', description: 'Read evidence', inputSchema: z.object({}),
+      isReadOnly: true, isConcurrencySafe: true, async execute(_args, current) {
+        return { data: await current.modelRead!.run('Read', 'New batch', {}, current.abortSignal) }
+      } })
+    const ctx = { ...context(createLoopInputAdmission(proof)), admitModelOutput: async () => {},
+      authority: { assertCurrent: lease, execute: async <T>(op: () => Promise<T>) => op() } }
+    await expect(run(value, ctx, { tools: new Map([['observe', observe]]) }))
+      .rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(proof).toHaveBeenCalledTimes(1)
+    expect(lease).toHaveBeenCalled()
+    expect(wire).toHaveBeenCalledTimes(boundary === 'dispatch' ? 0 : 1)
+  })
+
+  it('compacts branded accumulated input without renewing its lease', async () => {
+    const p = provider({ overflow: true }), last = provider()
+    let sends = 0
+    const lease = vi.fn(async () => { throw new Error('No renewed lease') })
+    const execute = vi.fn(async <T>(op: () => Promise<T>) => { await lease(); return op() })
+    const proof = vi.fn(async () => {})
+    vi.mocked(compactConversation).mockImplementationOnce(async options => {
+      await options.assertInputAuthority?.()
+      return { boundaryMessage: { role: 'user', content: 'Compacted fixture' } } as Awaited<ReturnType<typeof compactConversation>>
+    })
+    const value: LLMProvider = { ...p.value, createSession: () => ({
+      send: () => ++sends === 1 ? p.send() : last.send(),
+    }) }
+    await run(value, { ...context(createLoopInputAdmission(proof)), authority: { assertCurrent: lease, execute },
+      admitModelOutput: async () => {} }, { compactModel: 'mock-model' })
+    expect(compactConversation).toHaveBeenCalledTimes(1)
+    expect(sends).toBe(2)
+    expect(proof).toHaveBeenCalledTimes(1)
+    expect(lease).not.toHaveBeenCalled()
+    expect(execute).not.toHaveBeenCalled()
+  })
+
   it('carries the native lease to physical dispatch even without source facts', async () => {
     const p = provider(); let revoked = false
     let physicalCheck: (() => Promise<void>) | undefined
