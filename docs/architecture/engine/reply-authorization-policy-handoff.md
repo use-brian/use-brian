@@ -3,10 +3,15 @@
 ## Selected native web policy
 
 The selected code and diagram contract removes the separate original-recipient /
-stored-audience authorization step before generation. Scoped context reads and
-current authority, input-source and retained initial-read checks remain live on
-**every model pass**, including recovery/empty-turn synthesis. Model preparation
-explicitly checks live authority.
+stored-audience authorization step before generation. For each eligible native
+original-reply agent loop, accumulated context is admitted **once at loop start**.
+The implementation uses branded `createLoopInputAdmission` to wrap the
+existing full initial authority, input-source and retained initial-read check.
+Subsequent model handoffs use only a local context-continuation guard, with no
+context reauthorization after revocation in the same loop. This includes retries,
+provider replacements, compaction, recovery and empty synthesis continuations.
+A new loop or turn gets fresh admission. Newly acquired data still requires its
+own scoped read checks, and tool dispatch/return stay independently live.
 
 There is no separate reply-audience authorization at model dispatch, output
 staging or physical release, and no cached audience proof. Native original-reply
@@ -15,24 +20,97 @@ calls use a local original check rather than full delivery-audience authorizatio
 with sticky refusal and disposal enforced. Generic `authorizeDelivery` remains
 for other policies. This is not a database snapshot atomicity guarantee.
 
+## Decision path in the current implementation
+
+The workspace flag (`department_read_v2`) selects the **read predicate**, not the **reply policy**. The route selects the latter by whether it can bind a `TurnDeliveryAdmission` to the original native web execution and session. **Live** below means permissions or sources are verified for that operation; **local** means the server checks that it is still writing to the same open, bound reply, without asking the database to re-authorize the recipient.
+
+```mermaid
+flowchart TD
+    A[Message arrives] --> B[Bind actor, assistant, workspace, session and destination]
+    B --> C{Can the route bind native original-reply admission?}
+    C -->|No| F[Use existing fallback or channel delivery policy]
+    C -->|Yes| D[Pin access ceiling and collect scoped history, memory and file evidence]
+    D --> I{ONCE before loop: live authority, sources and retained reads valid?}
+    I -->|No| X[Do not enter agent loop]
+    I -->|Yes| K{LOCAL context continuation: bound execution, destination, ceiling and sink still open?}
+    K -->|Stopped, disposed or binding failed| Y[Stop failed execution]
+    K -->|Yes| M[Dispatch to model]
+    M -->|Retry, replacement, compaction, recovery or empty synthesis| K
+    M -->|Tool requested| T[Check capability and argument scope, then obtain approval if required]
+    T -->|Refused or pending| N[No invocation now]
+    T -->|Allowed and execution slot ready| G{LIVE refresh: current authority covers pinned ceiling?}
+    G -->|No| J[Refuse before invocation and stop failed execution]
+    G -->|Yes| H[Execute scoped tool]
+    H --> R{LIVE return check: authority still valid?}
+    R -->|No| U[Withhold result: a write may already have happened]
+    R -->|Yes| E[Check result scope and add admitted source evidence]
+    E -->|Next model pass without accumulated-context reauthorization| K
+    M -->|Original reply frames| L{LOCAL: same execution, destination, ceiling and sink, still open?}
+    L -->|Stopped, disposed or refused| Y
+    L -->|Yes| V[Release to original connection, including final pending text]
+    V --> P{LIVE retention: may the native transcript transaction save it?}
+    P -->|No| Z[Answer can be visible but unsaved, with an error]
+    P -->|Yes| S[Saved reply]
+    S --> Q[Later history read: check current viewer and source authority]
+```
+
+### Revocation between two model passes
+
+This example isolates the timing change. Assume a private native session, a Finance source legitimately admitted once at loop start, and no Stop, disposal or local binding failure. The lower branches are **alternative next operations**, not steps every turn takes.
+
+```mermaid
+sequenceDiagram
+    participant W as Web turn
+    participant A as Live authority and source checks
+    participant M as Model
+    participant U as Original browser connection
+    W->>A: Once before agent loop admit authority, Finance source and retained reads
+    A-->>W: Input admitted for this loop
+    W->>M: Dispatch pass 1
+    Note over W,M: Finance access is withdrawn while the model is generating
+    alt Model emits reply text from pass 1
+        M-->>W: Text for the original reply
+        W->>W: Verify local binding and cancellation
+        W-->>U: Can release text without a new recipient proof
+        W->>A: Independently attempt live transcript retention
+        A-->>W: May refuse even though text was visible
+    else Model requests a tool
+        M-->>W: Tool call
+        W->>A: After any approval or queue wait, verify live lease
+        A-->>W: Refuse if the pinned grant is no longer covered
+    else Another model pass is needed
+        W->>W: Local context-continuation guard only
+        W->>M: Dispatch pass 2 without context reauthorization
+        Note over W,M: Same for retries, provider replacements, compaction, recovery and empty synthesis
+    end
+    Note over W,A: New loop or turn requires fresh full input admission
+```
+
+New scoped reads and tool return checks can also refuse after revocation. The
+continuation policy does not guarantee that all operations finish. Retention is
+independent of release, and later history reads independently check the current
+viewer and sources even if retention succeeded.
+
+Implementation plan: branded [`createLoopInputAdmission`](../../../packages/agent-runtime/src/engine/loop-input-admission.ts) wraps the full initial check once, then enforces local continuation. Existing boundaries: [native eligibility and local versus full admission](../../../packages/api/src/context-scope/admission.ts#L53), [model input in the turn kernel](../../../packages/api/src/turn/kernel.ts#L1362), [native SSE policy selection](../../../packages/api/src/routes/chat.ts#L8096), [release before transcript publication](../../../packages/api/src/routes/chat.ts#L4999), and [live lease before and after a tool](../../../packages/api/src/context-scope/authority-lease.ts#L49).
+
 ## Expected outcomes
 
 | Case | Contract |
 | --- | --- |
-| Access revoked or source reclassified while generating from admitted input | Remaining original output, including buffered frames, can be released without fresh recipient authorization. Each subsequent model pass still checks current authority, sources and retained reads. |
-| A tool supplies a new source | Live tool/read checks and next model-input source admission apply, not a separate reply-audience proof. Tool dispatch and return authority remain live. |
+| Access revoked or source reclassified while generating from admitted input | Remaining original output, including buffered frames, can be released without fresh recipient authorization. Subsequent model passes in the same loop use only local continuation guards, without context reauthorization after revocation. A new loop or turn gets fresh admission. |
+| A tool supplies a new source | Its own live scoped read and result checks apply, not repeated accumulated-context admission or a separate reply-audience proof. Tool dispatch and return authority remain live and can refuse after revocation. Not all operations are guaranteed to finish. |
 | Private chat | Local bindings keep the reply in the original session and destination. This does not authorize forwarding elsewhere. |
 | Shared room or Page thread | Shared-room read restrictions, including exclusion of user-private context and shared Project limits, remain. Optional context source admission and Page anchor/input-source checks remain context-read limits, not a new reply-audience step. |
-| Recipient or destination changes | Local execution/destination/ceiling bindings remain enforced. A new destination is outside this original-reply policy. |
+| Recipient or destination changes | Local execution/destination/ceiling and sink bindings remain enforced at each handoff. A new destination is outside this original-reply policy. |
 | Retention/publication fails after generation | Release final pending frames first, then attempt independent live authenticated retention/publication, which may involve audience constraints. A visible answer can have no saved reply and an error. Released bytes cannot be retracted. |
 | Saved reply read later | Current viewer and source checks still apply. Neither original presentation nor successful retention authorizes a later history read. |
 | Stop, disposal or local binding failure | Prevent further release. Sticky refusal remains enforced. |
 
 Organization isolation, department restrictions on reads and tool permissions
-remain. Other channels and fallback policies are unchanged. Retention/publication
-and later history remain separate live decisions, not qualifications on physical
+remain. Other profiles, channels and fallbacks retain their default live checks.
+Retention/publication and later history remain separate live decisions, not qualifications on physical
 release of final frames.
 
 See [the turn architecture](chat-turn-permissions.md) and
 [the delivery diagram](../../chat-reply-delivery.md#native-web-reply-authorization)
-for the model-pass, presentation and retention boundaries.
+for the loop-admission, local continuation, presentation and retention boundaries.

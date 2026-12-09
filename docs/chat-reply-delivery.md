@@ -1,6 +1,7 @@
 # Chat reply streaming and reload
 
-Native web chat admits context for the original reply before each model pass.
+Eligible native web chat admits accumulated context for the original reply once
+at the start of each agent loop, not before each model pass.
 Immediate presentation, transcript retention and later history reads are separate
 decisions: a visible answer need not have been saved, and a database row alone
 does not establish that a later reader may see its source-dependent content.
@@ -37,15 +38,16 @@ sequenceDiagram
     S-->>R: Scoped access, pinned ceiling and local bindings
     R->>C: Read permitted history and context
     C-->>R: Admitted content and source evidence
-    loop Each model pass including recovery and empty synthesis
-        R->>A: Check current authority, input sources and retained reads
-        A-->>R: Admit input or refuse
-        R->>M: Dispatch admitted input with no separate recipient authorization
+    R->>A: Once at loop start check authority, input sources and retained reads
+    A-->>R: Admit loop input or refuse before entering loop
+    loop Model and tool iterations including retries and recovery
+        R->>R: Local guard for Stop, disposal, execution, destination, ceiling and sink
+        R->>M: Dispatch with no context reauthorization or recipient step
         opt Tool call
             M-->>R: Tool request
             R->>T: Live authority and scoped tool checks
             T-->>R: Checked result and new source evidence
-            Note over R,A: New sources require admission at the next model input
+            Note over R,T: New data requires its own scoped read and result checks
         end
         M-->>R: Original reply output
         R-->>U: Release under local bindings with no fresh recipient authorization
@@ -59,10 +61,13 @@ sequenceDiagram
 
 Eligible native web turns use a `TurnDeliveryAdmission` bound to the original
 execution, evidence accumulator and stored destination. Scoped context reads
-remain restricted. Every model pass checks **current authority, input-source
-admission and retained initial reads**, including follow-up passes after tool
-results and recovery/empty-turn synthesis. Model preparation explicitly checks
-live authority. These checks do not promise database snapshot atomicity.
+remain restricted. The implementation uses branded `createLoopInputAdmission`
+to wrap the existing full **authority, input-source and retained initial-read**
+check once at loop start. Thereafter each model handoff uses only the local
+context-continuation guard, not a live reauthorization of accumulated context.
+This includes retries, provider replacements, compaction, recovery and empty
+synthesis continuations, even after revocation during that loop. A new loop or
+turn gets fresh admission. This is not a database snapshot atomicity guarantee.
 
 There is **no separate original-recipient or stored-audience authorization** at
 model dispatch, output staging or physical release. There is no cached audience
@@ -72,19 +77,22 @@ check rather than full delivery-audience authorization.
 with sticky refusal and disposal enforced. Generic `authorizeDelivery` remains
 for other delivery policies.
 
-Newly read tool sources remain subject to live tool/read checks and the next
-model-input source admission, not a separate reply-audience proof. Revocation or
-reclassification after input admission does not independently block original
-reply release. Each next model pass is live again and can refuse.
+Newly acquired data remains subject to its own live scoped read and tool-result
+checks, not a repeat accumulated-context admission or separate reply-audience
+proof. Revocation or reclassification after loop input admission does not trigger
+context reauthorization on a later pass in that loop. New reads, tool dispatch
+and tool return can still refuse after revocation, so this does not promise that
+all operations finish. Original reply release remains locally guarded.
 
 Private replies remain locally bound to the original session and destination.
 Shared-room restrictions, including exclusion of user-private context and
 shared Project scope limits, remain context-read limits. Optional context source
 admission and Page anchor/input-source checks remain too. None creates a separate
 reply-audience step. Local execution/destination/ceiling bindings, Stop, disposal
-and sticky refusal still prevent further release. This policy does not authorize
-forwarding to a new destination. Other channels and fallback policies are
-unchanged; see the [action and delivery contract](action-permission-snapshots.md).
+and sticky local refusal still prevent further release. Sink binding remains
+enforced at each handoff. This policy does not authorize
+forwarding to a new destination. Other profiles, channels and fallbacks retain
+their default live checks; see the [action and delivery contract](action-permission-snapshots.md).
 
 Final pending frames are released **before** the independent authenticated
 retention/publication attempt. That transaction still checks live retention,
@@ -174,18 +182,22 @@ discovery grants no permission, and no authorization result is cached between ca
 
 - Burst notifications coalesce under a paused consumer with unchanged text,
   bounded combined chunks, and preserved reasoning/tool/completion order.
-- Each native model pass checks live authority, input sources and retained reads,
-  including recovery/empty synthesis. No separate recipient authorization runs
+- Each eligible native loop checks full authority, input sources and retained
+  reads once at entry. Later passes use only local continuation guards, including
+  retries, provider replacements, compaction, recovery and empty synthesis after
+  revocation. A new loop gets fresh admission. No separate recipient check runs
   at dispatch, output staging or release.
 - Shared-room context reads, optional context source admission and Page
-  anchor/input-source checks remain scoped. Tool reads and subsequent model
-  input admit new sources without a separate reply-audience proof.
+  anchor/input-source checks remain scoped at their read/admission boundaries.
+  New tool reads and dispatch/return checks stay live without reauthorizing all
+  accumulated context or adding a reply-audience proof.
 - Binding, ceiling, cancellation and sticky refusal are enforced. Final pending
   frames precede independent retention/publication, whose failure does not
   retract the visible answer.
 - Reload returns a saved assistant reply with protected native dependencies to
   its authorized reader, and refuses a withdrawn or unrelated reader.
-- Admission is checked again after asynchronous response preparation.
+- Later-history read admission is checked again after asynchronous response
+  preparation, independently of loop input admission.
 - Missing query floors fail closed without exposing content or crashing title
   projections, and failed browser history fetches reject.
 

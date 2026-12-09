@@ -14,27 +14,35 @@ an unexecuted action. Stop abandons the wait according to the existing tool cont
 
 Eligible native web turns use one `TurnDeliveryAdmission` in
 `packages/api/src/context-scope/admission.ts`, bound to the original execution,
-accumulator and stored destination. Scoped context reads and current authority,
-input-source and retained initial-read checks remain live on every model pass,
-including recovery/empty-turn synthesis. Model preparation explicitly checks live
-authority. There is no separate original-recipient/stored-audience authorization
+accumulator and stored destination. Scoped reads remain restricted. The implementation uses
+branded `createLoopInputAdmission` to wrap the existing full authority,
+input-source and retained initial-read check once at the start of each eligible
+native original-reply agent loop. Later model handoffs use only local context
+continuation, not accumulated-context reauthorization, even after revocation.
+Retries, provider replacements, compaction, recovery and empty synthesis stay
+in that admitted loop. A new loop or turn gets fresh admission.
+There is no separate original-recipient/stored-audience authorization
 at model dispatch, output staging or physical release, and no cached audience
 proof. Native original-reply calls use a local original check instead of full
 delivery-audience authorization. `authorizeBufferedDelivery` checks only identity,
 ownership and cancellation, with sticky refusal and disposal enforced. Generic
 `authorizeDelivery` remains for other policies.
 
-New tool sources pass live tool/read checks and next model-input source admission,
-not a separate reply-audience proof. Shared-room read restrictions, optional
+New data passes its own live scoped read and tool-result checks, not another
+accumulated-context admission or a separate reply-audience proof. Tool dispatch
+and return remain live and may refuse after revocation, so not all operations
+are guaranteed to finish. Shared-room read restrictions, optional
 context source admission and Page anchor/input-source checks remain context-read
-limits. Local execution/destination/ceiling bindings and Stop remain enforced.
-Revocation after input admission does not independently block original reply
-release, but each next model pass remains live. This does not authorize forwarding.
+limits. Local execution/destination/ceiling and sink bindings, Stop and disposal
+remain enforced at every handoff. Revocation after loop input admission does not
+trigger context reauthorization in that loop or independently block original
+reply release. This does not authorize forwarding.
 
 Final pending frames precede independent live authenticated retention/publication,
 which may impose audience constraints. Failure may leave a visible but unsaved
 reply and an error. Later history reads independently check current viewer and
-source authority. Other channels and fallback policies are unchanged. See
+source authority. Other profiles, channels and fallbacks retain their default
+live checks. See
 [native web reply authorization](chat-reply-delivery.md#native-web-reply-authorization).
 
 The former proposal to switch immutable executions between tool actions was
