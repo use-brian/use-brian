@@ -12,7 +12,7 @@ import { crmCompanyPatch,crmContactPatch,crmDealPatch,authorizeCanonicalCrmPatch
 import { createTask,authorizeCanonicalTaskPatch,patchCanonicalTaskFields } from '../db/tasks.js'
 import { publishTaskLifecycle } from '../task-event-fanout.js'
 import { getApplicationExecutionBinding } from './execution-context.js'
-import { canonicalGenericReadContext, readCanonicalNativeRecord, readCanonicalNativeRecords, readExternalNativeFileMemberRecords } from './field-evidence.js'
+import { canonicalGenericReadContext, readCanonicalNativeRecord, readExternalNativeCompanyRecords, readExternalNativeFileMemberRecords } from './field-evidence.js'
 import { queryCanonicalNativeRecords, readCanonicalNativeQueryDefinition, validateCanonicalNativeResource } from './native-reader.js'
 import { canonicalNativeResourceDefinitions } from './native-resources.js'
 import { bindScopeSources, boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
@@ -31,7 +31,7 @@ async function readCompanyPage(context: Context, ids: string[]) {
   if (!definition || !companyListFields.every(key => definition.fields.some(field => field.key === key))) {
     throw new ApplicationPlatformError('access_unavailable', 'The companies are unavailable.')
   }
-  const records = await readCanonicalNativeRecords(canonicalGenericReadContext(context), definition, ids, companyListFields)
+  const records = await readExternalNativeCompanyRecords(canonicalGenericReadContext(context), definition, ids, companyListFields)
   return bindScopeSources({records}, records.flatMap(record => boundScopeSources(record)))
 }
 async function readFileBatch(context: Context, ids: readonly string[]) {

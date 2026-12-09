@@ -112,6 +112,13 @@ export async function readExternalNativeFileMemberRecords(context: CanonicalGene
     'SELECT value FROM read_external_native_file_member_records($1, $2, $3, $4) ORDER BY ord')
 }
 
+/** The external Company owner captures its existing point projection in order. */
+export async function readExternalNativeCompanyRecords(context: CanonicalGenericReadContext,
+  definition: ApplicationResourceDefinition, ids: readonly string[], fields: readonly string[]): Promise<ApplicationRecordProjection[]> {
+  return readOrderedNativeRecords(context, definition, ids, fields,
+    'SELECT value FROM read_external_native_company_records($1, $2, $3, $4) ORDER BY ord')
+}
+
 async function readOrderedNativeRecords(context: CanonicalGenericReadContext, definition: ApplicationResourceDefinition,
   ids: readonly string[], fields: readonly string[] | undefined, query: string): Promise<ApplicationRecordProjection[]> {
   if(definition.origin.kind !== 'native' || definition.origin.moduleKey !== 'native' || ids.length > 101) unavailable()

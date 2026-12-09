@@ -592,6 +592,49 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   expect(response.body).toMatchObject({error:'access_unavailable',effect:'none'})
   expect(response.body.values).toBeUndefined()
  })
+ it('preserves exact company batch order, omissions and authority through disclosure',async()=>{
+  const service=await register(),grant=await connect(service),route=`/api/external-services/${service.id}/canonical`
+  const post=(target:express.Express,kind:string,body:object)=>request(target).post(`${route}/${kind}`)
+   .set('Authorization',`Bearer ${grant.token}`).send(body)
+  async function company(name:string,domain?:string) {
+   const response=await post(app,'command',{key:'create_company',command:{idempotencyKey:randomUUID(),input:{name,...(domain?{domain}:{})}}})
+   expect(response.status,JSON.stringify(response.body)).toBe(200)
+   return response.body.resources[0].id as string
+  }
+  const first=await company('Fictional explicit company','exact.example'),second=await company('Fictional company without domain')
+  const ids=[second,first,second],batch=(target=app,requested=ids)=>post(target,'query',{key:'get_companies',input:{ids:requested}})
+  const result=await batch()
+  expect(result.status,JSON.stringify(result.body)).toBe(200)
+  const point=async(id:string)=>{
+   const response=await post(app,'query',{key:'get',input:{type:'company',id,fields:['name','domain']}})
+   expect(response.status).toBe(200)
+   return response.body
+  }
+  const firstPoint=await point(first),secondPoint=await point(second)
+  expect(result.body).toEqual({records:[secondPoint,firstPoint,secondPoint]})
+  expect(secondPoint.values.domain).toBeNull()
+  const unavailable=await batch(app,[first,randomUUID()])
+  expect(unavailable.status).toBe(403)
+  expect(unavailable.body.records).toBeUndefined()
+
+  const native=createExternalServiceNativeApplicationModule(),reader=native.queries.get_companies
+  let changed=false
+  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,get_companies:{...reader,
+   async execute(context,raw) {
+    const records=await reader.execute(context,raw)
+    const update=await context.transaction.query("UPDATE entities SET display_name='Fictional renamed exact company' WHERE workspace_id=$1 AND id=$2",[workspaceId,first])
+    changed=update.rowCount===1
+    return records
+   },
+  }}}])
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const refused=await batch(racing,[first,second])
+  expect(changed,JSON.stringify(refused.body)).toBe(true)
+  expect(refused.status,JSON.stringify(refused.body)).toBe(403)
+  expect(refused.body.records).toBeUndefined()
+  expect(await point(first)).toEqual(firstPoint)
+ })
  it('applies the current assistant default Project admission to canonical company reads',async()=>{
   const service=await register(),c=await connect(service),base=`/api/external-services/${service.id}/canonical`
   const post=(kind:string,body:object)=>request(app).post(`${base}/${kind}`).set('Authorization',`Bearer ${c.token}`).send(body)
