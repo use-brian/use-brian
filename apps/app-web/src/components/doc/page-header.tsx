@@ -360,7 +360,7 @@ export function PageHeader({
   return (
     <div data-doc-chrome data-page-header className={cn("relative flex min-w-0 flex-col [&_nav_button]:min-h-11 md:[&_nav_button]:min-h-8", !embedded && "border-b border-border")}>
       <div className={cn("flex h-11 min-w-0 items-center justify-between gap-1 md:h-10 md:gap-2", !embedded && "pl-3 pr-2 md:pl-4 md:pr-3")}>
-        <div className="flex min-w-0 flex-1 items-center">
+        <div className="flex min-w-0 flex-1 items-center self-stretch">
           <Breadcrumb
             crumbs={breadcrumb}
             teamspace={teamspace}
@@ -393,6 +393,7 @@ export function PageHeader({
               <span className="hidden sm:inline">{t.publishedBadge}</span>
             </a>
           ) : null}
+          <div data-doc-chrome data-page-header-drag-region aria-hidden="true" className="hidden flex-1 self-stretch md:block" />
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
