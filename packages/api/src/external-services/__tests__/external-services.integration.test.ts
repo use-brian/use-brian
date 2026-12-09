@@ -15,7 +15,7 @@ import {createWorkspaceFile,deleteWorkspaceFile} from '../../db/workspace-files.
 import {loadExternalServiceAccessSystem} from '../context.js'
 import {externalServiceCanonicalRoutes} from '../canonical.js'
 import {applicationOnboardingFromNextPath} from '../../application-platform/onboarding.js'
-import {createExternalServiceNativeApplicationModule} from '../../application-platform/native-adapters.js'
+import {createExternalServiceNativeApplicationModule,externalCandidateRecordsQuery} from '../../application-platform/native-adapters.js'
 import {ApplicationPlatformService} from '../../application-platform/service.js'
 const {assertLocalFixture}=await import(new URL('../../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
 await assertLocalFixture()
@@ -261,15 +261,95 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
  })
  it('discovers only currently authorized file projections through the canonical owner',async()=>{
   const file=await createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional visible agreement.pdf',title:'Fictional visible agreement',mime:'application/pdf',sizeBytes:23,storageUri:'fixture://visible-agreement',createdByUserId:owner,compartments:[],projectIds:[],sensitivity:'internal'})
+  const appendix=await createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional agreement appendix.pdf',title:'Fictional agreement appendix',mime:'application/pdf',sizeBytes:29,storageUri:'fixture://visible-appendix',createdByUserId:owner,compartments:[],projectIds:[],sensitivity:'internal'})
   const privateFile=await createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional private agreement.pdf',title:'Fictional private agreement',mime:'application/pdf',sizeBytes:44,storageUri:'fixture://private-agreement',createdByUserId:owner,userId:owner,compartments:[],projectIds:[],sensitivity:'internal'})
   const service=await register(),c=await connect(service)
   const result=await request(app).post(`/api/external-services/${service.id}/canonical/query`).set('Authorization',`Bearer ${c.token}`).send({key:'file_candidates',input:{query:'agreement',limit:25}})
   expect(result.status,JSON.stringify(result.body)).toBe(200)
   expect(result.body.records.map((record:{ref:{id:string}})=>record.ref.id)).toContain(file.id)
+  expect(result.body.records.map((record:{ref:{id:string}})=>record.ref.id)).toContain(appendix.id)
   expect(result.body.records.map((record:{ref:{id:string}})=>record.ref.id)).not.toContain(privateFile.id)
   const projection=result.body.records.find((record:{ref:{id:string}})=>record.ref.id===file.id)
   expect(projection.values).toMatchObject({name:'Fictional visible agreement.pdf',mimeType:'application/pdf',sizeBytes:23})
   expect(JSON.stringify(result.body)).not.toContain('fixture://')
+  const point=await request(app).post(`/api/external-services/${service.id}/canonical/query`).set('Authorization',`Bearer ${c.token}`)
+   .send({key:'get',input:{type:'file',id:file.id,fields:['name','mimeType','sizeBytes']}})
+  expect(point.status).toBe(200)
+  expect(projection).toEqual(point.body)
+  const mcp=await request(app).post(`/api/external-services/${service.id}/canonical/mcp`).set('Authorization',`Bearer ${c.token}`)
+   .set('Accept','application/json, text/event-stream').send({jsonrpc:'2.0',id:1,method:'tools/call',
+    params:{name:'canonicalQuery',arguments:{key:'file_candidates',input:{query:'agreement',limit:25}}}})
+  expect(mcp.status).toBe(200)
+  const data=mcp.text.split('\n').find(line=>line.startsWith('data: '))
+  const response=data?JSON.parse(data.slice(6)):mcp.body
+  expect(JSON.parse(response.result.content[0].text)).toEqual(result.body)
+ })
+ it('withholds the entire candidate cohort if a selected file is withdrawn between owner reads',async()=>{
+  const name='Fictional batch-withdrawal evidence'
+  const file=(index:number)=>createWorkspaceFile(member,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',
+   name:`${name} ${index}.pdf`,title:name,mime:'application/pdf',sizeBytes:index,storageUri:`fixture://batch-${index}`,
+   createdByUserId:member,compartments:[],projectIds:[],sensitivity:'internal'})
+  const withdrawn=await file(1),remaining=await file(2)
+  const service=await register(),c=await connect(service,'read')
+  const native=createExternalServiceNativeApplicationModule(),batch=native.queries[externalCandidateRecordsQuery]
+  let removed=false
+  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,
+   [externalCandidateRecordsQuery]:{...batch,async execute(context,raw) {
+    const value=await batch.execute(context,raw)
+    const update=await context.transaction.query('UPDATE workspace_files SET valid_to=now() WHERE workspace_id=$1 AND id=$2',[workspaceId,withdrawn.id])
+    removed=update.rowCount===1
+    return value
+   }},
+  }}])
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const query={key:'file_candidates',input:{query:name,limit:25}}
+  const call=(target:express.Express)=>request(target).post(`/api/external-services/${service.id}/canonical/query`)
+   .set('Authorization',`Bearer ${c.token}`).send(query)
+  const denied=await call(racing)
+  expect(removed,JSON.stringify(denied.body)).toBe(true)
+  expect(denied.status,JSON.stringify(denied.body)).toBe(403)
+  expect(denied.body.records).toBeUndefined()
+  const current=await call(app)
+  expect(current.status).toBe(200)
+  expect(current.body.records.map((record:{ref:{id:string}})=>record.ref.id).sort()).toEqual([withdrawn.id,remaining.id].sort())
+ })
+ it('rechecks the roster fallback label before disclosing an unchanged canonical member',async()=>{
+  const email=`fictional-candidate-${owner}@example.test`
+  const [prior]= (await pool.query<{name:string|null;email:string|null}>('SELECT name,email FROM users WHERE id=$1',[owner])).rows
+  await pool.query("UPDATE users SET name=' ',email=$2 WHERE id=$1",[owner,email])
+  try {
+   const service=await register(),c=await connect(service,'read'),url=`/api/external-services/${service.id}/canonical/query`
+   const post=(target:express.Express,key:string,input:object)=>request(target).post(url).set('Authorization',`Bearer ${c.token}`).send({key,input})
+   const point=await post(app,'get',{type:'workspace_member',id:owner,fields:['id']})
+   expect(point.status).toBe(200)
+   const input={limit:2}
+   const original=await post(app,'member_candidates',input)
+   expect(original.status).toBe(200)
+   const selectOwner=(result:typeof original)=>result.body.members.find((item:{record:{ref:{id:string}}})=>item.record.ref.id===owner)
+   expect(original.body.members).toHaveLength(2)
+   expect(selectOwner(original)).toEqual({record:point.body,displayName:email})
+   const native=new ApplicationPlatformService([createExternalServiceNativeApplicationModule()])
+   let reads=0
+   const dispatcher={command:native.command.bind(native),reconcile:native.reconcile.bind(native),
+    async query(...args:Parameters<typeof native.query>){
+     const value=await native.query(...args)
+     if(++reads===1)await pool.query("UPDATE users SET email=NULL WHERE id=$1",[owner])
+     return value
+    }}
+   const racing=express()
+   racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+   const denied=await post(racing,'member_candidates',input)
+   expect(denied.status,JSON.stringify(denied.body)).toBe(403)
+   expect(reads).toBe(2)
+   expect(denied.body.members).toBeUndefined()
+   const current=await post(app,'member_candidates',input)
+   expect(current.status).toBe(200)
+   expect(current.body.members).toHaveLength(2)
+   expect(selectOwner(current)).toEqual({record:point.body,displayName:owner})
+  } finally {
+   await pool.query('UPDATE users SET name=$2,email=$3 WHERE id=$1',[owner,prior.name,prior.email])
+  }
  })
  it('advertises exact file batches only to authenticated callers and enforces point-read parity',async()=>{
   const file=(name:string,userId?:string)=>createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',
@@ -297,6 +377,10 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   expect(batch.status,JSON.stringify(batch.body)).toBe(200)
   expect(batch.body).toEqual({records:[...exact,exact[0]]})
   for(const deniedId of [privateFile.id,randomUUID()]) {
+   const point=await post('get',{type:'file',id:deniedId})
+   expect(point.status).toBe(403)
+   expect(point.body).toMatchObject({error:'access_unavailable',effect:'none'})
+   expect(point.body.values).toBeUndefined()
    const denied=await post('get_files',{ids:[first.id,deniedId]})
    expect(denied.status).toBe(403)
    expect(denied.body).toMatchObject({error:'access_unavailable',effect:'none'})
@@ -330,6 +414,30 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   expect(response.status,JSON.stringify(response.body)).toBe(403)
   expect(response.body).toMatchObject({error:'grant_revoked',effect:'none'})
   expect(response.body.records).toBeUndefined()
+  expect(response.body.values).toBeUndefined()
+ })
+ it('withholds a point projection when its source is withdrawn after capture',async()=>{
+  const file=await createWorkspaceFile(member,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional withdrawn agreement.pdf',
+   mime:'application/pdf',sizeBytes:23,storageUri:'fixture://withdrawn-agreement',createdByUserId:member,compartments:[],projectIds:[],sensitivity:'internal'})
+  const service=await register(),c=await connect(service,'read')
+  const native=createExternalServiceNativeApplicationModule(),get=native.queries.get
+  let withdrawn=false
+  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,get:{...get,
+   async execute(context, raw) {
+    const projection=await get.execute(context,raw)
+    const update=await context.transaction.query('UPDATE workspace_files SET valid_to=now() WHERE workspace_id=$1 AND id=$2',[workspaceId,file.id])
+    withdrawn=update.rowCount===1
+    return projection
+   },
+  }}}])
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const response=await request(racing).post(`/api/external-services/${service.id}/canonical/query`)
+   .set('Authorization',`Bearer ${c.token}`).send({key:'get',input:{type:'file',id:file.id}})
+  expect(withdrawn).toBe(true)
+  expect(response.status,JSON.stringify(response.body)).toBe(403)
+  expect(response.body).toMatchObject({error:'access_unavailable',effect:'none'})
+  expect(response.body.values).toBeUndefined()
  })
  it('applies the current assistant default Project admission to canonical company reads',async()=>{
   const service=await register(),c=await connect(service),base=`/api/external-services/${service.id}/canonical`
@@ -376,10 +484,6 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   const service=await register(),c=await connect(service)
   expect((await request(app).delete(`/api/external-services/workspaces/${workspaceId}/${service.id}`).set('Authorization',`Bearer ${ownerToken}`)).status).toBe(204)
   expect((await request(app).get(`/api/external-services/${service.id}/context`).set('Authorization',`Bearer ${c.token}`)).status).toBe(401)
-   const point=await post('get',{type:'file',id:deniedId})
-   expect(point.status).toBe(403)
-   expect(point.body).toMatchObject({error:'access_unavailable',effect:'none'})
-   expect(point.body.values).toBeUndefined()
   expect((await request(app).post(`${c.base}/token`).type('form').send({grant_type:'refresh_token',client_id:service.clientId,refresh_token:c.refresh})).status).toBe(400)
   const another=await register(),active=await connect(another)
   await pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2',[workspaceId,member])
@@ -388,27 +492,3 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   expect((await request(app).post(`${active.base}/token`).type('form').send({grant_type:'refresh_token',client_id:another.clientId,refresh_token:active.refresh})).status).toBe(400)
  })
 })
-  expect(response.body.values).toBeUndefined()
- })
- it('withholds a point projection when its source is withdrawn after capture',async()=>{
-  const file=await createWorkspaceFile(member,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional withdrawn agreement.pdf',
-   mime:'application/pdf',sizeBytes:23,storageUri:'fixture://withdrawn-agreement',createdByUserId:member,compartments:[],projectIds:[],sensitivity:'internal'})
-  const service=await register(),c=await connect(service,'read')
-  const native=createExternalServiceNativeApplicationModule(),get=native.queries.get
-  let withdrawn=false
-  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,get:{...get,
-   async execute(context, raw) {
-    const projection=await get.execute(context,raw)
-    const update=await context.transaction.query('UPDATE workspace_files SET valid_to=now() WHERE workspace_id=$1 AND id=$2',[workspaceId,file.id])
-    withdrawn=update.rowCount===1
-    return projection
-   },
-  }}}])
-  const racing=express()
-  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
-  const response=await request(racing).post(`/api/external-services/${service.id}/canonical/query`)
-   .set('Authorization',`Bearer ${c.token}`).send({key:'get',input:{type:'file',id:file.id}})
-  expect(withdrawn).toBe(true)
-  expect(response.status,JSON.stringify(response.body)).toBe(403)
-  expect(response.body).toMatchObject({error:'access_unavailable',effect:'none'})
-  expect(response.body.values).toBeUndefined()

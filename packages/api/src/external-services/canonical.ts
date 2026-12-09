@@ -4,10 +4,10 @@ import express, { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
 import type { AccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
-import { ApplicationPlatformError, applicationCommandSchema, applicationJsonSchema } from '@use-brian/shared'
+import { ApplicationPlatformError, applicationCommandSchema, applicationJsonSchema, type ApplicationRecordProjection } from '@use-brian/shared'
 import { ApplicationPlatformService } from '../application-platform/service.js'
 import { bindExternalServiceReceiptIdentity } from '../application-platform/external-service-receipt-identity.js'
-import { createExternalServiceNativeApplicationModule } from '../application-platform/native-adapters.js'
+import { createExternalServiceNativeApplicationModule, externalCandidateFields, externalCandidateRecordsQuery } from '../application-platform/native-adapters.js'
 import { resolveExecutionContextSystem } from '../context-scope/execution-context.js'
 import { AuthorityChangedError, resolveUnboundMemberAccessCeilingSystem } from '../context-scope/authority-lease.js'
 import { getPool } from '../db/client.js'
@@ -99,32 +99,44 @@ export function externalServiceCanonicalRoutes(options: {
   const service = () => dispatcher ??= new ApplicationPlatformService([createExternalServiceNativeApplicationModule()])
   router.use(express.json({ limit: '256kb' }))
   router.use('/canonical', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
+  async function readCandidates(execution: ExecutionContext, type: 'file' | 'workspace_member', ids: string[]) {
+    if (!ids.length) return []
+    if (ids.length === 1) {
+      const record = await service().query(execution, 'native', 'get', {type, id:ids[0], fields:externalCandidateFields[type]})
+      return [record as ApplicationRecordProjection]
+    }
+    const result = await service().query(execution, 'native', externalCandidateRecordsQuery, {type, ids}) as {records: ApplicationRecordProjection[]}
+    if (result.records.length !== ids.length || result.records.some((record, index) => record.ref.id !== ids[index] || record.ref.typeKey !== type)) {
+      throw new ApplicationPlatformError('access_unavailable', 'The candidates are unavailable.')
+    }
+    return result.records
+  }
+  function sameRevision(original: ApplicationRecordProjection, current: ApplicationRecordProjection) {
+    return original.ref.version === current.ref.version && original.policyVersion === current.policyVersion
+  }
   const invoke = async (execution: ExecutionContext, context: ExternalServiceContext, mode: 'query' | 'command' | 'reconcile', raw: unknown) => {
     // The native owner checks authority at transaction entry. An injected
     // dispatcher has no transaction contract, and discovery runs before one.
     if (options.service) await execution.security.authority.assertCurrent()
     if (mode === 'query') {
       const input = queryInput.parse(raw)
+      if (!options.service && (input.key === 'member_candidates' || input.key === 'file_candidates')) {
+        await execution.security.authority.assertCurrent()
+      }
       if (input.key === 'member_candidates') {
         const selection=z.object({query:z.string().trim().max(200).default(''),limit:z.number().int().min(1).max(100).default(50)}).strict().parse(input.input)
         const list=options.listMembers??createWorkspaceStore().listMembers
         const roster=await list(context.userId,context.workspaceId),needle=selection.query.toLocaleLowerCase()
         const label=(member:typeof roster[number])=>member.userName?.trim()||member.email||member.userId
         const selected=roster.filter(member=>!needle||label(member).toLocaleLowerCase().includes(needle)||member.userId===selection.query).slice(0,selection.limit)
-        const members=[]
-        for (const member of selected) {
-          const record=await service().query(execution,'native','get',{type:'workspace_member',id:member.userId,fields:['id']})
-          members.push({record,displayName:label(member)})
-        }
+        const ids=selected.map(member=>member.userId)
+        const records=await readCandidates(execution,'workspace_member',ids)
+        const members=records.map((record,index)=>({record,displayName:label(selected[index])}))
         const current=await list(context.userId,context.workspaceId)
+        const currentRecords=await readCandidates(execution,'workspace_member',ids)
         for (let index=0;index<selected.length;index++) {
           const member=current.find(member=>member.userId===selected[index].userId)
-          const record=await service().query(execution,'native','get',{type:'workspace_member',id:selected[index].userId,fields:['id']}) as {ref?:{version?:string};policyVersion?:string}
-      if (!options.service && (input.key === 'member_candidates' || input.key === 'file_candidates')) {
-        await execution.security.authority.assertCurrent()
-      }
-          const original=members[index].record as typeof record
-          if (!member||label(member)!==members[index].displayName||!record.ref||record.ref.version!==original.ref?.version||record.policyVersion!==original.policyVersion)
+          if (!member||label(member)!==members[index].displayName||!sameRevision(records[index],currentRecords[index]))
             throw new ApplicationPlatformError('access_unavailable','The current workspace roster changed.')
         }
         await execution.security.authority.assertCurrent()
@@ -133,20 +145,11 @@ export function externalServiceCanonicalRoutes(options: {
       if (input.key === 'file_candidates') {
         const selection=z.object({query:z.string().trim().max(200).default(''),limit:z.number().int().min(1).max(100).default(50)}).strict().parse(input.input)
         const candidates=await (options.searchFiles??searchWorkspaceFiles)(execution.security.access,selection)
-        const fields=['name','mimeType','sizeBytes'],records=[]
-        for (const candidate of candidates) {
-          await execution.security.authority.assertCurrent()
-          const record=await service().query(execution,'native','get',{type:'file',id:candidate.id,fields})
-          records.push(record)
-        }
-        // Discovery metadata never becomes an outward projection. The canonical
-        // owner authenticates every returned file, including its final version.
-        for (let index=0;index<candidates.length;index++) {
-          const current=await service().query(execution,'native','get',{type:'file',id:candidates[index].id,fields}) as {ref?:{version?:string};policyVersion?:string}
-          const original=records[index] as typeof current
-          if (!current.ref||current.ref.version!==original.ref?.version||current.policyVersion!==original.policyVersion)
-            throw new ApplicationPlatformError('access_unavailable','The canonical file changed.')
-        }
+        const ids=candidates.map(candidate=>candidate.id)
+        if (ids.length) await execution.security.authority.assertCurrent()
+        // The native owner captures and reauthorizes this entire ordered cohort
+        // before the transaction and the transport's final access check return.
+        const records=await readCandidates(execution,'file',ids)
         await execution.security.authority.assertCurrent()
         return {records}
       }

@@ -10,14 +10,16 @@ import { bindPoolConnectContext, instrumentPoolClient } from '../db/client.js'
 const serviceId = '10000000-0000-4000-8000-000000000001'
 const context = { version: 1, serviceId, workspaceId: '10000000-0000-4000-8000-000000000002',
   userId: '10000000-0000-4000-8000-000000000003', authorizationId: '10000000-0000-4000-8000-000000000004', scope: 'read_write', revision: '1' } as ExternalServiceContext
-function fixture(scope: 'read' | 'read_write' = 'read_write') {
+function fixture(scope: 'read' | 'read_write' = 'read_write', discovery: {
+  searchFiles?: () => Promise<unknown[]>
+} = {}) {
   const authority = { assertCurrent: vi.fn(async () => {}) }
   const execution = { security: { authority } } as unknown as ExecutionContext
   const authenticate = vi.fn(async () => ({ ...context, scope }))
   const resolve = vi.fn(async () => execution)
-  const service = { query: vi.fn(async () => ({ records: [] })), command: vi.fn(async () => ({ effect: 'committed' })),
+  const service = { query: vi.fn(async (..._args: unknown[]): Promise<unknown> => ({ records: [] })), command: vi.fn(async () => ({ effect: 'committed' })),
     reconcile: vi.fn(async () => ({ state: 'uncertain' })) }
-  const app = express(); app.use('/api/external-services/:serviceId', externalServiceCanonicalRoutes({ authenticate, resolve, service } as never))
+  const app = express(); app.use('/api/external-services/:serviceId', externalServiceCanonicalRoutes({ authenticate, resolve, service, ...discovery } as never))
   const post = (mode: string, body: object) => request(app).post(`/api/external-services/${serviceId}/canonical/${mode}`).set('Authorization', 'Bearer oat_fixture').send(body)
   return { app, post, service, authenticate, resolve, execution, authority }
 }
@@ -118,6 +120,46 @@ describe('[COMP:api/external-services] canonical service transport', () => {
     const response=await request(f.app).post(`/api/external-services/${serviceId}/canonical/mcp`).set('Authorization','Bearer oat_fixture').set('Accept','application/json, text/event-stream').send({jsonrpc:'2.0',id:1,method:'tools/list'})
     expect(response.status).toBe(200);expect(response.text).toContain('file_candidates')
     expect((await f.post('query',{key:'file_candidates',input:{query:'file',limit:101}})).status).toBe(400)
+  })
+  it('keeps file discovery order and verifies the complete cohort without exposing the internal query', async () => {
+    const ids = [context.userId, context.workspaceId]
+    const searchFiles = vi.fn(async () => ids.map(id => ({id,name:'Discovery-only metadata'})))
+    const f = fixture('read', {searchFiles})
+    const records = ids.map(id => ({ref:{id,typeKey:'file',version:'1'},
+      values:{name:'Canonical name',mimeType:'application/pdf',sizeBytes:23},policyVersion:'version-1'}))
+    f.service.query.mockResolvedValue({records})
+    const input = {query:'agreement',limit:10}
+    const response = await f.post('query',{key:'file_candidates',input})
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({records})
+    expect(f.service.query.mock.calls).toEqual([[f.execution,'native','external_candidate_records',{type:'file',ids}]])
+    expect((await f.post('query',{key:'external_candidate_records',input:{type:'file',ids}})).status).toBe(400)
+    f.service.query.mockResolvedValueOnce({records:[...records].reverse()})
+    const changed = await f.post('query',{key:'file_candidates',input})
+    expect(changed.status).toBe(403)
+    expect(changed.body.records).toBeUndefined()
+  })
+  it('keeps the exact file projection for a single candidate', async () => {
+    const id = context.userId
+    const f = fixture('read', {searchFiles:async()=>[{id}]})
+    const record = {ref:{id,typeKey:'file',version:'1'},values:{name:'Exact candidate'},policyVersion:'version-1'}
+    f.service.query.mockResolvedValue(record)
+    const response = await f.post('query',{key:'file_candidates',input:{limit:1}})
+    expect(response.status).toBe(200)
+    expect(response.body).toEqual({records:[record]})
+    expect(f.service.query.mock.calls).toEqual([[f.execution,'native','get',{type:'file',id,fields:['name','mimeType','sizeBytes']}]])
+  })
+  it('withholds batched file candidates if access changes after the owner returns', async () => {
+    const ids = [context.userId, context.workspaceId]
+    const f = fixture('read', {searchFiles:async()=>ids.map(id=>({id}))})
+    f.service.query.mockImplementationOnce(async () => {
+      f.authority.assertCurrent.mockRejectedValueOnce(new ApplicationPlatformError('access_unavailable', 'Access changed'))
+      return {records:ids.map(id=>({ref:{id,typeKey:'file',version:'1'},policyVersion:'version-1'}))}
+    })
+    const response = await f.post('query',{key:'file_candidates',input:{limit:10}})
+    expect(response.status).toBe(403)
+    expect(response.body).toMatchObject({error:'access_unavailable',effect:'none'})
+    expect(response.body.records).toBeUndefined()
   })
 
 })
