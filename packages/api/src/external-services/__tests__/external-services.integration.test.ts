@@ -17,6 +17,7 @@ import {externalServiceCanonicalRoutes} from '../canonical.js'
 import {applicationOnboardingFromNextPath} from '../../application-platform/onboarding.js'
 import {createExternalServiceNativeApplicationModule,externalCandidateRecordsQuery} from '../../application-platform/native-adapters.js'
 import {ApplicationPlatformService} from '../../application-platform/service.js'
+import {boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
 const {assertLocalFixture}=await import(new URL('../../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
 await assertLocalFixture()
 describe('[COMP:api/external-services] native registered service OAuth and current authority',()=>{
@@ -515,6 +516,33 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   expect(await deleteWorkspaceFile(owner,workspaceId,first.id)).toBe(true)
   expect((await post('get_files',{ids})).status).toBe(403)
   expect((await post('get_files',{ids:[second.id]})).body).toEqual({records:[exact[0]]})
+ })
+ it('keeps canonical file evidence for shared leaves and files with source ancestry',async()=>{
+  const file=(name:string)=>createWorkspaceFile(member,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',
+   name:`${name}.pdf`,mime:'application/pdf',sizeBytes:23,storageUri:`fixture://candidate-proof-${name}`,
+   createdByUserId:member,compartments:[],projectIds:[],sensitivity:'internal'})
+  const shared=await file('shared'),another=await file('another'),prior=await file('prior'),successor=await file('successor')
+  await pool.query('UPDATE workspace_files SET valid_to=now(),superseded_by=$2 WHERE workspace_id=$3 AND id=$1',[prior.id,successor.id,workspaceId])
+  const native=createExternalServiceNativeApplicationModule(),batch=native.queries.get_files
+  const compare=new ApplicationPlatformService([{...native,queries:{...native.queries,get_files:{...batch,
+   async execute(context,raw) {
+    const result=await batch.execute(context,raw) as {records:Array<{ref:{id:string}}>}
+    const ids=result.records.map(record=>record.ref.id)
+    const point=await context.transaction.query<{value:{sources:unknown[]}}>(
+     `SELECT read_native_application_record($1,'file',point.id,NULL) AS value
+      FROM unnest($2::uuid[]) WITH ORDINALITY point(id,ord) ORDER BY point.ord`,[workspaceId,ids])
+    expect(result.records.map(record=>boundScopeSources(record))).toEqual(point.rows.map(row=>row.value.sources))
+    return result
+   },
+  }}}])
+  const appWithProof=express()
+  appWithProof.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:compare}))
+  const service=await register(),grant=await connect(service,'read'),url=`/api/external-services/${service.id}/canonical/query`
+  for(const ids of [[shared.id,another.id,shared.id],[successor.id,shared.id,successor.id]]) {
+   const exact=await request(appWithProof).post(url).set('Authorization',`Bearer ${grant.token}`).send({key:'get_files',input:{ids}})
+   expect(exact.status,JSON.stringify(exact.body)).toBe(200)
+   expect(exact.body.records.map((record:{ref:{id:string}})=>record.ref.id)).toEqual(ids)
+  }
  })
  it.each(['get','get_files'])('withholds an authorized file projection from %s when the credential is revoked before disclosure',async key=>{
   const file=await createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional scope change.pdf',

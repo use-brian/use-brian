@@ -12,7 +12,7 @@ import { crmCompanyPatch,crmContactPatch,crmDealPatch,authorizeCanonicalCrmPatch
 import { createTask,authorizeCanonicalTaskPatch,patchCanonicalTaskFields } from '../db/tasks.js'
 import { publishTaskLifecycle } from '../task-event-fanout.js'
 import { getApplicationExecutionBinding } from './execution-context.js'
-import { canonicalGenericReadContext, readCanonicalNativeRecord, readCanonicalNativeRecords } from './field-evidence.js'
+import { canonicalGenericReadContext, readCanonicalNativeRecord, readCanonicalNativeRecords, readExternalNativeFileMemberRecords } from './field-evidence.js'
 import { queryCanonicalNativeRecords, readCanonicalNativeQueryDefinition, validateCanonicalNativeResource } from './native-reader.js'
 import { canonicalNativeResourceDefinitions } from './native-resources.js'
 import { bindScopeSources, boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
@@ -37,7 +37,7 @@ async function readCompanyPage(context: Context, ids: string[]) {
 async function readFileBatch(context: Context, ids: readonly string[]) {
   const definition = (await resources(context)).find(item => item.typeKey === 'file')
   if (!definition) throw new ApplicationPlatformError('access_unavailable', 'The files are unavailable.')
-  const records = await readCanonicalNativeRecords(canonicalGenericReadContext(context), definition, ids)
+  const records = await readExternalNativeFileMemberRecords(canonicalGenericReadContext(context), definition, ids)
   return bindScopeSources({records}, records.flatMap(record => boundScopeSources(record)))
 }
 async function readCandidateRecords(context: Context, {type, ids}: CandidateRecords) {
@@ -46,7 +46,7 @@ async function readCandidateRecords(context: Context, {type, ids}: CandidateReco
   if (!definition || !fields.every(key => definition.fields.some(field => field.key === key))) {
     throw new ApplicationPlatformError('access_unavailable', 'The candidates are unavailable.')
   }
-  const records = await readCanonicalNativeRecords(canonicalGenericReadContext(context), definition, ids, fields)
+  const records = await readExternalNativeFileMemberRecords(canonicalGenericReadContext(context), definition, ids, fields)
   return bindScopeSources({records}, records.flatMap(record => boundScopeSources(record)))
 }
 const queryInput=z.object({type:z.enum(['company','person','deal','task']),query:applicationQuerySchema}).strict()
