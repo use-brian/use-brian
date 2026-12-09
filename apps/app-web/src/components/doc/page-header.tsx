@@ -447,10 +447,9 @@ export function PageHeader({
           <div className="hidden lg:contents"><PresenceAvatars users={presence} /></div>
 
           <ShareDialog
-            pageId={view.id}
-            workspaceId={view.workspaceId}
+            page={view}
             currentUser={currentUser}
-            canManageLinkAlias={workspace.role === "owner" || workspace.role === "admin" || view.createdBy === currentUser.id}
+            canManageShare={workspace.role === "owner" || workspace.role === "admin" || view.createdBy === currentUser.id}
             onPublishChanged={() => void refreshPublished()}
           />
 
