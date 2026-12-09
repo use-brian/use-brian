@@ -259,6 +259,131 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
   const fabricated=await post('query',{key:'get',input:{type:'company',id:randomUUID(),fields:['name']}});expect(fabricated.status).toBe(403)
   expect((await pool.query("SELECT count(*)::int AS n FROM application_clients WHERE workspace_id=$1 AND module_key='erp'",[workspaceId])).rows[0].n).toBe(0)
  })
+ it('preserves exact company query evidence for excluded rows and rejects drift before disclosure',async()=>{
+  const service=await register(),grant=await connect(service),route=`/api/external-services/${service.id}/canonical`
+  const post=(target:express.Express,kind:string,body:object)=>request(target).post(`${route}/${kind}`)
+   .set('Authorization',`Bearer ${grant.token}`).send(body)
+  async function company(name:string,domain?:string) {
+   const created=await post(app,'command',{key:'create_company',command:{idempotencyKey:randomUUID(),input:{name,...(domain?{domain}:{})}}})
+   expect(created.status,JSON.stringify(created.body)).toBe(200)
+   return created.body.resources[0] as {id:string;version:string}
+  }
+  const first=await company('Fictional %_ catalog A'),second=await company('Fictional %_ catalog B','directory.example')
+  const excluded=await company('Fictional ZZ catalog')
+  const query={fields:['name','domain'],filters:[{field:'name',op:'contains',value:'fICTIONAL %_ CATALOG'}],
+   sort:[{field:'name',direction:'asc'}],aggregate:[],limit:1}
+  const search=(target=app,selection:typeof query & {cursor?:string}=query)=>post(target,'query',{key:'query',input:{type:'company',query:selection}})
+  const page=await search()
+  expect(page.status,JSON.stringify(page.body)).toBe(200)
+  expect(page.body.records).toHaveLength(1)
+  const point=await post(app,'query',{key:'get',input:{type:'company',id:first.id,fields:['name','domain']}})
+  expect(point.status).toBe(200)
+  expect(page.body.records[0]).toEqual(point.body)
+  expect(page.body.records[0].values).toEqual({name:'Fictional %_ catalog A',domain:null})
+  expect(page.body.nextCursor).toEqual(expect.any(String))
+
+  const all=[first,second,excluded].map(({id,version})=>({id,version})),ids=all.map(record=>record.id)
+  const {rows:observed}=await pool.query(`SELECT o.source_id AS id,o.source_version AS version FROM application_field_resources r
+   JOIN application_field_observations o ON o.workspace_id=r.workspace_id AND o.resource_id=r.id
+   WHERE r.workspace_id=$1 AND r.type_key='company' AND r.selection='query' AND r.fields=ARRAY['name'] AND o.source_id=ANY($2::uuid[])`,[workspaceId,ids])
+  expect(observed).toHaveLength(3)
+  expect(observed).toEqual(expect.arrayContaining(all))
+  expect((await pool.query(`SELECT 1 FROM application_query_domains WHERE workspace_id=$1 AND type_key='company'
+   AND domain->'requiredFields'='["name"]'::jsonb AND domain->'candidates' @> $2::jsonb`,[workspaceId,JSON.stringify(all)])).rowCount).toBeGreaterThan(0)
+  const next=await search(app,{...query,cursor:page.body.nextCursor})
+  expect(next.status).toBe(200)
+  expect(next.body.records).toHaveLength(1)
+  expect(next.body.records[0]).toMatchObject({ref:{id:second.id,version:second.version},values:{domain:'directory.example'}})
+  expect(next.body.nextCursor).toBeUndefined()
+  const empty=await search(app,{...query,filters:[{field:'name',op:'contains',value:'Fictional unmatched catalog'}]})
+  expect(empty.status).toBe(200)
+  expect(empty.body).toEqual({records:[]})
+
+  const native=createExternalServiceNativeApplicationModule(),ownerQuery=native.queries.query
+  let changed=false
+  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,query:{...ownerQuery,
+   async execute(context,raw) {
+    const result=await ownerQuery.execute(context,raw)
+    const update=await context.transaction.query("UPDATE entities SET display_name='Fictional still excluded' WHERE workspace_id=$1 AND id=$2",[workspaceId,excluded.id])
+    changed=update.rowCount===1
+    return result
+   },
+  }}}])
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const refused=await search(racing)
+  expect(changed,JSON.stringify(refused.body)).toBe(true)
+  expect(refused.status,JSON.stringify(refused.body)).toBe(403)
+  expect(refused.body).toMatchObject({error:'access_unavailable',effect:'none'})
+  expect(refused.body.records).toBeUndefined()
+  expect((await pool.query('SELECT display_name FROM entities WHERE id=$1',[excluded.id])).rows[0].display_name).toBe('Fictional ZZ catalog')
+
+  const hidden=randomUUID()
+  await pool.query(`INSERT INTO entities(id,workspace_id,kind,display_name,source,user_id,created_by_user_id)
+   VALUES($1,$2,'company','Fictional %_ catalog 0','user',$3,$3)`,[hidden,workspaceId,owner])
+  const fallback=await search()
+  expect(fallback.status,JSON.stringify(fallback.body)).toBe(200)
+  expect(fallback.body).toEqual(page.body)
+  expect((await pool.query(`SELECT 1 FROM application_field_resources WHERE workspace_id=$1 AND resource_id=$2 AND selection='query'`,[workspaceId,hidden])).rowCount).toBe(0)
+ })
+ it('preserves related company evidence for the complete contact query cohort',async()=>{
+  const service=await register(),grant=await connect(service),route=`/api/external-services/${service.id}/canonical`
+  const post=(target:express.Express,kind:string,body:object)=>request(target).post(`${route}/${kind}`)
+   .set('Authorization',`Bearer ${grant.token}`).send(body)
+  async function create(key:'create_company'|'create_contact',input:object) {
+   const response=await post(app,'command',{key,command:{idempotencyKey:randomUUID(),input}})
+   expect(response.status,JSON.stringify(response.body)).toBe(200)
+   return response.body.resources[0] as {id:string;version:string}
+  }
+  const company=await create('create_company',{name:'Fictional linked company'})
+  const otherCompany=await create('create_company',{name:'Fictional excluded parent'})
+  const selected=await create('create_contact',{name:'Fictional linked contact',companyId:company.id})
+  const excluded=await create('create_contact',{name:'Fictional linked second contact',companyId:otherCompany.id})
+  const unlinked=await create('create_contact',{name:'Fictional unlinked contact'})
+  const body={key:'query',input:{type:'person',query:{fields:['name','email','phone','companyId'],filters:[
+   {field:'companyId',op:'eq',value:company.id},{field:'name',op:'contains',value:'Fictional linked'},
+  ],sort:[{field:'name',direction:'asc'}],limit:10}}}
+  const result=await post(app,'query',body)
+  expect(result.status,JSON.stringify(result.body)).toBe(200)
+  expect(result.body.records).toHaveLength(1)
+  expect(result.body.records[0]).toMatchObject({ref:{id:selected.id,version:selected.version},values:{companyId:company.id,email:null,phone:null}})
+  const {rows:observed}=await pool.query(`SELECT r.resource_id AS contact,o.source_version AS version,child.resource_id AS parent
+   FROM application_field_resources r
+   JOIN application_field_observations o ON o.workspace_id=r.workspace_id AND o.resource_id=r.id
+   LEFT JOIN application_field_observation_sources s ON s.workspace_id=o.workspace_id AND s.resource_id=o.resource_id AND s.version=o.version
+   LEFT JOIN application_field_resources child ON child.workspace_id=s.workspace_id AND child.id=s.source_id
+    AND child.type_key='company' AND child.selection='identity' AND child.fields='{}'::text[]
+   WHERE r.workspace_id=$1 AND r.type_key='person' AND r.selection='query'
+    AND r.fields=ARRAY['companyId','name'] AND r.resource_id=ANY($2::uuid[])`,[workspaceId,[selected.id,excluded.id,unlinked.id]])
+  expect(observed).toHaveLength(3)
+  expect(observed).toEqual(expect.arrayContaining([
+   {contact:selected.id,version:selected.version,parent:company.id},
+   {contact:excluded.id,version:excluded.version,parent:otherCompany.id},
+   {contact:unlinked.id,version:unlinked.version,parent:null},
+  ]))
+
+  const native=createExternalServiceNativeApplicationModule(),ownerQuery=native.queries.query
+  let changed=false
+  const dispatcher=new ApplicationPlatformService([{...native,queries:{...native.queries,query:{...ownerQuery,
+   async execute(context,raw) {
+    const records=await ownerQuery.execute(context,raw)
+    const update=await context.transaction.query("UPDATE entities SET display_name='Fictional changed excluded parent' WHERE workspace_id=$1 AND id=$2",[workspaceId,otherCompany.id])
+    changed=update.rowCount===1
+    return records
+   },
+  }}}])
+  const racing=express()
+  racing.use('/api/external-services/:serviceId',externalServiceCanonicalRoutes({service:dispatcher}))
+  const refused=await post(racing,'query',body)
+  expect(changed,JSON.stringify(refused.body)).toBe(true)
+  expect(refused.status,JSON.stringify(refused.body)).toBe(403)
+  expect(refused.body.records).toBeUndefined()
+  await pool.query('UPDATE entities SET user_id=$2 WHERE id=$1',[otherCompany.id,owner])
+  const withheld=await post(app,'query',body)
+  expect(withheld.status,JSON.stringify(withheld.body)).toBe(403)
+  expect(withheld.body).toMatchObject({error:'access_unavailable',effect:'none'})
+  expect(withheld.body.records).toBeUndefined()
+ })
  it('discovers only currently authorized file projections through the canonical owner',async()=>{
   const file=await createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional visible agreement.pdf',title:'Fictional visible agreement',mime:'application/pdf',sizeBytes:23,storageUri:'fixture://visible-agreement',createdByUserId:owner,compartments:[],projectIds:[],sensitivity:'internal'})
   const appendix=await createWorkspaceFile(owner,{workspaceId,path:`/${randomUUID()}.pdf`,parentPath:'/',name:'Fictional agreement appendix.pdf',title:'Fictional agreement appendix',mime:'application/pdf',sizeBytes:29,storageUri:'fixture://visible-appendix',createdByUserId:owner,compartments:[],projectIds:[],sensitivity:'internal'})
