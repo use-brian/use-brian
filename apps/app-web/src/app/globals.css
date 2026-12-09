@@ -2646,6 +2646,25 @@ html[data-vt-back="true"]::view-transition-new(root) {
   background-image: none !important;
 }
 
+/* Tint the existing hover or selected background without covering the title. */
+.doc-nav-drop-target {
+  isolation: isolate;
+}
+.doc-nav-drop-target::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: inherit;
+  background-color: oklch(from currentColor l 0 0 / 0.12);
+}
+@media (forced-colors: active) {
+  .doc-nav-drop-target .doc-nav-title {
+    text-decoration: underline;
+  }
+}
+
 /* ── App chrome is not text-selectable ─────────────────────────────────────
    The chrome (top bar, page header, sidebar) is app furniture, not document
    content — selecting its labels / tabs / breadcrumbs is never intentional and
