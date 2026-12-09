@@ -100,7 +100,9 @@ export function externalServiceCanonicalRoutes(options: {
   router.use(express.json({ limit: '256kb' }))
   router.use('/canonical', (_req, res, next) => { res.set('Cache-Control', 'no-store'); next() })
   const invoke = async (execution: ExecutionContext, context: ExternalServiceContext, mode: 'query' | 'command' | 'reconcile', raw: unknown) => {
-    await execution.security.authority.assertCurrent()
+    // The native owner checks authority at transaction entry. An injected
+    // dispatcher has no transaction contract, and discovery runs before one.
+    if (options.service) await execution.security.authority.assertCurrent()
     if (mode === 'query') {
       const input = queryInput.parse(raw)
       if (input.key === 'member_candidates') {
@@ -118,6 +120,9 @@ export function externalServiceCanonicalRoutes(options: {
         for (let index=0;index<selected.length;index++) {
           const member=current.find(member=>member.userId===selected[index].userId)
           const record=await service().query(execution,'native','get',{type:'workspace_member',id:selected[index].userId,fields:['id']}) as {ref?:{version?:string};policyVersion?:string}
+      if (!options.service && (input.key === 'member_candidates' || input.key === 'file_candidates')) {
+        await execution.security.authority.assertCurrent()
+      }
           const original=members[index].record as typeof record
           if (!member||label(member)!==members[index].displayName||!record.ref||record.ref.version!==original.ref?.version||record.policyVersion!==original.policyVersion)
             throw new ApplicationPlatformError('access_unavailable','The current workspace roster changed.')

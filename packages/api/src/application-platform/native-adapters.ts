@@ -66,8 +66,7 @@ async function resources(context: Context, queryType?: string): Promise<Applicat
     return validateCanonicalNativeResource({ ...base, fields, schemaVersion: `${entry.schemaVersion??'1'}:${createHash('sha256').update(JSON.stringify(fields)).digest('hex')}` })
   })
 }
-async function read(context:Context,type:z.infer<typeof readInput>['type'],id:string,fields?:readonly string[]):Promise<ApplicationRecordProjection> {
-  if(type==='task'){const logical=(await context.transaction.query<{id:string|null}>('SELECT application_native_task_identity($1,$2) AS id',[context.execution.security.access.workspaceId,id])).rows[0]?.id;if(!logical)throw new ApplicationPlatformError('access_unavailable','The task is unavailable.');id=logical}
+async function requireNativeReadDefinition(context: Context, type: z.infer<typeof readInput>['type'], fields?: readonly string[]) {
   const definition=(await resources(context)).find(resource=>resource.typeKey===type)
   if(!definition || fields?.some(field=>!definition.fields.some(candidate=>candidate.key===field))) {
     throw new ApplicationPlatformError('access_unavailable','The record is unavailable.')
@@ -85,6 +84,11 @@ async function authorizeQueryResult(context:Context,result:unknown) {
   const sources=boundScopeSources(result)
   if(!sources.length || (await readCurrentScopeSources(context.transaction,context.execution.security.access.workspaceId,sources)).some(source=>source.state!=='current')) {
     throw new ApplicationPlatformError('access_unavailable','The source changed.')
+  return definition
+}
+async function read(context:Context,type:z.infer<typeof readInput>['type'],id:string,fields?:readonly string[]):Promise<ApplicationRecordProjection> {
+  if(type==='task'){const logical=(await context.transaction.query<{id:string|null}>('SELECT application_native_task_identity($1,$2) AS id',[context.execution.security.access.workspaceId,id])).rows[0]?.id;if(!logical)throw new ApplicationPlatformError('access_unavailable','The task is unavailable.');id=logical}
+  const definition = await requireNativeReadDefinition(context, type, fields)
   }
 }
 async function authorizeReadResult(context: Context, result: unknown) {
@@ -293,6 +297,14 @@ export function createExternalServiceNativeApplicationModule(): ApplicationModul
            throw new ApplicationPlatformError('access_unavailable', 'The companies changed.')
          }
        },
+      },
+      get: {
+        ...native.queries.get,
+        // The owner checks row and field access in both execute and authorizeResult.
+        async authorize(context, raw) {
+          const { type, fields } = readInput.parse(raw)
+          await requireNativeReadDefinition(context, type, fields)
+        },
       },
       get_files: {
         input: fileBatchInput,
