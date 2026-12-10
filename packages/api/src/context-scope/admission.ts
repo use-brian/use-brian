@@ -1,5 +1,8 @@
 /** Complete effect admission. [COMP:api/private-transcript] */
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
+import type { ResourceScope } from '@use-brian/agent-runtime/security/derived-scope.js'
+import { createNativeReplyRetention, type NativeReplyRetention } from '../turn/native-reply-retention.js'
+import { turnAbortKind } from '../turn/abort-reason.js'
 import {
   assertModelInputAuthority,
   assertModelOutputAuthority
@@ -22,7 +25,6 @@ import { classifySession, policyFor } from '../session-kind.js'
 import { roomAudienceCeiling } from '../routes/_room-binding.js'
 import { admitAttendedAudienceEvidence } from './attended-audience.js'
 import { assertScopeEvidenceFitsCeiling } from './caller-evidence.js'
-import { createOriginalReplyAdmission } from '../turn/original-reply-admission.js'
 import { recordEvidenceParts } from './conversation-record-admission.js'
 import { tryAdmitNativePageTurnDelivery, tryReadNativePageTurnAnchor } from './native-page-delivery.js'
 
@@ -30,10 +32,12 @@ const deliveryBrand:unique symbol=Symbol('turn-delivery-admission')
 export type TurnDeliveryAdmission={
  readonly [deliveryBrand]:true
  readonly authorizeDelivery:(context:ToolContext)=>Promise<void>
- /** In-memory staging only. A fresh authenticated publication owns physical release. */
+ /** Local ownership and cancellation only. Context is admitted at model input. */
  readonly authorizeBufferedDelivery:(context:ToolContext)=>Promise<void>
  readonly authorizePageModelInput?:(context:ToolContext)=>Promise<boolean>
  readonly readPageAnchor?:(context:ToolContext,pageId:string)=>Promise<DocPageRead|null>
+ /** Trusted owner calls this only after successful full loop input admission. */
+ readonly retainAdmittedReply:(context:ToolContext,turnToken:string)=>NativeReplyRetention|undefined
  readonly checkRecordPublicationFloor:(context:ToolContext)=>boolean
  dispose():void
 }
@@ -44,9 +48,10 @@ export function assertTurnDeliveryAdmissionCurrent(admission: TurnDeliveryAdmiss
   assertCurrent(context)
 }
 
-/** One current sink admission bound to the original execution and destination.
- * It retains no allow receipt or selected-permission state. It is not read, retention, mutation,
- * or publication authority.
+/** Sink admission bound to the original execution and destination.
+ * Original replies check ownership here, not a separate recipient permission.
+ * Context admission belongs to model input. Only successful loop admission
+ * mints the separate, original-reply-only retention continuation below.
  * Native web Rooms, private chats and Page threads qualify. Their resolver
  * already bounds every read to the stored audience. Model input and writes
  * have independent current source and lineage checks.
@@ -56,6 +61,7 @@ export function createTurnDeliveryAdmission(
   accumulator: ContextScopeAccumulator,
   session: Session,
   legacyPageDelivery?: (evidence: ScopeEvidence) => Promise<ScopeEvidence>,
+  retentionParent?: ResourceScope,
 ): TurnDeliveryAdmission | undefined {
   const actor = execution.security.access.userId
   const kind = classifySession(session)
@@ -76,6 +82,8 @@ export function createTurnDeliveryAdmission(
     userId: actor, visibilityAssistantIds: ceiling.visibilityAssistantIds,
     mutationCompartments: ceiling.mutationCompartments }), ceiling)) return undefined
   const ceilingFootprint = JSON.stringify(ceiling)
+  const retainedSession = structuredClone(session)
+  const retainedParent = retentionParent && structuredClone(retentionParent)
 
   // The original actor is retained in execution. Only the recipient is anonymous
   // for a shared room, so user-private evidence can never enter that room.
@@ -96,34 +104,35 @@ export function createTurnDeliveryAdmission(
     recipientType: policyFor(session).deliveryCeiling.recipientType }
   let failure: { error: unknown } | undefined
   let closed = false
+  let explicitlyDisposed = false
   const refuse = (): never => { throw new DeliveryAudienceUnverifiedError(undefined, 'source_unverifiable') }
   const assertNoFailure = () => { if (failure) throw failure.error }
   const rememberFailure = (error: unknown): never => {
-    failure ??= { error }
+    // Stop is terminal for delivery but may retain text delivered before it.
+    // A prior binding/disposal refusal still stays sticky for retention too.
+    const stopped = execution.lifecycle.abortSignal
+    if (turnAbortKind(stopped) !== 'stop' || error !== stopped.reason) failure ??= { error }
     throw error
   }
   const isOpen = () => !closed && !execution.lifecycle.abortSignal.aborted
-  const isBound = (context: ToolContext) => isOpen() && context.executionContext === execution
+  const matchesBindings = (context: ToolContext) => context.executionContext === execution
     && context.authority === authority && execution.security.authority === authority
     && context.scopeAccumulator === accumulator && execution.security.ceiling === ceiling
     && JSON.stringify(ceiling) === ceilingFootprint && execution.lifecycle.sessionId === destination.sessionId
     && execution.lifecycle.channelId === destination.channelId && execution.lifecycle.channelType === destination.channelType
-    && !context.abortSignal?.aborted
+  const isBound = (context: ToolContext) => isOpen() && matchesBindings(context) && !context.abortSignal?.aborted
   const assertIdentity = (context: ToolContext) => {
-    if (!isBound(context)) refuse()
+    if (!matchesBindings(context) || explicitlyDisposed) refuse()
     assertNoFailure()
+    // Identify cancellation itself, rather than erasing a concurrent genuine
+    // binding/source failure just because Stop happened while it was pending.
+    if (turnAbortKind(execution.lifecycle.abortSignal) === 'stop') execution.lifecycle.abortSignal.throwIfAborted()
+    if (!isOpen() || context.abortSignal?.aborted) refuse()
   }
   const checkEvidence = (evidence: ScopeEvidence): Promise<ScopeEvidence> => page && pageRecipient
     ? tryAdmitNativePageTurnDelivery(execution, evidence, pageRecipient, 'frame').then(result => result ?? page(evidence))
     : admitAttendedAudienceEvidence(execution, evidence, recipient,
         { directHumanSource: !shared, turnDestinationSessionId: destination.sessionId })
-  const admitBuffered = createOriginalReplyAdmission({
-    accumulator, admitEvidence: checkEvidence,
-    assertBound: () => {
-      if (!isOpen()) refuse()
-      assertNoFailure()
-    },
-  })
   const superseded = (footprint: string, admitted?: ScopeEvidence) => {
     if (JSON.stringify(accumulator.evidence) === footprint) return false
     if (admitted) {
@@ -132,9 +141,20 @@ export function createTurnDeliveryAdmission(
     }
     return true
   }
-  const dispose=()=>{closed=true;execution.lifecycle.abortSignal.removeEventListener('abort',dispose)}
+  const onAbort=()=>{closed=true}
+  const dispose=()=>{explicitlyDisposed=true;closed=true;execution.lifecycle.abortSignal.removeEventListener('abort',onAbort)}
   const admission: TurnDeliveryAdmission = Object.freeze({ [deliveryBrand]:true as const,
     dispose,
+    retainAdmittedReply(context: ToolContext, turnToken: string) {
+      assertIdentity(context)
+      if (!retainedParent) return undefined
+      return createNativeReplyRetention(context, retainedSession, retainedParent, turnToken, stopped => {
+        if (explicitlyDisposed) refuse()
+        assertNoFailure()
+        // Stop may retain text delivered before cancellation, never resume it.
+        if (!stopped) assertIdentity(context)
+      })
+    },
     ...(pageRecipient ? { async readPageAnchor(context: ToolContext, pageId: string) {
       try {
         for (let candidate = 0; candidate < 32; candidate++) {
@@ -186,8 +206,6 @@ export function createTurnDeliveryAdmission(
     async authorizeBufferedDelivery(context: ToolContext) {
       try {
         assertIdentity(context)
-        await admitBuffered()
-        assertIdentity(context)
       } catch (error) {
         return rememberFailure(error)
       }
@@ -214,8 +232,8 @@ export function createTurnDeliveryAdmission(
     // A timed presentation batch can have failed while the producer was waiting.
     assertNoFailure()
   })
-  if(execution.lifecycle.abortSignal.aborted)dispose()
-  else execution.lifecycle.abortSignal.addEventListener('abort',dispose,{once:true})
+  if(execution.lifecycle.abortSignal.aborted)onAbort()
+  else execution.lifecycle.abortSignal.addEventListener('abort',onAbort,{once:true})
   return admission
 }
 

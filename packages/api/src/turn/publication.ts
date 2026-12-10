@@ -16,10 +16,12 @@
  * The owner, not the adapter, supplies the lease pin (`turnToken`, or
  * `stoppedTurnToken` for a stopped streaming buffer), the terminal binding and
  * the durable completion identity. The writer adds no lock, statement or
- * authorization of its own: the native transaction keeps its opening,
- * pre-commit and post-commit checks and its uncertain-outcome marker; the
- * stored writer keeps the adapter's bracket. Permission results never cross
- * this operation, and post-commit delivery stays a separate fresh check.
+ * authorization of its own. Generic native transactions keep live opening,
+ * pre-commit and post-commit checks. Successfully admitted native web original
+ * replies instead use the owner's opaque, token-bound retention continuation:
+ * full provenance and structural checks, with no renewed permission queries.
+ * Both paths retain uncertain-outcome handling. Other stored writers keep the
+ * adapter's authority bracket and their distinct delivery policies.
  *
  * Spec: docs/architecture/engine/turn-kernel.md "Reply publication";
  * docs/architecture/context-engine/session-messages.md "Reply publication
@@ -35,6 +37,7 @@ import type { SessionMessage, SessionMessageAttachment } from '../db/sessions.js
 import type { BoundBufferedTerminalCommand } from './terminal-publication.js'
 import type { PublicTurnConversationBinding } from '../db/public-conversation.js'
 import type { ChannelRecordPublication } from '../db/verified-channel-record.js'
+import type { NativeReplyRetention } from './native-reply-retention.js'
 
 /** One transcript row the turn publishes; identity and scope come from the owner and the write. */
 export type TurnPublicationRow = {
@@ -85,6 +88,8 @@ export type TurnPublicationOwnerPort = {
   /** The owner's one completion identity (`owner.completion.operationId`). */
   operationId: string
   stopped: boolean
+  /** Minted only by this owner's successful native web loop admission. */
+  admittedReply?: NativeReplyRetention
   bindTerminal(root: BufferedWebPublication, authority: SessionContextAuthority,
     rows: readonly { role: string; content: unknown; senderAssistantId?: string | null }[], ordinals: readonly number[] | null): BoundBufferedTerminalCommand
 }
@@ -100,7 +105,7 @@ export async function writeTurnPublication(owner: TurnPublicationOwnerPort, requ
     if (request.sharedRoomResume) throw new Error('Shared room resume requires its stored writer.')
     const command = { sessionId: owner.sessionId, messages: rows, derivation: write.derivation, derivationTarget: write.derivationTarget,
       authority: native, ...(request.measure ? { measure: request.measure } : {}),
-      publication: { pendingAnnotation: request.pendingAnnotation, ...(completion ? { completion } : {}),
+      publication: { pendingAnnotation: request.pendingAnnotation, admittedReply: owner.admittedReply, ...(completion ? { completion } : {}),
         ...(request.publicConversation ? { publicConversation: request.publicConversation } : {}),
         ...(request.channelRecord ? { channelRecord: request.channelRecord } : {}),
         ...(owner.stopped ? { stoppedTurnToken: owner.token } : { turnToken: owner.token }) } }
