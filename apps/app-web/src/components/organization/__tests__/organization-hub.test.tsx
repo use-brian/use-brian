@@ -13,6 +13,7 @@ import { resetSurfaceCache } from '@/lib/surface-cache';
 
 const edition = vi.hoisted(() => ({ teammateManagement: true }));
 const home = vi.hoisted(() => ({ role: "owner", departmentId: null as string | null, saves: vi.fn() }));
+const readySimple = vi.hoisted(() => ({ active: false }));
 
 vi.mock("@/lib/edition", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/edition")>(),
@@ -26,6 +27,10 @@ vi.mock("@/lib/user", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/lib/user")>(),
   getUserInfo: () => ({ id: "user-1" }),
 }));
+vi.mock("@/components/context/mode-aware-context", () => ({
+  useWorkspaceAccessMode: () => ({ readySimple: readySimple.active, data: readySimple.active
+    ? { mode: "simple", setupState: "ready", canAdminister: false } : undefined }),
+}));
 vi.mock("@/lib/auth-fetch", () => ({
   authFetch: vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith("/departments/home") && init?.method === "PUT") {
@@ -38,6 +43,12 @@ vi.mock("@/lib/auth-fetch", () => ({
       const departments = url.endsWith("/user-2") ? [{ departmentId: "research", name: "Research" }] : [];
       return { ok: true, json: async () => ({
         departmentId: home.departmentId, departmentName: home.departmentId ? "Research" : null, departments,
+      }) };
+    }
+    if (url.endsWith("/departments")) {
+      return { ok: true, json: async () => ({
+        departments: [], homes: [{ principal: { kind: "user", id: "user-1" }, departmentId: null }],
+        homePolicy: { memberSelfService: false, canManage: false, canSetOwnHome: false },
       }) };
     }
     return {
@@ -63,7 +74,7 @@ vi.mock('@/components/workspace-access/workspace-access', () => ({ WorkspaceAcce
 vi.mock('@/components/settings-modal/sections/context-scopes-section', () => ({ TeamsContextSection: ({renderAccessSettings}:{renderAccessSettings:(id:string)=>React.ReactNode}) => <><h2>Departments fixture</h2>{renderAccessSettings('department-fixture')}</> }));
 let root: Root;
 let host: HTMLDivElement;
-beforeEach(() => { home.role = "owner"; home.departmentId = null; home.saves.mockReset(); });
+beforeEach(() => { home.role = "owner"; home.departmentId = null; home.saves.mockReset(); readySimple.active = false; });
 beforeEach(() => { sidebar.collapsed = false; edition.teammateManagement = true; resetSurfaceCache(); navigation.query = 'section=people'; navigation.push.mockReset(); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); });
 async function render(memberId?: string) {
@@ -72,6 +83,15 @@ async function render(memberId?: string) {
 }
 async function redraw() { await act(async () => root.render(<I18nProvider locale="en" dict={en}><OrganizationHub /></I18nProvider>)); }
 describe('[COMP:app-web/organization-chart] unified organization home', () => {
+  it("shows a member their saved Home department in the Simple People view", async () => {
+    home.role = "member";
+    readySimple.active = true;
+    await render();
+    const picker = host.querySelector(`[aria-label="${en.homeDepartment.mine}"]`);
+    expect(picker?.hasAttribute("disabled")).toBe(true);
+    expect(host.textContent).toContain(en.homeDepartment.managedByWorkspace);
+    expect(host.textContent).not.toContain(en.homeDepartment.memberSelfService);
+  });
   it.each(['structure', 'people', 'departments', 'access'] as const)('mounts only the active %s section under the shared top bar', async section => {
     navigation.query = `section=${section}`; await redraw();
     const labels = { structure: en.organization.structureTab, people: en.organization.peopleTab, departments: en.organization.departmentsTab, access: en.organization.accessTab };

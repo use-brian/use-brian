@@ -1048,6 +1048,10 @@ export const zhCN: Dictionary = {
     title: "主部门",
     summary: "未指定部门而写入的内容 (包括记忆整理、反思等后台工作) 会存放在主部门,而不是全公司。",
     mine: "你的主部门",
+    memberSelfService: "允许成员更改自己的主部门",
+    managedByWorkspace: "你的主部门由工作空间管理。",
+    pickMember: "设置成员的主部门",
+    noEligibleDepartments: "请先将此成员加入部门，再设置主部门。",
     assistants: "助理",
     none: "无 (全公司)",
     requiresMember: "请先将其添加到该部门。",
@@ -12854,6 +12858,7 @@ export const zhCN: Dictionary = {
       homeApps: {
         title: "迷你应用",
         desc: "选择此助手可使用的内置应用与工具组。更改将在下一轮对话生效。",
+        noToolSets: "未启用工具",
         read: "读取",
         write: "写入",
         disabled: "开启此应用以使用已选择的工具组。",

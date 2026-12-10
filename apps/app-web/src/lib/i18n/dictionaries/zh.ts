@@ -1037,6 +1037,10 @@ export const zh: Dictionary = {
     title: "主部門",
     summary: "未指定部門而寫入的內容 (包括記憶整理、反思等背景工作) 會存放在主部門,而不是全公司。",
     mine: "你的主部門",
+    memberSelfService: "允許成員更改自己的主部門",
+    managedByWorkspace: "你的主部門由工作空間管理。",
+    pickMember: "設定成員的主部門",
+    noEligibleDepartments: "請先將此成員加入部門，再設定主部門。",
     assistants: "助理",
     none: "無 (全公司)",
     requiresMember: "請先將其加入該部門。",
@@ -12709,6 +12713,7 @@ export const zh: Dictionary = {
       homeApps: {
         title: "迷你應用",
         desc: "選擇此助理可使用的內建應用與工具組。變更將於下一輪對話生效。",
+        noToolSets: "未啟用工具",
         read: "讀取",
         write: "寫入",
         disabled: "開啟此應用以使用已選取的工具組。",

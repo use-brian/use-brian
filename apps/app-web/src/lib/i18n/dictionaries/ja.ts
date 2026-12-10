@@ -1037,6 +1037,10 @@ export const ja: Dictionary = {
     title: "ホーム部署",
     summary: "部署を指定せずに書き込まれた内容 (記憶の整理や振り返りなどのバックグラウンド処理を含む) は、全社ではなくホーム部署に保存されます。",
     mine: "あなたのホーム部署",
+    memberSelfService: "メンバーが自分のホーム部署を変更できるようにする",
+    managedByWorkspace: "ホーム部署はワークスペースで管理されています。",
+    pickMember: "メンバーのホーム部署を設定",
+    noEligibleDepartments: "ホーム部署を設定する前に、このメンバーを部署に追加してください。",
     assistants: "アシスタント",
     none: "なし (全社)",
     requiresMember: "先にその部署に追加してください。",
@@ -12773,6 +12777,7 @@ export const ja: Dictionary = {
       homeApps: {
         title: "ミニアプリ",
         desc: "このアシスタントが使える組み込みアプリとツールセットを選択します。変更は次のターンから適用されます。",
+        noToolSets: "有効なツールなし",
         read: "読み取り",
         write: "書き込み",
         disabled: "選択したツールセットを使うには、このアプリをオンにしてください。",

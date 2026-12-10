@@ -28,6 +28,7 @@ import {nativeQueryClassification,nativeQueryReleases} from './installation-auth
 import {migration as admittedReplyRetentionMigration,admittedReplyRetentionClassification} from './installation-authentication-8385.mjs'
 import {publicationProjectionClassification,migration as publicationProjectionMigration} from './installation-authentication-8386.mjs'
 import {recordedProposalRelease,recordedProposalClassification} from './installation-authentication-8387.mjs'
+import {homeDepartmentPolicyRelease,homeDepartmentPolicyClassification} from './installation-authentication-8388.mjs'
 import {migration as workerStatusMigration} from './installation-authentication-8376.mjs'
 import {migration as assistantVisibilityMigration} from './installation-authentication-8375.mjs'
 import {inputContinuityRelease,recorderIdentityRelease} from './installation-authentication-8374.mjs'
@@ -78,8 +79,9 @@ try{
  const owner=new pg.Client({connectionString:fixture.adminUrl});await owner.connect()
  try{
   const successors=(await owner.query('SELECT name FROM public._migrations WHERE name>$1 ORDER BY name COLLATE "C"',['8354_conversation_evidence_collect.sql'])).rows.map(row=>row.name)
-  if(JSON.stringify(successors)!==JSON.stringify([...lineageDispatchSuccessors,connectorCredentialsMigration,recordingAuthorityMigration,personalPageMigration,workspaceFilePageAncestryMigration,archiveChatsRelease.migration,archiveSubscriptionsRelease.migration,workflowScheduleReviewMigration,privateTranscriptRecentWindowRelease.migration,recentNativeDialogueRelease.migration,departmentOwnerEdgeMigration,projectMemberSignalMigration,mailboxMigration,selectorEvidenceMigration,inputContinuityRelease.migration,recorderIdentityRelease.migration,assistantVisibilityMigration,workerStatusMigration,projectFloorMigration,privateTranscriptFloorMigration,sharedPageDependencyMigration,scopeReviewInventoryMigration,channelDialogueRelease.migration,...nativeQueryReleases.map(release=>release.migration),admittedReplyRetentionMigration,publicationProjectionMigration,recordedProposalRelease.migration]))throw Error('portable_recording_authority_successor_chain_changed')
-  const roster=await buildRoster(owner,recordedProposalClassification(publicationProjectionClassification(admittedReplyRetentionClassification(nativeQueryClassification(classification)))))
+  if(JSON.stringify(successors)!==JSON.stringify([...lineageDispatchSuccessors,connectorCredentialsMigration,recordingAuthorityMigration,personalPageMigration,workspaceFilePageAncestryMigration,archiveChatsRelease.migration,archiveSubscriptionsRelease.migration,workflowScheduleReviewMigration,privateTranscriptRecentWindowRelease.migration,recentNativeDialogueRelease.migration,departmentOwnerEdgeMigration,projectMemberSignalMigration,mailboxMigration,selectorEvidenceMigration,inputContinuityRelease.migration,recorderIdentityRelease.migration,assistantVisibilityMigration,workerStatusMigration,projectFloorMigration,privateTranscriptFloorMigration,sharedPageDependencyMigration,scopeReviewInventoryMigration,channelDialogueRelease.migration,...nativeQueryReleases.map(release=>release.migration),admittedReplyRetentionMigration,publicationProjectionMigration,recordedProposalRelease.migration,homeDepartmentPolicyRelease.migration]))throw Error('portable_recording_authority_successor_chain_changed')
+  const predecessorClassification=recordedProposalClassification(publicationProjectionClassification(admittedReplyRetentionClassification(nativeQueryClassification(classification))))
+  const roster=await buildRoster(owner,homeDepartmentPolicyClassification(predecessorClassification))
   // Compute everything before changing either committed output.
   for(const [name,value] of [['portable-harness-catalog-8337.json',artifact],['portable-restore-roster.json',roster]]){
    const text=JSON.stringify(value,null,name.includes('catalog')?1:2)+'\n',path=new URL(name,here)

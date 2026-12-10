@@ -1050,6 +1050,10 @@ export const en = {
     title: "Home department",
     summary: "Anything written without a department, including background work such as memory consolidation and reflection, lands in the home department instead of General.",
     mine: "Your home department",
+    memberSelfService: "Let members change their own home department",
+    managedByWorkspace: "Your workspace manages your home department.",
+    pickMember: "Set a member’s home department",
+    noEligibleDepartments: "Add this person to a department before assigning a home department.",
     assistants: "Assistants",
     none: "None (General)",
     requiresMember: "Add them to that department first.",
@@ -13026,6 +13030,7 @@ export const en = {
       homeApps: {
         title: "Mini apps",
         desc: "Choose which built-in apps and tool sets this assistant can use. Changes apply to its next turn.",
+        noToolSets: "No tools enabled",
         read: "Read",
         write: "Write",
         disabled: "Turn on this app to use its selected tool sets.",

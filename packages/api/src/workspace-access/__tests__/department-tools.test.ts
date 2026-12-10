@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { createDepartmentTools } from '../department-tools.js'
 import type { DepartmentStore } from '../../db/department-store.js'
+import { WorkspaceAccessError } from '../policy.js'
 
 const W = '00000000-0000-4000-8000-000000000100'
 const D = '00000000-0000-4000-8000-000000000d01'
@@ -39,6 +40,16 @@ describe('[COMP:access/department-tools] Brian department tools', () => {
     const result = await manage.execute({ action: 'set_member', departmentId: D, principal: { kind: 'assistant', id: U }, clearance: 'internal' } as never, ctx)
     expect(result).toEqual({ data: { revision: 2 } })
     expect(store.setEdge).toHaveBeenCalledWith(U, D, { kind: 'assistant', id: U }, 'internal', null, undefined)
+  })
+
+  it('reports when workspace policy blocks a member from changing their own Home department', async () => {
+    const { manage, store } = tools({
+      setHome: vi.fn().mockRejectedValue(new WorkspaceAccessError('department_home_self_service_disabled', 403)),
+    })
+    const principal = { kind: 'user', id: U }
+    expect(await manage.execute({ action: 'set_home', principal, departmentId: null } as never, ctx))
+      .toEqual({ isError: true, data: { error: 'department_home_self_service_disabled' } })
+    expect(store.setHome).toHaveBeenCalledExactlyOnceWith(U, W, principal, null)
   })
 
   it('refuses keys, public lanes and system reads, and hides departments the caller cannot see', async () => {

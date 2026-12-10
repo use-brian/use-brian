@@ -23,7 +23,8 @@ import {harnessTables,harnessTriggerReview,harnessClassificationFrom8334} from '
 import {nativeQueryClassification} from './installation-authentication-8382.mjs'
 import {admittedReplyRetentionClassification} from './installation-authentication-8385.mjs'
 import {publicationProjectionClassification} from './installation-authentication-8386.mjs'
-import {recordedProposalRelease,recordedProposalClassification} from './installation-authentication-8387.mjs'
+import {recordedProposalClassification} from './installation-authentication-8387.mjs'
+import {homeDepartmentPolicyRelease,homeDepartmentPolicyClassification} from './installation-authentication-8388.mjs'
 
 import {
  crmSummaryAuthorityEpochs,crmSummaryCredentialRule,crmSummaryDerivedRules,crmSummaryOriginStamps,
@@ -399,17 +400,20 @@ export async function buildRoster(client,inventory){
  // on a table the import updates) has a reviewed verdict by function, with
  // reviewed per-trigger exceptions. Origin validators are suspended; structural
  // validators fire, and the tables their bodies read are imported first.
+ const origin=[
+  ...originValidators,...(tables.workspace_home_department_policies?['guard_department_home_command']:[]),
+ ]
  const structural=[
   ...structuralValidators,...(tables.episode_extraction_items?.stripOnTransfer?configuredStructuralValidators:[]),
   ...(crmSummary?crmSummaryStructuralValidators:[]),
  ]
  const fired=Object.entries(triggers).filter(([key,trigger])=>trigger.class==='fires'&&(trigger.events.includes('insert')||restoredByUpdate.has(key.split('.')[0])))
- const verdict=key=>originValidatorTriggers.includes(key)?'origin':originValidators.includes(bodies.get(key).proname)?'origin'
+ const verdict=key=>originValidatorTriggers.includes(key)?'origin':origin.includes(bodies.get(key).proname)?'origin'
   :structural.includes(bodies.get(key).proname)?'structural':null
  const unreviewed=fired.filter(([key])=>!verdict(key)).map(([key])=>key+' '+bodies.get(key).proname)
  if(unreviewed.length)throw Error('portable_roster_unreviewed_validator: '+unreviewed.join(', '))
  const usedFunctions=new Set(fired.map(([key])=>bodies.get(key).proname))
- for(const name of [...originValidators,...structural])if(!usedFunctions.has(name))throw Error('portable_roster_validator_review_stale: '+name)
+ for(const name of [...origin,...structural])if(!usedFunctions.has(name))throw Error('portable_roster_validator_review_stale: '+name)
  for(const key of originValidatorTriggers)if(!fired.some(([other])=>other===key))throw Error('portable_roster_validator_review_stale: '+key)
  const validatorReads={}
  for(const [key,trigger] of fired){
@@ -455,7 +459,7 @@ export async function buildRoster(client,inventory){
   // Only the rules this chain's tables use (a release cohort predates later rules).
   rules:Object.fromEntries(Object.entries(rosterRules).filter(([rule])=>Object.values(tables).some(entry=>entry.rule===rule))),
   sequenceRule,triggerRules,reviewedWriterHelpers:writerHelpers,creationCurrencyGuards,originStamps:[...activeOriginStamps],fixpointStamps:[...fixpointStamps],
-  originValidators:[...originValidators],originValidatorTriggers:[...originValidatorTriggers],structuralValidators:[...structural],contractRoots,inventoryOverrides:rederivedRule,
+  originValidators:origin,originValidatorTriggers:[...originValidatorTriggers],structuralValidators:[...structural],contractRoots,inventoryOverrides:rederivedRule,
   counts:summarize(tables,sequences,triggers,deferredReferences),tables,sequences,triggers,deferredReferences,validatorOrder}
  return roster
 }
@@ -532,8 +536,9 @@ export function renderRosterMarkdown(roster){
 // Reviewed finite classification, composed from immutable release inputs. Never
 // infer membership from the target catalog or simply adopt its ledger length.
 export async function currentHeadClassification(){
- return recordedProposalClassification(publicationProjectionClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
+ const predecessor=recordedProposalClassification(publicationProjectionClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8'))))))
+ return homeDepartmentPolicyClassification(predecessor)
 }
 
 async function main(){
@@ -557,7 +562,7 @@ async function main(){
   const target=values.cohort===undefined?rosterPath:here+cohortRosters[values.cohort]
   const inventory=values['current-head']?await currentHeadClassification():JSON.parse(await readFile(values.inventory,'utf8'))
   const roster=await buildRoster(client,inventory)
-  if(values['current-head']&&roster.inventory.ledgerHead!==recordedProposalRelease.migration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
+  if(values['current-head']&&roster.inventory.ledgerHead!==homeDepartmentPolicyRelease.migration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
   if(values.cohort!==undefined&&roster.inventory.ledgerHead!==values.cohort)throw Error('portable_roster_cohort_head_mismatch: '+roster.inventory.ledgerHead)
   const text=JSON.stringify(roster,null,values.cohort ? 1 : 2)+'\n'
   if(values.check){if(await readFile(target,'utf8')!==text)throw Error('portable_roster_stale');console.log('portable restore roster is current: '+target.slice(here.length))}

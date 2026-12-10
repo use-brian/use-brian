@@ -61,6 +61,7 @@ import {nativeQueryReleases} from './installation-authentication-8382.mjs'
 import * as release8385 from './installation-authentication-8385.mjs'
 import * as release8386 from './installation-authentication-8386.mjs'
 import { recordedProposalRelease } from './installation-authentication-8387.mjs'
+import { homeDepartmentPolicyRelease } from './installation-authentication-8388.mjs'
 import * as release8377 from './installation-authentication-8377.mjs'
 import * as release8376 from './installation-authentication-8376.mjs'
 import * as release8375 from './installation-authentication-8375.mjs'
@@ -145,6 +146,7 @@ const profiles=new Map([
  [release8385.migration,release8385],
  [release8386.migration,release8386],
  [recordedProposalRelease.migration,recordedProposalRelease],
+ [homeDepartmentPolicyRelease.migration,homeDepartmentPolicyRelease],
 ])
 export const hasInstallationRelease=head=>profiles.has(head)
 function profileForRelease(head){

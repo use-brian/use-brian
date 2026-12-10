@@ -361,12 +361,26 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    scope:{functions:['read_member_worker_status'],tables:[],types:[],triggers:[]},sha256:expect.stringMatching(/^[0-9a-f]{64}$/),
   }])
  })
+ it('authenticates the workspace Home department policy and writer at their release', {timeout:pairedProfileTimeout}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const head='8388_workspace_home_department_policy.sql'
+  const [previous,current]=await Promise.all([releases.currentReleaseSource('8387_recorded_workflow_proposals.sql'),releases.currentReleaseSource(head)])
+  expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
+  expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,{
+   scope:{
+    functions:['department_home_policy','department_set_home_policy','department_set_home','guard_department_home_command'],
+    tables:['workspace_home_department_policies'],types:[],triggers:['workspace_member_home_command_guard'],
+   },sha256:expect.stringMatching(/^[0-9a-f]{64}$/),
+  }])
+ })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]
-  expect(entries).toHaveLength(614)
+  expect(entries).toHaveLength(615)
   expect(roster.tables.recorded_workflow_proposals).toEqual({class:'derived',rule:'D-recorded-workflow-proposal'})
-  expect(roster.counts).toMatchObject({tables:614,derived:26,rederived:1,rebound:2,durable:585,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
+  expect(roster.counts).toMatchObject({tables:615,derived:26,rederived:1,rebound:2,durable:586,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
+  expect(roster.tables.workspace_home_department_policies).toEqual({class:'durable',rule:'F1-durable-fact'})
+  expect(roster.triggers['workspace_members.workspace_member_home_command_guard']).toMatchObject({class:'suspended:origin-validator'})
   expect(roster.tables.workspace_mcp_dispatch).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.triggers['workspace_mcp_runs.workspace_mcp_dispatch_sync']).toMatchObject({class:'suspended:derived-effect'})
   for(const [,entry] of entries)expect(Object.keys(roster.rules)).toContain(entry.rule)
@@ -399,7 +413,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    'crm_import_csv_index_chunks','crm_import_csv_indexes',...crmSummaryProjections,...crmSummaryDurableFacts,...crmSummaryEpochs,crmSummaryCredentials,
    'project_harness_products','project_harness_components','project_harness_revisions','project_harness_approvals',
    'project_harness_runs','project_harness_evidence','project_harness_execution_audit','telegram_recording_authority_epochs','telegram_group_input_continuity','recorded_workflow_proposals',
-   'msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions','msgraph_archive_subscriptions','verified_email_oauth_grants'].sort())
+   'msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions','msgraph_archive_subscriptions','verified_email_oauth_grants','workspace_home_department_policies'].sort())
   const forcedAtCohortOnly=['page_link_aliases','realtime_thread_targets','task_candidates','task_rules','task_tombstones','workspace_brand_versions','workspace_brands','workspace_link_aliases']
   const changed=['auth_sessions',...forcedAtCohortOnly,...Object.keys(portableOwnerPolicies),'episode_extraction_items',...portableLegacyConversionTables].sort()
   expect(Object.keys(cohort.tables).filter(name=>JSON.stringify(cohort.tables[name])!==JSON.stringify(head.tables[name])).sort()).toEqual(changed)
@@ -475,7 +489,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    for(const key of builder.fixpointStamps)expect(triggers[key].class).not.toBe('suspended:origin-stamp')
    for(const key of expectedStamps)expect(triggers[key].events).toContain('insert')
   }
-  expect(head.counts.suspendedTriggers).toBe(402);expect(cohort.counts.suspendedTriggers).toBe(344)
+  expect(head.counts.suspendedTriggers).toBe(403);expect(cohort.counts.suspendedTriggers).toBe(344)
   expect(head.originStamps).toHaveLength(65);expect(builder.originStamps).toHaveLength(62);expect(builder.fixpointStamps).toHaveLength(17)
   expect(new Set([...builder.originStamps,...builder.fixpointStamps]).size).toBe(79)
   expect(cohort.inventory).toMatchObject({ledgerCount:756,ledgerHead:embedded.embeddedTransferCohort.through})
@@ -488,7 +502,9 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    const triggers=roster.triggers as Record<string,{class:string;function:string}>
    const afterCohortOrigin = 'require_conversation_record_retention_current'
    const afterCohortStructural = 'lock_conversation_anchor_policy_change'
-   expect(roster.originValidators).toEqual((builder.originValidators as readonly string[]).filter(name => roster === head || name !== afterCohortOrigin))
+   expect(roster.originValidators).toEqual(roster === head
+    ? [...builder.originValidators, 'guard_department_home_command']
+    : (builder.originValidators as readonly string[]).filter(name => name !== afterCohortOrigin))
    expect(roster.structuralValidators).toEqual(roster === head
     ? [...builder.structuralValidators, 'protect_configured_task_receipt', ...crmSummaryStructuralValidators]
     : (builder.structuralValidators as readonly string[]).filter(name => name !== afterCohortStructural))
