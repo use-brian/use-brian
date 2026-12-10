@@ -38,11 +38,22 @@ remain enforced at every handoff. Revocation after loop input admission does not
 trigger context reauthorization in that loop or independently block original
 reply release. This does not authorize forwarding.
 
-Final pending frames precede independent live authenticated retention/publication,
-which may impose audience constraints. Failure may leave a visible but unsaved
-reply and an error. Later history reads independently check current viewer and
-source authority. Other profiles, channels and fallbacks retain their default
-live checks. See
+Final pending frames precede original-reply persistence, not a renewed live
+retention/publication permission check. Revocation alone does not prevent saving.
+Successful host-branded admission binds the original execution, session,
+destination and pinned ceiling to the exact source accumulator. Saving the
+original reply uses an owner-only, transaction-local SQL frame introduced by
+`8385_admitted_native_reply_retention.sql`. It persists full source lineage under
+canonical structural, lease, Stop and completion checks, without current
+membership or source-retention authorization. These lease checks protect turn
+ownership and lifecycle, not renewed permission to use accumulated context.
+No renewed accumulated-context or recipient permission check runs during model
+passes, output or saving this admitted original reply. Storage can still fail
+technically, so admission does not guarantee saving.
+
+Later history reads independently check current viewer and source authority, so
+a saved reply may be hidden after refresh following revocation. Other profiles,
+channels and fallbacks retain their default live checks. See
 [native web reply authorization](chat-reply-delivery.md#native-web-reply-authorization).
 
 The former proposal to switch immutable executions between tool actions was

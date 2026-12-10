@@ -8,7 +8,7 @@ Three pieces of turn state answer different questions:
 | --- | --- | --- |
 | `executionContext.security.ceiling` | Who is acting, and the maximum labels, operations and assistant visibility allowed at the start | Pinned. A later grant cannot enlarge it. The accompanying authority lease verifies whether it is still valid. |
 | `scopeAccumulator.evidence` | What the turn actually used: maximum sensitivity, union of compartments/Projects, and source identities/versions when available | Grows as history, automatic context and successful tool reads contribute evidence. A later General read cannot erase an earlier Finance dependency. |
-| Original destination | Who would see the result: e.g. this private session, a stored room audience, or the audience of an anchored Page | Bound independently of the speaker. Local identity and ownership remain bound here. Read limits and later retention/publication constraints are distinct from original-reply release, which has no separate audience proof. |
+| Original destination | Who would see the result: e.g. this private session, a stored room audience, or the audience of an anchored Page | Bound independently of the speaker. Local identity and ownership remain bound here. Read limits and later history authorization are distinct from admitted original-reply output and persistence, which have no renewed audience proof. |
 
 ## 1. From a message to the first model input
 
@@ -73,7 +73,7 @@ sequenceDiagram
 ```mermaid
 flowchart TD
     A[Prepared prompt before agent loop] --> B[Once admit live authority, input sources and retained reads]
-    B -->|Admitted| Q[Local guard at each handoff: Stop, disposal, execution, destination, ceiling and sink]
+    B -->|Admitted| Q[Verify turn is active and output belongs to original chat]
     Q -->|Bound and open| C[Model produces output]
     C -->|Retry, replacement, compaction, recovery or empty synthesis| Q
     C -->|Tool call| D{Confirmation required?}
@@ -86,10 +86,10 @@ flowchart TD
     H --> I[Refresh authority on return, including on error]
     I -->|Valid| J[Process tool result and source evidence]
     J --> Q
-    C -->|Reply or stream event| K[Local identity, ownership, cancellation, disposal and bound sink checks only]
+    C -->|Reply or stream event| K[Verify turn is active and output belongs to original chat]
     K -->|Admitted and locally bound| L[Release original output without recipient authorization]
-    L --> O[Release final pending frames before independent retention attempt]
-    O --> P[Save if currently permitted and otherwise unsaved reply and error]
+    L --> O[Release final pending frames before admitted-reply persistence]
+    O --> P[Persist admitted reply with full lineage without renewed permissions]
     P --> R[Later history reads independently check viewer and sources]
     B -->|Refused| X[Refuse affected operation or stop failed execution]
     Q -->|Stopped, disposed or binding failed| X
@@ -100,13 +100,24 @@ flowchart TD
 
 **Refresh is an automatic server operation at a live authority boundary, not a model tool, timer or request for higher privileges.** For eligible native original-reply loops, accumulated context has that live boundary once at loop start, not on subsequent model passes. The implementation uses branded `createLoopInputAdmission` to wrap the existing full initial authority/source/retained-read check. After success, each model handoff uses only a local context-continuation guard. There is no context reauthorization after revocation within the same loop, including retries, provider replacements, compaction, recovery and empty synthesis. A new loop or turn gets fresh admission. New scoped reads and live tool dispatch/return remain independent and can refuse after revocation, so this is not a promise that all operations finish.
 
-Original native web reply output is not a separate audience or live context boundary. Local execution/destination/ceiling and sink bindings, Stop, disposal and sticky local refusal still apply at each handoff, without a cached audience proof. The session lease reads current session/credential, membership, assistant, scope and applicable policy/destination facts. It asks whether they *still cover the original ceiling*. A new grant cannot expand this turn. Expiry, revocation or an unverifiable check that invalidates the lease stays invalid for this invocation; a new turn must resolve authority again. If a write was already dispatched, a failed return check does not undo it and must not cause automatic replay.
+Original native web reply output is not a separate audience or live context boundary. Local execution/destination/ceiling and sink bindings, Stop, disposal and sticky local refusal still apply at each handoff, without a cached audience proof. At independent live boundaries such as loop entry and tool dispatch/return, the authority lease reads current session/credential, membership, assistant, scope and applicable policy/destination facts. This differs from the structural turn-ownership lease used to save an admitted original reply. It asks whether they *still cover the original ceiling*. A new grant cannot expand this turn. Expiry, revocation or an unverifiable check that invalidates the lease stays invalid for this invocation; a new turn must resolve authority again. If a write was already dispatched, a failed return check does not undo it and must not cause automatic replay.
 
 Three decisions should not be conflated:
 
 1. **Confirmation** asks whether this action may proceed. A pending request is not execution. Approval is not a data grant; the live dispatch check comes **after** the wait.
 2. **Loop-input admission** asks once whether an eligible native original-reply loop may use its accumulated sources and retained initial reads under current authority. The branded `createLoopInputAdmission` callback retains that admission for the loop, not a reusable audience proof. Later passes, including tool-result continuations and provider replacements, use only local continuation guards. Newly acquired data still requires its own scoped read/result checks. Other profiles and fallbacks remain live by default, including provider-owned input admission where applicable.
-3. **Original-reply release** checks local identity, ownership and cancellation, not whether the stored audience may receive the accumulated sources. Eligible native web turns have no separate original-recipient/stored-audience authorization at model dispatch, output staging or physical release. There is no audience proof cache. Newly read tool sources pass their own live tool/read and result checks, not repeated accumulated-context admission or a separate reply-audience proof. Shared-room read limits, optional context source admission and Page anchor/input-source checks remain context-read limits. Retention/publication and later history remain separate live decisions and may involve audience constraints. Other channels and fallback policies are unchanged. These checks do not promise database snapshot atomicity.
+3. **Original-reply release** checks local identity, ownership and cancellation, not whether the stored audience may receive the accumulated sources. Eligible native web turns have no separate original-recipient/stored-audience authorization at model dispatch, output staging or physical release. There is no audience proof cache. Newly read tool sources pass their own live tool/read and result checks, not repeated accumulated-context admission or a separate reply-audience proof. Shared-room read limits, optional context source admission and Page anchor/input-source checks remain context-read limits. Saving this admitted original reply has no renewed accumulated-context, recipient, current membership or source-retention authorization. Later history reads remain live decisions. Other channels and fallback policies are unchanged. These checks do not promise database snapshot atomicity.
+
+Successful host-branded admission binds the original execution, session,
+destination and pinned ceiling to the exact source accumulator. Saving the
+original reply uses an owner-only, transaction-local SQL frame introduced by
+`8385_admitted_native_reply_retention.sql`. It persists full source lineage under
+canonical structural, lease, Stop and completion checks, without current
+membership or source-retention authorization. These lease checks protect turn
+ownership and lifecycle, not renewed permission to use accumulated context.
+No renewed accumulated-context or recipient permission check runs during model
+passes, output or saving this admitted original reply. Storage can still fail
+technically, so admission does not guarantee saving.
 
 ### Which code checks what at each boundary?
 
@@ -117,12 +128,12 @@ Three decisions should not be conflated:
 | Tool name and arguments | The executor looks up the registered tool, checks required capability, parses the schema and calls `toolInputScopeRefusal` **before asking for approval**. Explicit read labels must fit the destination and read ceiling; authored labels are checked against the assistant's write axes. A call by ID with no explicit labels still has resource checks inside the scoped store. Connector exposure is a separate audience check: labelled connectors need membership/mutation reach and applicable Project scope; seeing a connector does not classify everything in its upstream account. |
 | Confirmation and dispatch | Dynamic `resolveConfirmation` or static `requiresConfirmation` selects whether to ask. An applicable workflow grant can allow/block an ordinary confirmation, not `durable_attended`. Durable attended calls require a recorded approval and explicit allow. A call queued for later approval is not executed now. After confirmation and the execution-slot wait, `authority.execute(invoke)` checks live authority. The native prepared-tool wrapper also binds original actor, assistant, workspace, session and execution, and reapplies canonical access plus any narrower enclosing scope. The generic executor has a no-authority fallback; it is not the native path described here. |
 | Return from tool | The lease checks on success **and on throw**. Loss of authority after dispatch makes the result unsafe to return; a mutation may already have happened. On a verified return, `admitToolResultScope` checks trusted result scope for the destination and applicable actor/source visibility **before** observers receive it. Successful admitted evidence joins the accumulator; only then is a result rendered for subsequent model input. An out-of-scope request/result can be a tool error; an authority-boundary failure is fatal to this context. |
-| Emit, stage, publish | The kernel ties the event to its original execution, accumulator and sink. Native original-reply calls use the local original check, not full delivery-audience authorization. `authorizeBufferedDelivery` checks only identity, ownership and cancellation, with sticky refusal and disposal enforced. Local execution/destination/ceiling bindings remain. There is no separate audience authorization at staging or physical release, including for newly read tool sources. Generic `authorizeDelivery` remains for other policies. Final pending frames are released before independent live native transcript retention/publication, which checks retention, may impose audience constraints and derives stored scope in its transaction. Failure can leave a visible answer, no saved reply and an error, without retracting released text. Later history reads check current viewer and source authority. |
+| Emit, stage, publish | The kernel ties the event to its original execution, accumulator and sink. Native original-reply calls use the local original check, not full delivery-audience authorization. `authorizeBufferedDelivery` checks only identity, ownership and cancellation, with sticky refusal and disposal enforced. Local execution/destination/ceiling bindings remain. There is no separate audience authorization at staging or physical release, including for newly read tool sources. Generic `authorizeDelivery` remains for other policies. Final pending frames are released before admitted original-reply persistence. The owner-only transaction-local SQL frame persists full lineage with canonical structural, lease, Stop and completion checks, not current membership or source-retention authorization. Technical storage failure can leave a visible but unsaved answer without retracting released text. Later history reads check current viewer and source authority and may hide a saved reply after refresh following revocation. |
 
 ### What a live “refresh” reads and compares
 
 This describes live boundaries such as initial native loop admission, new scoped
-reads and tool execution, not subsequent model passes or a pre-release context
+reads and tool execution, not subsequent model passes, original-reply saving or a pre-release context
 recheck within an already-admitted eligible native loop. Other profiles and
 fallbacks retain their default live model-input boundaries.
 
@@ -147,7 +158,7 @@ flowchart TD
 | Add a department edge | Never widens the running turn. If all pinned facts remain valid, the old ceiling continues; a policy invalidation may instead stop it. A new turn resolves effective access again, still within its session binding. |
 | Remove a reachable department edge, lower the assistant's tier, or let an edge expire during confirmation | Live ceiling no longer covers the pinned one. Refuse before invocation, even if the user just pressed Allow. Restoring the edge afterwards does not revive the failed lease. |
 | Credential revoked or stored destination no longer verifiable | Refuse the affected live boundary; an earlier successful read or tool approval is not a substitute. Already-admitted eligible native context continuation and original-reply presentation may continue, subject to local bindings and Stop/disposal. New reads and tool operations may still refuse. |
-| Source reclassified after it was read, but the actor's membership is unchanged | A lease check alone is insufficient at the next live source boundary. Re-admit at current requirements for new tool/read boundaries, retention or later read. Subsequent model passes in an admitted eligible native loop do not reauthorize accumulated context. Already-admitted original-reply output is not rechecked solely because the source changed after admission. |
+| Source reclassified after it was read, but the actor's membership is unchanged | A lease check alone is insufficient at the next live source boundary. Re-admit at current requirements for new tool/read boundaries or later history reads, not saving the admitted original reply. Subsequent model passes in an admitted eligible native loop do not reauthorize accumulated context. Already-admitted original-reply output is not rechecked solely because the source changed after admission. |
 | Revocation races an in-flight write | If the return check fails, withhold the result; the effect may have committed. Do not claim “not executed” or automatically retry. Bytes already delivered before revocation are not recalled. |
 
 ### Other actions named refresh

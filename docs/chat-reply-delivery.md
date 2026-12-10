@@ -41,7 +41,7 @@ sequenceDiagram
     R->>A: Once at loop start check authority, input sources and retained reads
     A-->>R: Admit loop input or refuse before entering loop
     loop Model and tool iterations including retries and recovery
-        R->>R: Local guard for Stop, disposal, execution, destination, ceiling and sink
+        R->>R: Verify turn is active and output belongs to original chat
         R->>M: Dispatch with no context reauthorization or recipient step
         opt Tool call
             M-->>R: Tool request
@@ -53,8 +53,8 @@ sequenceDiagram
         R-->>U: Release under local bindings with no fresh recipient authorization
     end
     R-->>U: Release final pending frames
-    R->>P: Independently attempt live retention and publication
-    P-->>R: Saved or refused or failed
+    R->>P: Persist admitted original reply and full lineage
+    P-->>R: Saved or structural refusal or technical failure
     U->>P: Read history later
     P-->>U: Content only after current viewer and source checks
 ```
@@ -94,14 +94,24 @@ enforced at each handoff. This policy does not authorize
 forwarding to a new destination. Other profiles, channels and fallbacks retain
 their default live checks; see the [action and delivery contract](action-permission-snapshots.md).
 
-Final pending frames are released **before** the independent authenticated
-retention/publication attempt. That transaction still checks live retention,
-may impose audience constraints and derives stored scope; it does not qualify
-physical release of those frames.
-Revocation after generation can therefore leave a visible answer but no saved
-reply, with an error from retention/publication. Bytes already sent cannot be
-recalled. Saving does not grant later read access: history reads still check
-current viewer and source authority.
+Final pending frames are released **before** the original-reply persistence
+attempt. Revocation or reclassification after admission does not itself prevent
+saving. Bytes already sent cannot be recalled.
+
+Successful host-branded admission binds the original execution, session,
+destination and pinned ceiling to the exact source accumulator. Saving the
+original reply uses an owner-only, transaction-local SQL frame introduced by
+`8385_admitted_native_reply_retention.sql`. It persists full source lineage under
+canonical structural, lease, Stop and completion checks, without current
+membership or source-retention authorization. These lease checks protect turn
+ownership and lifecycle, not renewed permission to use accumulated context.
+No renewed accumulated-context or recipient permission check runs during model
+passes, output or saving this admitted original reply. Storage can still fail
+technically, so admission does not guarantee saving.
+
+Saving does not grant later read access: history reads still check current viewer
+and source authority. A saved reply may therefore be hidden after refresh
+following revocation.
 
 ## Authenticated transcript reads
 
@@ -186,14 +196,15 @@ discovery grants no permission, and no authorization result is cached between ca
   reads once at entry. Later passes use only local continuation guards, including
   retries, provider replacements, compaction, recovery and empty synthesis after
   revocation. A new loop gets fresh admission. No separate recipient check runs
-  at dispatch, output staging or release.
+  at dispatch, output staging, release or saving.
 - Shared-room context reads, optional context source admission and Page
   anchor/input-source checks remain scoped at their read/admission boundaries.
   New tool reads and dispatch/return checks stay live without reauthorizing all
   accumulated context or adding a reply-audience proof.
 - Binding, ceiling, cancellation and sticky refusal are enforced. Final pending
-  frames precede independent retention/publication, whose failure does not
-  retract the visible answer.
+  frames precede admitted-reply persistence with full lineage and no current
+  membership/source-retention authorization. Structural refusal or technical
+  storage failure does not retract the visible answer.
 - Reload returns a saved assistant reply with protected native dependencies to
   its authorized reader, and refuses a withdrawn or unrelated reader.
 - Later-history read admission is checked again after asynchronous response

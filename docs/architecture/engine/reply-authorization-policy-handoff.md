@@ -32,7 +32,7 @@ flowchart TD
     C -->|Yes| D[Pin access ceiling and collect scoped history, memory and file evidence]
     D --> I{ONCE before loop: live authority, sources and retained reads valid?}
     I -->|No| X[Do not enter agent loop]
-    I -->|Yes| K{LOCAL context continuation: bound execution, destination, ceiling and sink still open?}
+    I -->|Yes| K{Verify turn is active and output belongs to original chat}
     K -->|Stopped, disposed or binding failed| Y[Stop failed execution]
     K -->|Yes| M[Dispatch to model]
     M -->|Retry, replacement, compaction, recovery or empty synthesis| K
@@ -45,12 +45,12 @@ flowchart TD
     R -->|No| U[Withhold result: a write may already have happened]
     R -->|Yes| E[Check result scope and add admitted source evidence]
     E -->|Next model pass without accumulated-context reauthorization| K
-    M -->|Original reply frames| L{LOCAL: same execution, destination, ceiling and sink, still open?}
+    M -->|Original reply frames| L{Verify turn is active and output belongs to original chat}
     L -->|Stopped, disposed or refused| Y
     L -->|Yes| V[Release to original connection, including final pending text]
-    V --> P{LIVE retention: may the native transcript transaction save it?}
-    P -->|No| Z[Answer can be visible but unsaved, with an error]
-    P -->|Yes| S[Saved reply]
+    V --> P{Canonical structure, turn lease, Stop and completion valid?}
+    P -->|No or technical storage failure| Z[Answer can be visible but unsaved, with an error]
+    P -->|Yes| S[Persist full lineage without renewed permission checks]
     S --> Q[Later history read: check current viewer and source authority]
 ```
 
@@ -72,8 +72,8 @@ sequenceDiagram
         M-->>W: Text for the original reply
         W->>W: Verify local binding and cancellation
         W-->>U: Can release text without a new recipient proof
-        W->>A: Independently attempt live transcript retention
-        A-->>W: May refuse even though text was visible
+        W->>W: Persist admitted reply and full lineage without renewed permissions
+        Note over W,U: Revocation alone does not prevent saving but storage can fail
     else Model requests a tool
         M-->>W: Tool call
         W->>A: After any approval or queue wait, verify live lease
@@ -87,9 +87,21 @@ sequenceDiagram
 ```
 
 New scoped reads and tool return checks can also refuse after revocation. The
-continuation policy does not guarantee that all operations finish. Retention is
-independent of release, and later history reads independently check the current
-viewer and sources even if retention succeeded.
+continuation policy does not guarantee that all operations finish. Saving has no
+renewed accumulated-context or recipient permission checks. Later history reads
+independently check the current viewer and sources, so a saved
+reply may be hidden after refresh following revocation.
+
+Successful host-branded admission binds the original execution, session,
+destination and pinned ceiling to the exact source accumulator. Saving the
+original reply uses an owner-only, transaction-local SQL frame introduced by
+`8385_admitted_native_reply_retention.sql`. It persists full source lineage under
+canonical structural, lease, Stop and completion checks, without current
+membership or source-retention authorization. These lease checks protect turn
+ownership and lifecycle, not renewed permission to use accumulated context.
+No renewed accumulated-context or recipient permission check runs during model
+passes, output or saving this admitted original reply. Storage can still fail
+technically, so admission does not guarantee saving.
 
 Implementation plan: branded [`createLoopInputAdmission`](../../../packages/agent-runtime/src/engine/loop-input-admission.ts) wraps the full initial check once, then enforces local continuation. Existing boundaries: [native eligibility and local versus full admission](../../../packages/api/src/context-scope/admission.ts#L53), [model input in the turn kernel](../../../packages/api/src/turn/kernel.ts#L1362), [native SSE policy selection](../../../packages/api/src/routes/chat.ts#L8096), [release before transcript publication](../../../packages/api/src/routes/chat.ts#L4999), and [live lease before and after a tool](../../../packages/api/src/context-scope/authority-lease.ts#L49).
 
@@ -102,14 +114,15 @@ Implementation plan: branded [`createLoopInputAdmission`](../../../packages/agen
 | Private chat | Local bindings keep the reply in the original session and destination. This does not authorize forwarding elsewhere. |
 | Shared room or Page thread | Shared-room read restrictions, including exclusion of user-private context and shared Project limits, remain. Optional context source admission and Page anchor/input-source checks remain context-read limits, not a new reply-audience step. |
 | Recipient or destination changes | Local execution/destination/ceiling and sink bindings remain enforced at each handoff. A new destination is outside this original-reply policy. |
-| Retention/publication fails after generation | Release final pending frames first, then attempt independent live authenticated retention/publication, which may involve audience constraints. A visible answer can have no saved reply and an error. Released bytes cannot be retracted. |
+| Retention/publication fails after generation | Release final pending frames first, then persist under the admitted original-reply frame without current membership or source-retention authorization. Canonical structural/lifecycle checks or technical storage failure can leave a visible answer unsaved with an error. Revocation alone does not prevent saving. Released bytes cannot be retracted. |
 | Saved reply read later | Current viewer and source checks still apply. Neither original presentation nor successful retention authorizes a later history read. |
 | Stop, disposal or local binding failure | Prevent further release. Sticky refusal remains enforced. |
 
 Organization isolation, department restrictions on reads and tool permissions
 remain. Other profiles, channels and fallbacks retain their default live checks.
-Retention/publication and later history remain separate live decisions, not qualifications on physical
-release of final frames.
+Admitted original-reply persistence is not a renewed live permission decision.
+Later history authorization remains live and separate from physical release of
+final frames.
 
 See [the turn architecture](chat-turn-permissions.md) and
 [the delivery diagram](../../chat-reply-delivery.md#native-web-reply-authorization)
