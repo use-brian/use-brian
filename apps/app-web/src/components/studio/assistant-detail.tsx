@@ -1683,12 +1683,14 @@ function ConnectorsTab({
   return (
     <div className="space-y-6">
       {/* Sub-tab toggle: Mini apps / Connectors / Browser identities / Skills */}
-      <div className="flex gap-1 overflow-x-auto border-b border-border pb-2">
+      <ScrollableNav className="flex gap-1 border-b border-border pb-2">
         {(["home-apps", "connectors", "browser-identities", "skills"] as const).map((sub) => (
           <button
             key={sub}
+            type="button"
+            aria-pressed={subTab === sub}
             onClick={() => { setSubTab(sub); if (sub === "connectors") fetchConnectors(); }}
-            className={`shrink-0 text-sm px-3 py-1.5 rounded-lg transition-colors ${
+            className={`shrink-0 rounded-lg px-3 py-1.5 text-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring max-md:min-h-11 [@media(pointer:coarse)]:min-h-11 ${
               subTab === sub ? "bg-muted text-foreground font-medium" : "text-muted-foreground hover:text-foreground"
             }`}
           >
@@ -1701,10 +1703,10 @@ function ConnectorsTab({
                 : t.assistant.toolsTab.subTabConnectors}
           </button>
         ))}
-      </div>
+      </ScrollableNav>
 
       {subTab === "home-apps" ? (
-        <HomeAppToolSettings key={assistantId} assistantId={assistantId} workspaceId={workspaceId} />
+        <HomeAppToolSettings key={assistantId} assistantId={assistantId} />
       ) : subTab === "browser-identities" ? (
         <BrowserIdentitiesPanel
           assistantId={assistantId}
