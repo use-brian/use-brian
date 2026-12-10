@@ -364,15 +364,16 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]
-  expect(entries).toHaveLength(613)
-  expect(roster.counts).toMatchObject({tables:613,derived:25,rederived:1,rebound:2,durable:585,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
+  expect(entries).toHaveLength(614)
+  expect(roster.tables.recorded_workflow_proposals).toEqual({class:'derived',rule:'D-recorded-workflow-proposal'})
+  expect(roster.counts).toMatchObject({tables:614,derived:26,rederived:1,rebound:2,durable:585,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
   expect(roster.tables.workspace_mcp_dispatch).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.triggers['workspace_mcp_runs.workspace_mcp_dispatch_sync']).toMatchObject({class:'suspended:derived-effect'})
   for(const [,entry] of entries)expect(Object.keys(roster.rules)).toContain(entry.rule)
   expect(entries.filter(([,entry])=>entry.class==='derived').map(([name])=>name).sort()).toEqual(
    ['_migrations','conversation_envelope_backfill_checkpoint','conversation_settings_transitions','crm_erasure_journal_targets',
     'crm_import_csv_index_chunks','crm_import_csv_indexes','native_memory_query_write_intents','native_retained_contract_helpers','native_turn_contract_helpers','native_turn_contract_witness','private_session_display_contract',
-    'verified_email_oauth_grants','msgraph_archive_subscriptions','telegram_group_input_continuity',...crmSummaryProjections,crmSummaryCredentials].sort())
+    'recorded_workflow_proposals','verified_email_oauth_grants','msgraph_archive_subscriptions','telegram_group_input_continuity',...crmSummaryProjections,crmSummaryCredentials].sort())
   for(const name of crmSummaryProjections)expect(roster.tables[name]).toEqual({class:'derived',rule:'D10-crm-summary-projection'})
   for(const name of crmSummaryDurableFacts)expect(roster.tables[name]).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.tables[crmSummaryCredentials]).toEqual({class:'derived',rule:'D11-crm-summary-credential'})
@@ -397,7 +398,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    'conversation_visibility_audit','conversation_visibility_notices','native_memory_query_write_intents','native_turn_completions','native_turn_contract_witness','workspace_mcp_dispatch',
    'crm_import_csv_index_chunks','crm_import_csv_indexes',...crmSummaryProjections,...crmSummaryDurableFacts,...crmSummaryEpochs,crmSummaryCredentials,
    'project_harness_products','project_harness_components','project_harness_revisions','project_harness_approvals',
-   'project_harness_runs','project_harness_evidence','project_harness_execution_audit','telegram_recording_authority_epochs','telegram_group_input_continuity',
+   'project_harness_runs','project_harness_evidence','project_harness_execution_audit','telegram_recording_authority_epochs','telegram_group_input_continuity','recorded_workflow_proposals',
    'msgraph_archive_accounts','msgraph_archive_chats','msgraph_archive_deletions','msgraph_archive_subscriptions','verified_email_oauth_grants'].sort())
   const forcedAtCohortOnly=['page_link_aliases','realtime_thread_targets','task_candidates','task_rules','task_tombstones','workspace_brand_versions','workspace_brands','workspace_link_aliases']
   const changed=['auth_sessions',...forcedAtCohortOnly,...Object.keys(portableOwnerPolicies),'episode_extraction_items',...portableLegacyConversionTables].sort()

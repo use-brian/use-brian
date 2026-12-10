@@ -3,6 +3,10 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import express from 'express'
 import request from 'supertest'
 import type { PoolClient } from 'pg'
+import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
+import { advanceWorkflowRun, type ExecutorDeps } from '@use-brian/core/workflow/executor.js'
+import { createSchedulingTools } from '@use-brian/core/scheduling/tools.js'
+import { createWorkflowTools, latestWorkflowProposalReceipt } from '@use-brian/core/workflow/tools.js'
 
 // client.ts snapshots this at module initialization. Exercise the real embedded
 // configuration, not two independent max:1 pools or a mocked query adapter.
@@ -10,6 +14,8 @@ vi.hoisted(() => { process.env.PG_SINGLE_CONNECTION = '1' })
 import { getAppPool, getPool } from '../client.js'
 import { createDbJobStore } from '../job-store.js'
 import { createDbWorkflowStore, createDbWorkflowRunStore } from '../workflow-store.js'
+import { createDbSavedViewStore } from '../saved-views-store.js'
+import { detectAndResolveNags } from '../../scheduling/nag-resolver.js'
 import { workflowsRoutes } from '../../routes/workflows.js'
 import { requireAuth } from '../../auth/middleware.js'
 import { createTokens } from '../../auth/jwt.js'
@@ -69,7 +75,169 @@ async function dispatchOnSingleClient(params: Parameters<ReturnType<typeof creat
   }
 }
 
+async function readyChannel(channelType: 'slack' | 'telegram', channelId: string) {
+  const f = await fixture()
+  await pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1', [f.workspaceId])
+  await pool.query("UPDATE workspace_access_policies SET access_mode='simple',setup_state='ready',default_department_id=$2 WHERE workspace_id=$1", [f.workspaceId, f.teamId])
+  const store = createDbWorkflowStore()
+  const jobs = createDbJobStore()
+  const ctx: ToolContext = {
+    userId: f.userId, workspaceId: f.workspaceId, assistantId: f.assistantId, assistantKind: 'primary',
+    sessionId: randomUUID(), appId: 'fixture', channelType, channelId, userTimezone: 'Asia/Singapore', activeGroupId: f.teamId,
+    clearance: 'internal', compartments: [`team:${f.teamId}`], mutationCompartments: [`team:${f.teamId}`], projectIds: [], visibilityAssistantIds: [f.assistantId],
+    abortSignal: new AbortController().signal,
+  }
+  return { f, store, jobs, ctx }
+}
+
 describe('workflow legacy authoring with the actual single shared connection', () => {
+  it.each([
+    ['slack', 'C0123456789:thread:1800000000.123456'],
+    ['telegram', '-1001234567890:topic:42'],
+  ] as const)('[COMP:workflow/tools] creates one approved %s schedule with its exact conversation destination', async (channelType, channelId) => {
+    const { f, store, jobs, ctx } = await readyChannel(channelType, channelId)
+    const secondWrite = vi.spyOn(jobs, 'create')
+    const runStore = createDbWorkflowRunStore()
+    const deliverToChannel = vi.fn<NonNullable<ExecutorDeps['deliverToChannel']>>(async target => ({
+      status: 'delivered', channelType: target.channelType, channelId: target.channelId,
+    }))
+    const executorDeps: ExecutorDeps = {
+      workflowStore: store, runStore, resolvePrimary: async () => f.assistantId, buildToolRegistry: async () => new Map(),
+      resolveRunScope: authority.resolveWorkflowRunScope, deliverToChannel,
+      consultTransport: { send: async () => ({ task: {
+        taskId: randomUUID(), contextId: randomUUID(), status: { state: 'completed', timestamp: new Date().toISOString() }, artifacts: [],
+        history: [{ messageId: randomUUID(), role: 'agent', parts: [{ kind: 'text', text: 'Weekly check complete' }] }],
+      } }) },
+    }
+    const tools = createWorkflowTools({ workflowStore: store, runStore, jobStore: jobs,
+      executorDeps, resolvePrimary: executorDeps.resolvePrimary, deliverToChannel })
+    const schedule = { type: 'weekly', days: ['sunday'], time: '09:00' } as const
+    const proposed = await tools.proposeWorkflow.execute({ name: 'Weekly check', definition: f.definition,
+      trigger: { kind: 'schedule', schedule, delivery: { channel: channelType } } }, { ...ctx })
+    expect(proposed.isError, JSON.stringify(proposed.data)).toBeFalsy()
+    expect((await store.list(f.userId, f.workspaceId))).toHaveLength(0)
+    const workflowProposalReceipt = latestWorkflowProposalReceipt([{ content: [{
+      type: 'tool_result', name: 'proposeWorkflow', content: JSON.stringify(proposed.data),
+    }] }])
+    const foreign = await tools.createWorkflow.execute({}, { ...ctx, userId: randomUUID(), workflowProposalReceipt })
+    expect(foreign.isError).toBe(true)
+    expect(await store.list(f.userId, f.workspaceId)).toHaveLength(0)
+    const created = await tools.createWorkflow.execute({}, { ...ctx, workflowProposalReceipt })
+    expect(created.isError, JSON.stringify(created.data)).toBeFalsy()
+    const id = (created.data as { id: string }).id
+    const firing = await jobs.listFiringJobsForWorkflowSystem(id)
+    expect(firing).toHaveLength(1)
+    expect(firing[0]).toMatchObject({ enabled: true, workflowId: id, schedule, timezone: ctx.userTimezone, contextGroupId: f.teamId })
+    expect(created.data).toMatchObject({ id, nextRun: firing[0].nextRunAt.toISOString(), confirmationSent: true })
+    expect(deliverToChannel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channelType, channelId }))
+    expect((await store.getById(f.userId, id))?.definition.steps[0]).toMatchObject({ deliver: { channelType, channelId } })
+    expect(secondWrite).not.toHaveBeenCalled()
+    const edit = await tools.proposeWorkflow.execute({ name: 'Changed schedule', workflowId: id, definition: f.definition,
+      trigger: { kind: 'schedule', schedule: { type: 'daily', time: '10:00' }, delivery: { channel: channelType } } }, ctx)
+    expect(edit.isError, JSON.stringify(edit.data)).toBeFalsy()
+    await expect(tools.updateWorkflow.execute({}, ctx)).rejects.toMatchObject({ code: 'workflow_schedule_reapproval_required' })
+    expect(await jobs.listFiringJobsForWorkflowSystem(id)).toEqual(firing)
+    await pool.query('UPDATE scheduled_jobs SET next_run_at=now() WHERE id=$1', [firing[0].id])
+    const claim = await jobs.claimDueJob!(firing[0].id)
+    const run = await dispatchOnSingleClient({ workflowId: id, workspaceId: f.workspaceId, triggeredBy: null, triggerKind: 'schedule',
+      scheduledJob: { id: firing[0].id, claimId: claim!.scheduleClaimId! } })
+    expect(run).toMatchObject({ workflowId: id, triggeredBy: f.userId, contextGroupId: f.teamId })
+    expect(await advanceWorkflowRun(executorDeps, run.id)).toMatchObject({ kind: 'completed' })
+    expect(deliverToChannel).toHaveBeenCalledTimes(2)
+    expect(deliverToChannel).toHaveBeenLastCalledWith(expect.objectContaining({ channelType, channelId, text: 'Weekly check complete' }))
+  })
+
+  it('[COMP:scheduling/tools] returns the canonical job and its nag policy to legacy reminder clients', async () => {
+    const { f, store, jobs, ctx } = await readyChannel('telegram', '-1001234567891:topic:99')
+    const secondWrite = vi.spyOn(jobs, 'create')
+    const { createScheduledJob } = createSchedulingTools({ workflowStore: store, jobStore: jobs })
+    const result = await createScheduledJob.execute({ instructions: 'Check the inventory', schedule: { type: 'daily', time: '11:00' },
+      silentUntilFire: true, nagIntervalMins: 15, nagUntilKeyword: 'done' }, ctx)
+    expect(result.isError, JSON.stringify(result.data)).toBeFalsy()
+    const [workflow] = await store.list(f.userId, f.workspaceId)
+    const [job] = await jobs.listFiringJobsForWorkflowSystem(workflow.id)
+    expect(secondWrite).not.toHaveBeenCalled()
+    expect(result.data).toMatchObject({ id: job.id, nextRun: job.nextRunAt.toISOString(), timezone: ctx.userTimezone,
+      silentUntilFire: true, nagIntervalMins: 15, nagUntilKeyword: 'done' })
+    expect(workflow.definition.steps[0]).toMatchObject({ deliver: { channelType: ctx.channelType, channelId: ctx.channelId } })
+  })
+
+  it('[COMP:scheduling/tools] publishes the validated page badge and execution anchor together', async () => {
+    const { f, store, jobs, ctx } = await readyChannel('telegram', 'fixture')
+    const page = (await pool.query(`INSERT INTO saved_views(workspace_id,created_by,name,entity,view_type,page,state,clearance)
+      VALUES ($1,$2,'Daily ledger','tasks','table','{"blocks":[]}','saved','internal') RETURNING id`, [f.workspaceId, f.userId])).rows[0]
+    const pageStore = createDbSavedViewStore()
+    const resolveViewWorkspace = async ({ userId, viewId }: { userId: string; viewId: string }) => (await pageStore.getById(userId,viewId))?.workspaceId ?? null
+    const { createScheduledJob } = createSchedulingTools({ workflowStore: store, jobStore: jobs, resolveViewWorkspace })
+    const web = { ...ctx, channelType: 'web', channelId: 'web' }
+    const input = { instructions: 'Maintain the daily ledger', schedule: { type: 'daily', time: '11:00' } }
+    const denied = await createScheduledJob.execute({ ...input, targetViewId: randomUUID() }, web)
+    expect(denied.isError).toBe(true)
+    // The page can disappear between tool validation and the atomic save.
+    const stale = createSchedulingTools({ workflowStore: store, jobStore: jobs, resolveViewWorkspace: async () => f.workspaceId })
+    await expect(stale.createScheduledJob.execute({ ...input, targetViewId: randomUUID() }, web))
+      .rejects.toMatchObject({ code: 'workflow_schedule_page_unavailable' })
+    expect(await store.list(f.userId, f.workspaceId)).toHaveLength(0)
+    const result = await createScheduledJob.execute(input, { ...web, docViewId: page.id })
+    expect(result.isError, JSON.stringify(result.data)).toBeFalsy()
+    const [workflow] = await store.list(f.userId, f.workspaceId)
+    expect(workflow.definition.steps[0]).toMatchObject({ page: { id: page.id } })
+    expect(workflow.definition.steps[0]).not.toHaveProperty('deliver')
+    const rows = await jobs.listEnabledByView!(f.userId,page.id)
+    expect(rows).toHaveLength(1)
+    const [job] = rows
+    expect(result.data).toMatchObject({ id: job.id, targetViewId: page.id })
+    expect((await jobs.create(job)).id).toBe(job.id)
+    await expect(jobs.create({ ...job, viewId: randomUUID() })).rejects.toMatchObject({ code: 'workflow_schedule_binding_conflict' })
+    expect(await jobs.listEnabledByView!(randomUUID(), page.id)).toHaveLength(0)
+    const editor = createDbWorkflowStore({ resolveAuthoringPrimary: async () => f.assistantId })
+    const authSessionId = (await authSessionStore.create(f.userId,{ deviceLabel: 'page schedule fixture', userAgent: null, ipAddress: null }))!.id
+    const proof = { kind: 'authenticated-workflow-rest', userId: f.userId, authSessionId } as const
+    const fields = { trigger: { kind: 'schedule', schedule: { type: 'daily', time: '12:00' }, timezone: 'UTC' } } as const
+    const review = (await editor.prepareScheduleEdit!(f.userId, workflow.id, fields, proof))!
+    await editor.update(f.userId, workflow.id, fields, { ...proof, reviewId: review.reviewId, payloadHash: review.payloadHash })
+    const editedRows = await jobs.listEnabledByView!(f.userId, page.id)
+    expect(editedRows).toHaveLength(1)
+    expect(editedRows[0]).toMatchObject({ workflowId: workflow.id, schedule: fields.trigger.schedule, viewId: page.id })
+    expect(editedRows[0].id).not.toBe(job.id)
+
+    const { proposeWorkflow, createWorkflow } = createWorkflowTools({ workflowStore: store, runStore: createDbWorkflowRunStore(),
+      jobStore: jobs, executorDeps: {} as never, resolvePrimary: async () => f.assistantId, resolveViewWorkspace })
+    const approved = await proposeWorkflow.execute({ name: 'Morning ledger', definition: workflow.definition,
+      trigger: { kind: 'schedule', schedule: input.schedule } }, web)
+    expect(approved.isError, JSON.stringify(approved.data)).toBeFalsy()
+    const created = await createWorkflow.execute({}, web)
+    expect(created.isError, JSON.stringify(created.data)).toBeFalsy()
+    const [firing] = await jobs.listFiringJobsForWorkflowSystem((created.data as { id: string }).id)
+    expect(firing.viewId).toBe(page.id)
+    expect(created.data).toMatchObject({ targetViewId: page.id, nextRun: firing.nextRunAt.toISOString() })
+  })
+
+  it('[COMP:scheduling/tools] preserves the open one-shot nag deadline and stops on the matching owner reply', async () => {
+    const { f, store, jobs, ctx } = await readyChannel('telegram', '-1001234567891:topic:99')
+    const { createScheduledJob } = createSchedulingTools({ workflowStore: store, jobStore: jobs })
+    const result = await createScheduledJob.execute({ instructions: 'Check the inventory', schedule: { type: 'once', datetime: '2099-01-01T10:00:00Z' },
+      nagIntervalMins: 15, nagUntilKeyword: 'done' }, ctx)
+    expect(result.isError, JSON.stringify(result.data)).toBeFalsy()
+    const [workflow] = await store.list(f.userId, f.workspaceId)
+    const [job] = await jobs.listFiringJobsForWorkflowSystem(workflow.id)
+    await pool.query('UPDATE scheduled_jobs SET next_run_at=now() WHERE id=$1',[job.id])
+    const claim = (await jobs.claimDueJob!(job.id))!
+    const nag = { openedAt: new Date().toISOString(), cycleDate: '2099-01-01' }
+    const deadline = new Date(Date.now() + 15 * 60_000)
+    expect(await jobs.advanceScheduleClaimNag!(job.id, claim.scheduleClaimId!, nag, deadline)).toBe(true)
+    await dispatchOnSingleClient({ workflowId: workflow.id, workspaceId: f.workspaceId, triggeredBy: null, triggerKind: 'schedule',
+      scheduledJob: { id: job.id, claimId: claim.scheduleClaimId! } })
+    const completed = await jobs.finishScheduleClaim!(job.id, claim.scheduleClaimId!,
+      { success: true, nextRunAt: job.nextRunAt, maxConsecutiveFailures: 3 })
+    expect(completed).toMatchObject({ applied: true, disabled: false })
+    expect(await jobs.get(job.id)).toMatchObject({ enabled: true, nextRunAt: deadline, state: { activeNag: nag } })
+    expect(await detectAndResolveNags({ userId: f.userId, userMessage: 'done', jobStore: jobs })).toEqual({ resolved: 1, jobIds: [job.id] })
+    expect(await jobs.get(job.id)).toMatchObject({ enabled: false })
+    expect(await jobs.listActiveNagsForUser(f.userId)).toHaveLength(0)
+    expect(await jobs.claimDueJob!(job.id)).toBeNull()
+  })
+
   it('REST primary lookup, canonical capture, and insertion stay on the insertion client; explicit General does not inherit defaults', async () => {
     expect(getAppPool()).toBe(pool)
     expect(pool.options.max).toBe(1)

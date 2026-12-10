@@ -669,16 +669,22 @@ describe('authenticated workflow REST authoring (real JWT + PostgreSQL)', () => 
   })
   it('replaces the prior author’s firing row when the owner approves a schedule edit', async () => {
     const f = await restFixture()
-    const trigger = { kind: 'schedule', schedule: { type: 'once', datetime: '2099-01-01T00:00:00Z' } }
-    const created = await f.post({ trigger })
-    expect(created.status).toBe(201)
-    const id = created.body.id
+    const trigger = { kind: 'schedule', schedule: { type: 'once', datetime: '2099-01-01T00:00:00Z' } } as const
+    const teamspace = (await pool.query("INSERT INTO teamspaces(workspace_id,name,created_by) VALUES ($1,'Review fixture',$2) RETURNING id",[f.w,f.member])).rows[0]
+    await pool.query('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',[teamspace.id,f.member])
+    const page = (await pool.query(`INSERT INTO saved_views(workspace_id,created_by,name,entity,view_type,page,state,clearance,teamspace_id)
+      VALUES ($1,$2,'Shared ledger','tasks','table','{"blocks":[]}','saved','internal',$3) RETURNING id`,[f.w,f.member,teamspace.id])).rows[0]
+    const definition = { ...f.params.definition, steps: [{ ...f.params.definition.steps[0], page: { id: page.id } }] }
+    const { id } = await f.store.create({ ...f.params, trigger, definition }, {
+      scheduleViewId: page.id, authoring: { kind: 'authenticated-workflow-rest', userId: f.member, authSessionId: f.session.id,
+        captureLegacyAuthority: async () => { throw new Error('ready-mode fixture') } },
+    })
     const unrelated = await f.post({ name: 'Unrelated workflow', trigger })
     expect(unrelated.status).toBe(201)
     const jobs = createDbJobStore()
     const [old] = await jobs.listFiringJobsForWorkflowSystem(id)
     const [other] = await jobs.listFiringJobsForWorkflowSystem(unrelated.body.id)
-    expect(old).toMatchObject({ userId: f.member, enabled: true })
+    expect(old).toMatchObject({ userId: f.member, enabled: true, viewId: page.id })
 
     const ownerSession = await authSessionStore.create(f.owner, { deviceLabel: 'owner fixture', userAgent: null, ipAddress: null })
     const bearer = createTokens(f.owner, f.secret, ownerSession!).accessToken
@@ -688,6 +694,10 @@ describe('authenticated workflow REST authoring (real JWT + PostgreSQL)', () => 
     expect(review.body.after.schedule_authoring_user_id).toBe(f.owner)
     const patch = { ...edit, reviewId: review.body.reviewId, payloadHash: review.body.payloadHash }
     expect((await f.patch(id, patch)).status).toBe(409)
+    const denied = await f.patch(id, patch, bearer)
+    expect(denied.body.error).toBe('workflow_schedule_page_unavailable')
+    expect((await jobs.listFiringJobsForWorkflowSystem(id)).map(job => job.id)).toEqual([old.id])
+    await pool.query('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES ($1,$2)',[teamspace.id,f.owner])
     const applied = await f.patch(id, patch, bearer)
     expect(applied.body.error).toBeUndefined()
     expect(applied.status).toBe(200)
@@ -696,7 +706,9 @@ describe('authenticated workflow REST authoring (real JWT + PostgreSQL)', () => 
 
     const firing = await jobs.listFiringJobsForWorkflowSystem(id)
     expect(firing).toHaveLength(1)
-    expect(firing[0]).toMatchObject({ userId: f.owner, enabled: true, schedule: edit.trigger.schedule })
+    expect(firing[0]).toMatchObject({ userId: f.owner, enabled: true, schedule: edit.trigger.schedule, viewId: page.id })
+    expect(await jobs.listEnabledByView!(f.member,page.id)).toHaveLength(0)
+    expect(await jobs.listEnabledByView!(f.owner,page.id)).toHaveLength(1)
     expect(firing[0].id).not.toBe(old.id)
     expect((await jobs.listFiringJobsForWorkflowSystem(unrelated.body.id)).map(job => job.id)).toEqual([other.id])
   })

@@ -1,3 +1,4 @@
+import { clearExpiredRecordedWorkflowProposals } from '../workflow/recorded-proposals.js'
 /**
  * Reapers, knowledge/home-app/mailbox sync, external sinks and sweepers.
  *
@@ -302,6 +303,7 @@ export async function registerSyncWorkers(scope: SyncWorkersScope) {
         .catch((err) => console.error('[approvals] sweep failed:', err))
     }, 60 * 60 * 1000)
     startJitteredInterval(() => {
+      clearExpiredRecordedWorkflowProposals().catch(err => console.error('[workflow] expired proposal cleanup failed:', err))
       sweepExpiredQuestions({ approvalsStore: pendingApprovalsStore, jobStore, sessionResumeStore })
         .then((n) => { if (n > 0) console.log(`[approvals] expired ${n} pending questions`) })
         .catch((err) => console.error('[approvals] question sweep failed:', err))

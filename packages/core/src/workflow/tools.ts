@@ -65,8 +65,9 @@ import {
 import {
   clearWorkflowScheduleTriggers,
   syncWorkflowScheduleTrigger,
+  staticPageAnchorId,
 } from './scheduled-trigger.js'
-import type { JobStore } from '../scheduling/types.js'
+import type { JobStore, ScheduledJob } from '../scheduling/types.js'
 import { computeNextRun, type StructuredSchedule } from '../scheduling/schedule.js'
 import { CRON_TURN_FRAMING } from './one-step.js'
 import {
@@ -1444,21 +1445,6 @@ function summarizeRun(workflow: WorkflowRecord, outcome: RunOutcome): string {
 type ScheduleTrigger = Extract<WorkflowTrigger, { kind: 'schedule' }>
 
 /**
- * The first static `{ id }` page anchor in the definition — the page a
- * doc-maintaining scheduled workflow keeps. Used to derive the `view_id`
- * badge link when the author didn't pass one explicitly. Template `{{...}}`
- * anchors resolve at run time and are skipped here.
- */
-function staticPageAnchorId(def: WorkflowDefinition): string | null {
-  for (const s of def.steps) {
-    if (s.type === 'assistant_call' && s.page && 'id' in s.page && UUID_SHAPE.test(s.page.id)) {
-      return s.page.id
-    }
-  }
-  return null
-}
-
-/**
  * Stamp a resolved delivery target onto the workflow's terminal (last-by-order,
  * or sole) `assistant_call` step — the step whose output the user receives.
  * Turns the schedule trigger's type-only `delivery` sugar into the concrete
@@ -1858,16 +1844,14 @@ type ScheduleApplyResult = {
 }
 
 /**
- * Create the firing `scheduled_jobs` row for a workflow's schedule trigger.
- * Three shapes, by delivery intent:
+ * Describe the firing schedule returned by an atomic workflow store. For a
+ * workflow-only store, publish the row that matches the delivery intent:
  *   - `trigger.delivery` set → a private REMINDER row (channelType=messaging);
  *     the deliver was already stamped onto the terminal step before persist.
  *   - else a resolvable doc page → a private doc-maintaining reminder row
  *     (channelType='doc'); the page is the surface, no channel push.
  *   - else → a workspace-visible WORKFLOW-TRIGGER row via the shared lockstep
  *     helper (the team-automation path).
- * The reminder rows reuse the exact delivery-resolution module createScheduledJob
- * uses, so the deprecated alias's behavior is preserved byte-for-byte.
  * See docs/architecture/features/workflow.md §3, §5.
  */
 async function applyScheduleTrigger(
@@ -1878,24 +1862,26 @@ async function applyScheduleTrigger(
   trigger: ScheduleTrigger,
   targetViewId: string | null | undefined,
   contextProjectId: string | null,
+  publishedJob?: ScheduledJob,
+  resolvedView?: Awaited<ReturnType<typeof resolveTargetViewDetailed>>,
 ): Promise<ScheduleApplyResult | { error: string }> {
   if (!deps.jobStore) return { error: SCHEDULING_UNAVAILABLE }
-  const timezone = trigger.timezone ?? context.userTimezone ?? 'UTC'
+  const timezone = publishedJob?.timezone ?? trigger.timezone ?? context.userTimezone ?? 'UTC'
   const schedule = trigger.schedule as StructuredSchedule
-  const nextRunAt = computeNextRun(schedule, timezone)
+  const nextRunAt = publishedJob?.nextRunAt ?? computeNextRun(schedule, timezone)
   const policy = trigger.policy
 
-  const { viewId, warning: targetViewWarning } = await resolveTargetViewDetailed(
-    deps.resolveViewWorkspace,
-    targetViewId ?? context.docViewId ?? staticPageAnchorId(definition),
-    context,
+  const requestedViewId = targetViewId ?? context.docViewId ?? staticPageAnchorId(definition)
+  const { viewId, warning: targetViewWarning } = resolvedView ?? await resolveTargetViewDetailed(
+    deps.resolveViewWorkspace, requestedViewId, context,
   )
 
   const explicit = trigger.delivery?.channel
   if (explicit) {
     // REMINDER row (private) — deliver to a messaging channel.
-    const { channelType, channelId } = resolveDeliveryChannel(context, explicit)
-    await deps.jobStore.create({
+    const channelType = explicit
+    const channelId = terminalExplicitDeliverId(definition, explicit) ?? resolveDeliveryChannel(context, explicit).channelId
+    if (!publishedJob) await deps.jobStore.create({
       assistantId: context.assistantId,
       userId: context.userId,
       schedule,
@@ -1936,6 +1922,11 @@ async function applyScheduleTrigger(
       ...(targetViewWarning ? { targetViewWarning } : {}),
       timezone,
     }
+  }
+
+  if (publishedJob) {
+    return { nextRun: nextRunAt.toISOString(), ...formatRelativeTime(nextRunAt), targetViewId: viewId, timezone,
+      ...(targetViewWarning ? { targetViewWarning } : {}) }
   }
 
   if (viewId) {
@@ -2199,7 +2190,9 @@ export function createWorkflowTools(deps: WorkflowToolDeps): {
             isError: true,
           }
         }
-        trigger = t.data
+        trigger = t.data.kind === 'schedule' && !t.data.timezone
+          ? { ...t.data, timezone: context.userTimezone ?? 'UTC' }
+          : t.data
       }
 
       if (trigger?.kind === 'event' && deps.listCrmWorkflowEventFilterKeys) {
@@ -2330,11 +2323,24 @@ export function createWorkflowTools(deps: WorkflowToolDeps): {
 
       context.workflowProposalReceipt = proposalReceipt
 
+      const scheduleChannel = trigger?.kind === 'schedule' ? trigger.delivery?.channel : undefined
+      const scheduleDestination = scheduleChannel
+        ? terminalExplicitDeliverId(definition, scheduleChannel) ?? resolveDeliveryChannel(context, scheduleChannel).channelId
+        : undefined
+
       return {
         data: {
           ok: true,
           proposalReceipt,
           proposedAction: input.workflowId ? 'update' : 'create',
+          ...(input.workflowId ? { proposedWorkflowId: input.workflowId } : {}),
+          ...(input.enabled !== undefined ? { proposedEnabled: input.enabled } : {}),
+          ...(input.targetViewId !== undefined ? { proposedTargetViewId: input.targetViewId } : {}),
+          ...(input.description === null ? { clearDescription: true } : {}),
+          ...(input.confirmDeliveryRemoval ? { confirmDeliveryRemoval: true } : {}),
+          ...(scheduleChannel && scheduleDestination
+            ? { proposedScheduleDestination: { channelType: scheduleChannel, channelId: scheduleDestination } }
+            : {}),
           proposedName: input.name,
           proposedDescription: input.description ?? null,
           proposedTrigger: trigger ?? null,
@@ -2533,6 +2539,11 @@ export function createWorkflowTools(deps: WorkflowToolDeps): {
         }
       }
 
+      if (trigger?.kind === 'schedule' && !trigger.timezone) trigger = { ...trigger, timezone: context.userTimezone ?? 'UTC' }
+      const resolvedView = trigger?.kind === 'schedule'
+        ? await resolveTargetViewDetailed(deps.resolveViewWorkspace, createInput.targetViewId ?? context.docViewId ?? staticPageAnchorId(definition), context)
+        : undefined
+      let publishedJob: ScheduledJob | undefined
       const record = await deps.workflowStore.create({
         userId: context.userId,
         workspaceId: context.workspaceId!,
@@ -2549,7 +2560,7 @@ export function createWorkflowTools(deps: WorkflowToolDeps): {
             ? createInput.contextProjectId
             : (context as ToolContext & { activeProjectId?: string | null }).activeProjectId ?? null,
         authoringAuthority,
-      } as Parameters<WorkflowStore['create']>[0])
+      }, { scheduleViewId: resolvedView?.viewId, onSchedulePublished: job => { publishedJob = job } })
       context.workflowProposalReceipt = undefined
 
       deps.onEvent?.({
@@ -2572,6 +2583,7 @@ export function createWorkflowTools(deps: WorkflowToolDeps): {
           trigger,
           createInput.targetViewId,
           (record as WorkflowRecord & { contextProjectId?: string | null }).contextProjectId ?? null,
+          publishedJob, resolvedView,
         )
         if ('error' in res) scheduleError = res.error
         else schedule = res

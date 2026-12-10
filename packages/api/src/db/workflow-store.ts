@@ -1,3 +1,4 @@
+import { consumeRecordedWorkflowProposal } from '../workflow/recorded-proposals.js'
 import { resolveRetainedGoalWorkflowRuntime,retainedGoalWorkflowFrame } from '../workspace-access/goal-source-admission.js'
 import { persistSourceServiceWorkflowOutput } from '../workflow/source-service.js'
 import { prepareScheduleEdit, applyScheduleEdit, scheduleEditRow } from '../workspace-access/workflow-schedule-edit.js'
@@ -32,6 +33,8 @@ import { admitGoalMaterializationSource } from '../goals/materialization-source.
  */
 
 import type { EventTriggeredWorkflow } from '@use-brian/core/workflow/event-trigger.js'
+import type { ScheduledJob } from '@use-brian/core/scheduling/types.js'
+import { staticPageAnchorId } from '@use-brian/core/workflow/scheduled-trigger.js'
 import type { ClaimedRun, RunQueueStore } from '@use-brian/core/workflow/run-queue.js'
 import type {
   EventSubscription,
@@ -245,7 +248,7 @@ export function createDbWorkflowStore(hooks?: WorkflowStoreHooks): WorkflowStore
       const joined = options?.transaction ? creationTransactions.get(options.transaction) : undefined
       if (options?.transaction && !joined) throw new WorkspaceAccessError('operational_authoring_proof_required', 409)
       const client = joined?.client ?? await getAppPool().connect()
-      let schedulePublished = false
+      let publishedJob: ScheduledJob | undefined
       const result = await (async () => {
         try {
           if (!joined) await client.query('BEGIN')
@@ -307,6 +310,7 @@ export function createDbWorkflowStore(hooks?: WorkflowStoreHooks): WorkflowStore
           if (!authoringAuthority) {
             throw Object.assign(new Error('Workflow authoring permissions are missing. Review the workflow from a current workspace turn.'), { reason:'workflow_authority_unavailable' })
           }
+          await consumeRecordedWorkflowProposal(client, userId, workspaceId, 'create')
           const inserted = await client.query<WorkflowRow>(
             `INSERT INTO workflows (
                workspace_id, created_by, name, description, definition, trigger,
@@ -341,8 +345,7 @@ export function createDbWorkflowStore(hooks?: WorkflowStoreHooks): WorkflowStore
           )
           if (policy?.setupState === 'ready' && trigger?.kind === 'schedule') {
             if (provenance?.kind !== 'authenticated-workflow-rest' && !policy.departmentReadV2) throw new WorkspaceAccessError('operational_authoring_proof_required', 409)
-            await insertWorkflowScheduleJob(client, workspaceId, inserted.rows[0].id)
-            schedulePublished = true
+            publishedJob = await insertWorkflowScheduleJob(client, workspaceId, inserted.rows[0].id, { viewId: options?.scheduleViewId })
           }
           if (!joined) await client.query('COMMIT')
           return inserted
@@ -352,7 +355,7 @@ export function createDbWorkflowStore(hooks?: WorkflowStoreHooks): WorkflowStore
       })()
       const record = rowToWorkflow(result.rows[0])
       if (joined) return record
-      if (schedulePublished) options?.onSchedulePublished?.()
+      if (publishedJob) options?.onSchedulePublished?.(publishedJob)
       notifyWorkspaceChange(record.workspaceId, 'workflow', 'create', record.id)
       fireChanged(userId, record.workspaceId)
       return record
@@ -453,12 +456,17 @@ export function createDbWorkflowStore(hooks?: WorkflowStoreHooks): WorkflowStore
 
       if (reviewed) { sets.push(`schedule_authoring_user_id = $${idx}`); values.push(userId); idx++ }
       values.push(id)
+      await consumeRecordedWorkflowProposal(client, userId, current.workspace_id, 'update')
+      // The review trigger retires old firing rows during UPDATE. Carry the page
+      // association through a cadence edit and recheck it for the editing actor.
+      const priorPage = reviewed ? (await client.query<{ viewId: string }>(`SELECT view_id AS "viewId" FROM scheduled_jobs
+        WHERE workflow_id=$1 AND workflow_step_run_id IS NULL AND view_id IS NOT NULL`, [id])).rows[0]?.viewId : undefined
       const updated = await client.query<WorkflowRow>(`UPDATE workflows SET ${sets.join(', ')} WHERE id = $${idx} RETURNING ${WORKFLOW_SELECT}`,values)
       if (reviewed) {
         // The reviewed workflow update retires every prior firing row in the
         // same transaction, including rows outside this actor's job policy.
         if (updated.rows[0]?.enabled && updated.rows[0]?.trigger?.kind === 'schedule') {
-          await insertWorkflowScheduleJob(client,current.workspace_id,id)
+          await insertWorkflowScheduleJob(client,current.workspace_id,id,{ viewId: priorPage ?? staticPageAnchorId(updated.rows[0].definition) })
         }
       } else if (fields.enabled === false) {
         await client.query(`UPDATE scheduled_jobs SET enabled=false,schedule_claim_id=NULL,schedule_claim_expires_at=NULL

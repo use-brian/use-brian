@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
-import type { JobStore } from './types.js'
+import type { JobStore, ScheduledJob } from './types.js'
 import { computeNextRun, type StructuredSchedule } from './schedule.js'
 import type { WorkflowStore } from '../workflow/types.js'
 import { buildOneStepReminderWorkflow, frameSchedulerPrompt, type ReminderDeliverTarget } from '../workflow/one-step.js'
@@ -325,21 +325,25 @@ export function createSchedulingTools(deps: SchedulingToolDeps): {
       // does) so the builder shows "Scheduled" instead of a misleading
       // "Manual" — every scheduled job used to create a `trigger: manual`
       // workflow that nonetheless fired on a schedule (the drift the user sees).
+      let publishedJob: ScheduledJob | undefined
       const workflowId = await buildOneStepReminderWorkflow(workflowStore, {
         userId: context.userId,
         workspaceId: context.workspaceId,
         assistantId: context.assistantId,
         instructions: input.instructions,
-        deliver,
+        deliver, viewId,
         depth: input.depth,
         modelAlias: input.modelAlias,
-        trigger: { kind: 'schedule', schedule, timezone },
+        trigger: { kind: 'schedule', schedule, timezone,
+          ...(input.silentUntilFire !== undefined || hasInterval ? { policy: {
+            silentUntilFire: input.silentUntilFire, nagIntervalMins: input.nagIntervalMins, nagUntilKeyword: input.nagUntilKeyword,
+          } } : {}) },
         contextGroupId: context.activeGroupId ?? null,
         contextProjectId: context.activeProjectId ?? null,
         authoringAuthority: pinToolAuthoringAuthority(context),
-      })
+      }, job => { publishedJob = job })
 
-      const job = await jobStore.create({
+      const job = publishedJob ?? await jobStore.create({
         assistantId: context.assistantId,
         userId: context.userId,
         schedule,
@@ -421,7 +425,7 @@ export function createSchedulingTools(deps: SchedulingToolDeps): {
             userId: context.userId,
             channelType: rowChannelType,
             channelId: rowChannelId,
-            nextRunAt,
+            nextRunAt: job.nextRunAt,
             label: delivery.deliveryTarget?.label,
           })
         : false
@@ -431,8 +435,8 @@ export function createSchedulingTools(deps: SchedulingToolDeps): {
           id: job.id,
           title: autoTitle,
           schedule: input.schedule,
-          nextRun: nextRunAt.toISOString(),
-          ...formatRelativeTime(nextRunAt),
+          nextRun: job.nextRunAt.toISOString(),
+          ...formatRelativeTime(job.nextRunAt),
           ...delivery,
           currentChannel: context.channelType,
           confirmationSent,

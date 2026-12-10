@@ -24,8 +24,25 @@ import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
 import { computeNextRun, type StructuredSchedule } from '../scheduling/schedule.js'
 import { formatRelativeTime } from '../scheduling/delivery-resolution.js'
 import type { JobStore, ScheduledJob, ScheduledJobMode } from '../scheduling/types.js'
-import type { WorkflowStore } from './types.js'
+import type { WorkflowDefinition, WorkflowStore } from './types.js'
 import { pinToolAuthoringAuthority } from '../security/tool-authority.js'
+
+const staticPageId = z.string().uuid()
+
+/**
+ * The first static `{ id }` page anchor in the definition — the page a
+ * doc-maintaining scheduled workflow keeps. Used to derive the `view_id`
+ * badge link when the author didn't pass one explicitly. Template `{{...}}`
+ * anchors resolve at run time and are skipped here.
+ */
+export function staticPageAnchorId(def: WorkflowDefinition): string | null {
+  for (const s of def.steps) {
+    if (s.type === 'assistant_call' && s.page && 'id' in s.page && staticPageId.safeParse(s.page.id).success) {
+      return s.page.id
+    }
+  }
+  return null
+}
 
 const scheduleSchema = z.discriminatedUnion('type', [
   z.object({

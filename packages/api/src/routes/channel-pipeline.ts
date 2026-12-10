@@ -71,6 +71,7 @@ import {
 import { buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
 import { runTurnPreflight } from '../turn/preflight.js'
 import { createOrdinaryWebSearchBudget } from '@use-brian/core/tools/base/web-search.js'
+import { recordedWorkflowHandoff } from '../workflow/recorded-proposals.js'
 import { latestWorkflowProposalReceipt } from '@use-brian/core/workflow/tools.js'
 import { AttachmentCollector } from '@use-brian/core/workspace-files/attachments.js'
 import { buildWorkspaceFilesContext, selectWorkspaceFilesContextRows } from '@use-brian/core/workspace-files/context-builder.js'
@@ -1256,7 +1257,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     userId, ownerId, assistant, isIdentified,
     channelType, channelId, actorChannelId, actorDisplayName, mediaEpisodeId, isGroupChat,
     modelAlias, adaptiveResearchEnabled, abortController,
-    provider, systemPrompt, tools, memoryStore, usageStore,
+    provider, systemPrompt, tools: inputTools, memoryStore, usageStore,
     analytics, connectorStore, mcpSettingsStore, assistantConnectorStore, connectorGrantStore, connectorInstanceStore, workspaceToolPolicyStore,
     knowledgeStore, knowledgeCaptureRuleStore, gdriveFilesStore, skillStore,
     workspaceSkillStore, workspaceSkillEnablementStore, workerManager,
@@ -1267,6 +1268,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     hooks,
     capabilityStore,
   } = params
+  let tools = inputTools
   const incoming = params.incomingMessage ?? params.archiveIncoming
   const questionBinding = params.interactionScope && incoming ? {
     integrationId: params.interactionScope.integrationId,
@@ -1984,6 +1986,34 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   const userMessageRow = await persistInboundMessage()
   userMessageIdForUsage = userMessageRow.id
 
+  const recorder = params.recording
+  const installation = params.telegramProviderIdentity
+  const workflowTurn = channelType === 'telegram' && recorder ? recordedWorkflowHandoff(tools,
+    !isolatedAudience && recorder.policy.destination === 'workspace' && recorder.policy.enabled
+    && recorder.workspaceId === assistant.workspaceId && recorder.session.id === session.id
+    && recorder.policy.sessionId === session.id && recorder.policy.conversationId === channelId
+    && recordEnvelope && installation && installation.integrationId === params.channelIntegrationId
+    && isIdentified && senderIsWorkspaceMember && params.senderLinkedIdentity && incoming?.userId
+    && incoming.channelId === channelId && incoming.messageId && incoming.messageId === userMessageRow.channelMessageId
+    && (!isGroupChat || audienceEnvelope?.allowed && audienceEnvelope.source === 'binding') ? {
+      workspaceId: recorder.workspaceId, sessionId: session.id, assistantId: assistant.id, actorId: userId,
+      policyId: recorder.policy.id, sequence: userMessageRow.sequenceNum, messageId: incoming.messageId,
+      replyTo: (replyRaw as { reply_to_message?: {forum_topic_created?: unknown} } | undefined)?.reply_to_message?.forum_topic_created
+        ? null : replyToMessageId == null ? null : String(replyToMessageId),
+      authoredText: incoming.telegramDecisionText,
+      binding: { ...installation, address: channelId, revision: recorder.policy.revision, speakerId: incoming.userId,
+        audience: audienceEnvelope?.allowed ? audienceEnvelope.bindingRevision ?? null : null, envelope: recordEnvelope?.version ?? null },
+      execution: executionContext, assertCurrent: async () => {
+        await assertActionAudience()
+        const link = params.groupSpeakerLinkCurrent ?? params.telegramHistoryRecipientCurrent
+        if (link && !await link()) throw new AuthorityChangedError(false)
+      },
+    } : undefined) : undefined
+  if (workflowTurn) {
+    tools = workflowTurn.tools
+    await workflowTurn.reject()
+  }
+
   const preparedModel = await turnOwner.prepareMainModel({ kind: 'channel', requestedAlias: modelAlias,
     plan: workspacePlan, budgetStatus, hasImage: turnHasInlineImage(userContentBlocks) })
   const { logicalModel, logicalTier, model, imageRoute } = preparedModel
@@ -2346,7 +2376,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   let endpointFallbackAnnounced = false
   let terminalDeliveryStarted = false
   let terminalDeliveryFailed = false
-  const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[], attachReceipt = true): Promise<void> => {
+  const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[], attachReceipt = true, workflowPreview = false): Promise<void> => {
     // A connector can revoke its own grant while the model composes the final reply.
     await assertInitialReadEvidenceCurrent(executionContext)
     await assertSelectedSourcesCurrent()
@@ -2431,6 +2461,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         documents,
         replyToProviderId: params.archiveIncoming.messageId ?? null,
       })
+    }
+    if (channelMessageId && workflowPreview) {
+      try { await workflowTurn?.published(channelMessageId) }
+      catch (error) { console.warn('[workflow] delivered proposal receipt unavailable:', error instanceof Error ? error.name : 'database error') }
     }
   }
 
@@ -2838,7 +2872,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       scopeAccumulator,
       dbMessages.filter((message) => countsAsGroupAudienceEvidence(message, isGroupChat)),
     )
-    const workflowProposalReceipt = latestWorkflowProposalReceipt(dbMessages)
+    const workflowProposalReceipt = workflowTurn ? undefined : latestWorkflowProposalReceipt(dbMessages)
 
     // ── Proactive compaction (messaging: 0.5× threshold + multi-topic profile) ──
     // runProactiveCompaction owns stamping + tool-result pairing + summary
@@ -3935,7 +3969,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           // unattended surface for the notice to spam.
           // A terminal question is deliverable even though its tool-bearing
           // assistant turn is intentionally excluded by text assembly.
-          if (!outboundText && !terminalQuestion && documents.length === 0) {
+          const workflowPreview = !terminalQuestion && !documents.length ? workflowTurn?.preview() : undefined
+          if (!workflowPreview && !outboundText && !terminalQuestion && documents.length === 0) {
             const emptyReason = selectedOutput.kind === 'empty'
               ? selectedOutput.reason
               : 'text_withheld'
@@ -3954,8 +3989,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
             await deliverIncompleteTurn('empty')
           } else {
             await sendResponseAndStampChannelId(
-              outboundText,
-              documents.length > 0 ? documents : undefined,
+              workflowPreview ?? outboundText,
+              documents.length > 0 ? documents : undefined, true, Boolean(workflowPreview),
             )
           }
           terminalQuestion = undefined

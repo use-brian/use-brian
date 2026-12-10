@@ -13,6 +13,7 @@
  */
 
 import type { ResearchDepthConfig } from '../engine/research-depth.js'
+import type { ScheduledJob } from '../scheduling/types.js'
 import type { AuthoringAuthority } from '@use-brian/agent-runtime/security/access-ceiling.js'
 
 // ── Definition shape ────────────────────────────────────────────────────
@@ -846,8 +847,10 @@ type WorkflowCreateOptions = {
   transaction?: object
   /** API-minted canonical Goal producer capability, never serialized. */
   sourceGoal?: object
+  /** Page association to validate for the author when publishing the firing row. */
+  scheduleViewId?: string | null
   /** Internal receipt: the store committed workflow + firing row atomically. */
-  onSchedulePublished?: () => void
+  onSchedulePublished?: (job: ScheduledJob) => void
   authoring?: {
     kind: 'authenticated-workflow-rest'
     userId: string
