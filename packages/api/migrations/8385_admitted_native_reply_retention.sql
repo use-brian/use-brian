@@ -154,8 +154,12 @@ BEGIN
    OR original.proowner IS DISTINCT FROM current_user::regrole::oid OR original.pronamespace IS DISTINCT FROM 'public'::regnamespace
    OR original.prolang IS DISTINCT FROM (SELECT oid FROM pg_language WHERE lanname='plpgsql')
    OR (to_jsonb(original)-ARRAY['oid','prosrc','proacl','pronamespace','proowner','prolang']) IS DISTINCT FROM edit.metadata
-   OR original.proacl IS DISTINCT FROM (ARRAY[makeaclitem(original.proowner,original.proowner,'EXECUTE',false)]
-    ||CASE WHEN edit.app_execute THEN ARRAY[makeaclitem('app_user'::regrole::oid,original.proowner,'EXECUTE',false)] ELSE '{}'::aclitem[] END)
+   -- Historical default grants can change array order, not the grant tuples.
+   -- Compare every exact ACL item without rewriting the installed ACL.
+   OR (SELECT array_agg(acl ORDER BY acl::text COLLATE "C") FROM unnest(original.proacl) acl) IS DISTINCT FROM
+    (SELECT array_agg(acl ORDER BY acl::text COLLATE "C") FROM unnest(
+     ARRAY[makeaclitem(original.proowner,original.proowner,'EXECUTE',false)]
+     ||CASE WHEN edit.app_execute THEN ARRAY[makeaclitem('app_user'::regrole::oid,original.proowner,'EXECUTE',false)] ELSE '{}'::aclitem[] END) acl)
    OR (length(original.prosrc)-length(replace(original.prosrc,edit.before_text,'')))<>length(edit.before_text)
    OR EXISTS(SELECT 1 FROM public.native_turn_contract_helpers h WHERE h.signature=edit.signature) IS DISTINCT FROM edit.registered
    OR edit.registered AND NOT EXISTS(SELECT 1 FROM public.native_turn_contract_helpers h WHERE h.signature=edit.signature
