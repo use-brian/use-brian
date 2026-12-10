@@ -12,14 +12,17 @@ const page = z.object({
 })
 
 /** Drop internal blocks and attachment bodies. A tool-bearing assistant turn is not a final reply. */
-export function privateHistoryText(content: unknown, role: 'user' | 'assistant'): string | null {
+export function privateHistoryText(content: unknown, role: 'user' | 'assistant', audience: 'private' | 'group' = 'private'): string | null {
   let text: string
   if (typeof content === 'string') text = content
   else if (Array.isArray(content)) {
+    if (audience === 'group' && content.some(block =>
+      block?.type === 'tool_use' || block?.type === 'tool_result' || block?.type === 'host_observation')) return null
     if (role === 'assistant' && content.some(block => block?.type === 'tool_use')) return null
     text = content.flatMap(block => block?.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n')
   } else return null
   // An unfinished wrapper must not reveal an embedded file body either.
+  if (audience === 'group') return text.split(/<attached_file/i, 1)[0]?.trim() || null
   text = text.replace(/<attached_file\b[^>]*>[\s\S]*?(?:<\/attached_file>|$)/gi, '').trim()
   return text || null
 }

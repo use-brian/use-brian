@@ -77,6 +77,7 @@ import type { Session, SessionMessage } from '../db/sessions.js'
 import { recordOverheadUsage } from './_overhead-usage.js'
 import type { ChatEpisodeIngestor } from '../ingest-port.js'
 import { isAuthorityChangedError } from '../context-scope/authority-lease.js'
+import { assertInitialReadEvidenceCurrent } from '../turn/initial-read-authority.js'
 import { admitModelInput } from '../context-scope/admission.js'
 import type {ConversationFrame} from '../db/conversation-store.js'
 import {readPrivateTranscript,PRIVATE_TRANSCRIPT_INSTRUCTION} from '../db/private-transcript.js'
@@ -460,6 +461,7 @@ export async function runProactiveCompaction(
     await assertInputCurrent!.call(inputAuthority)
     assertModelBinding()
     await admitModelInput(modelContext)
+    await assertInitialReadEvidenceCurrent(execution)
     assertModelBinding()
   }
   const guarded = async <T>(operation: () => Promise<T>): Promise<T> => {
