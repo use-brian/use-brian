@@ -57,6 +57,7 @@ const { sessionRoutes } = await import('../sessions.js')
 const { sessionQuestionRoutes } = await import('../sessions-questions.js')
 const { getAppPool, getPool } = await import('../../db/client.js')
 const { authSessionStore } = await import('../../db/auth-session-store.js')
+const { readNativeConversationHistory } = await import('../../db/chat-presentation.js')
 const { createPersonalWebSession } = await import('../../db/sessions.js')
 const { createDbMemoryStore } = await import('../../db/memory-store.js')
 const { createDbCapabilityStore } = await import('../../db/capability-store.js')
@@ -131,7 +132,7 @@ async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool],
 }
 
 describe.sequential('[COMP:api/chat-route] native original reply publication', () => {
-  it.each(['checkout timeout', 'revoked authority'] as const)('holds staged frames and reports a background presentation failure: %s', async kind => {
+  it.each(['checkout timeout', 'revoked authority'] as const)('releases pre-admitted frames without another context read despite a later %s', async kind => {
     const staged = 'Fictional text awaiting verification.'
     const later = 'Fictional text after failed verification.'
     const verification = new ContextVerificationUnavailableError(
@@ -149,7 +150,10 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
         if (!armed) return authorize()
         armed = false
         const admission = vi.spyOn(attendedAudience, 'admitAttendedAudienceEvidence').mockRejectedValueOnce(failure)
-        try { await authorize() } finally {
+        try {
+          await authorize()
+          expect(admission).not.toHaveBeenCalled()
+        } finally {
           admission.mockRestore()
           finishCheck()
         }
@@ -158,7 +162,7 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
     const h = await harness(() => (async function* (): AsyncGenerator<StreamChunk> {
       yield { type: 'message_start', model: 'fixture' }
       yield { type: 'text_delta', text: staged }
-      // Suspend the producer while the timed presentation batch does its own read.
+      // Suspend the producer while the timed batch reuses the input admission.
       armed = true
       await Promise.race([checked, wait(3000, undefined, { ref: false }).then(() => {
         throw new Error('The presentation batch did not check its audience.')
@@ -168,14 +172,12 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
     })())
     try {
       const raw = await h.send({ message: 'Review the fictional notes.' })
-      expect(frames(raw, 'error')).toEqual([expect.objectContaining({
-        code: kind === 'checkout timeout' ? 'context_verification_unavailable' : 'authority_changed',
-      })])
+      expect(frames(raw, 'error')).toEqual([])
       expect(raw).not.toContain('timeout exceeded when trying to connect')
-      expect(frames(raw, 'text_delta')).toEqual([])
-      expect(frames(raw, 'assistant_message_saved')).toEqual([])
-      expect(JSON.stringify(h.publishSessionEvent.mock.calls)).not.toContain(staged)
-      expect((await h.stored()).map(row => row.role)).toEqual(['user'])
+      expect(frames(raw, 'text_delta').map(value => value.text).join('')).toBe(staged + later)
+      expect(frames(raw, 'assistant_message_saved')).toHaveLength(1)
+      expect(JSON.stringify(h.publishSessionEvent.mock.calls)).toContain(staged)
+      expect((await h.stored()).map(row => row.role)).toEqual(['user', 'assistant'])
     } finally {
       presentation.mockRestore()
       await h.f.cleanup()
@@ -237,7 +239,7 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
     } finally { await h.f.cleanup() }
   })
 
-  it.each([false, true])('requires a current device before releasing and publishing pending private chunks (revoke=%s)', async revoke => {
+  it.each([false, true])('releases and saves admitted private text without rechecking the device (revoke=%s)', async revoke => {
     const first = 'Fictional uncommitted cobalt text.'
     const last = ' Fictional final blue text.'
     let beforeFinal!: () => Promise<void>
@@ -260,19 +262,17 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
       expect(observed).toBe(true)
       const streamed = frames(raw, 'text_delta').map(value => value.text)
       const assistant = (await h.stored()).filter(row => row.role === 'assistant')
+      expect(streamed.join('')).toBe(first + last)
+      expect(JSON.stringify(assistant)).toContain(first + last)
+      expect(JSON.stringify(h.publishSessionEvent.mock.calls)).toContain(first + last)
+      expect(frames(raw, 'assistant_message_saved')).toHaveLength(1)
       if (revoke) {
-        expect(streamed).toEqual([])
-        expect(raw).not.toContain(first)
-        expect(raw).not.toContain(last)
-        expect(JSON.stringify(h.publishSessionEvent.mock.calls)).not.toContain(first)
-        expect(assistant).toHaveLength(0)
-        expect(frames(raw, 'error')).toHaveLength(1)
-      } else {
-        expect(streamed.join('')).toBe(first + last)
-        expect(JSON.stringify(assistant)).toContain(first + last)
-        expect(JSON.stringify(h.publishSessionEvent.mock.calls)).toContain(first + last)
-        expect(frames(raw, 'assistant_message_saved')).toHaveLength(1)
-      }
+        // Independent title/follow-up work may still refuse after the reply
+        // committed, but cannot prevent or undo this admitted transcript save.
+        if (frames(raw, 'error').length) expect(raw.indexOf('event: error')).toBeGreaterThan(raw.indexOf('event: assistant_message_saved'))
+        await expect(readNativeConversationHistory({ userId:h.f.ownerId, authSessionId:h.device.id,
+          authVersion:h.device.authVersion }, h.session.id)).rejects.toBeTruthy()
+      } else expect(frames(raw, 'error')).toEqual([])
     } finally { await h.f.cleanup() }
   })
 })
@@ -524,7 +524,7 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
       expect(frames(raw, 'notice').some(frame => frame.code === 'provider_retry_available')).toBe(false)
       expect(frames(raw, 'reply_complete')).toEqual([])
       expect(frames(raw, 'text_delta').at(-1)?.text).toContain(receipt)
-      expect(raw.lastIndexOf('event: assistant_message_saved')).toBeLessThan(raw.lastIndexOf('event: text_delta'))
+      expect(raw.lastIndexOf('event: text_delta')).toBeLessThan(raw.lastIndexOf('event: assistant_message_saved'))
       const rows = await h.stored()
       expect(rows.filter(row => row.role === 'assistant' && JSON.stringify(row.content).includes(receipt))).toHaveLength(1)
       const completed = await h.f.pool.query('SELECT 1 FROM native_turn_completions WHERE session_id=$1 AND published_reply', [h.session.id])

@@ -73,6 +73,22 @@ const workerFindingsTurn: EmptyTurnSynthesisInputTurn = turn(
 )
 
 describe('[COMP:api/empty-turn-synthesis] composeEmptyTurnSynthesis', () => {
+  it.each(['before dispatch', 'provider dispatch'] as const)('preserves local continuation refusal at %s', async boundary => {
+    const denied = new Error('Original loop is stopped'), check = vi.fn(async () => {})
+    const provider = makeFakeProvider('Must not be exposed')
+    if (boundary === 'before dispatch') check.mockRejectedValue(denied)
+    else {
+      vi.mocked(provider.stream).mockImplementationOnce(async function* (request) {
+        check.mockRejectedValue(denied)
+        await request.assertInputAuthority?.()
+        yield { type: 'text_delta', text: 'Must not be exposed' }
+      })
+    }
+    await expect(composeEmptyTurnSynthesis({ provider, pendingAssistantTurns: [], userText: 'Answer',
+      conversationHistory: [], channelType: 'web', assertInputAuthority: check })).rejects.toBe(denied)
+    expect(provider.stream).toHaveBeenCalledTimes(boundary === 'before dispatch' ? 0 : 1)
+  })
+
   it('still calls Flash in no-evidence mode when no turns are buffered', async () => {
     const provider = makeFakeProvider(
       "I'd need GitHub connected to pull yesterday's commits by author.",

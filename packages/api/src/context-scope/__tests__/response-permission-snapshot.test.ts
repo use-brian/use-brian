@@ -83,6 +83,36 @@ describe('[COMP:api/private-transcript] native web delivery admission', () => {
     expect(fallback).not.toHaveBeenCalled()
   })
 
+  it.each([false, true])('presents the original private/shared reply without audience or source queries (shared=%s)', async shared => {
+    const f = fixture({ shared, evidence: { sources: [source('initial')] } })
+    admit.mockRejectedValue(new AuthorityChangedError())
+    fallback.mockRejectedValue(new Error('no separate reply audience query'))
+    for (let frame = 0; frame < 5; frame++) await f.snapshot!.authorizeBufferedDelivery(f.context)
+    f.accumulator.note({ sources: [source('new-tool-source', 'workspace_file', { sensitivity: 'confidential' })] })
+    await f.snapshot!.authorizeBufferedDelivery(f.context)
+    expect(admit).not.toHaveBeenCalled()
+    expect(fallback).not.toHaveBeenCalled()
+    expect(f.input.authority.assertCurrent).not.toHaveBeenCalled()
+    expect(f.input.authority.execute).not.toHaveBeenCalled()
+  })
+
+  it.each(['destination', 'authority', 'accumulator', 'ceiling', 'disposal', 'stop'] as const)(
+    'locally rejects original presentation after %s changes without audience queries', async change => {
+      const f = fixture({ evidence: { sources: [source('initial')] } })
+      await f.snapshot!.authorizeBufferedDelivery(f.context)
+      if (change === 'disposal') f.snapshot!.dispose()
+      else if (change === 'stop') f.context.abortSignal = AbortSignal.abort()
+      else if (change === 'authority') f.context.authority = facts().authority
+      else if (change === 'accumulator') f.context.scopeAccumulator = new ContextScopeAccumulator()
+      else if (change === 'ceiling') (f.execution.security.ceiling.visibilityAssistantIds as string[]).push('other')
+      else f.context.executionContext = createExecutionContext({ ...f.input,
+        lifecycle: { ...f.input.lifecycle, channelId: 'another-recipient' } })
+      await expect(f.snapshot!.authorizeBufferedDelivery(f.context)).rejects.toThrow()
+      expect(admit).not.toHaveBeenCalled()
+      expect(fallback).not.toHaveBeenCalled()
+    },
+  )
+
   it('submits all source observations with the accumulated label floor', async () => {
     const a = source('a', 'memory', { compartments: ['finance'], projectIds: ['project-a'] })
     const b = source('b', 'workspace_file', { sensitivity: 'confidential', compartments: ['legal'], projectIds: ['project-b'] })
