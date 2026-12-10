@@ -60,6 +60,7 @@ import type { ContentBlock, Message } from '@use-brian/agent-runtime/providers/t
 import { inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import type { ToolContext, Tool } from '@use-brian/agent-runtime/tools/types.js'
 import {createTerminalPublicationOwner} from './terminal-publication.js'
+import type { NativeReplyRetention } from './native-reply-retention.js'
 import { committedTurnCompletion, type BufferedWebPublication } from '../db/conversation-publication-recovery.js'
 import { ConversationHistoryUnavailableError } from '../db/conversation-store.js'
 import { deliveryFailureAnalytics, isContextVerificationReadFailure, type ContextVerificationUnavailableError } from '../context-scope/delivery-failure.js'
@@ -355,6 +356,7 @@ class AssistantTurnOwner {
   private preparedBackgroundModel: PreparedBackgroundModel | undefined
   private recoveryContext: ToolContext | undefined
   private originalLoopInput: (() => Promise<void>) | undefined
+  private originalReplyRetention: NativeReplyRetention | undefined
   private recoveryMessage: Promise<ComposeRecoveryMessageResult | null> | undefined
   private recoveryPreparationReceipts = new Set<string>()
   private potentialToolEffect = false
@@ -1026,7 +1028,7 @@ class AssistantTurnOwner {
         this.producerOutcome = outcome
         if (outcome === 'failed' && interactiveSink) this.interactiveToolDispatchClosed = true
       }, this.frame, interactiveSink ? observeInteractiveEvent : undefined,
-      admission => { this.originalLoopInput = admission }))
+      (admission, retain) => { this.originalLoopInput = admission; this.originalReplyRetention = retain?.(this.token) }))
       .catch(error => {
         this.producerOutcome = 'failed'
         if (interactiveSink) this.interactiveToolDispatchClosed = true
@@ -1141,8 +1143,9 @@ class AssistantTurnOwner {
    * publication"). The owner pins its lease token (or the stopped token for a
    * stopped streaming buffer), binds the terminal fact and records completion
    * state; the adapter supplies rows, its write and its authority bracket.
-   * `afterCommit` runs the adapter's fresh post-commit delivery check and saved
-   * events; a reply counts as published only after it returns. */
+   * `afterCommit` runs the adapter's saved events and delivery policy. Admitted
+   * native original replies do not renew permissions here; other lanes retain
+   * their live policy. A reply counts as published only after it returns. */
   async publish(request: TurnPublicationRequest & {
     /** Index of the reply row in `rows`; default the last assistant row, `null` none. */
     replyRowIndex?: number | null
@@ -1161,9 +1164,12 @@ class AssistantTurnOwner {
     // Keep interrupted transcript rows and receipts without certifying a completed reply.
     const publication = this.producerOutcome === 'failed' ? { ...request, completion: undefined } : request
     const write = async () => {
-      await assertInitialReadEvidenceCurrent(this.recoveryContext?.executionContext)
+      const admittedReply = request.native && 'derivation' in request.write ? this.originalReplyRetention : undefined
+      // Already-admitted native replies retain the original proof and lineage.
+      // Other lanes still acquire current retention authority independently.
+      if (!admittedReply) await assertInitialReadEvidenceCurrent(this.recoveryContext?.executionContext)
       return writeTurnPublication({ sessionId: this.params.sessionId, token: this.token, stopped: signal.aborted,
-        operationId: this.publicationOperationId,
+        operationId: this.publicationOperationId, admittedReply,
         bindTerminal: (root, authority, values, ordinals) => this.terminal.bind(root, authority.execution, values, ordinals) }, publication)
     }
     const inPublication = () => { const frame = currentTurnFrame(); return frame?.turnId === this.sqlTurnId && frame.frameId === 'publication' }
@@ -1276,7 +1282,7 @@ export async function openAssistantTurn(params: OpenAssistantTurnParams): Promis
 
 async function runAssistantTurnLoop(collector: TurnOutputCollector, params: AssistantTurnLoopInput,onResult?:(result:TurnLoopResult)=>void,observeUsage?:(snapshot:QueryUsageSnapshot)=>void,onProducerTerminal?:(outcome: 'completed' | 'failed')=>void,
   frame: TurnSqlFrame = (_id, fn) => fn(), onAdmittedEvent?: (event: QueryEvent) => void,
-  onLoopInputAdmission?: (admit: () => Promise<void>) => void): Promise<TurnLoopResult> {
+  onLoopInputAdmission?: (admit: () => Promise<void>, retain?: (token: string) => NativeReplyRetention | undefined) => void): Promise<TurnLoopResult> {
   const original = {
     execution: params.loop.context.executionContext,
     authority: params.loop.context.authority,
@@ -1403,7 +1409,6 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
         ? AbortSignal.any([params.loop.context.abortSignal, params.abortController.signal])
         : params.abortController.signal,
       admitModelInput: admitLoopInput, admitModelOutput: admitOutput }
-    if (nativeLoop) onLoopInputAdmission?.(() => admitLoopInput(context))
     const deliver = (current: ToolContext, event?: QueryEvent, provenance?: QueryOutputProvenance): Promise<void> => frame('output_admission', async () => {
       if (event?.type === 'error') {
         producerFailed = true
@@ -1471,7 +1476,10 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       })
     })
     try {
-      if (nativeLoop) await admitLoopInput(context)
+      if (nativeLoop) {
+        await admitLoopInput(context)
+        onLoopInputAdmission?.(() => admitLoopInput(context), token => permissions!.retainAdmittedReply(context, token))
+      }
       for await (const _event of queryLoop({
         ...params.loop,
         context,
@@ -1487,7 +1495,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       // A Stop that lands inside an awaited output admission surfaces as that
       // admission's refusal (the admission refuses an aborted lifecycle). It is
       // the same Stop exit, not a failure: the delivered round is still recorded
-      // below and publication runs its own fresh checks. An effect that may have
+      // below and publication keeps its structural/lease fences. An effect that may have
       // executed keeps its uncertainty and propagates unchanged.
       const uncertain = (error as { operationMayHaveExecuted?: unknown } | null)?.operationMayHaveExecuted === true
       if (turnAbortKind(params.abortController.signal) !== 'stop' || uncertain) throw error

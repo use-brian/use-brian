@@ -3273,7 +3273,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       }
       const permissionContext = nativeTranscriptAuthority && attendedWeb
         ? createTurnDeliveryAdmission(executionContext, scopeAccumulator, session,
-            pageBoundTurn && conversationWriteFloor ? readPinnedEvidence : undefined)
+            pageBoundTurn && conversationWriteFloor ? readPinnedEvidence : undefined, inputMessageScope)
         : undefined
       requestPermissions = permissionContext
       const assertLegacyDeliveryAudience = (): Promise<void> => turnTiming.time('audience_check', async () => {
@@ -4939,8 +4939,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         }
         turnTiming.mark('loop')
         const stoppedNativeBuffer = nativeTranscriptAuthority && ownedTurn.abortKind === 'stop'
-        // Stop closes the live output port. The native writer independently
-        // admits retention of frames already delivered under the stopped token.
+        // Stop closes the live output port. The native writer can retain
+        // already-delivered frames under their original stopped token.
         const recordPublicationFloor = !stoppedNativeBuffer && nativeTranscriptAuthority && pendingAssistantTurns.length>0
           && permissionContext?.checkRecordPublicationFloor({...executionToolContext(executionContext,{appId:'turn-delivery'}),scopeAccumulator})
         if (!stoppedNativeBuffer && !recordPublicationFloor) {
@@ -4963,9 +4963,9 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
 
         // ONE owner publication for every buffered row (turn-kernel.md "Reply
         // publication"; scoped-context.md → "Live authority for interactive
-        // and public turns"). The native transaction
-        // freshly admits retention and derives each stored scope. After commit
-        // new evidence must still fit the original reply recipient.
+        // and public turns"). Admitted native original replies retain their
+        // existing proof, exact destination and complete source lineage without
+        // renewed permission checks. Other policies keep live retention.
         // A refusal before the transaction persists nothing; one after it
         // reports `operationMayHaveExecuted`. Per-row checks cost two audience
         // and two lease resolutions per turn and, with a round trip per
@@ -5000,7 +5000,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           if (stoppedNativeBuffer) await presentation.discardStopped()
           else {
             // Context was checked at model input, not against a reply audience.
-            // Retention is a separate decision and may fail after delivery.
+            // Saving remains structurally guarded and can fail technically,
+            // but does not reauthorize admitted native original-reply context.
             await presentation.releaseCurrent()
             await presentation.beforePublication()
           }
