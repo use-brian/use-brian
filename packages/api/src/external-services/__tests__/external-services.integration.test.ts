@@ -133,7 +133,7 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
    else process.env.BRIAN_VERIFIED_EMAIL_REDIRECT_URIS=previous
   }
  })
- it('only includes the authenticated human display name on opt-in without changing the access revision', async () => {
+ it('only includes the authenticated human profile on opt-in without changing the access revision', async () => {
   const service = await register()
   const ownerGrant = await connect(service, 'read_write', ownerToken)
   const memberGrant = await connect(service)
@@ -144,19 +144,32 @@ describe('[COMP:api/external-services] native registered service OAuth and curre
     return response.body
   }
   const initialOwner = await read(ownerGrant.token)
+  const ownerIdentity = {displayName: 'Example Owner', avatarUrl: 'https://profile.example/owner.png'}
   expect(initialOwner.identity).toBeUndefined()
-  expect(await read(ownerGrant.token, true)).toEqual({...initialOwner, identity: {displayName: 'Example Owner'}})
+  expect(await read(ownerGrant.token, true)).toEqual({...initialOwner, identity: ownerIdentity})
   const initialMember = await read(memberGrant.token, true)
   expect(initialMember.userId).toBe(member)
   expect(initialMember.identity).toBeUndefined()
 
-  await pool.query('UPDATE users SET name=$2 WHERE id=$1', [member, '  Example Member  '])
+  const avatarUrl = `http://localhost:8070/api/account/avatar/${member}?v=example`
   try {
-    expect(await read(memberGrant.token, true)).toEqual({...initialMember, identity: {displayName: 'Example Member'}})
+    await pool.query('UPDATE users SET avatar_url=$2 WHERE id=$1', [member, avatarUrl])
+    expect(await read(memberGrant.token, true)).toEqual({...initialMember, identity: {avatarUrl}})
+    await pool.query('UPDATE users SET name=$2 WHERE id=$1', [member, '  Example Member  '])
+    expect(await read(memberGrant.token, true)).toEqual({...initialMember, identity: {displayName: 'Example Member', avatarUrl}})
     expect(await read(memberGrant.token)).toEqual(initialMember)
-    expect((await read(ownerGrant.token, true)).identity).toEqual({displayName: 'Example Owner'})
+    expect((await read(ownerGrant.token, true)).identity).toEqual(ownerIdentity)
+
+    for (const invalid of ['data:image/png;base64,abc', '/local.png', 'https:invalid.example/image.png',
+      'https://user:password@profile.example/image.png', 'https://@profile.example/image.png',
+      `https://profile.example/${'a'.repeat(2048)}`]) {
+      await pool.query('UPDATE users SET avatar_url=$2 WHERE id=$1', [member, invalid])
+      expect(await read(memberGrant.token, true)).toEqual({...initialMember, identity: {displayName: 'Example Member'}})
+    }
+    await pool.query('UPDATE users SET avatar_url=NULL WHERE id=$1', [member])
+    expect(await read(memberGrant.token, true)).toEqual({...initialMember, identity: {displayName: 'Example Member'}})
   } finally {
-    await pool.query('UPDATE users SET name=NULL WHERE id=$1', [member])
+    await pool.query('UPDATE users SET name=NULL, avatar_url=NULL WHERE id=$1', [member])
   }
  })
  it('uses real PKCE consent, single-use codes, current department tiers and shared Project modes without module admission',async()=>{

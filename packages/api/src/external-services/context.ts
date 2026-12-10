@@ -1,5 +1,6 @@
 /** Current human context for independently deployed services. [COMP:api/external-services] */
 import { createHash } from 'node:crypto'
+import { z } from 'zod'
 import type { DepartmentReadGrant } from '@use-brian/agent-runtime/security/department-read.js'
 import type { Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { query } from '../db/client.js'
@@ -27,17 +28,23 @@ export interface ExternalServiceContext extends ExternalServiceAccess {
   authorizationId: string
   scope: 'read' | 'read_write'
   revision: string
-  identity?: { displayName: string }
+  identity?: { displayName?: string; avatarUrl?: string }
 }
+
+// Inspect the original authority so even an empty userinfo marker is rejected.
+const avatarUrlSchema = z.string().trim().max(2048).url()
+  .regex(/^https?:\/\/[^/?#@\\\s]+(?:[/?#]|$)/i)
+
 /** Authentication/permission metadata only; no business payload on the system pool. */
 async function loadExternalServicePrincipal(workspaceId: string, userId: string, includeIdentity = false) {
   const member = (await query<{
-    role: string; shared: boolean; name: string | null; snapshot: unknown
+    role: string; shared: boolean; name: string | null; avatarUrl: string | null; snapshot: unknown
     departments: Array<{id: string; name: string; compartment: string}>
     projects: Array<{id: string; name: string}>
     compartments: string[] | null; mutationCompartments: string[] | null; legacyProjectIds: string[] | null
   }>(`WITH principal AS MATERIALIZED (
     SELECT m.role, w.project_shared_spaces AS shared, CASE WHEN $3::boolean THEN u.name END AS name,
+      CASE WHEN $3::boolean THEN u.avatar_url END AS "avatarUrl",
       read_session_department_facts($1,$2,NULL) AS snapshot,
       effective_member_read_compartments($2,$1) AS compartments,
       effective_member_team_compartments($2,$1) AS "mutationCompartments",
@@ -74,7 +81,7 @@ async function loadExternalServicePrincipal(workspaceId: string, userId: string,
   const projects = member.projects.filter(p => !admittedProjects || admittedProjects.has(p.id))
   const access: ExternalServiceAccess = {workspaceId,userId,departmentNames:Object.fromEntries(departments.map(d=>[d.id,d.name])),projectNames:Object.fromEntries(projects.map(p=>[p.id,p.name])),role:member.role,clearance:departmentRead.base,departmentRead,departmentCompartments:Object.fromEntries(departments.map(d=>[d.id,d.compartment])),
     compartments:member.compartments?.sort()??null,mutationCompartments:member.mutationCompartments?.sort()??null,projectIds:projectIds?.sort()??null,projectMode:member.shared?'shared':'legacy'}
-  return { access, displayName: member.name?.trim() }
+  return { access, name: member.name, avatarUrl: member.avatarUrl }
 }
 export async function loadExternalServiceAccessSystem(workspaceId: string, userId: string): Promise<ExternalServiceAccess | null> {
   return (await loadExternalServicePrincipal(workspaceId,userId))?.access ?? null
@@ -116,10 +123,18 @@ export function createExternalServiceRequestAuthenticator(token: string, service
     const fresh=await store.getByIdSystem(row.id)
     if (!fresh || fresh.revokedAt || fresh.accessTokenHash!==row.accessTokenHash || !fresh.accessTokenExpiresAt || fresh.accessTokenExpiresAt.getTime()<=Date.now()
       || fresh.userId!==row.userId || fresh.workspaceId!==row.workspaceId || fresh.scope!==row.scope) return null
-    const { access, displayName } = principal
-    const context={version:1 as const,serviceId,authorizationId:row.id,scope:row.scope,...access}
-    return {...context,revision:createHash('sha256').update(JSON.stringify(context)).digest('hex'),
-      ...(displayName && displayName.length <= 256 ? { identity: { displayName } } : {})}
+    const context={version:1 as const,serviceId,authorizationId:row.id,scope:row.scope,...principal.access}
+    const result = { ...context, revision: createHash('sha256').update(JSON.stringify(context)).digest('hex') }
+    if (!includeIdentity) return result
+
+    const name = principal.name?.trim()
+    const displayName = name && name.length <= 256 ? name : undefined
+    const avatarUrl = avatarUrlSchema.safeParse(principal.avatarUrl)
+    if (!displayName && !avatarUrl.success) return result
+    return { ...result, identity: {
+      ...(displayName ? { displayName } : {}),
+      ...(avatarUrl.success ? { avatarUrl: avatarUrl.data } : {}),
+    } }
   }
   return Object.assign(authenticate, {credentialCurrent})
 }

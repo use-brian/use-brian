@@ -1,4 +1,6 @@
 import {markAuthorityOperationUncertain, withLockedSourceEvidence} from '../context-scope/authority-lease.js'
+import { admittedNativeReplyRetentionBinding, type NativeReplyRetention } from '../turn/native-reply-retention.js'
+import { turnAbortKind } from '../turn/abort-reason.js'
 import { privateMemoryCredential } from '../brain-mcp/private-memory-tools.js'
 import {isBoundBufferedTerminalCommand,type BoundBufferedTerminalCommand} from '../turn/terminal-publication.js'
 import {admitRetainedGoalWorkflowWrite} from '../workspace-access/goal-source-admission.js'
@@ -591,10 +593,74 @@ type PendingSessionContextRevision={
  evidence:DerivedWriteEvidence;floor:ScopeEvidence;
 }
 const pendingContextRevisions=new WeakMap<object,PendingSessionContextRevision>()
-/** Atomic native transcript batch; the callback never receives an owner connection. */
+/** The narrow owner frame for an already-admitted original reply. It performs
+ * no current authority/source permission checks. Canonical SQL still enforces
+ * the original destination, lease, evidence floor and deferred frame integrity.
+ * The callback is internal to the native writer, never an adapter/tool port. */
+async function withAdmittedReplyRetention<T>(admission: NativeReplyRetention, authority: SessionContextAuthority,
+ sources: readonly ScopeSource[], combined: readonly ScopeSource[], run: (client: PoolClient) => Promise<T>,
+ token: string, measure: PublicationMeasure, bufferedCommand?: BoundBufferedTerminalCommand): Promise<T> {
+ const {execution,accumulator}=authority
+ const footprint=JSON.stringify(accumulator.evidence)
+ const local=()=>{
+  if(JSON.stringify(accumulator.evidence)!==footprint)changed()
+  return admittedNativeReplyRetentionBinding(admission,authority,sources,token,turnAbortKind(execution.lifecycle.abortSignal)==='stop')
+ }
+ const binding=local()
+ if(bufferedCommand&&!isBoundBufferedTerminalCommand(bufferedCommand,execution,token))changed()
+ const normalized=combined.map(({workspaceId,userId,assistantId,sensitivity,compartments,projectIds,resourceKind,resourceId,version})=>
+  ({workspaceId,userId,assistantId,sensitivity,compartments,projectIds,resourceKind,resourceId,version}))
+ const client=await measure('publication_pool_wait',()=>getPool().connect())
+ let committed=false,released=false,attempted=false,transactionId:string|undefined
+ const state:{outcome:'unknown'|'committed'|'rolled_back'}={outcome:'unknown'}
+ try {
+  return await runWithAgentAccess(execution.security.access,async()=>{
+   await client.query('BEGIN')
+   await applyRLSGucs(client,execution.security.access.userId,execution.assistant.id)
+   // A request flag or app-user temporary relation is not sufficient: SQL
+   // authenticates this relation's owner, ACL, context and exact turn token.
+   await client.query('CREATE TEMP TABLE native_admitted_reply_retention(binding jsonb NOT NULL) ON COMMIT DROP')
+   await client.query('REVOKE ALL ON pg_temp.native_admitted_reply_retention FROM PUBLIC,app_user')
+   await client.query('INSERT INTO pg_temp.native_admitted_reply_retention(binding) VALUES($1::jsonb)',[JSON.stringify({...binding,sources:normalized})])
+   const lock=await measure('publication_lock',()=>client.query<{transactionId:string}>(
+    'SELECT lock_native_session_context_publication($1,$2),pg_current_xact_id()::text AS "transactionId"',[binding.workspaceId,binding.sessionId]))
+   transactionId=lock.rows[0]?.transactionId
+   local()
+   const value=await measure('publication_write',()=>run(client))
+   await measure('publication_constraints',()=>client.query('SET CONSTRAINTS ALL IMMEDIATE'))
+   local()
+   attempted=true
+   try {
+    await measure('publication_commit',()=>client.query('COMMIT'))
+    committed=true;state.outcome='committed'
+   }catch(error){
+    client.release(true);released=true
+    if(!transactionId)throw error
+    let status:unknown
+    try {status=(await getPool().query<{status:string|null}>('SELECT pg_xact_status($1::xid8) AS status',[transactionId])).rows[0]?.status}
+    catch {throw error}
+    if(status==='aborted')state.outcome='rolled_back'
+    if(status!=='committed')throw error
+    committed=true;state.outcome='committed'
+   }
+   return value
+  })
+ }catch(error){
+  if(attempted){
+   if(state.outcome!=='rolled_back')markAuthorityOperationUncertain(execution.security.authority)
+   throw Object.assign(error instanceof Error?error:new Error('scope_source_changed'),{
+    retrySafe:false,operationMayHaveExecuted:state.outcome!=='rolled_back',publicationOutcome:state.outcome})
+  }
+  throw error
+ }finally{
+  if(!released){if(committed)client.release();else await rollbackAndRelease(client)}
+ }
+}
+
+/** Atomic native transcript batch. Generic callers keep the live retain frame. */
 export async function withSessionMessagePublication<T>(authority:SessionContextAuthority,sources:readonly ScopeSource[],
  run:(client:PoolClient)=>Promise<T>,options?:{turnToken?:string;stoppedTurnToken?:string;measure?:PublicationMeasure;pendingAnnotation?:object;
-  bufferedCommand?:BoundBufferedTerminalCommand;publicConversation?:PublicTurnConversationBinding}):Promise<T>{
+  bufferedCommand?:BoundBufferedTerminalCommand;publicConversation?:PublicTurnConversationBinding;admittedReply?:NativeReplyRetention}):Promise<T>{
  const {execution}=requireAuthority(authority)
  const pending=options?.pendingAnnotation?pendingContextRevisions.get(options.pendingAnnotation):undefined
  if(options?.pendingAnnotation&&(!pending||pending.command.kind!=='message_annotation'||pending.execution!==execution||pending.command.sessionId!==execution.lifecycle.sessionId))missing()
@@ -605,6 +671,18 @@ export async function withSessionMessagePublication<T>(authority:SessionContextA
  if(turnToken&&stoppedTurnToken)changed()
  if(execution.lifecycle.sessionPersisted===false||!(execution.identity.kind==='attended'&&execution.identity.principal.kind==='workspace_member')
   &&!nativeDelegatedSessionPublication(execution)&&!programmaticPublications.has(execution))changed()
+ if(options?.admittedReply){
+  if(!turnToken&&!stoppedTurnToken||options.publicConversation)changed()
+  return withAdmittedReplyRetention(options.admittedReply,authority,sources,combined.evidence.sources??[],async client=>{
+   const frame={authority,pending,checked:pending?.floor,annotationPublished:false}
+   messagePublications.set(client,frame)
+   try{
+    const result=await run(client)
+    if(pending&&!frame.annotationPublished)changed()
+    return result
+   }finally{messagePublications.delete(client)}
+  },(turnToken??stoppedTurnToken)!,time,options.bufferedCommand)
+ }
  // The annotation is admitted inside the locked publication transaction: its
  // closure view reads the witness here, before any lock is taken.
  const annotationClosure=pending?beginClosureAdmission(execution,{locked:true}):undefined

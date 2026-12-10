@@ -41,6 +41,7 @@ import type { SessionContextAuthority } from '@use-brian/core/memory/session-sta
 import type { QueryOutputProvenance } from '@use-brian/agent-runtime/engine/output-provenance.js'
 import {
   assertModelOutputAuthority,
+  createLoopInputAdmission,
   CONVERSATION_CONTEXT_TOOL,
   MODEL_HIDDEN_PARAM_MARKER,
   type QueryEvent,
@@ -59,6 +60,7 @@ import type { ContentBlock, Message } from '@use-brian/agent-runtime/providers/t
 import { inheritScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import type { ToolContext, Tool } from '@use-brian/agent-runtime/tools/types.js'
 import {createTerminalPublicationOwner} from './terminal-publication.js'
+import type { NativeReplyRetention } from './native-reply-retention.js'
 import { committedTurnCompletion, type BufferedWebPublication } from '../db/conversation-publication-recovery.js'
 import { ConversationHistoryUnavailableError } from '../db/conversation-store.js'
 import { deliveryFailureAnalytics, isContextVerificationReadFailure, type ContextVerificationUnavailableError } from '../context-scope/delivery-failure.js'
@@ -163,7 +165,7 @@ export type TurnSink = {
   /** Native web's exact destination owner. Input and writes are independent. */
   permissionContext?: TurnDeliveryAdmission
   /** The original sink owns its fixed destination and admits newly accumulated
-   * evidence. Native SSE independently authorizes each physical disclosure. */
+   * evidence. Native SSE presentation checks local ownership, not its audience. */
   originalReply?: true
   /** Observational timing only; mutation of authority/evidence refuses output. */
   onOutputAuthorityTiming?: (milliseconds:number)=>void
@@ -353,6 +355,8 @@ class AssistantTurnOwner {
   private backgroundPreparationStarted = false
   private preparedBackgroundModel: PreparedBackgroundModel | undefined
   private recoveryContext: ToolContext | undefined
+  private originalLoopInput: (() => Promise<void>) | undefined
+  private originalReplyRetention: NativeReplyRetention | undefined
   private recoveryMessage: Promise<ComposeRecoveryMessageResult | null> | undefined
   private recoveryPreparationReceipts = new Set<string>()
   private potentialToolEffect = false
@@ -1023,7 +1027,8 @@ class AssistantTurnOwner {
       outcome => {
         this.producerOutcome = outcome
         if (outcome === 'failed' && interactiveSink) this.interactiveToolDispatchClosed = true
-      }, this.frame, interactiveSink ? observeInteractiveEvent : undefined))
+      }, this.frame, interactiveSink ? observeInteractiveEvent : undefined,
+      (admission, retain) => { this.originalLoopInput = admission; this.originalReplyRetention = retain?.(this.token) }))
       .catch(error => {
         this.producerOutcome = 'failed'
         if (interactiveSink) this.interactiveToolDispatchClosed = true
@@ -1053,6 +1058,13 @@ class AssistantTurnOwner {
     return selection ? structuredClone(selection) : { kind: 'empty', reason: 'no_model_output' }
   }
 
+  /** Original-loop continuation only. A new turn receives its own initial proof. */
+  async admitOriginalLoopInput(): Promise<void> {
+    this.params.abortController.signal.throwIfAborted()
+    if (this.closed || !this.originalLoopInput) throw new AuthorityChangedError()
+    await this.originalLoopInput()
+  }
+
   /** One interactive synthesis, from this turn's already paired tool results. */
   recoverInteractiveReply(request: {
     reason: 'failed' | 'empty'
@@ -1060,9 +1072,10 @@ class AssistantTurnOwner {
     userText: string
     channelType: string
     authorizeDestination: () => Promise<void>
+    permissionContext?: TurnDeliveryAdmission
     recordUsage: (result: ComposeRecoveryMessageResult) => Promise<void>
   }): Promise<ComposeRecoveryMessageResult | null> {
-    const { reason, pendingAssistantTurns, userText, channelType, authorizeDestination, recordUsage } = request
+    const { reason, pendingAssistantTurns, userText, channelType, authorizeDestination, permissionContext, recordUsage } = request
     const signal = this.params.abortController.signal
     const model = this.preparedBackgroundModel, modelId = model?.model, context = this.recoveryContext
     if (this.closed || this.abortKind || this.recoveryMessage || !model || !modelId || !context
@@ -1073,8 +1086,14 @@ class AssistantTurnOwner {
     }
     const assertDestination = async () => {
       signal.throwIfAborted()
-      await authorizeDestination()
-      await assertInitialReadEvidenceCurrent(context.executionContext)
+      if (permissionContext) {
+        if (this.sinkKind !== 'sse') throw new AuthorityChangedError()
+        assertTurnDeliveryAdmissionCurrent(permissionContext, context)
+        await this.admitOriginalLoopInput()
+      } else {
+        await authorizeDestination()
+        await assertInitialReadEvidenceCurrent(context.executionContext)
+      }
       signal.throwIfAborted()
     }
     this.recoveryMessage = this.frame('follow_up', () => composeRecoveryMessage({
@@ -1084,13 +1103,17 @@ class AssistantTurnOwner {
       preparationReceipts: this.recoveryPreparationReceipts,
       beforeDispatch: () => this.frame('model_input', async () => {
         signal.throwIfAborted()
-        await admitModelSourceEvidence(context, 'context')
+        if (!permissionContext) await admitModelSourceEvidence(context, 'context')
         await assertDestination()
       }),
     }).then(async recovered => {
       if (!recovered) return null
       await recordUsage(recovered)
-      await assertDestination()
+      if (permissionContext) {
+        signal.throwIfAborted()
+        await permissionContext.authorizeBufferedDelivery(context)
+        await this.admitOriginalLoopInput()
+      } else await assertDestination()
       return recovered
     }))
     return this.recoveryMessage
@@ -1120,8 +1143,9 @@ class AssistantTurnOwner {
    * publication"). The owner pins its lease token (or the stopped token for a
    * stopped streaming buffer), binds the terminal fact and records completion
    * state; the adapter supplies rows, its write and its authority bracket.
-   * `afterCommit` runs the adapter's fresh post-commit delivery check and saved
-   * events; a reply counts as published only after it returns. */
+   * `afterCommit` runs the adapter's saved events and delivery policy. Admitted
+   * native original replies do not renew permissions here; other lanes retain
+   * their live policy. A reply counts as published only after it returns. */
   async publish(request: TurnPublicationRequest & {
     /** Index of the reply row in `rows`; default the last assistant row, `null` none. */
     replyRowIndex?: number | null
@@ -1140,9 +1164,12 @@ class AssistantTurnOwner {
     // Keep interrupted transcript rows and receipts without certifying a completed reply.
     const publication = this.producerOutcome === 'failed' ? { ...request, completion: undefined } : request
     const write = async () => {
-      await assertInitialReadEvidenceCurrent(this.recoveryContext?.executionContext)
+      const admittedReply = request.native && 'derivation' in request.write ? this.originalReplyRetention : undefined
+      // Already-admitted native replies retain the original proof and lineage.
+      // Other lanes still acquire current retention authority independently.
+      if (!admittedReply) await assertInitialReadEvidenceCurrent(this.recoveryContext?.executionContext)
       return writeTurnPublication({ sessionId: this.params.sessionId, token: this.token, stopped: signal.aborted,
-        operationId: this.publicationOperationId,
+        operationId: this.publicationOperationId, admittedReply,
         bindTerminal: (root, authority, values, ordinals) => this.terminal.bind(root, authority.execution, values, ordinals) }, publication)
     }
     const inPublication = () => { const frame = currentTurnFrame(); return frame?.turnId === this.sqlTurnId && frame.frameId === 'publication' }
@@ -1254,7 +1281,8 @@ export async function openAssistantTurn(params: OpenAssistantTurnParams): Promis
 }
 
 async function runAssistantTurnLoop(collector: TurnOutputCollector, params: AssistantTurnLoopInput,onResult?:(result:TurnLoopResult)=>void,observeUsage?:(snapshot:QueryUsageSnapshot)=>void,onProducerTerminal?:(outcome: 'completed' | 'failed')=>void,
-  frame: TurnSqlFrame = (_id, fn) => fn(), onAdmittedEvent?: (event: QueryEvent) => void): Promise<TurnLoopResult> {
+  frame: TurnSqlFrame = (_id, fn) => fn(), onAdmittedEvent?: (event: QueryEvent) => void,
+  onLoopInputAdmission?: (admit: () => Promise<void>, retain?: (token: string) => NativeReplyRetention | undefined) => void): Promise<TurnLoopResult> {
   const original = {
     execution: params.loop.context.executionContext,
     authority: params.loop.context.authority,
@@ -1320,6 +1348,8 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
     if (params.budget) await params.budget()
     // Loop and sink failures propagate unchanged: the runner's own error path
     // renders them. The lease is released in `finally` either way.
+    const nativeLoop = !!(originalReply && permissions)
+    let admitLoopInput: (current: ToolContext) => Promise<void>
     const admitOutput = async (current: ToolContext, admitted?: () => void, eventKind?: QueryEvent['type']) => {
       const execution = current.executionContext, accumulator = current.scopeAccumulator
       if(params.loop.context.admitModelOutput){
@@ -1329,7 +1359,10 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       if (current.executionContext !== execution || current.scopeAccumulator !== accumulator) {
         throw Object.assign(new Error('The model context authority changed.'), { reason: 'authority_changed' as const,retrySafe: false })
       }
-      if (originalReply) {
+      if (nativeLoop) {
+        await assertSinkOutputAuthority(current, eventKind)
+        await admitLoopInput(current)
+      } else if (originalReply) {
         // A retained read may enroll new evidence while its check is pending.
         // Obtain both proofs for the same data before fencing physical output.
         for (let attempt = 0; ; attempt++) {
@@ -1345,14 +1378,10 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       }
       admitted?.()
     }
-    const context = { ...params.loop.context,
-      abortSignal: params.loop.context.abortSignal
-        ? AbortSignal.any([params.loop.context.abortSignal, params.abortController.signal])
-        : params.abortController.signal,
-      admitModelInput: (current: ToolContext) => frame('model_input', async () => {
+    const admitInput = (current: ToolContext) => frame('model_input', async () => {
         const execution = current.executionContext, accumulator = current.scopeAccumulator
+        assertPermissionContextBinding(current)
         if (permissions?.authorizePageModelInput) {
-          assertPermissionContextBinding(current)
           const at = Date.now()
           const admitted = await permissions.authorizePageModelInput(current)
           if (admitted) {
@@ -1371,7 +1400,15 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
         }
         await admitModelSourceEvidence(current, 'context')
         await assertInitialReadEvidenceCurrent(current.executionContext)
-      }),admitModelOutput: admitOutput }
+      })
+    admitLoopInput = nativeLoop
+      ? createLoopInputAdmission(admitInput, assertPermissionContextBinding)
+      : admitInput
+    const context = { ...params.loop.context,
+      abortSignal: params.loop.context.abortSignal
+        ? AbortSignal.any([params.loop.context.abortSignal, params.abortController.signal])
+        : params.abortController.signal,
+      admitModelInput: admitLoopInput, admitModelOutput: admitOutput }
     const deliver = (current: ToolContext, event?: QueryEvent, provenance?: QueryOutputProvenance): Promise<void> => frame('output_admission', async () => {
       if (event?.type === 'error') {
         producerFailed = true
@@ -1389,7 +1426,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       await assertModelOutputAuthority(checked, {
         assertCurrent() {
           assertPermissionContextBinding(current)
-          if (originalReply) assertOriginalReplyInitialReadsAdmitted(current.executionContext)
+          if (originalReply && !nativeLoop) assertOriginalReplyInitialReadsAdmitted(current.executionContext)
           if (current.executionContext !== original.execution || current.authority !== original.authority
             || checked.executionContext !== original.execution || checked.authority !== original.authority
             || checked.scopeAccumulator !== original.accumulator
@@ -1439,6 +1476,10 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       })
     })
     try {
+      if (nativeLoop) {
+        await admitLoopInput(context)
+        onLoopInputAdmission?.(() => admitLoopInput(context), token => permissions!.retainAdmittedReply(context, token))
+      }
       for await (const _event of queryLoop({
         ...params.loop,
         context,
@@ -1454,7 +1495,7 @@ async function runAssistantTurnLoop(collector: TurnOutputCollector, params: Assi
       // A Stop that lands inside an awaited output admission surfaces as that
       // admission's refusal (the admission refuses an aborted lifecycle). It is
       // the same Stop exit, not a failure: the delivered round is still recorded
-      // below and publication runs its own fresh checks. An effect that may have
+      // below and publication keeps its structural/lease fences. An effect that may have
       // executed keeps its uncertainty and propagates unchanged.
       const uncertain = (error as { operationMayHaveExecuted?: unknown } | null)?.operationMayHaveExecuted === true
       if (turnAbortKind(params.abortController.signal) !== 'stop' || uncertain) throw error

@@ -71,11 +71,13 @@ secret is introduced: PKCE binds each authorization-code exchange.
 
 Use `/api/external-services/:serviceId/oauth/{authorize,token,revoke}` for the
 standard code/S256/rotating-refresh/disconnect flow and `/:serviceId/context`
-for current identity and canonical department/Project authority. The consent UI
-uses the existing native session and exact registered workspace. Consumers must
-revalidate before every business operation and publication; never treat a stored
-context as authority after a permission change or network failure. Canonical
-CRM/Document access uses `/:serviceId/canonical/{query,command,reconcile,mcp}`,
+for current identity and canonical department/Project authority. Add
+`?include=identity` for the token holder's optional `identity.displayName` and
+`identity.avatarUrl`. Both are display metadata outside the access revision.
+The consent UI uses the existing native session and exact registered workspace.
+Consumers must revalidate before every business operation and publication. A
+stored context cannot grant authority after a permission change or network failure.
+Canonical CRM/Document access uses `/:serviceId/canonical/{query,command,reconcile,mcp}`,
 retaining native owner permissions and OAuth read-only restrictions.
 
 Migration 8257 and the service boundary suite are locally verified against the

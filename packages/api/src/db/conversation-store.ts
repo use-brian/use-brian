@@ -338,6 +338,7 @@ type NativeSessionMessageBatchInput={
  /** `completion`: the owner's reply binding (8277). Recorded in this same
   * transaction after the rows, under the pinned lease token; closings omit it. */
  publication?:{turnToken?:string;stoppedTurnToken?:string;pendingAnnotation?:object;completion?:TurnCompletionBinding;
+  admittedReply?:import('../turn/native-reply-retention.js').NativeReplyRetention;
   publicConversation?:PublicTurnConversationBinding;channelRecord?:ChannelRecordPublication};
  measure?:<T>(counter:string,run:()=>Promise<T>)=>Promise<T>;
 }
