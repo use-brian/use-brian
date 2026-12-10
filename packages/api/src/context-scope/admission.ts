@@ -2,7 +2,7 @@
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import type { ResourceScope } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { createNativeReplyRetention, type NativeReplyRetention } from '../turn/native-reply-retention.js'
-import { turnAbortKind } from '../turn/lease.js'
+import { turnAbortKind } from '../turn/abort-reason.js'
 import {
   assertModelInputAuthority,
   assertModelOutputAuthority

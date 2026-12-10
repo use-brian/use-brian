@@ -1,6 +1,6 @@
 import {markAuthorityOperationUncertain, withLockedSourceEvidence} from '../context-scope/authority-lease.js'
 import { admittedNativeReplyRetentionBinding, type NativeReplyRetention } from '../turn/native-reply-retention.js'
-import { turnAbortKind } from '../turn/lease.js'
+import { turnAbortKind } from '../turn/abort-reason.js'
 import { privateMemoryCredential } from '../brain-mcp/private-memory-tools.js'
 import {isBoundBufferedTerminalCommand,type BoundBufferedTerminalCommand} from '../turn/terminal-publication.js'
 import {admitRetainedGoalWorkflowWrite} from '../workspace-access/goal-source-admission.js'

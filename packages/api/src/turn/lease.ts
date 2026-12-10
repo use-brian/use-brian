@@ -24,23 +24,9 @@ import {
   releaseTurnOutcome,type ReleasedTurn,type RecoveredTurn,
 } from '../db/sessions.js'
 
-export class TurnLeaseLostError extends Error {
-  readonly code='turn_lease_lost'
-  readonly reason='ownership_lost'
-  readonly retrySafe=false
-  constructor(){super('The original turn no longer owns its lease.');this.name='TurnLeaseLostError'}
-}
-export class TurnStoppedError extends Error {
-  readonly code='turn_stopped'
-  readonly reason='stopped_by_user'
-  constructor(){super('The original turn was stopped.');this.name='TurnStoppedError'}
-}
-export function turnAbortKind(signal:AbortSignal):'stop'|'lease_lost'|'abort'|null {
-  if(!signal.aborted)return null
-  if(signal.reason instanceof TurnLeaseLostError)return 'lease_lost'
-  if(signal.reason instanceof TurnStoppedError)return 'stop'
-  return 'abort'
-}
+// Preserve the public lease API while cancellation-only consumers avoid this
+// module's database dependencies and their import cycles.
+export { TurnLeaseLostError, TurnStoppedError, turnAbortKind } from './abort-reason.js'
 
 export type TurnSlotWait = (sessionId: string, opts?: { signal?: AbortSignal }) => Promise<boolean>
 

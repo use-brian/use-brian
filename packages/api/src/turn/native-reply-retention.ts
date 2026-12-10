@@ -6,7 +6,7 @@ import type { SessionContextAuthority } from '@use-brian/core/memory/session-sta
 import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { DerivedScopeError, type ResourceScope, type ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { Session } from '../db/sessions.js'
-import { turnAbortKind } from './lease.js'
+import { turnAbortKind } from './abort-reason.js'
 
 const brand: unique symbol = Symbol('admitted-native-reply-retention')
 export type NativeReplyRetention = Readonly<{ [brand]: true }>
