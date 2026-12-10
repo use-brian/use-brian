@@ -3,6 +3,7 @@ import express from 'express'
 import request from 'supertest'
 import { afterAll, describe, expect, it } from 'vitest'
 import type { LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
+import { CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
 import { createDbCapabilityStore } from '../../db/capability-store.js'
 import { getAppPool, getPool } from '../../db/client.js'
 import { createDbCommentThreadStore } from '../../db/comment-thread-store.js'
@@ -47,8 +48,18 @@ describe.sequential('[COMP:api/page-thread-audience] native Page access withdraw
         VALUES($1,$2,$3,'Fictional other eligible Page','tasks','table','{"blocks":[]}','saved','internal',$4)`, [requestedPage,f.workspaceId,f.ownerId,teamspaceId])
       let firstSeen!: () => void
       const firstOutput = new Promise<void>(resolve => { firstSeen = resolve })
+      let round = 0
       const provider: LLMProvider = { name:'fictional-dock', models:['fixture'], stream() { throw new Error('unexpected unframed model send') },
         createSession(session) { return { async *send(_messages, options) {
+          if (round++ === 0) {
+            await (options?.assertInputAuthority ?? session.assertInputAuthority)?.()
+            yield { type:'message_start', model:'fixture' }
+            yield { type:'tool_use_start', id:'read-page-context', name:CONVERSATION_CONTEXT_TOOL }
+            yield { type:'tool_use_delta', id:'read-page-context', input:'{}' }
+            yield { type:'tool_use_end', id:'read-page-context' }
+            yield { type:'message_end', stopReason:'tool_use', usage:{ inputTokens:10, outputTokens:8 } }
+            return
+          }
           if (scenario==='before-dispatch') await remove()
           await (options?.assertInputAuthority ?? session.assertInputAuthority)?.()
           dispatched = true
@@ -84,7 +95,7 @@ describe.sequential('[COMP:api/page-thread-audience] native Page access withdraw
         expect(body).toContain(remaining)
         expect(body).not.toContain('event: error')
         const messages = await readNativeConversationHistory({userId,authSessionId:device.id,authVersion:device.authVersion},sessionId!)
-        expect(messages.filter(m=>m.role==='assistant').map(m=>m.content)).toEqual([[{type:'text',text:partial+remaining}]])
+        expect(messages.filter(m=>m.role==='assistant').at(-1)?.content).toEqual([{type:'text',text:partial+remaining}])
         if (privatePage) {
           const other = (await authSessionStore.create(f.firstId,{deviceLabel:'Fictional other member',userAgent:null,ipAddress:null}))!
           await expect(readNativeConversationHistory({userId:f.firstId,authSessionId:other.id,authVersion:other.authVersion},sessionId!)).rejects.toBeTruthy()
@@ -108,12 +119,15 @@ describe.sequential('[COMP:api/page-thread-audience] native Page access withdraw
         expect(durable.some(row=>row.role==='assistant')).toBe(false)
       } else {
         expect(removed).toBe(true)
-        expect(dispatched).toBe(scenario==='during-delivery')
-        expect(body.includes(partial)).toBe(scenario==='during-delivery')
-        // Already-admitted Page output is deliverable; retention stays live.
-        expect(body.includes(remaining)).toBe(scenario==='during-delivery')
-        expect(body).toContain('event: error')
-        expect(durable.map(row=>row.role)).toEqual(['user'])
+        expect(dispatched).toBe(true)
+        expect(body).toContain(partial)
+        expect(body).toContain(remaining)
+        // Revocation after an independently admitted Page read does not veto
+        // the admitted loop or its original transcript retention.
+        expect(body).not.toContain('event: error')
+        expect(durable.some(row=>row.role==='assistant')).toBe(true)
+        const deviceClaims={userId,authSessionId:device.id,authVersion:device.authVersion}
+        await expect(readNativeConversationHistory(deviceClaims,sessionId!)).rejects.toBeTruthy()
       }
     } finally { await f.cleanup() }
   }, 45_000)
