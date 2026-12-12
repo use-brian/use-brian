@@ -10,6 +10,7 @@ import { providerChannelIdFromSession } from '../db/session-channel-id.js'
 import { createDbContextScopeStore } from '../db/context-scope-store.js'
 import { resolveOperationCeilingsSystem } from '../db/workspace-store.js'
 import { ContextNotAvailableError, resolveTurnScopeSystem, type TurnScopeAssistant } from '../context-scope/resolve-turn-scope.js'
+import { hasDepartmentProjectRoomLabels } from '../context-scope/project-department.js'
 import { resolveChatScope } from './chat-assistants.js'
 import { readAdmissionPolicy, usesClassicModeAdmission } from './admission-policy-read.js'
 import { admitWorkspaceResource } from './resource-admission.js'
@@ -108,6 +109,12 @@ export async function admitSessionCreate<T extends Input>(client: PoolClient, pa
       : groupId ? { kind: 'department', departmentId: groupId, ...(projectId ? { projectId } : {}) }
       : { kind: 'general', ...(projectId ? { projectId } : {}) },
   })
+  if ((projectDepartment || scope.activeProject?.departmentId) && (!projectDepartment || !projectId
+    || scope.activeProject?.departmentId !== projectDepartment || scope.activeProject.id !== projectId
+    || !hasDepartmentProjectRoomLabels(admitted.envelope.compartments, projectDepartment, projectId)
+    || admitted.envelope.projectIds.length !== 1 || admitted.envelope.projectIds[0] !== projectId)) {
+    throw new WorkspaceAccessError('context_not_available', 404)
+  }
   const ranks = { public: 0, internal: 1, confidential: 2 }
   if (ranks[admitted.envelope.sensitivity] > ranks[scope.access.clearance ?? 'public']
     || !scopeGrantContains(scope.access.mutationCompartments === undefined ? [] : scope.access.mutationCompartments, admitted.envelope.compartments)

@@ -27,10 +27,11 @@ vi.mock('../../db/sessions.js', () => ({
 vi.mock('../../channel-room/room.js', () => ({ findRoomForDelivery: vi.fn(async () => null) }))
 vi.mock('../../db/workspace-store.js', () => ({ getWorkspaceRoleSystem: vi.fn(async () => 'member') }))
 vi.mock('../../feishu/client.js', () => ({ createFeishuApi: vi.fn(() => ({})) }))
-vi.mock('../../context-scope/resolve-turn-scope.js', () => {
+vi.mock('../../context-scope/resolve-turn-scope.js', async original => {
   // The merged inbound path builds a full execution context and rechecks its lease.
   const access = { workspaceId: 'workspace', userId: 'actor', assistantId: 'assistant', assistantKind: 'standard', clearance: 'internal', compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: ['assistant'] }
   return {
+    ...await original<typeof import('../../context-scope/resolve-turn-scope.js')>(),
     resolveTurnScopeSystem: vi.fn(async () => ({ access, activeGroupId: null, activeProjectId: null, effectiveCompartments: [], effectiveProjectIds: [], writeCompartments: [], writeProjectIds: [] })),
     resolveLiveAccessCeilingSystem: vi.fn(async () => access),
   }

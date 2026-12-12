@@ -19,3 +19,10 @@ Promise<ProjectDepartment | null | undefined> {
   const row = rows[0]
   return row === undefined ? undefined : row.id === null ? null : { id: row.id, active: row.active }
 }
+
+/** Stored room labels are an audience, not an actor grant. Never infer a
+ * missing axis from a selected ID or accept additional recipient scopes. */
+export function hasDepartmentProjectRoomLabels(labels: readonly string[] | null | undefined,
+  departmentId: string, projectId: string): boolean {
+  return labels?.length === 2 && labels.includes(`team:${departmentId}`) && labels.includes(`project:${projectId}`)
+}
