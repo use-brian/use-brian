@@ -189,6 +189,9 @@ export async function runMigrations({ databaseUrl, migrationDirs = [], beforeApp
       const { workspaceId,ownerId } = ownedWorkspaceProjectFocus
       await client.query('BEGIN')
       try {
+        // These checks lock shared tables across tenants, not just the target workspace.
+        await client.query("SET LOCAL lock_timeout = '5s'")
+        await client.query("SET LOCAL statement_timeout = '2min'")
         const chats = await client.query('SELECT public.detach_owned_workspace_project_focus($1,$2) AS report', [workspaceId,ownerId])
         const tasks = await client.query('SELECT public.detach_owned_workspace_task_focus($1,$2) AS report', [workspaceId,ownerId])
         const replacements = await client.query('SELECT public.provision_owned_workspace_department_projects($1,$2) AS count', [workspaceId,ownerId])

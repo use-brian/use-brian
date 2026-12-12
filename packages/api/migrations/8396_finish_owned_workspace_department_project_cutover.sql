@@ -24,6 +24,16 @@ CREATE TABLE public.owned_workspace_retired_project_ids (
   transaction_id xid8 NOT NULL,
   PRIMARY KEY(workspace_id,project_id)
 );
+-- Evidence belongs to the retired identity, never to a new department roster.
+CREATE TABLE public.owned_workspace_retired_project_audit_events (
+  event_id uuid PRIMARY KEY,
+  workspace_id uuid NOT NULL,
+  project_id uuid NOT NULL,
+  event jsonb NOT NULL,
+  FOREIGN KEY (workspace_id,project_id) REFERENCES public.owned_workspace_retired_project_ids ON DELETE CASCADE
+);
+ALTER TABLE public.owned_workspace_retired_project_audit_events ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.owned_workspace_retired_project_audit_events FROM PUBLIC,app_user;
 ALTER TABLE public.owned_workspace_department_project_cutovers ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.owned_workspace_retired_project_ids ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.owned_workspace_department_project_cutovers,public.owned_workspace_retired_project_ids FROM PUBLIC;
@@ -164,6 +174,16 @@ BEGIN
     EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I.%I WHERE %I=ANY($1))',ref.nspname,ref.relname,ref.attname) INTO occupied USING old_ids;
     IF occupied THEN RAISE EXCEPTION 'department_project_cutover_has_reference: %.%',ref.nspname,ref.relname; END IF;
   END LOOP;
+  INSERT INTO public.owned_workspace_retired_project_ids(workspace_id,project_id,transaction_id)
+    SELECT p_workspace,i,pg_current_xact_id() FROM unnest(old_ids) i;
+  -- Move full rows before the scope cascade, with complete RLS visibility.
+  -- Freeze event writes until commit so no late event can miss the archive.
+  LOCK TABLE public.project_shared_audit_events IN SHARE ROW EXCLUSIVE MODE;
+  WITH moved AS (
+    DELETE FROM public.project_shared_audit_events e WHERE e.project_id=ANY(old_ids) RETURNING e.*
+  )
+  INSERT INTO public.owned_workspace_retired_project_audit_events(event_id,workspace_id,project_id,event)
+    SELECT m.id,m.workspace_id,m.project_id,to_jsonb(m) FROM moved m;
   -- Shared scope metadata itself has children (Pages, briefs, harnesses,
   -- etc.). Treat non-roster children as blockers, even if their FK cascades.
   FOR ref IN
@@ -174,7 +194,7 @@ BEGIN
     JOIN pg_catalog.pg_attribute src ON src.attrelid=k.confrelid AND src.attname='project_id'
     JOIN pg_catalog.pg_attribute a ON a.attrelid=k.conrelid AND a.attnum=k.conkey[array_position(k.confkey,src.attnum)]
     WHERE k.contype='f' AND k.confrelid='public.project_shared_scopes'::regclass
-      AND NOT (n.nspname='public' AND c.relname IN ('project_shared_members','project_shared_owners','project_shared_audit_events'))
+      AND NOT (n.nspname='public' AND c.relname IN ('project_shared_members','project_shared_owners'))
   LOOP
     EXECUTE format('SELECT EXISTS(SELECT 1 FROM %I.%I WHERE %I=ANY($1))',ref.nspname,ref.relname,ref.attname) INTO occupied USING old_ids;
     IF occupied THEN RAISE EXCEPTION 'department_project_cutover_has_reference: %.%',ref.nspname,ref.relname; END IF;
@@ -208,8 +228,6 @@ BEGIN
     EXECUTE format('ALTER TABLE ONLY %I.%I FORCE ROW LEVEL SECURITY',forced.nspname,forced.relname);
   END LOOP;
   DROP TABLE pg_temp.department_project_forced_scan;
-  INSERT INTO public.owned_workspace_retired_project_ids(workspace_id,project_id,transaction_id)
-    SELECT p_workspace,i,pg_current_xact_id() FROM unnest(old_ids) i;
   DELETE FROM public.workspace_projects p WHERE p.workspace_id=p_workspace AND p.id=ANY(old_ids) AND p.department_id IS NULL;
   GET DIAGNOSTICS retired=ROW_COUNT;
   IF retired<>cardinality(old_ids) OR EXISTS(SELECT 1 FROM public.workspace_projects p WHERE p.workspace_id=p_workspace AND p.department_id IS NULL) THEN

@@ -76,6 +76,7 @@ beforeAll(async () => {
     INSERT INTO owned_workspace_project_focus_cleanup VALUES ('${workspace}',0,0,1);
   `)
   const shared = await readFile(new URL('../../../migrations/749_project_shared_spaces.sql',import.meta.url),'utf8')
+  await db.exec(shared.slice(shared.indexOf('CREATE TABLE public.project_shared_audit_events'),shared.indexOf('-- Immutable receipts')))
   await db.exec(shared.slice(shared.indexOf('CREATE FUNCTION public.project_shared_update_details('),shared.indexOf('-- Archive pauses')).replace('p.normalized_name = lower(v_name)', 'p.normalized_name = lower(v_name) AND p.department_id IS NULL'))
   const personal = await readFile(new URL('../../../migrations/646_personal_web_session_admission.sql',import.meta.url),'utf8')
   await db.exec(personal.slice(personal.indexOf('CREATE FUNCTION personal_web_session_scope_allows('),personal.indexOf('CREATE FUNCTION require_personal_web_session_admission(')))
@@ -119,8 +120,21 @@ it('retires the legacy catalogue only after clearing all live references and enf
   const dest = (await db.query<{id:string;department_id:string}>(
     'SELECT id,department_id FROM workspace_projects WHERE workspace_id=$1 AND department_id IS NOT NULL ORDER BY department_id',[workspace])).rows
   expect(dest.map(p => p.department_id)).toEqual([sales,finance])
+  await db.exec(`INSERT INTO project_shared_scopes(project_id,workspace_id,status) VALUES
+    ('${old}','${workspace}','active'),('${foreign}','${otherWorkspace}','active');
+    INSERT INTO project_shared_audit_events(workspace_id,project_id,actor_user_id,action,principal_kind,principal_id,before_state,after_state,reason)
+      VALUES ('${workspace}','${old}','${owner}','member_set','user','${salesOnly}','{"old":null}','{"new":true}','membership review'),
+             ('${workspace}','${old}',NULL,'converted',NULL,NULL,NULL,NULL,NULL),
+             ('${otherWorkspace}','${foreign}',NULL,'converted',NULL,NULL,NULL,NULL,NULL);`)
+  const liveEvents = () => db.query(`SELECT id AS event_id,workspace_id,project_id,to_jsonb(e) AS event
+    FROM project_shared_audit_events e WHERE project_id=$1 ORDER BY id`,[old])
+  const expectedEvents = (await liveEvents()).rows
+  expect(expectedEvents).toHaveLength(2)
+  const archivedEvents = () => db.query('SELECT * FROM owned_workspace_retired_project_audit_events ORDER BY event_id')
   await db.exec(`INSERT INTO tasks VALUES ('${workspace}',NULL,NULL,'{}',ARRAY['project:${old}']);`)
   await expect(finish()).rejects.toThrow('department_project_cutover_has_scope: public.tasks')
+  expect((await archivedEvents()).rows).toEqual([])
+  expect((await liveEvents()).rows).toEqual(expectedEvents)
   await db.query('DELETE FROM tasks')
   // These bindings have no FK. Test each independently, under the same
   // non-bypass owner that runs retirement (the forced table has no policy).
@@ -152,6 +166,8 @@ it('retires the legacy catalogue only after clearing all live references and enf
   }
   expect((await finish()).rows).toEqual([{result:{retiredLegacyProjects:1,replayed:false}}])
   expect((await finish()).rows).toEqual([{result:{retiredLegacyProjects:1,replayed:true}}])
+  expect((await archivedEvents()).rows).toEqual(expectedEvents)
+  expect((await db.query('SELECT project_id FROM project_shared_audit_events')).rows).toEqual([{project_id:foreign}])
   expect((await db.query('SELECT id FROM workspace_projects ORDER BY id')).rows)
     .toEqual([foreign,...dest.map(p=>p.id)].sort().map(id => ({id})))
   expect((await db.query("SELECT relforcerowsecurity FROM pg_class WHERE oid='workspace_knowledge_sources'::regclass")).rows).toEqual([{relforcerowsecurity:true}])
@@ -192,6 +208,18 @@ it('retires the legacy catalogue only after clearing all live references and enf
 
 it('does not grant retirement to the app role', async () => {
   await db.exec('SET ROLE app_user')
-  try { await expect(finish()).rejects.toThrow('permission denied for function finish_owned_workspace_department_project_cutover') }
-  finally { await db.exec('RESET ROLE') }
+  try {
+    await expect(finish()).rejects.toThrow('permission denied for function finish_owned_workspace_department_project_cutover')
+    await expect(db.query('SELECT event FROM owned_workspace_retired_project_audit_events')).rejects.toThrow('permission denied')
+  } finally { await db.exec('RESET ROLE') }
+})
+
+it('sets finite transaction-local budgets before taking cutover locks', async () => {
+  const runner = await readFile(new URL('../../../scripts/migrate.ts',import.meta.url),'utf8')
+  const cutover = runner.slice(runner.indexOf('if (ownedWorkspaceProjectFocus) {'))
+  const firstCall = cutover.indexOf('SELECT public.detach_owned_workspace_project_focus')
+  expect(firstCall).toBeGreaterThan(0)
+  const setup = cutover.slice(0,firstCall)
+  expect(setup).toMatch(/client\.query\('BEGIN'\)[\s\S]*client\.query\("SET LOCAL lock_timeout = '5s'"\)/)
+  expect(setup).toMatch(/client\.query\('BEGIN'\)[\s\S]*client\.query\("SET LOCAL statement_timeout = '2min'"\)/)
 })
