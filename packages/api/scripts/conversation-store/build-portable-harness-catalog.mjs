@@ -37,6 +37,7 @@ import {currentInstallationAuthenticationSource as predecessor} from './installa
 import {authenticateCrmSuccessor} from './crm-release-catalog.mjs'
 import {buildRoster} from './build-portable-restore-roster.mjs'
 import {harnessClassificationFrom8334} from './portable-harness-review.mjs'
+import {migrations as departmentMigrations,departmentClassification} from './department-release-scope.mjs'
 const pg=createRequire(import.meta.url)('pg')
 const sha=value=>createHash('sha256').update(value).digest('hex')
 const here=new URL('./',import.meta.url)
@@ -76,8 +77,8 @@ try{
  const owner=new pg.Client({connectionString:fixture.adminUrl});await owner.connect()
  try{
   const successors=(await owner.query('SELECT name FROM public._migrations WHERE name>$1 ORDER BY name COLLATE "C"',['8354_conversation_evidence_collect.sql'])).rows.map(row=>row.name)
-  if(JSON.stringify(successors)!==JSON.stringify([...lineageDispatchSuccessors,connectorCredentialsMigration,recordingAuthorityMigration,personalPageMigration,workspaceFilePageAncestryMigration,archiveChatsRelease.migration,archiveSubscriptionsRelease.migration,workflowScheduleReviewMigration,privateTranscriptRecentWindowRelease.migration,recentNativeDialogueRelease.migration,departmentOwnerEdgeMigration,projectMemberSignalMigration,mailboxMigration,selectorEvidenceMigration,inputContinuityRelease.migration,recorderIdentityRelease.migration,assistantVisibilityMigration,workerStatusMigration,projectFloorMigration,privateTranscriptFloorMigration,sharedPageDependencyMigration,scopeReviewInventoryMigration,channelDialogueRelease.migration,...nativeQueryReleases.map(release=>release.migration),admittedReplyRetentionMigration]))throw Error('portable_recording_authority_successor_chain_changed')
-  const roster=await buildRoster(owner,admittedReplyRetentionClassification(nativeQueryClassification(classification)))
+  if(JSON.stringify(successors)!==JSON.stringify([...lineageDispatchSuccessors,connectorCredentialsMigration,recordingAuthorityMigration,personalPageMigration,workspaceFilePageAncestryMigration,archiveChatsRelease.migration,archiveSubscriptionsRelease.migration,workflowScheduleReviewMigration,privateTranscriptRecentWindowRelease.migration,recentNativeDialogueRelease.migration,departmentOwnerEdgeMigration,projectMemberSignalMigration,mailboxMigration,selectorEvidenceMigration,inputContinuityRelease.migration,recorderIdentityRelease.migration,assistantVisibilityMigration,workerStatusMigration,projectFloorMigration,privateTranscriptFloorMigration,sharedPageDependencyMigration,scopeReviewInventoryMigration,channelDialogueRelease.migration,...nativeQueryReleases.map(release=>release.migration),admittedReplyRetentionMigration,...departmentMigrations]))throw Error('portable_recording_authority_successor_chain_changed')
+  const roster=await buildRoster(owner,departmentClassification(admittedReplyRetentionClassification(nativeQueryClassification(classification))))
   // Compute everything before changing either committed output.
   for(const [name,value] of [['portable-harness-catalog-8337.json',artifact],['portable-restore-roster.json',roster]]){
    const text=JSON.stringify(value,null,name.includes('catalog')?1:2)+'\n',path=new URL(name,here)

@@ -104,4 +104,12 @@ BEGIN
        OR ws.department_read_v2 AND (
         w.id IS NULL$clause$);
 END $$;
+
+-- Refresh the canonical witness only in the reviewed migration, never during
+-- authentication of an existing installation.
+DO $$ BEGIN
+ IF public.native_turn_contract_witness_refresh() IS NOT TRUE THEN
+  RAISE EXCEPTION 'department_project_turn_contract_unavailable';
+ END IF;
+END $$;
 COMMIT;
