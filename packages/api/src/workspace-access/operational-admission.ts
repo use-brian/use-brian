@@ -1,3 +1,4 @@
+import { rejectNativeGoalProject } from '../db/scalar-project-admission.js'
 import { restoreWorkspaceMcpDelegation } from '../workspace-mcp/delegation.js'
 import { createDbCapabilityStore } from '../db/capability-store.js'
 /** AUTHORING only. Execution/resume must never call this default selector.
@@ -29,7 +30,7 @@ export async function admitOperationalAuthoring(client: PoolClient, input: {
   contextGroupId?: string | null
   contextProjectId?: string | null
   authoringAuthority?: AuthoringAuthority | null
-}, human?: OperationalHumanAuthor) {
+}, human?: OperationalHumanAuthor, resourceKind?: 'goal') {
   const policy = await lockOperationalPolicy(client, input.workspaceId)
   if (!policy || (!policy.departmentReadV2 && !usesClassicModeAdmission(policy))) return input
   // A verified machine delegation is an independent authoring path. It does
@@ -59,6 +60,11 @@ export async function admitOperationalAuthoring(client: PoolClient, input: {
   const contextGroupId = input.contextGroupId !== undefined ? input.contextGroupId
     : policy.departmentReadV2 ? assistant.homeId ?? assistant.groupId : policy.mode === 'simple' ? policy.defaultDepartmentId : assistant.groupId
   const contextProjectId = input.contextProjectId !== undefined ? input.contextProjectId : assistant.projectId
+  // Only Goal writes lack the label array. Check an assistant-selected default
+  // here, before workflow-scope admission can mask the unsupported destination.
+  if (resourceKind === 'goal' && input.contextProjectId === undefined) {
+    await rejectNativeGoalProject(author.userId, input.workspaceId, contextProjectId, author.assistantId, client)
+  }
   // V2 permits General when no home/default exists. Only the classic mode
   // protocol requires an explicit selection in that case.
   if (!policy.departmentReadV2 && input.contextGroupId === undefined && !contextGroupId) {

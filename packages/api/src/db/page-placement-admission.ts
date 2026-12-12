@@ -1,3 +1,4 @@
+import { rejectNativeScalarProject } from './scalar-project-admission.js'
 import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { parseInternalLinkDestination } from '@use-brian/shared/desktop-links'
@@ -111,12 +112,16 @@ export async function withPagePlacement<T>(
     // Shared Project collection (project-shared-spaces.md -> "Pages"): a child
     // stays in its parent's collection; a root create names it explicitly and
     // has no teamspace. The SQL guard and RLS enforce the same rule.
+    let inheritedFocus: string | null = null
     if (input.nestParentId) {
-      const parentShared = (await client.query<{ shared: string | null }>(
-        'SELECT shared_project_id AS shared FROM saved_views WHERE id=$1 AND workspace_id=$2', [input.nestParentId, workspaceId])).rows[0]?.shared ?? null
+      const parent = (await client.query<{ shared: string | null; focus: string | null }>(
+        'SELECT shared_project_id AS shared, project_id AS focus FROM saved_views WHERE id=$1 AND workspace_id=$2', [input.nestParentId, workspaceId])).rows[0]
+      inheritedFocus = parent?.focus ?? null
+      const parentShared = parent?.shared ?? null
       if (input.sharedProjectId !== undefined && input.sharedProjectId !== parentShared) throw new WorkspaceAccessError('project_placement_move_refused', 409)
       placement.sharedProjectId = parentShared
     }
+    await rejectNativeScalarProject(client, workspaceId, [placement.sharedProjectId, placement.projectId, inheritedFocus], 'page')
     if (placement.sharedProjectId) {
       if (input.teamspaceId) throw new WorkspaceAccessError('access_mode_destination_conflict', 409)
       const live = await client.query(`SELECT 1 FROM project_shared_scopes s JOIN workspaces w ON w.id=s.workspace_id
@@ -136,6 +141,7 @@ export async function withPagePlacement<T>(
            AND saved_view_root_operation_scope_allows(id,true) AND (NOT $3::boolean OR saved_view_edit_operation_scope_allows(id))
            FOR UPDATE`, [copySource.pageId, workspaceId, !!move])).rows[0]
       if (!row) throw new WorkspaceAccessError('context_not_available', 404)
+      await rejectNativeScalarProject(client, workspaceId, [row.projectId, row.sharedProjectId], 'page')
       if (!move && policy?.setupState !== 'ready') throw new WorkspaceAccessError('access_mode_setup_required', 409)
       // Recordings/workflow anchors need their own current source/hold adapter.
       // saved_views itself has no canonical scope-held kind.
@@ -186,6 +192,7 @@ export async function withPagePlacement<T>(
           [input.nestParentId, workspaceId],
         )).rows[0]
         if (!parent) throw new WorkspaceAccessError('context_not_available', 404)
+        if (parent.projectId !== inheritedFocus) await rejectNativeScalarProject(client, workspaceId, [parent.projectId], 'page')
         if ((input.teamspaceId !== undefined && input.teamspaceId !== parent.teamspaceId)
           || (input.projectId !== undefined && input.projectId !== parent.projectId)) {
           throw new WorkspaceAccessError('access_mode_destination_conflict', 409)

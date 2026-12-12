@@ -1,3 +1,4 @@
+import { rejectNativeGoalProject } from './scalar-project-admission.js'
 import { runtimeSuccessors } from '@use-brian/core/workflow/executor.js'
 import { WorkflowDefinitionSchema } from '@use-brian/core/workflow/schemas.js'
 import { accessCeilingContains, pinAccessCeiling, type AuthoringAuthority } from '@use-brian/agent-runtime/security/access-ceiling.js'
@@ -152,6 +153,7 @@ async function retainedGoalIsHeld(id:string):Promise<boolean>{
 
 /** Insert a goal (owner pool; the route/engine is the authz gate). */
 export async function createGoal(params: GoalCreateParams, humanAuthor?: OperationalHumanAuthor, taskSource?: object): Promise<GoalRecord> {
+  await rejectNativeGoalProject(params.createdByUserId, params.workspaceId, params.contextProjectId, humanAuthor?.assistantId ?? params.authoringAuthority?.assistantId)
   const retained=taskSource?retainedTaskGoalWrite(taskSource,client=>insertGoal(params,humanAuthor,taskSource,client)):undefined
   return retained??insertGoal(params,humanAuthor,taskSource)
 }
@@ -170,7 +172,7 @@ async function insertGoal(params: GoalCreateParams,humanAuthor?:OperationalHuman
         workspaceId: params.workspaceId, userId: params.createdByUserId ?? '',
         contextGroupId: params.contextGroupId, contextProjectId: params.contextProjectId,
         authoringAuthority: params.authoringAuthority,
-      }, ordinary ? humanAuthor : undefined)
+      }, ordinary ? humanAuthor : undefined, 'goal')
       params = { ...params, contextGroupId: admitted.contextGroupId,
         contextProjectId: admitted.contextProjectId, authoringAuthority: admitted.authoringAuthority ?? undefined }
       const host = params.host ?? null

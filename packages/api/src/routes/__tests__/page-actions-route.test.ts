@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { WorkspaceAccessError } from '../../workspace-access/policy.js'
 import request from 'supertest'
 import { createTestApp } from './helpers.js'
 
@@ -276,6 +277,14 @@ describe('[COMP:api/page-actions-route] page-action routes', () => {
         authoringAuthority: expect.objectContaining({ version: 1, assistantId: USER }),
       }),
     )
+  })
+
+  it('returns the native Goal refusal as a conflict, not a server failure', async () => {
+    const h = makeHarness({ binding: makeBinding({ action: { kind: 'goal' } }) })
+    h.goalStore.create.mockRejectedValueOnce(new WorkspaceAccessError('native_project_goal_unsupported', 409))
+    const res = await request(h.app).post(`/api/pages/${PAGE}/actions/${ACTION}/invoke`)
+    expect(res.status).toBe(409)
+    expect(res.body).toEqual({ error: 'native_project_goal_unsupported' })
   })
 
   it('501s a goal action when no goal store is wired', async () => {

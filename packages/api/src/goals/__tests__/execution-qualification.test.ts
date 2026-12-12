@@ -6,6 +6,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ExecutionPlanDraft, ExecutionProvenance } from '@use-brian/core/goals/execution.js'
 
+const preflight = vi.hoisted(() => vi.fn())
+vi.mock('../../db/scalar-project-admission.js', () => ({ rejectNativeGoalProject: preflight }))
 const store = vi.hoisted(() => ({
   findActiveNativeExecutionSystem: vi.fn(),
   createRootExecution: vi.fn(),
@@ -99,6 +101,16 @@ describe('[COMP:goals/execution-qualification] qualification and automatic entry
     const d = deps({ assessClarity: vi.fn(async () => ({ clear: false, clarifyingQuestion: 'What counts as booked?' })) })
     const q = await qualifyTaskExecution(task(), 'u-1', d)
     expect(q.kind === 'qualified' && q.plan.readiness.state).toBe('uncertain')
+  })
+
+  it.each([{ home: { kind: 'project', id: 'p' } }, { projectIds: ['p'] }])('refuses a native Goal before planning or creating an execution root', async scope => {
+    preflight.mockRejectedValueOnce(new Error('native_project_goal_unsupported'))
+    const d = deps()
+    await expect(enterAssignedExecution(task(scope), provenance, d)).rejects.toThrow('native_project_goal_unsupported')
+    expect(preflight).toHaveBeenCalledWith('u-1', 'w-1', ['p'], ASSISTANT)
+    expect(d.planner).not.toHaveBeenCalled()
+    expect(store.createRootExecution).not.toHaveBeenCalled()
+    expect(d.armGoal).not.toHaveBeenCalled()
   })
 
   it('R04: arms ready assigned work once through the canonical goal path for the assigning human', async () => {
