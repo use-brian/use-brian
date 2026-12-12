@@ -33,7 +33,11 @@ it('only preflights a quarantined native project for its permanent department / 
     expect(await check()).toBe(false)
     await db.exec(`RESET ROLE; SET app.current_user_id='${u}'; UPDATE project_shared_scopes SET status='active'`)
     expect(await check()).toBe(false)
-    await db.exec(`UPDATE project_shared_scopes SET status='quarantined'; DELETE FROM department_edges`)
+    await db.exec(`UPDATE project_shared_scopes SET status='quarantined'; UPDATE workspace_members SET role='admin'`)
+    expect(await check()).toBe(false)
+    await db.exec(`UPDATE workspace_members SET role='owner'; UPDATE department_edges SET expires_at=now()+interval '1 day'`)
+    expect(await check()).toBe(false)
+    await db.exec('DELETE FROM department_edges')
     expect(await check()).toBe(false)
   } finally { await db.close() }
 })

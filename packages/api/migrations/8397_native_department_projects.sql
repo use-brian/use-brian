@@ -39,11 +39,11 @@ ALTER POLICY project_shared_scopes_department_seed_hidden ON public.project_shar
     AND p.id=project_shared_scopes.project_id AND p.department_seed_source_project_id IS NULL
 ));
 
--- Command preflight only. Never make a quarantined scope or its content
+-- Command authority only. Hold the scope and authority rows through the mutation. Never make a quarantined scope or its content
 -- visible to registry, roster or content readers. Only a workspace owner
 -- with permanent membership in the owning active department may use this.
 CREATE FUNCTION public.native_project_quarantine_governance(w uuid,project uuid)
-RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $recovery$
+RETURNS boolean LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $recovery$
  SELECT EXISTS(SELECT FROM workspace_projects p
    JOIN workspaces ws ON ws.id=p.workspace_id AND ws.department_read_v2 AND ws.project_shared_spaces
    JOIN project_shared_scopes s ON s.project_id=p.id AND s.workspace_id=w AND s.status='quarantined'
@@ -53,10 +53,48 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,
       AND e.user_id=m.user_id AND e.expires_at IS NULL
    WHERE p.workspace_id=w AND p.id=project AND p.department_seed_source_project_id IS NULL
      AND m.user_id=nullif(current_setting('app.current_user_id',true),'')::uuid
-     AND nullif(current_setting('app.v2_assistant_id',true),'') IS NULL)
+     AND nullif(current_setting('app.v2_assistant_id',true),'') IS NULL
+   FOR UPDATE OF ws,s FOR SHARE OF p,g,m,e)
 $recovery$;
 REVOKE ALL ON FUNCTION public.native_project_quarantine_governance(uuid,uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.native_project_quarantine_governance(uuid,uuid) TO app_user;
+
+-- Only this workspace-bound quarantine command may discard obsolete owner
+-- edges during recovery. Never activate here: status has its own audited CAS.
+CREATE FUNCTION public.recover_native_quarantined_project(w uuid, project uuid, p_target uuid, reason text, expected bigint)
+RETURNS bigint LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $repair$
+DECLARE actor uuid:=project_shared_actor(); target uuid:=coalesce(p_target,actor); department uuid;
+  rev bigint; obsolete uuid[]; before_owners jsonb; already_owner boolean;
+BEGIN
+ IF NOT native_project_quarantine_governance(w,project) THEN RAISE EXCEPTION 'project_not_found'; END IF;
+ IF nullif(btrim(reason),'') IS NULL THEN RAISE EXCEPTION 'project_recovery_reason_required'; END IF;
+ SELECT p.department_id,s.revision INTO STRICT department,rev FROM workspace_projects p
+   JOIN project_shared_scopes s ON s.workspace_id=p.workspace_id AND s.project_id=p.id
+   WHERE p.workspace_id=w AND p.id=project;
+ PERFORM 1 FROM workspace_members m JOIN department_edges e ON e.workspace_id=m.workspace_id AND e.user_id=m.user_id
+   WHERE m.workspace_id=w AND m.user_id=target AND e.department_id=department AND e.principal_kind='user'
+     AND e.expires_at IS NULL FOR SHARE OF m,e;
+ IF NOT FOUND THEN RAISE EXCEPTION 'department_project_owner_requires_permanent_membership'; END IF;
+ SELECT array_agg(o.user_id) INTO obsolete FROM project_shared_owners o WHERE o.workspace_id=w AND o.project_id=project
+   AND NOT EXISTS (SELECT FROM workspace_members m JOIN department_edges e ON e.workspace_id=m.workspace_id AND e.user_id=m.user_id
+     WHERE m.workspace_id=w AND m.user_id=o.user_id AND e.department_id=department AND e.principal_kind='user' AND e.expires_at IS NULL);
+ SELECT EXISTS(SELECT FROM project_shared_owners WHERE project_id=project AND user_id=target) INTO already_owner;
+ IF already_owner AND obsolete IS NULL THEN RETURN rev; END IF;
+ PERFORM project_shared_check_revision(rev,expected);
+ before_owners:=project_shared_owner_set(project);
+ IF NOT already_owner THEN
+   INSERT INTO project_shared_owners(workspace_id,project_id,user_id,added_by) VALUES(w,project,target,actor);
+   UPDATE project_shared_members SET origin='recovery' WHERE project_id=project AND user_id=target AND origin='owner';
+ END IF;
+ DELETE FROM project_shared_owners WHERE workspace_id=w AND project_id=project AND user_id=ANY(obsolete);
+ DELETE FROM project_shared_members WHERE workspace_id=w AND project_id=project AND user_id=ANY(obsolete);
+ PERFORM project_shared_audit(w,project,actor,'recovered','user',target,jsonb_build_object('owners',before_owners),
+   jsonb_build_object('owners',project_shared_owner_set(project),'removedMembers',coalesce(obsolete,'{}')),reason);
+ RETURN project_shared_bump(project);
+END
+$repair$;
+REVOKE ALL ON FUNCTION public.recover_native_quarantined_project(uuid,uuid,uuid,text,bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.recover_native_quarantined_project(uuid,uuid,uuid,text,bigint) TO app_user;
 
 -- Keep the shared Project commands and revision/audit machinery. The owning
 -- Department is part of the namespace and a floor for governance as well.

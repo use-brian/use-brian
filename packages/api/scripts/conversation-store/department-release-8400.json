@@ -685,7 +685,7 @@
     "8394_detach_owned_workspace_project_focus.sql": "b3427ffa0843498c6e769d28f80d08941bd221961b97bf4ce5d8cf1b5852f7d8",
     "8395_detach_owned_workspace_task_focus.sql": "0046ed300eea0a88dd505b38254675a102292b8845283d165a567200271aa0c0",
     "8396_finish_owned_workspace_department_project_cutover.sql": "6882b53abf9d8f825eff80a92ea01d6e9955118b6a5f923e3a3b5e5dd2717329",
-    "8397_native_department_projects.sql": "8bcefbcb5978446dda2ce70e8ca595052924068823f899656b68e97f57826833",
+    "8397_native_department_projects.sql": "54af169fa7499b736fb612d714b000595fce61cf87ebda21e0e1fb115c745a94",
     "8398_native_department_personal_chat.sql": "eb1df113c67084cf4b7145cc1165a892e6d81294ea6f983b6b8edefabfe9dcba",
     "8399_department_shared_chat_admission.sql": "6c50d0579e790edf1e0fd4ec6b4239337d892af2b7f7bfc4ba9ca5efed73ad05",
     "8400_native_department_workflow_scope.sql": "ee0b4182133c3ef44ba39452fbbb844e746617c3ae560184a867b1596faca010"
@@ -710,8 +710,8 @@
     "triggers": 13
   },
   "department": {
-    "sha256": "591e52a6b050c96a8ed10f1f8b63332570fb50c407dd677491fe0036c87b9007",
-    "routines": 40,
+    "sha256": "764c80098b360111ad0998c55795021dd65a61c3090da0d1b62bd7fc9196a424",
+    "routines": 41,
     "relations": 13,
     "types": 0,
     "triggers": 87

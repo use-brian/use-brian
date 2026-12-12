@@ -65,6 +65,7 @@ export const scope = {functions: [
   "provision_owned_workspace_department_projects",
   "read_department_project_placements",
   "read_department_project_roster",
+  "recover_native_quarantined_project",
   "require_department_project_after_cutover",
   "require_native_department_project_capability",
   "require_session_creation_admission",

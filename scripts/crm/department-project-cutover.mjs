@@ -177,7 +177,15 @@ try {
     await connected(fixture.adminUrl, db => db.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin)
       VALUES($1,$2,'user',$3,'internal','store') ON CONFLICT DO NOTHING`, [w,sales,owner]))
     await connected(fixture.appUrl, db => verifyQuarantineGovernance(db, {
-      workspace: w, project: privateSale, task: nativeTask, owner, lead: bystander,
+      workspace: w, project: privateSale, task: nativeTask, owner, lead: bystander, retainedOwner: seller,
+      removeRetainedOwnerEdge: () => connected(fixture.adminUrl, async admin => {
+        assert.equal((await admin.query('DELETE FROM department_edges WHERE workspace_id=$1 AND department_id=$2 AND user_id=$3',
+          [w,sales,seller])).rowCount,1)
+      }),
+      shortenEdge: () => connected(fixture.adminUrl, async admin => {
+        assert.equal((await admin.query(`UPDATE department_edges SET expires_at=now()+interval '1 day'
+          WHERE workspace_id=$1 AND department_id=$2 AND user_id=$3 AND expires_at IS NULL`, [w,sales,bystander])).rowCount,1)
+      }),
     }))
   } finally { await Promise.all([...new Set([getPool(),getAppPool()])].map(pool=>pool.end())) }
   await upgrade()

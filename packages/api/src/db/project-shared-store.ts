@@ -143,15 +143,20 @@ export function createProjectSharedStore() {
   const notify = (workspaceId: string) => notifyWorkspaceChange(workspaceId, 'workspace_config', 'update')
   const scopeWorkspace = async (client: PoolClient, projectId: string) =>
     (await client.query<{ workspaceId: string }>('SELECT workspace_id AS "workspaceId" FROM project_shared_scopes WHERE project_id=$1', [projectId])).rows[0]?.workspaceId
-  const mutate = async (actor: string, projectId: string, sql: string, values: unknown[], governanceWorkspace?: string): Promise<number> => {
+  const mutate = async (actor: string, projectId: string, sql: string, values: unknown[], governanceWorkspace?: string, quarantineSql?: string): Promise<number> => {
     const { revision, workspaceId } = await asActor(actor, async (client) => {
       let workspaceId = await scopeWorkspace(client, projectId)
-      if (governanceWorkspace) {
-        if (workspaceId && workspaceId !== governanceWorkspace) throw new WorkspaceAccessError('project_not_found', 404)
-        if (!workspaceId && (await client.query('SELECT public.native_project_quarantine_governance($1,$2) AS allowed',
-          [governanceWorkspace, projectId])).rows[0]?.allowed) workspaceId = governanceWorkspace
+      if (workspaceId && governanceWorkspace && workspaceId !== governanceWorkspace) throw new WorkspaceAccessError('project_not_found', 404)
+      if (!workspaceId) {
+        if (!governanceWorkspace) throw new WorkspaceAccessError('project_not_found', 404)
+        if (quarantineSql) {
+          // The command itself locks and validates the hidden scope and the actor's authority.
+          return { revision: revisionOf((await client.query(quarantineSql, [...values, governanceWorkspace])).rows), workspaceId: governanceWorkspace }
+        }
+        if (!(await client.query('SELECT public.native_project_quarantine_governance($1,$2) AS allowed',
+          [governanceWorkspace, projectId])).rows[0]?.allowed) throw new WorkspaceAccessError('project_not_found', 404)
+        workspaceId = governanceWorkspace
       }
-      if (!workspaceId) throw new WorkspaceAccessError('project_not_found', 404)
       return { revision: revisionOf((await client.query<{ revision: string }>(sql, values)).rows), workspaceId }
     })
     notify(workspaceId)
@@ -252,9 +257,10 @@ export function createProjectSharedStore() {
     async transferOwner(actor: string, projectId: string, userId: string, expectedRevision?: number): Promise<number> {
       return mutate(actor, projectId, 'SELECT public.project_shared_transfer_owner($1,$2,$3) AS revision', [projectId, userId, expectedRevision ?? null])
     },
-    /** D26: workspace owner, any time, audited; existing owners stay. */
+    /** D26: workspace owner, any time, audited; eligible existing owners stay. */
     async recover(actor: string, projectId: string, targetUserId: string | null, reason: string, expectedRevision?: number, governanceWorkspace?: string): Promise<number> {
-      return mutate(actor, projectId, 'SELECT public.project_shared_recover($1,$2,$3,$4) AS revision', [projectId, targetUserId, reason, expectedRevision ?? null], governanceWorkspace)
+      return mutate(actor, projectId, 'SELECT public.project_shared_recover($1,$2,$3,$4) AS revision', [projectId, targetUserId, reason, expectedRevision ?? null], governanceWorkspace,
+        'SELECT public.recover_native_quarantined_project($5,$1,$2,$3,$4) AS revision')
     },
     async setStatus(actor: string, projectId: string, status: 'active' | 'quarantined', reason: string | null, expectedRevision?: number, governanceWorkspace?: string): Promise<number> {
       return mutate(actor, projectId, 'SELECT public.project_shared_set_status($1,$2,$3,$4) AS revision', [projectId, status, reason, expectedRevision ?? null], governanceWorkspace)
