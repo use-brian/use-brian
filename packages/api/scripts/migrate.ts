@@ -20,12 +20,17 @@ import { restoreLegacyMigrations } from './restore-legacy-migrations.mjs'
 export type MigrationOptions = {
   databaseUrl: string
   migrationDirs?: string[]
+  ownedWorkspaceProjectFocus?: { workspaceId: string; ownerId: string }
   beforeApply?: (migration: { file: string; dir: string; appliedCount: number }) => Promise<void> | void
 }
 
 /** Trusted orchestration hook: callback returns cannot suppress a migration. */
-export async function runMigrations({ databaseUrl, migrationDirs = [], beforeApply }: MigrationOptions) {
+export async function runMigrations({ databaseUrl, migrationDirs = [], beforeApply, ownedWorkspaceProjectFocus }: MigrationOptions) {
   if (!databaseUrl) throw new Error('DATABASE_URL is required')
+  if (ownedWorkspaceProjectFocus && ![ownedWorkspaceProjectFocus.workspaceId,ownedWorkspaceProjectFocus.ownerId]
+    .every(id => /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id))) {
+    throw new Error('Project focus cleanup requires an explicit workspace UUID and expected owner UUID')
+  }
   restoreLegacyMigrations()
   const client = new pg.Client({ connectionString: databaseUrl })
   let connectionError: Error | undefined
@@ -80,6 +85,8 @@ export async function runMigrations({ databaseUrl, migrationDirs = [], beforeApp
     // migration treats it as not-oss and no-ops, which is the safe default.
     const migrationEdition = extraDirs.length > 0 ? 'hosted' : 'oss'
     await client.query(`SELECT set_config('app.migration_edition', $1, false)`, [migrationEdition])
+    await client.query(`SELECT set_config('app.migrating_department_project_workspace', $1, false)`,
+      [ownedWorkspaceProjectFocus?.workspaceId ?? ''])
 
     // Merge every dir's files into ONE global name-sorted sequence before
     // applying. Applying dir-by-dir breaks a fresh hosted bootstrap: an open
@@ -178,6 +185,24 @@ export async function runMigrations({ databaseUrl, migrationDirs = [], beforeApp
     }
 
     if (connectionError) throw connectionError
+    if (ownedWorkspaceProjectFocus) {
+      const { workspaceId,ownerId } = ownedWorkspaceProjectFocus
+      await client.query('BEGIN')
+      try {
+        const chats = await client.query('SELECT public.detach_owned_workspace_project_focus($1,$2) AS report', [workspaceId,ownerId])
+        const tasks = await client.query('SELECT public.detach_owned_workspace_task_focus($1,$2) AS report', [workspaceId,ownerId])
+        const replacements = await client.query('SELECT public.provision_owned_workspace_department_projects($1,$2) AS count', [workspaceId,ownerId])
+        const cutover = await client.query('SELECT public.finish_owned_workspace_department_project_cutover($1,$2) AS report', [workspaceId,ownerId])
+        await client.query('COMMIT')
+        console.log('[migration] owned-workspace department Project cutover', JSON.stringify({
+          chats: chats.rows[0]?.report, tasks: tasks.rows[0]?.report, replacements: replacements.rows[0]?.count,
+          cutover: cutover.rows[0]?.report,
+        }))
+      } catch (error) {
+        await client.query('ROLLBACK').catch(() => {})
+        throw error
+      }
+    }
     if (count === 0) {
       console.log('No new migrations to apply.')
     } else {
@@ -230,7 +255,14 @@ async function main() {
   const databaseUrl = process.env.DATABASE_URL
   if (!databaseUrl) throw new Error('DATABASE_URL is required')
   const migrationDirs = (process.env.MIGRATION_DIRS ?? '').split(/[:,]/).map(dir => dir.trim()).filter(Boolean)
-  await runMigrations({ databaseUrl, migrationDirs })
+  const workspaceId = process.env.BRIAN_PROJECT_FOCUS_CLEANUP_WORKSPACE_ID
+  const ownerId = process.env.BRIAN_PROJECT_FOCUS_CLEANUP_OWNER_ID
+  if ((workspaceId === undefined) !== (ownerId === undefined)) {
+    throw new Error('Set both BRIAN_PROJECT_FOCUS_CLEANUP_WORKSPACE_ID and BRIAN_PROJECT_FOCUS_CLEANUP_OWNER_ID, or neither')
+  }
+  await runMigrations({ databaseUrl, migrationDirs,
+    ...(workspaceId !== undefined && ownerId !== undefined ? { ownedWorkspaceProjectFocus: { workspaceId,ownerId } } : {}),
+  })
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
