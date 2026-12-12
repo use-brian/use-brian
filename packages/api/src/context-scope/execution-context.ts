@@ -37,6 +37,8 @@ import { roomAudienceCeiling } from '../routes/_room-binding.js'
 import { findAssistantById } from '../db/users.js'
 import {authSessionStore} from '../db/auth-session-store.js'
 import {
+  assertDepartmentProjectFloor,
+  ContextNotAvailableError,
   projectRoomAudienceCeiling,
   resolveLiveAccessCeilingSystem,
   resolveTurnScopeSystem,
@@ -244,10 +246,17 @@ export async function resolveExecutionContextSystem(
   const resolveLive = deps.resolveLive ?? resolveLiveAccessCeilingSystem
   const scopeDeps: ResolveTurnScopeDeps = nativeStart?.scopeDependencies ?? {
     store: deps.store,
+    readProjectDepartment: deps.readProjectDepartment,
     resolveReadCeilings: deps.resolveReadCeilings,
     resolveWorkspaceRole: deps.resolveWorkspaceRole,
   }
-  let bounded = boundTurnScope(await resolveScope(input, scopeDeps), input.maximumAccess)
+  const resolved = await resolveScope(input, scopeDeps)
+  const departmentalProject = resolved.activeProject?.departmentId
+  if (departmentalProject && (input.sharedAudience || input.surface?.systemRead || input.pinnedWriteDefaults)) {
+    // Existing shared recipients do not certify a Department + Project floor.
+    throw new ContextNotAvailableError('project', 'outside_grant')
+  }
+  let bounded = boundTurnScope(resolved, input.maximumAccess)
   // Stored web-room audiences constrain inputs, not just output delivery. Provider
   // groups have separate approved maxima. Anchored Office/feed threads use their
   // anchor's audience, not the session's usually empty Team/Project labels.
@@ -303,6 +312,7 @@ export async function resolveExecutionContextSystem(
     clientSelfMemory: input.surface?.clientSelfMemory,
   }
   const starting = boundedStartingCeiling(access, input.identity)
+  assertDepartmentProjectFloor(resolved, starting)
   if (!nativeStart && policyCurrent && !(await policyCurrent.isCurrent())) throw new AuthorityChangedError()
   const authority = input.sessionAuthority
     ? (deps.createSessionLease ?? createSessionAuthorityLease)({

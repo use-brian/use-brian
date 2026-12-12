@@ -1,5 +1,5 @@
 /** Project counts and records under canonical current-member policy. [COMP:api/project-aggregates] */
-import { queryWithRLS } from './client.js'
+import { query, queryWithRLS } from './client.js'
 import { currentProjectCountSource, currentProjectSearchSource } from '../workspace-search/adapters.js'
 import type { WorkspaceSearchFamily, WorkspaceSearchTarget } from '@use-brian/shared'
 
@@ -33,8 +33,26 @@ const COUNTS_SQL = [
           AND d.workspace_id=g.workspace_id AND d.compartment_key IS NOT NULL),NULL::uuid)`,
 ].join(' UNION ALL ')
 
+// This owner query returns placement metadata only and never returns it to
+// the caller. All payloads and counts still come from app-role native reads.
+async function projectPlacements(workspaceId: string, projectId: string) {
+  return (await query(`SELECT resource_kind,resource_id,destination_project_id
+    FROM public.read_department_project_placements($1,$2)`, [workspaceId, projectId])).rows
+}
+
+const placementCte = (parameter: number) => `project_placements AS MATERIALIZED (
+  SELECT placement.*, CASE WHEN dest.department_id IS NULL THEN NULL
+      ELSE department_clearance_in('user',$2::uuid,dest.department_id) END AS department_clearance
+  FROM jsonb_to_recordset($${parameter}::jsonb)
+    AS placement(resource_kind text,resource_id uuid,destination_project_id uuid)
+  JOIN workspace_projects dest ON dest.workspace_id=$1 AND dest.id=placement.destination_project_id
+  WHERE EXISTS (SELECT 1 FROM workspace_projects p WHERE p.workspace_id=$1 AND p.id=$3::uuid)
+)`
+
 export async function projectAggregates(userId: string, workspaceId: string, projectId: string): Promise<Record<string, number>> {
-  const result = await queryWithRLS<{ label: string; count: string }>(userId, COUNTS_SQL, [workspaceId, userId, projectId])
+  const placements = await projectPlacements(workspaceId, projectId)
+  const result = await queryWithRLS<{ label: string; count: string }>(userId, `WITH ${placementCte(4)} ${COUNTS_SQL}`,
+    [workspaceId, userId, projectId, JSON.stringify(placements)])
   return Object.fromEntries(result.rows.map(row => [row.label, Number(row.count)]))
 }
 
@@ -47,6 +65,7 @@ const CONTENT_SOURCES = [...SOURCES,
 /** Canonical source policy is evaluated before text filtering and pagination. */
 export async function projectContent(userId: string, workspaceId: string, projectId: string,
   view: ProjectContentView, query: string, offset: number) {
+  const placements = await projectPlacements(workspaceId, projectId)
   const sources = CONTENT_SOURCES.filter(source => view === 'recent' ||
     (view === 'work' ? ['tasks','pages','office','files','workflows'] : ['memories','knowledge','recordings','entities']).includes(source.label))
   const sql = sources.map(source => `SELECT visible.*, '${source.label}' AS kind
@@ -55,7 +74,7 @@ export async function projectContent(userId: string, workspaceId: string, projec
   const result = await queryWithRLS<{
     key: string; id: string; title: string; snippet: string; kind: string;
     target: WorkspaceSearchTarget; status: string | null; updatedAt: string | null;
-  }>(userId, `WITH authorized AS MATERIALIZED (${sql})
+  }>(userId, `WITH ${placementCte(6)}, authorized AS MATERIALIZED (${sql})
     SELECT key,id,title,left(body,240) AS snippet,kind,target,status,updated AS "updatedAt"
     FROM authorized
     WHERE ($4='' OR strpos(lower(title),lower($4))>0 OR
@@ -63,7 +82,7 @@ export async function projectContent(userId: string, workspaceId: string, projec
       AND EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2)
     ORDER BY ${view === 'work' ? "CASE WHEN kind='tasks' AND status NOT IN ('done','archived') THEN 0 ELSE 1 END," : ''}
       updated DESC NULLS LAST,key COLLATE "C" LIMIT 31 OFFSET $5`,
-    [workspaceId,userId,projectId,query,offset])
+    [workspaceId,userId,projectId,query,offset,JSON.stringify(placements)])
   return { items: result.rows.slice(0,30).map(row => ({...row, snippet: row.status === 'index_pending' ? '' : row.snippet})),
     nextOffset: result.rows.length>30 ? offset+30 : null }
 }

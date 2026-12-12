@@ -33,16 +33,22 @@ const CANONICAL_ITEM_KEY = /^([a-z]+):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 /** Listing, Project and point reads share the same per-source authority. */
 function sourceBranches({ projectScoped = false, countsOnly = false, conversationRecord = false, exactId = false } = {}): Record<ItemPrefix, string> {
   const identity = (alias: string) => exactId ? ` AND ${alias}.id=$3::uuid` : ''
-  const project = (alias: string, column?: string) => !projectScoped ? '' : column
-    ? ` AND ${alias}.${column}=$3::uuid`
-    // UUID equality is leakproof, unlike array containment: PostgreSQL may
-    // reject unrelated rows before evaluating expensive RLS ancestry checks.
-    : ` AND $3::uuid = ANY(${alias}.project_ids)`
+  const project = (alias: string, column?: string, placedKind?: string) => {
+    if (!projectScoped) return ''
+    // UUID equality is leakproof; use the stored Project when there was no move.
+    const original = column ? `${alias}.${column}=$3::uuid` : `$3::uuid = ANY(${alias}.project_ids)`
+    if (!placedKind) return ` AND ${original}`
+    const tier = placedKind === 'page' ? `${alias}.clearance`
+      : placedKind === 'conversation' ? `coalesce(${alias}.effective_clearance,'internal')` : `${alias}.sensitivity`
+    return ` AND COALESCE((SELECT p.destination_project_id=$3::uuid FROM project_placements p
+      WHERE p.resource_kind='${placedKind}' AND p.resource_id=${alias}.id
+        AND sensitivity_rank(${tier}) <= sensitivity_rank(p.department_clearance)), ${original})`
+  }
   const select: typeof record = countsOnly ? (prefix) => `SELECT '${prefix}' AS source` : record
   return {
   page: `${select('page', 'p', 'coalesce(d.snapshot_title,p.name)', jsonText('coalesce(d.snapshot_json,p.page)'), 'p.updated_at', "jsonb_build_object('type','page','id',p.id)")}
     FROM saved_views p LEFT JOIN documents d ON d.page_id=p.id
-    WHERE p.workspace_id=$1${identity('p')}${project('p', 'project_id')} AND (p.state='saved' OR (p.state='draft' AND p.created_by=$2))
+    WHERE p.workspace_id=$1${identity('p')}${project('p', 'project_id', 'page')} AND (p.state='saved' OR (p.state='draft' AND p.created_by=$2))
       AND saved_view_principal_boundary_allows(p.workspace_id,p.created_by,p.teamspace_id,p.clearance,p.project_id,p.shared_project_id)
       AND saved_view_operation_scope_allows(p.workspace_id,p.clearance,p.teamspace_id,p.project_id,false,p.shared_project_id)
       AND department_row_allows((SELECT department_read_grants()),p.workspace_id,
@@ -69,12 +75,12 @@ function sourceBranches({ projectScoped = false, countsOnly = false, conversatio
     FROM entity_instances r JOIN entity_types t ON t.id=r.entity_type_id AND t.workspace_id=r.workspace_id
     WHERE r.workspace_id=$1${identity('r')}${projectScoped ? ' AND false' : ''} AND ${department('r')}`,
   task: `${select('task', 't', 't.title', "concat_ws(' ',t.title,t.attributes->>'description')", 't.updated_at', brainTarget('t', "'tasks'"), 't.status')}
-    FROM tasks t WHERE t.workspace_id=$1${identity('t')}${project('t')} AND ${live('t')} AND ${department('t')}`,
+    FROM tasks t WHERE t.workspace_id=$1${identity('t')}${project('t', undefined, 'task')} AND ${live('t')} AND ${department('t')}`,
   file: `${select('file', 'f', 'coalesce(f.title,f.name)', `concat_ws(' ',f.summary,
       (SELECT string_agg(s.content,' ' ORDER BY s.segment_index) FROM file_segments s
         WHERE s.workspace_id=f.workspace_id AND s.file_id=f.id AND ${live('s')} AND ${department('s')}))`,
     'f.updated_at', brainTarget('f', "'files'"))}
-    FROM workspace_files f WHERE f.workspace_id=$1${identity('f')}${project('f')} AND ${live('f')} AND ${department('f')}`,
+    FROM workspace_files f WHERE f.workspace_id=$1${identity('f')}${project('f', undefined, 'workspace_file')} AND ${live('f')} AND ${department('f')}`,
   recording: `${select('recording', 'r', 'coalesce(r.title,r.file_name)', `(SELECT string_agg(s.segment_text,' ' ORDER BY s.segment_index)
       FROM transcript_segments s WHERE s.recording_id=r.id AND s.workspace_id=r.workspace_id AND ${live('s')} AND ${department('s')})`,
     'r.updated_at', "jsonb_build_object('type','recording','id',r.id)")}
@@ -92,7 +98,7 @@ function sourceBranches({ projectScoped = false, countsOnly = false, conversatio
   conversation: conversationRecord
     ? `${select('conversation', 's', "read_conversation_title_current(s.id)->>'title'", 'read_conversation_search_text_current(s.id)',
     's.last_active_at', "jsonb_build_object('type','conversation','id',s.id,'visibility',s.visibility)")}
-    FROM sessions s JOIN assistants a ON a.id=s.assistant_id WHERE coalesce(s.workspace_id,a.workspace_id)=$1${identity('s')}${project('s', 'context_project_id')}
+    FROM sessions s JOIN assistants a ON a.id=s.assistant_id WHERE coalesce(s.workspace_id,a.workspace_id)=$1${identity('s')}${project('s', 'context_project_id', 'conversation')}
       AND public.assistant_placement_visible($2,s.assistant_id) AND ${sessionKindSql.conversationLane('s')} AND ${sessionKindSql.searchableConversation('s')}`
     : `${select('conversation', 's', 's.title', `(SELECT string_agg(
       CASE WHEN jsonb_typeof(m.content)='string' THEN m.content#>>'{}'
@@ -102,7 +108,7 @@ function sourceBranches({ projectScoped = false, countsOnly = false, conversatio
         AND m.scope_held IS NOT TRUE AND ${department('m')}
         AND NOT jsonb_path_exists(m.content,'$[*] ? (@.type == "tool_use" || @.type == "tool_result")'))`,
     's.last_active_at', "jsonb_build_object('type','conversation','id',s.id,'visibility',s.visibility)")}
-    FROM sessions s WHERE session_recording_read_allowed(s.id) AND s.workspace_id=$1${identity('s')}${project('s', 'context_project_id')} AND public.assistant_placement_visible($2,s.assistant_id) AND ${sessionKindSql.conversationLane('s')}
+    FROM sessions s WHERE session_recording_read_allowed(s.id) AND s.workspace_id=$1${identity('s')}${project('s', 'context_project_id', 'conversation')} AND public.assistant_placement_visible($2,s.assistant_id) AND ${sessionKindSql.conversationLane('s')}
       AND ${sessionKindSql.searchableConversation('s')} AND (s.user_id=$2 OR ${sessionKindSql.workspaceAudience('s')})
       AND department_row_allows((SELECT department_read_grants()),s.workspace_id,coalesce(s.effective_clearance,'internal'),s.context_compartments,
         CASE WHEN ${sessionKindSql.workspaceAudience('s')} THEN NULL ELSE s.user_id END)`,

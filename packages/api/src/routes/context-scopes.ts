@@ -75,6 +75,7 @@ const createProjectBody = z.object({
   description: nullableText.optional(),
   icon: z.string().max(64).nullable().optional(),
   entityId: UUID.nullable().optional(),
+  departmentId: UUID.optional(),
   /** Shared spaces (D20/D21): the visibly selected People and Assistants. */
   participants: z.object({
     userIds: z.array(UUID).max(200).default([]),
@@ -232,10 +233,10 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
    * A Project id in the path, resolved through RLS: a restricted shared Project
    * the caller cannot see is `not_found`, exactly like a missing one (D18).
    */
-  async function visibleProject(access: { userId: string; workspaceId: string }, projectId: string) {
+  async function visibleProject(access: { userId: string; workspaceId: string }, projectId: string, includeBrowseOnly = false) {
     if (!UUID.safeParse(projectId).success) return null
     const detail = await contextStore.getProjectDetail(access.userId, access.workspaceId, projectId)
-    if (!detail) return null
+    if (!detail || (detail.browseOnly && !includeBrowseOnly)) return null
     const { shared, ...project } = detail
     return { project, shared }
   }
@@ -404,6 +405,17 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
     const parsed = createProjectBody.safeParse(req.body)
     if (!parsed.success) return invalid(res, parsed)
     try {
+      if (parsed.data.departmentId) {
+        const input = parsed.data
+        const { rows } = await queryWithRLS<{ id: string }>(access.userId,
+          'SELECT public.create_native_department_project($1,$2,$3,$4,$5,$6,$7) AS id',
+          [access.workspaceId,input.departmentId,input.name,input.description ?? null,input.icon ?? null,
+            input.participants?.userIds ?? [],input.participants?.assistantIds ?? []])
+        const id = rows[0]?.id
+        if (!id) throw new Error('department_project_create_failed')
+        const project = (await visibleProject(access,id))?.project ?? null
+        return void res.status(201).json({ project, shared: await sharedStore.roster(access.userId,access.workspaceId,id) })
+      }
       // D23: with shared spaces on, every new Project is participant-restricted.
       if ((await sharedStore.capability(access.userId, access.workspaceId)).enabled) {
         const { participants, entityId: _entityId, ...details } = parsed.data
@@ -425,7 +437,7 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
   router.get('/workspaces/:workspaceId/projects/:projectId', async (req, res) => {
     const access = await gate(req, res)
     if (!access) return
-    const visible = await visibleProject(access, req.params.projectId)
+    const visible = await visibleProject(access, req.params.projectId, true)
     if (!visible) return void res.status(404).json({ error: 'not_found' })
     const { project } = visible
     const aggregates = await projectAggregates(access.userId, access.workspaceId, project.id)
@@ -447,6 +459,37 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
     res.json(await projectContent(access.userId, access.workspaceId, project.id,
       parsed.data.view, parsed.data.q.trim(), parsed.data.offset))
   })
+
+  const departmentRosterPath = '/workspaces/:workspaceId/projects/:projectId/department-roster'
+  router.get(departmentRosterPath, async (req, res) => {
+    const access = await gate(req, res)
+    if (!access) return
+    if (!UUID.safeParse(req.params.projectId).success) return void res.status(404).json({ error: 'not_found' })
+    const { rows } = await queryWithRLS<{ roster: unknown }>(access.userId,
+      'SELECT public.read_department_project_roster($1,$2) AS roster', [access.workspaceId, req.params.projectId])
+    if (!rows[0]?.roster) return void res.status(404).json({ error: 'not_found' })
+    res.json(rows[0].roster)
+  })
+
+  const updateDepartmentRoster = (add: boolean) => async (req: Request, res: Response) => {
+    const access = await gate(req, res)
+    if (!access) return
+    if (!UUID.safeParse(req.params.projectId).success || !UUID.safeParse(req.params.userId).success) {
+      return void res.status(404).json({ error: 'not_found' })
+    }
+    const { rows } = await queryWithRLS<{ result: string }>(access.userId,
+      'SELECT public.set_department_project_roster_member($1,$2,$3,$4) AS result',
+      [access.workspaceId, req.params.projectId, req.params.userId, add])
+    switch (rows[0]?.result) {
+      case 'ok': return void res.status(204).end()
+      case 'forbidden': return void res.status(403).json({ error: 'project_owner_required' })
+      case 'invalid_member': return void res.status(409).json({ error: 'department_project_member_unavailable' })
+      case 'not_found': return void res.status(404).json({ error: 'not_found' })
+      default: throw new Error('department_project_roster_unavailable')
+    }
+  }
+  router.put(`${departmentRosterPath}/:userId`, updateDepartmentRoster(true))
+  router.delete(`${departmentRosterPath}/:userId`, updateDepartmentRoster(false))
 
   router.patch('/workspaces/:workspaceId/projects/:projectId', async (req, res) => {
     const member = await gate(req, res)

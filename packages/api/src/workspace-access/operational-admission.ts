@@ -103,7 +103,8 @@ export async function readWorkflowScheduleAuthority(client: PoolClient, workspac
     compartments: string[]; snapshot: Record<string, unknown>;
   }>(`SELECT w.id,COALESCE(w.schedule_authoring_user_id,w.created_by) AS "userId",w.enabled,w.trigger,w.authoring_authority AS authority,
     w.context_group_id AS "contextGroupId",w.context_project_id AS "contextProjectId",
-    CASE WHEN g.compartment_key IS NULL THEN ARRAY[]::text[] ELSE ARRAY[g.compartment_key] END AS compartments,
+    CASE WHEN cardinality(w.context_compartments)>0 THEN w.context_compartments
+         WHEN g.compartment_key IS NULL THEN ARRAY[]::text[] ELSE ARRAY[g.compartment_key] END AS compartments,
     jsonb_build_object('authority',w.authoring_authority,'definition',w.definition,'trigger',w.trigger,
       'groupId',w.context_group_id,'projectId',w.context_project_id,'userId',COALESCE(w.schedule_authoring_user_id,w.created_by),'workspaceId',w.workspace_id) AS snapshot
     FROM workflows w LEFT JOIN workspace_groups g ON g.id=w.context_group_id

@@ -56,20 +56,24 @@ export async function listChatAssistants(userId: string, workspaceId: string, se
     // creation grants. Established sessions use their stored lock and live turn
     // grants. A shared Project uses its own participant roster at creation.
     const sharedProject = audience === 'workspace' && contextProjectId && !storedSession
-      && (await client.query("SELECT 1 FROM project_shared_scopes WHERE project_id=$1 AND workspace_id=$2 AND status='active'",
-        [contextProjectId, workspaceId])).rows.length > 0
+      ? (await client.query<{ department_id: string | null }>(`SELECT p.department_id
+          FROM project_shared_scopes s JOIN workspace_projects p ON p.workspace_id=s.workspace_id AND p.id=s.project_id
+          WHERE s.project_id=$1 AND s.workspace_id=$2 AND s.status='active'`, [contextProjectId, workspaceId])).rows[0]
+      : undefined
     const { rows } = await client.query<ChatAssistant & TurnScopeAssistant>(`SELECT a.id, a.name, a.kind, a.app_type AS "appType",
       COALESCE(a.icon_seed, 0) AS "iconSeed", a.workspace_id AS "workspaceId", a.clearance, a.compartments,
       a.default_compartments AS "defaultCompartments", a.team_scope_mode AS "teamScopeMode", a.project_scope_mode AS "projectScopeMode"
       FROM assistants a
       LEFT JOIN workspace_groups g ON g.workspace_id = a.workspace_id AND g.id = $3::uuid
+      LEFT JOIN workspace_projects p ON p.workspace_id = a.workspace_id AND p.id = $4::uuid
       WHERE a.workspace_id = $2 AND public.assistant_visible_to_member($1, a.id)
         AND ($7::uuid[] IS NULL OR a.id=ANY($7))
         AND (NOT $5::boolean OR a.placement_department_id IS NULL OR EXISTS (
           SELECT 1 FROM workspace_groups placement WHERE placement.id=a.placement_department_id
             AND placement.compartment_key=ANY($6::text[])))
         AND (($3::uuid IS NULL AND $4::uuid IS NULL) OR public.personal_web_session_scope_allows(a.workspace_id, $1, a.id, $3, $4,
-          CASE WHEN $3::uuid IS NULL THEN '{}'::text[] ELSE ARRAY[g.compartment_key] END))
+          CASE WHEN p.department_id IS NOT NULL THEN ARRAY['project:'||p.id::text,'team:'||p.department_id::text]
+            WHEN $3::uuid IS NULL THEN '{}'::text[] ELSE ARRAY[g.compartment_key] END))
       ORDER BY a.created_at, a.id`, [
       userId, workspaceId, storedSession ? null : contextGroupId, storedSession || sharedProject ? null : contextProjectId,
       audience === 'workspace' && storedSession?.anchorKind !== 'channel', storedSession?.contextCompartments ?? [], selection.candidateIds ?? null,
@@ -80,7 +84,7 @@ export async function listChatAssistants(userId: string, workspaceId: string, se
       const member = await client.query('SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [workspaceId, userId])
       if (!member.rows.length) throw new WorkspaceAccessError('workspace_not_found', 404)
     }
-    if (sharedProject && contextGroupId) return []
+    if (sharedProject && contextGroupId && sharedProject.department_id !== contextGroupId) return []
     const recordedSharedProject = audience === 'workspace' && !!contextProjectId
       && storedSession?.contextCompartments?.includes(`project:${contextProjectId}`)
     const assistants: ChatAssistant[] = []

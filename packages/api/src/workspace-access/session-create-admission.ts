@@ -85,15 +85,19 @@ export async function admitSessionCreate<T extends Input>(client: PoolClient, pa
     default_project_id AS "defaultProjectId" FROM assistants WHERE id=$1 FOR SHARE`, [params.assistantId])).rows[0]
   if (!assistant || assistant.workspaceId !== workspaceId) throw new WorkspaceAccessError('context_not_available', 404)
   const projectId = params.contextProjectId !== undefined ? params.contextProjectId : assistant.defaultProjectId
-  // A shared Project chat's audience is the Project (D24): no default
-  // Department is stamped onto it; an explicit Department plus a shared
-  // Project would be an ambiguous audience.
-  const sharedProject = projectId ? (await client.query("SELECT 1 FROM project_shared_scopes WHERE project_id=$1 AND workspace_id=$2 AND status='active'",
-    [projectId, workspaceId])).rows.length > 0 : false
-  if (sharedProject && params.contextGroupId) throw new WorkspaceAccessError('project_context_department_conflict', 409)
-  const groupId = params.contextGroupId !== undefined ? params.contextGroupId
+  // Legacy shared rooms are Project-only. A native room is bound to its
+  // Project's owning Department, never an assistant default or another Team.
+  const project = projectId ? (await client.query<{ department_id: string | null }>(`SELECT p.department_id
+    FROM project_shared_scopes s JOIN workspace_projects p ON p.id=s.project_id AND p.workspace_id=s.workspace_id
+    WHERE s.project_id=$1 AND s.workspace_id=$2 AND s.status='active'`, [projectId, workspaceId])).rows[0] : undefined
+  const sharedProject = project !== undefined
+  const projectDepartment = project?.department_id ?? null
+  if (sharedProject && params.contextGroupId && params.contextGroupId !== projectDepartment) {
+    throw new WorkspaceAccessError('project_context_department_conflict', 409)
+  }
+  const groupId = projectDepartment ?? (params.contextGroupId !== undefined ? params.contextGroupId
     : sharedProject ? null
-    : classic && policy.mode === 'simple' ? policy.defaultDepartmentId : assistant.defaultWorkspaceGroupId
+    : classic && policy.mode === 'simple' ? policy.defaultDepartmentId : assistant.defaultWorkspaceGroupId)
   if (classic && params.contextGroupId === undefined && !groupId && !sharedProject) {
     throw new WorkspaceAccessError(policy.mode === 'simple' ? 'access_mode_default_invalid' : 'context_selection_required', 409)
   }
@@ -325,7 +329,8 @@ export async function admitPersonalWebSession(client: PoolClient, params: Input,
   const binding = { contextGroupId: params.contextGroupId ?? null, contextProjectId: params.contextProjectId ?? null }
   const scope = await resolveChatScope(client, params.userId, params.workspaceId, assistant, binding)
   const admitted = { ...params, ...binding, effectiveClearance: null,
-    contextCompartments: scope.activeTeam ? [scope.activeTeam.compartmentKey] : [] }
+    contextCompartments: scope.activeProject?.departmentId ? scope.writeCompartments
+      : scope.activeTeam ? [scope.activeTeam.compartmentKey] : [] }
   // Reuse the terminal database authority predicate, not just receipt equality.
   // It independently enforces current member + assistant creation floors.
   const authority = await client.query<{ allowed: boolean }>(

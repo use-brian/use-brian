@@ -26,7 +26,7 @@ import type {
   ResourceScope,
   ScopeSource,
 } from '@use-brian/agent-runtime/security/derived-scope.js'
-import { maxSensitivity, type Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
+import { maxSensitivity, minSensitivity, type Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import {
   createDbContextScopeStore,
@@ -38,6 +38,7 @@ import { currentAgentAccess } from '../db/agent-access-context.js'
 import { getWorkspaceRoleSystem, resolveOperationCeilingsSystem } from '../db/workspace-store.js'
 import { query as systemQuery } from '../db/client.js'
 import { loadDepartmentSnapshot, resolveDepartmentReadGrant } from './department-resolver.js'
+import { readProjectDepartment } from './project-department.js'
 import { classifySession, sessionPolicy, type SessionKindRow } from '../session-kind.js'
 
 export type TurnScopeAssistant = {
@@ -62,7 +63,7 @@ export type TurnScopeBinding = {
 
 export type ResolvedTurnScope = TurnScope & {
   activeTeam: Pick<ContextTeam, 'id' | 'name' | 'key' | 'compartmentKey' | 'status'> | null
-  activeProject: Pick<WorkspaceProject, 'id' | 'name' | 'status'> | null
+  activeProject: (Pick<WorkspaceProject, 'id' | 'name' | 'status'> & { departmentId?: string }) | null
 }
 
 /** Native transcript stamps follow the conversation's hard boundaries. A
@@ -72,7 +73,7 @@ export function nativeTranscriptWriteScope(
   session: SessionKindRow & { contextProjectId?: string | null; contextCompartments?: string[] | null },
 ): ResolvedTurnScope {
   const projectId = session.contextProjectId
-  if (!projectId) return scope
+  if (!projectId || scope.activeProject?.departmentId) return scope
   const label = `project:${projectId}`
   if (session.contextCompartments?.includes(label)) return scope
   const kind = classifySession(session)
@@ -182,6 +183,7 @@ export type ResolveTurnScopeDeps = {
   /** Complete current authority tuple; no store fallback is permitted. */
   scopeFacts?: ScopeAuthorityFacts
   store?: ContextScopeStore
+  readProjectDepartment?: typeof readProjectDepartment
   resolveReadCeilings?: typeof resolveOperationCeilingsSystem
   resolveWorkspaceRole?: typeof getWorkspaceRoleSystem
   /** Permission model v2 snapshot reads, for a workspace whose flag is on. Defaults to the database. */
@@ -247,7 +249,24 @@ export function withinExecutingCaller(scope:ResolvedTurnScope):ResolvedTurnScope
     projectIds:parent.projectIds===undefined?own.projectIds:parent.projectIds,
     visibilityAssistantIds:parent.visibilityAssistantIds===undefined?own.visibilityAssistantIds:parent.visibilityAssistantIds,
   })
+  assertDepartmentProjectFloor(scope, bounded)
   return {...scope,access:{...scope.access,...bounded},effectiveCompartments:bounded.compartments,effectiveProjectIds:bounded.projectIds}
+}
+
+/** A projection may refuse a departmental Project, but cannot erase its
+ * native write floor or turn a room into a less restricted destination. */
+export function assertDepartmentProjectFloor(scope: ResolvedTurnScope, ceiling: AccessCeiling): void {
+  const project = scope.activeProject
+  if (!project?.departmentId) return
+  const grant = ceiling.departmentRead
+  const department = project.departmentId
+  if (grant?.contextDepartment !== department || !grant.departments[department]
+    || grant.projects?.[project.id] !== 'member'
+    || (grant.binding !== null && ![department, project.id].every(id => grant.binding!.includes(id)))
+    || !scopeGrantContains(ceiling.mutationCompartments, [`team:${department}`, `project:${project.id}`])
+    || !scopeGrantContains(ceiling.projectIds, [project.id])) {
+    throw new ContextNotAvailableError('project', 'outside_grant')
+  }
 }
 
 /**
@@ -404,6 +423,17 @@ async function resolveScope(
     assistantProjectGrant = externalPrincipal ? [] : principal.projectGrant
   }
 
+  const flagged = oldCeilings as { departmentReadV2?: boolean; departmentQuery?: typeof systemQuery }
+  const lookupDepartment = (projectId: string) => (deps.readProjectDepartment ?? readProjectDepartment)(
+    workspaceId, projectId, flagged.departmentQuery)
+  // A recipient may replace a legacy storage selection, but cannot erase a
+  // departmental Project boundary. External principals cannot act in it either.
+  const ignoredProject = externalPrincipal || input.ignoreSessionBinding
+    ? selectedBinding({ ...input, ignoreSessionBinding: false }).projectId : null
+  if (ignoredProject && await lookupDepartment(ignoredProject)) {
+    throw new ContextNotAvailableError('project', 'outside_grant')
+  }
+
   let activeTeam: ResolvedTurnScope['activeTeam'] = null
   if (binding.groupId) {
     const team = deps.scopeFacts ? deps.scopeFacts.team : await store!.getTeamSystem(workspaceId, binding.groupId)
@@ -429,16 +459,28 @@ async function resolveScope(
   // by the legacy assistant Project focus grant; admission is checked below
   // against the v2 grant.
   let sharedProject = false
+  let projectDepartmentId: string | null = null
   if (binding.projectId) {
     const project = deps.scopeFacts ? deps.scopeFacts.project : await store!.getProjectSystem(workspaceId, binding.projectId)
     if (!project || project.id !== binding.projectId) throw new ContextNotAvailableError('project', 'not_found')
+    const department = await lookupDepartment(project.id)
+    if (department === undefined) throw new ContextNotAvailableError('project', 'not_found')
     sharedProject = project.shared === true
+    if (department) {
+      if (project.status !== 'active' || !department.active) throw new ContextNotAvailableError('project', 'archived')
+      if (!sharedProject || !flagged.departmentReadV2 || input.systemRead
+        || (binding.groupId !== null && binding.groupId !== department.id)) {
+        throw new ContextNotAvailableError('project', 'outside_grant')
+      }
+      projectDepartmentId = department.id
+    }
     requireActiveOrHistorical('project', project.status, binding.historical)
     if (!sharedProject && !scopeGrantContains(assistantProjectGrant, [project.id])) {
       throw new ContextNotAvailableError('project', 'outside_grant')
     }
     effectiveProjectIds = sharedProject ? [project.id] : intersectScopeGrants(assistantProjectGrant, [project.id])
-    activeProject = { id: project.id, name: project.name, status: project.status }
+    activeProject = { id: project.id, name: project.name, status: project.status,
+      ...(projectDepartmentId ? { departmentId: projectDepartmentId } : {}) }
   }
 
   // Permission model v2: the membership read above also reports the
@@ -447,18 +489,48 @@ async function resolveScope(
   // every read; the legacy-shaped ceilings stay on `access` only as the
   // compatibility envelope persisted by workflow authority and authority
   // leases, until Phases 3-5 move those to the grant.
-  const flagged = oldCeilings as { departmentReadV2?: boolean; departmentQuery?: <R>(sql: string, values: unknown[]) => Promise<{ rows: R[] }> }
-  const departmentRead = flagged.departmentReadV2
-    ? await resolveDepartmentGrant(input, workspaceId, binding.groupId, deps.departmentRead
-      ?? { query: flagged.departmentQuery ?? systemQuery as <R>(sql: string, values: unknown[]) => Promise<{ rows: R[] }> })
+  if (projectDepartmentId && deps.scopeFacts && !deps.departmentRead?.facts) throw new Error('authority_unavailable')
+  let departmentRead = flagged.departmentReadV2
+    ? await resolveDepartmentGrant(input, workspaceId, projectDepartmentId ?? binding.groupId, deps.departmentRead
+      ?? { query: (flagged.departmentQuery ?? systemQuery) as <R>(sql: string, values: unknown[]) => Promise<{ rows: R[] }> })
     : undefined
+  if (projectDepartmentId && activeProject) {
+    const department = projectDepartmentId
+    const project = activeProject.id
+    const tier = departmentRead?.departments[department]
+    // No assistant-less probe, owner oversight, temporary legacy grant or
+    // published surface can substitute for the two live edge pairs.
+    if (!tier || departmentRead?.assistantId !== input.assistant.id || departmentRead.projects?.[project] !== 'member') {
+      throw new ContextNotAvailableError('project', 'outside_grant')
+    }
+    const teamLabel = `team:${department}`
+    // Never add a Team label to a legacy/native ceiling that refused it.
+    if (!scopeGrantContains(mutationCompartments, [teamLabel])) {
+      throw new ContextNotAvailableError('project', 'outside_grant')
+    }
+    const labels = [`project:${project}`, teamLabel]
+    const clearance = minSensitivity(oldCeilings.clearance, departmentRead.base, tier)
+    departmentRead = { ...departmentRead, base: clearance, cap: clearance,
+      departments: { [department]: clearance }, projects: { [project]: 'member' },
+      // SQL RLS recomputes depths from live edges, not these in-memory maps.
+      binding: [department, project].sort(),
+    }
+    return applyProjection({
+      access: { workspaceId, userId: input.userId, assistantId: input.assistant.id,
+        assistantKind: input.assistant.kind, clearance, compartments: labels,
+        mutationCompartments: labels, projectIds: [project], departmentRead },
+      activeGroupId: activeTeam?.id ?? null, activeProjectId: project,
+      effectiveCompartments: labels, effectiveProjectIds: [project],
+      writeCompartments: labels, writeProjectIds: [project], activeTeam, activeProject,
+    })
+  }
   // Shared Project admission: the bound Project must be admitted for (P, A);
   // its label joins the write stamp only for a member (oversight never writes).
   const projectAdmission = sharedProject && activeProject ? departmentRead?.projects?.[activeProject.id] : undefined
   if (sharedProject && !projectAdmission) {
     // Actionable setup (§4 "Assistants"): name the missing assistant
     // membership instead of an unexplained refusal.
-    const query = deps.departmentRead?.query ?? flagged.departmentQuery ?? systemQuery as <R>(sql: string, values: unknown[]) => Promise<{ rows: R[] }>
+    const query = (deps.departmentRead?.query ?? flagged.departmentQuery ?? systemQuery) as <R>(sql: string, values: unknown[]) => Promise<{ rows: R[] }>
     // Missing shared-Project admission is already authoritative. Diagnostics
     // must not reopen the database from a complete lease snapshot.
     if (deps.scopeFacts) throw new ContextNotAvailableError('project', 'outside_grant')
@@ -575,7 +647,13 @@ export function projectRoomAudienceCeiling<T extends Pick<AccessCeiling, 'depart
   const ranks = { public: 1, internal: 2, confidential: 3 } as const
   const base = floor && floor in ranks && ranks[floor as keyof typeof ranks] < ranks[grant.base] ? floor as typeof grant.base : grant.base
   const { projects: _all, ...rest } = grant
-  return { ...access, departmentRead: { ...rest, base, departments: {}, ...(admitted ? { projects: { [project]: admitted } } : {}) } }
+  const department = grant.contextDepartment
+  const nativeRoom = department && room?.contextCompartments?.includes(`team:${department}`)
+    && grant.binding !== null && grant.binding.includes(department) && grant.binding.includes(project)
+  const tier = nativeRoom && department ? grant.departments[department] : null
+  const departments = tier && department ? { [department]: floor && floor in ranks && ranks[floor as keyof typeof ranks] < ranks[tier]
+    ? floor as typeof tier : tier } : {}
+  return { ...access, departmentRead: { ...rest, base, departments, ...(admitted ? { projects: { [project]: admitted } } : {}) } }
 }
 
 /** Trusted prompt fact; empty for a legacy company-wide turn. */

@@ -153,14 +153,16 @@ export function createProjectSharedStore() {
 
   return {
     /** Whether the workspace has shared spaces enabled, and whether the caller is its owner. */
-    async capability(actor: string, workspaceId: string): Promise<{ enabled: boolean; canConfigure: boolean }> {
+    async capability(actor: string, workspaceId: string): Promise<{ enabled: boolean; canConfigure: boolean; departmentRequired?: true }> {
       return asActor(actor, async (client) => {
-        const row = (await client.query<{ enabled: boolean; owner: boolean }>(
+        const row = (await client.query<{ enabled: boolean; owner: boolean; departmentRequired: boolean }>(
           `SELECT w.project_shared_spaces AND w.department_read_v2 AS enabled,
+                  public.workspace_uses_department_projects(w.id) AS "departmentRequired",
                   EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=w.id AND m.user_id=$2 AND m.role='owner') AS owner
              FROM workspaces w JOIN workspace_members me ON me.workspace_id=w.id AND me.user_id=$2 WHERE w.id=$1`, [workspaceId, actor])).rows[0]
         if (!row) throw new WorkspaceAccessError('project_not_found', 404)
-        return { enabled: row.enabled, canConfigure: row.owner }
+        return { enabled: row.enabled, canConfigure: row.owner && !row.departmentRequired,
+          ...(row.departmentRequired ? { departmentRequired: true } : {}) }
       })
     },
 

@@ -48,6 +48,10 @@ export type WorkspaceProject = {
   workspaceId: string
   name: string
   normalizedName: string
+  /** Present on registry reads for departmental Projects. The name respects department directory visibility. */
+  departmentId?: string
+  departmentName?: string
+  browseOnly?: true
   description: string | null
   icon: string | null
   status: 'active' | 'archived'
@@ -115,13 +119,28 @@ function mapProject(row: {
   createdAt: Date
   updatedAt: Date
   shared?: boolean
+  departmentId?: string | null
+  departmentName?: string | null
+  browseOnly?: boolean
 }): WorkspaceProject {
+  const { departmentId, departmentName, browseOnly, ...project } = row
   return {
-    ...row,
+    ...project,
+    ...(departmentId != null ? { departmentId } : {}),
+    ...(departmentName != null ? { departmentName } : {}),
+    ...(browseOnly ? { browseOnly: true } : {}),
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
   }
 }
+
+// Resolve the name under the same caller RLS as the Project. A department
+// hidden by the directory policy must not drop the Project from the registry.
+const projectDepartmentProjection = `workspace_projects.department_id AS "departmentId",
+  workspace_projects.department_browse_enabled AS "browseOnly",
+  (SELECT g.name FROM workspace_groups g
+    WHERE g.id = workspace_projects.department_id AND g.workspace_id = workspace_projects.workspace_id
+      AND g.kind = 'team') AS "departmentName"`
 
 const sharedProjectProjection = `EXISTS (SELECT 1 FROM project_shared_scopes s
   WHERE s.project_id = workspace_projects.id AND s.workspace_id = workspace_projects.workspace_id) AS shared`
@@ -380,7 +399,7 @@ export function createDbContextScopeStore(transactionClient?: pg.PoolClient): Co
                 normalized_name AS "normalizedName", description, icon, status,
                 entity_id AS "entityId", created_by AS "createdBy",
                 created_at AS "createdAt", updated_at AS "updatedAt",
-                ${sharedProjectProjection}
+                ${projectDepartmentProjection}, ${sharedProjectProjection}
            FROM workspace_projects
           WHERE id = $1 AND workspace_id = $2`,
         [projectId, workspaceId],
@@ -461,11 +480,12 @@ export function createDbContextScopeStore(transactionClient?: pg.PoolClient): Co
         `SELECT id, workspace_id AS "workspaceId", name,
                 normalized_name AS "normalizedName", description, icon, status,
                 entity_id AS "entityId", created_by AS "createdBy",
-                created_at AS "createdAt", updated_at AS "updatedAt"
+                created_at AS "createdAt", updated_at AS "updatedAt",
+                ${projectDepartmentProjection}
            FROM workspace_projects
           WHERE workspace_id = $1
-            AND ($2::boolean OR status = 'active')
-          ORDER BY status, name`,
+            AND ($2::boolean OR status = 'active' OR department_browse_enabled)
+          ORDER BY status, name, "departmentName", id`,
         [workspaceId, includeArchived],
       )
       return result.rows.map(mapProject)
