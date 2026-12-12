@@ -17,13 +17,14 @@ import type { DepartmentReadGrant } from '@use-brian/agent-runtime/security/depa
 import { currentAgentAccess } from '../db/agent-access-context.js'
 import { query } from '../db/client.js'
 import { loadDepartmentSnapshot, resolveDepartmentReadGrant } from './department-resolver.js'
-import { resolveTurnScopeSystem, type ResolvedTurnScope, type ResolveTurnScopeInput } from './resolve-turn-scope.js'
+import { assertDepartmentProjectFloor, resolveTurnScopeSystem, type ResolvedTurnScope, type ResolveTurnScopeInput } from './resolve-turn-scope.js'
 
 /** Connector audience membership cannot be widened by the legacy workspace read-universe switch. */
 export async function resolveConnectorNativeTurnScopeSystem(input: ResolveTurnScopeInput,
   resolveScope: (input: ResolveTurnScopeInput) => Promise<ResolvedTurnScope> = resolveTurnScopeSystem): Promise<ResolvedTurnScope> {
   const scope = await resolveScope({ ...input, memberMode: 'member' })
-  if (!scope.access.workspaceId) return scope
+  // The departmental turn already has the native edge floor plus its hard binding.
+  if (!scope.access.workspaceId || scope.activeProject?.departmentId) return scope
   const reader = { workspaceId: scope.access.workspaceId, userId: input.userId, assistantId: input.assistant.id,
     contextDepartment: scope.activeGroupId ?? null }
   const { snapshot, principal } = await loadDepartmentSnapshot(query as Parameters<typeof loadDepartmentSnapshot>[0], reader)
@@ -35,6 +36,7 @@ export async function resolveConnectorNativeTurnScopeSystem(input: ResolveTurnSc
 export function narrowConnectorTurnScope(turn: ResolvedTurnScope, initiator: ResolvedTurnScope): ResolvedTurnScope {
   if (turn.access.assistantId !== initiator.access.assistantId) throw new Error('connector_actor_mismatch')
   const access = intersectAccessCeilings(pinAccessCeiling(turn.access), pinAccessCeiling(initiator.access))
+  assertDepartmentProjectFloor(turn, access)
   return { ...turn, access: { ...turn.access, ...access }, effectiveCompartments: access.compartments,
     effectiveProjectIds: access.projectIds,
     writeCompartments: turn.writeCompartments.filter(label => scopeGrantContains(access.mutationCompartments, [label])),

@@ -33,10 +33,13 @@ import { readSessionAuthorityFacts } from './session-authority-facts.js'
 import { conversationReadersActive } from '../db/conversation-visibility.js'
 import { minSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { usesStoredPrivateChat } from '../session-kind.js'
+import { hasDepartmentProjectRoomLabels } from './project-department.js'
 import { roomAudienceCeiling } from '../routes/_room-binding.js'
 import { findAssistantById } from '../db/users.js'
 import {authSessionStore} from '../db/auth-session-store.js'
 import {
+  assertDepartmentProjectFloor,
+  ContextNotAvailableError,
   projectRoomAudienceCeiling,
   resolveLiveAccessCeilingSystem,
   resolveTurnScopeSystem,
@@ -220,6 +223,19 @@ async function readPrivateSessionStart(input:ResolveExecutionContextInput, works
     scopeDependencies:sessionScopeDependencies(facts) }
 }
 
+/** Only an admitted native Chat room certifies this shared destination. Actor
+ * grants and assistant defaults alone say nothing about the room's readers. */
+function isNativeProjectRoom(input: ResolveExecutionContextInput, projectId: string, departmentId: string): boolean {
+  const room = input.sessionAuthority
+  return input.identity.kind === 'attended' && input.identity.principal.kind === 'workspace_member'
+    && input.identity.principal.authenticationKind === 'native_session' && input.identity.principal.userId === input.userId
+    && input.lifecycle.channelType === 'web' && room?.channelType === 'web' && room.id === input.lifecycle.sessionId
+    && room.channelId === input.lifecycle.channelId && room.appOrigin === 'chat' && room.visibility === 'workspace'
+    && room.anchorKind === 'none' && room.anchorRef == null && room.mode === null && !input.ignoreSessionBinding
+    && room.contextGroupId === departmentId && room.contextProjectId === projectId
+    && hasDepartmentProjectRoomLabels(room.contextCompartments, departmentId, projectId)
+}
+
 /** Resolve current trusted scope and attach the existing sticky live lease. */
 export async function resolveExecutionContextSystem(
   input: ResolveExecutionContextInput,
@@ -244,10 +260,17 @@ export async function resolveExecutionContextSystem(
   const resolveLive = deps.resolveLive ?? resolveLiveAccessCeilingSystem
   const scopeDeps: ResolveTurnScopeDeps = nativeStart?.scopeDependencies ?? {
     store: deps.store,
+    readProjectDepartment: deps.readProjectDepartment,
     resolveReadCeilings: deps.resolveReadCeilings,
     resolveWorkspaceRole: deps.resolveWorkspaceRole,
   }
-  let bounded = boundTurnScope(await resolveScope(input, scopeDeps), input.maximumAccess)
+  const resolved = await resolveScope(input, scopeDeps)
+  const project = resolved.activeProject
+  if (project?.departmentId && (input.surface?.systemRead || input.pinnedWriteDefaults
+    || (input.sharedAudience && !isNativeProjectRoom(input, project.id, project.departmentId)))) {
+    throw new ContextNotAvailableError('project', 'outside_grant')
+  }
+  let bounded = boundTurnScope(resolved, input.maximumAccess)
   // Stored web-room audiences constrain inputs, not just output delivery. Provider
   // groups have separate approved maxima. Anchored Office/feed threads use their
   // anchor's audience, not the session's usually empty Team/Project labels.
@@ -303,6 +326,7 @@ export async function resolveExecutionContextSystem(
     clientSelfMemory: input.surface?.clientSelfMemory,
   }
   const starting = boundedStartingCeiling(access, input.identity)
+  assertDepartmentProjectFloor(resolved, starting)
   if (!nativeStart && policyCurrent && !(await policyCurrent.isCurrent())) throw new AuthorityChangedError()
   const authority = input.sessionAuthority
     ? (deps.createSessionLease ?? createSessionAuthorityLease)({

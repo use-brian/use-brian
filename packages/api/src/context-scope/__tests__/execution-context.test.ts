@@ -121,6 +121,33 @@ describe('[COMP:api/execution-context] trusted execution resolution', () => {
     expect(settings.get('app.v2_cap')).toBe('public')
   })
 
+  it('admits a native shared Project first turn only with the stored room and bounded Department + Project floor', async () => {
+    const department = 'dept', project = 'project', labels = [`team:${department}`, `project:${project}`]
+    const input = base()
+    const room = { id: input.lifecycle.sessionId, channelId: input.lifecycle.channelId, channelType: 'web',
+      appOrigin: 'chat', visibility: 'workspace' as const, mode: null, anchorKind: 'none' as const,
+      assistantId: input.assistant.id, userId: input.userId, contextLockedAt: null, contextGroupId: department,
+      contextProjectId: project, contextCompartments: labels, effectiveClearance: 'internal' as const }
+    const request = { ...input, identity: { ...input.identity, principal: { ...input.identity.principal, authenticationKind: 'native_session' as const } },
+      session: room, sessionAuthority: room, sharedAudience: true, existingAttendedSession: false }
+    const scoped: ResolvedTurnScope = { ...scope, activeProject: { id: project, name: 'Atlas', status: 'active', departmentId: department },
+      writeCompartments: labels, writeProjectIds: [project], access: { ...scope.access, compartments: labels, mutationCompartments: labels,
+        projectIds: [project], departmentRead: { workspaceId: input.assistant.workspaceId, userId: input.userId, assistantId: input.assistant.id,
+          contextDepartment: department, base: 'internal', cap: null, binding: [department, project],
+          departments: { [department]: 'internal' }, projects: { [project]: 'member' } } } }
+    const deps = { resolveScope: async () => scoped, createSessionLease: vi.fn(() => authority) }
+    for (const patch of [ { sessionAuthority: undefined }, { sessionAuthority: { ...room, contextGroupId: 'other' } },
+      { sessionAuthority: { ...room, contextCompartments: labels.slice(1) } }, { sessionAuthority: { ...room, anchorKind: 'doc_thread' as const } },
+      { pinnedWriteDefaults: { compartments: [], projectIds: [] } }, { surface: { systemRead: true as const } },
+      { destination: { clearance: 'internal' as const, compartments: labels.slice(1), projectIds: [project] } } ]) {
+      await expect(resolveExecutionContextSystem({ ...request, ...patch }, deps)).rejects.toMatchObject({ reason: 'outside_grant' })
+    }
+    expect(deps.createSessionLease).not.toHaveBeenCalled()
+    const result = await resolveExecutionContextSystem(request, deps)
+    expect(result.turnScope).toMatchObject({ writeCompartments: labels, writeProjectIds: [project], access: { sharedAudience: true,
+      departmentRead: { departments: { [department]: 'internal' }, projects: { [project]: 'member' } } } })
+  })
+
   it('invalidates a pinned destination lease even when the actor keeps every grant', async () => {
     let present = true
     const { executionContext } = await resolveExecutionContextSystem({ ...base(),

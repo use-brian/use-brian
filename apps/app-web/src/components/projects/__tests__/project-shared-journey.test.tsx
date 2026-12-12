@@ -77,7 +77,8 @@ describe('[COMP:app-web/project-shared-journey] Shared Project foundation journe
   it('creates with name and People/Assistants: primary Brian preselected and removable, nothing else implied', async () => {
     ports.create.mockResolvedValue({ id: 'atlas' });
     const onCreated = vi.fn();
-    await render(<ProjectCreateDialog workspaceId="ws" meId="me" people={people} assistants={assistants} onCreated={onCreated} onCancel={() => undefined} />);
+    await render(<ProjectCreateDialog workspaceId="ws" meId="me" people={people} assistants={assistants} departments={[{ id: 'sales', name: 'Sales' }]} onCreated={onCreated} onCancel={() => undefined} />);
+    expect(host.querySelector('select')).toBeNull();
     expect(host.textContent).toContain(t.you);
     expect(host.textContent).toContain(t.primaryPreselected);
     const boxes = () => Array.from(host.querySelectorAll<HTMLInputElement>('input[type=checkbox]'));
@@ -94,6 +95,14 @@ describe('[COMP:app-web/project-shared-journey] Shared Project foundation journe
     await act(async () => boxes()[2].click());
     await click(t.create);
     expect(ports.create).toHaveBeenCalledWith('ws', { name: 'Atlas launch', participants: { userIds: ['pat'], assistantIds: [] } });
+  });
+
+  it('requires a department when creating in a migrated workspace', async () => {
+    await render(<ProjectCreateDialog workspaceId="ws" meId="me" people={people} assistants={assistants}
+      departments={[{ id: 'sales', name: 'Sales' }]} departmentRequired onCreated={() => undefined} onCancel={() => undefined} />);
+    const select = host.querySelector('select')!;
+    expect(select.required).toBe(true);
+    expect(select.options[1].value).toBe('sales');
   });
 
   it('shows an actionable message when the selected assistant is unavailable, and notes when no Brian exists', async () => {

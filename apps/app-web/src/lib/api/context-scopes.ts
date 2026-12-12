@@ -5,6 +5,7 @@ import { publicRuntimeConfig } from "@/lib/runtime-public-config";
  * [COMP:app-web/context-scope]
  */
 import { authFetch } from "@/lib/auth-fetch";
+import { SurfaceCacheEvictionError } from "@/lib/surface-cache";
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 
@@ -27,6 +28,10 @@ export type ContextProject = {
   workspaceId: string;
   name: string;
   normalizedName: string;
+  /** Departmental registry metadata; the name is only present when visible to the caller. */
+  departmentId?: string;
+  departmentName?: string;
+  browseOnly?: true;
   description: string | null;
   icon: string | null;
   status: "active" | "archived";
@@ -111,9 +116,37 @@ export async function getContextProject(
   return body.project;
 }
 
+type DepartmentRosterPerson = { userId: string; name: string | null };
+export type DepartmentProjectRoster = {
+  canManage: boolean;
+  members: DepartmentRosterPerson[];
+  eligible: DepartmentRosterPerson[];
+};
+
+function departmentRosterPath(workspaceId: string, projectId: string) {
+  return `/api/workspaces/${encodeURIComponent(workspaceId)}/projects/${encodeURIComponent(projectId)}/department-roster`;
+}
+
+export async function getDepartmentProjectRoster(workspaceId: string, projectId: string): Promise<DepartmentProjectRoster> {
+  const response = await authFetch(`${API_URL}${departmentRosterPath(workspaceId, projectId)}`);
+  if (!response.ok) {
+    const error = new Error(`Department roster read failed (${response.status})`);
+    if ([401, 403, 404].includes(response.status)) throw new SurfaceCacheEvictionError(error);
+    throw error;
+  }
+  return response.json();
+}
+
+export async function setDepartmentProjectMember(workspaceId: string, projectId: string, userId: string, enabled: boolean): Promise<void> {
+  const response = await authFetch(`${API_URL}${departmentRosterPath(workspaceId, projectId)}/${encodeURIComponent(userId)}`, {
+    method: enabled ? "PUT" : "DELETE",
+  });
+  if (!response.ok) throw new Error(`Department roster update failed (${response.status})`);
+}
+
 export async function createContextProject(
   workspaceId: string,
-  input: { name: string; description?: string | null; icon?: string | null;
+  input: { name: string; description?: string | null; icon?: string | null; departmentId?: string;
     /** Shared spaces: the visible People/Assistants selection (D20/D21). */
     participants?: { userIds: string[]; assistantIds: string[] } },
 ): Promise<ContextProject> {
@@ -254,7 +287,7 @@ const sharedBase = (workspaceId: string, projectId: string) =>
 const send = (method: string, body: unknown): RequestInit =>
   ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-export async function getProjectSharedCapability(workspaceId: string): Promise<{ enabled: boolean; canConfigure: boolean }> {
+export async function getProjectSharedCapability(workspaceId: string): Promise<{ enabled: boolean; canConfigure: boolean; departmentRequired?: true }> {
   return json(`/api/workspaces/${encodeURIComponent(workspaceId)}/project-shared/capability`);
 }
 

@@ -2,8 +2,8 @@
   "format": 1,
   "status": "reviewed contract; fail closed on any unknown table, sequence, trigger, policy or reference",
   "inventory": {
-    "ledgerCount": 861,
-    "ledgerHead": "8385_admitted_native_reply_retention.sql"
+    "ledgerCount": 876,
+    "ledgerHead": "8400_native_department_workflow_scope.sql"
   },
   "rules": {
     "D1-ledger": "Migration ledger. The target ledger is produced by the shipped installer; the archived source ledger is retained as original proof and must name the same shipped release.",
@@ -127,7 +127,10 @@
     "workspace_files.zzz_department_home_stamp",
     "crm_summary_policy_adapters.crm_summary_guard_adapter",
     "crm_summary_policy_inputs.crm_summary_guard_policy_input",
-    "crm_summary_policy_requirements.crm_summary_guard_policy_requirement"
+    "crm_summary_policy_requirements.crm_summary_guard_policy_requirement",
+    "project_shared_members.aa_department_project_roster",
+    "project_shared_owners.aa_department_project_owner",
+    "workflows.capture_native_workflow_scope"
   ],
   "fixpointStamps": [
     "application_access_grants.application_grant_guard",
@@ -216,7 +219,11 @@
     "validate_workspace_group_scope_reference",
     "validate_workspace_project_reference",
     "workflow_copy_source_admission",
-    "workspace_mcp_oauth_guard"
+    "workspace_mcp_oauth_guard",
+    "guard_parked_department_project",
+    "guard_native_department_project_scope",
+    "require_department_project_after_cutover",
+    "require_native_department_project_capability"
   ],
   "originValidatorTriggers": [
     "brain_row_versions.crm_privacy_write_admission"
@@ -281,7 +288,8 @@
     "protect_configured_task_receipt",
     "crm_summary_guard_record_policy",
     "crm_summary_scope_policy_lock_record",
-    "crm_summary_source_descriptor_guard"
+    "crm_summary_source_descriptor_guard",
+    "guard_native_department_project_floor"
   ],
   "contractRoots": [
     "native_turn_helpers_current()",
@@ -293,22 +301,22 @@
     "native_conversation_conversion_pending": "D6-enrollment-maintenance"
   },
   "counts": {
-    "tables": 613,
-    "durable": 585,
+    "tables": 623,
+    "durable": 595,
     "derived": 25,
     "rebound": 2,
     "rederived": 1,
-    "durableOrRebound": 587,
+    "durableOrRebound": 597,
     "regprocedureSlots": 4,
     "forceRls": 11,
     "seededTables": 4,
     "generatedTables": 5,
     "identityTables": 4,
     "authorityEpochTables": 7,
-    "transactionBoundTables": 13,
+    "transactionBoundTables": 15,
     "sequences": 6,
-    "triggers": 1451,
-    "suspendedTriggers": 402,
+    "triggers": 1521,
+    "suspendedTriggers": 418,
     "deferredReferences": 23
   },
   "tables": {
@@ -1507,6 +1515,18 @@
       "class": "durable",
       "rule": "F1-durable-fact"
     },
+    "department_project_browse_members": {
+      "class": "durable",
+      "rule": "F1-durable-fact"
+    },
+    "department_project_placements": {
+      "class": "durable",
+      "rule": "F1-durable-fact"
+    },
+    "department_project_roster_events": {
+      "class": "durable",
+      "rule": "F1-durable-fact"
+    },
     "department_revisions": {
       "class": "durable",
       "rule": "F1-durable-fact"
@@ -2144,6 +2164,36 @@
       "class": "durable",
       "rule": "F1-durable-fact"
     },
+    "owned_workspace_department_project_cutovers": {
+      "class": "durable",
+      "rule": "F1-durable-fact"
+    },
+    "owned_workspace_project_focus_cleanup": {
+      "class": "durable",
+      "rule": "F1-durable-fact"
+    },
+    "owned_workspace_project_provision_receipts": {
+      "class": "durable",
+      "rule": "F1-durable-fact"
+    },
+    "owned_workspace_retired_project_audit_events": {
+      "class": "durable",
+      "rule": "F1-durable-fact"
+    },
+    "owned_workspace_retired_project_ids": {
+      "class": "durable",
+      "rule": "F1-durable-fact",
+      "transactionBound": [
+        "transaction_id"
+      ]
+    },
+    "owned_workspace_task_focus_moves": {
+      "class": "durable",
+      "rule": "F1-durable-fact",
+      "transactionBound": [
+        "transaction_id"
+      ]
+    },
     "page_actions": {
       "class": "durable",
       "rule": "F1-durable-fact"
@@ -2211,6 +2261,10 @@
       "rule": "F1-durable-fact"
     },
     "programmatic_capture_receipts": {
+      "class": "durable",
+      "rule": "F1-durable-fact"
+    },
+    "project_department_split_plans": {
       "class": "durable",
       "rule": "F1-durable-fact"
     },
@@ -3022,6 +3076,15 @@
         "update"
       ]
     },
+    "analytics_events.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "api_keys.api_keys_issuer": {
       "function": "stamp_credential_issuer()",
       "tgtype": 23,
@@ -3089,6 +3152,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "application_access_grants.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -3701,10 +3773,28 @@
         "update"
       ]
     },
+    "application_record_revisions.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "application_record_tombstones.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "application_record_tombstones.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -4068,6 +4158,15 @@
       "function": "crm_summary_workspace_inputs_changed()",
       "tgtype": 29,
       "class": "suspended:derived-effect",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "assistants.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "suspended:restoration-placeholder",
       "events": [
         "insert",
         "update"
@@ -5018,6 +5117,15 @@
         "update"
       ]
     },
+    "blueprint_records.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "brain_keys.brain_keys_capture_binding_guard": {
       "function": "validate_programmatic_capture_binding()",
       "tgtype": 23,
@@ -5068,6 +5176,15 @@
       "tgtype": 19,
       "class": "fires",
       "events": [
+        "update"
+      ]
+    },
+    "brain_keys.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
         "update"
       ]
     },
@@ -5151,10 +5268,28 @@
         "update"
       ]
     },
+    "brief_proposals.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "brief_receipts.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "brief_receipts.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -6081,6 +6216,15 @@
         "insert"
       ]
     },
+    "connector_instance.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "connector_pending_setups.connector_pending_setup_guard": {
       "function": "guard_connector_pending_setup()",
       "tgtype": 19,
@@ -6273,6 +6417,15 @@
         "update"
       ]
     },
+    "conversation_envelopes.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "conversation_message_quarantine.conversation_record_quarantine_withdrawal": {
       "function": "withdraw_conversation_record_rows()",
       "tgtype": 29,
@@ -6362,6 +6515,15 @@
         "update"
       ]
     },
+    "crm_activities.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "crm_address_suppression_tombstones.crm_address_suppression_immutable": {
       "function": "crm_address_suppression_immutable()",
       "tgtype": 19,
@@ -6401,6 +6563,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "crm_billing_requests.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -6537,6 +6708,15 @@
         "update"
       ]
     },
+    "crm_change_requests.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "crm_commercial_preparations.crm_privacy_write_admission": {
       "function": "crm_privacy_guard_write()",
       "tgtype": 31,
@@ -6550,6 +6730,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "crm_commercial_preparations.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -6581,6 +6770,15 @@
         "update"
       ]
     },
+    "crm_commercial_profile_versions.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "crm_commercial_values.crm_privacy_write_admission": {
       "function": "crm_privacy_guard_write()",
       "tgtype": 31,
@@ -6594,6 +6792,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "crm_commercial_values.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -6678,6 +6885,15 @@
         "update"
       ]
     },
+    "crm_customer_accounts.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "crm_cutover_runs.crm_privacy_write_admission": {
       "function": "crm_privacy_guard_write()",
       "tgtype": 31,
@@ -6741,6 +6957,15 @@
         "update"
       ]
     },
+    "crm_delivery_commitments.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "crm_delivery_history.crm_privacy_write_admission": {
       "function": "crm_privacy_guard_write()",
       "tgtype": 31,
@@ -6772,6 +6997,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "crm_delivery_observations.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -7549,6 +7783,15 @@
         "update"
       ]
     },
+    "crm_invoices.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "crm_issue_attempts.crm_privacy_write_admission": {
       "function": "crm_privacy_guard_write()",
       "tgtype": 31,
@@ -8103,6 +8346,15 @@
         "update"
       ]
     },
+    "crm_seller_profiles.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "crm_summary_entity_domain_versions.crm_summary_release_domain": {
       "function": "crm_summary_release_input_changed()",
       "tgtype": 29,
@@ -8205,6 +8457,15 @@
     "crm_summary_record_policies.crm_summary_scope_policy_lock_enrollment": {
       "function": "crm_summary_scope_policy_lock_record()",
       "tgtype": 31,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "crm_summary_scope_classes.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
       "class": "fires",
       "events": [
         "insert",
@@ -8430,6 +8691,14 @@
         "update"
       ]
     },
+    "department_edges.department_project_roster_revocation": {
+      "function": "revoke_native_department_project_roster()",
+      "tgtype": 25,
+      "class": "suspended:derived-effect",
+      "events": [
+        "update"
+      ]
+    },
     "department_owners.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -8549,6 +8818,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "email_archive_segments.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -8824,6 +9102,15 @@
         "insert"
       ]
     },
+    "entities.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "suspended:restoration-placeholder",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "entities.zzzz_workspace_creation_admission": {
       "function": "require_workspace_creation_admission()",
       "tgtype": 7,
@@ -8921,6 +9208,15 @@
         "update"
       ]
     },
+    "entity_instances.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "entity_link_types.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -8979,6 +9275,15 @@
       "class": "suspended:origin-stamp",
       "events": [
         "insert"
+      ]
+    },
+    "entity_links.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
       ]
     },
     "entity_links.zzzz_workspace_creation_admission": {
@@ -9111,6 +9416,15 @@
         "update"
       ]
     },
+    "episode_extraction_runs.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "episodes.canonical_scope_version": {
       "function": "advance_canonical_scope_version()",
       "tgtype": 27,
@@ -9191,6 +9505,15 @@
       "class": "suspended:origin-stamp",
       "events": [
         "insert"
+      ]
+    },
+    "episodes.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "suspended:restoration-placeholder",
+      "events": [
+        "insert",
+        "update"
       ]
     },
     "episodes.zzzz_workspace_creation_admission": {
@@ -9296,6 +9619,15 @@
         "update"
       ]
     },
+    "external_app_record_versions.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "external_approval_requests.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -9345,6 +9677,15 @@
       "tgtype": 27,
       "class": "fires",
       "events": [
+        "update"
+      ]
+    },
+    "external_source_observations.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
         "update"
       ]
     },
@@ -9714,6 +10055,15 @@
         "update"
       ]
     },
+    "file_cache.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "file_ingest_jobs.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -9789,6 +10139,15 @@
       "class": "suspended:origin-validator",
       "events": [
         "insert"
+      ]
+    },
+    "file_segments.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
       ]
     },
     "file_segments.zzzz_media_publication": {
@@ -9928,6 +10287,15 @@
       "tgtype": 19,
       "class": "fires",
       "events": [
+        "update"
+      ]
+    },
+    "goals.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
         "update"
       ]
     },
@@ -10071,6 +10439,15 @@
         "update"
       ]
     },
+    "kb_chunks.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "kb_maintenance_agents.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -10146,6 +10523,15 @@
       "tgtype": 19,
       "class": "fires",
       "events": [
+        "update"
+      ]
+    },
+    "knowledge_entries.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
         "update"
       ]
     },
@@ -10257,6 +10643,15 @@
       "class": "fires",
       "events": [
         "insert"
+      ]
+    },
+    "knowledge_entry_scope_revisions.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
       ]
     },
     "knowledge_repo_publication_heads.crm_recovery_capture": {
@@ -10476,6 +10871,15 @@
         "insert"
       ]
     },
+    "memories.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "memories.zzzz_workspace_creation_admission": {
       "function": "require_workspace_creation_admission()",
       "tgtype": 7,
@@ -10488,6 +10892,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "memories_shadow.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -10923,6 +11336,15 @@
         "update"
       ]
     },
+    "office_artifact_sources.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "office_artifact_versions.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -10994,6 +11416,15 @@
       "function": "queue_workspace_search_office()",
       "tgtype": 21,
       "class": "suspended:derived-effect",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "office_artifacts.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "suspended:restoration-placeholder",
       "events": [
         "insert",
         "update"
@@ -11460,6 +11891,15 @@
         "update"
       ]
     },
+    "pending_ingest_batches.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "pending_recording_confirmations.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -11490,6 +11930,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "private_transcript_observations.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -11631,6 +12080,15 @@
         "update"
       ]
     },
+    "project_shared_members.aa_department_project_roster": {
+      "function": "guard_native_department_project_roster()",
+      "tgtype": 23,
+      "class": "suspended:origin-stamp",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "project_shared_members.application_policy_epoch_changed": {
       "function": "application_policy_epoch_changed()",
       "tgtype": 29,
@@ -11658,6 +12116,15 @@
         "update"
       ]
     },
+    "project_shared_members.project_shared_members_department_seed_parked": {
+      "function": "guard_parked_department_project()",
+      "tgtype": 23,
+      "class": "suspended:origin-validator",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "project_shared_members.project_shared_members_owner_guard": {
       "function": "guard_project_shared_owner_edge()",
       "tgtype": 27,
@@ -11675,10 +12142,28 @@
         "update"
       ]
     },
+    "project_shared_owners.aa_department_project_owner": {
+      "function": "guard_native_department_project_roster()",
+      "tgtype": 23,
+      "class": "suspended:origin-stamp",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "project_shared_owners.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "project_shared_owners.project_shared_owners_department_seed_parked": {
+      "function": "guard_parked_department_project()",
+      "tgtype": 23,
+      "class": "suspended:origin-validator",
       "events": [
         "insert",
         "update"
@@ -11722,6 +12207,24 @@
       "function": "crm_summary_principal_revision_write()",
       "tgtype": 29,
       "class": "suspended:derived-effect",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "project_shared_scopes.native_department_project_scope_activation": {
+      "function": "guard_native_department_project_scope()",
+      "tgtype": 23,
+      "class": "suspended:origin-validator",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "project_shared_scopes.project_shared_scopes_department_seed_parked": {
+      "function": "guard_parked_department_project()",
+      "tgtype": 23,
+      "class": "suspended:origin-validator",
       "events": [
         "insert",
         "update"
@@ -11872,6 +12375,15 @@
         "update"
       ]
     },
+    "recordings.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "recordings.zzzz_media_publication": {
       "function": "guard_media_publication()",
       "tgtype": 7,
@@ -11884,6 +12396,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "research_activities.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -11941,6 +12462,15 @@
         "update"
       ]
     },
+    "research_feedback.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "research_feedback_attempts.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -11971,6 +12501,15 @@
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
       "class": "fires:recovery-capture",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "research_improvements.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -12076,6 +12615,15 @@
       "tgtype": 19,
       "class": "fires",
       "events": [
+        "update"
+      ]
+    },
+    "saved_views.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
         "update"
       ]
     },
@@ -12284,6 +12832,15 @@
         "update"
       ]
     },
+    "scope_derivations.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "scope_resource_states.conversation_record_review_withdrawal": {
       "function": "withdraw_conversation_record_rows()",
       "tgtype": 29,
@@ -12467,6 +13024,15 @@
         "insert"
       ]
     },
+    "session_context_scope_revisions.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "session_legacy_history.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -12594,6 +13160,15 @@
       "class": "suspended:derived-effect",
       "events": [
         "insert"
+      ]
+    },
+    "session_messages.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
       ]
     },
     "session_pins.crm_recovery_capture": {
@@ -12812,6 +13387,15 @@
       "tgtype": 19,
       "class": "suspended:restoration-placeholder",
       "events": [
+        "update"
+      ]
+    },
+    "sessions.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "suspended:restoration-placeholder",
+      "events": [
+        "insert",
         "update"
       ]
     },
@@ -13372,6 +13956,15 @@
         "insert"
       ]
     },
+    "tasks.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "tasks.zzzz_workspace_creation_admission": {
       "function": "require_workspace_creation_admission()",
       "tgtype": 7,
@@ -13503,6 +14096,15 @@
     },
     "transcript_segments.transcript_segments_context_scope_valid": {
       "function": "validate_context_scope_arrays()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "transcript_segments.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
       "tgtype": 23,
       "class": "fires",
       "events": [
@@ -13953,6 +14555,15 @@
         "update"
       ]
     },
+    "workflow_runs.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "workflow_schedule_edit_reviews.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -14012,6 +14623,15 @@
       "class": "suspended:origin-stamp",
       "events": [
         "insert"
+      ]
+    },
+    "workflows.capture_native_workflow_scope": {
+      "function": "capture_native_workflow_scope()",
+      "tgtype": 23,
+      "class": "suspended:origin-stamp",
+      "events": [
+        "insert",
+        "update"
       ]
     },
     "workflows.crm_recovery_capture": {
@@ -14082,6 +14702,15 @@
     },
     "workflows.workflows_context_binding_valid": {
       "function": "validate_operational_context_binding()",
+      "tgtype": 23,
+      "class": "suspended:restoration-placeholder",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "workflows.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
       "tgtype": 23,
       "class": "suspended:restoration-placeholder",
       "events": [
@@ -14662,6 +15291,15 @@
         "insert"
       ]
     },
+    "workspace_files.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "workspace_files.zzzz_workspace_creation_admission": {
       "function": "require_workspace_creation_admission()",
       "tgtype": 7,
@@ -15005,6 +15643,15 @@
         "update"
       ]
     },
+    "workspace_mcp_contexts.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "workspace_mcp_operations.crm_recovery_capture": {
       "function": "crm_capture_erasure_effect()",
       "tgtype": 29,
@@ -15080,6 +15727,15 @@
       "function": "sync_department_edges()",
       "tgtype": 29,
       "class": "suspended:derived-effect",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
+    "workspace_members.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
       "events": [
         "insert",
         "update"
@@ -15300,6 +15956,15 @@
         "update"
       ]
     },
+    "workspace_projects.workspace_project_department_after_cutover": {
+      "function": "require_department_project_after_cutover()",
+      "tgtype": 23,
+      "class": "suspended:origin-validator",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "workspace_projects.workspace_projects_entity_workspace_match": {
       "function": "validate_workspace_project_entity()",
       "tgtype": 23,
@@ -15473,6 +16138,15 @@
         "update"
       ]
     },
+    "workspace_skill_scope_revisions.zzz_department_project_floor": {
+      "function": "guard_native_department_project_floor()",
+      "tgtype": 23,
+      "class": "fires",
+      "events": [
+        "insert",
+        "update"
+      ]
+    },
     "workspace_skills.advance_authored_skill_receipt": {
       "function": "advance_authored_skill_receipt()",
       "tgtype": 17,
@@ -15601,6 +16275,14 @@
       "class": "suspended:derived-effect",
       "events": [
         "insert"
+      ]
+    },
+    "workspaces.require_native_department_project_capability": {
+      "function": "require_native_department_project_capability()",
+      "tgtype": 19,
+      "class": "suspended:origin-validator",
+      "events": [
+        "update"
       ]
     },
     "workspaces.set_teams_updated_at": {
@@ -15816,6 +16498,18 @@
   ],
   "validatorOrder": [
     {
+      "table": "analytics_events",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "application_access_grants",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
       "table": "application_native_configuration_operations",
       "reads": [
         "application_native_field_contracts"
@@ -15831,6 +16525,18 @@
       "table": "application_native_role_assignments",
       "reads": [
         "application_native_field_contracts"
+      ]
+    },
+    {
+      "table": "application_record_revisions",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "application_record_tombstones",
+      "reads": [
+        "workspace_projects"
       ]
     },
     {
@@ -15863,6 +16569,18 @@
         "assistants",
         "programmatic_capture_profiles",
         "workspace_groups",
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "brief_proposals",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "brief_receipts",
+      "reads": [
         "workspace_projects"
       ]
     },
@@ -15913,9 +16631,87 @@
       ]
     },
     {
+      "table": "conversation_envelopes",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_activities",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_billing_requests",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_change_requests",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_commercial_preparations",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_commercial_profile_versions",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_commercial_values",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_customer_accounts",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_delivery_commitments",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_delivery_observations",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_invoices",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "crm_seller_profiles",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
       "table": "crm_summary_record_policies",
       "reads": [
         "entities"
+      ]
+    },
+    {
+      "table": "crm_summary_scope_classes",
+      "reads": [
+        "workspace_projects"
       ]
     },
     {
@@ -15937,6 +16733,12 @@
       ]
     },
     {
+      "table": "email_archive_segments",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
       "table": "entity_instances",
       "reads": [
         "application_record_tombstones",
@@ -15952,6 +16754,24 @@
         "assistants",
         "project_shared_scopes",
         "workspace_compartments",
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "episode_extraction_runs",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "external_app_record_versions",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "external_source_observations",
+      "reads": [
         "workspace_projects"
       ]
     },
@@ -16102,11 +16922,23 @@
       ]
     },
     {
+      "table": "knowledge_entry_scope_revisions",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
       "table": "memories",
       "reads": [
         "assistants",
         "project_shared_scopes",
         "workspace_compartments",
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "memories_shadow",
+      "reads": [
         "workspace_projects"
       ]
     },
@@ -16139,6 +16971,7 @@
         "office_artifacts",
         "saved_views",
         "sessions",
+        "workspace_projects",
         "workspaces"
       ]
     },
@@ -16187,6 +17020,12 @@
       ]
     },
     {
+      "table": "private_transcript_observations",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
       "table": "recordings",
       "reads": [
         "assistants",
@@ -16196,9 +17035,27 @@
       ]
     },
     {
+      "table": "research_activities",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
       "table": "research_artifact_links",
       "reads": [
         "workspace_files"
+      ]
+    },
+    {
+      "table": "research_feedback",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "research_improvements",
+      "reads": [
+        "workspace_projects"
       ]
     },
     {
@@ -16219,9 +17076,27 @@
       ]
     },
     {
+      "table": "scope_derivations",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
       "table": "scope_resource_states",
       "reads": [
         "entities"
+      ]
+    },
+    {
+      "table": "session_context_scope_revisions",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "session_messages",
+      "reads": [
+        "workspace_projects"
       ]
     },
     {
@@ -16282,9 +17157,27 @@
       ]
     },
     {
+      "table": "workspace_mcp_contexts",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
+      "table": "workspace_members",
+      "reads": [
+        "workspace_projects"
+      ]
+    },
+    {
       "table": "workspace_projects",
       "reads": [
         "entities"
+      ]
+    },
+    {
+      "table": "workspace_skill_scope_revisions",
+      "reads": [
+        "workspace_projects"
       ]
     }
   ]

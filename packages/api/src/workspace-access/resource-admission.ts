@@ -234,7 +234,14 @@ async function admitDepartmentWrite(
   }
   const home = await readDepartmentWriteHome(client, workspaceId, userId, grant?.assistantId ?? null)
   await client.query("SELECT set_config('app.explicit_general',$1,true)", [input.destination?.kind === 'general' ? 'true' : 'false'])
-  const admitted = resolveDepartmentResourceAdmission(policy, { snapshot, principal, home }, grant, input, new Date())
+  const projectDepartment = destinationProject ? (await client.query<{ department_id: string | null }>(
+    'SELECT department_id FROM workspace_projects WHERE workspace_id=$1 AND id=$2 AND status=\'active\'',
+    [workspaceId, destinationProject],
+  )).rows[0]?.department_id : null
+  if (projectDepartment && grant?.contextDepartment && grant.contextDepartment !== projectDepartment) {
+    throw new WorkspaceAccessError('context_not_available', 404)
+  }
+  const admitted = resolveDepartmentResourceAdmission(policy, { snapshot, principal, home }, grant, input, new Date(), projectDepartment)
   if (input.writerKind) {
     await client.query("SELECT set_config('app.creation_admission',$1,true)", [JSON.stringify({
       protocol: 1, kind: input.writerKind, workspaceId, actor: userId,
@@ -258,10 +265,10 @@ export async function readDepartmentWriteHome(
 export function resolveDepartmentResourceAdmission(
   policy: AdmissionPolicy,
   { snapshot, principal, home }: { snapshot: AccessSnapshot; principal: Principal; home: string | null },
-  grant: DepartmentReadGrant | undefined, input: AdmissionInput, now: Date,
+  grant: DepartmentReadGrant | undefined, input: AdmissionInput, now: Date, projectDepartment?: string | null,
 ): ResourceAdmission {
   const workspaceId = snapshot.workspaceId
-  const destination = input.destination?.kind === 'department' ? input.destination.departmentId : null
+  const destination = input.destination?.kind === 'department' ? input.destination.departmentId : projectDepartment ?? null
   const department = (key: string) => key.startsWith(TEAM) ? key.slice(TEAM.length) : null
   const project = (key: string) => key.startsWith(PROJECT) ? key.slice(PROJECT.length) : null
   const parent = input.inherited

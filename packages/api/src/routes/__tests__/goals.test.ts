@@ -1,3 +1,6 @@
+import { WorkspaceAccessError } from '../../workspace-access/policy.js'
+import { rejectNativeGoalProject } from '../../db/scalar-project-admission.js'
+vi.mock('../../db/scalar-project-admission.js', () => ({ rejectNativeGoalProject: vi.fn() }))
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import request from 'supertest'
 import { goalsRoutes, type GoalsRouteOptions } from '../goals.js'
@@ -385,6 +388,17 @@ describe('[COMP:api/goals-route] POST /api/goals/:id/outcome — inline edit', (
 describe('[COMP:workflow/context-scope] PUT /api/goals/:id/context — narrowing only', () => {
   const TEAM_ID = '11111111-1111-4111-8111-111111111111'
   const PROJECT_ID = '22222222-2222-4222-8222-222222222222'
+
+  it('refuses narrowing to a native Project without writing or masking the conflict', async () => {
+    mockGetGoalById.mockResolvedValue(DRAFT_GOAL as never)
+    const { app, contextStore } = makeApp({ userId: 'u1', role: 'member' })
+    contextStore.getProjectSystem.mockResolvedValue({ id: PROJECT_ID, status: 'active' })
+    vi.mocked(rejectNativeGoalProject).mockRejectedValueOnce(new WorkspaceAccessError('native_project_goal_unsupported', 409))
+    const res = await request(app).put('/api/goals/g1/context').send({ contextGroupId: null, contextProjectId: PROJECT_ID })
+    expect(res.status).toBe(409)
+    expect(res.body.error).toBe('native_project_goal_unsupported')
+    expect(mockNarrowGoalContextSystem).not.toHaveBeenCalled()
+  })
 
   it('binds previously unset Team and Project axes after validating current authority', async () => {
     mockGetGoalById.mockResolvedValue(DRAFT_GOAL as never)

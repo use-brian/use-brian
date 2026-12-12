@@ -13,12 +13,12 @@ const projectId = '22222222-2222-4222-8222-222222222222'
 const groupId = '33333333-3333-4333-8333-333333333333'
 const input = { workspaceId, assistantId: 'assistant', userId: 'participant', channelType: 'web', channelId: 'fresh', appOrigin: 'chat', contextGroupId: null, contextProjectId: projectId }
 const compartments = [`project:${projectId}`]
-function database() {
+function database(departmentId: string | null = null) {
   const query = vi.fn(async (sql: string, _values?: unknown[]) => {
     if (sql.includes('SELECT workspace_id FROM assistants')) return { rows: [{ workspace_id: workspaceId }] }
     if (sql.includes('FROM workspace_members')) return { rows: [{ user_id: input.userId }] }
     if (sql.includes('FROM assistants')) return { rows: [{ id: input.assistantId, workspaceId, clearance: 'internal', defaultWorkspaceGroupId: groupId, defaultProjectId: null }] }
-    if (sql.includes('FROM project_shared_scopes')) return { rows: [{ exists: 1 }] }
+    if (sql.includes('FROM project_shared_scopes')) return { rows: [{ department_id: departmentId }] }
     return { rows: [] }
   })
   return { query }
@@ -42,6 +42,18 @@ describe('shared chat creation provenance in ready v2', () => {
     expect(db.query.mock.calls.find(([sql]) => sql.includes('session_creation_admission'))![0]).toContain('$1,true)')
     expect(resolveTurnScopeSystem).toHaveBeenCalledWith(expect.objectContaining({ userId: input.userId, assistant: expect.objectContaining({ id: input.assistantId }), session: { contextGroupId: null, contextProjectId: projectId } }), expect.anything())
     expect(admitWorkspaceResource).toHaveBeenCalledWith(db, workspaceId, input.userId, expect.objectContaining({ destination: { kind: 'project', projectId } }))
+  })
+  it('only receipts a native Project room with its complete audience', async () => {
+    const db = database(groupId)
+    const labels = [`team:${groupId}`, ...compartments]
+    vi.mocked(resolveTurnScopeSystem).mockResolvedValue({ access: { clearance: 'internal', mutationCompartments: labels },
+      activeProject: { id: projectId, departmentId: groupId }, effectiveProjectIds: [projectId] } as never)
+    await expect(admitSessionCreate(db as unknown as PoolClient, input, true)).rejects.toMatchObject({ code: 'context_not_available' })
+    expect(receipt(db)).toBeUndefined()
+    vi.mocked(admitWorkspaceResource).mockResolvedValue({ policyRevision: '9', origin: 'explicit', departmentId: groupId,
+      envelope: { visibility: 'workspace', sensitivity: 'internal', compartments: labels, projectIds: [projectId] } })
+    await admitSessionCreate(db as unknown as PoolClient, input, true)
+    expect(receipt(db)).toMatchObject({ groupId, projectId, compartments: labels })
   })
   it.each(['outside_grant', 'assistant_not_participant'] as const)('does not mint a receipt when Project authority fails: %s', async reason => {
     const db = database()

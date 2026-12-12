@@ -28,7 +28,8 @@
  * [COMP:api/page-actions-route]
  */
 
-import { Router } from 'express'
+import { Router, type ErrorRequestHandler } from 'express'
+import { WorkspaceAccessError } from '../workspace-access/policy.js'
 import { z } from 'zod'
 import {
   CreatePageActionSchema,
@@ -298,5 +299,11 @@ export function pageActionsRoutes(opts: PageActionsRouteOptions): Router {
     res.json({ kind: 'goal', goalId: goal.id, outcome: goal.outcome })
   })
 
+  const scalarGoalRefusal: ErrorRequestHandler = (error, _req, res, next) => {
+    if (error instanceof WorkspaceAccessError && ['native_project_goal_unsupported', 'context_not_available'].includes(error.code)) {
+      res.status(error.status).json({ error: error.code })
+    } else next(error)
+  }
+  router.use(scalarGoalRefusal)
   return router
 }

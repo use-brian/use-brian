@@ -1,3 +1,4 @@
+import { rejectNativeGoalProject } from '../db/scalar-project-admission.js'
 /**
  * Execution qualification and automatic entry.
  *
@@ -48,7 +49,7 @@ import {
   type ExecutionState,
 } from '../db/task-execution-store.js'
 
-export type QualifyTask = Pick<TaskRecord, 'id' | 'workspaceId' | 'title' | 'attributes' | 'executorAssistantId' | 'parentId' | 'home'>
+export type QualifyTask = Pick<TaskRecord, 'id' | 'workspaceId' | 'title' | 'attributes' | 'executorAssistantId' | 'parentId' | 'home' | 'projectIds'>
 
 export type GroundedSources = {
   /** Every source actually read, with the version read. */
@@ -135,6 +136,12 @@ const qualificationPhase = (plan: ExecutionPlan, provenance: ExecutionProvenance
     ? plan.readiness.reasons.every(r => r.kind === 'missing_input') ? 'waiting' : 'blocked'
     : PHASE_FOR[plan.readiness.state]
 
+async function checkTaskGoalProject(task: QualifyTask, actorUserId: string) {
+  // A ready Goal may inherit its Project from canonical task scope, not home.
+  await rejectNativeGoalProject(actorUserId, task.workspaceId,
+    [...(task.projectIds ?? []), ...(task.home?.kind === 'project' ? [task.home.id] : [])], task.executorAssistantId ?? undefined)
+}
+
 /**
  * Enter an actually assigned task. Ready work is armed once through the
  * canonical Goal path; anything else is recorded with its plan and the
@@ -149,6 +156,7 @@ export async function enterAssignedExecution(task: QualifyTask, provenance: Exec
   }
   const existing = await findActiveNativeExecutionSystem({ taskId: task.id }, provenance.kind === 'routine_assignment')
   if (existing) return { kind: 'duplicate', state: existing }
+  await checkTaskGoalProject(task, provenance.actorUserId)
 
   if (provenance.kind === 'routine_assignment') {
     const budget = await deps.defaultBudget(task.workspaceId)
@@ -220,6 +228,7 @@ export async function resumeAssignedExecution(stateId: string, task: QualifyTask
     await setExecutionPhaseSystem(state.id, 'blocked', { blocker: { reason: 'authority_unproven' }, expectedControlRevision: state.controlRevision })
     return { kind: 'not_entered', reason: 'authority_unproven' }
   }
+  await checkTaskGoalProject(task, provenance.actorUserId)
   const q = provenance.kind === 'routine_assignment'
     ? await deps.withRoutineQualification?.(state, () => qualifyTaskExecution(task, provenance.actorUserId, deps))
     : await qualifyTaskExecution(task, provenance.actorUserId, deps)

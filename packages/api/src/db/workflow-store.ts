@@ -683,9 +683,9 @@ async function createScheduledRun(params: Parameters<WorkflowRunStore['createRun
       const result = await client.query<RunRow>(`INSERT INTO workflow_runs(workflow_id,workspace_id,triggered_by,trigger_kind,input,
         context_group_id,context_project_id,context_compartments,context_project_ids)
         SELECT w.id,w.workspace_id,$3,'schedule',$4::jsonb,w.context_group_id,w.context_project_id,
-          CASE WHEN g.compartment_key IS NULL THEN ARRAY[]::text[] ELSE ARRAY[g.compartment_key] END,
+          ARRAY[]::text[],
           CASE WHEN w.context_project_id IS NULL THEN ARRAY[]::uuid[] ELSE ARRAY[w.context_project_id] END
-        FROM workflows w LEFT JOIN workspace_groups g ON g.id=w.context_group_id WHERE w.id=$1 AND w.workspace_id=$2
+        FROM workflows w WHERE w.id=$1 AND w.workspace_id=$2
         RETURNING ${RUN_SELECT}`, [params.workflowId,params.workspaceId,params.triggeredBy,JSON.stringify(params.input ?? {})])
       if (!result.rows[0]) throw new WorkspaceAccessError('workflow_schedule_authority_unavailable', 409)
       run = rowToRun(result.rows[0])
@@ -841,9 +841,9 @@ async function createPrimitiveEventRun(params: Parameters<WorkflowRunStore['crea
     const result = await client.query<RunRow>(`INSERT INTO workflow_runs(workflow_id,workspace_id,triggered_by,trigger_kind,input,
       context_group_id,context_project_id,context_compartments,context_project_ids,task_event_valid_until,primitive_event_metadata_verified,trigger_page_id)
       SELECT w.id,w.workspace_id,$3,$4,$5::jsonb,w.context_group_id,w.context_project_id,
-        CASE WHEN g.compartment_key IS NULL THEN ARRAY[]::text[] ELSE ARRAY[g.compartment_key] END,
+        ARRAY[]::text[],
         CASE WHEN w.context_project_id IS NULL THEN ARRAY[]::uuid[] ELSE ARRAY[w.context_project_id] END,$6,true,$7::uuid
-      FROM workflows w LEFT JOIN workspace_groups g ON g.id=w.context_group_id WHERE w.id=$1 AND w.workspace_id=$2
+      FROM workflows w WHERE w.id=$1 AND w.workspace_id=$2
       RETURNING ${RUN_SELECT}`, [params.workflowId,params.workspaceId,params.triggeredBy,params.triggerKind,JSON.stringify(params.input),boundary,extractTriggerPageId(params.input)])
     return rowToRun(result.rows[0])
   })
@@ -896,12 +896,10 @@ export function createDbWorkflowRunStore(): WorkflowRunStore {
          )
          SELECT $1, $2, $3, $4, $5, $6,
                 w.context_group_id, w.context_project_id,
-                CASE WHEN g.compartment_key IS NULL THEN ARRAY[]::text[]
-                     ELSE ARRAY[g.compartment_key]::text[] END,
+                ARRAY[]::text[],
                 CASE WHEN w.context_project_id IS NULL THEN ARRAY[]::uuid[]
                      ELSE ARRAY[w.context_project_id]::uuid[] END, $7::jsonb
            FROM workflows w
-           LEFT JOIN workspace_groups g ON g.id = w.context_group_id
           WHERE w.id = $1 AND w.workspace_id = $2
          RETURNING ${RUN_SELECT}`,
         [
@@ -941,12 +939,10 @@ export function createDbWorkflowRunStore(): WorkflowRunStore {
          )
          SELECT $1, $2, $3, $4, $5, $6, $7, $8,
                 w.context_group_id, w.context_project_id,
-                CASE WHEN g.compartment_key IS NULL THEN ARRAY[]::text[]
-                     ELSE ARRAY[g.compartment_key]::text[] END,
+                ARRAY[]::text[],
                 CASE WHEN w.context_project_id IS NULL THEN ARRAY[]::uuid[]
                      ELSE ARRAY[w.context_project_id]::uuid[] END
            FROM workflows w
-           LEFT JOIN workspace_groups g ON g.id = w.context_group_id
           WHERE w.id = $1 AND w.workspace_id = $2
          ON CONFLICT (workflow_id, webhook_idempotency_key)
            WHERE webhook_idempotency_key IS NOT NULL

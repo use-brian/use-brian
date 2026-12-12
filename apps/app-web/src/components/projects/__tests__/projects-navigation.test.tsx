@@ -16,7 +16,7 @@ let host:HTMLDivElement,root:Root;
 beforeEach(()=>{
  (globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
  resetSurfaceCache();vi.clearAllMocks();ports.path='/w/ws/projects/one';
- ports.list.mockResolvedValue([{id:'one',name:'Atlas',status:'active'},{id:'two',name:'Beacon',status:'archived'}]);
+ ports.list.mockResolvedValue([{id:'one',name:'Atlas',status:'active',departmentId:'sales',departmentName:'Sales'},{id:'two',name:'Beacon',status:'archived'}]);
  host=document.createElement('div');document.body.append(host);root=createRoot(host);
 });
 afterEach(()=>{act(()=>root.unmount());host.remove();});
@@ -26,7 +26,8 @@ describe('[COMP:app-web/projects-navigation] project chrome',()=>{
   expect(ports.list).toHaveBeenCalledTimes(1);
   expect(host.querySelectorAll('[aria-current="page"]')).toHaveLength(1);
   expect(host.querySelector('[aria-current="page"]')?.getAttribute('href')).toBe('/w/ws/projects/one');
-  expect(host.querySelector('header')?.textContent).toContain('Atlas');
+  expect(host.querySelector('[aria-current="page"]')?.textContent).toBe('Atlas · Sales');
+  expect(host.querySelector('header')?.textContent).toContain('Atlas · Sales');
   expect(host.textContent).toContain('Archived');expect(host.textContent).toContain('Beacon');
  });
  it('shows All projects as the route selection at the browser root',async()=>{
