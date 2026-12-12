@@ -820,6 +820,10 @@ export function projectDetailCacheKey(workspaceId: string, projectId: string): s
   return `project:${workspaceId}${viewerSuffix()}:${projectId}`;
 }
 
+export function departmentProjectRosterCacheKey(workspaceId: string, projectId: string): string {
+  return `${projectDetailCacheKey(workspaceId, projectId)}:department-roster`;
+}
+
 /** Whether shared Project spaces are on for the workspace (project-shared-spaces.md). */
 export function projectSharedCapabilityCacheKey(workspaceId: string): string {
   return `project:${workspaceId}${viewerSuffix()}:shared-capability`;

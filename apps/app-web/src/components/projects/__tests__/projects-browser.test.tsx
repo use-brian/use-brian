@@ -51,6 +51,22 @@ describe("[COMP:app-web/projects-browser] workspace projects", () => {
     await act(async () => button(en.contextScope.restoreProject).click());
     expect(mocks.update).toHaveBeenCalledWith("workspace-1", "p2", { status: "active" });
   });
+  it("disambiguates same-name Projects, searches by department, and keeps the original links", async () => {
+    mocks.list.mockResolvedValue([
+      project("legacy", "Atlas"),
+      { ...project("sales-atlas", "Atlas"), departmentId: "sales", departmentName: "Sales" },
+      { ...project("finance-atlas", "Atlas"), departmentId: "finance", departmentName: "Finance" },
+    ]);
+    await render();
+    const heading = (id: string) => host.querySelector(`a[href="/w/workspace-1/projects/${id}"] h2`)?.textContent;
+    expect(heading("legacy")).toBe("Atlas");
+    expect(heading("sales-atlas")).toBe("Atlas · Sales");
+    expect(heading("finance-atlas")).toBe("Atlas · Finance");
+    await fill(en.contextScope.searchProjects, "finance");
+    expect(heading("finance-atlas")).toBe("Atlas · Finance");
+    expect(heading("sales-atlas")).toBeUndefined();
+    expect(heading("legacy")).toBeUndefined();
+  });
   it("creates a project and confirms archival through the existing API", async () => {
     await render(); await fill(en.contextScope.projectNameLabel, "  Launch  ");
     await act(async () => host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })));

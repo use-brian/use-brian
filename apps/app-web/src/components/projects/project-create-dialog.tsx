@@ -18,17 +18,21 @@ import { createContextProject, type ContextProject } from "@/lib/api/context-sco
 export type ProjectPersonOption = { userId: string; name: string };
 export type ProjectAssistantOption = { id: string; name: string; kind?: string | null };
 
-export function ProjectCreateDialog({ workspaceId, meId, people, assistants, onCreated, onCancel }: {
+export function ProjectCreateDialog({ workspaceId, meId, people, assistants, departments = [], departmentRequired = false, onCreated, onCancel }: {
   workspaceId: string;
   meId: string;
   people: ProjectPersonOption[];
   assistants: ProjectAssistantOption[];
+  departments?: {id: string; name: string}[];
+  departmentRequired?: boolean;
   onCreated: (project: ContextProject) => void;
   onCancel: () => void;
 }) {
-  const t = useT().contextScope.sharedProjects;
+  const scopeCopy = useT().contextScope;
+  const t = scopeCopy.sharedProjects;
   const primary = assistants.find(row => row.kind === "primary") ?? null;
   const [name, setName] = useState("");
+  const [departmentId, setDepartmentId] = useState("");
   const [userIds, setUserIds] = useState<string[]>([]);
   // D21: the one primary Brian is visibly preselected and deselectable.
   const [assistantIds, setAssistantIds] = useState<string[]>(primary ? [primary.id] : []);
@@ -37,11 +41,11 @@ export function ProjectCreateDialog({ workspaceId, meId, people, assistants, onC
   const toggle = (list: string[], id: string, on: boolean) => on ? [...new Set([...list, id])] : list.filter(value => value !== id);
 
   async function submit() {
-    if (!name.trim() || busy) return;
+    if (!name.trim() || busy || (departmentRequired && !departmentId)) return;
     setBusy(true);
     setError(null);
     try {
-      onCreated(await createContextProject(workspaceId, { name: name.trim(), participants: { userIds, assistantIds } }));
+      onCreated(await createContextProject(workspaceId, { name: name.trim(), ...(departmentId ? {departmentId} : {}), participants: { userIds, assistantIds } }));
     } catch (cause) {
       const code = cause instanceof Error ? cause.message : "";
       setError(code === "project_assistant_unavailable" ? t.assistantUnavailable : t.updateFailed);
@@ -53,6 +57,16 @@ export function ProjectCreateDialog({ workspaceId, meId, people, assistants, onC
     <h2 className="text-sm font-medium">{t.createTitle}</h2>
     <input aria-label={t.createTitle} value={name} onChange={event => setName(event.target.value)} maxLength={200} disabled={busy}
       className="h-11 md:h-9 w-full rounded-lg border border-border bg-background px-3 text-[16px] outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm" />
+    {(departments.length > 0 || departmentRequired) && <label className="grid gap-1 text-sm">
+      {scopeCopy.team}
+      <select className="h-11 rounded-lg border border-border bg-background px-3" value={departmentId} disabled={busy}
+        required={departmentRequired} onChange={event => {
+          setDepartmentId(event.target.value); setUserIds([]); setAssistantIds(event.target.value ? [] : primary ? [primary.id] : []);
+        }}>
+        <option value="">—</option>
+        {departments.map(department => <option key={department.id} value={department.id}>{department.name}</option>)}
+      </select>
+    </label>}
     <div className="grid gap-4 sm:grid-cols-2">
       <fieldset className="space-y-2">
         <legend className="text-xs font-medium text-muted-foreground">{t.people}</legend>
@@ -74,7 +88,7 @@ export function ProjectCreateDialog({ workspaceId, meId, people, assistants, onC
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
     <div className="flex flex-wrap justify-end gap-2">
       <Button type="button" variant="ghost" className="max-sm:min-h-11" onClick={onCancel} disabled={busy}>{t.cancel}</Button>
-      <Button type="submit" className="max-sm:min-h-11" disabled={busy || !name.trim()}><Plus aria-hidden className="size-4" />{t.create}</Button>
+      <Button type="submit" className="max-sm:min-h-11" disabled={busy || !name.trim() || (departmentRequired && !departmentId)}><Plus aria-hidden className="size-4" />{t.create}</Button>
     </div>
   </form>;
 }

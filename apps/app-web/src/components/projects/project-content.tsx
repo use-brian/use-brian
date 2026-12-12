@@ -60,7 +60,7 @@ export function ProjectContent({ project }: {
   return <>
     {/* The governed Brief of a shared Project (project-briefs.md); a legacy Project has none. */}
     {shared ? <BriefEntry workspaceId={project.workspaceId} ownerKind="project" ownerId={project.id} /> : null}
-    <section className="rounded-2xl border border-border bg-linear-to-br from-muted/80 to-card px-4 py-4 md:px-5 md:py-5">
+    {!project.browseOnly && <section className="rounded-2xl border border-border bg-linear-to-br from-muted/80 to-card px-4 py-4 md:px-5 md:py-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <span aria-hidden className="grid size-10 shrink-0 place-items-center rounded-lg bg-background shadow-sm">
@@ -89,7 +89,7 @@ export function ProjectContent({ project }: {
           {prompt}<ArrowUpRight aria-hidden className="size-3.5 text-muted-foreground" />
         </Button>)}
       </div> : null}
-    </section>
+    </section>}
     <section aria-label={t.projectDetailOverview} className="min-w-0">
       <h2 className="text-lg font-semibold tracking-tight">{t.projectDetailOverview}</h2>
       <div className="my-3 flex flex-wrap items-center justify-between gap-2 max-md:[&_button]:min-h-11">

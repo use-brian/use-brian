@@ -11,24 +11,27 @@ import { useT } from "@/lib/i18n/client";
 import { useWorkspaceContext } from "@/lib/workspace-context";
 import { markSurfaceCacheStale, useCachedResource } from "@/lib/surface-cache";
 import { projectSharedCapabilityCacheKey, surfaceDataKey, useIntentPrefetch } from "@/lib/surface-prefetch";
-import { archiveContextProject, createContextProject, getProjectSharedCapability, listContextProjects, setProjectSharedCapability, updateContextProject, type ContextProject } from "@/lib/api/context-scopes";
+import { archiveContextProject, createContextProject, getProjectSharedCapability, listContextProjects, listContextTeams, setProjectSharedCapability, updateContextProject, type ContextProject } from "@/lib/api/context-scopes";
 import { authFetch } from "@/lib/auth-fetch";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 import { listAssistants } from "@/lib/api/studio";
 import { ProjectCreateDialog, type ProjectAssistantOption, type ProjectPersonOption } from "./project-create-dialog";
+import { projectDisplayName } from "./project-display";
 
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 
 /** The workspace roster and assistants a creator can select (People / Assistants, D20). */
-async function loadParticipantOptions(workspaceId: string): Promise<{ people: ProjectPersonOption[]; assistants: ProjectAssistantOption[] }> {
-  const [workspace, assistants] = await Promise.all([
+async function loadParticipantOptions(workspaceId: string): Promise<{ people: ProjectPersonOption[]; assistants: ProjectAssistantOption[]; departments: { id: string; name: string }[] }> {
+  const [workspace, assistants, departments] = await Promise.all([
     authFetch(`${API_URL}/api/workspaces/${workspaceId}`).then(response => response.ok ? response.json() : {}),
     listAssistants(workspaceId),
+    Promise.resolve().then(() => listContextTeams(workspaceId)).catch(() => []),
   ]);
   const members = (workspace as { members?: Array<{ userId: string; userName?: string | null; email?: string | null }> }).members ?? [];
   return {
     people: members.map(member => ({ userId: member.userId, name: member.userName ?? member.email ?? member.userId })),
     assistants: assistants.map(assistant => ({ id: assistant.id, name: assistant.name, kind: assistant.kind ?? null })),
+    departments: departments.filter(department => department.status === 'active'),
   };
 }
 
@@ -43,7 +46,7 @@ function WorkspaceProjects({ workspaceId, canManage, meId }: { workspaceId: stri
   const shared = t.sharedProjects;
   const capability = useCachedResource(projectSharedCapabilityCacheKey(workspaceId), () => getProjectSharedCapability(workspaceId));
   const sharedEnabled = capability.data?.enabled === true;
-  const [creating, setCreating] = useState<{ people: ProjectPersonOption[]; assistants: ProjectAssistantOption[] } | null>(null);
+  const [creating, setCreating] = useState<Awaited<ReturnType<typeof loadParticipantOptions>> | null>(null);
   const cacheKey = surfaceDataKey("projects", workspaceId)!;
   const { data, loading, error: loadError, refresh } = useCachedResource(cacheKey, () => listContextProjects(workspaceId, true));
   const prefetch = useIntentPrefetch();
@@ -53,8 +56,8 @@ function WorkspaceProjects({ workspaceId, canManage, meId }: { workspaceId: stri
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const projects = (data ?? []).filter(project =>
-    (project.status === "archived") === archived &&
-    `${project.name} ${project.description ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
+    (project.status === "archived" && !project.browseOnly) === archived &&
+    `${projectDisplayName(project)} ${project.description ?? ""}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
   );
 
   async function mutate(operation: () => Promise<unknown>) {
@@ -105,6 +108,7 @@ function WorkspaceProjects({ workspaceId, canManage, meId }: { workspaceId: stri
     </section> : null}
     {canManage && !archived && sharedEnabled ? creating
       ? <ProjectCreateDialog workspaceId={workspaceId} meId={meId} people={creating.people} assistants={creating.assistants}
+          departments={creating.departments} departmentRequired={capability.data?.departmentRequired === true}
           onCancel={() => setCreating(null)}
           onCreated={() => { setCreating(null); void mutate(async () => undefined); }} />
       : <Button className="self-start max-sm:min-h-11" disabled={busy}
@@ -124,9 +128,9 @@ function WorkspaceProjects({ workspaceId, canManage, meId }: { workspaceId: stri
       : projects.length ? <ul className="grid gap-3 sm:grid-cols-2">{projects.map(project => <li key={project.id} className="flex min-w-0 flex-col rounded-xl border border-border bg-card">
         <Link href={`/w/${workspaceId}/projects/${project.id}`} {...prefetch(`/w/${workspaceId}/projects/${project.id}`)} className="flex min-h-24 flex-1 gap-3 rounded-xl p-4 outline-none hover:bg-muted/40 focus-visible:ring-2 focus-visible:ring-ring">
           <span aria-hidden className="grid size-10 shrink-0 place-items-center rounded-lg bg-muted text-xl">{project.icon || <FolderKanban className="size-5 text-muted-foreground" />}</span>
-          <div className="min-w-0"><h2 className="break-words font-medium">{project.name}{project.shared ? <span className="ml-2 rounded-full bg-muted px-2 py-0.5 align-middle text-xs font-normal text-muted-foreground">{shared.badge}</span> : null}</h2><p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{project.description || t.projectOpenOverview}</p></div>
+          <div className="min-w-0"><h2 className="break-words font-medium">{projectDisplayName(project)}{project.shared ? <span className="ml-2 rounded-full bg-muted px-2 py-0.5 align-middle text-xs font-normal text-muted-foreground">{shared.badge}</span> : null}</h2><p className="mt-1 line-clamp-2 text-sm text-muted-foreground">{project.description || t.projectOpenOverview}</p></div>
         </Link>
-        {(project.shared ? project.shared.myRole === "owner" : canManage) ? <div className="flex justify-end border-t border-border/60 px-2 py-1"><Button variant="ghost" className="max-sm:min-h-11" disabled={busy} onClick={() => archived ? void mutate(() => updateContextProject(workspaceId, project.id, { status: "active" })) : void archive(project)}>
+        {(!project.browseOnly && (project.shared ? project.shared.myRole === "owner" : canManage)) ? <div className="flex justify-end border-t border-border/60 px-2 py-1"><Button variant="ghost" className="max-sm:min-h-11" disabled={busy} onClick={() => archived ? void mutate(() => updateContextProject(workspaceId, project.id, { status: "active" })) : void archive(project)}>
           <Archive aria-hidden className="size-4" />{archived ? t.restoreProject : t.archiveProject}
         </Button></div> : null}
       </li>)}</ul>
