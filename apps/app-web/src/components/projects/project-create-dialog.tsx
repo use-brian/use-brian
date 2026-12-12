@@ -45,7 +45,7 @@ export function ProjectCreateDialog({ workspaceId, meId, people, assistants, dep
     setBusy(true);
     setError(null);
     try {
-      onCreated(await createContextProject(workspaceId, { name: name.trim(), ...(departmentId ? {departmentId} : {}), participants: { userIds, assistantIds } }));
+      onCreated(await createContextProject(workspaceId, { name: name.trim(), ...(departmentRequired && departmentId ? {departmentId} : {}), participants: { userIds, assistantIds } }));
     } catch (cause) {
       const code = cause instanceof Error ? cause.message : "";
       setError(code === "project_assistant_unavailable" ? t.assistantUnavailable : t.updateFailed);
@@ -57,7 +57,7 @@ export function ProjectCreateDialog({ workspaceId, meId, people, assistants, dep
     <h2 className="text-sm font-medium">{t.createTitle}</h2>
     <input aria-label={t.createTitle} value={name} onChange={event => setName(event.target.value)} maxLength={200} disabled={busy}
       className="h-11 md:h-9 w-full rounded-lg border border-border bg-background px-3 text-[16px] outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm" />
-    {(departments.length > 0 || departmentRequired) && <label className="grid gap-1 text-sm">
+    {departmentRequired && <label className="grid gap-1 text-sm">
       {scopeCopy.team}
       <select className="h-11 rounded-lg border border-border bg-background px-3" value={departmentId} disabled={busy}
         required={departmentRequired} onChange={event => {
