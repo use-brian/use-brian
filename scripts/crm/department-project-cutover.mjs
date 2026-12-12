@@ -3,6 +3,7 @@ import { randomUUID as id } from 'node:crypto'
 import pg from 'pg'
 import { register } from 'tsx/esm/api'
 import { seedPrivateHistory, filePrivateMessage, verifyPrivateHistory } from './department-project-private-history.mjs'
+import { verifyQuarantineGovernance } from './department-project-quarantine-governance.mjs'
 import { createLocalFixture } from './local-fixture.mjs'
 
 const [flag, pgBin] = process.argv.slice(2)
@@ -118,6 +119,23 @@ try {
   await connected(fixture.adminUrl, async db => {
     await db.query("UPDATE workspace_access_policies SET setup_state='ready',access_mode='simple',default_department_id=$2 WHERE workspace_id=$1", [w,sales])
   })
+  const nativeTask = id()
+  const privateSale = await connected(fixture.adminUrl, async db => {
+    await db.query("UPDATE workspace_members SET role='admin' WHERE workspace_id=$1 AND user_id=$2", [w,bystander])
+    await db.query("SELECT set_config('app.current_user_id',$1,false)", [bystander])
+    const { id: privateSale } = (await db.query("SELECT create_native_department_project($1,$2,'Sensitive',NULL,NULL,'{}','{}') AS id", [w,sales])).rows[0]
+    await db.query("INSERT INTO tasks(id,workspace_id,title,sensitivity,project_ids,compartments) VALUES($1,$2,'Sales-only task','internal',$3,$4)",
+      [nativeTask,w,[privateSale],[`project:${privateSale}`,salesLabel]])
+    return privateSale
+  })
+  assert.deepEqual(await visible(bystander),[privateSale])
+  assert.ok(!(await visible(owner)).includes(privateSale))
+  for (const [user, expected] of [[bystander,true],[owner,false],[seller,false],[accountant,false]]) {
+    await connected(fixture.appUrl, async db => {
+      await db.query("SELECT set_config('app.current_user_id',$1,false)", [user])
+      assert.equal((await db.query('SELECT id FROM tasks WHERE id=$1', [nativeTask])).rowCount, Number(expected))
+    })
+  }
   process.env.DATABASE_URL = fixture.adminUrl
   process.env.DATABASE_URL_APP = fixture.appUrl
   const { createWorkspaceChatSession } = await import('../../packages/api/src/db/sessions.ts')
@@ -156,24 +174,12 @@ try {
       assert.equal((await db.query('SELECT id FROM workflow_runs WHERE id=$1',[run])).rowCount,0)
       await assert.rejects(store.createRun({workflowId:workflow,workspaceId:w,triggeredBy:accountant,triggerKind:'manual'}), /workflow_run_department_unavailable/)
     })
+    await connected(fixture.adminUrl, db => db.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin)
+      VALUES($1,$2,'user',$3,'internal','store') ON CONFLICT DO NOTHING`, [w,sales,owner]))
+    await connected(fixture.appUrl, db => verifyQuarantineGovernance(db, {
+      workspace: w, project: privateSale, task: nativeTask, owner, lead: bystander,
+    }))
   } finally { await Promise.all([...new Set([getPool(),getAppPool()])].map(pool=>pool.end())) }
-  const nativeTask = id()
-  const privateSale = await connected(fixture.adminUrl, async db => {
-    await db.query("UPDATE workspace_members SET role='admin' WHERE workspace_id=$1 AND user_id=$2", [w,bystander])
-    await db.query("SELECT set_config('app.current_user_id',$1,false)", [bystander])
-    const { id: privateSale } = (await db.query("SELECT create_native_department_project($1,$2,'Sensitive',NULL,NULL,'{}','{}') AS id", [w,sales])).rows[0]
-    await db.query("INSERT INTO tasks(id,workspace_id,title,sensitivity,project_ids,compartments) VALUES($1,$2,'Sales-only task','internal',$3,$4)",
-      [nativeTask,w,[privateSale],[`project:${privateSale}`,salesLabel]])
-    return privateSale
-  })
-  assert.deepEqual(await visible(bystander),[privateSale])
-  assert.ok(!(await visible(owner)).includes(privateSale))
-  for (const [user, expected] of [[bystander,true],[owner,false],[seller,false],[accountant,false]]) {
-    await connected(fixture.appUrl, async db => {
-      await db.query("SELECT set_config('app.current_user_id',$1,false)", [user])
-      assert.equal((await db.query('SELECT id FROM tasks WHERE id=$1', [nativeTask])).rowCount, Number(expected))
-    })
-  }
   await upgrade()
   console.log('Native PostgreSQL department Project cutover verified')
 } finally { await fixture.dispose(); await unregister() }

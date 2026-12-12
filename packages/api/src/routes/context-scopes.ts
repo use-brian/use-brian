@@ -620,6 +620,16 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
       if (result !== undefined) res.json(result)
     } catch (error) { fail(res, error) }
   }
+  // No detail/roster projection here. Store binds the command to the URL
+  // workspace and checks either scope RLS or the quarantine-only preflight.
+  async function recoveryRoute(req: Request, res: Response, run: (a: { userId: string; workspaceId: string }, id: string) => Promise<unknown>) {
+    const access = await gate(req, res)
+    if (!access) return
+    res.setHeader('Cache-Control', 'no-store')
+    const id = UUID.safeParse(req.params.projectId)
+    if (!id.success) return void res.status(404).json({ error: 'not_found' })
+    try { const result = await run(access, id.data); if (result !== undefined) res.json(result) } catch (error) { fail(res, error) }
+  }
   const bodyOf = <T>(schema: z.ZodType<T>, req: Request, res: Response): T | null => {
     const parsed = schema.safeParse(req.body ?? {})
     if (!parsed.success) { invalid(res, parsed as { error: z.ZodError }); return null }
@@ -654,14 +664,14 @@ export function contextScopeRoutes(options: ContextScopeRouteOptions): Router {
       return { revision: await sharedStore.transferOwner(a.userId, id, b.userId, b.expectedRevision) }
     }))
   router.post('/workspaces/:workspaceId/projects/:projectId/shared/recover', (req, res) =>
-    sharedRoute(req, res, async (a, id) => {
+    recoveryRoute(req, res, async (a, id) => {
       const b = bodyOf(sharedRecoverBody, req, res); if (!b) return undefined
-      return { revision: await sharedStore.recover(a.userId, id, b.targetUserId ?? null, b.reason, b.expectedRevision) }
+      return { revision: await sharedStore.recover(a.userId, id, b.targetUserId ?? null, b.reason, b.expectedRevision, a.workspaceId) }
     }))
   router.post('/workspaces/:workspaceId/projects/:projectId/shared/status', (req, res) =>
-    sharedRoute(req, res, async (a, id) => {
+    recoveryRoute(req, res, async (a, id) => {
       const b = bodyOf(sharedStatusBody, req, res); if (!b) return undefined
-      return { revision: await sharedStore.setStatus(a.userId, id, b.status, b.reason ?? null, b.expectedRevision) }
+      return { revision: await sharedStore.setStatus(a.userId, id, b.status, b.reason ?? null, b.expectedRevision, a.workspaceId) }
     }))
   // Conversion targets a legacy Project, which is visible to members: the
   // command itself requires the current workspace owner.

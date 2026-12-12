@@ -39,6 +39,25 @@ ALTER POLICY project_shared_scopes_department_seed_hidden ON public.project_shar
     AND p.id=project_shared_scopes.project_id AND p.department_seed_source_project_id IS NULL
 ));
 
+-- Command preflight only. Never make a quarantined scope or its content
+-- visible to registry, roster or content readers. Only a workspace owner
+-- with permanent membership in the owning active department may use this.
+CREATE FUNCTION public.native_project_quarantine_governance(w uuid,project uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,pg_temp AS $recovery$
+ SELECT EXISTS(SELECT FROM workspace_projects p
+   JOIN workspaces ws ON ws.id=p.workspace_id AND ws.department_read_v2 AND ws.project_shared_spaces
+   JOIN project_shared_scopes s ON s.project_id=p.id AND s.workspace_id=w AND s.status='quarantined'
+   JOIN workspace_members m ON m.workspace_id=w AND m.role='owner'
+   JOIN workspace_groups g ON g.id=p.department_id AND g.workspace_id=w AND g.kind='team' AND g.status='active'
+   JOIN department_edges e ON e.workspace_id=w AND e.department_id=g.id AND e.principal_kind='user'
+      AND e.user_id=m.user_id AND e.expires_at IS NULL
+   WHERE p.workspace_id=w AND p.id=project AND p.department_seed_source_project_id IS NULL
+     AND m.user_id=nullif(current_setting('app.current_user_id',true),'')::uuid
+     AND nullif(current_setting('app.v2_assistant_id',true),'') IS NULL)
+$recovery$;
+REVOKE ALL ON FUNCTION public.native_project_quarantine_governance(uuid,uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.native_project_quarantine_governance(uuid,uuid) TO app_user;
+
 -- Keep the shared Project commands and revision/audit machinery. The owning
 -- Department is part of the namespace and a floor for governance as well.
 DO $governance$

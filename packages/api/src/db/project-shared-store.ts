@@ -74,6 +74,8 @@ export type ProjectConversionReceipt = {
 }
 
 const ERRORS: Record<string, number> = {
+  department_project_owner_requires_permanent_membership: 409,
+  department_project_member_unavailable: 409,
   project_actor_required: 401,
   project_not_found: 404,
   project_owner_required: 403,
@@ -141,9 +143,14 @@ export function createProjectSharedStore() {
   const notify = (workspaceId: string) => notifyWorkspaceChange(workspaceId, 'workspace_config', 'update')
   const scopeWorkspace = async (client: PoolClient, projectId: string) =>
     (await client.query<{ workspaceId: string }>('SELECT workspace_id AS "workspaceId" FROM project_shared_scopes WHERE project_id=$1', [projectId])).rows[0]?.workspaceId
-  const mutate = async (actor: string, projectId: string, sql: string, values: unknown[]): Promise<number> => {
+  const mutate = async (actor: string, projectId: string, sql: string, values: unknown[], governanceWorkspace?: string): Promise<number> => {
     const { revision, workspaceId } = await asActor(actor, async (client) => {
-      const workspaceId = await scopeWorkspace(client, projectId)
+      let workspaceId = await scopeWorkspace(client, projectId)
+      if (governanceWorkspace) {
+        if (workspaceId && workspaceId !== governanceWorkspace) throw new WorkspaceAccessError('project_not_found', 404)
+        if (!workspaceId && (await client.query('SELECT public.native_project_quarantine_governance($1,$2) AS allowed',
+          [governanceWorkspace, projectId])).rows[0]?.allowed) workspaceId = governanceWorkspace
+      }
       if (!workspaceId) throw new WorkspaceAccessError('project_not_found', 404)
       return { revision: revisionOf((await client.query<{ revision: string }>(sql, values)).rows), workspaceId }
     })
@@ -246,11 +253,11 @@ export function createProjectSharedStore() {
       return mutate(actor, projectId, 'SELECT public.project_shared_transfer_owner($1,$2,$3) AS revision', [projectId, userId, expectedRevision ?? null])
     },
     /** D26: workspace owner, any time, audited; existing owners stay. */
-    async recover(actor: string, projectId: string, targetUserId: string | null, reason: string, expectedRevision?: number): Promise<number> {
-      return mutate(actor, projectId, 'SELECT public.project_shared_recover($1,$2,$3,$4) AS revision', [projectId, targetUserId, reason, expectedRevision ?? null])
+    async recover(actor: string, projectId: string, targetUserId: string | null, reason: string, expectedRevision?: number, governanceWorkspace?: string): Promise<number> {
+      return mutate(actor, projectId, 'SELECT public.project_shared_recover($1,$2,$3,$4) AS revision', [projectId, targetUserId, reason, expectedRevision ?? null], governanceWorkspace)
     },
-    async setStatus(actor: string, projectId: string, status: 'active' | 'quarantined', reason: string | null, expectedRevision?: number): Promise<number> {
-      return mutate(actor, projectId, 'SELECT public.project_shared_set_status($1,$2,$3,$4) AS revision', [projectId, status, reason, expectedRevision ?? null])
+    async setStatus(actor: string, projectId: string, status: 'active' | 'quarantined', reason: string | null, expectedRevision?: number, governanceWorkspace?: string): Promise<number> {
+      return mutate(actor, projectId, 'SELECT public.project_shared_set_status($1,$2,$3,$4) AS revision', [projectId, status, reason, expectedRevision ?? null], governanceWorkspace)
     },
     async updateDetails(actor: string, projectId: string, input: { name?: string; description?: string | null; icon?: string | null }, expectedRevision?: number): Promise<number> {
       // NULL means "unchanged" in SQL; an explicit clear is the empty string.
