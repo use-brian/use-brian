@@ -92,7 +92,13 @@ export async function createLocalFixture({ pgBin, migrationDirs = [], env = proc
   // schema, so the fixture refuses that profile before creating a cluster.
   if (!ordinaryOwner) throw new Error('Superuser-owned fixtures cannot apply migration 8274 (installation_runtime_role_unsafe). Use the default ordinary-owner profile; perform fixture-only role setup through the bootstrap role.')
   if (runtimeRole !== 'app_user') throw new Error('Unsupported fixture runtime role')
-  if ((beforeApply === undefined) !== (beforeApplyFile === undefined) || (beforeApply !== undefined && (typeof beforeApply !== 'function' || !/^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.sql$/.test(beforeApplyFile)))) throw new Error('Upgrade callback requires one explicit pending migration filename')
+  const boundaries = beforeApplyFile === undefined ? [] : [beforeApplyFile].flat()
+  const validBoundaries = boundaries.length > 0 && new Set(boundaries).size === boundaries.length &&
+    boundaries.every(file => typeof file === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*\.sql$/.test(file))
+  if ((beforeApply === undefined) !== (beforeApplyFile === undefined) ||
+      (beforeApply !== undefined && (typeof beforeApply !== 'function' || !validBoundaries))) {
+    throw new Error('Upgrade callback requires explicit pending migration filenames')
+  }
   const runtime = cleanRuntimeEnvironment(env)
   const executable = (name) => pgBin ? join(resolve(pgBin), name) : name
   const version = await runCommand(executable('postgres'), ['--version'], { env: runtime })
@@ -248,20 +254,20 @@ export async function createLocalFixture({ pgBin, migrationDirs = [], env = proc
           saved = true
           await cache.save({ ...fixtureEnv, PGUSER: bootstrapRole })
         }
-        let boundarySeen = false
+        const seen = new Set()
         await runMigrations({ databaseUrl: adminUrl, migrationDirs, beforeApply: async migration => {
           if (cache) {
             // The preceding migration has committed. Future files always execute
             // on this run, both when recording the prefix and when restoring it.
             if (migration.file > pristineThrough) await savePrefix()
-          } else if (migration.file === beforeApplyFile) {
-            if (boundarySeen) throw new Error('Upgrade boundary executed twice')
-            boundarySeen = true
-            await activate()
+          } else if (boundaries.includes(migration.file)) {
+            if (seen.has(migration.file)) throw new Error('Upgrade boundary executed twice')
+            if (!seen.size) await activate()
+            seen.add(migration.file)
             await beforeApply({ ...migration, adminUrl, appUrl, env: fixtureEnv })
           }
         } })
-        if (beforeApply && !boundarySeen) throw new Error('Upgrade boundary missing or already applied: ' + beforeApplyFile)
+        if (seen.size !== boundaries.length) throw new Error('Upgrade boundary missing or already applied: ' + boundaries.filter(file => !seen.has(file)).join(', '))
         await savePrefix()
       } else {
         let pending = ''

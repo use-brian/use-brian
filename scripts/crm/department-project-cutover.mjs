@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { randomUUID as id } from 'node:crypto'
 import pg from 'pg'
 import { register } from 'tsx/esm/api'
@@ -8,7 +9,10 @@ import { createLocalFixture } from './local-fixture.mjs'
 
 const [flag, pgBin] = process.argv.slice(2)
 if (flag !== '--pg-bin' || !pgBin) throw new Error('Usage: node scripts/crm/department-project-cutover.mjs --pg-bin <PostgreSQL 18 bin directory with pgvector>')
-const w = id(), owner = id(), seller = id(), accountant = id(), bystander = id(), outsiderOwner = id()
+const cutoverFile = '8401_all_workspace_department_project_cutover.sql'
+// Fixed ordering: migrate the second tenant first, then hit the first tenant's blocker.
+const other = '00000000-0000-4000-8000-000000000001', otherProject = id(), otherTeam = id()
+const w = '10000000-0000-4000-8000-000000000001', owner = id(), seller = id(), accountant = id(), bystander = id(), outsiderOwner = id()
 const sales = id(), finance = id(), assistant = id(), old = id(), chat = id(), message = id(), task = id()
 const salesLabel = `team:${sales}`, oldLabel = `project:${old}`
 
@@ -19,8 +23,9 @@ async function connected(url, run) {
 }
 
 let privateHistory, unrelatedHistory
-const fixture = await createLocalFixture({ pgBin, beforeApplyFile:'8203_private_legacy_history.sql',
-  beforeApply: ({adminUrl}) => connected(adminUrl, async db => {
+const fixture = await createLocalFixture({ pgBin, beforeApplyFile:['8203_private_legacy_history.sql', cutoverFile],
+  beforeApply: ({adminUrl,file}) => connected(adminUrl, async db => {
+    if (file === cutoverFile) return seedAndCheckRollback(db)
     for (const user of [owner, seller, accountant, bystander, outsiderOwner]) {
       await db.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)', [user])
     }
@@ -30,10 +35,11 @@ const fixture = await createLocalFixture({ pgBin, beforeApplyFile:'8203_private_
     privateHistory = await seedPrivateHistory(db,{owner,seller,assistant})
     unrelatedHistory = await seedPrivateHistory(db,{owner,seller,assistant})
   }) })
-const unregister = register()
-try {
-  const { runMigrations } = await import('../../packages/api/scripts/migrate.ts')
-  await connected(fixture.adminUrl, async db => {
+async function seedAndCheckRollback(db) {
+    await db.query("INSERT INTO workspaces(id,name,owner_user_id,department_read_v2,project_shared_spaces) VALUES($1,'Other workspace',$2,true,false)", [other, outsiderOwner])
+    await db.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'owner','confidential')", [other,outsiderOwner])
+    await db.query("INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key) VALUES($1,$2,'Other Sales',$3,'team','sales',$4)", [otherTeam,other,outsiderOwner,`team:${otherTeam}`])
+    await db.query("INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by) VALUES($1,$2,'Atlas','atlas',$3)", [otherProject,other,outsiderOwner])
     for (const [department, name] of [[sales,'Sales'], [finance,'Finance']]) {
       await db.query("INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key) VALUES($1,$2,$3,$4,'team',$5,$6)", [department,w,name,owner,name.toLowerCase(),`team:${department}`])
       await db.query("INSERT INTO workspace_compartments(workspace_id,key,label,created_by,managed_by,managed_ref_id) VALUES($1,$2,$3,$4,'team',$5)", [w,`team:${department}`,name,owner,department])
@@ -53,9 +59,6 @@ try {
     await db.query('UPDATE workspaces SET department_read_v2=true,project_shared_spaces=true WHERE id=$1', [w])
     await db.query("SELECT set_config('app.current_user_id',$1,false)", [owner])
     await db.query("INSERT INTO tasks(id,workspace_id,title,sensitivity,project_ids,compartments,home_kind,home_id) VALUES($1,$2,'Existing task','internal',$3,$4,'project',$5)", [task,w,[old],[oldLabel,salesLabel],old])
-  })
-  const upgrade = () => runMigrations({ databaseUrl: fixture.adminUrl, ownedWorkspaceProjectFocus: { workspaceId: w, ownerId: owner } })
-  await connected(fixture.adminUrl, async db => {
     await db.query('CREATE TABLE public.cutover_dependency_test(project_id uuid REFERENCES workspace_projects(id) ON DELETE CASCADE)')
     await db.query('ALTER TABLE public.cutover_dependency_test ENABLE ROW LEVEL SECURITY')
     await db.query('ALTER TABLE public.cutover_dependency_test FORCE ROW LEVEL SECURITY')
@@ -63,18 +66,25 @@ try {
     // discover the reference even when application RLS would hide it.
     await db.query('CREATE POLICY fixture_insert ON public.cutover_dependency_test FOR INSERT WITH CHECK (true)')
     await db.query('INSERT INTO public.cutover_dependency_test VALUES ($1)', [old])
-  })
-  await assert.rejects(upgrade(),/department_project_cutover_has_reference: public.cutover_dependency_test/)
-  await connected(fixture.adminUrl, async db => {
+    const sql = await readFile(new URL(`../../packages/api/migrations/${cutoverFile}`,import.meta.url),'utf8')
+    await assert.rejects(db.query(sql),new RegExp(`workspace ${w}: department_project_cutover_has_reference: public.cutover_dependency_test`))
+    await db.query('ROLLBACK')
+    assert.equal((await db.query('SELECT id FROM workspace_projects WHERE id=$1',[otherProject])).rowCount,1)
+    assert.equal((await db.query('SELECT 1 FROM owned_workspace_department_project_cutovers')).rowCount,0)
     assert.equal((await db.query('SELECT 1 FROM conversation_envelopes WHERE session_id=$1',[privateHistory.chat])).rowCount,0)
     assert.equal((await db.query('SELECT 1 FROM conversation_legacy_history_enrollments WHERE session_id=$1',[privateHistory.chat])).rowCount,0)
     assert.equal((await db.query('SELECT context_project_id FROM sessions WHERE id=$1',[chat])).rows[0].context_project_id,old)
     assert.deepEqual((await db.query('SELECT project_ids FROM tasks WHERE id=$1',[task])).rows[0].project_ids,[old])
     assert.equal((await db.query("SELECT relforcerowsecurity FROM pg_class WHERE oid='public.cutover_dependency_test'::regclass")).rows[0].relforcerowsecurity,true)
     await db.query('DROP TABLE public.cutover_dependency_test')
-  })
-  await upgrade()
+}
+const unregister = register()
+try {
+  const { runMigrations } = await import('../../packages/api/scripts/migrate.ts')
   const projects = await connected(fixture.adminUrl, async db => {
+    assert.equal((await db.query('SELECT id FROM workspace_projects WHERE id=$1',[otherProject])).rowCount,0)
+    assert.equal((await db.query('SELECT 1 FROM owned_workspace_project_provision_receipts WHERE workspace_id=$1 AND source_id=$2 AND department_id=$3',[other,otherProject,otherTeam])).rowCount,1)
+    assert.equal((await db.query('SELECT 1 FROM workspaces w WHERE NOT EXISTS (SELECT FROM owned_workspace_department_project_cutovers c WHERE c.workspace_id=w.id)')).rowCount,0)
     assert.deepEqual((await db.query('SELECT native_turn_helpers_current() AS turn, native_turn_publication_contract() AS publication, native_retained_helpers_current() AS retained')).rows,
       [{turn:true,publication:true,retained:true}])
     assert.deepEqual((await db.query('SELECT id,context_project_id,context_compartments FROM sessions WHERE id=$1',[chat])).rows,
@@ -188,6 +198,6 @@ try {
       }),
     }))
   } finally { await Promise.all([...new Set([getPool(),getAppPool()])].map(pool=>pool.end())) }
-  await upgrade()
+  assert.equal((await runMigrations({databaseUrl:fixture.adminUrl})).appliedCount,0)
   console.log('Native PostgreSQL department Project cutover verified')
 } finally { await fixture.dispose(); await unregister() }
