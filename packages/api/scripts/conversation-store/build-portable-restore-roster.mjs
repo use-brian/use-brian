@@ -28,7 +28,7 @@ import {
  crmSummaryProjectionRule,crmSummaryStructuralValidators,crmSummaryWriterHelpers,
 } from './crm-summary-portable.mjs'
 
-import {departmentClassification,migration as departmentMigration} from './department-release-scope.mjs'
+import {cutoverClassification,migration as departmentMigration} from './installation-authentication-8401.mjs'
 const here=fileURLToPath(new URL('./',import.meta.url))
 const rosterPath=here+'portable-restore-roster.json'
 // Reviewed release-cohort rosters, each generated against a fresh chain stopped at
@@ -531,7 +531,7 @@ export function renderRosterMarkdown(roster){
 // Reviewed finite classification, composed from immutable release inputs. Never
 // infer membership from the target catalog or simply adopt its ledger length.
 export async function currentHeadClassification(){
- return departmentClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
+ return cutoverClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8')))))
 }
 
