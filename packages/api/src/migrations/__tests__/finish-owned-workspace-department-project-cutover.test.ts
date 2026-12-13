@@ -214,12 +214,11 @@ it('does not grant retirement to the app role', async () => {
   } finally { await db.exec('RESET ROLE') }
 })
 
-it('sets finite transaction-local budgets before taking cutover locks', async () => {
-  const runner = await readFile(new URL('../../../scripts/migrate.ts',import.meta.url),'utf8')
-  const cutover = runner.slice(runner.indexOf('if (ownedWorkspaceProjectFocus) {'))
-  const firstCall = cutover.indexOf('SELECT public.detach_owned_workspace_project_focus')
-  expect(firstCall).toBeGreaterThan(0)
-  const setup = cutover.slice(0,firstCall)
-  expect(setup).toMatch(/client\.query\('BEGIN'\)[\s\S]*client\.query\("SET LOCAL lock_timeout = '5s'"\)/)
-  expect(setup).toMatch(/client\.query\('BEGIN'\)[\s\S]*client\.query\("SET LOCAL statement_timeout = '2min'"\)/)
+it('sets finite transaction-local budgets before freezing the workspace inventory', async () => {
+  const name = '8401_all_workspace_department_project_cutover.sql'
+  const sql = atomicMigrationSql(await readFile(new URL(`../../../migrations/${name}`,import.meta.url),'utf8'),name)
+  const lock = sql.indexOf('LOCK TABLE public.workspaces')
+  expect(lock).toBeGreaterThan(0)
+  expect(sql.slice(0,lock)).toMatch(/SET LOCAL lock_timeout = '5s'/)
+  expect(sql.slice(0,lock)).toMatch(/SET LOCAL statement_timeout = '30min'/)
 })
