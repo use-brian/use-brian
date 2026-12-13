@@ -41,6 +41,7 @@ import {
 } from '../db/retrieval-store.js'
 import {
   getRecording,
+  hasDownloadableRecordingMedia,
   listRecordings,
   LIST_RECORDINGS_LIMIT_DEFAULT,
   LIST_RECORDINGS_LIMIT_MAX,
@@ -177,7 +178,7 @@ export function createListRecordingsTool(): Tool {
     description:
       "Find the user's recordings by WHEN they happened or what they are called: the way to resolve " +
       '"Tuesday\'s call", "my last meeting with Acme", or "the memos from last week". Returns metadata ' +
-      'only (id, title, kind, when, duration, status), newest first. Includes recordings before ' +
+      'only (id, title, kind, when, duration, status, download availability), newest first. Includes recordings before ' +
       'transcription finishes: report their status when queued or processing. An awaiting_upload ' +
       'row reserves the recording identity but does not yet prove uploaded media exists. Use the ' +
       "returned `recordingId` with `searchRecording` to read what was actually said. If you don't know " +
@@ -221,6 +222,7 @@ export function createListRecordingsTool(): Tool {
             durationMs: r.durationMs,
             truncated: r.truncated,
             hasTranscript: r.transcriptFileId != null,
+            hasDownloadableMedia: hasDownloadableRecordingMedia(r),
           })),
           scopeEvidence: scopeEvidenceFromRows(rows),
         }

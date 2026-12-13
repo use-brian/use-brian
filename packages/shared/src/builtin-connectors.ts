@@ -298,6 +298,7 @@ export const OFFICIAL_CONNECTOR_TOOLS: Record<string, BuiltinConnectorTool[]> = 
     { name: 'completeFileUpload', description: 'Verify and publish an uploaded file', classification: 'write', defaultPolicy: 'ask' },
     { name: 'abortFileUpload', description: 'Remove an incomplete upload', classification: 'destructive', defaultPolicy: 'ask' },
     { name: 'getFileDownload', description: 'Get a short-lived exact-file download URL', classification: 'read', defaultPolicy: 'allow' },
+    { name: 'getRecordingDownload', description: 'Get a short-lived original recording download URL', classification: 'read', defaultPolicy: 'allow' },
     { name: 'fileReadBytes', description: 'Download exact workspace file bytes as base64 with a checksum (up to 10 MiB)', classification: 'read', defaultPolicy: 'allow' },
     { name: 'fileSearch',  description: 'Search workspace files by title, summary, tag, or filename',    classification: 'read',        defaultPolicy: 'allow' },
     { name: 'fileSetMeta', description: 'Update title, summary, tags, or sensitivity on a file',         classification: 'write',       defaultPolicy: 'ask' },
@@ -660,6 +661,7 @@ export const BOOT_INJECTED_BUILTIN_TOOLS: Record<string, readonly string[]> = {
     'completeFileUpload',
     'abortFileUpload',
     'getFileDownload',
+    'getRecordingDownload',
 
     'fileSearch',
     'fileSetMeta',

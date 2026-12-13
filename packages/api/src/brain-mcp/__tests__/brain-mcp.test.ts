@@ -226,6 +226,8 @@ const FILE_TOOLS_STUB: BrainFileTools = {
   fileAppend: stubCoreTool('fileAppend'),
   fileRead: stubCoreTool('fileRead', true),
   fileReadBytes: stubCoreTool('fileReadBytes', true),
+  getFileDownload: stubCoreTool('getFileDownload', true),
+  getRecordingDownload: stubCoreTool('getRecordingDownload', true),
   fileSearch: stubCoreTool('fileSearch', true),
   fileSetMeta: stubCoreTool('fileSetMeta'),
   fileDelete: stubCoreTool('fileDelete'),
@@ -280,6 +282,8 @@ function textBody(result: { content: Array<{ type: string; text?: string }> }): 
 const READ_TOOL_NAMES = [
   'fileRead',
   'fileReadBytes',
+  'getFileDownload',
+  'getRecordingDownload',
   'getBrand',
   'fileSearch',
   'getCompany',
@@ -395,7 +399,7 @@ describe('[COMP:api/brain-mcp] recording discovery before transcription', () => 
     vi.mocked(queryWithRLS).mockResolvedValueOnce({ rows: states.map((status) => ({
       id: `recording-${status}`, workspaceId: 'ws', title: null, fileName: 'Team meeting.m4a',
       kind: 'meeting', status, createdAt: new Date('2026-01-12T10:00:00Z'),
-      durationMs: '120000', bytes: null, transcriptFileId: null, truncated: false,
+      durationMs: status === 'awaiting_upload' ? null : '120000', bytes: null, transcriptFileId: null, truncated: false,
       compartments: [], projectIds: [], gcsKey: 'ws/recordings/private-key',
       storageUri: 'gs://private-bucket/recording',
     })) } as never)
@@ -407,8 +411,9 @@ describe('[COMP:api/brain-mcp] recording discovery before transcription', () => 
     expect(result.isError).not.toBe(true)
     expect(JSON.parse(textBody(result))).toEqual(states.map((status) => ({
       recordingId: `recording-${status}`, title: 'Team meeting.m4a', kind: 'meeting',
-      status, occurredAt: '2026-01-12T10:00:00.000Z', durationMs: 120000,
+      status, occurredAt: '2026-01-12T10:00:00.000Z', durationMs: status === 'awaiting_upload' ? null : 120000,
       truncated: false, hasTranscript: false,
+      hasDownloadableMedia: status !== 'awaiting_upload',
     })))
     // Exercise the real shared tool and catalog store, mocking only PostgreSQL.
     const [userId, sql, params] = vi.mocked(queryWithRLS).mock.calls.at(-1)!
@@ -532,7 +537,7 @@ describe('[COMP:api/brain-mcp] buildBrainTools — scope gating', () => {
       ...noFiles,
     })
     const names = tools.map((t) => t.name)
-    for (const fileName of ['fileRead', 'fileReadBytes', 'fileSearch', 'fileWrite', 'fileAppend', 'fileSetMeta', 'fileDelete', 'saveChatMedia']) {
+    for (const fileName of ['fileRead', 'fileReadBytes', 'getFileDownload', 'getRecordingDownload', 'fileSearch', 'fileWrite', 'fileAppend', 'fileSetMeta', 'fileDelete', 'saveChatMedia']) {
       expect(names).not.toContain(fileName)
     }
     // The non-file surface is unaffected — memory/task/CRM/retrieval still present.
@@ -548,6 +553,8 @@ describe('[COMP:api/brain-mcp] buildBrainTools — scope gating', () => {
     const names = tools.map((t) => t.name)
     expect(names).toContain('fileRead')
     expect(names).toContain('fileReadBytes')
+    expect(names).toContain('getFileDownload')
+    expect(names).toContain('getRecordingDownload')
     expect(names).toContain('fileSearch')
     for (const writeName of ['fileWrite', 'fileAppend', 'fileSetMeta', 'fileDelete', 'saveChatMedia']) {
       expect(names).not.toContain(writeName)

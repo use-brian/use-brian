@@ -11,7 +11,8 @@ vi.mock('../../db/retrieval-store.js', () => ({
 
 const listRecordings = vi.fn()
 const getRecording = vi.fn()
-vi.mock('../../db/recordings-store.js', () => ({
+vi.mock('../../db/recordings-store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../db/recordings-store.js')>()),
   listRecordings: (...a: unknown[]) => listRecordings(...a),
   getRecording: (...a: unknown[]) => getRecording(...a),
   LIST_RECORDINGS_LIMIT_DEFAULT: 20,
@@ -191,6 +192,7 @@ describe('[COMP:recordings/recording-chat-tools] listRecordings', () => {
       durationMs: 5_735_000,
       truncated: false,
       hasTranscript: true,
+      hasDownloadableMedia: true,
     })
     // Infrastructure is not something to hand a model.
     expect(rows[0]).not.toHaveProperty('gcsKey')

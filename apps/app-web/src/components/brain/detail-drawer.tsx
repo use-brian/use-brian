@@ -36,13 +36,14 @@
  * [COMP:app-web/brain-detail-drawer]
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Tabs } from "@base-ui/react/tabs";
 import Link from "next/link";
 import Markdown from "react-markdown";
 import { cn } from "@/lib/utils";
 import { useT } from "@/lib/i18n/client";
 import { format } from "@/lib/i18n/format";
-import { reingestStoredFile, recordingForStoredFile } from "@/lib/api/ingest";
+import { formatFileSize, reingestStoredFile, recordingForStoredFile } from "@/lib/api/ingest";
 import { confirmAndProcessRecording } from "@/lib/recordings/confirm-and-process";
 import { originClue } from "./source-origin";
 import {
@@ -64,6 +65,7 @@ import { ENTITY_KINDS, brainKindToInboxPrimitive } from "@/lib/brain-row-target"
 export { brainKindToInboxPrimitive } from "@/lib/brain-row-target";
 import { authFetch } from "@/lib/auth-fetch";
 import { hasConvertiblePdfPreview } from "@/lib/convertible-preview";
+import { OriginalDownloadButton } from "@/components/ui/original-download-button";
 import {
   type AdjustMemoryChanges,
   type BrainInboxRowDetail,
@@ -102,6 +104,7 @@ import {
   type ReclassifiablePrimitive,
 } from "@/components/context/reclassify-context-dialog";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
+import { buttonVariants } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -112,6 +115,7 @@ import {
 import { Popover, PopoverTrigger, PopoverContent } from "@/components/ui/popover";
 import {
   AlignLeft,
+  AudioLines,
   BookOpen,
   Box,
   Braces,
@@ -120,6 +124,7 @@ import {
   CircleDashed,
   Clock,
   FileText,
+  Film,
   Flag,
   Folder,
   FolderGit2,
@@ -171,10 +176,6 @@ import { loadWorkspaceRoster } from "@/lib/api/workspace-roster";
 import { isPhoneViewport } from "@/lib/viewport";
 import { memoryContextPath } from "@/lib/memory-context-path";
 
-// (The NEXT_PUBLIC_CHAT_HOME_ENABLED inline-actions rollback flag retired
-// with the Notion-style entry page: all page actions live in the drawer's
-// top toolbar now — there is no inline action row to fall back to.)
-
 type OverflowItem = {
   key: string;
   label: string;
@@ -183,28 +184,36 @@ type OverflowItem = {
   disabled?: boolean;
 };
 
-/** "More" overflow menu for the drawer's secondary row actions. Each action
- *  changes `mode`, which unmounts the view-mode row (and this trigger), so
- *  the popover closes on its own. */
 function OverflowMenu({ items, ariaLabel }: { items: OverflowItem[]; ariaLabel: string }) {
+  const [open, setOpen] = useState(false);
+  const restoreTriggerFocus = useRef(true);
   if (items.length === 0) return null;
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={(next) => {
+      if (next) restoreTriggerFocus.current = true;
+      setOpen(next);
+    }}>
       <PopoverTrigger
         aria-label={ariaLabel}
-        className="text-xs px-2 py-1 rounded-md text-muted-foreground hover:bg-muted hover:text-foreground inline-flex items-center"
+        className={buttonVariants({ variant: "ghost", size: "icon", className: "text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" })}
       >
         <MoreHorizontal className="w-4 h-4" />
       </PopoverTrigger>
-      <PopoverContent align="end" className="min-w-40 p-1">
+      <PopoverContent align="end" className="min-w-40 p-1" finalFocus={() => restoreTriggerFocus.current}>
         {items.map((it) => (
           <button
             key={it.key}
             type="button"
             disabled={it.disabled}
-            onClick={it.onClick}
+            onClick={() => {
+              if (it.key === "ask") {
+                restoreTriggerFocus.current = false;
+                setOpen(false);
+              }
+              it.onClick();
+            }}
             className={cn(
-              "w-full text-left text-xs px-2.5 py-1.5 rounded-md transition-colors disabled:opacity-50",
+              "w-full text-left text-xs px-2.5 py-1.5 rounded-md transition-colors disabled:opacity-50 max-md:min-h-11",
               it.destructive
                 ? "text-red-500 hover:bg-red-500/10"
                 : "text-foreground hover:bg-muted",
@@ -238,6 +247,7 @@ type Props = {
 // still swaps the section body.
 type Mode = "view" | "change-type";
 type Scope = "personal" | "workspace_shared" | "workspace";
+type RecordingTab = "details" | "assistant";
 
 // Body-field visibility (hidden plumbing + per-primitive dedicated keys)
 // lives in property-edit.ts alongside the rest of the property-page logic.
@@ -396,9 +406,7 @@ export function BrainDetailDrawer({
   const requestEntityRefresh = useCallback(() => {
     setEntityRefreshTick((n) => n + 1);
   }, []);
-  // Lifted page actions — Confirm / Ask / Delete / Change type live in the
-  // top toolbar (the Notion chrome position), so the shell owns them rather
-  // than each section rendering its own button row.
+  // The drawer coordinates review actions across the toolbar and file details.
   const [actionBusy, setActionBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   // Bumped by the toolbar's "Change type" item; EntitySection listens and
@@ -407,6 +415,7 @@ export function BrainDetailDrawer({
   // Bumped by the toolbar's "Ask about this" item; EntryThread scrolls its
   // composer into view and focuses it.
   const [askFocusTick, setAskFocusTick] = useState(0);
+  const [recordingTab, setRecordingTab] = useState<RecordingTab>("details");
 
   const displayRowId = displayRow?.id ?? null;
   useEffect(() => {
@@ -414,7 +423,8 @@ export function BrainDetailDrawer({
     setActionError(null);
     setChangeTypeTick(0);
     setAskFocusTick(0);
-  }, [displayRowId]);
+    setRecordingTab("details");
+  }, [displayRowId, workspaceId]);
 
   useEffect(() => {
     if (row || skill) {
@@ -682,8 +692,7 @@ export function BrainDetailDrawer({
   // branches below (loading / not-found / knowledge) render it here.
   const sectionOwnsTitle =
     !loading && !notFound && !isKnowledgeKind && (isEntityKind || inboxPrim !== null);
-  // Verified state renders as a small toolbar chip, not a body banner —
-  // the page body stays title → properties → content.
+  // Keep verification status in view in the toolbar.
   const rowVerified = Boolean(primitive?.verifiedAt);
 
   // Toolbar actions target the same primitive the sections adjust. Knowledge
@@ -706,6 +715,9 @@ export function BrainDetailDrawer({
     !notFound &&
     Boolean(primitive) &&
     actionPrim !== null;
+  const recordingKind = inboxPrim === "workspace_file"
+    ? recordingFileKind(primitive?.body.mime_type)
+    : null;
 
   async function handleConfirm() {
     if (!primitive || !actionPrim) return;
@@ -755,7 +767,10 @@ export function BrainDetailDrawer({
           key: "ask",
           label: t.memoriesReview.askAboutThis,
           disabled: actionBusy,
-          onClick: () => setAskFocusTick((n) => n + 1),
+          onClick: () => {
+            if (recordingKind) setRecordingTab("assistant");
+            setAskFocusTick((n) => n + 1);
+          },
         },
         ...(isEntityKind
           ? [
@@ -776,6 +791,60 @@ export function BrainDetailDrawer({
         },
       ]
     : [];
+
+  const entryReviewActions = (
+    <>
+      {!readOnly && contextPrimitive && (
+        <ReclassifyContextButton
+          workspaceId={workspaceId}
+          primitive={contextPrimitive}
+          rowId={primitive?.id ?? displayRow.id}
+          onSaved={() => requestBrainRefresh(workspaceId)}
+        />
+      )}
+      {canAct && !rowVerified && (
+        <button
+          type="button"
+          disabled={actionBusy}
+          onClick={() => void handleConfirm()}
+          className={recordingKind
+            ? buttonVariants({ variant: "outline", className: "focus-visible:ring-2 focus-visible:ring-ring" })
+            : "text-xs px-3 py-1.5 min-h-11 sm:min-h-0 rounded-md bg-action text-action-foreground hover:opacity-90 disabled:opacity-50"}
+        >
+          {t.memoriesReview.confirm}
+        </button>
+      )}
+    </>
+  );
+
+  const assistantTools = canAct && primitive && actionPrim && (
+    <>
+      {actionPrim !== "entity_link" && (
+        <EntryEditThread
+          workspaceId={workspaceId}
+          primitive={actionPrim}
+          rowId={primitive.id}
+          onUpdated={async (liveRowId) => {
+            const next = await fetchBrainRow(workspaceId, actionPrim, liveRowId, cacheScope);
+            if (next) setPrimitive(next);
+            if (isEntityKind) requestEntityRefresh();
+            requestBrainRefresh(workspaceId);
+          }}
+        />
+      )}
+      <EntryThread
+        key={displayRowId ?? "none"}
+        workspaceId={workspaceId}
+        primitive={actionPrim}
+        rowId={primitive.id}
+        entrySummary={headerName || t.memoriesReview.unknownAuthor}
+        entryDetail={typeof primitive.body.detail === "string" ? primitive.body.detail : null}
+        entryCreatedAt={primitive.createdAt}
+        entryUpdatedAt={primitive.updatedAt}
+        focusTick={askFocusTick}
+      />
+    </>
+  );
 
   return (
     <>
@@ -812,8 +881,13 @@ export function BrainDetailDrawer({
         </div>
         {/* Top toolbar — the Notion chrome position: quiet state on the
             left, page actions on the right. */}
-        <header className="flex items-center justify-between gap-3 px-3 py-2 border-b border-border">
+        <header className="flex shrink-0 items-center justify-between gap-3 px-3 py-2 border-b border-border">
           <div className="flex items-center gap-1.5 min-w-0 flex-1 pl-1">
+            {recordingKind && (
+              <span className="truncate text-sm font-medium text-muted-foreground">
+                {labels.recording[recordingKind]}
+              </span>
+            )}
             {rowVerified && (
               <span
                 title={t.brainInbox.detailVerifiedNote}
@@ -835,31 +909,13 @@ export function BrainDetailDrawer({
             )}
           </div>
           <div className="flex items-center gap-1 shrink-0">
-            {!readOnly && contextPrimitive ? (
-              <ReclassifyContextButton
-                workspaceId={workspaceId}
-                primitive={contextPrimitive}
-                rowId={primitive?.id ?? displayRow.id}
-                onSaved={() => requestBrainRefresh(workspaceId)}
-              />
-            ) : null}
-            {canAct && !rowVerified && (
-              <button
-                type="button"
-                disabled={actionBusy}
-                onClick={() => void handleConfirm()}
-                // Confirm is THE trust action (C 70): 44px on touch.
-                className="text-xs px-3 py-1.5 min-h-11 sm:min-h-0 rounded-md bg-action text-action-foreground hover:opacity-90 disabled:opacity-50"
-              >
-                {t.memoriesReview.confirm}
-              </button>
-            )}
+            {!recordingKind && (inboxPrim !== "workspace_file" || canAct) && entryReviewActions}
             <OverflowMenu ariaLabel={labels.moreActions} items={overflowItems} />
             <button
               type="button"
               onClick={onClose}
               aria-label={labels.close}
-              className="h-11 w-11 sm:h-7 sm:w-7 rounded hover:bg-muted inline-flex items-center justify-center text-muted-foreground shrink-0"
+              className={buttonVariants({ variant: "ghost", size: "icon", className: "text-muted-foreground focus-visible:ring-2 focus-visible:ring-ring" })}
             >
               <svg
                 width="14"
@@ -957,7 +1013,14 @@ export function BrainDetailDrawer({
               primitive={inboxPrim}
               detail={primitive}
               crmEntity={crmEntity}
-              pageIcon={pageKindIcon(headerKind)}
+              pageIcon={recordingKind === "audio" ? <AudioLines /> : recordingKind === "video" ? <Film /> : pageKindIcon(headerKind)}
+              recording={recordingKind ? {
+                kind: recordingKind,
+                tab: recordingTab,
+                onTabChange: setRecordingTab,
+                reviewActions: !readOnly ? entryReviewActions : null,
+                assistant: assistantTools,
+              } : undefined}
               onUpdated={(next) => {
                 setPrimitive(next);
                 // Keep the brain page (list row, facets, graph,
@@ -967,47 +1030,7 @@ export function BrainDetailDrawer({
             />
           )}
 
-          {/* Editing and Q&A are deliberately separate transcripts. The edit
-              lane is server-bound to this row and confirms every write; the
-              Ask lane below remains mechanically read-only. */}
-          {canAct && primitive && actionPrim && actionPrim !== "entity_link" && (
-            <EntryEditThread
-              workspaceId={workspaceId}
-              primitive={actionPrim}
-              rowId={primitive.id}
-              onUpdated={async (liveRowId) => {
-                const next = await fetchBrainRow(
-                  workspaceId,
-                  actionPrim,
-                  liveRowId,
-                  cacheScope,
-                );
-                if (next) setPrimitive(next);
-                if (isEntityKind) requestEntityRefresh();
-                requestBrainRefresh(workspaceId);
-              }}
-            />
-          )}
-
-          {/* The "Comments" analog — an inline ephemeral read-only Q&A thread
-              with the workspace's primary assistant, right on the page. */}
-          {canAct && primitive && actionPrim && (
-            <EntryThread
-              key={displayRowId ?? "none"}
-              workspaceId={workspaceId}
-              primitive={actionPrim}
-              rowId={primitive.id}
-              entrySummary={headerName || t.memoriesReview.unknownAuthor}
-              entryDetail={
-                typeof primitive.body.detail === "string"
-                  ? primitive.body.detail
-                  : null
-              }
-              entryCreatedAt={primitive.createdAt}
-              entryUpdatedAt={primitive.updatedAt}
-              focusTick={askFocusTick}
-            />
-          )}
+          {!recordingKind && assistantTools}
         </fieldset>
       </aside>
     </>
@@ -1796,150 +1819,104 @@ type PrimitiveSectionProps = {
   crmEntity?: EntityRollup | null | undefined;
   /** The kind icon rendered inline with the page title (same row). */
   pageIcon?: React.ReactNode;
+  recording?: {
+    kind: "audio" | "video";
+    tab: RecordingTab;
+    onTabChange: (tab: RecordingTab) => void;
+    reviewActions: ReactNode;
+    assistant: ReactNode;
+  };
   onUpdated: (next: BrainInboxRowDetail) => void;
 };
 
-// ── File content preview (workspace_file) ────────────────────────
-//
-// Streams the file's bytes from the auth-gated brain-inbox content
-// endpoint (`brainFileContentUrl`) via `authFetch` — a plain <img src>
-// could not carry the bearer token. Images render inline, text/markdown
-// as text, everything else as a download link. Object URLs are revoked
-// on unmount / row change.
-function FileContentPreview({
-  workspaceId,
-  fileId,
-  mime,
-  name,
-}: {
+// ── File content (workspace_file) ────────────────────────────────
+
+function recordingFileKind(mime: unknown) {
+  if (typeof mime !== "string") return null;
+  if (mime.startsWith("audio/")) return "audio";
+  if (mime.startsWith("video/")) return "video";
+  return null;
+}
+
+function isTextFilePreview(mime: string, name: string): boolean {
+  return mime.startsWith("text/") || mime === "application/json" || mime === "application/xml"
+    || name.toLowerCase().endsWith(".md");
+}
+
+// Preview protects inline content with the same authority as the file entry.
+// Downloads are independent of preview and never buffer the original here.
+function FileContentPreview({ workspaceId, fileId, mime, name }: {
   workspaceId: string;
   fileId: string;
   mime: string;
   name: string;
 }) {
-  const t = useT();
-  const fp = t.brainPage.detailDrawer.filePreview;
+  const fp = useT().brainPage.detailDrawer.filePreview;
   type PreviewState =
     | { kind: "loading" }
     | { kind: "image"; url: string }
     | { kind: "pdf"; url: string }
     | { kind: "text"; text: string }
-    | { kind: "download"; url: string }
     | { kind: "error" };
   const [state, setState] = useState<PreviewState>({ kind: "loading" });
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    const { signal } = controller;
     let objectUrl: string | null = null;
     setState({ kind: "loading" });
-    const isText =
-      mime.startsWith("text/") ||
-      mime === "application/json" ||
-      mime === "application/xml" ||
-      name.toLowerCase().endsWith(".md");
+    const contentUrl = brainFileContentUrl(workspaceId, fileId);
 
-    // The pre-conversion behavior, byte-for-byte: image/pdf/text inline,
-    // anything else a download. Also the fallback when the office→PDF render
-    // is unavailable (no LibreOffice on the deploy, converter failure), so a
-    // failed conversion degrades to exactly the old experience.
-    const loadPlain = async () => {
-      const res = await authFetch(brainFileContentUrl(workspaceId, fileId));
-      if (!res.ok) throw new Error(String(res.status));
-      if (mime.startsWith("image/")) {
-        const blob = await res.blob();
-        objectUrl = URL.createObjectURL(blob);
-        if (!cancelled) setState({ kind: "image", url: objectUrl });
-      } else if (mime === "application/pdf") {
-        const blob = await res.blob();
-        objectUrl = URL.createObjectURL(blob);
-        if (!cancelled) setState({ kind: "pdf", url: objectUrl });
-      } else if (isText) {
-        const text = await res.text();
-        if (!cancelled) setState({ kind: "text", text });
-      } else {
-        const blob = await res.blob();
-        objectUrl = URL.createObjectURL(blob);
-        if (!cancelled) setState({ kind: "download", url: objectUrl });
-      }
-    };
+    async function showMedia(response: Response, kind: "image" | "pdf") {
+      const blob = await response.blob();
+      if (signal.aborted) return;
+      objectUrl = URL.createObjectURL(blob);
+      setState({ kind, url: objectUrl });
+    }
 
-    const run = async () => {
-      // Office/structured documents (docx/pptx/xlsx/csv/…) preview as a
-      // server-rendered PDF (`?as=pdf`, the ONE LibreOffice runner).
+    async function loadPreview() {
       if (hasConvertiblePdfPreview(mime, name)) {
         try {
-          const res = await authFetch(`${brainFileContentUrl(workspaceId, fileId)}?as=pdf`);
-          if (res.ok) {
-            const blob = await res.blob();
-            objectUrl = URL.createObjectURL(blob);
-            if (!cancelled) setState({ kind: "pdf", url: objectUrl });
-            return;
-          }
+          const response = await authFetch(contentUrl + "?as=pdf", { signal });
+          if (response.ok) return await showMedia(response, "pdf");
         } catch {
-          /* fall through to the plain read */
+          if (signal.aborted) return;
         }
       }
-      await loadPlain();
-    };
 
-    run().catch(() => {
-      if (!cancelled) setState({ kind: "error" });
+      const mediaKind = mime.startsWith("image/") ? "image" : mime === "application/pdf" ? "pdf" : null;
+      if (!mediaKind && !isTextFilePreview(mime, name)) throw new Error("preview_unavailable");
+      const response = await authFetch(contentUrl, { signal });
+      if (!response.ok) throw new Error("preview_unavailable");
+      if (mediaKind) return showMedia(response, mediaKind);
+      const text = await response.text();
+      if (!signal.aborted) setState({ kind: "text", text });
+    }
+
+    void loadPreview().catch(() => {
+      if (!signal.aborted) setState({ kind: "error" });
     });
     return () => {
-      cancelled = true;
+      controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [workspaceId, fileId, mime, name]);
 
-  if (state.kind === "loading") {
-    return <p className="text-xs text-muted-foreground">{fp.loading}</p>;
-  }
-  if (state.kind === "error") {
-    return <p className="text-xs text-muted-foreground">{fp.error}</p>;
-  }
+  if (state.kind === "loading") return <p className="text-xs text-muted-foreground">{fp.loading}</p>;
+  if (state.kind === "error") return <p className="text-xs text-muted-foreground">{fp.error}</p>;
   if (state.kind === "image") {
     return (
       // eslint-disable-next-line @next/next/no-img-element -- object URL, not an optimizable asset
-      <img
-        src={state.url}
-        alt={name}
-        className="max-h-80 w-auto rounded-md border border-border object-contain"
-      />
+      <img src={state.url} alt={name} className="max-h-80 w-auto rounded-md border border-border object-contain" />
     );
   }
   if (state.kind === "pdf") {
-    return (
-      <div className="flex flex-col gap-2">
-        <iframe
-          src={state.url}
-          title={name}
-          className="h-96 w-full rounded-md border border-border"
-        />
-        <a
-          href={state.url}
-          download={name}
-          className="inline-block w-max text-xs px-3 py-1.5 rounded-md border border-border hover:bg-muted"
-        >
-          {fp.download}
-        </a>
-      </div>
-    );
-  }
-  if (state.kind === "text") {
-    return (
-      <pre className="max-h-96 overflow-auto rounded-md border border-border bg-muted/30 p-3 text-[12px] leading-relaxed whitespace-pre-wrap break-words font-mono">
-        {state.text}
-      </pre>
-    );
+    return <iframe src={state.url} title={name} className="h-96 w-full rounded-md border border-border" />;
   }
   return (
-    <a
-      href={state.url}
-      download={name}
-      className="inline-block w-max text-xs px-3 py-1.5 rounded-md border border-border hover:bg-muted"
-    >
-      {fp.download}
-    </a>
+    <pre className="max-h-96 overflow-auto rounded-md border border-border bg-muted/30 p-3 text-[12px] leading-relaxed whitespace-pre-wrap break-words font-mono">
+      {state.text}
+    </pre>
   );
 }
 
@@ -1973,7 +1950,6 @@ function FileReingestSection({
     inFlight: string;
     failed: string;
     mediaAction: string;
-    mediaHint: string;
     mediaQueued: string;
   };
   cancelLabel: string;
@@ -1983,7 +1959,7 @@ function FileReingestSection({
   // different pipeline for them. It is NOT hidden: "get this file into the
   // brain" is the same user intent either way, and hiding the affordance for
   // media would leave a stored recording with no route into the brain at all.
-  const isMedia = mime.startsWith("audio/") || mime.startsWith("video/");
+  const mediaKind = recordingFileKind(mime);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<"queued" | "media_queued" | "in_flight" | "failed" | null>(null);
   /** The server's own sentence for the failure. `labels.failed` is the fallback. */
@@ -2000,7 +1976,7 @@ function FileReingestSection({
       workspaceId,
       recordingId,
       t,
-      isVideo: mime.startsWith("video/"),
+      isVideo: mediaKind === "video",
       ...(alreadyProcessed ? { alreadyProcessed: true } : {}),
     });
     // A cancelled cost confirm is not a failure and must not read as one.
@@ -2029,7 +2005,7 @@ function FileReingestSection({
     setStatus(null);
     setFailure(null);
     try {
-      if (isMedia) await handleTranscribe();
+      if (mediaKind) await handleTranscribe();
       else await handleFileIngest();
     } catch (err) {
       // Swallowing this left the user with a bare "Failed" and no cause, for
@@ -2050,14 +2026,12 @@ function FileReingestSection({
         type="button"
         disabled={busy}
         onClick={handleReingest}
-        className="self-start text-xs px-3 py-1.5 rounded-md border border-border text-foreground hover:bg-accent disabled:opacity-50"
+        className={mediaKind
+          ? buttonVariants({ variant: "outline", className: "self-start focus-visible:ring-2 focus-visible:ring-ring" })
+          : "self-start text-xs px-3 py-1.5 rounded-md border border-border text-foreground hover:bg-accent disabled:opacity-50"}
       >
-        {isMedia ? labels.mediaAction : labels.action}
+        {mediaKind ? labels.mediaAction : labels.action}
       </button>
-      {/* Say what the button will actually do before it is pressed - a
-          recording takes a different route through the product, and the cost
-          confirm that follows makes more sense once that is stated. */}
-      {isMedia && <p className="text-xs text-muted-foreground">{labels.mediaHint}</p>}
       {status === "queued" && <p className="text-xs text-emerald-600 dark:text-emerald-400">{labels.queued}</p>}
       {status === "media_queued" && (
         <p className="text-xs text-emerald-600 dark:text-emerald-400">{labels.mediaQueued}</p>
@@ -2076,6 +2050,7 @@ function PrimitiveSection({
   detail,
   crmEntity,
   pageIcon,
+  recording,
   onUpdated,
 }: PrimitiveSectionProps) {
   const t = useT();
@@ -2086,6 +2061,8 @@ function PrimitiveSection({
   const isCrm = primitive === "company" || primitive === "contact" || primitive === "deal";
   const isFile = primitive === "workspace_file";
   const isTask = primitive === "task";
+  const fileMime = String(detail.body.mime_type ?? "");
+  const fileName = String(detail.body.name ?? "file");
   // Task autopilot: the goal auto-drafted for this task (Confirm / Work this).
   const [taskGoal, setTaskGoal] = useState<GoalRow | null>(null);
   const [goalBusy, setGoalBusy] = useState(false);
@@ -2351,9 +2328,244 @@ function PrimitiveSection({
   // "N more properties" together with the audit rows.
   const visibleExtras = isCrm ? extraFields : [];
   const foldedExtras = isCrm ? [] : extraFields;
+  const fileSize = detail.body.size_bytes;
   const createdByName = whyContext?.savedByAssistantName ?? null;
   const foldedCount =
     attributeRows.length + foldedExtras.length + (createdByName ? 1 : 0) + 2;
+
+  const secondaryProperties = (
+    <>
+      {attributeRows.map(([k, v]) => (
+        <StaticProperty
+          key={`attr:${k}`}
+          icon={propertyIcon("attributes")}
+          label={humaniseKey(k)}
+          value={v}
+        />
+      ))}
+      {foldedExtras.map(([k, v]) => (
+        <StaticProperty
+          key={k}
+          icon={propertyIcon(k)}
+          label={propLabels[k] ?? humaniseKey(k)}
+          value={recording && k === "size_bytes" && typeof fileSize === "number" ? formatFileSize(fileSize) : v}
+        />
+      ))}
+      {createdByName && (
+        <StaticProperty
+          icon={<UserRound />}
+          label={propLabels.created_by}
+          value={createdByName}
+        />
+      )}
+      <StaticProperty
+        icon={propertyIcon("created_at")}
+        label={propLabels.created_at}
+        value={new Date(detail.createdAt).toLocaleString()}
+      />
+      <StaticProperty
+        icon={propertyIcon("updated_at")}
+        label={propLabels.updated_at}
+        value={new Date(detail.updatedAt ?? detail.createdAt).toLocaleString()}
+      />
+    </>
+  );
+  const properties = (
+    <div className="flex flex-col">
+      {isTask && (
+        <>
+          <SelectProperty
+            icon={propertyIcon("status")}
+            label={propLabels.status}
+            value={taskStatus}
+            options={statusOptions}
+            onCommit={(v) =>
+              commitChanges({
+                status: v as NonNullable<AdjustMemoryChanges["status"]>,
+              })
+            }
+          />
+          <SelectProperty
+            icon={propertyIcon("priority")}
+            label={propLabels.priority}
+            value={taskPriority || "none"}
+            options={priorityOptions}
+            onCommit={(v) =>
+              commitChanges({
+                priority:
+                  v === "none"
+                    ? null
+                    : (v as NonNullable<AdjustMemoryChanges["priority"]>),
+              })
+            }
+          />
+          <DateProperty
+            icon={propertyIcon("due_at")}
+            label={propLabels.due_at}
+            value={taskDueDate}
+            onCommit={(v) => commitChanges({ due_at: dateInputToIso(v) })}
+          />
+          <PersonProperty
+            icon={propertyIcon("assignee_id")}
+            label={propLabels.assignee_id}
+            loading={rosterLoading}
+            unknownLabel={
+              taskAssigneeId.length > 0 ? labels.memberUnknown : null
+            }
+            options={assigneeOptions}
+            currentId={taskAssigneeId || null}
+            clearLabel={labels.assigneeUnassigned}
+            onCommit={(id) => commitChanges({ assignee_id: id })}
+            value={
+              assigneeMember
+                ? {
+                    name:
+                      memberDisplayName(assigneeMember) ??
+                      labels.memberUnknown,
+                    email: assigneeMember.email,
+                    avatarUrl: assigneeMember.avatarUrl,
+                    roleLabel:
+                      memberRoleLabels[assigneeMember.role] ?? null,
+                  }
+                : null
+            }
+          />
+          <TagsProperty
+            icon={propertyIcon("tags")}
+            label={propLabels.tags}
+            tags={rowTags}
+            placeholder={labels.filePreview.tagsPlaceholder}
+            onCommit={(next) => commitChanges({ tags: next })}
+          />
+          {/* Task sensitivity carries forward untouched on edit (not in
+              TaskUpdateFields) — read-only row. */}
+          <SelectProperty
+            icon={propertyIcon("sensitivity")}
+            label={propLabels.sensitivity}
+            value={rawSensitivity}
+            options={sensitivityOptions}
+            readOnly
+          />
+        </>
+      )}
+
+      {isMemory && (
+        <>
+          <SelectProperty
+            icon={propertyIcon("scope")}
+            label={propLabels.scope}
+            value={inferredScope}
+            options={scopeOptions}
+            onCommit={(v) =>
+              commitChanges({
+                scope: v as NonNullable<AdjustMemoryChanges["scope"]>,
+              })
+            }
+          />
+          <SelectProperty
+            icon={propertyIcon("sensitivity")}
+            label={propLabels.sensitivity}
+            value={rawSensitivity}
+            options={sensitivityOptions}
+            onCommit={(v) =>
+              commitChanges({
+                sensitivity: v as NonNullable<
+                  AdjustMemoryChanges["sensitivity"]
+                >,
+              })
+            }
+          />
+          {rowTags.length > 0 && (
+            <TagsProperty
+              icon={propertyIcon("tags")}
+              label={propLabels.tags}
+              tags={rowTags}
+              readOnly
+            />
+          )}
+        </>
+      )}
+
+      {(isFile || isCrm) && (
+        <SelectProperty
+          icon={propertyIcon("sensitivity")}
+          label={propLabels.sensitivity}
+          value={rawSensitivity}
+          options={sensitivityOptions}
+          onCommit={(v) =>
+            commitChanges({
+              sensitivity: v as NonNullable<
+                AdjustMemoryChanges["sensitivity"]
+              >,
+            })
+          }
+        />
+      )}
+
+      {isFile && (
+        <TagsProperty
+          icon={propertyIcon("tags")}
+          label={propLabels.tags}
+          tags={rowTags}
+          placeholder={labels.filePreview.tagsPlaceholder}
+          onCommit={(next) => commitChanges({ tags: next })}
+        />
+      )}
+
+      {visibleExtras.map(([k, v]) => (
+        <StaticProperty
+          key={k}
+          icon={propertyIcon(k)}
+          label={propLabels[k] ?? humaniseKey(k)}
+          value={v}
+        />
+      ))}
+
+      {recording ? secondaryProperties : (
+        <MoreProperties count={foldedCount}>{secondaryProperties}</MoreProperties>
+      )}
+    </div>
+  );
+  const source = (
+    <section className="flex flex-col gap-2 border-t border-border pt-4 mt-1">
+      <h3 className="text-sm font-medium text-foreground/80">
+        {labels.provenanceHeading}
+      </h3>
+      <WhyBody
+        loading={whyLoading}
+        context={whyContext}
+        primitiveSummary={summary}
+        detailsOpen={whyDetailsOpen}
+        onToggleDetails={() => setWhyDetailsOpen((v) => !v)}
+      />
+    </section>
+  );
+  const fileRowKey = `${workspaceId}:${detail.id}`;
+  const fileDownload = isFile && (
+    <OriginalDownloadButton key={`download:${fileRowKey}`} workspaceId={workspaceId} id={detail.id} kind="file" mime={fileMime} />
+  );
+  const hasInlinePreview = fileMime.startsWith("image/") || fileMime === "application/pdf"
+    || isTextFilePreview(fileMime, fileName) || hasConvertiblePdfPreview(fileMime, fileName);
+  const reingestAction = isFile && (
+    <FileReingestSection
+      key={fileRowKey}
+      workspaceId={workspaceId}
+      fileId={detail.id}
+      fileName={fileName}
+      mime={fileMime}
+      labels={labels.fileReingest}
+      cancelLabel={review.cancel}
+    />
+  );
+  const recordingDetails = recording && (
+    <div className="flex flex-col gap-3">
+      {properties}
+      {source}
+      {recording.reviewActions && (
+        <div className="flex flex-wrap items-center gap-2">{recording.reviewActions}</div>
+      )}
+    </div>
+  );
 
   return (
     <>
@@ -2386,193 +2598,47 @@ function PrimitiveSection({
           onCommit={value => commitChanges({memoryLearning:{appliesUntil:dateInputToIso(value)}})} />
       </>}
 
-      {/* Property list — one inline-editable row per field. */}
-      <div className="flex flex-col">
-        {isTask && (
-          <>
-            <SelectProperty
-              icon={propertyIcon("status")}
-              label={propLabels.status}
-              value={taskStatus}
-              options={statusOptions}
-              onCommit={(v) =>
-                commitChanges({
-                  status: v as NonNullable<AdjustMemoryChanges["status"]>,
-                })
-              }
-            />
-            <SelectProperty
-              icon={propertyIcon("priority")}
-              label={propLabels.priority}
-              value={taskPriority || "none"}
-              options={priorityOptions}
-              onCommit={(v) =>
-                commitChanges({
-                  priority:
-                    v === "none"
-                      ? null
-                      : (v as NonNullable<AdjustMemoryChanges["priority"]>),
-                })
-              }
-            />
-            <DateProperty
-              icon={propertyIcon("due_at")}
-              label={propLabels.due_at}
-              value={taskDueDate}
-              onCommit={(v) => commitChanges({ due_at: dateInputToIso(v) })}
-            />
-            <PersonProperty
-              icon={propertyIcon("assignee_id")}
-              label={propLabels.assignee_id}
-              loading={rosterLoading}
-              unknownLabel={
-                taskAssigneeId.length > 0 ? labels.memberUnknown : null
-              }
-              options={assigneeOptions}
-              currentId={taskAssigneeId || null}
-              clearLabel={labels.assigneeUnassigned}
-              onCommit={(id) => commitChanges({ assignee_id: id })}
-              value={
-                assigneeMember
-                  ? {
-                      name:
-                        memberDisplayName(assigneeMember) ??
-                        labels.memberUnknown,
-                      email: assigneeMember.email,
-                      avatarUrl: assigneeMember.avatarUrl,
-                      roleLabel:
-                        memberRoleLabels[assigneeMember.role] ?? null,
-                    }
-                  : null
-              }
-            />
-            <TagsProperty
-              icon={propertyIcon("tags")}
-              label={propLabels.tags}
-              tags={rowTags}
-              placeholder={labels.filePreview.tagsPlaceholder}
-              onCommit={(next) => commitChanges({ tags: next })}
-            />
-            {/* Task sensitivity carries forward untouched on edit (not in
-                TaskUpdateFields) — read-only row. */}
-            <SelectProperty
-              icon={propertyIcon("sensitivity")}
-              label={propLabels.sensitivity}
-              value={rawSensitivity}
-              options={sensitivityOptions}
-              readOnly
-            />
-          </>
-        )}
-
-        {isMemory && (
-          <>
-            <SelectProperty
-              icon={propertyIcon("scope")}
-              label={propLabels.scope}
-              value={inferredScope}
-              options={scopeOptions}
-              onCommit={(v) =>
-                commitChanges({
-                  scope: v as NonNullable<AdjustMemoryChanges["scope"]>,
-                })
-              }
-            />
-            <SelectProperty
-              icon={propertyIcon("sensitivity")}
-              label={propLabels.sensitivity}
-              value={rawSensitivity}
-              options={sensitivityOptions}
-              onCommit={(v) =>
-                commitChanges({
-                  sensitivity: v as NonNullable<
-                    AdjustMemoryChanges["sensitivity"]
-                  >,
-                })
-              }
-            />
-            {rowTags.length > 0 && (
-              <TagsProperty
-                icon={propertyIcon("tags")}
-                label={propLabels.tags}
-                tags={rowTags}
-                readOnly
-              />
-            )}
-          </>
-        )}
-
-        {(isFile || isCrm) && (
-          <SelectProperty
-            icon={propertyIcon("sensitivity")}
-            label={propLabels.sensitivity}
-            value={rawSensitivity}
-            options={sensitivityOptions}
-            onCommit={(v) =>
-              commitChanges({
-                sensitivity: v as NonNullable<
-                  AdjustMemoryChanges["sensitivity"]
-                >,
-              })
-            }
-          />
-        )}
-
-        {isFile && (
-          <TagsProperty
-            icon={propertyIcon("tags")}
-            label={propLabels.tags}
-            tags={rowTags}
-            placeholder={labels.filePreview.tagsPlaceholder}
-            onCommit={(next) => commitChanges({ tags: next })}
-          />
-        )}
-
-        {visibleExtras.map(([k, v]) => (
-          <StaticProperty
-            key={k}
-            icon={propertyIcon(k)}
-            label={propLabels[k] ?? humaniseKey(k)}
-            value={v}
-          />
-        ))}
-
-        <MoreProperties count={foldedCount}>
-          {attributeRows.map(([k, v]) => (
-            <StaticProperty
-              key={`attr:${k}`}
-              icon={propertyIcon("attributes")}
-              label={humaniseKey(k)}
-              value={v}
-            />
-          ))}
-          {foldedExtras.map(([k, v]) => (
-            <StaticProperty
-              key={k}
-              icon={propertyIcon(k)}
-              label={propLabels[k] ?? humaniseKey(k)}
-              value={v}
-            />
-          ))}
-          {createdByName && (
-            <StaticProperty
-              icon={<UserRound />}
-              label={propLabels.created_by}
-              value={createdByName}
-            />
-          )}
-          <StaticProperty
-            icon={propertyIcon("created_at")}
-            label={propLabels.created_at}
-            value={new Date(detail.createdAt).toLocaleString()}
-          />
-          <StaticProperty
-            icon={propertyIcon("updated_at")}
-            label={propLabels.updated_at}
-            value={new Date(detail.updatedAt ?? detail.createdAt).toLocaleString()}
-          />
-        </MoreProperties>
-      </div>
+      {recording ? (
+        <>
+          <div className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-start gap-2">
+              {fileDownload}
+              {reingestAction}
+            </div>
+            <p className="text-xs text-muted-foreground">{labels.fileReingest.mediaHint}</p>
+          </div>
+          {recording.assistant ? (
+            <Tabs.Root
+              value={recording.tab}
+              onValueChange={(value) => {
+                if (value === "details" || value === "assistant") recording.onTabChange(value);
+              }}
+              className="flex min-w-0 flex-col"
+            >
+              <Tabs.List
+                aria-label={labels.recording[recording.kind]}
+                className="sticky top-0 z-10 flex gap-5 border-b border-border bg-popover"
+              >
+                {(["details", "assistant"] as const).map((tab) => (
+                  <Tabs.Tab
+                    key={tab}
+                    value={tab}
+                    className="min-h-10 max-md:min-h-11 max-md:min-w-11 border-b-2 border-transparent px-2 text-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring data-[active]:border-foreground data-[active]:font-medium data-[active]:text-foreground"
+                  >
+                    {labels.recording[tab]}
+                  </Tabs.Tab>
+                ))}
+              </Tabs.List>
+              <Tabs.Panel value="details" keepMounted className="pt-3 focus-visible:outline-ring">
+                {recordingDetails}
+              </Tabs.Panel>
+              <Tabs.Panel value="assistant" keepMounted className="pt-1 focus-visible:outline-ring">
+                <div className="flex flex-col gap-4">{recording.assistant}</div>
+              </Tabs.Panel>
+            </Tabs.Root>
+          ) : recordingDetails}
+        </>
+      ) : <>{fileDownload}{properties}</>}
 
       {isTask && taskGoal && (
         <section className="flex flex-col gap-2 rounded-lg border border-border bg-card/50 p-3">
@@ -2670,42 +2736,19 @@ function PrimitiveSection({
         />
       )}
 
-      {isFile && (
+      {isFile && !recording && (
         <section className="flex flex-col gap-2 border-t border-border pt-4 mt-1">
-          <h3 className="text-sm font-medium text-foreground/80">
-            {labels.filePreview.heading}
-          </h3>
-          <FileContentPreview
-            workspaceId={workspaceId}
-            fileId={detail.id}
-            mime={String(detail.body.mime_type ?? "")}
-            name={String(detail.body.name ?? "file")}
-          />
-          <FileReingestSection
-            workspaceId={workspaceId}
-            fileId={detail.id}
-            fileName={String(detail.body.name ?? "file")}
-            mime={String(detail.body.mime_type ?? "")}
-            labels={labels.fileReingest}
-            cancelLabel={review.cancel}
-          />
+          {hasInlinePreview && <>
+            <h3 className="text-sm font-medium text-foreground/80">{labels.filePreview.heading}</h3>
+            <FileContentPreview workspaceId={workspaceId} fileId={detail.id} mime={fileMime} name={fileName} />
+          </>}
+          {reingestAction}
         </section>
       )}
 
       {crmEntity && <EmbeddedRollupSections rollup={crmEntity} />}
 
-      <section className="flex flex-col gap-2 border-t border-border pt-4 mt-1">
-        <h3 className="text-sm font-medium text-foreground/80">
-          {labels.provenanceHeading}
-        </h3>
-        <WhyBody
-          loading={whyLoading}
-          context={whyContext}
-          primitiveSummary={summary}
-          detailsOpen={whyDetailsOpen}
-          onToggleDetails={() => setWhyDetailsOpen((v) => !v)}
-        />
-      </section>
+      {!recording && source}
     </>
   );
 }

@@ -37,6 +37,7 @@
 import type { Bucket, Storage } from '@google-cloud/storage'
 import { finished, Readable, Transform, Writable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { downloadDisposition } from './file-download.js'
 
 export type GcsObjectMetadata = {
   workspaceId: string
@@ -94,8 +95,8 @@ export type GcsFilesClient = {
   /** Idempotent — silent no-op on 404. */
   deleteBlob(key: string): Promise<void>
 
-  /** V4 signed read URL. ttlSec defaults to 1h. */
-  signedReadUrl(key: string, ttlSec?: number): Promise<string>
+  /** V4 signed read URL. Passing a download name makes the response an attachment. ttlSec defaults to 1h. */
+  signedReadUrl(key: string, ttlSec?: number, opts?: { downloadName?: string }): Promise<string>
 
   /**
    * V4 signed WRITE (PUT) URL for direct-to-GCS upload — the client PUTs the
@@ -316,12 +317,13 @@ export function createGcsFilesClient({ bucket: bucketName, projectId, credential
       }
     },
 
-    async signedReadUrl(key, ttlSec = 3600) {
+    async signedReadUrl(key, ttlSec = 3600, opts) {
       const bucket = await bucketHandle()
       const [url] = await bucket.file(key).getSignedUrl({
         version: 'v4',
         action: 'read',
         expires: Date.now() + ttlSec * 1000,
+        ...(opts?.downloadName ? { responseDisposition: downloadDisposition(opts.downloadName) } : {}),
       })
       return url
     },

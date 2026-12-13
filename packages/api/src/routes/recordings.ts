@@ -6,6 +6,7 @@ import {
 } from '../db/episodes-store.js'
 import {
   getRecording,
+  hasDownloadableRecordingMedia,
   listRecordings,
   LIST_RECORDINGS_LIMIT_MAX,
   updateRecording,
@@ -60,6 +61,7 @@ function toClientRecording(recording: Recording) {
     truncated: recording.truncated,
     lastError: recording.lastError,
     hasTranscript: recording.transcriptFileId != null,
+    hasDownloadableMedia: hasDownloadableRecordingMedia(recording),
     transcriptFileId: recording.transcriptFileId,
     participants: recording.participants,
   }

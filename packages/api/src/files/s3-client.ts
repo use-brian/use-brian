@@ -25,6 +25,7 @@
 
 import { PassThrough, type Readable, type Writable } from 'node:stream'
 import type { GcsFilesClient, GcsObjectMetadata } from './gcs-client.js'
+import { downloadDisposition } from './file-download.js'
 
 /**
  * The `@aws-sdk/*` packages are loaded lazily on first real S3 operation
@@ -264,9 +265,13 @@ export function createS3FilesClient({
       }
     },
 
-    async signedReadUrl(key, ttlSec = 3600) {
+    async signedReadUrl(key, ttlSec = 3600, opts) {
       const { sdk, s3 } = await client()
-      return sdk.getSignedUrl(s3, new sdk.GetObjectCommand({ Bucket: bucket, Key: key }), { expiresIn: ttlSec })
+      return sdk.getSignedUrl(s3, new sdk.GetObjectCommand({
+        Bucket: bucket,
+        Key: key,
+        ...(opts?.downloadName ? { ResponseContentDisposition: downloadDisposition(opts.downloadName) } : {}),
+      }), { expiresIn: ttlSec })
     },
 
     async signedWriteUrl(key, opts) {

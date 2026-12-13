@@ -42,6 +42,7 @@ import Link from "next/link";
 import { formatStamp } from "@use-brian/shared";
 import { useT } from "@/lib/i18n/client";
 import { promptDialog } from "@/components/ui/prompt-dialog";
+import { OriginalDownloadButton } from "@/components/ui/original-download-button";
 import { RecordingVideoStage, useRecordingPlayer } from "@/lib/recordings/recording-player-context";
 import { dispatchRecordingParticipantsUpdated } from "@/lib/recordings/recording-events";
 import {
@@ -235,6 +236,10 @@ export function RecordingChromeContent({
           <RecordingPlayerBar title={title} className="sticky top-0 z-10" />
         </>
       ) : null}
+
+      {summary?.hasDownloadableMedia && (
+        <OriginalDownloadButton workspaceId={workspaceId} id={recordingId} kind="recording" mime={summary.mime} />
+      )}
 
       {notProcessed ? (
         /* Processing status stays visible beside independently playable media. */

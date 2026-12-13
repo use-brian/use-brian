@@ -44,6 +44,7 @@ import { buildStorageKey, buildStorageUri, type StorageUriScheme } from './gcs-c
 import type { WorkspaceAuditStore } from '../db/workspace-audit-store.js'
 import type { WorkspacePlan } from '../db/workspace-store.js'
 import { localDirectoryMetadata, storageKeyForWorkspaceFile } from './local-directory-import.js'
+import { AUDIO_EXPORT_SOURCE_TTL_SEC, FILE_DOWNLOAD_TTL_SEC, safeDownloadName, type PrepareAudioDownload } from './file-download.js'
 /** Reserved legacy website assets remain excluded from ordinary file operations. */
 const WEBSITE_MEDIA_PREFIX = '/doc/website-media/'
 
@@ -226,6 +227,7 @@ function isUniqueViolation(e: unknown): boolean {
 export type CreateFilesApiDeps = {
   store: WorkspaceFilesStore & Partial<Pick<DerivedWorkspaceFilesStore, 'createDerived' | 'prepareSessionOwned' | 'createSessionOwned'>>
   auditStore: WorkspaceAuditStore
+  prepareAudioDownload?: PrepareAudioDownload
   /**
    * Plan-derived per-workspace durable-storage cap. Boot wires this to
    * `getWorkspacePlan` → `storageLimitBytesForPlan`; omitting it falls back
@@ -599,17 +601,32 @@ export function createFilesApi(deps: CreateFilesApiDeps): DerivedFilesApi {
       return ok(updated)
     },
 
-    async download(ctx,idOrPath) {
-      const unavailable = () => err<{file:WorkspaceFile;url:string;expiresAt:string}>({kind:'not_found',reference:idOrPath})
-      const file = await executeWithCurrentAuthority(()=>resolveByIdOrPath(ctx,idOrPath))
+    async download(ctx, idOrPath, format = 'original') {
+      const unavailable = () => err<{ file: WorkspaceFile; url: string; expiresAt: string }>({ kind: 'not_found', reference: idOrPath })
+      const file = await executeWithCurrentAuthority(() => resolveByIdOrPath(ctx, idOrPath))
       if (!file || file.validTo || file.retractedAt || file.supersededBy) return unavailable()
+      const mime = file.mime.toLowerCase()
+      if (format === 'audio' && !mime.startsWith('video/') && !mime.startsWith('audio/')) {
+        return { ok: false, error: { kind: 'audio_export_unsupported' } }
+      }
+      const exportAudio = format === 'audio' && mime.startsWith('video/')
+      const prepareAudio = deps.prepareAudioDownload
+      if (exportAudio && !prepareAudio) throw new Error('audio_export_unavailable')
+
       const revision = readRevision(file)
-      const gcs = await resolver.forUri(ctx.workspaceId,file.storageUri)
-      const url = await gcs.signedReadUrl(storageKeyForWorkspaceFile(file),60)
-      return executeWithCurrentAuthority(async()=>{
-        const current = await resolveByIdOrPath(ctx,file.id)
-        if (!current || readRevision(current) !== revision) return unavailable()
-        return ok({file:current,url,expiresAt:new Date(Date.now()+60_000).toISOString()})
+      const downloadName = safeDownloadName(file.name)
+      const gcs = await resolver.forUri(ctx.workspaceId, file.storageUri)
+      const ttlSec = exportAudio ? AUDIO_EXPORT_SOURCE_TTL_SEC : FILE_DOWNLOAD_TTL_SEC
+      const expiresAt = new Date(Date.now() + ttlSec * 1000).toISOString()
+      const key = storageKeyForWorkspaceFile(file)
+      const url = exportAudio ? await gcs.signedReadUrl(key, ttlSec) : await gcs.signedReadUrl(key, ttlSec, { downloadName })
+      return executeWithCurrentAuthority(async () => {
+        const current = await resolveByIdOrPath(ctx, file.id)
+        if (!current || readRevision(current) !== revision || safeDownloadName(current.name) !== downloadName) return unavailable()
+        if (exportAudio && prepareAudio) {
+          return ok({ file: current, ...prepareAudio({ url, expiresAt, fileName: downloadName }) })
+        }
+        return ok({ file: current, url, expiresAt })
       })
     },
 

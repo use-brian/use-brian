@@ -23,11 +23,13 @@ vi.mock("../transcript-pane", () => ({ TranscriptPane: () => <div data-testid="t
 vi.mock("../action-items-rail", () => ({ ActionItemsRail: () => <div data-testid="action-items" /> }));
 vi.mock("@/lib/i18n/client", () => ({
   useT: () => ({
+    brainPage: { detailDrawer: { filePreview: { downloadOriginal: "Download original", downloadAudioOnly: "Download audio only" } } },
     recordings: {
       actionItemsTitle: "Action items",
       processTranscribe: "Transcribe", processRetry: "Retry transcription",
       detailTranscript: "Transcript",
       chromeOpenRecording: "Open recording",
+      downloadOriginal: "Download recording",
       citationCardClose: "Close",
       linkUnlink: "Unlink",
       statusAwaitingUploadTitle: "Recording attached",
@@ -93,12 +95,14 @@ describe("[COMP:app-web/recording-chrome] participant refresh", () => {
     async (status) => {
       getRecording.mockResolvedValue({
         ...SUMMARY, status, mime: "video/webm", hasTranscript: false, transcriptFileId: null,
+        hasDownloadableMedia: true,
       });
       await mount();
       expect(container!.querySelector('[data-testid="video-stage"]')).not.toBeNull();
       expect(container!.querySelector('[data-testid="player"]')).not.toBeNull();
       expect(container!.querySelector('[data-testid="action-items"]')).toBeNull();
       expect(container!.querySelector('[data-testid="transcript"]')).toBeNull();
+      expect(container!.querySelector('button[aria-haspopup="menu"]')?.textContent).toBe("Download recording");
       const action = [...container!.querySelectorAll("button")].find(button => /^(Transcribe|Retry transcription)$/.test(button.textContent ?? ""));
       expect(Boolean(action)).toBe(status === "awaiting_upload" || status === "failed");
       if (status === "awaiting_upload") {

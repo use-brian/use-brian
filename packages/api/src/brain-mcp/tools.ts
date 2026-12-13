@@ -230,6 +230,8 @@ export type BrainFileTools = {
   fileAppend: Tool
   fileRead: Tool
   fileReadBytes: Tool
+  getFileDownload?: Tool
+  getRecordingDownload?: Tool
   fileSearch: Tool
   fileSetMeta: Tool
   fileDelete: Tool
@@ -448,6 +450,7 @@ const READ_TOOL_NAMES = new Set<string>([
   'searchBrain',
   // Recording catalog discovery and scoped transcript retrieval
   'listRecordings',
+  'getRecordingDownload',
   'searchRecording',
   // Scoped single-file retrieval (large-content-artifacts)
   'searchFileContent',
@@ -508,6 +511,7 @@ const READ_TOOL_NAMES = new Set<string>([
   // Workspace files (read) — present only when fileTools are wired
   'fileRead',
   'fileReadBytes',
+  'getFileDownload',
   'fileSearch',
   // Brand record (read) — present only when brandTools are wired
   'getBrand',
@@ -1793,6 +1797,8 @@ export function buildBrainTools(opts: BuildOpts): BrainTool[] {
             "key's ceiling, scoped to the key's workspace.",
         }),
         bridgeCoreTool(opts.fileTools.fileReadBytes, resolveCtx, workspaceId),
+        ...(opts.fileTools.getFileDownload ? [bridgeCoreTool(opts.fileTools.getFileDownload, resolveCtx, workspaceId)] : []),
+        ...(opts.fileTools.getRecordingDownload ? [bridgeCoreTool(opts.fileTools.getRecordingDownload, resolveCtx, workspaceId)] : []),
         bridgeCoreTool(opts.fileTools.fileSearch, resolveCtx, workspaceId, {
           descriptionOverride:
             'Search workspace files by title / summary / tags / name. Returns a compact ' +
@@ -2004,7 +2010,7 @@ export function buildBrainTools(opts: BuildOpts): BrainTool[] {
       t.name === 'getCrmPreparation' || t.name === 'listCrmInvoices' ||
       t.name === 'listCrmChangeRequests' || t.name === 'getCrmChangeRequest' || t.name === 'listCrmEngagements' || t.name === 'listCrmBillingRequests' || t.name === 'getCrmBillingBalance' || t.name === 'previewCrmRecurringSuccessors'
     ),
-    ...fileBridges.filter((t) => t.name === 'fileRead' || t.name === 'fileReadBytes' || t.name === 'fileSearch'),
+    ...fileBridges.filter((t) => READ_TOOL_NAMES.has(t.name)),
     ...brandBridges.filter((t) => t.name === 'getBrand'),
     ...(docPageTools
       ? [docPageTools.readPage, docPageTools.listPages, docPageTools.listPageTemplates]

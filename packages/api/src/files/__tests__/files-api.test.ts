@@ -982,7 +982,7 @@ describe('[COMP:files/api] short-lived exact-head downloads',()=>{
     const read=vi.spyOn(gcs,'readBlob'),sign=vi.spyOn(gcs,'signedReadUrl')
     const result=await api.download!(ctx,'/large.bin')
     expect(result.ok).toBe(true)
-    expect(sign).toHaveBeenCalledWith(expect.any(String),60)
+    expect(sign).toHaveBeenCalledWith(expect.any(String), 60, { downloadName: 'large.bin' })
     expect(read).not.toHaveBeenCalled()
     if(result.ok)expect(Date.parse(result.value.expiresAt)-Date.now()).toBeLessThanOrEqual(60_000)
   })
@@ -992,5 +992,45 @@ describe('[COMP:files/api] short-lived exact-head downloads',()=>{
     if(!saved.ok)throw new Error('fixture')
     gcs.signedReadUrl=async()=>{store.rows.get(saved.value.id)!.scopeVersion='2';return 'https://storage.example/temporary'}
     await expect(api.download!(ctx,'/changed.bin')).resolves.toMatchObject({ok:false,error:{kind:'not_found'}})
+  })
+
+  it('offers audio on a video file without a recording row and preserves existing audio files', async () => {
+    const gcs = makeFakeGcs()
+    const sign = vi.spyOn(gcs, 'signedReadUrl').mockResolvedValue('https://storage.example/private-source')
+    const prepareAudioDownload = vi.fn(() => ({
+      url: 'https://api.example/audio-ticket', expiresAt: '2026-11-02T00:00:00Z', fileName: 'meeting.m4a',
+    }))
+    const api = createFilesApi({ gcs, store: makeFakeStore(), auditStore: makeFakeAudit(), bucket: 'b', prepareAudioDownload })
+    await api.writeBytes(ctx, { path: '/meeting.webm', bytes: Buffer.from('video'), mime: 'video/webm' })
+    await api.writeBytes(ctx, { path: '/interview.ogg', bytes: Buffer.from('audio'), mime: 'audio/ogg' })
+    await api.writeBytes(ctx, { path: '/notes.txt', bytes: Buffer.from('text'), mime: 'text/plain' })
+
+    await expect(api.download!(ctx, '/meeting.webm', 'audio')).resolves.toMatchObject({
+      ok: true, value: { file: { name: 'meeting.webm' }, url: 'https://api.example/audio-ticket', fileName: 'meeting.m4a' },
+    })
+    expect(sign).toHaveBeenLastCalledWith(expect.any(String), 900)
+    expect(prepareAudioDownload).toHaveBeenCalledWith({
+      url: 'https://storage.example/private-source', expiresAt: expect.any(String), fileName: 'meeting.webm',
+    })
+    await expect(api.download!(ctx, '/interview.ogg', 'audio')).resolves.toMatchObject({ ok: true, value: { file: { name: 'interview.ogg' } } })
+    expect(sign).toHaveBeenLastCalledWith(expect.any(String), 60, { downloadName: 'interview.ogg' })
+    await expect(api.download!(ctx, '/notes.txt', 'audio')).resolves.toEqual({ ok: false, error: { kind: 'audio_export_unsupported' } })
+    expect(prepareAudioDownload).toHaveBeenCalledTimes(1)
+    expect(sign).toHaveBeenCalledTimes(2)
+  })
+
+  it('does not mint an audio grant after the authorized source revision changes', async () => {
+    const gcs = makeFakeGcs()
+    const store = makeFakeStore()
+    const prepareAudioDownload = vi.fn()
+    const api = createFilesApi({ gcs, store, auditStore: makeFakeAudit(), bucket: 'b', prepareAudioDownload })
+    const saved = await api.writeBytes(ctx, { path: '/meeting.webm', bytes: Buffer.from('video'), mime: 'video/webm' })
+    if (!saved.ok) throw new Error('fixture upload failed')
+    gcs.signedReadUrl = async () => {
+      store.rows.get(saved.value.id)!.scopeVersion = '2'
+      return 'https://storage.example/private-source'
+    }
+    await expect(api.download!(ctx, '/meeting.webm', 'audio')).resolves.toMatchObject({ ok: false, error: { kind: 'not_found' } })
+    expect(prepareAudioDownload).not.toHaveBeenCalled()
   })
 })

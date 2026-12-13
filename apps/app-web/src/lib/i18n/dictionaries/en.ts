@@ -6897,7 +6897,16 @@ export const en = {
         loading: "Loading preview…",
         error: "Couldn't load this file.",
         download: "Download file",
+        downloadOriginal: "Download original",
+        downloadAudioOnly: "Download audio only",
+        preparingDownload: "Preparing download…",
         tagsPlaceholder: "tag1, tag2",
+      },
+      recording: {
+        audio: "Audio recording",
+        video: "Video recording",
+        details: "Details",
+        assistant: "Assistant",
       },
       fileReingest: {
         action: "Re-ingest to brain",
@@ -6909,8 +6918,7 @@ export const en = {
         inFlight: "An ingest for this file is already running.",
         failed: "Could not start ingestion.",
         mediaAction: "Transcribe and add to brain",
-        mediaHint:
-          "Audio and video take the recording route: Brian transcribes the file first, then files the transcript and everything it extracts into the brain. You will see the length and the cost before anything starts.",
+        mediaHint: "Review the duration and cost before transcription starts.",
         mediaQueued:
           "Transcription started. The transcript and what Brian extracts from it will appear once it finishes.",
       },
@@ -13523,6 +13531,7 @@ export const en = {
     detailSeekHint: "Click any line to jump to that moment",
     transcriptFollow: "Follow playback",
     chromeOpenRecording: "Open recording",
+    downloadOriginal: "Download recording",
     actionItemsTitle: "Action items",
     actionItemsLoading: "Loading action items...",
     actionItemsError: "We could not load the action items.",

@@ -17,6 +17,9 @@ import { createMemoryTools } from '@use-brian/core/memory/tools.js'
 import { createRetrievalTools } from '@use-brian/core/retrieval/tools.js'
 import type { FileToolPolicy } from '@use-brian/core/workspace-files/tool-helpers.js'
 import { createFileTools } from '@use-brian/core/workspace-files/tools.js'
+import { createGetRecordingDownloadTool } from '../recordings/download.js'
+import { createAudioDownloadService } from '../recordings/audio-download.js'
+import { usesOpenStandaloneRoutes } from '../edition.js'
 import { createEngineeringArchivePublisher } from '../engineering-history/publisher.js'
 import { createEngineeringHistoryService } from '../engineering-history/service.js'
 import { OFFICIAL_CONNECTOR_TOOLS, APP_LEVEL_ASSISTANT_ID } from '@use-brian/shared'
@@ -47,7 +50,7 @@ const localFilesTransferRoutes = lazyRoutes(() => import('../routes/local-files-
 
 export function registerFiles(scope: FilesScope) {
   const {
-    ports, env, messageStoreClient, app, analytics, entityLinksStore, entitiesStore, selectMediaBackend,
+    ports, env, profile, messageStoreClient, app, analytics, entityLinksStore, entitiesStore, selectMediaBackend,
     connectorInstanceStore, connectorGrantStore, workspaceStore, workspaceAuditStore, fileStore,
     workspaceFilesStore, allTools, officeArtifactStore, officeLiveStore, mcpSettingsStore,
     resolveOfficeToolPolicy, memoryStore, brainEpisodeIngestor, runWorkers, retrievalStore,
@@ -83,6 +86,13 @@ export function registerFiles(scope: FilesScope) {
       : s3Options
         ? createS3FilesClient(s3Options)
         : localFilesClient
+  // Bearer attachment redemption is mounted before the session auth routes.
+  // Only canonical file and recording download services can mint its grants.
+  const audioDownloads = filesBlobClient && env.JWT_SECRET ? createAudioDownloadService({
+    apiUrl: env.LOCAL_FILES_PUBLIC_URL?.trim() || env.API_URL,
+    signingSecret: env.JWT_SECRET,
+  }) : null
+  if (audioDownloads) app.use('/api/recording-downloads', audioDownloads.router)
   if (azureBlobOptions) {
     console.log(`[files] using Azure Blob container ${azureBlobOptions.container} for workspace files.`)
   } else if (s3Options) {
@@ -105,9 +115,9 @@ export function registerFiles(scope: FilesScope) {
   let brainFileTools:
     | Pick<
         ReturnType<typeof createFileTools>,
-        'fileWrite' | 'fileAppend' | 'fileRead' | 'fileReadBytes' | 'fileSearch' | 'fileSetMeta' | 'fileDelete' | 'saveFileToBrain' | 'saveFileBytes'
+        'fileWrite' | 'fileAppend' | 'fileRead' | 'fileReadBytes' | 'fileSearch' | 'fileSetMeta' | 'fileDelete' | 'saveFileToBrain' | 'saveFileBytes' | 'getFileDownload'
       >
-        & { saveChatMedia?: Tool }
+        & { saveChatMedia?: Tool; getRecordingDownload: Tool }
     | null = null
   let fileIngestor: unknown = null
   if (filesBlobClient) {
@@ -166,6 +176,7 @@ export function registerFiles(scope: FilesScope) {
       store: workspaceFilesStore,
       auditStore: workspaceAuditStore,
       storageLimitBytesFor,
+      prepareAudioDownload: audioDownloads?.ticket,
     })
     late.chunkedFileUploads = createChunkedFileUploadService({
       resolver: late.filesResolver,
@@ -246,6 +257,13 @@ export function registerFiles(scope: FilesScope) {
     allTools.set('completeFileUpload', fileTools.completeFileUpload)
     allTools.set('abortFileUpload', fileTools.abortFileUpload)
     allTools.set('getFileDownload', fileTools.getFileDownload)
+    const getRecordingDownload = createGetRecordingDownloadTool({
+      filesApi: late.filesApi,
+      filesResolver: late.filesResolver,
+      prepareAudioDownload: audioDownloads?.ticket,
+      ...(usesOpenStandaloneRoutes(profile) ? {} : { legacyDefaultStorage: filesBlobClient }),
+    }, resolveFilesToolPolicy)
+    allTools.set(getRecordingDownload.name, getRecordingDownload)
     allTools.set('fileWrite', fileTools.fileWrite)
     allTools.set('fileAppend', fileTools.fileAppend)
     allTools.set('fileRead', fileTools.fileRead)
@@ -307,6 +325,8 @@ export function registerFiles(scope: FilesScope) {
       fileAppend: fileTools.fileAppend,
       fileRead: fileTools.fileRead,
       fileReadBytes: fileTools.fileReadBytes,
+      getFileDownload: fileTools.getFileDownload,
+      getRecordingDownload,
       fileSearch: fileTools.fileSearch,
       fileSetMeta: fileTools.fileSetMeta,
       fileDelete: fileTools.fileDelete,
@@ -342,6 +362,7 @@ export function registerFiles(scope: FilesScope) {
 
   return {
     gcsBucket, filesBlobClient, brainFileTools, fileIngestor, brainMemoryTools, brainRetrievalTools,
+    prepareAudioDownload: audioDownloads?.ticket,
     filesResolver: late.filesResolver, filesApi: late.filesApi, chunkedFileUploads: late.chunkedFileUploads,
     engineeringHistory: late.engineeringHistory, structuredDocumentRuntime: late.structuredDocumentRuntime,
   } as const

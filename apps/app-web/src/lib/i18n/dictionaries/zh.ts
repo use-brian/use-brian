@@ -6627,7 +6627,16 @@ export const zh: Dictionary = {
         loading: "正在載入預覽…",
         error: "無法載入此檔案。",
         download: "下載檔案",
+        downloadOriginal: "下載原始檔案",
+        downloadAudioOnly: "僅下載音訊",
+        preparingDownload: "正在準備下載…",
         tagsPlaceholder: "標籤1, 標籤2",
+      },
+      recording: {
+        audio: "錄音",
+        video: "錄影",
+        details: "詳細資料",
+        assistant: "助理",
       },
       fileReingest: {
         action: "重新導入大腦",
@@ -6639,8 +6648,7 @@ export const zh: Dictionary = {
         inFlight: "這個檔案的導入已在進行中。",
         failed: "無法開始導入。",
         mediaAction: "轉錄並加入大腦",
-        mediaHint:
-          "音訊和影片走錄音路徑:Brian 會先把檔案轉成逐字稿,再把逐字稿和從中抽取的內容存進大腦。開始之前你會先看到長度和費用。",
+        mediaHint: "開始轉錄前，可以先確認長度和費用。",
         mediaQueued:
           "已開始轉錄。完成後逐字稿和抽取的內容就會出現。",
       },
@@ -13199,6 +13207,7 @@ export const zh: Dictionary = {
     detailSeekHint: "点击任意一行可跳转到该时刻",
     transcriptFollow: "跟随播放",
     chromeOpenRecording: "打开录音",
+    downloadOriginal: "下載錄音",
     actionItemsTitle: "行动项",
     actionItemsLoading: "正在加载行动项...",
     actionItemsError: "无法加载行动项。",

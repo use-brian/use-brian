@@ -50,6 +50,7 @@ import {
 } from "@/lib/recordings/recordings-board";
 import { SearchableSelect } from "@/components/ui/searchable-select";
 import { Button } from "@/components/ui/button";
+import { OriginalDownloadButton } from "@/components/ui/original-download-button";
 import { useLeasedResource } from "@/lib/offline/surface-content-cache";
 
 /** Re-poll while anything is still transcribing. */
@@ -103,27 +104,23 @@ function Row({ rec, workspaceId }: { rec: RecordingSummary; workspaceId: string 
     </>
   );
 
-  // Not openable yet ⇒ render the row, but not as a link. The detail page is a
-  // player + a transcript, and both are empty until processing finishes;
-  // sending someone there would look like a broken page rather than a pending one.
-  if (!isOpenable(rec)) {
-    return (
-      <li
-        className="flex items-center gap-3 rounded px-2 py-2 text-sm opacity-60"
-        aria-disabled="true"
-      >
-        {body}
-      </li>
-    );
-  }
   return (
-    <li>
-      <Link
-        href={`/w/${workspaceId}/recordings/${rec.recordingId}`}
-        className="flex items-center gap-3 rounded px-2 py-2 text-sm hover:bg-muted/60"
-      >
-        {body}
-      </Link>
+    <li className="flex items-start gap-2">
+      {isOpenable(rec) ? (
+        <Link
+          href={`/w/${workspaceId}/recordings/${rec.recordingId}`}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded px-2 py-2 text-sm hover:bg-muted/60"
+        >
+          {body}
+        </Link>
+      ) : (
+        <div className="flex min-w-0 flex-1 items-center gap-3 rounded px-2 py-2 text-sm opacity-60">
+          {body}
+        </div>
+      )}
+      {rec.hasDownloadableMedia && (
+        <OriginalDownloadButton workspaceId={workspaceId} id={rec.recordingId} kind="recording" mime={rec.mime} compact />
+      )}
     </li>
   );
 }

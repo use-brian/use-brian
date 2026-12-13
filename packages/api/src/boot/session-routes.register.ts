@@ -80,6 +80,7 @@ const accountRoutes = lazyRoutes(() => import('../routes/account.js'), 'accountR
 const workspaceIconPublicRoutes = lazyRoutes(() => import('../routes/workspace-icon.js'), 'workspaceIconPublicRoutes')
 const connectorRoutes = lazyRoutes(() => import('../routes/connectors.js'), 'connectorRoutes')
 const openRecordingsRoutes = lazyRoutes(() => import('../routes/recordings.js'), 'openRecordingsRoutes')
+const recordingDownloadRoutes = lazyRoutes(() => import('../recordings/download-routes.js'), 'recordingDownloadRoutes')
 const recordingRecoveryRoutes = lazyRoutes(() => import('../recordings/recovery-routes.js'), 'recordingRecoveryRoutes')
 const recordingLiveRoutes = lazyRoutes(() => import('../routes/recording-live.js'), 'recordingLiveRoutes')
 const watchRecordingRoutes = lazyRoutes(() => import('../routes/watch-recording.js'), 'watchRecordingRoutes')
@@ -96,7 +97,7 @@ export async function registerSessionRoutes(scope: SessionRoutesScope) {
     connectorStore, capabilityStore, executionControlEffects, filesBlobClient, chunkedFileUploads,
     docPageStore, fileIngestor, feedReviewContext, feedGeneration, artifactPromoter, sessionResumeStore,
     voiceTranscription, docGateway, linkCodeStore, channelIdentityStore, getTelegramBotUsername,
-    connectorAppCredentialStore,
+    connectorAppCredentialStore, prepareAudioDownload,
   } = scope
   // Room ambient capture (multiplayer chat P2/D9): every accepted room post
   // routes through the room ingest engine — hosted batches hourly digest
@@ -370,6 +371,14 @@ export async function registerSessionRoutes(scope: SessionRoutesScope) {
   // processing overlay but uses the same authorized preparation operation.
   if (filesResolver && filesBlobClient) {
     app.use('/api/recordings', requireAuth(env.JWT_SECRET), recordingRecoveryRoutes())
+    if (filesApi) {
+      app.use('/api/recordings', requireAuth(env.JWT_SECRET), recordingDownloadRoutes({
+        filesApi,
+        filesResolver,
+        prepareAudioDownload,
+        ...(usesOpenStandaloneRoutes(profile) ? {} : { legacyDefaultStorage: filesBlobClient }),
+      }))
+    }
   }
 
   if (usesOpenStandaloneRoutes(profile) && filesResolver && filesBlobClient) {

@@ -195,6 +195,7 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   completeFileUpload: 'Finish file upload',
   abortFileUpload: 'Cancel file upload',
   getFileDownload: 'Download file',
+  getRecordingDownload: 'Download recording',
   fileReadBytes: 'Download workspace file',
   saveChatMedia: 'Save archived attachment',
   fileSearch: 'Search workspace files',

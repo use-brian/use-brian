@@ -20,7 +20,7 @@ import type { Readable, Writable } from 'node:stream'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
 import type { GcsBlob, GcsFilesClient, GcsObjectMetadata } from './gcs-client.js'
-import { buildLocalFileTransferUrl } from './local-files-signing.js'
+import { buildLocalFileTransferUrl, type LocalFileGrant } from './local-files-signing.js'
 
 const DEFAULT_META: GcsObjectMetadata = { workspaceId: '', mime: 'application/octet-stream' }
 
@@ -56,7 +56,7 @@ export function createLocalFilesClient(opts: {
     return resolved
   }
   const metaPath = (key: string): string => `${blobPath(key)}.meta.json`
-  const transferUrl = (action: 'read' | 'write', key: string, ttlSec: number, mime?: string): string | null => {
+  const transferUrl = (action: LocalFileGrant['action'], key: string, ttlSec: number, response: Pick<LocalFileGrant, 'mime' | 'downloadName'> = {}): string | null => {
     if (!opts.apiUrl || !opts.signingSecret) return null
     return buildLocalFileTransferUrl({
       apiUrl: opts.apiUrl,
@@ -65,7 +65,7 @@ export function createLocalFilesClient(opts: {
         action,
         key,
         expires: Math.floor(Date.now() / 1000) + ttlSec,
-        ...(mime ? { mime } : {}),
+        ...response,
       },
     })
   }
@@ -144,12 +144,12 @@ export function createLocalFilesClient(opts: {
       await fs.rm(metaPath(key), { force: true })
     },
 
-    async signedReadUrl(key, ttlSec = 3600) {
-      return transferUrl('read', key, ttlSec) ?? `file://${blobPath(key)}`
+    async signedReadUrl(key, ttlSec = 3600, signedOpts) {
+      return transferUrl('read', key, ttlSec, { downloadName: signedOpts?.downloadName }) ?? `file://${blobPath(key)}`
     },
 
     async signedWriteUrl(key, signedOpts) {
-      return transferUrl('write', key, signedOpts?.ttlSec ?? 3600, signedOpts?.contentType) ?? `file://${blobPath(key)}`
+      return transferUrl('write', key, signedOpts?.ttlSec ?? 3600, { mime: signedOpts?.contentType }) ?? `file://${blobPath(key)}`
     },
 
     openReadStream(key, range) {

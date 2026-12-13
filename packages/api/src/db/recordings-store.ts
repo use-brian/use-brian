@@ -75,6 +75,12 @@ export type Recording = {
   updatedAt: Date
 }
 
+/** Metadata hint only. Issuing a download still projects current authority. */
+export function hasDownloadableRecordingMedia(recording: Pick<Recording, 'status' | 'mediaFileId' | 'gcsKey' | 'durationMs'>): boolean {
+  if (recording.mediaFileId) return true
+  return Boolean(recording.gcsKey) && (recording.status !== 'awaiting_upload' || (recording.durationMs ?? 0) > 0)
+}
+
 const COLS = `
   id,
   workspace_id       AS "workspaceId",
@@ -182,12 +188,17 @@ export async function getRecordingSystem(id: string): Promise<Recording | null> 
 }
 
 /** Member read — RLS decides visibility. */
-export async function getRecording(ctx: AccessContext | string, id: string): Promise<Recording | null> {
+export async function getRecording(
+  ctx: AccessContext | string,
+  id: string,
+  options?: { currentOnly?: boolean },
+): Promise<Recording | null> {
   const actorUserId = typeof ctx === 'string' ? ctx : ctx.userId
   const ap = typeof ctx === 'string' ? null : buildAccessPredicate(ctx, { startIdx: 2 })
+  const current = options?.currentOnly ? ' AND valid_to IS NULL AND retracted_at IS NULL' : ''
   const { rows } = await queryWithRLS<Record<string, unknown>>(
     actorUserId,
-    `SELECT ${COLS} FROM recordings WHERE id = $1${ap ? ` AND ${ap.sql}` : ''}`,
+    `SELECT ${COLS} FROM recordings WHERE id = $1${current}${ap ? ` AND ${ap.sql}` : ''}`,
     [id, ...(ap?.params ?? [])],
   )
   return rows[0] ? toRecording(rows[0]) : null
