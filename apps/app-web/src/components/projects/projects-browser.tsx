@@ -21,17 +21,17 @@ import { projectDisplayName } from "./project-display";
 const API_URL = publicRuntimeConfig().apiUrl ?? "http://localhost:4000";
 
 /** The workspace roster and assistants a creator can select (People / Assistants, D20). */
-async function loadParticipantOptions(workspaceId: string): Promise<{ people: ProjectPersonOption[]; assistants: ProjectAssistantOption[]; departments: { id: string; name: string }[] }> {
+async function loadParticipantOptions(workspaceId: string, eligibleDepartmentIds?: string[]): Promise<{ people: ProjectPersonOption[]; assistants: ProjectAssistantOption[]; departments: { id: string; name: string }[] }> {
   const [workspace, assistants, departments] = await Promise.all([
     authFetch(`${API_URL}/api/workspaces/${workspaceId}`).then(response => response.ok ? response.json() : {}),
     listAssistants(workspaceId),
-    Promise.resolve().then(() => listContextTeams(workspaceId)).catch(() => []),
+    eligibleDepartmentIds ? listContextTeams(workspaceId) : [],
   ]);
   const members = (workspace as { members?: Array<{ userId: string; userName?: string | null; email?: string | null }> }).members ?? [];
   return {
     people: members.map(member => ({ userId: member.userId, name: member.userName ?? member.email ?? member.userId })),
     assistants: assistants.map(assistant => ({ id: assistant.id, name: assistant.name, kind: assistant.kind ?? null })),
-    departments: departments.filter(department => department.status === 'active'),
+    departments: departments.filter(department => department.status === 'active' && eligibleDepartmentIds?.includes(department.id)),
   };
 }
 
@@ -112,10 +112,11 @@ function WorkspaceProjects({ workspaceId, canManage, meId }: { workspaceId: stri
           onCancel={() => setCreating(null)}
           onCreated={() => { setCreating(null); void mutate(async () => undefined); }} />
       : <Button className="self-start max-sm:min-h-11" disabled={busy}
-          onClick={() => void loadParticipantOptions(workspaceId).then(setCreating).catch(() => setError(t.loadFailed))}>
+          onClick={() => void loadParticipantOptions(workspaceId, capability.data?.departmentRequired ? capability.data.eligibleDepartmentIds ?? [] : undefined)
+            .then(setCreating).catch(() => setError(t.loadFailed))}>
           <Plus aria-hidden className="size-4" />{shared.createTitle}</Button>
     : null}
-    {canManage && !archived && !sharedEnabled ? <form className="flex flex-col gap-2 sm:flex-row" onSubmit={event => {
+    {canManage && !archived && capability.data?.enabled === false ? <form className="flex flex-col gap-2 sm:flex-row" onSubmit={event => {
       event.preventDefault();
       if (name.trim()) void mutate(async () => { await createContextProject(workspaceId, { name: name.trim() }); setName(""); });
     }}>

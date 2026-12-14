@@ -165,16 +165,21 @@ export function createProjectSharedStore() {
 
   return {
     /** Whether the workspace has shared spaces enabled, and whether the caller is its owner. */
-    async capability(actor: string, workspaceId: string): Promise<{ enabled: boolean; canConfigure: boolean; departmentRequired?: true }> {
+    async capability(actor: string, workspaceId: string): Promise<{ enabled: boolean; canConfigure: boolean; departmentRequired?: true; eligibleDepartmentIds?: string[] }> {
       return asActor(actor, async (client) => {
-        const row = (await client.query<{ enabled: boolean; owner: boolean; departmentRequired: boolean }>(
+        const row = (await client.query<{ enabled: boolean; owner: boolean; departmentRequired: boolean; eligibleDepartmentIds: string[] }>(
           `SELECT w.project_shared_spaces AND w.department_read_v2 AS enabled,
                   public.workspace_uses_department_projects(w.id) AS "departmentRequired",
-                  EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=w.id AND m.user_id=$2 AND m.role='owner') AS owner
+                  me.role='owner' AS owner,
+                  ARRAY(SELECT d.id FROM workspace_groups d JOIN department_edges e
+                    ON e.workspace_id=d.workspace_id AND e.department_id=d.id
+                    WHERE d.workspace_id=w.id AND d.kind='team' AND d.status='active'
+                      AND me.role IN ('owner','admin') AND e.principal_kind='user'
+                      AND e.user_id=me.user_id AND e.expires_at IS NULL ORDER BY d.id) AS "eligibleDepartmentIds"
              FROM workspaces w JOIN workspace_members me ON me.workspace_id=w.id AND me.user_id=$2 WHERE w.id=$1`, [workspaceId, actor])).rows[0]
         if (!row) throw new WorkspaceAccessError('project_not_found', 404)
         return { enabled: row.enabled, canConfigure: row.owner && !row.departmentRequired,
-          ...(row.departmentRequired ? { departmentRequired: true } : {}) }
+          ...(row.departmentRequired ? { departmentRequired: true, eligibleDepartmentIds: row.eligibleDepartmentIds } : {}) }
       })
     },
 

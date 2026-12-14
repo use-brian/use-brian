@@ -97,12 +97,41 @@ describe('[COMP:app-web/project-shared-journey] Shared Project foundation journe
     expect(ports.create).toHaveBeenCalledWith('ws', { name: 'Atlas launch', participants: { userIds: ['pat'], assistantIds: [] } });
   });
 
-  it('requires a department when creating in a migrated workspace', async () => {
+  async function openDepartmentForm(ids: string[]) {
     await render(<ProjectCreateDialog workspaceId="ws" meId="me" people={people} assistants={assistants}
-      departments={[{ id: 'sales', name: 'Sales' }]} departmentRequired onCreated={() => undefined} onCancel={() => undefined} />);
-    const select = host.querySelector('select')!;
-    expect(select.required).toBe(true);
-    expect(select.options[1].value).toBe('sales');
+      departments={ids.map(id => ({ id, name: id }))} departmentRequired onCreated={() => undefined} onCancel={() => undefined} />);
+    const input = host.querySelector<HTMLInputElement>('input:not([type])')!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'Atlas'); input.dispatchEvent(new Event('input', { bubbles: true })); });
+    return host.querySelector('select')!;
+  }
+
+  it('submits the sole required department without implicitly inviting anyone', async () => {
+    const select = await openDepartmentForm(['sales']);
+    expect(select.value).toBe('sales');
+    expect(host.textContent).not.toContain(t.primaryPreselected);
+    await click(t.create);
+    expect(ports.create).toHaveBeenCalledWith('ws', { name: 'Atlas', departmentId: 'sales', participants: { userIds: [], assistantIds: [] } });
+  });
+
+  it('requires an explicit choice with multiple departments and clears participants on a switch', async () => {
+    const select = await openDepartmentForm(['sales', 'ops']);
+    expect(select.value).toBe('');
+    expect(button(t.create)?.disabled).toBe(true);
+    const choose = async (id: string) => act(async () => { select.value = id; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    await choose('sales');
+    const boxes = host.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
+    await act(async () => { boxes[0].click(); boxes[2].click(); });
+    expect([boxes[0].checked, boxes[2].checked]).toEqual([true, true]);
+    await choose('ops');
+    await click(t.create);
+    expect(ports.create).toHaveBeenCalledWith('ws', { name: 'Atlas', departmentId: 'ops', participants: { userIds: [], assistantIds: [] } });
+  });
+
+  it('blocks creation without any eligible department when one is required', async () => {
+    await openDepartmentForm([]);
+    expect(button(t.create)?.disabled).toBe(true);
+    await click(t.create);
+    expect(ports.create).not.toHaveBeenCalled();
   });
 
   it('shows an actionable message when the selected assistant is unavailable, and notes when no Brian exists', async () => {

@@ -287,7 +287,7 @@ const sharedBase = (workspaceId: string, projectId: string) =>
 const send = (method: string, body: unknown): RequestInit =>
   ({ method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
-export async function getProjectSharedCapability(workspaceId: string): Promise<{ enabled: boolean; canConfigure: boolean; departmentRequired?: true }> {
+export async function getProjectSharedCapability(workspaceId: string): Promise<{ enabled: boolean; canConfigure: boolean; departmentRequired?: true; eligibleDepartmentIds?: string[] }> {
   return json(`/api/workspaces/${encodeURIComponent(workspaceId)}/project-shared/capability`);
 }
 

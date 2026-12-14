@@ -9,9 +9,10 @@ import { surfaceDataKey } from "@/lib/surface-prefetch";
 import { ProjectsBrowser } from "../projects-browser";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn(), archive: vi.fn(), update: vi.fn(), confirm: vi.fn(), capability: vi.fn(), setCapability: vi.fn(), role: "owner", workspaceId: "workspace-1" }));
+const mocks = vi.hoisted(() => ({ teams: vi.fn(), list: vi.fn(), create: vi.fn(), archive: vi.fn(), update: vi.fn(), confirm: vi.fn(), capability: vi.fn(), setCapability: vi.fn(), role: "owner", workspaceId: "workspace-1" }));
 vi.mock("@/lib/api/context-scopes", () => ({ listContextProjects: mocks.list, createContextProject: mocks.create, archiveContextProject: mocks.archive, updateContextProject: mocks.update,
-  getProjectSharedCapability: mocks.capability, setProjectSharedCapability: mocks.setCapability }));
+  listContextTeams: mocks.teams, getProjectSharedCapability: mocks.capability, setProjectSharedCapability: mocks.setCapability }));
+vi.mock("@/lib/auth-fetch", () => ({ authFetch: vi.fn(async () => ({ ok: true, json: async () => ({ members: [] }) })) }));
 vi.mock("@/lib/api/studio", () => ({ listAssistants: vi.fn(async () => []) }));
 vi.mock("@/lib/workspace-context", () => ({ useWorkspaceContext: () => ({ workspaceId: mocks.workspaceId, role: mocks.role, me: { id: "me" } }) }));
 vi.mock("@/lib/surface-prefetch", async original => ({ ...await original<typeof import("@/lib/surface-prefetch")>(), useIntentPrefetch: () => () => ({}) }));
@@ -76,6 +77,15 @@ describe("[COMP:app-web/projects-browser] workspace projects", () => {
     expect(mocks.archive).not.toHaveBeenCalled();
     await act(async () => button(en.contextScope.archiveProject).click());
     expect(mocks.archive).toHaveBeenCalledWith("workspace-1", "p1");
+  });
+  it("preselects only a department the creator can own a Project in", async () => {
+    mocks.capability.mockResolvedValue({ enabled: true, departmentRequired: true, eligibleDepartmentIds: ["home"] });
+    mocks.teams.mockResolvedValue([{ id: "home", name: "Home", status: "active" }, { id: "other", name: "Other", status: "active" }]);
+    await render();
+    await act(async () => button(en.contextScope.sharedProjects.createTitle).click());
+    const select = host.querySelector("select")!;
+    expect(select.value).toBe("home");
+    expect([...select.options].map(option => option.value)).toEqual(["", "home"]);
   });
   it("lets members browse without management actions", async () => {
     mocks.role = "member"; await render();

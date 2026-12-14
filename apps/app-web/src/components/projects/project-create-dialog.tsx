@@ -3,9 +3,8 @@
 /**
  * Shared Project creation (project-shared-spaces.md, D20-D23): a name plus an
  * optional Participants picker grouped into People and Assistants. The creator
- * is the owner; the workspace's primary Brian starts selected and can be
- * cleared; nothing else is preselected. No Brief, Department, clearance or
- * restricted/unrestricted choice. The server applies exactly this selection.
+ * is the owner. Department-scoped Projects start without invited participants;
+ * otherwise the primary Brian starts selected and can be cleared.
  * [COMP:app-web/project-shared-journey]
  */
 import { useState } from "react";
@@ -32,10 +31,10 @@ export function ProjectCreateDialog({ workspaceId, meId, people, assistants, dep
   const t = scopeCopy.sharedProjects;
   const primary = assistants.find(row => row.kind === "primary") ?? null;
   const [name, setName] = useState("");
-  const [departmentId, setDepartmentId] = useState("");
+  const [departmentId, setDepartmentId] = useState(departmentRequired && departments.length === 1 ? departments[0].id : "");
   const [userIds, setUserIds] = useState<string[]>([]);
-  // D21: the one primary Brian is visibly preselected and deselectable.
-  const [assistantIds, setAssistantIds] = useState<string[]>(primary ? [primary.id] : []);
+  // A workspace primary is not necessarily eligible in the department.
+  const [assistantIds, setAssistantIds] = useState<string[]>(!departmentRequired && primary ? [primary.id] : []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const toggle = (list: string[], id: string, on: boolean) => on ? [...new Set([...list, id])] : list.filter(value => value !== id);
@@ -61,7 +60,7 @@ export function ProjectCreateDialog({ workspaceId, meId, people, assistants, dep
       {scopeCopy.team}
       <select className="h-11 rounded-lg border border-border bg-background px-3" value={departmentId} disabled={busy}
         required={departmentRequired} onChange={event => {
-          setDepartmentId(event.target.value); setUserIds([]); setAssistantIds(event.target.value ? [] : primary ? [primary.id] : []);
+          setDepartmentId(event.target.value); setUserIds([]); setAssistantIds([]);
         }}>
         <option value="">—</option>
         {departments.map(department => <option key={department.id} value={department.id}>{department.name}</option>)}
@@ -82,7 +81,7 @@ export function ProjectCreateDialog({ workspaceId, meId, people, assistants, dep
           <Checkbox checked={assistantIds.includes(assistant.id)} disabled={busy}
             onCheckedChange={value => setAssistantIds(list => toggle(list, assistant.id, Boolean(value)))} />{assistant.name}
         </label>)}
-        <p className="text-xs text-muted-foreground">{primary ? t.primaryPreselected : t.noPrimary}</p>
+        {!departmentRequired && <p className="text-xs text-muted-foreground">{primary ? t.primaryPreselected : t.noPrimary}</p>}
       </fieldset>
     </div>
     {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
