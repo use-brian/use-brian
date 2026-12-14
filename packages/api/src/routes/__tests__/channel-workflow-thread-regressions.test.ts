@@ -22,13 +22,14 @@ import { resolveFeishuThreadScope } from '../feishu.js'
 
 const mocks = vi.hoisted(() => ({ registry: vi.fn(), execute: vi.fn(), revoked: false }))
 vi.mock('../../db/workspace-store.js', () => ({ getWorkspaceRoleSystem: async () => 'member' }))
-vi.mock('../../context-scope/resolve-turn-scope.js', () => {
+vi.mock('../../context-scope/resolve-turn-scope.js', async original => {
   const access = (input: { userId: string; workspaceId: string; assistant: { id: string } }) => ({
     userId: input.userId, workspaceId: input.workspaceId, assistantId: input.assistant.id,
     assistantKind: 'standard', clearance: 'internal', compartments: [], mutationCompartments: [],
     projectIds: [], visibilityAssistantIds: [input.assistant.id],
   })
   return {
+    ...await original<typeof import('../../context-scope/resolve-turn-scope.js')>(),
     resolveTurnScopeSystem: async (input: Parameters<typeof access>[0]) => ({ access: access(input),
       effectiveCompartments: [], writeCompartments: [], effectiveProjectIds: [], writeProjectIds: [] }),
     resolveLiveAccessCeilingSystem: async (input: Parameters<typeof access>[0]) => {

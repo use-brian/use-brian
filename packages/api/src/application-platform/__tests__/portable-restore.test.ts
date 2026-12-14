@@ -376,9 +376,9 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]
-  expect(entries).toHaveLength(615)
+  expect(entries).toHaveLength(625)
   expect(roster.tables.recorded_workflow_proposals).toEqual({class:'derived',rule:'D-recorded-workflow-proposal'})
-  expect(roster.counts).toMatchObject({tables:615,derived:26,rederived:1,rebound:2,durable:586,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
+  expect(roster.counts).toMatchObject({tables:625,derived:26,rederived:1,rebound:2,durable:596,regprocedureSlots:4,forceRls:11,generatedTables:5,identityTables:4,sequences:6})
   expect(roster.tables.workspace_home_department_policies).toEqual({class:'durable',rule:'F1-durable-fact'})
   expect(roster.triggers['workspace_members.workspace_member_home_command_guard']).toMatchObject({class:'suspended:origin-validator'})
   expect(roster.tables.workspace_mcp_dispatch).toEqual({class:'durable',rule:'F1-durable-fact'})
@@ -407,6 +407,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(cohort.digest).toBe(embedded.embeddedTransferCohort.rosterSha256)
   expect(cohort.counts).toMatchObject({tables:564,derived:5,rederived:1,rebound:2,durable:556})
   expect(Object.keys(head.tables).filter(name=>!cohort.tables[name]).sort()).toEqual([
+   'department_project_browse_members','department_project_placements','department_project_roster_events','owned_workspace_department_project_cutovers','owned_workspace_project_focus_cleanup','owned_workspace_project_provision_receipts','owned_workspace_retired_project_audit_events','owned_workspace_retired_project_ids','owned_workspace_task_focus_moves','project_department_split_plans',
    'conversation_envelope_backfill_checkpoint','conversation_envelopes','conversation_legacy_history_enrollments',
    'conversation_message_quarantine','conversation_participants','conversation_settings_transitions',
    'conversation_visibility_audit','conversation_visibility_notices','native_memory_query_write_intents','native_turn_completions','native_turn_contract_witness','workspace_mcp_dispatch',
@@ -480,7 +481,7 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   const head=await restore.loadPortableRoster(),cohort=await embedded.loadCohortRoster()
   for(const roster of [head,cohort]){
    const triggers=roster.triggers as Record<string,{class:string;events:string[]}>
-   const expectedStamps=roster===head?[...builder.originStamps,...crmSummaryOriginStamps]:[...builder.originStamps]
+   const expectedStamps=roster===head?[...builder.originStamps,...crmSummaryOriginStamps,'project_shared_members.aa_department_project_roster','project_shared_owners.aa_department_project_owner','workflows.capture_native_workflow_scope']:[...builder.originStamps]
    // A released lease leaves last_turn_lease_token behind; firing the INSERT branch would overwrite it with NULL.
    expect(triggers['sessions.remember_native_session_turn_lease']).toMatchObject({class:'suspended:origin-stamp',function:'remember_native_session_turn_lease()'})
    expect(roster.originStamps).toEqual(expectedStamps);expect(roster.fixpointStamps).toEqual([...builder.fixpointStamps])
@@ -489,8 +490,8 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    for(const key of builder.fixpointStamps)expect(triggers[key].class).not.toBe('suspended:origin-stamp')
    for(const key of expectedStamps)expect(triggers[key].events).toContain('insert')
   }
-  expect(head.counts.suspendedTriggers).toBe(403);expect(cohort.counts.suspendedTriggers).toBe(344)
-  expect(head.originStamps).toHaveLength(65);expect(builder.originStamps).toHaveLength(62);expect(builder.fixpointStamps).toHaveLength(17)
+  expect(head.counts.suspendedTriggers).toBe(419);expect(cohort.counts.suspendedTriggers).toBe(344)
+  expect(head.originStamps).toHaveLength(68);expect(builder.originStamps).toHaveLength(62);expect(builder.fixpointStamps).toHaveLength(17)
   expect(new Set([...builder.originStamps,...builder.fixpointStamps]).size).toBe(79)
   expect(cohort.inventory).toMatchObject({ledgerCount:756,ledgerHead:embedded.embeddedTransferCohort.through})
   expect(builder.cohortRosters[embedded.embeddedTransferCohort.through]).toBe(embedded.embeddedTransferCohort.rosterFile)
@@ -502,11 +503,9 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    const triggers=roster.triggers as Record<string,{class:string;function:string}>
    const afterCohortOrigin = 'require_conversation_record_retention_current'
    const afterCohortStructural = 'lock_conversation_anchor_policy_change'
-   expect(roster.originValidators).toEqual(roster === head
-    ? [...builder.originValidators, 'guard_department_home_command']
-    : (builder.originValidators as readonly string[]).filter(name => name !== afterCohortOrigin))
+   expect(roster.originValidators).toEqual(roster === head ? [...builder.originValidators,'guard_parked_department_project','guard_native_department_project_scope','require_department_project_after_cutover','require_native_department_project_capability','guard_department_home_command'] : (builder.originValidators as readonly string[]).filter(name => name !== afterCohortOrigin))
    expect(roster.structuralValidators).toEqual(roster === head
-    ? [...builder.structuralValidators, 'protect_configured_task_receipt', ...crmSummaryStructuralValidators]
+    ? [...builder.structuralValidators, 'protect_configured_task_receipt', ...crmSummaryStructuralValidators,'guard_native_department_project_floor']
     : (builder.structuralValidators as readonly string[]).filter(name => name !== afterCohortStructural))
    // The refused families: issuer checks under the nil import actor, linked rosters, goal scope, access migration.
    for(const key of ['application_clients.application_client_guard','application_access_grants.application_grant_guard','teamspace_members.teamspace_members_linked_roster_immutable',

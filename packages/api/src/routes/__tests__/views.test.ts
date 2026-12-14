@@ -4,6 +4,7 @@
 
 import { afterEach, describe, it, expect, vi, beforeEach, type Mocked } from 'vitest'
 import express from 'express'
+import { WorkspaceAccessError } from '../../workspace-access/policy.js'
 import request from 'supertest'
 import { drawingSceneDigest, type DrawingBlock } from '@use-brian/shared/drawing'
 
@@ -2043,6 +2044,13 @@ describe('[COMP:api/views-routes] offline draft identity', () => {
     const result = await request(app).post(`/api/workspaces/${WORKSPACE_ID}/views/draft`).send({ id, nestParentId: id })
     expect(result.status).toBe(404)
     expect(stores.savedViewStore.createDraft).not.toHaveBeenCalled()
+  })
+  it('returns the native shared Page refusal unchanged', async () => {
+    const { app, stores } = makeApp({ userId: USER_ID })
+    stores.savedViewStore.createDraft.mockRejectedValueOnce(new WorkspaceAccessError('native_project_page_unsupported', 409))
+    const res = await request(app).post(`/api/workspaces/${WORKSPACE_ID}/views/draft`).send({ sharedProjectId: id })
+    expect(res.status).toBe(409)
+    expect(res.body).toEqual({ error: 'native_project_page_unsupported' })
   })
   it('returns a conflict without leaking another owner or workspace', async () => {
     const { app, stores } = makeApp({ userId: USER_ID })

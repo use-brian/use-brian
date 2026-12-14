@@ -21,6 +21,7 @@
 import type { PoolClient } from 'pg'
 import { decodeDepartmentSnapshot } from '../context-scope/department-resolver.js'
 import { transferAssistant } from './assistant-transfer-admission.js'
+import { initializeWorkspaceProjects } from './workspace-project-onboarding.js'
 import { seedBuiltinPrimitiveCapabilities } from './capability-seed.js'
 import {
   MAX_INBOX_RETENTION_DAYS,
@@ -1306,6 +1307,7 @@ export function createWorkspaceStore(cascades: WorkspaceStoreCascades = {}): Wor
           ],
         )
 
+        await initializeWorkspaceProjects(client, workspace.id, userId)
         if (!transactionClient) await client.query('COMMIT')
         return workspace
       } catch (err) {

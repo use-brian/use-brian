@@ -1,3 +1,4 @@
+import { rejectNativeGoalProject, rejectNativeScalarProject } from '../db/scalar-project-admission.js'
 import { workspaceCredentialDelegation, bindWorkspaceCredentialDelegation, intersectWorkspaceCredentialDelegations } from '@use-brian/agent-runtime/security/workspace-delegation.js'
 import { restoreWorkspaceMcpDelegation } from '../workspace-mcp/delegation.js'
 import { createDbCapabilityStore } from '../db/capability-store.js'
@@ -98,6 +99,7 @@ async function source(client: PoolClient, p: Pick<Proof, 'userId' | 'workspaceId
   [p.taskId, p.workspaceId, ...read.params, ...write.params, ...member.params])).rows[0]
   // Operational goals cannot yet retain a private/assistant partition, nor
   // multiple department/project bindings. Reject rather than broaden them.
+  if (row?.projectIds.length === 1) await rejectNativeGoalProject(p.userId, p.workspaceId, row.projectIds[0], p.assistantId, client)
   if (!row || row.compartments.length > 1 || row.projectIds.length > 1) throw denied()
   let contextGroupId: string | null = null
   if (row.compartments.length) {
@@ -215,6 +217,7 @@ async function retainedTask(client:PoolClient,input:Pick<Proof,'userId'|'workspa
   const metadata=(await client.query<{version:string;compartments:string[];projectIds:string[];sensitivity:'public'|'internal'|'confidential'}>(`SELECT scope_version::text AS version,compartments,project_ids AS "projectIds",sensitivity
     FROM tasks WHERE id=$1 AND workspace_id=$2 AND parent_id IS NULL AND valid_to IS NULL AND retracted_at IS NULL
       AND NOT scope_held AND user_id IS NULL AND assistant_id IS NULL FOR SHARE`,[input.taskId,input.workspaceId])).rows[0]
+  if(metadata?.projectIds.length === 1) await rejectNativeScalarProject(client, input.workspaceId, metadata.projectIds, 'goal')
   if(!metadata||metadata.compartments.length>1||metadata.projectIds.length>1)throw denied()
   const captured=await readLegacyCanonicalCrmPoint(access,'task',input.taskId,['title','attributes'],client)
   if(!captured||captured.projection.ref.version!==metadata.version)throw denied()

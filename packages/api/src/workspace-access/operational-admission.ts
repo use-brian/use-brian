@@ -1,3 +1,4 @@
+import { rejectNativeGoalProject } from '../db/scalar-project-admission.js'
 import { restoreWorkspaceMcpDelegation } from '../workspace-mcp/delegation.js'
 import { createDbCapabilityStore } from '../db/capability-store.js'
 /** AUTHORING only. Execution/resume must never call this default selector.
@@ -29,7 +30,7 @@ export async function admitOperationalAuthoring(client: PoolClient, input: {
   contextGroupId?: string | null
   contextProjectId?: string | null
   authoringAuthority?: AuthoringAuthority | null
-}, human?: OperationalHumanAuthor) {
+}, human?: OperationalHumanAuthor, resourceKind?: 'goal') {
   const policy = await lockOperationalPolicy(client, input.workspaceId)
   if (!policy || (!policy.departmentReadV2 && !usesClassicModeAdmission(policy))) return input
   // A verified machine delegation is an independent authoring path. It does
@@ -59,6 +60,11 @@ export async function admitOperationalAuthoring(client: PoolClient, input: {
   const contextGroupId = input.contextGroupId !== undefined ? input.contextGroupId
     : policy.departmentReadV2 ? assistant.homeId ?? assistant.groupId : policy.mode === 'simple' ? policy.defaultDepartmentId : assistant.groupId
   const contextProjectId = input.contextProjectId !== undefined ? input.contextProjectId : assistant.projectId
+  // Only Goal writes lack the label array. Check an assistant-selected default
+  // here, before workflow-scope admission can mask the unsupported destination.
+  if (resourceKind === 'goal' && input.contextProjectId === undefined) {
+    await rejectNativeGoalProject(author.userId, input.workspaceId, contextProjectId, author.assistantId, client)
+  }
   // V2 permits General when no home/default exists. Only the classic mode
   // protocol requires an explicit selection in that case.
   if (!policy.departmentReadV2 && input.contextGroupId === undefined && !contextGroupId) {
@@ -103,7 +109,8 @@ export async function readWorkflowScheduleAuthority(client: PoolClient, workspac
     compartments: string[]; snapshot: Record<string, unknown>;
   }>(`SELECT w.id,COALESCE(w.schedule_authoring_user_id,w.created_by) AS "userId",w.enabled,w.trigger,w.authoring_authority AS authority,
     w.context_group_id AS "contextGroupId",w.context_project_id AS "contextProjectId",
-    CASE WHEN g.compartment_key IS NULL THEN ARRAY[]::text[] ELSE ARRAY[g.compartment_key] END AS compartments,
+    CASE WHEN cardinality(w.context_compartments)>0 THEN w.context_compartments
+         WHEN g.compartment_key IS NULL THEN ARRAY[]::text[] ELSE ARRAY[g.compartment_key] END AS compartments,
     jsonb_build_object('authority',w.authoring_authority,'definition',w.definition,'trigger',w.trigger,
       'groupId',w.context_group_id,'projectId',w.context_project_id,'userId',COALESCE(w.schedule_authoring_user_id,w.created_by),'workspaceId',w.workspace_id) AS snapshot
     FROM workflows w LEFT JOIN workspace_groups g ON g.id=w.context_group_id

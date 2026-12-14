@@ -25,7 +25,8 @@ const api = vi.hoisted(() => ({
   workspaceRole: "admin" as "admin" | "member",
 }));
 
-vi.mock("@/lib/api/context-scopes", () => ({
+vi.mock("@/lib/api/context-scopes", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/api/context-scopes")>(),
   getContextProject: (...args: unknown[]) => api.getProject(...args),
   updateContextProject: vi.fn(),
   setContextProjectMember: api.setMember,
@@ -159,6 +160,60 @@ afterEach(() => {
 });
 
 describe("[COMP:app-web/surface-cache-tail] Project page from the surface cache", () => {
+  const departmentRosterPath = `/api/workspaces/${PROJECT.workspaceId}/projects/${PROJECT.id}/department-roster`;
+  const migratedProject = { ...PROJECT, browseOnly: true, departmentName: "Engineering" };
+  const participant = { userId: "department-user", name: "Lee" };
+  const eligible = { userId: "candidate/user", name: null };
+
+  it("lets a department roster manager add and remove eligible people without legacy controls", async () => {
+    api.workspaceRole = "member";
+    api.getProject.mockResolvedValue(migratedProject);
+    let members: Array<{ userId: string; name: string | null }> = [participant];
+    api.authFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      const path = new URL(url, window.location.href).pathname;
+      if (path === departmentRosterPath) return Response.json({ canManage: true, members, eligible: [participant, eligible] });
+      if (path === `${departmentRosterPath}/candidate%2Fuser` && init?.method === "PUT") {
+        members = [...members, eligible];
+        return new Response(null, { status: 204 });
+      }
+      if (path === `${departmentRosterPath}/candidate%2Fuser` && init?.method === "DELETE") {
+        members = [participant];
+        return new Response(null, { status: 204 });
+      }
+      return Response.json({ members: MEMBERS });
+    });
+    await mount();
+    await act(settle);
+
+    const people = rosterRegion(t.projectDetailPeople);
+    expect(people.textContent).toContain(participant.name);
+    expect(container!.textContent).not.toContain(t.projectDetailAssistants);
+    expect(container!.querySelector("details")).toBeNull();
+    await act(async () => rosterButton(people, t.sharedProjects.addPerson)!.click());
+    expect(optionNames()).toEqual([eligible.userId]);
+    await act(async () => options()[0].click());
+    expect(people.textContent).toContain(eligible.userId);
+    const remove = rosterButton(people, format(t.projectRosterRemove, { name: eligible.userId }))!;
+    await act(async () => remove.click());
+    expect(people.textContent).not.toContain(eligible.userId);
+    expect(api.setMember).not.toHaveBeenCalled();
+  });
+
+  it("shows a read-only department roster even to a workspace admin when the server denies management", async () => {
+    api.getProject.mockResolvedValue(migratedProject);
+    api.authFetch.mockImplementation(async (url: string) => new URL(url, window.location.href).pathname === departmentRosterPath
+      ? Response.json({ canManage: false, members: [participant], eligible: [eligible] })
+      : Response.json({ members: MEMBERS }));
+    await mount();
+    await act(settle);
+
+    const people = rosterRegion(t.projectDetailPeople);
+    expect(people.textContent).toContain(participant.name);
+    expect(people.textContent).not.toContain(eligible.userId);
+    expect(people.querySelector("button")).toBeNull();
+    expect(container!.querySelector("details")).toBeNull();
+  });
+
   it("adds and removes a person while preserving the project, scroll position and settings draft through readback", async () => {
     await loadSurfaceCache(KEY, async () => ({ project: PROJECT, members: MEMBERS }));
     await loadSurfaceCache(assistantsCacheKey(PROJECT.workspaceId), async () => ASSISTANTS);

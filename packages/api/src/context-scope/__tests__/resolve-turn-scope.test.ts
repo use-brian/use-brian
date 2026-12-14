@@ -8,6 +8,7 @@ import {
   nativeTranscriptWriteScope,
   resolveTurnScopeSystem,
   resolveLiveAccessCeilingSystem,
+  resolveTurnScopeMetadataSystem,
   sessionMessageInputScope,
   turnOutputWrite,
   noteAutomaticScopeEvidence,
@@ -174,6 +175,7 @@ describe('[COMP:api/context-scope-resolver] resolveTurnScopeSystem', () => {
       },
       {
         store: store(),
+      readProjectDepartment: async () => null,
         resolveReadCeilings: vi.fn().mockResolvedValue({
           clearance: 'internal',
           compartments: [`team:${TEAM_ID}`, 'shared', 'member-only'],
@@ -198,6 +200,7 @@ describe('[COMP:api/context-scope-resolver] resolveTurnScopeSystem', () => {
       userId: 'user-1', assistant, session: { contextProjectId: PROJECT_ID },
     }, {
       store: store(),
+      readProjectDepartment: async () => null,
       resolveReadCeilings: vi.fn().mockResolvedValue({ clearance: 'internal', compartments: null, mutationCompartments: null }),
     })
     const label = `project:${PROJECT_ID}`
@@ -273,6 +276,7 @@ describe('[COMP:api/context-scope-resolver] resolveTurnScopeSystem', () => {
       ignoreSessionBinding: true,
     }, {
       store: contextStore,
+      readProjectDepartment: async () => null,
       resolveReadCeilings: vi.fn().mockResolvedValue({
         clearance: 'confidential',
         compartments: null,
@@ -295,6 +299,7 @@ describe('[COMP:api/context-scope-resolver] resolveTurnScopeSystem', () => {
       },
       {
         store: store(),
+      readProjectDepartment: async () => null,
         resolveReadCeilings: vi.fn().mockResolvedValue({
           clearance: 'internal',
           compartments: ['accounting'],
@@ -314,6 +319,7 @@ describe('[COMP:api/context-scope-resolver] resolveTurnScopeSystem', () => {
     })
     const deps = {
       store: archivedStore,
+      readProjectDepartment: async () => null,
       resolveReadCeilings: vi.fn().mockResolvedValue({
         clearance: 'internal' as const,
         compartments: [`team:${TEAM_ID}`],
@@ -415,6 +421,7 @@ describe('[COMP:api/context-scope-resolver] resolveTurnScopeSystem', () => {
       },
     }, {
       store: store(),
+      readProjectDepartment: async () => null,
       resolveWorkspaceRole,
       createSessionLease,
       pinPolicyEpoch: async () => ({isCurrent: async () => true, matches: () => true}),
@@ -461,6 +468,7 @@ describe('[COMP:api/context-scope-resolver] resolveTurnScopeSystem', () => {
       },
     }, {
       store: contextStore,
+      readProjectDepartment: async () => null,
       resolveWorkspaceRole: vi.fn(async () => null),
     })
 
@@ -488,6 +496,7 @@ describe('[COMP:api/context-scope-resolver] resolveTurnScopeSystem', () => {
 
     await expect(resolveLiveAccessCeilingSystem(input, {
       store: store(),
+      readProjectDepartment: async () => null,
       resolveWorkspaceRole,
     })).resolves.toMatchObject({
       clearance: 'public',
@@ -498,6 +507,7 @@ describe('[COMP:api/context-scope-resolver] resolveTurnScopeSystem', () => {
     role = 'member'
     await expect(resolveLiveAccessCeilingSystem(input, {
       store: store(),
+      readProjectDepartment: async () => null,
       resolveWorkspaceRole,
     })).rejects.toThrow('authority_unavailable')
   })
@@ -583,5 +593,81 @@ describe('[COMP:api/context-scope-resolver] turnOutputWrite', () => {
     expect(turnOutputWrite({ producer: 'turn:web', accumulator, envelope })).toEqual({ scope: envelope })
     expect(turnOutputWrite({ producer: 'turn:web', accumulator, envelope: undefined }))
       .toEqual({ derivation: { producer: 'turn:web', sources: [] } })
+  })
+})
+
+
+describe('department-bound Project scope', () => {
+  const finance = '33333333-3333-4333-8333-333333333333'
+  const otherProject = '44444444-4444-4444-8444-444444444444'
+  const now = new Date('2026-01-01')
+  const input = { userId: 'user-1', assistant: { ...assistant, teamScopeMode: 'all' as const },
+    session: { contextProjectId: PROJECT_ID } }
+  const human = { kind: 'user' as const, id: input.userId }
+  const acting = { kind: 'assistant' as const, id: assistant.id }
+  const pair = [human, acting]
+  const edges = [TEAM_ID, finance].flatMap(departmentId => pair.map(principal => ({ departmentId, principal,
+    clearance: principal === acting ? 'internal' as const : 'confidential' as const, expiresAt: null as Date | null })))
+  const projectEdges = [PROJECT_ID, otherProject].flatMap(projectId => pair.map(principal => ({ projectId, principal, expiresAt: null as Date | null })))
+  const snapshot = { workspaceId: assistant.workspaceId!, edges, projectEdges, activeProjects: [PROJECT_ID, otherProject],
+    base: { 'user:user-1': 'confidential' as const, 'assistant:assistant-1': 'confidential' as const }, workspaceOwners: [human.id] }
+  const fixture = (facts = snapshot) => {
+    const query = vi.fn().mockRejectedValue(new Error('unexpected authority query'))
+    return {
+      query,
+      readProjectDepartment: vi.fn().mockResolvedValue({ id: TEAM_ID, active: true }),
+      scopeFacts: { assistant: { teamGrant: null, projectGrant: [] }, team: team(), project: project({ shared: true }) },
+      resolveReadCeilings: vi.fn().mockResolvedValue({ clearance: 'confidential', compartments: null,
+        mutationCompartments: null, departmentReadV2: true }),
+      departmentRead: { query, now: () => now, facts: { workspaceId: assistant.workspaceId!, userId: human.id,
+        assistantId: assistant.id, loaded: { principal: human, snapshot: facts } } },
+    }
+  }
+
+  it('keeps only General, Sales and the selected Project in both authority envelopes', async () => {
+    const deps = fixture()
+    const resolved = await resolveTurnScopeSystem(input, deps)
+    const labels = [`project:${PROJECT_ID}`, `team:${TEAM_ID}`]
+    expect(resolved.activeProject?.departmentId).toBe(TEAM_ID)
+    expect(resolved.access).toMatchObject({ clearance: 'internal', compartments: labels,
+      mutationCompartments: labels, projectIds: [PROJECT_ID] })
+    expect(resolved.access.departmentRead).toEqual({ workspaceId: assistant.workspaceId, userId: human.id,
+      assistantId: assistant.id, base: 'internal', cap: 'internal', contextDepartment: TEAM_ID,
+      binding: [TEAM_ID, PROJECT_ID], departments: { [TEAM_ID]: 'internal' }, projects: { [PROJECT_ID]: 'member' } })
+    expect(resolved.writeCompartments).toEqual(labels)
+    expect(resolved.writeProjectIds).toEqual([PROJECT_ID])
+    expect((await resolveLiveAccessCeilingSystem(input, deps)).departmentRead).toEqual(resolved.access.departmentRead)
+    expect(deps.query).not.toHaveBeenCalled()
+  })
+
+  it.each(['user', 'assistant'] as const)('refuses expired Sales department or roster edges for the %s', async kind => {
+    for (const expired of [
+      { ...snapshot, edges: edges.map(edge => edge.departmentId === TEAM_ID && edge.principal.kind === kind
+        ? { ...edge, expiresAt: now } : edge) },
+      { ...snapshot, projectEdges: projectEdges.map(edge => edge.projectId === PROJECT_ID && edge.principal.kind === kind
+        ? { ...edge, expiresAt: now } : edge) },
+    ]) {
+      await expect(resolveTurnScopeMetadataSystem(input, fixture(expired))).rejects.toMatchObject({ reason: 'outside_grant' })
+    }
+  })
+
+  it('refuses parked Projects, mismatched Teams, missing v2 and attempts to discard the binding', async () => {
+    const deps = fixture()
+    await expect(resolveTurnScopeSystem({ ...input, ignoreSessionBinding: true }, deps)).rejects.toMatchObject({ reason: 'outside_grant' })
+    await expect(resolveTurnScopeSystem({ ...input, session: { ...input.session, contextGroupId: finance } }, {
+      ...deps, scopeFacts: { ...deps.scopeFacts, team: team({ id: finance }) },
+    })).rejects.toMatchObject({ reason: 'outside_grant' })
+    await expect(resolveTurnScopeSystem(input, { ...deps, resolveReadCeilings: vi.fn().mockResolvedValue({
+      clearance: 'confidential', compartments: null, mutationCompartments: null,
+    }) })).rejects.toMatchObject({ reason: 'outside_grant' })
+    deps.readProjectDepartment.mockResolvedValue({ id: TEAM_ID, active: false })
+    await expect(resolveTurnScopeSystem({ ...input, session: { ...input.session, contextLockedAt: now } }, deps))
+      .rejects.toMatchObject({ reason: 'archived' })
+  })
+
+  it('does not re-add a native mutation label that the parent ceiling refused', async () => {
+    await expect(runWithAgentAccess({ workspaceId: assistant.workspaceId!, userId: human.id, clearance: 'internal',
+      compartments: [`project:${PROJECT_ID}`], projectIds: [PROJECT_ID] }, () => resolveTurnScopeSystem(input, fixture())))
+      .rejects.toMatchObject({ reason: 'outside_grant' })
   })
 })

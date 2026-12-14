@@ -1,6 +1,7 @@
 "use client";
 
 import { ChevronDown, FolderKanban, SlidersHorizontal } from "lucide-react";
+import { DepartmentProjectRosterPanel } from "@/components/projects/department-project-roster-panel";
 import { ProjectRosterSection } from "@/components/projects/project-roster-section";
 import { toneFill, toneFor } from "@/components/organization/org-visuals";
 import { ProjectContent } from "@/components/projects/project-content";
@@ -83,7 +84,7 @@ export default function ProjectDetailPage({
   // A shared Project carries its roster (project-shared-spaces.md); its owners
   // govern it, not the workspace admin role.
   const roster = (project?.shared ?? null) as ProjectRoster | null;
-  const canEditDetails = roster ? roster.myRole === "owner" : canManage;
+  const canEditDetails = !project?.browseOnly && (roster ? roster.myRole === "owner" : canManage);
   const [error, setError] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editDescription, setEditDescription] = useState("");
@@ -180,11 +181,11 @@ export default function ProjectDetailPage({
             </span>
             <div className="min-w-0 flex-1 self-center">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                <h1 className="min-w-0 break-words text-2xl font-semibold tracking-tight md:text-3xl">{project.name}</h1>
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
+                <h1 className="min-w-0 break-words text-2xl font-semibold tracking-tight md:text-3xl">{project.departmentName ? `${project.departmentName} / ${project.name}` : project.name}</h1>
+                {!project.browseOnly && <span className="inline-flex items-center gap-1.5 rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground">
                   <span aria-hidden className={project.status === "active" ? "size-1.5 rounded-full bg-(--doc-color-green)" : "size-1.5 rounded-full bg-current"} />
                   {project.status === "active" ? t.active : t.archived}
-                </span>
+                </span>}
               </div>
               {project.description ? <p className="mt-1.5 max-w-prose whitespace-pre-wrap break-words text-sm leading-relaxed text-muted-foreground">
                 {project.description}
@@ -195,18 +196,21 @@ export default function ProjectDetailPage({
 
         <ProjectContent key={project.id} project={project} />
 
-        {roster ? <ProjectHarness key={`${workspaceId}:${project.id}:${me.id}`} workspaceId={workspaceId} projectId={project.id}
+        {project.browseOnly && <DepartmentProjectRosterPanel key={`${workspaceId}:${project.id}:${me.id}`}
+          workspaceId={workspaceId} projectId={project.id} />}
+
+        {!project.browseOnly && roster ? <ProjectHarness key={`${workspaceId}:${project.id}:${me.id}`} workspaceId={workspaceId} projectId={project.id}
           viewerId={me.id} owner={roster.myRole === "owner"}
           participant={roster.myRole === "owner" || roster.myRole === "participant"}
           archived={project.status === "archived" || roster.status !== "active"} /> : null}
 
-        <ProjectAccessPanel workspaceId={workspaceId} projectId={project.id} roster={roster}
+        {!project.browseOnly && <ProjectAccessPanel workspaceId={workspaceId} projectId={project.id} roster={roster}
           people={members.map(member => ({ userId: member.userId, name: member.userName ?? member.email ?? member.userId }))}
           assistants={assistants.map(assistant => ({ id: assistant.id, name: assistant.name, kind: assistant.kind ?? null }))}
           meId={me.id} workspaceRole={role} sharedEnabled={capability.data?.enabled === true}
-          onChanged={() => { markSurfaceCacheStale(`projects:${workspaceId}`); return refreshBundle(); }} />
+          onChanged={() => { markSurfaceCacheStale(`projects:${workspaceId}`); return refreshBundle(); }} />}
 
-        {!roster && (
+        {!project.browseOnly && !roster && (
           <div key={`${workspaceId}:${project.id}:${me.id}`} className="grid divide-y divide-border rounded-xl border border-border bg-card md:grid-cols-2 md:divide-x md:divide-y-0">
             <ProjectRosterSection kind="people" canAdd={project.status === "active"}
               assigned={(project.members ?? []).map(member => ({ id: member.userId, name: member.name ?? member.email ?? member.userId, projectRole: member.role }))}

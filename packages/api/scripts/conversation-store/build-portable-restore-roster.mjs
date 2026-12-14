@@ -24,13 +24,14 @@ import {nativeQueryClassification} from './installation-authentication-8382.mjs'
 import {admittedReplyRetentionClassification} from './installation-authentication-8385.mjs'
 import {publicationProjectionClassification} from './installation-authentication-8386.mjs'
 import {recordedProposalClassification} from './installation-authentication-8387.mjs'
-import {homeDepartmentPolicyRelease,homeDepartmentPolicyClassification} from './installation-authentication-8388.mjs'
+import {homeDepartmentPolicyClassification} from './installation-authentication-8388.mjs'
 
 import {
  crmSummaryAuthorityEpochs,crmSummaryCredentialRule,crmSummaryDerivedRules,crmSummaryOriginStamps,
  crmSummaryProjectionRule,crmSummaryStructuralValidators,crmSummaryWriterHelpers,
 } from './crm-summary-portable.mjs'
 
+import {homeClassification,migration as departmentMigration} from './installation-authentication-8402.mjs'
 const here=fileURLToPath(new URL('./',import.meta.url))
 const rosterPath=here+'portable-restore-roster.json'
 // Reviewed release-cohort rosters, each generated against a fresh chain stopped at
@@ -332,7 +333,9 @@ export async function buildRoster(client,inventory){
  const writerHelpers=[
   ...reviewedWriterHelpers,...(tables.conversation_envelopes?recordWriterHelpers:[]),...(crmSummary?crmSummaryWriterHelpers:[]),
  ]
- const activeOriginStamps=crmSummary?[...originStamps,...crmSummaryOriginStamps]:originStamps
+ const department=Boolean(tables.department_project_roster_events)
+ const origins=department?[...originValidators,'guard_parked_department_project','guard_native_department_project_scope','require_department_project_after_cutover','require_native_department_project_capability']:originValidators
+ const activeOriginStamps=department?[...originStamps,...crmSummaryOriginStamps,'project_shared_members.aa_department_project_roster','project_shared_owners.aa_department_project_owner','workflows.capture_native_workflow_scope']:crmSummary?[...originStamps,...crmSummaryOriginStamps]:originStamps
  const sequences=Object.fromEntries((await client.query(`SELECT s.relname,
    (SELECT c.relname||'.'||a.attname FROM pg_depend d JOIN pg_class c ON c.oid=d.refobjid JOIN pg_attribute a ON a.attrelid=d.refobjid AND a.attnum=d.refobjsubid
     WHERE d.classid='pg_class'::regclass AND d.objid=s.oid AND d.refclassid='pg_class'::regclass AND d.deptype IN('a','i')) owner
@@ -401,11 +404,11 @@ export async function buildRoster(client,inventory){
  // reviewed per-trigger exceptions. Origin validators are suspended; structural
  // validators fire, and the tables their bodies read are imported first.
  const origin=[
-  ...originValidators,...(tables.workspace_home_department_policies?['guard_department_home_command']:[]),
+  ...origins,...(tables.workspace_home_department_policies?['guard_department_home_command']:[]),
  ]
  const structural=[
   ...structuralValidators,...(tables.episode_extraction_items?.stripOnTransfer?configuredStructuralValidators:[]),
-  ...(crmSummary?crmSummaryStructuralValidators:[]),
+  ...(crmSummary?crmSummaryStructuralValidators:[]),...(department?['guard_native_department_project_floor']:[]),
  ]
  const fired=Object.entries(triggers).filter(([key,trigger])=>trigger.class==='fires'&&(trigger.events.includes('insert')||restoredByUpdate.has(key.split('.')[0])))
  const verdict=key=>originValidatorTriggers.includes(key)?'origin':origin.includes(bodies.get(key).proname)?'origin'
@@ -538,7 +541,7 @@ export function renderRosterMarkdown(roster){
 export async function currentHeadClassification(){
  const predecessor=recordedProposalClassification(publicationProjectionClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8'))))))
- return homeDepartmentPolicyClassification(predecessor)
+ return homeClassification(homeDepartmentPolicyClassification(predecessor))
 }
 
 async function main(){
@@ -562,7 +565,7 @@ async function main(){
   const target=values.cohort===undefined?rosterPath:here+cohortRosters[values.cohort]
   const inventory=values['current-head']?await currentHeadClassification():JSON.parse(await readFile(values.inventory,'utf8'))
   const roster=await buildRoster(client,inventory)
-  if(values['current-head']&&roster.inventory.ledgerHead!==homeDepartmentPolicyRelease.migration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
+  if(values['current-head']&&roster.inventory.ledgerHead!==departmentMigration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
   if(values.cohort!==undefined&&roster.inventory.ledgerHead!==values.cohort)throw Error('portable_roster_cohort_head_mismatch: '+roster.inventory.ledgerHead)
   const text=JSON.stringify(roster,null,values.cohort ? 1 : 2)+'\n'
   if(values.check){if(await readFile(target,'utf8')!==text)throw Error('portable_roster_stale');console.log('portable restore roster is current: '+target.slice(here.length))}
