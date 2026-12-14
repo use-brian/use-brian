@@ -1,4 +1,5 @@
 import { query, getPool } from './client.js'
+import { initializeWorkspaceProjects } from './workspace-project-onboarding.js'
 import { seedBuiltinPrimitiveCapabilities } from './capability-seed.js'
 import { generateHandle } from '@use-brian/core/handles.js'
 import type { WorkspacePlan } from './workspace-store.js'
@@ -289,6 +290,7 @@ export async function findOrCreateUser(params: {
       [assistant.rows[0].id, user.id, workspaceId, assistant.rows[0].clearance ?? null],
     )
 
+    await initializeWorkspaceProjects(client, workspaceId, user.id)
     await client.query('COMMIT')
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {})

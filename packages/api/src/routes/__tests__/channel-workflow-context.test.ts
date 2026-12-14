@@ -11,7 +11,10 @@ vi.mock('../../context-scope/execution-context.js', async importOriginal => {
 })
 vi.mock('../../workflow/channel-questions.js', () => ({ createChannelQuestionStore: vi.fn() }))
 vi.mock('../../db/workspace-store.js', () => ({ getWorkspaceRoleSystem: vi.fn() }))
-vi.mock('../../context-scope/resolve-turn-scope.js', () => ({ resolveTurnScopeSystem: vi.fn(), resolveLiveAccessCeilingSystem: vi.fn() }))
+vi.mock('../../context-scope/resolve-turn-scope.js', async original => ({
+  ...await original<typeof import('../../context-scope/resolve-turn-scope.js')>(),
+  resolveTurnScopeSystem: vi.fn(), resolveLiveAccessCeilingSystem: vi.fn(),
+}))
 vi.mock('../../workflow/mcp-bridge.js', () => ({ buildWorkflowToolRegistry: vi.fn() }))
 vi.mock('../../workflow/channel-delivery.js', () => ({ resolveWorkflowDeliveryDestination: vi.fn() }))
 vi.mock('../channel-workflow-replies.js', () => ({ maybeHandleChannelWorkflowReply: vi.fn(async () => null) }))

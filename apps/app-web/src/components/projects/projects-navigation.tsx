@@ -17,6 +17,7 @@ import { useSidebarData } from "@/components/doc/doc-sidebar-data";
 import { WorkspaceStructureSwitcher } from "@/components/doc/workspace-structure-switcher";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
+import { projectDisplayName } from "./project-display";
 
 function useProjectsNavigation(workspaceId: string) {
   const t = useT().contextScope;
@@ -24,7 +25,7 @@ function useProjectsNavigation(workspaceId: string) {
   const base = `/w/${workspaceId}/projects`;
   const resource = useCachedResource(surfaceDataKey("projects", workspaceId), () => listContextProjects(workspaceId, true));
   const items = (resource.data ?? []).map(project => ({
-    id: project.id, label: project.name, href: `${base}/${project.id}`, archived: project.status === "archived",
+    id: project.id, label: projectDisplayName(project), href: `${base}/${project.id}`, archived: project.status === "archived" && !project.browseOnly,
   }));
   const active = items.find(item => path === item.href);
   return { t, base, path, resource, items, active };

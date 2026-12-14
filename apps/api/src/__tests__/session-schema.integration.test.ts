@@ -336,21 +336,29 @@ describe('[COMP:api/session-schema] Unified session schema', () => {
   })
 
   it('requires a creation receipt for a workspace session on the classic ready model', async () => {
-    await db.query('UPDATE workspaces SET department_read_v2=false WHERE id=$1',[W])
+    await assert.rejects(db.query('UPDATE workspaces SET department_read_v2=false WHERE id=$1',[W]), /department_project_capability_required/)
+    // The upgraded workspace cannot be downgraded. Exercise classic receipt
+    // admission in a separate workspace created after the one-time cutover.
+    const classic = (await db.query<{id:string}>(`INSERT INTO workspaces(name,owner_user_id,department_read_v2)
+      VALUES ('Classic session fixture',$1,false) RETURNING id`,[OWNER])).rows[0].id
+    await db.query(`INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES
+      ($1,$2,'owner','confidential'),($1,$3,'member','confidential')`,[classic,OWNER,MEMBER])
+    const classicAssistant = (await db.query<{id:string}>(`INSERT INTO assistants(name,owner_user_id,workspace_id,clearance)
+      VALUES ('Classic room assistant',$1,$2,'internal') RETURNING id`,[OWNER,classic])).rows[0].id
     await db.query(
       `INSERT INTO workspace_access_policies (workspace_id, setup_state, access_mode) VALUES ($1, 'ready', 'departments')
-       ON CONFLICT (workspace_id) DO UPDATE SET setup_state = 'ready', access_mode = 'departments'`, [W])
+       ON CONFLICT (workspace_id) DO UPDATE SET setup_state = 'ready', access_mode = 'departments'`, [classic])
     try {
       await assert.rejects(db.query(
         `INSERT INTO sessions (assistant_id, workspace_id, user_id, channel_type, channel_id, visibility, anchor_kind, anchor_ref)
-         VALUES ($1, $2, $3, 'web', 'thread-2', 'workspace', 'doc_thread', 'thread-2')`, [ASSISTANT, W, MEMBER]),
+         VALUES ($1, $2, $3, 'web', 'thread-2', 'workspace', 'doc_thread', 'thread-2')`, [classicAssistant, classic, MEMBER]),
       /workspace_creation_admission_required/)
 
       const revision = (await db.query<{ revision: string }>(
-        'SELECT revision::text FROM workspace_access_policies WHERE workspace_id = $1', [W])).rows[0].revision
+        'SELECT revision::text FROM workspace_access_policies WHERE workspace_id = $1', [classic])).rows[0].revision
       const receipt = (over: Record<string, unknown>) => JSON.stringify({
-        protocol: '1', provenance: 'anchored_thread', workspaceId: W, policyRevision: revision,
-        actor: MEMBER, assistantId: ASSISTANT, userId: MEMBER, anchorKind: 'doc_thread',
+        protocol: '1', provenance: 'anchored_thread', workspaceId: classic, policyRevision: revision,
+        actor: MEMBER, assistantId: classicAssistant, userId: MEMBER, anchorKind: 'doc_thread',
         anchorRef: 'thread-2', sensitivity: 'internal', ...over,
       })
       await db.exec('BEGIN')
@@ -358,7 +366,7 @@ describe('[COMP:api/session-schema] Unified session schema', () => {
       const admitted = await db.query<{ anchor_kind: string }>(
         `INSERT INTO sessions (assistant_id, workspace_id, user_id, channel_type, channel_id, visibility, anchor_kind, anchor_ref, effective_clearance)
          VALUES ($1, $2, $3, 'web', 'thread-2', 'workspace', 'doc_thread', 'thread-2', 'internal') RETURNING anchor_kind`,
-        [ASSISTANT, W, MEMBER])
+        [classicAssistant, classic, MEMBER])
       await db.exec('COMMIT')
       assert.equal(admitted.rows[0].anchor_kind, 'doc_thread')
 
@@ -367,17 +375,16 @@ describe('[COMP:api/session-schema] Unified session schema', () => {
       await db.query("SELECT set_config('app.session_creation_admission', $1, true)", [receipt({ actor: GUEST, userId: GUEST })])
       await assert.rejects(db.query(
         `INSERT INTO sessions (assistant_id, workspace_id, user_id, channel_type, channel_id, visibility, anchor_kind, anchor_ref, effective_clearance)
-         VALUES ($1, $2, $3, 'web', 'thread-3', 'workspace', 'doc_thread', 'thread-2', 'internal')`, [ASSISTANT, W, GUEST]),
+         VALUES ($1, $2, $3, 'web', 'thread-3', 'workspace', 'doc_thread', 'thread-2', 'internal')`, [classicAssistant, classic, GUEST]),
       /workspace_creation_admission_required/)
       await db.exec('ROLLBACK')
 
       // A personal session needs no workspace receipt.
       await db.query(
         `INSERT INTO sessions (assistant_id, workspace_id, user_id, channel_type, channel_id)
-         VALUES ($1, $2, $3, 'telegram', '999')`, [ASSISTANT, W, MEMBER])
+         VALUES ($1, $2, $3, 'telegram', '999')`, [classicAssistant, classic, MEMBER])
     } finally {
-      await db.query("UPDATE workspace_access_policies SET setup_state = 'legacy' WHERE workspace_id = $1", [W])
-      await db.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1',[W])
+      await db.query("UPDATE workspace_access_policies SET setup_state = 'legacy' WHERE workspace_id = $1", [classic])
     }
   })
 })

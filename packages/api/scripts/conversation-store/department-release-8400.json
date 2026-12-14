@@ -1,0 +1,719 @@
+{
+  "policies": [
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "analytics_events",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "application_access_grants",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "application_record_revisions",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "application_record_tombstones",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "assistants",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "blueprint_records",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "brief_proposals",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "brief_receipts",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "connector_instance",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "conversation_envelopes",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_activities",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_billing_requests",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_change_requests",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_commercial_preparations",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_commercial_profile_versions",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_commercial_values",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_customer_accounts",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_delivery_commitments",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_delivery_observations",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_invoices",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_seller_profiles",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "crm_summary_scope_classes",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "email_archive_segments",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "entities",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "entity_instances",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "entity_links",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "episode_extraction_runs",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "episodes",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "external_app_record_versions",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "external_source_observations",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "file_cache",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "file_segments",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "kb_chunks",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "knowledge_entries",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "knowledge_entry_scope_revisions",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "memories",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "memories_shadow",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, required_compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "office_artifact_sources",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, required_compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "office_artifacts",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "pending_ingest_batches",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "private_transcript_observations",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "recordings",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "research_activities",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "research_feedback",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "research_improvements",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "scope_derivations",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "session_context_scope_revisions",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "session_messages",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, context_compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "sessions",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, context_compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "tasks",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "transcript_segments",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, context_compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "workflow_runs",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, context_compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, context_compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "workflows",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, context_compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "workspace_files",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "workspace_members",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    },
+    {
+      "cmd": "ALL",
+      "qual": "native_department_project_read_floor(workspace_id, compartments)",
+      "roles": [
+        "app_user"
+      ],
+      "tablename": "workspace_skill_scope_revisions",
+      "permissive": "RESTRICTIVE",
+      "policyname": "native_department_project_content_floor",
+      "schemaname": "public",
+      "with_check": "native_department_project_read_floor(workspace_id, compartments)"
+    }
+  ],
+  "pins": {
+    "8386_project_department_migration_preview.sql": "2fecf422362f8cc478acf2952e467b78a988e3f5b4485a3c6572a568c4e88c66",
+    "8387_project_department_split_plans.sql": "b23a2cc4f02edf9d025f63f69197a299dbe375dc724267252b6409edcbe37e70",
+    "8388_seed_department_projects.sql": "6ac6b4af953e496bbac6f2b8caf4b589f22cf92d0cc2ea78c5c09cdec78c33e6",
+    "8389_automatic_project_department_routing.sql": "aae7cd63bc91a1a5faf86bd780ce983450881fe1583f8f02c3f8f2092736af8f",
+    "8390_move_department_project_files.sql": "11cc8a4c3b6f33e9d09b5a9416fa3794adff5ad21fd2fd9b43073ed75d4d3e10",
+    "8391_move_department_project_placements.sql": "3970915a3496a47c76a9d84231653c5f2f76313c26b3f33207a4348bc0bca35b",
+    "8392_activate_department_project_navigation.sql": "e36c102e721e542d42c98c30670cd12278b0199f996f5436c6548c85ce1fcbbe",
+    "8393_manage_department_project_roster.sql": "12596394880b60448ddc7d16e54378704a17a028e62ff01b55d05ff8e98ce002",
+    "8394_detach_owned_workspace_project_focus.sql": "b3427ffa0843498c6e769d28f80d08941bd221961b97bf4ce5d8cf1b5852f7d8",
+    "8395_detach_owned_workspace_task_focus.sql": "0046ed300eea0a88dd505b38254675a102292b8845283d165a567200271aa0c0",
+    "8396_finish_owned_workspace_department_project_cutover.sql": "6882b53abf9d8f825eff80a92ea01d6e9955118b6a5f923e3a3b5e5dd2717329",
+    "8397_native_department_projects.sql": "54af169fa7499b736fb612d714b000595fce61cf87ebda21e0e1fb115c745a94",
+    "8398_native_department_personal_chat.sql": "eb1df113c67084cf4b7145cc1165a892e6d81294ea6f983b6b8edefabfe9dcba",
+    "8399_department_shared_chat_admission.sql": "6c50d0579e790edf1e0fd4ec6b4239337d892af2b7f7bfc4ba9ca5efed73ad05",
+    "8400_native_department_workflow_scope.sql": "ee0b4182133c3ef44ba39452fbbb844e746617c3ae560184a867b1596faca010"
+  },
+  "additional": {
+    "c51d302b116fba419c216b63d021e3a668b2cef99cf942d5cf3e73f8b65f22ad": "35282b43e5d2bf5d685beff1dd34ba86985f4138223870b348def8dc815627d8",
+    "dd6b387c166605d72a4d8e4c9d7f3d4008ba078c39069d5c02de22081684bd96": "a516d1a58c55daf8884e6dfb01a1696c6f7ebb389ba399ff3630bf47d015ca6b",
+    "85bbaee833801c59acdb70ec66dbbea6f7ac4fba4d3e59c4e5485fe3319d6f22": "f80bad9e3dff0dfbe1ec860a7d02e6d51c6a36e52be15715739988974804afd6"
+  },
+  "crm": {
+    "sha256": "d304d08adb44bfcc04fcd62c474b923dfea43889bc594c3767f016a22d50c0ca",
+    "routines": 73,
+    "relations": 21,
+    "types": 1,
+    "triggers": 45
+  },
+  "portable": {
+    "sha256": "4a755bc1be89b95533191359007ba98c3075b6248ea95b2b6a43f10f1be1ce80",
+    "routines": 23,
+    "relations": 8,
+    "types": 0,
+    "triggers": 13
+  },
+  "department": {
+    "sha256": "764c80098b360111ad0998c55795021dd65a61c3090da0d1b62bd7fc9196a424",
+    "routines": 41,
+    "relations": 13,
+    "types": 0,
+    "triggers": 87
+  }
+}

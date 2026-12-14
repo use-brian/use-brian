@@ -1,3 +1,4 @@
+import { rejectNativeGoalProject } from '../db/scalar-project-admission.js'
 /**
  * Goals routes (`docs/architecture/features/goals.md` + task-goal-autopilot.md).
  * Mounted at `/api/goals` behind `requireAuth`; RLS-scoped reads
@@ -388,6 +389,13 @@ export function goalsRoutes(opts: GoalsRouteOptions): Router {
     try {
       if (nextGroupId || nextProjectId) {
         await assertContextActivationReady(existing.workspaceId, opts.getReadiness)
+      }
+      try {
+        await rejectNativeGoalProject(userId, existing.workspaceId, nextProjectId, existing.authoringAuthority?.assistantId)
+      } catch (error) {
+        if (!(error instanceof WorkspaceAccessError)) throw error
+        res.status(error.status).json({ error: error.code })
+        return
       }
       const goal = await narrowGoalContextSystem(
         existing.id,

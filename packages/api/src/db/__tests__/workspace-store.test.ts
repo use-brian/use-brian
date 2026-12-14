@@ -5,6 +5,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('../client.js', () => ({
   query: vi.fn(),
   queryWithRLS: vi.fn(),
+  applyRLSGucs: vi.fn(),
   getPool: vi.fn(() => ({
     connect: vi.fn(() => ({
       query: vi.fn(),
@@ -124,8 +125,11 @@ describe('[COMP:api/workspace-store] createWorkspaceStore', () => {
           .mockResolvedValueOnce(undefined) // INSERT teamspaces (General) + member (mig 313)
           .mockResolvedValueOnce({ rows: [{ id: 'a_primary', clearance: 'internal' }] }) // INSERT assistants (primary)
           .mockResolvedValueOnce(undefined) // INSERT assistant_capabilities
+          .mockResolvedValueOnce(undefined) // built-in primitives
           .mockResolvedValueOnce(undefined) // INSERT sessions (General room, multiplayer chat T6)
-          .mockResolvedValueOnce(undefined), // COMMIT
+          .mockResolvedValueOnce({ rowCount: 1 }) // enable native Projects
+          .mockResolvedValueOnce({ rows: [{ id: 'home', createdAt: new Date() }] }) // Home department
+          .mockResolvedValue({ rows: [] }), // compartment, grants, membership, receipt, COMMIT
         release: vi.fn(),
       }
       mockGetPool.mockReturnValue({ connect: vi.fn().mockResolvedValue(mockClient) } as any)
@@ -134,14 +138,12 @@ describe('[COMP:api/workspace-store] createWorkspaceStore', () => {
 
       expect(team.name).toBe('Eng')
       expect(team.purpose).toBe('Backend platform team')
-      // 9 = BEGIN + workspace + owner member + assistant + §17/files grants +
-      // built-in primitive grants (office/computer) + room + COMMIT. The
-      // primitive seed runs on the SAME transaction client, so a failed create
-      // rolls the grants back with the assistant rather than orphaning them.
-      // See docs/architecture/features/builtin-primitives.md.
-      expect(mockClient.query).toHaveBeenCalledTimes(9)
+      // Both primitive grants and Home must roll back with workspace creation.
       expect(mockClient.query.mock.calls[0][0]).toBe('BEGIN')
-      expect(mockClient.query.mock.calls[8][0]).toBe('COMMIT')
+      expect(mockClient.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO workspace_groups'),
+        expect.arrayContaining(['t_1', 'Home', 'home', 'u_1']))
+      expect(mockClient.query.mock.calls.at(-2)).toEqual([expect.stringContaining('INSERT INTO owned_workspace_department_project_cutovers'), ['t_1', 'u_1']])
+      expect(mockClient.query).toHaveBeenLastCalledWith('COMMIT')
       const primitiveSeed = mockClient.query.mock.calls.find(
         (c: unknown[]) => typeof c[0] === 'string' && (c[0] as string).includes('assistant_capabilities') && (c[0] as string).includes('ON CONFLICT'),
       )
@@ -199,6 +201,21 @@ describe('[COMP:api/workspace-store] createWorkspaceStore', () => {
       expect(roomInsertArgs).toEqual(['a_primary', 'u_1', 't_1', 'internal'])
 
       expect(mockClient.release).toHaveBeenCalled()
+    })
+
+    it('rolls back the workspace and Home if native Project initialization fails', async () => {
+      const client = {
+        query: vi.fn(async (sql: string) => {
+          if (sql.includes('INSERT INTO owned_workspace_department_project_cutovers')) throw new Error('receipt failed')
+          return { rowCount: 1, rows: [{ id: 'fixture', createdAt: new Date() }] }
+        }),
+        release: vi.fn(),
+      }
+      mockGetPool.mockReturnValue({ connect: vi.fn().mockResolvedValue(client) } as never)
+      await expect(store.create('owner', 'Ops', 'Operations')).rejects.toThrow('receipt failed')
+      expect(client.query).toHaveBeenLastCalledWith('ROLLBACK')
+      expect(client.query).not.toHaveBeenCalledWith('COMMIT')
+      expect(client.release).toHaveBeenCalledOnce()
     })
 
     it('rolls the whole transaction back if the primary insert fails', async () => {
