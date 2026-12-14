@@ -16,6 +16,18 @@ The cutover has an end-to-end fixture on PostgreSQL 18 with the full migration c
 
 Retirement checks foreign keys as well as scope fields that do not have foreign keys, including knowledge-source bindings, credential consent and saved workflow authority. Audit before-images are not live bindings. A hard legacy Project label alone is not a blocker. Unverifiable private history, independent source restrictions, surviving live references, unknown task scope, or a missing or colliding destination roll back the cutover.
 
+## Check legacy data before upgrade (schema 8385)
+
+Run the [read-only SQL preflight](../../scripts/operations/project-cutover-preflight.sql) from the repository root against a recent restored copy, using a role with complete read visibility:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 "$RESTORED_DB_URL" -f scripts/operations/project-cutover-preflight.sql
+```
+
+Each row identifies a workspace, a reason, and the affected workspace, department or record ID. A timeout or permission error is **not** a clean result. A valid Project label on a chat or task is not by itself a blocker; do not remove labels or grants merely to make a check pass.
+
+Zero rows rules out only the checks listed in the SQL. For the full check, run the release migration runner as the normal migration owner on an **isolated, writable restore**, not the live database. This exercises history authentication, source lineage, catalogue-discovered foreign keys, array/JSON scope bindings, destination conflicts, and the final inventory check. Use the same procedure for a restore already partly upgraded through 8400. The first 8401 failure reports the workspace and database reason; investigate it and rehearse again. A successful rehearsal does not predict lock waits on the live database.
+
 ## Browse-only prototype (not the final model)
 
 Migration `8392_activate_department_project_navigation.sql` seeds the department browsing roster and relocates eligible existing work in one transaction. No review plan, confirmation screen, or manual SQL is required. Project navigation shows department-qualified names to eligible participants. Existing links, resource IDs, authorization and history are retained; work with insufficient or conflicting evidence remains under the source Project. Do not release the seed by itself.
