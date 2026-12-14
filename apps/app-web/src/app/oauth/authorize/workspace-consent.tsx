@@ -113,8 +113,8 @@ export function WorkspaceConsent() {
               <legend className="mb-1.5 text-sm font-medium">{t.workspace}</legend>
               {!review.workspaces.length && <p className="text-sm text-muted-foreground">{copy.noWorkspaces}</p>}
               {review.workspaces.map(workspace => (
-                <label key={workspace.id} className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg border border-border px-3 py-2 text-sm has-[:checked]:border-primary">
-                  <input type="radio" name="consent-workspace" value={workspace.id} checked={workspaceId === workspace.id}
+                <label key={workspace.id} className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg border border-border px-3 py-2 text-sm has-[:checked]:border-interaction">
+                  <input type="radio" className="accent-interaction" name="consent-workspace" value={workspace.id} checked={workspaceId === workspace.id}
                     onChange={() => {
                       selection.current = { req, assistantId, accountId: review.accountId, workspaceId: workspace.id };
                       setWorkspaceId(workspace.id);
