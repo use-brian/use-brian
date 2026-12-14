@@ -3,6 +3,7 @@ import {createLocalFixture,assertLocalFixture} from '../../../../scripts/crm/loc
 import {currentInstallationAuthenticationSource as previous} from './installation-authentication-8385.mjs'
 import {readReviewedCrmCatalog} from './crm-release-catalog.mjs'
 import {scope,migrations,floorPoliciesSql} from './department-release-scope.mjs'
+import {homeSeed,migration as homeMigration} from './installation-authentication-8402.mjs'
 import {migration as cutoverMigration} from './installation-authentication-8401.mjs'
 import {readFile,writeFile} from 'node:fs/promises'
 import {createHash} from 'node:crypto'
@@ -17,8 +18,8 @@ try {
  try {
   await client.query('SET search_path=pg_catalog,public')
   const tail=(await client.query(`SELECT name FROM public._migrations WHERE name>'8385_admitted_native_reply_retention.sql' ORDER BY name COLLATE "C"`)).rows.map(r=>r.name)
-  // 8401 changes data only. Do not silently accept unknown schema successors.
-  if(JSON.stringify(tail)!==JSON.stringify([...migrations,cutoverMigration]))throw Error('department_release_tail_changed')
+  // Home and cutover change data only. Do not silently accept unknown schema successors.
+  if(JSON.stringify(tail)!==JSON.stringify([...migrations,homeSeed,cutoverMigration,homeMigration]))throw Error('department_release_tail_changed')
   const catalog=s=>readReviewedCrmCatalog(client,s)
   const additional={}
   for(const entry of prior.additionalCatalogs){

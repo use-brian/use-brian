@@ -1,4 +1,4 @@
--- Read-only triage for the legacy schema at 8385 (before 8386–8401).
+-- Read-only triage for the legacy schema at 8385 (before 8386–8402).
 -- Run using psql -X -v ON_ERROR_STOP=1 on a restored copy, with full read
 -- visibility. Do not use an application login: partial RLS results are unsafe.
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
@@ -33,9 +33,6 @@ WITH active_departments AS (
   UNION ALL SELECT w.id, w.id, 'department reads disabled' FROM public.workspaces w WHERE NOT w.department_read_v2
   UNION ALL SELECT w.id, w.id, 'shared Projects disabled with existing shared scopes' FROM public.workspaces w
   WHERE NOT w.project_shared_spaces AND EXISTS (SELECT FROM public.project_shared_scopes s WHERE s.workspace_id = w.id)
-  UNION ALL SELECT w.id, w.id, 'Project catalogue is nonempty but has no active department' FROM public.workspaces w
-  WHERE EXISTS (SELECT FROM public.workspace_projects p WHERE p.workspace_id = w.id)
-    AND NOT EXISTS (SELECT FROM active_departments d WHERE d.workspace_id = w.id)
   UNION ALL SELECT d.workspace_id, d.id, 'department has no eligible permanent Project steward' FROM active_departments d
   WHERE EXISTS (SELECT FROM public.workspace_projects p WHERE p.workspace_id = d.workspace_id AND p.status = 'active')
     AND NOT EXISTS (SELECT FROM public.department_owners o
