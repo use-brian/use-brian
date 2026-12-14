@@ -23,6 +23,7 @@ vi.mock('../client.js', () => ({
   __esModule: true,
   query: vi.fn(),
   queryWithRLS: vi.fn(),
+  applyRLSGucs: vi.fn(),
   getPool: vi.fn(),
 }))
 
@@ -39,6 +40,7 @@ function makeMockClient() {
   const client = {
     query: vi.fn(async (sql: string, _values?: unknown[]) => {
       if (/INSERT INTO workspaces/.test(sql)) return { rows: [{ id: 'ws_new' }], rowCount: 1 }
+      if (/INSERT INTO workspace_groups/.test(sql)) return { rows: [{ id: 'home', createdAt: new Date() }], rowCount: 1 }
       if (/INSERT INTO assistants/.test(sql)) return { rows: [{ id: 'as_new' }], rowCount: 1 }
       return { rows: [], rowCount: 1 }
     }),
@@ -107,6 +109,9 @@ describe('[COMP:api/channel-shadow-workspace] Channel shadows get no personal wo
     )
     expect(insertedWorkspace).toBe(true)
     expect(insertedPrimary).toBe(true)
+    expect(client.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO workspace_groups'),
+      expect.arrayContaining(['ws_new', 'Home', 'home', 'u_new']))
+    expect(client.query).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO owned_workspace_department_project_cutovers'), ['ws_new', 'u_new'])
   })
 
   it('prefills platform workspaces with plain user-facing copy', async () => {

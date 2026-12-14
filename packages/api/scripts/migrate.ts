@@ -24,8 +24,13 @@ export type MigrationOptions = {
 }
 
 /** Trusted orchestration hook: callback returns cannot suppress a migration. */
-export async function runMigrations({ databaseUrl, migrationDirs = [], beforeApply }: MigrationOptions) {
+export async function runMigrations(options: MigrationOptions) {
+  const { databaseUrl, migrationDirs = [], beforeApply } = options
   if (!databaseUrl) throw new Error('DATABASE_URL is required')
+  if ('ownedWorkspaceProjectFocus' in options || process.env.BRIAN_PROJECT_FOCUS_CLEANUP_WORKSPACE_ID !== undefined ||
+      process.env.BRIAN_PROJECT_FOCUS_CLEANUP_OWNER_ID !== undefined) {
+    throw new Error('Remove obsolete Project cleanup target settings: migration 8401 cuts over all workspaces')
+  }
   restoreLegacyMigrations()
   const client = new pg.Client({ connectionString: databaseUrl })
   let connectionError: Error | undefined
@@ -80,6 +85,8 @@ export async function runMigrations({ databaseUrl, migrationDirs = [], beforeApp
     // migration treats it as not-oss and no-ops, which is the safe default.
     const migrationEdition = extraDirs.length > 0 ? 'hosted' : 'oss'
     await client.query(`SELECT set_config('app.migration_edition', $1, false)`, [migrationEdition])
+    // No workspace should acquire prototype browse-only Projects during a native upgrade.
+    await client.query(`SELECT set_config('app.department_project_preview_workspace', '', false)`)
 
     // Merge every dir's files into ONE global name-sorted sequence before
     // applying. Applying dir-by-dir breaks a fresh hosted bootstrap: an open

@@ -32,6 +32,13 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks() })
 const run = () => runMigrations({ databaseUrl: 'postgres://synthetic.invalid/never-connects' })
 describe('[COMP:api/harness-migration-upgrade] actual native runner receipt/refusal ordering (no connection)', () => {
+  it('refuses obsolete single-workspace options instead of silently widening the target', async () => {
+    const oldOptions = { databaseUrl: 'synthetic', ownedWorkspaceProjectFocus: { workspaceId: 'old', ownerId: 'old' } }
+    await expect(runMigrations(oldOptions)).rejects.toThrow('cuts over all workspaces')
+    vi.stubEnv('BRIAN_PROJECT_FOCUS_CLEANUP_WORKSPACE_ID', 'old')
+    try { await expect(run()).rejects.toThrow('cuts over all workspaces') } finally { vi.unstubAllEnvs() }
+    expect(mock.connect).not.toHaveBeenCalled()
+  })
   it('refuses before recovery, ledger creation, aliases and callbacks', async () => {
     const beforeApply = vi.fn()
     mock.query.mockImplementation(async (sql: string) => {

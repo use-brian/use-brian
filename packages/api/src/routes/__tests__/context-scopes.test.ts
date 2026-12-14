@@ -4,12 +4,16 @@ import express from 'express'
 import request from 'supertest'
 import { describe, expect, it, vi } from 'vitest'
 
-const { departmentsMock, projectContentMock } = vi.hoisted(() => ({
+const { departmentsMock, projectContentMock, actorQueryMock } = vi.hoisted(() => ({
+  actorQueryMock: vi.fn(),
   projectContentMock: vi.fn(async () => ({items:[],nextOffset:null})),
   departmentsMock: vi.fn(async () => new Map<string, string>()),
 }))
 vi.mock('../../db/project-aggregates.js', () => ({ projectContent: projectContentMock, projectAggregates: vi.fn() }))
 vi.mock('../../db/department-store.js', () => ({ departmentClearancesForUserSystem: departmentsMock }))
+vi.mock('../../db/client.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../db/client.js')>(), queryWithRLS: actorQueryMock,
+}))
 import type { ContextScopeStore } from '../../db/context-scope-store.js'
 import type { WorkspaceGroupStore } from '../../db/workspace-group-store.js'
 import type { WorkspaceStore } from '../../db/workspace-store.js'
@@ -21,6 +25,21 @@ const GID = '22222222-2222-2222-2222-222222222222'
 const AID = '33333333-3333-3333-3333-333333333333'
 const reviewHeaders = {'X-Brian-Access-Review-Id':'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa','X-Brian-Access-Review-Hash':'a'.repeat(64)}
 const CONNECTOR_ID = '44444444-4444-4444-8444-444444444444'
+
+it('binds migrated roster reads and writes to the authenticated actor and workspace', async () => {
+  const { app } = makeApp('member')
+  const path = `/api/workspaces/${WID}/projects/${GID}/department-roster`
+  const roster = { canManage: false, members: [{ userId: AID, name: 'Member' }], eligible: [] }
+  actorQueryMock.mockReset().mockResolvedValueOnce({ rows: [{ roster }] })
+  await request(app).get(path).expect(200, roster)
+  expect(actorQueryMock).toHaveBeenLastCalledWith('user-1', expect.stringContaining('read_department_project_roster'), [WID,GID])
+  actorQueryMock.mockResolvedValueOnce({ rows: [{ result: 'forbidden' }] })
+  await request(app).put(`${path}/${AID}`).expect(403, { error: 'project_owner_required' })
+  expect(actorQueryMock).toHaveBeenLastCalledWith('user-1', expect.stringContaining('set_department_project_roster_member'), [WID,GID,AID,true])
+  actorQueryMock.mockResolvedValueOnce({ rows: [{ result: 'ok' }] })
+  await request(app).delete(`${path}/${AID}`).expect(204)
+  expect(actorQueryMock).toHaveBeenLastCalledWith('user-1', expect.any(String), [WID,GID,AID,false])
+})
 
 const blocked: ContextReadiness = {
   enforcementVersion: 1,
