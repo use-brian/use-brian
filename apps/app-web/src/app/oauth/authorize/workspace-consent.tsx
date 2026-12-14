@@ -24,6 +24,7 @@ export function WorkspaceConsent() {
   const selectedWorkspace = 'review' in state ? state.review.workspaces.find(w => w.id === workspaceId) : undefined;
   const memoryOnly = selectedWorkspace?.memoryOnly === true;
   const generation = useRef(0);
+  const selection = useRef<{ req: string; assistantId?: string; accountId?: string; workspaceId: string } | null>(null);
   useEffect(() => {
     let controller: AbortController | undefined;
     const clear = () => { generation.current++; controller?.abort(); setState({ kind: 'loading' }); };
@@ -32,7 +33,11 @@ export function WorkspaceConsent() {
       controller = new AbortController(); const version = generation.current;
       fetchWorkspaceConsent(req, assistantId, controller.signal).then(review => {
         if (version !== generation.current) return;
-        setWorkspaceId(review.workspaces[0]?.id ?? ''); setScope(review.scope);
+        const previous = selection.current;
+        const chosen = review.workspaces.length === 1 ? review.workspaces[0].id
+          : review.accountId && previous?.accountId === review.accountId && previous.req === req && previous.assistantId === assistantId
+            && review.workspaces.some(workspace => workspace.id === previous.workspaceId) ? previous.workspaceId : '';
+        setWorkspaceId(chosen); setScope(review.scope);
         setWorkspaceAccess(review.workspaceAccessAvailable);
         setState({ kind: 'ready', review });
       }, error => {
@@ -48,10 +53,10 @@ export function WorkspaceConsent() {
     return () => { generation.current++; controller?.abort(); document.removeEventListener('visibilitychange', visibility); };
   }, [req, assistantId]);
   async function decide(decision: Decision) {
-    if (state.kind !== 'ready') return;
+    if (state.kind !== 'ready' || decision === 'allow' && !selectedWorkspace) return;
     const version = generation.current, review = state.review; setState({ kind: 'submitting', review, decision });
     try {
-      const redirect = await decideWorkspaceConsent(req, assistantId, review, { workspaceId, decision, grantedScope: scope, workspaceAccess: workspaceAccess && !memoryOnly });
+      const redirect = await decideWorkspaceConsent(req, assistantId, review, { ...(selectedWorkspace && { workspaceId }), decision, grantedScope: scope, workspaceAccess: workspaceAccess && !memoryOnly });
       if (version === generation.current) window.location.assign(redirect);
     } catch { if (version === generation.current) setState({ kind: 'error' }); }
   }
@@ -104,16 +109,21 @@ export function WorkspaceConsent() {
               </p>}
               {!submitting && <ConsentAccountSwitch />}
             </div>
-            <div className="space-y-1.5">
-              <label htmlFor="consent-workspace" className="block text-sm font-medium">{t.workspace}</label>
-              <Select value={workspaceId} onValueChange={value => setWorkspaceId(value ?? '')} disabled={submitting || !review.workspaces.length}>
-                <SelectTrigger id="consent-workspace" className="w-full gap-2.5 px-3 data-[size=default]:h-9">
-                  <Building2 aria-hidden="true" className="size-4 text-muted-foreground" />
-                  <SelectValue className="min-w-0"><span className="truncate">{selectedWorkspace?.name ?? copy.noWorkspaces}</span></SelectValue>
-                </SelectTrigger>
-                <SelectContent>{review.workspaces.map(w => <SelectItem key={w.id} value={w.id}><span className="truncate">{w.name}</span></SelectItem>)}</SelectContent>
-              </Select>
-            </div>
+            <fieldset className="space-y-1.5" disabled={submitting}>
+              <legend className="mb-1.5 text-sm font-medium">{t.workspace}</legend>
+              {!review.workspaces.length && <p className="text-sm text-muted-foreground">{copy.noWorkspaces}</p>}
+              {review.workspaces.map(workspace => (
+                <label key={workspace.id} className="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg border border-border px-3 py-2 text-sm has-[:checked]:border-primary">
+                  <input type="radio" name="consent-workspace" value={workspace.id} checked={workspaceId === workspace.id}
+                    onChange={() => {
+                      selection.current = { req, assistantId, accountId: review.accountId, workspaceId: workspace.id };
+                      setWorkspaceId(workspace.id);
+                    }} />
+                  <Building2 aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 [overflow-wrap:anywhere]">{workspace.name}</span>
+                </label>
+              ))}
+            </fieldset>
             <div className="space-y-1.5">
               <label htmlFor="consent-scope" className="block text-sm font-medium">{t.scope}</label>
               <Select value={scope} onValueChange={value => setScope(value === 'read_write' ? 'read_write' : 'read')} disabled={submitting}>
@@ -148,10 +158,10 @@ export function WorkspaceConsent() {
           </div>
 
           <footer className="grid grid-cols-2 gap-3 border-t border-border px-5 py-4 sm:px-8">
-            <Button variant="outline" size="lg" disabled={submitting || !workspaceId} onClick={() => void decide('deny')}>
+            <Button variant="outline" size="lg" disabled={submitting} onClick={() => void decide('deny')}>
               {state.kind === 'submitting' && state.decision === 'deny' ? t.submitting : t.deny}
             </Button>
-            <Button size="lg" disabled={submitting || !workspaceId} onClick={() => void decide('allow')}>
+            <Button size="lg" disabled={submitting || !selectedWorkspace} onClick={() => void decide('allow')}>
               {state.kind === 'submitting' && state.decision === 'allow' ? t.submitting : t.allow}
               <ArrowRight aria-hidden="true" className="size-4" />
             </Button>

@@ -32,13 +32,13 @@ export async function fetchWorkspaceConsent(req: string, assistantId?: string, s
   return review;
 }
 export async function decideWorkspaceConsent(req: string, assistantId: string | undefined, review: WorkspaceConsentReview,
-  input: { workspaceId: string; decision: 'allow' | 'deny'; grantedScope: 'read' | 'read_write'; workspaceAccess: boolean }) {
+  input: { workspaceId?: string; decision: 'allow' | 'deny'; grantedScope: 'read' | 'read_write'; workspaceAccess: boolean }) {
   const current = schema.parse(review);
   const workspace = current.workspaces.find(w => w.id === input.workspaceId);
-  if (current.assistantId !== assistantId || !workspace
+  if (current.assistantId !== assistantId || input.decision === 'allow' && !workspace
     || current.scope === 'read' && input.grantedScope !== 'read'
     || input.decision === 'allow' && (current.workspaceAccessRequired && !input.workspaceAccess
-      || input.workspaceAccess && (!current.workspaceAccessAvailable || workspace.memoryOnly))) throw Error('access_unavailable');
+      || input.workspaceAccess && (!current.workspaceAccessAvailable || workspace?.memoryOnly))) throw Error('access_unavailable');
   const response = await send(endpoint(assistantId), { method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ req: requestValue(req), reviewedAccountId: current.accountId, ...input }) });
   const { redirectUrl } = z.object({ redirectUrl: z.string().url() }).parse(await response.json());

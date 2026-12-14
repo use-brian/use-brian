@@ -279,6 +279,19 @@ async function issueOAuth(surface: 'brain' | 'assistant', scope: 'read' | 'read_
   return {clientId,key:token.body.access_token as string,refresh:token.body.refresh_token as string,id:parseOAuthBearerToken(token.body.access_token,'oat')!.id}
 }
 describe('[COMP:api/workspace-mcp] explicit native workspace profiles', () => {
+  it.each(['brain','assistant'] as const)('[COMP:api/brain-oauth] %s permits only denial without a workspace', async surface => {
+    const {signed} = await startOAuth(surface,'read')
+    const decide = (decision: 'allow' | 'deny') => request(app).post(`/oauth/${surface}/consent`)
+      .auth(bearer,{type:'bearer'}).send({req:signed,reviewedAccountId:actor,decision,workspaceAccess:true})
+    const allowed = await decide('allow')
+    expect(allowed.status,allowed.text).toBe(400)
+    expect(allowed.body).toEqual({error:'invalid_request'})
+    const denied = await decide('deny')
+    expect(denied.status,denied.text).toBe(200)
+    const params = new URL(denied.body.redirectUrl).searchParams
+    expect(params.get('error')).toBe('access_denied')
+    expect(params.has('code')).toBe(false)
+  })
   it.each(['brain','assistant'] as const)('[COMP:api/brain-oauth] %s requires a fresh consent review after switching accounts', async (surface) => {
     const replacement = randomUUID()
     await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)', [replacement])
