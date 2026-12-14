@@ -29,6 +29,9 @@ export async function assertHistoricalScopeUpgrade(through: string, last: string
     assert.deepEqual((await previous.query('SELECT name FROM workspaces WHERE id=$1',[workspace])).rows,[{name:'Completion upgrade'}])
     assert.deepEqual((await previous.query('SELECT context_binding_origin FROM assistants WHERE id=$1',[assistant])).rows,[{context_binding_origin:'legacy'}])
     assert.deepEqual((await previous.query('SELECT context_binding_origin FROM sessions WHERE id=$1',[session])).rows,[{context_binding_origin:'legacy'}])
+    // No legacy Projects or departments: complete native mode without inventing a destination.
+    assert.deepEqual((await previous.query('SELECT owner_id,retired_projects FROM owned_workspace_department_project_cutovers WHERE workspace_id=$1',[workspace])).rows,[{owner_id:owner,retired_projects:0}])
+    assert.deepEqual((await previous.query('SELECT id FROM workspace_projects WHERE workspace_id=$1',[workspace])).rows,[])
     assert.equal((await previous.query<{name:string}>("SELECT name FROM public._migrations WHERE name='603_complete_scope_inventory.sql'")).rows[0].name,'603_complete_scope_inventory.sql')
     assert.equal((await previous.query<{revision:number}>('SELECT scope_review_registry_revision()::int AS revision')).rows[0].revision,2)
     assert.equal((await previous.query<{revision:number}>('SELECT reviewed_inventory_revision::int AS revision FROM workspace_access_policies WHERE workspace_id=$1',[workspace])).rows[0].revision,1)

@@ -15,7 +15,7 @@ export function cutoverClassification(base) {
 }
 export async function currentInstallationAuthenticationSource({sourceRoot=fileURLToPath(new URL('../../',import.meta.url))}={}) {
   const pin = sha(await readFile(resolve(sourceRoot,'migrations',migration)))
-  if (pin !== '4f5fbc211635fb5170ab72700e959d291ed06e504cf928a90985e2a575293c08') throw Error('department_cutover_source_changed')
+  if (pin !== 'ecb46dc6bc8e4b77fc2f16c47ff02789131f433ee416ea3de07d87b27485638b') throw Error('department_cutover_source_changed')
   const prior = await previous({sourceRoot})
   return {...prior,sourceDigest:sha(JSON.stringify([prior.sourceDigest,migration,pin])),
     portableSuccessor:{...prior.portableSuccessor,migrations:[...prior.portableSuccessor.migrations,migration]}}

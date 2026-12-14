@@ -23,7 +23,16 @@ BEGIN
       PERFORM public.detach_owned_workspace_project_focus(target.id,target.owner_user_id);
       PERFORM public.detach_owned_workspace_task_focus(target.id,target.owner_user_id);
       PERFORM public.provision_owned_workspace_department_projects(target.id,target.owner_user_id);
-      PERFORM public.finish_owned_workspace_department_project_cutover(target.id,target.owner_user_id);
+      IF EXISTS (SELECT FROM public.workspace_projects WHERE workspace_id=target.id) THEN
+        PERFORM public.finish_owned_workspace_department_project_cutover(target.id,target.owner_user_id);
+      ELSE
+        -- Detach/provision above validated and locked the workspace, checked its
+        -- owner and capabilities, and found no retained Project chats/tasks.
+        -- With no catalogue rows there are no IDs to retire or destinations to
+        -- validate. Seal native mode even if no department has been created yet.
+        INSERT INTO public.owned_workspace_department_project_cutovers(workspace_id,owner_id,retired_projects)
+          VALUES(target.id,target.owner_user_id,0);
+      END IF;
     EXCEPTION WHEN OTHERS THEN
       RAISE EXCEPTION 'Department Project cutover blocked for workspace %: %', target.id, SQLERRM USING ERRCODE=SQLSTATE;
     END;
