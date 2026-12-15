@@ -16,7 +16,7 @@ export const migrations = [
   "8400_native_department_workflow_scope.sql"
 ]
 export const migration = migrations.at(-1)
-export const departmentTables = [
+const departmentTables = [
   "department_project_browse_members",
   "department_project_placements",
   "department_project_roster_events",

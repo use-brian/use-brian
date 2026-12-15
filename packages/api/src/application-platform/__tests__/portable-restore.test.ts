@@ -363,8 +363,8 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
  })
  it('authenticates the workspace Home department policy and writer at their release', {timeout:pairedProfileTimeout}, async()=>{
   const releases=await import(new URL('installation-release.mjs',directory).href)
-  const head='8388_workspace_home_department_policy.sql'
-  const [previous,current]=await Promise.all([releases.currentReleaseSource('8387_recorded_workflow_proposals.sql'),releases.currentReleaseSource(head)])
+  const head='8405_workspace_home_department_policy.sql'
+  const [previous,current]=await Promise.all([releases.currentReleaseSource('8404_recorded_workflow_proposals.sql'),releases.currentReleaseSource(head)])
   expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
   expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,{
    scope:{

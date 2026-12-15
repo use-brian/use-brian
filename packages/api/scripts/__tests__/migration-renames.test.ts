@@ -14,6 +14,20 @@ it('preserves an already-deployed workflow handoff without treating the Teams mi
 })
 
 describe('[COMP:api/migration-order] Migration filename compatibility', () => {
+  it('maps earlier local receipts without skipping the released Project migrations', () => {
+    const projects = ['8386_project_department_migration_preview.sql', '8387_project_department_split_plans.sql', '8388_seed_department_projects.sql']
+    expect(findAppliedMigrationRenames(new Set(projects))).toEqual([])
+    for (const [previousName, currentName] of [
+      ['8386_native_publication_proof_projection.sql', '8403_native_publication_proof_projection.sql'],
+      ['8387_recorded_workflow_proposals.sql', '8404_recorded_workflow_proposals.sql'],
+      ['8388_workspace_home_department_policy.sql', '8405_workspace_home_department_policy.sql'],
+    ]) {
+      expect(previousMigrationNames(currentName)).toEqual([previousName])
+      expect(findAppliedMigrationRenames(new Set([...projects, previousName]))).toEqual([{ previousName, currentName }])
+      expect(findAppliedMigrationRenames(new Set([...projects, previousName, currentName]))).toEqual([])
+    }
+  })
+
   it('preserves the Office QA migration identity without skipping the developed conversation migration', () => {
     const previousName = '8354_office_observation_content_identity.sql', currentName = '8358_office_observation_content_identity.sql'
     const neighbour = '8354_conversation_evidence_collect.sql'

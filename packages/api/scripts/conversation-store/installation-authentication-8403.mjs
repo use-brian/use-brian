@@ -6,9 +6,9 @@ import { fileURLToPath } from 'node:url'
 import { authenticateCrmSuccessor } from './crm-release-catalog.mjs'
 import { assertAuthenticationReadOnly } from './installation-authentication-8315.mjs'
 import { graphSignature } from './conversation-graph-set.mjs'
-import { currentInstallationAuthenticationSource as predecessor } from './installation-authentication-8385.mjs'
+import { currentInstallationAuthenticationSource as predecessor } from './installation-authentication-8402.mjs'
 
-export const migration = '8386_native_publication_proof_projection.sql'
+export const migration = '8403_native_publication_proof_projection.sql'
 const migrationSha = '41ac56a67e43265f685686a16575e892b3a4e3834fa95360a0380c7ff2bd157f'
 const sha = value => createHash('sha256').update(value).digest('hex')
 const literal = value => "'" + value.replaceAll("'", "''") + "'"

@@ -1,12 +1,12 @@
 // [COMP:api/portable-restore] Workspace Home department policy is durable.
 import { reviewedTelegramRecoveryRelease } from './installation-authentication-8374.mjs'
-import { recordedProposalRelease } from './installation-authentication-8387.mjs'
+import { recordedProposalRelease } from './installation-authentication-8404.mjs'
 
 const table = 'workspace_home_department_policies'
 
 export const homeDepartmentPolicyRelease = reviewedTelegramRecoveryRelease(
   recordedProposalRelease.currentInstallationAuthenticationSource,
-  '8388_workspace_home_department_policy.sql',
+  '8405_workspace_home_department_policy.sql',
   '362700bfe55990a956f01ac658ae91adde704057ea4577e6bc8469b1bd89a050',
   {
     functions: ['department_home_policy', 'department_set_home_policy', 'department_set_home', 'guard_department_home_command'],

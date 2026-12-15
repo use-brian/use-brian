@@ -4,6 +4,9 @@
  * both names lets old and new releases safely skip the same migration.
  */
 const migrationRenames = [
+  ['8386_native_publication_proof_projection.sql', '8403_native_publication_proof_projection.sql'],
+  ['8387_recorded_workflow_proposals.sql', '8404_recorded_workflow_proposals.sql'],
+  ['8388_workspace_home_department_policy.sql', '8405_workspace_home_department_policy.sql'],
   ['8364_workflow_schedule_review_firing_rows.sql', '8366_workflow_schedule_review_firing_rows.sql'],
   ['8355_conversation_lineage_dispatch.sql', '8359_conversation_lineage_dispatch.sql'],
   ['8354_office_observation_content_identity.sql', '8358_office_observation_content_identity.sql'],

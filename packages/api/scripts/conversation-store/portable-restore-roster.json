@@ -3,7 +3,7 @@
   "status": "reviewed contract; fail closed on any unknown table, sequence, trigger, policy or reference",
   "inventory": {
     "ledgerCount": 882,
-    "ledgerHead": "8402_finish_interim_workspace_projects.sql"
+    "ledgerHead": "8405_workspace_home_department_policy.sql"
   },
   "rules": {
     "D1-ledger": "Migration ledger. The target ledger is produced by the shipped installer; the archived source ledger is retained as original proof and must name the same shipped release.",

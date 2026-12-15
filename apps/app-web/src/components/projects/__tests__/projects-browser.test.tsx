@@ -83,9 +83,10 @@ describe("[COMP:app-web/projects-browser] workspace projects", () => {
     mocks.teams.mockResolvedValue([{ id: "home", name: "Home", status: "active" }, { id: "other", name: "Other", status: "active" }]);
     await render();
     await act(async () => button(en.contextScope.sharedProjects.createTitle).click());
-    const select = host.querySelector("select")!;
-    expect(select.value).toBe("home");
-    expect([...select.options].map(option => option.value)).toEqual(["", "home"]);
+    const select = host.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+    expect(select.textContent).toContain("Home");
+    await act(async () => select.click());
+    expect([...document.querySelectorAll('[role="option"]')].map(option => option.textContent)).toEqual(["Home"]);
   });
   it("lets members browse without management actions", async () => {
     mocks.role = "member"; await render();
