@@ -23,7 +23,9 @@ const conversationTriggerPrivileges = '82980_legacy_conversation_trigger_privile
 const participationRetirement = '8290_participation_read_retirement.sql'
 const configuredTaskPublication = '8296_configured_task_publication.sql'
 const crmSealedProjection = '8322_crm_summary_sealed_projection.sql'
+const departmentProjects = '8397_native_department_projects.sql'
 const reviewed: Readonly<Record<string, readonly [string, number]>> = {
+  [departmentProjects]: ['54af169fa7499b736fb612d714b000595fce61cf87ebda21e0e1fb115c745a94', 0],
   ...Object.fromEntries(Object.entries(publicationCatalogOrderingSuccessors).map(([file, [digest]]) => [file, [digest, 0] as const])),
   [memoryStatementVisitor]: ['09815f46cc6240c245ffd03b3ae3f5ecfdc0b1849ceaa242456c983213280061', 0],
   [canonicalConversation]: ['d17106c521097797416a2a51ba53d07fce978ea1da587dae82d066da4575ec39', 0],
@@ -159,12 +161,55 @@ SET LOCAL check_function_bodies=off;${certificate}${body}
 SELECT set_config('check_function_bodies',current_setting('app.crm_install_previous_body_check'),true);${parts[1].slice(statementEnd)}`
 }
 
+// Readers can visit the same tables in either order. Never wait for a reader
+// while holding a lock it might need. Only the lock attempt can roll back and
+// repeat, before any of the original DDL runs.
+function departmentProjectLocks(sql: string): string {
+  const start = '\nBEGIN;\n'
+  const targets = sql.match(/ FOR target IN (SELECT c\.relname,[\s\S]*?)\n LOOP\n/)
+  if (!targets || sql.split(start).length !== 2) throw new Error('8397: unexpected policy target query or transaction')
+  return sql.replace(start, () => `${start}DO $project_locks$
+DECLARE
+  policies text;
+  triggers text;
+  deadline timestamptz := clock_timestamp() + interval '30 seconds';
+BEGIN
+  WITH floors AS (${targets[1]}),
+  required(relname, policy) AS (
+    VALUES ('workspace_projects', true), ('project_shared_scopes', true),
+           ('project_shared_members', false), ('project_shared_owners', false),
+           ('department_edges', false), ('workspaces', false)
+    UNION ALL SELECT relname::text, relrowsecurity AND labels IS NOT NULL FROM floors
+  ), strongest AS (
+    SELECT format('public.%I', relname) AS target, bool_or(policy) AS policy FROM required GROUP BY relname
+  )
+  SELECT string_agg(target, ',' ORDER BY target) FILTER (WHERE policy),
+         string_agg(target, ',' ORDER BY target) FILTER (WHERE NOT policy)
+    INTO policies, triggers FROM strongest;
+  LOOP
+    BEGIN
+      EXECUTE 'LOCK TABLE ' || policies || ' IN ACCESS EXCLUSIVE MODE NOWAIT';
+      IF triggers IS NOT NULL THEN
+        EXECUTE 'LOCK TABLE ' || triggers || ' IN SHARE ROW EXCLUSIVE MODE NOWAIT';
+      END IF;
+      EXIT;
+    EXCEPTION WHEN lock_not_available THEN
+      IF clock_timestamp() >= deadline THEN RAISE; END IF;
+    END;
+    PERFORM pg_sleep(0.1);
+  END LOOP;
+END
+$project_locks$;
+`)
+}
+
 export function toMigrationExecutionSql(sql: string, file: string): string {
   const expected = reviewed[file]
   if (!expected) return sql
   if (createHash('sha256').update(sql).digest('hex') !== expected[0]) {
     throw new Error(`${file}: historical migration content changed; refusing execution adapter`)
   }
+  if (file === departmentProjects) return departmentProjectLocks(sql)
   if (file === memoryStatementVisitor) return retiredFunctionDefaultExecutionSql(sql)
   const catalogSuccessor = publicationCatalogOrderingSuccessors[file]
   if (catalogSuccessor) sql = publicationCatalogOrderingExecutionSql(sql, catalogSuccessor[1])

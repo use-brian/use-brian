@@ -4,10 +4,11 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import pg from 'pg'
 import { tsImport } from 'tsx/esm/api'
-import { createLocalFixture } from '../crm/local-fixture.mjs'
+import { assertLocalFixture, createLocalFixture } from '../crm/local-fixture.mjs'
 import { authenticateConversationInstallation } from '../../packages/api/scripts/conversation-store/installation-release.mjs'
 import { schemaFingerprint } from '../../packages/api/scripts/conversation-store/portable-restore.mjs'
 import { restoreLegacyMigrations } from '../../packages/api/scripts/restore-legacy-migrations.mjs'
@@ -42,6 +43,45 @@ test('[COMP:api/migration-order] historical fallback requires a confirmed rollba
   }
 })
 
+// [COMP:api/migration-execution-sql] Exercise both lock orders on the actual
+// predecessor. Roll back the probe so the runner still installs the file once.
+async function checkProjectLocks({ adminUrl, dir, file, env }) {
+  const { toMigrationExecutionSql } = await tsImport('../../packages/api/src/migrations/execution-sql.ts', import.meta.url)
+  const { atomicMigrationSql } = await tsImport('../../packages/api/src/migrations/transaction-sql.ts', import.meta.url)
+  const body = atomicMigrationSql(toMigrationExecutionSql(await readFile(join(dir, file), 'utf8'), file), file)
+  const observerUrl = new URL(adminUrl)
+  observerUrl.username = (await assertLocalFixture(env)).bootstrapRole
+  const owner = new pg.Client({ connectionString: adminUrl })
+  const reader = new pg.Client({ connectionString: adminUrl })
+  const observer = new pg.Client({ connectionString: observerUrl.href })
+  try {
+    await Promise.all([owner.connect(), reader.connect(), observer.connect()])
+    const { rows: [{ pid }] } = await owner.query('SELECT pg_backend_pid() AS pid')
+    for (const [first, second] of [['workspace_members', 'project_shared_scopes'], ['project_shared_scopes', 'workspace_members']]) {
+      await reader.query(`BEGIN; SET LOCAL statement_timeout='4s'; SELECT 1 FROM public.${first} LIMIT 1`)
+      await owner.query('BEGIN')
+      const applying = owner.query(body).then(() => null, error => error)
+      try {
+        const deadline = Date.now() + 5000
+        while (!(await observer.query(`SELECT 1 FROM pg_stat_activity WHERE pid=$1
+          AND (wait_event='PgSleep' OR wait_event_type='Lock')`, [pid])).rowCount) {
+          assert.ok(Date.now() < deadline, 'migration did not encounter the reader')
+          await delay(10)
+        }
+        await reader.query(`SELECT 1 FROM public.${second} LIMIT 1`)
+        await reader.query('COMMIT')
+        assert.ifError(await applying)
+        assert.equal((await owner.query(`SELECT 1 FROM pg_policy WHERE polrelid='public.workspace_members'::regclass
+          AND polname='native_department_project_content_floor' AND NOT polpermissive`)).rowCount, 1)
+      } finally {
+        await reader.query('ROLLBACK')
+        await applying
+        await owner.query('ROLLBACK')
+      }
+    }
+  } finally { await Promise.allSettled([owner.end(), reader.end(), observer.end()]) }
+}
+
 // Replays the released chain once as an oracle and once through the normal CLI.
 // The fixture allocates a new PG18 cluster and an ordinary migration owner each time.
 test('[COMP:api/migration-order] fresh OSS baseline and full replay converge at the shipped release', { skip: !pgBin }, async () => {
@@ -53,7 +93,8 @@ test('[COMP:api/migration-order] fresh OSS baseline and full replay converge at 
   try {
     for (const replay of [true, false]) {
       const fixture = await createLocalFixture({ pgBin, ...(replay ? {
-        beforeApplyFile: files[1], beforeApply: () => {},
+        beforeApplyFile: [files[1], '8397_native_department_projects.sql'],
+        beforeApply: step => step.file === files[1] ? undefined : checkProjectLocks(step),
       } : {}) })
       const owner = new pg.Client({ connectionString: fixture.adminUrl })
       const app = new pg.Client({ connectionString: fixture.appUrl })

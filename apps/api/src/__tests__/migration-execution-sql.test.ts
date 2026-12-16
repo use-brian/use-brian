@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { PGlite } from '@electric-sql/pglite'
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm'
 import { toMigrationExecutionSql } from '../../../../packages/api/src/migrations/execution-sql.js'
+import { atomicMigrationSql } from '../../../../packages/api/src/migrations/transaction-sql.js'
 
 const migrations = new URL('../../../../packages/api/migrations/', import.meta.url)
 const file = '8196_native_turn_annotation_publication.sql'
@@ -164,7 +165,7 @@ test('[COMP:api/migration-execution-sql] authenticates every adapted immutable s
     8273,8274,8276,8277,8278,8280,8281,8286,8287,8289,8290,8294,
     8296,8297,8298,8300,8301,8306,8307,8309,8310,8311,8312,8313,
     8314,8315,8316,8318,8322,8323,8325,8326,8327,8328,8329,8332,
-    8334,8338,82690,82775,82860,82980])
+    8334,8338,8397,82690,82775,82860,82980])
   assert.equal(toMigrationExecutionSql('SELECT 1;', 'future.sql'), 'SELECT 1;')
   assert.equal(toMigrationExecutionSql(source, 'future.sql'), source)
 })
@@ -214,6 +215,42 @@ test('[COMP:api/migration-execution-sql] stabilizes the private transcript regis
   const lock = 'LOCK TABLE public.native_turn_contract_helpers, public.native_retained_contract_helpers IN SHARE MODE;\n'
   assert.equal(toMigrationExecutionSql(sql, name), sql.replace('\nBEGIN;\n', `\nBEGIN;\n${lock}`))
   assert.equal(toMigrationExecutionSql(sql, 'future.sql'), sql)
+})
+
+test('[COMP:api/migration-execution-sql] 8397 locks policy and trigger targets in the embedded transaction', async () => {
+  const name = '8397_native_department_projects.sql'
+  const sql = await readFile(new URL(name, migrations), 'utf8')
+  const body = atomicMigrationSql(sql, name)
+  const adapted = atomicMigrationSql(toMigrationExecutionSql(sql, name), name)
+  assert.ok(adapted.endsWith(body))
+  const db = new PGlite()
+  try {
+    await db.exec(`CREATE ROLE migration_owner NOSUPERUSER NOBYPASSRLS;
+      GRANT USAGE,CREATE ON SCHEMA public TO migration_owner; SET ROLE migration_owner;
+      CREATE TABLE workspace_projects(); CREATE TABLE project_shared_scopes();
+      CREATE TABLE department_edges(); CREATE TABLE project_shared_members();
+      CREATE TABLE project_shared_owners(); CREATE TABLE workspaces();
+      CREATE TABLE "Policy Target"(workspace_id uuid, required_compartments text[]);
+      ALTER TABLE "Policy Target" ENABLE ROW LEVEL SECURITY;
+      CREATE TABLE trigger_target(workspace_id uuid, shared_project_id uuid);
+      CREATE TABLE unrelated(workspace_id uuid);`)
+    await db.exec('BEGIN;' + adapted.slice(0, -body.length))
+    const locks = async () => (await db.query(`SELECT c.relname, l.mode FROM pg_locks l
+      JOIN pg_class c ON c.oid=l.relation WHERE l.pid=pg_backend_pid()
+      AND c.relnamespace='public'::regnamespace AND l.granted ORDER BY c.relname COLLATE "C"`)).rows
+    assert.deepEqual(await locks(), [
+      { relname: 'Policy Target', mode: 'AccessExclusiveLock' },
+      { relname: 'department_edges', mode: 'ShareRowExclusiveLock' },
+      { relname: 'project_shared_members', mode: 'ShareRowExclusiveLock' },
+      { relname: 'project_shared_owners', mode: 'ShareRowExclusiveLock' },
+      { relname: 'project_shared_scopes', mode: 'AccessExclusiveLock' },
+      { relname: 'trigger_target', mode: 'ShareRowExclusiveLock' },
+      { relname: 'workspace_projects', mode: 'AccessExclusiveLock' },
+      { relname: 'workspaces', mode: 'ShareRowExclusiveLock' },
+    ])
+    await db.exec('ROLLBACK')
+    assert.deepEqual(await locks(), [])
+  } finally { await db.close() }
 })
 
 const memoryFile = '8246_native_private_memory_empty_domain.sql'
