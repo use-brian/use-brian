@@ -12,6 +12,7 @@ function makeDeps(over: Partial<DocFilesDeps> = {}): DocFilesDeps {
     filesApi: {
       writeBytes: vi.fn(),
       readBytes: vi.fn(),
+      download: vi.fn(),
     } as unknown as DocFilesDeps['filesApi'],
     // Member by default (internal clearance); override per-test for the 403 path.
     membership: vi.fn().mockResolvedValue({ clearance: 'internal' }),
@@ -109,6 +110,55 @@ describe('[COMP:api/doc-files] Doc-block media routes', () => {
     vi.mocked(deps.filesApi.readBytes).mockResolvedValue({ok:true,value:{file:{id:'wf_1',mime:'application/json'},bytes:Buffer.from('{"report":"fixture"}')}} as never)
     const res=await request(createTestApp('/api/doc-files',docFilesRoutes(deps),{userId:'u_1'})).get('/api/doc-files/ws_1/wf_1?redirect=0')
     expect(res.status).toBe(200);expect(res.body).toEqual({report:'fixture'});expect(res.headers.location).toBeUndefined()
+  })
+
+  it('returns an authorized attachment ticket without reading the recording bytes', async () => {
+    const deps = makeDeps()
+    const url = 'https://storage.example/recording?signature=test'
+    const expiresAt = '2026-01-01T00:01:00.000Z'
+    vi.mocked(deps.filesApi.download!).mockResolvedValue({
+      ok: true,
+      value: { file: { name: 'Réunion.webm' }, url, expiresAt },
+    } as never)
+    const app = createTestApp('/api/doc-files', docFilesRoutes(deps), { userId: 'u_1' })
+    const response = await request(app).get('/api/doc-files/ws_1/wf_1/download').expect(200)
+
+    expect(response.body).toEqual({ fileName: 'Réunion.webm', url, expiresAt })
+    expect(response.headers['cache-control']).toBe('private, no-store')
+    expect(deps.filesApi.download).toHaveBeenCalledWith({ workspaceId: 'ws_1', userId: 'u_1', assistantId: null, clearance: 'internal' }, 'wf_1')
+    expect(deps.filesApi.readBytes).not.toHaveBeenCalled()
+  })
+
+  it('refuses an outsider before requesting any signed file URL', async () => {
+    const deps = makeDeps({ membership: vi.fn().mockResolvedValue(null) })
+    const app = createTestApp('/api/doc-files', docFilesRoutes(deps), { userId: 'u_outsider' })
+    await request(app).get('/api/doc-files/ws_1/wf_1/download').expect(403)
+    expect(deps.filesApi.download).not.toHaveBeenCalled()
+  })
+
+  it('forwards the audio format and returns the derived attachment filename', async () => {
+    const deps = makeDeps()
+    const ticket = { fileName: 'Réunion.m4a', url: 'https://api.example/audio-ticket', expiresAt: '2026-01-01T00:01:00.000Z' }
+    vi.mocked(deps.filesApi.download!).mockResolvedValue({ ok: true, value: { ...ticket, file: { name: 'Réunion.webm' } } } as never)
+    const app = createTestApp('/api/doc-files', docFilesRoutes(deps), { userId: 'u_1' })
+    await request(app).get('/api/doc-files/ws_1/wf_1/download?format=audio').expect(200, ticket)
+    expect(deps.filesApi.download).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: 'ws_1', userId: 'u_1' }), 'wf_1', 'audio')
+    expect(deps.filesApi.readBytes).not.toHaveBeenCalled()
+    await request(app).get('/api/doc-files/ws_1/wf_1/download?format=audio&format=original').expect(400)
+    expect(deps.filesApi.download).toHaveBeenCalledTimes(1)
+
+    vi.mocked(deps.filesApi.download!).mockResolvedValue({ ok: false, error: { kind: 'audio_export_unsupported' } })
+    await request(app).get('/api/doc-files/ws_1/wf_1/download?format=audio').expect(415, { error: 'audio_export_unsupported' })
+  })
+
+  it('returns no ticket when the authorized file is unavailable', async () => {
+    const deps = makeDeps()
+    vi.mocked(deps.filesApi.download!).mockResolvedValue({
+      ok: false,
+      error: { kind: 'not_found', reference: 'wf_1' },
+    })
+    const app = createTestApp('/api/doc-files', docFilesRoutes(deps), { userId: 'u_1' })
+    await request(app).get('/api/doc-files/ws_1/wf_1/download').expect(404, { error: 'File not found' })
   })
 
   describe('durable document PDF previews', () => {

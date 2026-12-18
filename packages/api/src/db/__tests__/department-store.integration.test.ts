@@ -6,9 +6,12 @@
  * Skips when no such database is reachable.
  */
 import { randomUUID } from 'node:crypto'
+import express from 'express'
+import request from 'supertest'
 import { afterAll, describe, expect, it } from 'vitest'
 import { getAppPool, getPool } from '../client.js'
 import { createDepartmentStore } from '../department-store.js'
+import { departmentRoutes } from '../../routes/departments.js'
 
 async function available(): Promise<boolean> {
   if (!process.env.DATABASE_URL || !process.env.DATABASE_URL_APP) return false
@@ -366,6 +369,10 @@ describeIf('[COMP:access/department-store] After the cutover: edges, home depart
     expect(await store.personHome(f.ava, f.w, target)).toEqual({
       departmentId: archive.id, departmentName: 'Archive', departments: [{ departmentId: board.id, name: 'Board' }],
     })
+    for (const department of [archive, expired]) {
+      await expect(store.setHome(f.ava, f.w, principal, department.id))
+        .rejects.toMatchObject({ code: 'department_home_requires_edge', status: 409 })
+    }
     expect(await store.listEdges(f.ava, board.id)).toEqual([])
     for (const actor of [f.jun, f.priya, outsider]) {
       expect(await store.personHome(actor, f.w, target)).toBeNull()
@@ -373,6 +380,77 @@ describeIf('[COMP:access/department-store] After the cutover: edges, home depart
     expect(await store.personHome(f.ava, f.w, outsider)).toBeNull()
     await q('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [f.w, target])
     expect(await store.personHome(f.ava, f.w, target)).toBeNull()
+  })
+
+  it('enforces the workspace owner’s Home department self-service choice through REST and the shared mutation', async () => {
+    const f = await flagged()
+    const outsider = await user()
+    const principal = { kind: 'user' as const, id: f.maya }
+    await store.setEdge(f.jun, f.platform.id, principal, 'internal', null)
+    const membership = await edges(f.w)
+
+    const appFor = (actor: string) => {
+      const app = express()
+      app.use(express.json())
+      app.use((req, _res, next) => { req.userId = actor; next() })
+      app.use('/api', departmentRoutes(store))
+      return request(app)
+    }
+    const owner = appFor(f.ava)
+    const person = appFor(f.maya)
+    const path = `/api/workspaces/${f.w}/departments`
+    const directory = await person.get(path).expect(200)
+    expect(directory.body.homePolicy).toEqual({ memberSelfService: true, canManage: false, canSetOwnHome: true })
+    expect(await store.homePolicy(outsider, f.w)).toBeNull()
+    await person.put(`${path}/home`).send({ principal, departmentId: f.platform.id }).expect(200)
+
+    for (const actor of [f.maya, f.jun, outsider]) {
+      await appFor(actor).put(`${path}/home/policy`).send({ memberSelfService: false })
+        .expect(403, { error: 'department_home_policy_owner_only' })
+    }
+    await owner.put(`${path}/home/policy`).send({ memberSelfService: false }).expect(200, { ok: true })
+    await owner.put(`${path}/home/policy`).send({ memberSelfService: false }).expect(200, { ok: true })
+    expect((await owner.get(path).expect(200)).body.homePolicy)
+      .toEqual({ memberSelfService: false, canManage: true, canSetOwnHome: true })
+    expect((await person.get(path).expect(200)).body.homePolicy)
+      .toEqual({ memberSelfService: false, canManage: false, canSetOwnHome: false })
+    expect(await store.homePolicy(f.jun, f.w)).toEqual({ memberSelfService: false, canManage: false, canSetOwnHome: true })
+    await expect(getAppPool().query('UPDATE workspace_home_department_policies SET member_self_service = true'))
+      .rejects.toMatchObject({ code: '42501' })
+    const appConnection = await getAppPool().connect()
+    try {
+      await appConnection.query('BEGIN')
+      await appConnection.query("SELECT set_config('app.current_user_id',$1,true)", [f.maya])
+      await expect(appConnection.query('UPDATE workspace_members SET home_department_id=NULL WHERE workspace_id=$1 AND user_id=$2', [f.w, f.maya]))
+        .rejects.toMatchObject({ code: '42501', message: 'department_home_requires_command' })
+    } finally {
+      await appConnection.query('ROLLBACK')
+      appConnection.release()
+    }
+    for (const departmentId of [null, f.platform.id]) {
+      await person.put(`${path}/home`).send({ principal, departmentId }).expect(403, { error: 'department_home_self_service_disabled' })
+    }
+    expect(await store.personHome(f.ava, f.w, f.maya)).toMatchObject({ departmentId: f.platform.id })
+    await store.setHome(f.jun, f.w, principal, null)
+    await owner.put(`${path}/home`).send({ principal, departmentId: f.finance.id })
+      .expect(409, { error: 'department_home_requires_edge' })
+    await owner.put(`${path}/home`).send({ principal, departmentId: f.platform.id }).expect(200)
+    expect(await store.personHome(f.ava, f.w, f.maya)).toMatchObject({ departmentId: f.platform.id })
+    expect(await edges(f.w)).toEqual(membership)
+
+    const assistant = (await q(`INSERT INTO assistants(name,workspace_id,kind,clearance,owner_user_id)
+      VALUES('Ops',$1,'standard','internal',$2) RETURNING id`, [f.w, f.maya])).rows[0].id as string
+    await store.setEdge(f.jun, f.platform.id, { kind: 'assistant', id: assistant }, 'internal', null)
+    await store.setHome(f.maya, f.w, { kind: 'assistant', id: assistant }, f.platform.id)
+
+    await owner.put(`${path}/home/policy`).send({ memberSelfService: true }).expect(200)
+    await person.put(`${path}/home`).send({ principal, departmentId: null }).expect(200)
+    expect(await store.personHome(f.ava, f.w, f.maya)).toMatchObject({ departmentId: null })
+    expect((await q(`SELECT actor_user_id, changes FROM workspace_access_events
+      WHERE workspace_id=$1 AND kind='workspace.home_department_policy.set' ORDER BY created_at`, [f.w])).rows).toEqual([
+      { actor_user_id: f.ava, changes: { before: true, after: false } },
+      { actor_user_id: f.ava, changes: { before: false, after: true } },
+    ])
   })
 
   it('rejects a foreign home even when the target holds a live edge in both workspaces', async () => {

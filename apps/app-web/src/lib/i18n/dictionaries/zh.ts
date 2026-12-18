@@ -1037,6 +1037,10 @@ export const zh: Dictionary = {
     title: "主部門",
     summary: "未指定部門而寫入的內容 (包括記憶整理、反思等背景工作) 會存放在主部門,而不是全公司。",
     mine: "你的主部門",
+    memberSelfService: "允許成員更改自己的主部門",
+    managedByWorkspace: "你的主部門由工作空間管理。",
+    pickMember: "設定成員的主部門",
+    noEligibleDepartments: "請先將此成員加入部門，再設定主部門。",
     assistants: "助理",
     none: "無 (全公司)",
     requiresMember: "請先將其加入該部門。",
@@ -6623,7 +6627,16 @@ export const zh: Dictionary = {
         loading: "正在載入預覽…",
         error: "無法載入此檔案。",
         download: "下載檔案",
+        downloadOriginal: "下載原始檔案",
+        downloadAudioOnly: "僅下載音訊",
+        preparingDownload: "正在準備下載…",
         tagsPlaceholder: "標籤1, 標籤2",
+      },
+      recording: {
+        audio: "錄音",
+        video: "錄影",
+        details: "詳細資料",
+        assistant: "助理",
       },
       fileReingest: {
         action: "重新導入大腦",
@@ -6635,8 +6648,7 @@ export const zh: Dictionary = {
         inFlight: "這個檔案的導入已在進行中。",
         failed: "無法開始導入。",
         mediaAction: "轉錄並加入大腦",
-        mediaHint:
-          "音訊和影片走錄音路徑:Brian 會先把檔案轉成逐字稿,再把逐字稿和從中抽取的內容存進大腦。開始之前你會先看到長度和費用。",
+        mediaHint: "開始轉錄前，可以先確認長度和費用。",
         mediaQueued:
           "已開始轉錄。完成後逐字稿和抽取的內容就會出現。",
       },
@@ -12709,6 +12721,7 @@ export const zh: Dictionary = {
       homeApps: {
         title: "迷你應用",
         desc: "選擇此助理可使用的內建應用與工具組。變更將於下一輪對話生效。",
+        noToolSets: "未啟用工具",
         read: "讀取",
         write: "寫入",
         disabled: "開啟此應用以使用已選取的工具組。",
@@ -13194,6 +13207,7 @@ export const zh: Dictionary = {
     detailSeekHint: "点击任意一行可跳转到该时刻",
     transcriptFollow: "跟随播放",
     chromeOpenRecording: "打开录音",
+    downloadOriginal: "下載錄音",
     actionItemsTitle: "行动项",
     actionItemsLoading: "正在加载行动项...",
     actionItemsError: "无法加载行动项。",

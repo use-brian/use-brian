@@ -24,13 +24,15 @@
 import { Router } from 'express'
 import { randomUUID } from 'node:crypto'
 import multer from 'multer'
+import { z } from 'zod'
 import { DOCUMENT_FORMATS, documentFormatFromMetadata } from '@use-brian/core/files/document-formats.js'
 import { type convertToPdfWithLibreOffice, LibreOfficeError } from '@use-brian/core/files/libreoffice.js'
-import type { FilesApi, FilesContext } from '@use-brian/core/workspace-files/api.js'
+import { FILE_DOWNLOAD_FORMATS, type FilesApi, type FilesContext } from '@use-brian/core/workspace-files/api.js'
 import { createAttachmentPdfRenderer, isGenericPdf } from '../files/attachment-pdf.js'
 import { isAllowedMime, setMediaReadHeaders } from './files.js'
 import type { getWorkspaceFileReadProjection } from '../db/workspace-files.js'
 import { workspaceFileReadRevision } from '../files/files-api.js'
+import { safeDownloadName } from '../files/file-download.js'
 
 const MAX_FILE_SIZE = 20 * 1024 * 1024 // 20 MB
 const MAX_FILES_PER_REQUEST = 10
@@ -165,6 +167,35 @@ export function docFilesRoutes(deps: DocFilesDeps): Router {
     }
 
     res.json({ files: results })
+  })
+
+  // Explicit downloads use the same canonical admission as MCP. The signed
+  // attachment URL hands the requested representation off to the download manager.
+  router.get('/:workspaceId/:id/download', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store')
+    const userId = req.userId
+    if (!userId) return void res.status(401).json({ error: 'Unauthorized' })
+    const format = z.enum(FILE_DOWNLOAD_FORMATS).default('original').safeParse(req.query.format)
+    if (!format.success) return void res.status(400).json({ error: 'invalid_download_format' })
+    const { workspaceId, id } = req.params
+    const member = await membership(userId, workspaceId)
+    if (!member) return void res.status(403).json({ error: 'Not a member of this workspace' })
+    if (!filesApi.download) return void res.status(503).json({ error: 'File downloads are unavailable' })
+
+    try {
+      const context = { workspaceId, userId, assistantId: null, clearance: member.clearance }
+      const result = format.data === 'original' ? await filesApi.download(context, id) : await filesApi.download(context, id, format.data)
+      if (!result.ok) {
+        if (result.error.kind === 'audio_export_unsupported') return void res.status(415).json({ error: 'audio_export_unsupported' })
+        return void res.status(404).json({ error: 'File not found' })
+      }
+      const { file, url, expiresAt, fileName } = result.value
+      if (!/^https?:\/\//i.test(url)) return void res.status(503).json({ error: 'File downloads are unavailable' })
+      res.json({ url, expiresAt, fileName: fileName ?? safeDownloadName(file.name) })
+    } catch {
+      console.error('[doc-files] download ticket failed')
+      res.status(503).json({ error: 'File downloads are unavailable' })
+    }
   })
 
   // ── GET /:workspaceId/:id ───────────────────────────────────────

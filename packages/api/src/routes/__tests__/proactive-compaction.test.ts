@@ -1,3 +1,4 @@
+import { retainInitialReadEvidence } from '../../turn/initial-read-authority.js'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 
 // Mock the DB module before importing the route module under test so that
@@ -459,6 +460,15 @@ describe('[COMP:api/proactive-compaction] canonical native assembly boundaries',
     await expect(runProactiveCompaction(c.params)).rejects.toMatchObject({ reason: 'authority_changed' })
     expect(c.stream).not.toHaveBeenCalled()
     expect(mockSourceAuthority).not.toHaveBeenCalled()
+  })
+  it('rechecks an independently retained room projection before dispatching a compaction model', async () => {
+    const c = native()
+    const check = vi.fn(async () => { throw new Error('Fictional projection withdrawn') })
+    retainInitialReadEvidence(c.modelContext.execution, 'channel:projected-room-text', check)
+    await expect(runProactiveCompaction({ ...c.params, unconditional: true })).rejects.toMatchObject({ reason: 'authority_changed' })
+    expect(check).toHaveBeenCalled()
+    expect(c.stream).not.toHaveBeenCalled()
+    expect(mockSetCompactSummaryAndBoundary).not.toHaveBeenCalled()
   })
   it('retains full admission before actual compaction and refuses before dispatch', async () => {
     const c = native()

@@ -4,6 +4,7 @@ import * as path from 'node:path'
 import { Router } from 'express'
 import type { Request, Response } from 'express'
 import type { LocalFilesClient } from '../files/local-files-client.js'
+import { downloadDisposition } from '../files/file-download.js'
 import {
   verifyLocalFileGrant,
   type LocalFileAction,
@@ -85,13 +86,15 @@ function grantFromRequest(req: Request): (LocalFileGrant & { signature: string }
   const expires = Number(req.query.expires)
   const signature = req.query.signature
   const mime = req.query.mime
+  const requestedDownloadName = req.query.downloadName
   if (
     (action !== 'read' && action !== 'write') ||
     typeof key !== 'string' ||
     !key ||
     !Number.isSafeInteger(expires) ||
     typeof signature !== 'string' ||
-    (mime !== undefined && typeof mime !== 'string')
+    (mime !== undefined && typeof mime !== 'string') ||
+    (requestedDownloadName !== undefined && (action !== 'read' || typeof requestedDownloadName !== 'string'))
   ) {
     return null
   }
@@ -101,6 +104,7 @@ function grantFromRequest(req: Request): (LocalFileGrant & { signature: string }
     expires,
     signature,
     ...(typeof mime === 'string' && mime ? { mime } : {}),
+    ...(requestedDownloadName ? { downloadName: requestedDownloadName } : {}),
   }
 }
 
@@ -175,8 +179,10 @@ export function localFilesTransferRoutes(opts: {
       res.setHeader('Accept-Ranges', 'bytes')
       res.setHeader('Content-Type', stat.mime)
       res.setHeader('Content-Length', String(contentLength))
-      res.setHeader('Content-Disposition', `inline; filename="${downloadName(grant.key, stat.mime)}"`)
-      res.setHeader('Cache-Control', 'private, max-age=3600')
+      res.setHeader('Content-Disposition', grant.downloadName
+        ? downloadDisposition(grant.downloadName)
+        : `inline; filename="${downloadName(grant.key, stat.mime)}"`)
+      res.setHeader('Cache-Control', grant.downloadName ? 'private, no-store' : 'private, max-age=3600')
       if (range) res.setHeader('Content-Range', `bytes ${selected.start}-${selected.end}/${stat.sizeBytes}`)
       if (req.method === 'HEAD' || stat.sizeBytes === 0) {
         res.end()

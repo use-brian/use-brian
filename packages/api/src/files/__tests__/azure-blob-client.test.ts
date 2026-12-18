@@ -20,9 +20,9 @@ import { buildStorageUri, parseStorageBucket, parseStorageKey } from '../gcs-cli
 
 type Stored = { bytes: Buffer; mime: string; metadata: Record<string, string>; updatedAt: Date }
 
-function fakeContainer(): AzureBlobContainer & { blobs: Map<string, Stored>; sasCalls: Array<{ key: string; permissions: string }> } {
+function fakeContainer(): AzureBlobContainer & { blobs: Map<string, Stored>; sasCalls: Array<{ key: string; permissions: string; contentDisposition?: string }> } {
   const blobs = new Map<string, Stored>()
-  const sasCalls: Array<{ key: string; permissions: string }> = []
+  const sasCalls: Array<{ key: string; permissions: string; contentDisposition?: string }> = []
   return {
     blobs,
     sasCalls,
@@ -42,7 +42,7 @@ function fakeContainer(): AzureBlobContainer & { blobs: Map<string, Stored>; sas
       blobs.delete(key)
     },
     async sasUrl(key, o) {
-      sasCalls.push({ key, permissions: o.permissions })
+      sasCalls.push({ key, permissions: o.permissions, contentDisposition: o.contentDisposition })
       return `https://acct.blob.core.windows.net/files/${key}?sp=${o.permissions}&se=${o.expiresOn.toISOString()}&sig=fake`
     },
     async uploadStream(key, stream, o) {
@@ -126,6 +126,13 @@ describe('[COMP:files/azure-client] createAzureBlobFilesClient', () => {
     const se = new Date(new URL(read).searchParams.get('se')!).getTime()
     expect(se - before).toBeGreaterThanOrEqual(120_000 - 50)
     expect(se - before).toBeLessThan(120_000 + 5_000)
+  })
+
+  it('includes the original attachment name in the signed read response', async () => {
+    const { c, container } = client()
+    await c.signedReadUrl('ws1/f', 60, { downloadName: 'Notes é.txt' })
+    expect(container.sasCalls[0]?.contentDisposition)
+      .toBe("attachment; filename=\"Notes _.txt\"; filename*=UTF-8''Notes%20%C3%A9.txt")
   })
 
   it('exposes the Put Blob header a direct PUT to the write SAS needs', () => {

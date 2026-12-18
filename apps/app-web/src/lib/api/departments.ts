@@ -20,6 +20,11 @@ export type DepartmentDirectoryEntry = {
   ownerIds: string[];
 };
 export type DepartmentHome = { principal: DepartmentPrincipal; departmentId: string | null };
+export type DepartmentHomePolicy = {
+  memberSelfService: boolean;
+  canManage: boolean;
+  canSetOwnHome: boolean;
+};
 export type DepartmentEdge = {
   departmentId: string;
   principal: DepartmentPrincipal;
@@ -45,7 +50,7 @@ async function call<T>(workspaceId: string, path: string, init?: { method: strin
 }
 
 export const fetchDepartments = (workspaceId: string) =>
-  call<{ departments: DepartmentDirectoryEntry[]; homes: DepartmentHome[] }>(workspaceId, '');
+  call<{ departments: DepartmentDirectoryEntry[]; homes: DepartmentHome[]; homePolicy?: DepartmentHomePolicy | null }>(workspaceId, '');
 export const fetchPersonHomeDepartment = (workspaceId: string, userId: string) =>
   call<{ departmentId: string | null; departmentName: string | null; departments: { departmentId: string; name: string }[] }>(
     workspaceId, `/home/people/${encodeURIComponent(userId)}`);
@@ -63,3 +68,5 @@ export const breakGlassDepartment = (workspaceId: string, departmentId: string, 
   call<{ revision: number }>(workspaceId, `/${encodeURIComponent(departmentId)}/break-glass`, { method: 'POST', body: { reason } });
 export const setHomeDepartment = (workspaceId: string, principal: DepartmentPrincipal, departmentId: string | null) =>
   call<{ ok: true }>(workspaceId, '/home', { method: 'PUT', body: { principal, departmentId } });
+export const setHomeDepartmentSelfService = (workspaceId: string, memberSelfService: boolean) =>
+  call<{ ok: true }>(workspaceId, '/home/policy', { method: 'PUT', body: { memberSelfService } });

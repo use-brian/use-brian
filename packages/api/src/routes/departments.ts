@@ -23,6 +23,7 @@ const removeBody = z.object({ principal, expectedRevision: z.number().int().posi
 const ownerBody = z.object({ userId: uuid, expectedRevision: z.number().int().positive().optional() }).strict()
 const breakGlassBody = z.object({ reason: z.string().trim().min(1).max(1000) }).strict()
 const homeBody = z.object({ principal, departmentId: uuid.nullable() }).strict()
+const homePolicyBody = z.object({ memberSelfService: z.boolean() }).strict()
 
 export function departmentRoutes(store: DepartmentStore = createDepartmentStore()): Router {
   const router = Router()
@@ -54,13 +55,25 @@ export function departmentRoutes(store: DepartmentStore = createDepartmentStore(
   router.get('/workspaces/:workspaceId/departments', async (req, res, next) => {
     try {
       const workspaceId = String(req.params.workspaceId)
-      res.json({ departments: await store.directory(req.userId!, workspaceId), homes: await store.homes(req.userId!, workspaceId) })
+      const actor = req.userId!
+      const [departments, homes, homePolicy] = await Promise.all([
+        store.directory(actor, workspaceId), store.homes(actor, workspaceId), store.homePolicy(actor, workspaceId),
+      ])
+      res.json({ departments, homes, homePolicy })
     } catch (error) { fail(res, next, error) }
   })
   router.put('/workspaces/:workspaceId/departments/home', async (req, res, next) => {
     try {
       const b = body(homeBody, req, res); if (!b) return
       await store.setHome(req.userId!, String(req.params.workspaceId), b.principal, b.departmentId)
+      res.json({ ok: true })
+    } catch (error) { fail(res, next, error) }
+  })
+  router.put('/workspaces/:workspaceId/departments/home/policy', async (req, res, next) => {
+    try {
+      const command = body(homePolicyBody, req, res)
+      if (!command) return
+      await store.setHomePolicy(req.userId!, String(req.params.workspaceId), command.memberSelfService)
       res.json({ ok: true })
     } catch (error) { fail(res, next, error) }
   })

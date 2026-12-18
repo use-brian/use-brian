@@ -88,7 +88,7 @@ const RegisterBody = z
 const ConsentDecisionBody = z
   .object({
     req: z.string().min(1),
-    workspaceId: z.string().uuid(),
+    workspaceId: z.string().uuid().optional(),
     decision: z.enum(['allow', 'deny']),
     /**
      * The scope the user actually granted, optionally narrower than what
@@ -356,8 +356,14 @@ export function oauthRoutes(opts: OAuthRoutesOptions): Router {
       return
     }
 
+    const { workspaceId } = parsed.data
+    if (!workspaceId) {
+      res.status(400).json({ error: 'invalid_request' })
+      return
+    }
+
     // Enforce admin role for the chosen workspace.
-    const role = opts.applicationConsent ? null : await opts.workspaceStore.getRole(userId, parsed.data.workspaceId)
+    const role = opts.applicationConsent ? null : await opts.workspaceStore.getRole(userId, workspaceId)
     if (!opts.applicationConsent && role !== 'owner' && role !== 'admin') {
       res.status(403).json({ error: 'workspace_admin_required' })
       return
@@ -377,28 +383,28 @@ export function oauthRoutes(opts: OAuthRoutesOptions): Router {
     try {
       if (opts.applicationConsent) {
         if (!parsed.data.review) { res.status(400).json({ error: 'application_review_required' }); return }
-        const issued = await opts.applicationConsent.issue({ userId, workspaceId: parsed.data.workspaceId, request: consentReq,
+        const issued = await opts.applicationConsent.issue({ userId, workspaceId, request: consentReq,
           review: parsed.data.review, scope: grantedScope })
         if (!issued) { res.status(409).json({ error: 'application_review_changed' }); return }
         if ('error' in issued) { res.status(403).json({ error: issued.error }); return }
         res.json({ redirectUrl: buildSuccessRedirect(consentReq.redirectUri, issued.codePlaintext, consentReq.state) })
         return
       }
-      if (parsed.data.workspaceAccess && await opts.memoryOnly?.(parsed.data.workspaceId)) {
+      if (parsed.data.workspaceAccess && await opts.memoryOnly?.(workspaceId)) {
         res.status(403).json({ error: 'workspace_memory_only' }); return
       }
       if (opts.assistantId && parsed.data.workspaceAccess !== true || parsed.data.workspaceAccess && !opts.workspaceProfile) {
         res.status(400).json({ error: 'workspace_consent_required' }); return
       }
       const workspaceMcpConsent = parsed.data.workspaceAccess ? await opts.workspaceProfile!.issue({
-        actorUserId: userId, authSessionId: req.authSessionId, workspaceId: parsed.data.workspaceId,
+        actorUserId: userId, authSessionId: req.authSessionId, workspaceId,
         assistantId: opts.assistantId, readOnly: grantedScope === 'read', contextGroupId: null, contextProjectId: null,
       }) : undefined
       const { codePlaintext } = await withExternalKeyActor(userId, req.authSessionId, () => opts.authorizationStore.createGrantWithCode({
         ...(workspaceMcpConsent ? { workspaceMcpConsent } : {}),
         clientId: consentReq.clientId,
         userId,
-        workspaceId: parsed.data.workspaceId,
+        workspaceId,
         scope: grantedScope,
         codeChallenge: consentReq.codeChallenge,
         redirectUri: consentReq.redirectUri,

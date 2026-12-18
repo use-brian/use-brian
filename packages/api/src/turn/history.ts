@@ -155,21 +155,38 @@ export function captureTurnHistory(sessionId: string, input: TurnHistoryRequest)
  * background classification. Annotations and file metadata have other owners.
  */
 export async function captureProjectedGroupText(
-  source: StoredTelegramHistorySource, throughSequence: number,
+  source: StoredTelegramHistorySource, current: Pick<SessionMessage, 'id' | 'sequenceNum' | 'channelMessageId'>,
   prepareHistory: (request: TurnHistoryRequest) => Promise<CapturedTurnHistory>,
+  replyToMessageId?: string,
 ) {
+  const throughSequence = current.sequenceNum
+  const window = { fromSequence: Math.max(1, throughSequence - recentDialogueScanLimit), throughSequence }
+  const isCurrent = (row: SessionMessage) => row.sessionId === source.sessionId && row.id === current.id
+    && row.sequenceNum === throughSequence && row.role === 'user' && !!row.channelMessageId && row.channelMessageId === current.channelMessageId
   const projectStored = async (rows: SessionMessage[]) => {
-    const text = rows.filter(row => row.channelMessageId && (row.role === 'user' || row.role === 'assistant')
-      && Array.isArray(row.content) && row.content.every(block => block?.type === 'text' && typeof block.text === 'string'))
-    return (await source.project(text)).flatMap(row => {
-      const body = privateHistoryText(row.content, row.role === 'assistant' ? 'assistant' : 'user')
-      if (!body) return []
+    if (replyToMessageId) {
+      // Resolve the original provider address uniquely across the entire
+      // session, even if another post with the same address is in the window.
+      const quote = await readers.stored(source.sessionId, { telegramTextWindow: {
+        beforeSequence: throughSequence, firstSequence: throughSequence, quoteId: replyToMessageId,
+      } })
+      rows = [...quote.filter(isExactTelegramHistoryQuote), ...rows.filter(row => isCurrent(row) || row.channelMessageId !== replyToMessageId)]
+        .sort((a, b) => a.sequenceNum - b.sequenceNum)
+    }
+    const dialogueText = (row: SessionMessage) => row.sessionId === source.sessionId && row.channelMessageId
+      && (row.role === 'user' || row.role === 'assistant') ? privateHistoryText(row.content, row.role, 'group') : null
+    const addressed = rows.filter(row => isCurrent(row) || dialogueText(row))
+    return (await source.project(addressed)).flatMap(row => {
+      // The exact current receipt admits an overlay of the fresh ingress.
+      // Supplying its stored attachment bytes here would bypass that boundary.
+      const currentReceipt = isCurrent(row)
+      const body = currentReceipt ? null : dialogueText(row)
+      if (!body && !currentReceipt) return []
       const message = { ...row, attachments: [], replyToText: null, topicLabel: null, topicConfidence: null,
-        content: [{ type: 'text', text: body }] }
+        content: body ? [{ type: 'text', text: body }] : [] }
       return [bindScopeSources(message, boundScopeSources(row))]
     })
   }
-  const window = { fromSequence: Math.max(1, throughSequence - recentDialogueScanLimit), throughSequence }
   const { messages } = await prepareHistory({ native: null, ...window, projectStored })
   const digest = (rows: SessionMessage[]) => createHash('sha256')
     .update(JSON.stringify(rows.map(row => [row,boundScopeSources(row)]))).digest('hex')
@@ -236,6 +253,7 @@ export async function readRecentTurnHistory(sessionId: string, beforeSequence: n
 
 type StoredTelegramHistorySource = {
   kind: 'stored'
+  isGroupChat?: boolean
   sessionId: string
   assertCurrent(): Promise<void>
   project(rows: SessionMessage[]): Promise<SessionMessage[]>
@@ -281,7 +299,7 @@ async function readStoredTelegramText(source: StoredTelegramHistorySource, windo
       || (!row.channelMessageId && !window.includeUnaddressedDialogue)
       || (row.sequenceNum < firstSequence && !isExactTelegramHistoryQuote(row))
       || (row.role !== 'user' && row.role !== 'assistant')) return []
-    const text = privateHistoryText(row.content, row.role)
+    const text = privateHistoryText(row.content, row.role, source.isGroupChat ? 'group' : 'private')
     return text ? [{ row, role: row.role, text }] : []
   })
   const matchedQuote = dialogue.find(({ row }) => isExactTelegramHistoryQuote(row))

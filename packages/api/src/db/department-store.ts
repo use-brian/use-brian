@@ -10,11 +10,14 @@
  * No live read path consumes these edges until the Phase 2 flag flips.
  */
 import type { PoolClient } from 'pg'
+import { notifyWorkspaceChange } from '../brain-stream/notify.js'
+import { isSingleProcessBrainStream } from '../brain-stream/sse-fanout.js'
 import { applyRLSGucs, getAppPool, query, rollbackAndRelease } from './client.js'
 import { WorkspaceAccessError } from '../workspace-access/policy.js'
 
 export type DepartmentClearance = 'public' | 'internal' | 'confidential'
 export type DepartmentPrincipal = { kind: 'user' | 'assistant'; id: string }
+export type DepartmentHomePolicy = { memberSelfService: boolean; canManage: boolean; canSetOwnHome: boolean }
 export type DepartmentEdge = {
   departmentId: string
   principal: DepartmentPrincipal
@@ -38,6 +41,8 @@ const ERRORS: Record<string, number> = {
   department_owner_edge_required: 409,
   department_actor_required: 401,
   department_home_not_allowed: 403,
+  department_home_self_service_disabled: 403,
+  department_home_policy_owner_only: 403,
   department_home_requires_edge: 409,
   department_primary_assistant: 409,
   department_access_via_grant: 409,
@@ -128,6 +133,18 @@ export function createDepartmentStore() {
       }>(`SELECT department_id AS "departmentId", name, status, revision::text, my_clearance AS "myClearance",
                  is_owner AS "isOwner", owner_ids AS "ownerIds" FROM public.department_directory($1)`, [workspaceId])).rows
         .map(r => ({ ...r, revision: Number(r.revision) })))
+    },
+    async homePolicy(actor: string, workspaceId: string): Promise<DepartmentHomePolicy | null> {
+      return asActor(actor, async (client) => (await client.query<DepartmentHomePolicy>(
+        `SELECT member_self_service AS "memberSelfService", can_manage AS "canManage", can_set_own_home AS "canSetOwnHome"
+           FROM public.department_home_policy($1)`, [workspaceId])).rows[0] ?? null)
+    },
+    async setHomePolicy(actor: string, workspaceId: string, memberSelfService: boolean): Promise<void> {
+      await asActor(actor, async (client) => {
+        await client.query('SELECT public.department_set_home_policy($1,$2)', [workspaceId, memberSelfService])
+      })
+      // Single-process streams skip PostgreSQL LISTEN, so deliver the committed change locally too.
+      if (isSingleProcessBrainStream()) notifyWorkspaceChange(workspaceId, 'workspace_config', 'update')
     },
     /** Workspace-owner projection for one current person's home and eligible choices. */
     async personHome(actor: string, workspaceId: string, userId: string): Promise<PersonDepartmentHome | null> {

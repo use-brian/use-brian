@@ -1048,6 +1048,10 @@ export const zhCN: Dictionary = {
     title: "主部门",
     summary: "未指定部门而写入的内容 (包括记忆整理、反思等后台工作) 会存放在主部门,而不是全公司。",
     mine: "你的主部门",
+    memberSelfService: "允许成员更改自己的主部门",
+    managedByWorkspace: "你的主部门由工作空间管理。",
+    pickMember: "设置成员的主部门",
+    noEligibleDepartments: "请先将此成员加入部门，再设置主部门。",
     assistants: "助理",
     none: "无 (全公司)",
     requiresMember: "请先将其添加到该部门。",
@@ -6489,7 +6493,16 @@ export const zhCN: Dictionary = {
         loading: "正在加载预览…",
         error: "无法加载此文件。",
         download: "下载文件",
+        downloadOriginal: "下载原始文件",
+        downloadAudioOnly: "仅下载音频",
+        preparingDownload: "正在准备下载…",
         tagsPlaceholder: "标签1, 标签2",
+      },
+      recording: {
+        audio: "录音",
+        video: "录像",
+        details: "详情",
+        assistant: "助手",
       },
       fileReingest: {
         action: "重新导入大脑",
@@ -6500,8 +6513,7 @@ export const zhCN: Dictionary = {
         inFlight: "这个文件的导入已在进行中。",
         failed: "无法开始导入。",
         mediaAction: "转录并加入大脑",
-        mediaHint:
-          "音频和视频走录音路径:Brian 会先把文件转成逐字稿,再把逐字稿和从中抽取的内容存进大脑。开始之前你会先看到时长和费用。",
+        mediaHint: "开始转录前，可以先确认时长和费用。",
         mediaQueued:
           "已开始转录。完成后逐字稿和抽取的内容就会出现。",
       },
@@ -12854,6 +12866,7 @@ export const zhCN: Dictionary = {
       homeApps: {
         title: "迷你应用",
         desc: "选择此助手可使用的内置应用与工具组。更改将在下一轮对话生效。",
+        noToolSets: "未启用工具",
         read: "读取",
         write: "写入",
         disabled: "开启此应用以使用已选择的工具组。",
@@ -13315,6 +13328,7 @@ export const zhCN: Dictionary = {
     detailSeekHint: "点击任意一行可跳转到该时刻",
     transcriptFollow: "跟随播放",
     chromeOpenRecording: "打开录音",
+    downloadOriginal: "下载录音",
     actionItemsTitle: "行动项",
     actionItemsLoading: "正在加载行动项...",
     actionItemsError: "无法加载行动项。",

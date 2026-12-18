@@ -144,16 +144,20 @@ function rowToJob(row: JobRow): ScheduledJob {
 }
 
 /** Caller holds the workspace barrier through workflow + firing-row publication.
- * No model fields, caller grants, fresh capture, or mode defaults enter here. */
+ * Firing authority comes from the workflow. Validate an optional page link on
+ * the author's transaction before writing it. */
 export async function insertWorkflowScheduleJob(client: PoolClient, workspaceId: string, workflowId: string,
-  requested?: Parameters<JobStore['create']>[0]): Promise<ScheduledJob> {
+  options: { requested?: Parameters<JobStore['create']>[0]; viewId?: string | null } = {}): Promise<ScheduledJob> {
+  const { requested, viewId } = options
   const source = await readWorkflowScheduleAuthority(client, workspaceId, workflowId)
   const trigger = source.trigger
   const instructions = JSON.stringify({ kind: 'workflow_trigger', workflowId, input: {} })
+  const existing = (await client.query<JobRow & { snapshot: unknown }>(`SELECT ${JOB_SELECT},workflow_authoring_snapshot AS snapshot
+    FROM scheduled_jobs WHERE workflow_id=$1 AND workflow_step_run_id IS NULL FOR UPDATE`, [workflowId])).rows
   if (requested) {
     const expected = { assistantId: source.assistantId, userId: source.userId, channelType: 'workflow', channelId: workflowId,
       workflowId, schedule: trigger.schedule, timezone: trigger.timezone ?? 'UTC', mode: trigger.mode ?? 'local',
-      instructions, workflowStepRunId: null, viewId: null,
+      instructions, workflowStepRunId: null, viewId: existing[0]?.viewId ?? null,
       contextGroupId: source.contextGroupId, contextProjectId: source.contextProjectId,
       contextCompartments: source.compartments, contextProjectIds: source.projectIds,
       silentUntilFire: trigger.policy?.silentUntilFire ?? false,
@@ -163,23 +167,24 @@ export async function insertWorkflowScheduleJob(client: PoolClient, workspaceId:
       if (supplied !== undefined && !isDeepStrictEqual(supplied, value)) throw new WorkspaceAccessError('workflow_schedule_binding_conflict', 409)
     }
   }
-  const existing = (await client.query<JobRow & { snapshot: unknown }>(`SELECT ${JOB_SELECT},workflow_authoring_snapshot AS snapshot
-    FROM scheduled_jobs WHERE workflow_id=$1 AND workflow_step_run_id IS NULL FOR UPDATE`, [workflowId])).rows
   if (existing.length) {
     if (existing.length !== 1 || !existing[0].enabled || !isDeepStrictEqual(existing[0].snapshot, source.snapshot)) {
       throw new WorkspaceAccessError('workflow_schedule_binding_conflict', 409)
     }
     return rowToJob(existing[0])
   }
+  if (viewId && !(await client.query('SELECT id FROM saved_views WHERE id=$1 AND workspace_id=$2', [viewId, workspaceId])).rowCount) {
+    throw new WorkspaceAccessError('workflow_schedule_page_unavailable', 409)
+  }
   const nextRunAt = computeNextRun(trigger.schedule, trigger.timezone ?? 'UTC')
   if (!Number.isFinite(nextRunAt.getTime())) throw new WorkspaceAccessError('workflow_schedule_invalid', 409)
   const row = (await client.query<JobRow>(`INSERT INTO scheduled_jobs(assistant_id,user_id,schedule,timezone,mode,instructions,
     channel_type,channel_id,next_run_at,workflow_id,context_group_id,context_project_id,context_compartments,context_project_ids,
-    silent_until_fire,nag_interval_mins,nag_until_keyword,workflow_authoring_snapshot)
-    VALUES($1,$2,$3::jsonb,$4,$5,$6,'workflow',$7::text,$8,$7::uuid,$9,$10,$11,$12,$13,$14,$15,$16::jsonb) RETURNING ${JOB_SELECT}`,
+    silent_until_fire,nag_interval_mins,nag_until_keyword,workflow_authoring_snapshot,view_id)
+    VALUES($1,$2,$3::jsonb,$4,$5,$6,'workflow',$7::text,$8,$7::uuid,$9,$10,$11,$12,$13,$14,$15,$16::jsonb,$17) RETURNING ${JOB_SELECT}`,
   [source.assistantId,source.userId,JSON.stringify(trigger.schedule),trigger.timezone ?? 'UTC',trigger.mode ?? 'local',instructions,
     workflowId,nextRunAt,source.contextGroupId,source.contextProjectId,source.compartments,source.projectIds,
-    trigger.policy?.silentUntilFire ?? false,trigger.policy?.nagIntervalMins ?? null,trigger.policy?.nagUntilKeyword ?? null,JSON.stringify(source.snapshot)])).rows[0]
+    trigger.policy?.silentUntilFire ?? false,trigger.policy?.nagIntervalMins ?? null,trigger.policy?.nagUntilKeyword ?? null,JSON.stringify(source.snapshot),viewId ?? null])).rows[0]
   // Sticky tombstone: deleting the transient firing row must not allow an
   // old queue object to fall back to unproven legacy dispatch after a mode change.
   await client.query('UPDATE workflows SET schedule_authoring_pinned=true WHERE id=$1', [workflowId])
@@ -231,7 +236,7 @@ export function createDbJobStore(): JobStore {
           const goalSource = execution?.sourceGoal ? await admitGoalMaterializationSource(client, execution.sourceGoal, 'goal_tick', params) : null
           if (goalSource && policy && policy.setupState !== 'legacy' && policy.setupState !== 'ready') throw new WorkspaceAccessError('access_mode_setup_required', 409)
           if (policy?.setupState === 'ready' && params.workflowId && !params.workflowStepRunId) {
-            const inherited = await insertWorkflowScheduleJob(client, pointer, params.workflowId, params)
+            const inherited = await insertWorkflowScheduleJob(client, pointer, params.workflowId, { requested: params })
             await client.query('COMMIT')
             return { rows: [inherited as JobRow] }
           }
@@ -562,11 +567,12 @@ export function createDbJobStore(): JobStore {
           WHERE id=$1 AND workflow_id=$2 AND schedule_claim_id=$3 AND schedule_claim_consumed FOR UPDATE`, [id,pointer.workflowId,claimId])).rows[0]
         if (!job) { await client.query('COMMIT'); return unchanged }
         const failures = outcome.success ? 0 : (job.state?.consecutiveFailures ?? 0) + 1
-        const disabled = job.schedule.type === 'once' || failures >= outcome.maxConsecutiveFailures
+        const openNag = job.nagIntervalMins != null && job.state?.activeNag
+        const disabled = (job.schedule.type === 'once' && (!outcome.success || !openNag)) || failures >= outcome.maxConsecutiveFailures
         const state = { ...job.state, consecutiveFailures: failures }
         // Read under the claim-fenced row lock: a resolved nag resumes its
         // normal schedule; an open cycle keeps the executor's exact deadline.
-        const nextRunAt = !disabled && job.nagIntervalMins != null && job.state?.activeNag
+        const nextRunAt = !disabled && openNag
           ? job.nextRunAt : outcome.nextRunAt
         await client.query(`UPDATE scheduled_jobs SET enabled=enabled AND NOT $3,next_run_at=$4,last_run_at=clock_timestamp(),
           last_status=$5,state_json=$6::jsonb,schedule_claim_id=NULL,schedule_claim_expires_at=NULL,updated_at=now() WHERE id=$1 AND schedule_claim_id=$2`,
@@ -742,7 +748,8 @@ export function createDbJobStore(): JobStore {
       // after waiting for a concurrent writer, and subtracts from the LIVE
       // JSON rather than a stale snapshot (notably consecutiveFailures).
       const result = await query<{ assistantId: string }>(`UPDATE scheduled_jobs
-        SET state_json=state_json - 'activeNag',next_run_at=$4,updated_at=now()
+        SET state_json=state_json - 'activeNag',next_run_at=$4,updated_at=now(),
+          enabled=enabled AND NOT (workflow_authoring_snapshot IS NOT NULL AND schedule->>'type'='once')
         WHERE id=$1 AND user_id=$2 AND enabled AND state_json->'activeNag'=$3::jsonb
         RETURNING assistant_id AS "assistantId"`,
       [id,userId,JSON.stringify(observedNag),safeNextRunAt(id,nextRunAt)])

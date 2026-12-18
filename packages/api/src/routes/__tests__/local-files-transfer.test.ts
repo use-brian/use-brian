@@ -73,6 +73,25 @@ describe('[COMP:files/local-transfer] Signed local file transfers', () => {
     expect(Buffer.from(response.body).equals(bytes)).toBe(true)
   })
 
+  it('streams signed attachments with their UTF-8 names and rejects a tampered filename', async () => {
+    const { app, client } = setup()
+    const key = 'ws-download/recordings/clip'
+    const bytes = Buffer.from([0, 1, 254, 255])
+    await client.writeBlob(key, bytes, { workspaceId: 'ws-download', mime: 'application/octet-stream' })
+
+    const url = await client.signedReadUrl(key, 60, { downloadName: 'Réunion 录音.webm' })
+    const response = await request(app).get(pathOf(url)).expect(200)
+    expect(response.body).toEqual(bytes)
+    expect(response.headers['content-disposition']).toBe("attachment; filename=\"R_union __.webm\"; filename*=UTF-8''R%C3%A9union%20%E5%BD%95%E9%9F%B3.webm")
+    expect(response.headers['cache-control']).toBe('private, no-store')
+
+    const altered = new URL(url)
+    altered.searchParams.set('downloadName', 'alternate.webm')
+    await request(app).get(pathOf(altered.href)).expect(403)
+    const playback = await request(app).get(pathOf(await client.signedReadUrl(key))).expect(200)
+    expect(playback.headers['content-disposition']).toMatch(/^inline;/)
+  })
+
   it('assembles sequential Content-Range PUTs for proxy-bounded recording uploads', async () => {
     const { app, client } = setup()
     const writeUrl = await client.signedWriteUrl('ws-ranged/recordings/meeting', {

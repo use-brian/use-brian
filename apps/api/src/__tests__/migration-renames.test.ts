@@ -22,6 +22,9 @@ const externalPairs = [
   ['8246_external_human_question_answers.sql', '8256_external_human_question_answers.sql'],
 ] as const
 const pairs = [
+  ['8386_native_publication_proof_projection.sql', '8403_native_publication_proof_projection.sql'],
+  ['8387_recorded_workflow_proposals.sql', '8404_recorded_workflow_proposals.sql'],
+  ['8388_workspace_home_department_policy.sql', '8405_workspace_home_department_policy.sql'],
   ['557_association_membership_catalogue.sql', '5570_association_membership_catalogue.sql'],
   ['561_association_site_content.sql', '5610_association_site_content.sql'],
   ['563_department_scope_evidence.sql', '5630_department_scope_evidence.sql'],

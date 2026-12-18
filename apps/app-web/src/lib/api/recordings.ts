@@ -464,6 +464,7 @@ export type RecordingSummary = {
   truncated: boolean;
   lastError: string | null;
   hasTranscript: boolean;
+  hasDownloadableMedia?: boolean;
   transcriptFileId: string | null;
   participants: Array<{ speaker: string; name?: string; contactId?: string; email?: string }>;
 };

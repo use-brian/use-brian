@@ -11,6 +11,7 @@ import { CalendarClock, Check, Crown, MoreHorizontal, ShieldAlert, Trash2, UserP
 import { Tooltip } from "@/components/ui/tooltip";
 import { UserAvatar } from "@/components/ui/user-avatar";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { promptDialog } from "@/components/ui/prompt-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -30,8 +31,8 @@ import { ClearanceBar, ClearancePill, InfoNote, OrgAvatar, type Clearance } from
 import { isCatchUpRefresh, WORKSPACE_IDENTITY_REFRESH_EVENT } from "@/lib/workspace-identity-events";
 import {
   DEPARTMENTS_CHANGED_EVENT, DepartmentRequestError, addDepartmentOwner, breakGlassDepartment, fetchDepartmentEdges,
-  fetchDepartments, removeDepartmentEdge, removeDepartmentOwner, setDepartmentEdge, setHomeDepartment,
-  type DepartmentClearance, type DepartmentDirectoryEntry, type DepartmentEdge, type DepartmentHome, type DepartmentPrincipal,
+  fetchDepartments, removeDepartmentEdge, removeDepartmentOwner, setDepartmentEdge, setHomeDepartment, setHomeDepartmentSelfService,
+  type DepartmentClearance, type DepartmentDirectoryEntry, type DepartmentEdge, type DepartmentHome, type DepartmentHomePolicy, type DepartmentPrincipal,
 } from "@/lib/api/departments";
 import { leaseSurfaceContent, surfaceContentRemaining, useLeasedResource } from "@/lib/offline/surface-content-cache";
 
@@ -60,9 +61,13 @@ function useNames(workspaceId: string) {
   }, [directory, assistants.data]);
 }
 
-type Directory = { departments: DepartmentDirectoryEntry[]; homes: DepartmentHome[] };
+type Directory = { departments: DepartmentDirectoryEntry[]; homes: DepartmentHome[]; homePolicy?: DepartmentHomePolicy | null };
 const loadDirectory = (workspaceId: string): Promise<Directory> => fetchDepartments(workspaceId)
-  .then(r => ({ departments: Array.isArray(r?.departments) ? r.departments : [], homes: Array.isArray(r?.homes) ? r.homes : [] }));
+  .then(r => ({
+    departments: Array.isArray(r?.departments) ? r.departments : [],
+    homes: Array.isArray(r?.homes) ? r.homes : [],
+    homePolicy: r?.homePolicy,
+  }));
 const loadEdges = (workspaceId: string, departmentId: string): Promise<DepartmentEdge[]> =>
   fetchDepartmentEdges(workspaceId, departmentId).then(r => Array.isArray(r?.edges) ? r.edges : []);
 
@@ -110,9 +115,7 @@ function useDirectory(workspaceId: string) {
   const resource = useCachedResource(departmentDirectoryCacheKey(workspaceId, me.id), () => loadDirectory(workspaceId));
   useDepartmentSignals(workspaceId, me.id, resource.refresh);
   const data: Directory | null = resource.data ?? (resource.error !== undefined ? { departments: [], homes: [] } : null);
-  const refresh = resource.refresh;
-  const reload = useCallback(() => { void refresh(); }, [refresh]);
-  return { data, reload };
+  return { data, reload: resource.refresh };
 }
 
 /**
@@ -418,11 +421,13 @@ function useHomePicker() {
     try { await setHomeDepartment(workspaceId, principal, value === none ? null : value); }
     catch (cause) {
       const code = cause instanceof DepartmentRequestError ? cause.code : "";
-      setError(code === "department_home_requires_edge" ? t.requiresMember : code === "department_home_not_allowed" ? t.notAllowed : errorCopy(cause));
-      reload();
+      setError(code === "department_home_requires_edge" ? t.requiresMember
+        : code === "department_home_not_allowed" ? t.notAllowed
+        : code === "department_home_self_service_disabled" ? t.managedByWorkspace : errorCopy(cause));
+      void reload();
     }
   };
-  const picker = (home: DepartmentHome, label: string, avatar?: ReactNode) => {
+  const picker = (home: DepartmentHome, label: string, avatar?: ReactNode, disabled = false) => {
     if (!data) return null;
     const memberOf = data.departments.filter(d => d.myClearance !== null && d.status === "active");
     const current = home.departmentId ?? none;
@@ -430,7 +435,7 @@ function useHomePicker() {
     return (
       <div key={key(home.principal)} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
         <span className="flex min-w-0 items-center gap-2 text-sm">{avatar}<span className="truncate">{label}</span></span>
-        <Select value={current} onValueChange={(value) => { if (value && value !== current) void save(home.principal, value); }}>
+        <Select disabled={disabled} value={current} onValueChange={(value) => { if (value && value !== current) void save(home.principal, value); }}>
           <SelectTrigger aria-label={label} className="w-48 max-sm:min-h-11"><SelectValue>{currentName}</SelectValue></SelectTrigger>
           <SelectContent>
             <SelectItem value={none}>{t.none}</SelectItem>
@@ -440,7 +445,7 @@ function useHomePicker() {
       </div>
     );
   };
-  return { data, error, picker };
+  return { data, error, picker, reload };
 }
 
 /** Card body for the Home department tile in the department grid: your
@@ -470,14 +475,38 @@ export function HomeDepartmentSummary() {
 
 /** Your home department, and those of assistants you may configure.
  * `embedded` drops the card chrome and title, for the department detail panel. */
-export function HomeDepartmentControls({ embedded = false }: { embedded?: boolean } = {}) {
+export function HomeDepartmentControls({ embedded = false, personalOnly = false, memberManagement }: {
+  embedded?: boolean;
+  personalOnly?: boolean;
+  memberManagement?: ReactNode;
+} = {}) {
   const { workspaceId, me } = useWorkspaceContext();
   const dictionary = useT(), t = dictionary.homeDepartment;
   const { names } = useNames(workspaceId);
-  const { data, error, picker } = useHomePicker();
+  const { data, error, picker, reload } = useHomePicker();
+  const [pendingPolicy, setPendingPolicy] = useState<boolean | null>(null);
+  const [policyError, setPolicyError] = useState(false);
+  const policyId = useId();
   if (!data) return <div aria-hidden className="h-16 animate-pulse rounded-lg bg-muted/40" />;
   const mine = data.homes.find(h => h.principal.kind === "user" && h.principal.id === me.id);
-  const assistants = data.homes.filter(h => h.principal.kind === "assistant");
+  const assistants = personalOnly ? [] : data.homes.filter(h => h.principal.kind === "assistant");
+  const policy = data.homePolicy;
+  const managed = policy?.canSetOwnHome === false;
+
+  async function changePolicy(allowed: boolean) {
+    if (!policy?.canManage || pendingPolicy !== null || allowed === policy.memberSelfService) return;
+    setPendingPolicy(allowed);
+    setPolicyError(false);
+    try {
+      await setHomeDepartmentSelfService(workspaceId, allowed);
+    } catch {
+      setPolicyError(true);
+    } finally {
+      await reload();
+      setPendingPolicy(null);
+    }
+  }
+
   return (
     <section className={embedded ? "space-y-3" : "space-y-3 rounded-xl border border-border bg-background p-4 md:p-5"}>
       {embedded ? <InfoNote>{t.summary}</InfoNote> : <div className="space-y-1">
@@ -487,7 +516,19 @@ export function HomeDepartmentControls({ embedded = false }: { embedded?: boolea
       {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : null}
       {mine ? picker(mine, t.mine, names.get(`user:${me.id}`)
         ? <OrgAvatar name={names.get(`user:${me.id}`)!} seed={me.id} size={24} />
-        : <span aria-hidden className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground"><UserRound className="size-3.5" /></span>) : null}
+        : <span aria-hidden className="grid size-6 shrink-0 place-items-center rounded-full bg-muted text-muted-foreground"><UserRound className="size-3.5" /></span>, managed) : null}
+      {managed && error !== t.managedByWorkspace && <p className="text-sm text-muted-foreground">{t.managedByWorkspace}</p>}
+      {!personalOnly && policy?.canManage && (
+        <div className="space-y-3 border-t border-border pt-3">
+          <label htmlFor={policyId} className="flex min-h-9 min-w-0 items-center gap-2 text-sm max-md:min-h-11">
+            <Checkbox id={policyId} checked={pendingPolicy ?? policy.memberSelfService} disabled={pendingPolicy !== null}
+              onCheckedChange={(checked) => { void changePolicy(checked); }} />
+            <span>{t.memberSelfService}</span>
+          </label>
+          {policyError && <p role="alert" className="text-sm text-destructive">{dictionary.departmentAccess.errorGeneric}</p>}
+          {memberManagement}
+        </div>
+      )}
       {assistants.length > 0 ? (
         <div className="space-y-2 border-t border-border/70 pt-3">
           <p className="text-xs font-medium uppercase text-muted-foreground">{t.assistants}</p>

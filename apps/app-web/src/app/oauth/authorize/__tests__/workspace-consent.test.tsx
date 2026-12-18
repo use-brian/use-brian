@@ -75,7 +75,11 @@ describe("[COMP:app-web/workspace-consent] workspace OAuth review", () => {
     await mount(current);
     expect(host.querySelector("h1")?.textContent).toContain(current.clientName);
     expect(host.textContent).toContain(t.accountId.replace("{id}", current.accountId!));
-    await choose(select(t.workspace), second.name);
+    const choices = [...host.querySelectorAll<HTMLInputElement>('input[type=radio]')];
+    expect(choices.map(choice => choice.labels?.[0].textContent?.trim())).toEqual([workspace.name, second.name]);
+    expect(choices.every(choice => !choice.checked)).toBe(true);
+    expect(button(t.allow).disabled).toBe(true);
+    await act(async () => choices[1].click());
     await choose(select(t.scope), t.read);
     await act(async () => host.querySelector<HTMLElement>('[role="checkbox"]')!.click());
     expect(decideWorkspaceConsent).not.toHaveBeenCalled();
@@ -86,6 +90,14 @@ describe("[COMP:app-web/workspace-consent] workspace OAuth review", () => {
     });
     expect(allow.textContent).toContain(t.submitting);
     expect(button(t.deny).disabled).toBe(true);
+  });
+
+  it("allows declining before choosing a workspace", async () => {
+    await mount({ ...review, workspaces: [] });
+    expect(button(t.allow).disabled).toBe(true);
+    await act(async () => button(t.deny).click());
+    expect(decideWorkspaceConsent).toHaveBeenCalledWith("signed-request", undefined, expect.anything(),
+      { decision: "deny", grantedScope: "read_write", workspaceAccess: true });
   });
 
   it("keeps required assistant access checked and shows pending feedback on Deny", async () => {

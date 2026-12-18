@@ -7,10 +7,11 @@
  * otherwise the primary Brian starts selected and can be cleared.
  * [COMP:app-web/project-shared-journey]
  */
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useT } from "@/lib/i18n/client";
 import { createContextProject, type ContextProject } from "@/lib/api/context-scopes";
 
@@ -31,6 +32,7 @@ export function ProjectCreateDialog({ workspaceId, meId, people, assistants, dep
   const t = scopeCopy.sharedProjects;
   const primary = assistants.find(row => row.kind === "primary") ?? null;
   const [name, setName] = useState("");
+  const departmentField = useId();
   const [departmentId, setDepartmentId] = useState(departmentRequired && departments.length === 1 ? departments[0].id : "");
   const [userIds, setUserIds] = useState<string[]>([]);
   // A workspace primary is not necessarily eligible in the department.
@@ -56,16 +58,24 @@ export function ProjectCreateDialog({ workspaceId, meId, people, assistants, dep
     <h2 className="text-sm font-medium">{t.createTitle}</h2>
     <input aria-label={t.createTitle} value={name} onChange={event => setName(event.target.value)} maxLength={200} disabled={busy}
       className="h-11 md:h-9 w-full rounded-lg border border-border bg-background px-3 text-[16px] outline-none focus-visible:ring-2 focus-visible:ring-ring md:text-sm" />
-    {departmentRequired && <label className="grid gap-1 text-sm">
-      {scopeCopy.team}
-      <select className="h-11 rounded-lg border border-border bg-background px-3" value={departmentId} disabled={busy}
-        required={departmentRequired} onChange={event => {
-          setDepartmentId(event.target.value); setUserIds([]); setAssistantIds([]);
+    {departmentRequired && <div className="grid gap-1 text-sm">
+      <label htmlFor={departmentField}>{scopeCopy.team}</label>
+      <Select value={departmentId || null} required disabled={busy || !departments.length}
+        onValueChange={value => {
+          setDepartmentId(value ?? ""); setUserIds([]); setAssistantIds([]);
         }}>
-        <option value="">—</option>
-        {departments.map(department => <option key={department.id} value={department.id}>{department.name}</option>)}
-      </select>
-    </label>}
+        <SelectTrigger id={departmentField} className="w-full min-w-0">
+          <SelectValue className="min-w-0">
+            <span className="truncate">{departments.find(d => d.id === departmentId)?.name ?? scopeCopy.selectDepartment}</span>
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent>
+          {departments.map(department => <SelectItem key={department.id} value={department.id}>
+            <span className="whitespace-normal [overflow-wrap:anywhere]">{department.name}</span>
+          </SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>}
     <div className="grid gap-4 sm:grid-cols-2">
       <fieldset className="space-y-2">
         <legend className="text-xs font-medium text-muted-foreground">{t.people}</legend>

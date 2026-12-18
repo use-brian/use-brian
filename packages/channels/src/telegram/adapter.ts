@@ -41,13 +41,15 @@ type TelegramMessage = {
 // a reply. Never certify a real quote, forward, bot or attachment as new text.
 const authoredTextFields = new Set(['message_id', 'message_thread_id', 'from', 'date', 'chat', 'is_topic_message',
   'text', 'entities', 'reply_to_message', 'has_protected_content', 'link_preview_options', 'message_effect_id'])
+function isAuthoredTelegramText(message: TelegramMessage): boolean {
+  return !!message.from?.id && !message.from.is_bot && typeof message.text === 'string'
+    && Number.isSafeInteger(message.date) && message.date > 0
+    && Object.keys(message).every(key => authoredTextFields.has(key))
+}
 function isAuthoredGroupText(message: TelegramMessage): boolean {
   const reply = message.reply_to_message
-  return (message.chat.type === 'group' || message.chat.type === 'supergroup')
-    && !!message.from?.id && !message.from.is_bot && typeof message.text === 'string'
-    && Number.isSafeInteger(message.date) && message.date > 0
+  return (message.chat.type === 'group' || message.chat.type === 'supergroup') && isAuthoredTelegramText(message)
     && (!reply || message.is_topic_message === true && message.message_thread_id === reply.message_id && 'forum_topic_created' in reply)
-    && Object.keys(message).every(key => authoredTextFields.has(key))
 }
 
 // ── Telegram conversation encoding ───────────────────────────────────────
@@ -621,6 +623,7 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): ChannelA
       channelId,
       messageId: String(msg.message_id),
       text: cleanText,
+      ...(isAuthoredTelegramText(msg) ? { telegramDecisionText: cleanText } : {}),
       ...(isAuthoredGroupText(msg) ? { telegramAuthoredText: cleanText } : {}),
       mediaUrl,
       mediaType,

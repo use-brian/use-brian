@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DepartmentAccessPanel, HomeDepartmentControls, HomeDepartmentSummary } from '../department-access-panel';
+import { HomeDepartmentMemberPicker } from '../person-home-department';
 import { invalidateSurfaceCache, resetSurfaceCache } from '@/lib/surface-cache';
 import { protectProjection } from '@/lib/use-protected-projection';
 import { I18nProvider } from '@/lib/i18n/client';
@@ -17,7 +18,8 @@ const W = 'workspace-fixture', D = 'department-fixture';
 const mocks = vi.hoisted(() => ({
   viewer: { workspaceId: 'workspace-fixture', role: 'owner', me: { id: 'owner-fixture' } },
   departments: vi.fn(), edges: vi.fn(), setEdge: vi.fn(), removeEdge: vi.fn(), addOwner: vi.fn(), removeOwner: vi.fn(),
-  breakGlass: vi.fn(), setHome: vi.fn(), confirm: vi.fn(), prompt: vi.fn(), readDirectory: vi.fn(),
+  breakGlass: vi.fn(), setHome: vi.fn(), setSelfService: vi.fn(), personHome: vi.fn(),
+  confirm: vi.fn(), prompt: vi.fn(), readDirectory: vi.fn(),
 }));
 vi.mock('@/lib/workspace-context', () => ({ useWorkspaceContext: () => mocks.viewer }));
 // The real directory projection and hook; only the network read is faked.
@@ -32,6 +34,7 @@ vi.mock('@/lib/api/departments', () => ({
   fetchDepartments: mocks.departments, fetchDepartmentEdges: mocks.edges, setDepartmentEdge: mocks.setEdge,
   removeDepartmentEdge: mocks.removeEdge, addDepartmentOwner: mocks.addOwner, removeDepartmentOwner: mocks.removeOwner,
   breakGlassDepartment: mocks.breakGlass, setHomeDepartment: mocks.setHome,
+  setHomeDepartmentSelfService: mocks.setSelfService, fetchPersonHomeDepartment: mocks.personHome,
 }));
 
 let root: Root, host: HTMLDivElement;
@@ -69,7 +72,8 @@ beforeEach(() => {
   resetSurfaceCache();
   mocks.viewer.me.id = 'owner-fixture';
   mocks.viewer.role = 'owner';
-  for (const m of [mocks.departments, mocks.edges, mocks.setEdge, mocks.removeEdge, mocks.addOwner, mocks.removeOwner, mocks.breakGlass, mocks.setHome, mocks.confirm, mocks.prompt, mocks.readDirectory]) m.mockReset();
+  for (const m of [mocks.departments, mocks.edges, mocks.setEdge, mocks.removeEdge, mocks.addOwner, mocks.removeOwner, mocks.breakGlass,
+    mocks.setHome, mocks.setSelfService, mocks.personHome, mocks.confirm, mocks.prompt, mocks.readDirectory]) m.mockReset();
   mocks.readDirectory.mockImplementation(async () => directory());
   mocks.departments.mockResolvedValue({ departments: [entry()], homes: [{ principal: { kind: 'user', id: 'owner-fixture' }, departmentId: null }] });
   mocks.edges.mockResolvedValue({ edges: [
@@ -267,6 +271,51 @@ describe('[COMP:app-web/department-access] Organization > Departments: who reads
     await render(<HomeDepartmentControls embedded />);
     expect(host.querySelector('h3')).toBeNull();
     expect(host.textContent).toContain(en.homeDepartment.summary);
+  });
+
+  it('lets the owner turn off self-service and select someone to help in the same panel', async () => {
+    let memberSelfService = true;
+    mocks.departments.mockImplementation(async () => ({
+      departments: [entry()], homes: [],
+      homePolicy: { memberSelfService, canManage: true, canSetOwnHome: true },
+    }));
+    mocks.setSelfService.mockImplementation(async (_workspace, allowed: boolean) => { memberSelfService = allowed; });
+    mocks.personHome.mockResolvedValue({ departmentId: null, departmentName: null, departments: [{ departmentId: D, name: 'Finance' }] });
+    await render(<HomeDepartmentControls memberManagement={<HomeDepartmentMemberPicker />} />);
+    const policy = () => host.querySelector<HTMLElement>('[role="checkbox"]')!;
+    expect(policy().getAttribute('aria-checked')).toBe('true');
+    await act(async () => policy().click());
+    expect(mocks.setSelfService).toHaveBeenCalledWith(W, false);
+    expect(policy().getAttribute('aria-checked')).toBe('false');
+
+    const choose = async (label: string, name: string) => {
+      const trigger = host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+      await act(async () => trigger.click());
+      const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(node => node.textContent === name);
+      expect(option).toBeDefined();
+      await act(async () => option!.focus());
+      await act(async () => option!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })));
+    };
+    await choose(en.homeDepartment.pickMember, 'Maya Example');
+    expect(mocks.personHome).toHaveBeenCalledWith(W, 'member-fixture');
+    await choose(en.homeDepartment.title, 'Finance');
+    expect(mocks.setHome).toHaveBeenCalledWith(W, { kind: 'user', id: 'member-fixture' }, D);
+  });
+
+  it('shows the saved home as read-only while workspace self-service is disabled', async () => {
+    mocks.viewer.role = 'member';
+    mocks.viewer.me.id = 'member-fixture';
+    mocks.departments.mockResolvedValue({
+      departments: [entry()], homes: [{ principal: { kind: 'user', id: 'member-fixture' }, departmentId: D }],
+      homePolicy: { memberSelfService: false, canManage: false, canSetOwnHome: false },
+    });
+    await render(<HomeDepartmentControls memberManagement={<HomeDepartmentMemberPicker />} />);
+    const picker = host.querySelector<HTMLButtonElement>(`button[aria-label="${en.homeDepartment.mine}"]`);
+    expect(picker?.textContent).toContain('Finance');
+    expect(picker?.disabled).toBe(true);
+    expect(host.textContent).toContain(en.homeDepartment.managedByWorkspace);
+    expect(host.querySelector('[role="checkbox"]')).toBeNull();
+    expect(host.textContent).not.toContain(en.homeDepartment.pickMember);
   });
 
   it('home department stays painted through the stream catch-up and purges on a real identity change', async () => {

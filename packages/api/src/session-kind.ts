@@ -495,6 +495,12 @@ export function usesStoredPrivateChat(row: StoredPrivateChatShape): boolean {
     && normalizeSessionVisibility(row.visibility) === 'personal' && row.mode !== 'draft'
 }
 
+// A Project destination requires the exact stored room, including a known null mode.
+export function usesStoredProjectRoom(row: Partial<SessionKindRow>): boolean {
+  return row.channelType === 'web' && row.appOrigin === 'chat' && row.visibility === 'workspace'
+    && row.anchorKind === 'none' && row.anchorRef == null && row.mode === null
+}
+
 /** Unanchored workspace Chat or a web turn with a verified Page binding. */
 export function usesWorkspacePromptIndexes(row: SessionKindRow, pageBoundTurn: boolean): boolean {
   return row.channelType === 'web' && (row.appOrigin === 'chat' && row.anchorKind === 'none' || pageBoundTurn)

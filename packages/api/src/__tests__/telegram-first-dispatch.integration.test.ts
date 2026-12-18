@@ -15,6 +15,10 @@ import { wrapProvider } from '@use-brian/agent-runtime/providers/wrappers.js'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import { bindScopeSources, boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { buildTool } from '@use-brian/agent-runtime/tools/types.js'
+import { createWorkflowTools } from '@use-brian/core/workflow/tools.js'
+import { createDbJobStore } from '../db/job-store.js'
+import { createDbWorkflowStore, createDbWorkflowRunStore } from '../db/workflow-store.js'
+import { createWorkflowChannelDelivery } from '../workflow/channel-delivery.js'
 import { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
 import { buildPublicCurrentTurnRead } from '@use-brian/core/tools/base/public-current-turn-read.js'
 import { calculateTool, createUrlReaderTool, createWebSearchTool } from '@use-brian/core/tools/index.js'
@@ -43,7 +47,7 @@ import { createDbKnowledgeStore, type KnowledgeStore } from '../db/knowledge-sto
 import { createDbLinkedAccountStore } from '../db/linked-accounts.js'
 import { createDbMemoryStore } from '../db/memory-store.js'
 import { writeSessionMessageAnnotation } from '../db/session-message-annotations.js'
-import { addSessionMessage, findOrCreateSession, readSessionById, readSessionMessageScopeSource } from '../db/sessions.js'
+import { addSessionMessage, findOrCreateSession, getPreferredChannel, readSessionById, readSessionMessageScopeSource } from '../db/sessions.js'
 import * as verifiedChannelRecord from '../db/verified-channel-record.js'
 import { ensureWhatsappConnectorInstance } from '../ingest/whatsapp-connector-instance.js'
 import { packGoogleRefreshCredential } from '../google/client.js'
@@ -2407,6 +2411,176 @@ describe.runIf(dispatchEnabled)('[COMP:api/channel-recording] Telegram first mod
       await pool.query('UPDATE channel_integrations SET config=$2 WHERE id=$1', [integrationId, config])
     }
   }, 600_000)
+
+  it('[COMP:workflow/tools] applies a signed recorded proposal only for its author in a later Telegram turn', async () => {
+    const { pool, ownerId, assistantId, workspaceId, sessionId, channelId, integrationStore, linkedAccountStore } = recording
+    const store = createDbWorkflowStore()
+    const jobs = createDbJobStore()
+    const schedule = { type: 'weekly', days: ['sunday'], time: '09:00' }
+    const name = 'Weekly observatory calibration'
+    // A recent personal chat is a valid default elsewhere. A recorded proposal
+    // to this topic must retain its actual destination when the user approves.
+    await findOrCreateSession({ assistantId, userId: ownerId, channelType: 'telegram', channelId: String(sender) })
+    expect(await getPreferredChannel(assistantId, ownerId)).toEqual({ channelType: 'telegram', channelId: String(sender) })
+    const deliver = vi.fn(createWorkflowChannelDelivery({ integrationStore }))
+    const tools = createWorkflowTools({ workflowStore: store, runStore: createDbWorkflowRunStore(), jobStore: jobs,
+      executorDeps: {} as never, resolvePrimary: async () => assistantId, proposalReceiptSecret: randomUUID(),
+      deliverToChannel: deliver })
+    const draft = { name, definition: { startStepId: 'calibrate', steps: [{ id: 'calibrate', type: 'assistant_call',
+      target: { assistantId }, prompt: 'Remind the team to calibrate the observatory.' }] },
+      trigger: { kind: 'schedule', schedule, delivery: { channel: 'telegram' } } }
+    const modelProposal = 'Please approve this draft.'
+    const created = 'The weekly observatory calibration is scheduled for this topic.'
+    const denied = 'There is no schedule I can confirm for you.'
+    const app = express()
+    app.use(express.json({ limit: '8mb' }))
+    let operation: 'proposeWorkflow' | 'createWorkflow' = 'proposeWorkflow'
+    const rounds: ModelRequest[] = []
+    const results: string[] = []
+    app.post('/model/:model', (req, res) => {
+      const body = req.body as ModelRequest
+      let parts: unknown[] = [{ text: '{}' }]
+      if (req.params.model === standardGemini.apiModelId && body.generationConfig?.responseMimeType !== 'application/json') {
+        rounds.push(body)
+        const offered = body.tools?.flatMap(group => group.functionDeclarations?.map(item => item.name) ?? []) ?? []
+        const response = body.contents?.at(-1)?.parts.find(part => part.functionResponse?.name === operation)?.functionResponse
+        if (response) {
+          results.push(response.response.result)
+          const result = response.response.result.startsWith('{') ? JSON.parse(response.response.result) : {}
+          const accepted = operation === 'proposeWorkflow'
+            ? result.ok === true && result.proposedName === draft.name && result.summary
+              && result.proposedTrigger?.schedule?.time === draft.trigger.schedule.time
+            : typeof result.id === 'string'
+          parts = [{ text: accepted ? operation === 'proposeWorkflow' ? modelProposal : created : denied }]
+        } else if (offered.includes(operation)) {
+          parts = [{ functionCall: { name: operation, id: 'schedule-action', args: operation === 'proposeWorkflow' ? draft : {} },
+            thoughtSignature: 'fictional-scheduling-signature' }]
+        } else if (rounds.length === 1 && offered.includes('readChatHistory')) {
+          parts = [contextCall('scheduling-tools', { need: 'missing_tool', target: 'Schedule the requested weekly reminder in this topic.' })]
+        } else parts = [{ text: denied }]
+      }
+      res.type('text/event-stream').send('data: ' + JSON.stringify({ candidates: [{ content: { role: 'model', parts }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 5 } }) + '\n\n')
+    })
+    const server = app.listen(0, '127.0.0.1')
+    await once(server, 'listening')
+    const origin = 'http://127.0.0.1:' + (server.address() as AddressInfo).port
+    const provider = createRoutingProvider({ gemini: wrapProvider(createGeminiProvider({ kind: 'ai-studio',
+      endpoint: model => origin + '/model/' + model, headers: async () => ({ 'Content-Type': 'application/json' }) })) })
+    app.use('/webhook/telegram', telegramByoRoutes({ provider, configuredProviders: new Set(['gemini']), integrationStore, linkedAccountStore,
+      decisionRuntime: createDecisionRuntime({ llmProvider: provider, defaultLlmModel: standardGemini.alias }),
+      systemPrompt: 'Use the available workflow tools for requested schedules.', tools: new Map(Object.values(tools).map(tool => [tool.name, tool])),
+      capabilityStore: createDbCapabilityStore(), channelUserStore: createDbChannelUserStore(), memoryStore: createDbMemoryStore(), apiUrl: origin }))
+    const network = globalThis.fetch
+    let providerMessageId = 810_000
+    const delivered: { messageId: number; text: string; chat_id: string | number; message_thread_id?: number }[] = []
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input))
+      if (url.origin === origin) return network(input, init)
+      if (url.origin !== 'https://api.telegram.org' || !url.pathname.startsWith('/bot' + token + '/')) throw new Error('Unexpected test request')
+      if (!url.pathname.endsWith('/sendMessage')) return Response.json({ ok: true, result: true })
+      const body = JSON.parse(String(init?.body))
+      const messageId = ++providerMessageId
+      delivered.push({ ...body, messageId })
+      return Response.json({ ok: true, result: { message_id: messageId, text: body.text } })
+    })
+    async function post(id: number, actor: number, text: string, replyTo?: number) {
+      rounds.length = 0
+      results.length = 0
+      const sent = delivered.length
+      const messageId = ++providerMessageId
+      const response = await network(origin + '/webhook/telegram/' + channelId, { method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-telegram-bot-api-secret-token': 'fictional-hook' },
+        body: JSON.stringify({ update_id: id, message: { message_id: messageId, text, date: Math.floor(Date.now() / 1000),
+          from: { id: actor, is_bot: false, first_name: 'Observer' },
+          chat: { id: chat, type: 'supergroup', is_forum: true, title: 'Fictional observatory' },
+          message_thread_id: topic, is_topic_message: true,
+          ...(replyTo ? { reply_to_message: { message_id: replyTo, text: delivered.find(message => message.messageId === replyTo)!.text, from: { id: Number(botId), is_bot: true } } } : {}) } }) })
+      expect(response.status).toBe(200)
+      await vi.waitFor(async () => {
+        expect(rounds.length).toBeGreaterThan(0)
+        const result = await pool.query(`SELECT s.status,s.turn_lease_token FROM sessions s
+          JOIN session_messages m ON m.session_id=s.id WHERE s.id=$1 AND m.channel_message_id=$2`, [sessionId, String(messageId)])
+        expect(result.rows).toEqual([{ status: 'idle', turn_lease_token: null }])
+      }, { timeout: 35_000, interval: 100 })
+      const incoming = delivered.slice(sent)
+      for (const message of incoming) {
+        expect(String(message.chat_id)).toBe(String(chat))
+        expect(message.message_thread_id).toBe(topic)
+      }
+      return incoming.map(message => message.text)
+    }
+    function previewId(messages: string[]) {
+      const preview = messages.find(text => text.includes(draft.name) && text.includes(draft.trigger.schedule.time))
+      expect(preview, messages.join('\n')).toContain('Deliver to this Telegram conversation.')
+      return delivered.find(message => message.text === preview)!.messageId
+    }
+    try {
+      configureTelegramTextDeliveryObserver(recordDeliveredTelegramMessage)
+      previewId(await post(81_001, sender, 'Propose a weekly calibration reminder here every Sunday at 09:00.'))
+      expect(await store.list(ownerId, workspaceId)).toHaveLength(0)
+      operation = 'createWorkflow'
+      const approved = await post(81_002, sender, 'Yes, create this schedule.')
+      expect(approved, results.map(text => text.slice(0, 110)).join()).toContain(created)
+      const firstSchedules = await store.list(ownerId, workspaceId)
+      expect(firstSchedules).toHaveLength(1)
+      const [workflow] = firstSchedules
+      expect(workflow).toMatchObject({ name, definition: { steps: [{ deliver: { channelType: 'telegram', channelId: conversationId } }] } })
+      const firing = await jobs.listFiringJobsForWorkflowSystem(workflow.id)
+      expect(firing).toHaveLength(1)
+      expect(firing[0]).toMatchObject({ enabled: true, schedule, workflowId: workflow.id })
+      expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ channelType: 'telegram', channelId: conversationId }))
+      const ping = deliver.mock.settledResults[0]
+      const pingDelivered = ping.type === 'fulfilled' && ping.value.status === 'delivered'
+      const toolResult = JSON.parse(results.at(-1)!)
+      expect(toolResult).toMatchObject({ id: workflow.id, nextRun: firing[0].nextRunAt.toISOString(), confirmationSent: pingDelivered })
+      expect(approved.filter(text => text.includes('Delivery target confirmed'))).toHaveLength(pingDelivered ? 1 : 0)
+      expect(await post(81_003, sender, 'Yes, create it.')).toContain(denied)
+      expect(await store.list(ownerId, workspaceId)).toHaveLength(1)
+      expect(await jobs.listFiringJobsForWorkflowSystem(workflow.id)).toEqual(firing)
+      operation = 'proposeWorkflow'
+      draft.name = 'Weekly maintenance check'
+      draft.trigger.schedule.time = '11:00'
+      const oldPreviewId = previewId(await post(81_004, sender, 'Propose a Sunday maintenance check at 11:00.'))
+      operation = 'createWorkflow'
+      expect(await post(81_005, otherMember, 'I approve this schedule.', oldPreviewId)).toContain(denied)
+      expect(JSON.stringify(rounds.map(round => round.contents))).not.toContain('wf2.')
+      expect(await post(81_006, sender, 'Yes, create it.')).toContain(denied)
+      expect(await store.list(ownerId, workspaceId)).toHaveLength(1)
+      operation = 'proposeWorkflow'
+      draft.trigger.schedule.time = '12:00'
+      const latestPreviewId = previewId(await post(81_007, sender, 'Change the proposed maintenance check to 12:00.'))
+      operation = 'createWorkflow'
+      expect(await post(81_008, sender, 'Yes, create it.', oldPreviewId)).toContain(denied)
+      expect(await store.list(ownerId, workspaceId)).toHaveLength(1)
+      const current = await post(81_009, sender, 'Yes, create it.', latestPreviewId)
+      expect(current, results.map(text => text.slice(0, 110)).join()).toContain(created)
+      const workflows = await store.list(ownerId, workspaceId)
+      expect(workflows).toHaveLength(2)
+      const replacement = workflows.find(item => item.name === draft.name)!
+      const updated = await jobs.listFiringJobsForWorkflowSystem(replacement.id)
+      expect(updated).toHaveLength(1)
+      expect(updated[0]).toMatchObject({ enabled: true, schedule: { time: '12:00' } })
+      operation = 'proposeWorkflow'
+      draft.name = 'Expired calibration proposal'
+      const expiring = previewId(await post(81_010, sender, 'Propose another Sunday calibration at 12:00.'))
+      const expired = await pool.query(`UPDATE recorded_workflow_proposals SET expires_at=clock_timestamp()-interval '1 second'
+        WHERE session_id=$1 AND actor_id=$2 AND receipt IS NOT NULL`, [sessionId, ownerId])
+      expect(expired.rowCount).toBe(1)
+      operation = 'createWorkflow'
+      expect(await post(81_011, sender, 'Yes, create it.', expiring)).toContain(denied)
+      expect(await store.list(ownerId, workspaceId)).toHaveLength(2)
+      const stored = (await pool.query('SELECT content FROM session_messages WHERE session_id=$1 ORDER BY sequence_num', [sessionId])).rows
+      expect(stored.map(row => row.content)).toContainEqual([{ type: 'text', text: created }])
+      expect(JSON.stringify(stored)).not.toMatch(/wf2\.|"type":"tool_(?:use|result)"/)
+      expect(JSON.stringify(delivered)).not.toContain('wf2.')
+    } finally {
+      configureTelegramTextDeliveryObserver()
+      fetchSpy.mockRestore()
+      server.closeAllConnections()
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+    }
+  }, 300_000)
 
   const discoveryCases = [
     { title: 'a linked private WhatsApp archive lookup', source: 'WhatsApp archive', tool: 'searchChatHistory', destination: 'direct', id: 'discover-private-archive', incomingId: 5470 },

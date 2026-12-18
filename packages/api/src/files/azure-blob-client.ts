@@ -27,6 +27,7 @@
 
 import { PassThrough, Writable, type Readable } from 'node:stream'
 import type { GcsBlob, GcsBlobStat, GcsFilesClient, GcsObjectMetadata } from './gcs-client.js'
+import { downloadDisposition } from './file-download.js'
 
 /** Header a direct PUT to an Azure write SAS must carry (Put Blob, block blob). */
 export const AZURE_BLOB_WRITE_HEADERS: Readonly<Record<string, string>> = Object.freeze({
@@ -92,7 +93,7 @@ export type AzureBlobContainer = {
   head(key: string): Promise<(GcsBlobStat & { metadata: Record<string, string> }) | null>
   downloadRange?(key: string, version: string, start: number, end: number): Promise<Buffer | null>
   delete(key: string): Promise<void>
-  sasUrl(key: string, opts: { permissions: 'r' | 'cw'; expiresOn: Date }): Promise<string>
+  sasUrl(key: string, opts: { permissions: 'r' | 'cw'; expiresOn: Date; contentDisposition?: string }): Promise<string>
   uploadStream(key: string, stream: Readable, opts: { mime: string; metadata: Record<string, string> }): Promise<void>
 }
 
@@ -229,6 +230,7 @@ export async function createAzureBlobContainer(opts: AzureBlobClientOptions): Pr
       return blob(key).generateSasUrl({
         permissions: sdk.BlobSASPermissions.parse(o.permissions),
         expiresOn: o.expiresOn,
+        ...(o.contentDisposition ? { contentDisposition: o.contentDisposition } : {}),
       })
     },
     async uploadStream(key, stream, o) {
@@ -302,9 +304,13 @@ export function createAzureBlobFilesClient(
       }
     },
 
-    async signedReadUrl(key, ttlSec = 3600) {
+    async signedReadUrl(key, ttlSec = 3600, opts) {
       const c = await container()
-      return c.sasUrl(key, { permissions: 'r', expiresOn: new Date(Date.now() + ttlSec * 1000) })
+      return c.sasUrl(key, {
+        permissions: 'r',
+        expiresOn: new Date(Date.now() + ttlSec * 1000),
+        ...(opts?.downloadName ? { contentDisposition: downloadDisposition(opts.downloadName) } : {}),
+      })
     },
 
     async signedWriteUrl(key, o) {

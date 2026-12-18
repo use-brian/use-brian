@@ -1037,6 +1037,10 @@ export const ja: Dictionary = {
     title: "ホーム部署",
     summary: "部署を指定せずに書き込まれた内容 (記憶の整理や振り返りなどのバックグラウンド処理を含む) は、全社ではなくホーム部署に保存されます。",
     mine: "あなたのホーム部署",
+    memberSelfService: "メンバーが自分のホーム部署を変更できるようにする",
+    managedByWorkspace: "ホーム部署はワークスペースで管理されています。",
+    pickMember: "メンバーのホーム部署を設定",
+    noEligibleDepartments: "ホーム部署を設定する前に、このメンバーを部署に追加してください。",
     assistants: "アシスタント",
     none: "なし (全社)",
     requiresMember: "先にその部署に追加してください。",
@@ -6669,7 +6673,16 @@ export const ja: Dictionary = {
         loading: "プレビューを読み込んでいます…",
         error: "このファイルを読み込めませんでした。",
         download: "ファイルをダウンロード",
+        downloadOriginal: "元のファイルをダウンロード",
+        downloadAudioOnly: "音声のみをダウンロード",
+        preparingDownload: "ダウンロードを準備しています…",
         tagsPlaceholder: "タグ1, タグ2",
+      },
+      recording: {
+        audio: "音声録音",
+        video: "動画録画",
+        details: "詳細",
+        assistant: "アシスタント",
       },
       fileReingest: {
         action: "ブレインに再取り込み",
@@ -6681,8 +6694,7 @@ export const ja: Dictionary = {
         inFlight: "このファイルの取り込みはすでに実行中です。",
         failed: "取り込みを開始できませんでした。",
         mediaAction: "文字起こししてブレインに追加",
-        mediaHint:
-          "音声と動画はレコーディング経路を通ります。Brian がまずファイルを文字起こしし、その文字起こしと抽出した内容をブレインに保存します。開始前に長さと料金が表示されます。",
+        mediaHint: "文字起こしを始める前に、収録時間と料金を確認できます。",
         mediaQueued:
           "文字起こしを開始しました。完了すると文字起こしと抽出された内容が表示されます。",
       },
@@ -12773,6 +12785,7 @@ export const ja: Dictionary = {
       homeApps: {
         title: "ミニアプリ",
         desc: "このアシスタントが使える組み込みアプリとツールセットを選択します。変更は次のターンから適用されます。",
+        noToolSets: "有効なツールなし",
         read: "読み取り",
         write: "書き込み",
         disabled: "選択したツールセットを使うには、このアプリをオンにしてください。",
@@ -13262,6 +13275,7 @@ export const ja: Dictionary = {
     detailSeekHint: "行をクリックするとその時点に移動します",
     transcriptFollow: "再生に追従",
     chromeOpenRecording: "録音を開く",
+    downloadOriginal: "録音をダウンロード",
     actionItemsTitle: "アクションアイテム",
     actionItemsLoading: "アクションアイテムを読み込んでいます...",
     actionItemsError: "アクションアイテムを読み込めませんでした。",

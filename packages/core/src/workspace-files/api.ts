@@ -87,6 +87,18 @@ export type FilesError = FilesQuotaError | FilesNotFoundError | FilesConflictErr
 
 export type FilesResult<T> = { ok: true; value: T } | { ok: false; error: FilesError }
 
+export const FILE_DOWNLOAD_FORMATS = ['original', 'audio'] as const
+export type FileDownloadFormat = typeof FILE_DOWNLOAD_FORMATS[number]
+
+export type FileDownloadTicket = { url: string; expiresAt: string; fileName: string }
+
+type FileDownloadResult = FilesResult<{
+  file: WorkspaceFile
+  url: string
+  expiresAt: string
+  fileName?: string
+}> | { ok: false; error: { kind: 'audio_export_unsupported' } }
+
 export type FilesWriteParams = {
   path: string
   content: string
@@ -153,8 +165,8 @@ export type FilesSearchParams = {
  * (quota, not-found, conflict, read-only). Other failures throw.
  */
 export type FilesApi = {
-  /** Short-lived exact-head byte transfer; no storage credentials. */
-  download?(ctx: FilesContext, idOrPath: string): Promise<FilesResult<{ file: WorkspaceFile; url: string; expiresAt: string }>>
+  /** Short-lived transfer for the admitted file revision or its audio track. */
+  download?(ctx: FilesContext, idOrPath: string, format?: FileDownloadFormat): Promise<FileDownloadResult>
   write(ctx: FilesContext, params: FilesWriteParams): Promise<FilesResult<WorkspaceFile>>
 
   /** Write raw bytes verbatim (binary-safe). Used to persist an uploaded

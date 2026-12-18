@@ -71,6 +71,7 @@ import {
 import { buildPreflightPrompt } from '@use-brian/core/workers/preflight.js'
 import { runTurnPreflight } from '../turn/preflight.js'
 import { createOrdinaryWebSearchBudget } from '@use-brian/core/tools/base/web-search.js'
+import { recordedWorkflowHandoff } from '../workflow/recorded-proposals.js'
 import { latestWorkflowProposalReceipt } from '@use-brian/core/workflow/tools.js'
 import { AttachmentCollector } from '@use-brian/core/workspace-files/attachments.js'
 import { buildWorkspaceFilesContext, selectWorkspaceFilesContextRows } from '@use-brian/core/workspace-files/context-builder.js'
@@ -1256,7 +1257,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     userId, ownerId, assistant, isIdentified,
     channelType, channelId, actorChannelId, actorDisplayName, mediaEpisodeId, isGroupChat,
     modelAlias, adaptiveResearchEnabled, abortController,
-    provider, systemPrompt, tools, memoryStore, usageStore,
+    provider, systemPrompt, tools: inputTools, memoryStore, usageStore,
     analytics, connectorStore, mcpSettingsStore, assistantConnectorStore, connectorGrantStore, connectorInstanceStore, workspaceToolPolicyStore,
     knowledgeStore, knowledgeCaptureRuleStore, gdriveFilesStore, skillStore,
     workspaceSkillStore, workspaceSkillEnablementStore, workerManager,
@@ -1267,6 +1268,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     hooks,
     capabilityStore,
   } = params
+  let tools = inputTools
   const incoming = params.incomingMessage ?? params.archiveIncoming
   const questionBinding = params.interactionScope && incoming ? {
     integrationId: params.interactionScope.integrationId,
@@ -1306,18 +1308,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     && connectorToolsAllowedForChannelTurn(externalGuest, params.externalGuestConnectorTools)
   let useAssistantConnectorAuthority = connectorAuthority === 'assistant'
     || externalGuestConnectorTools
-  const taskAuthority = params.realtimeThreadTarget
-    ? {
-        kind: 'realtime_thread_target' as const,
-        targetId: params.realtimeThreadTarget.id,
-        channelType: params.realtimeThreadTarget.channelType,
-        channelRef: params.realtimeThreadTarget.conversationRef,
-        threadRef: params.realtimeThreadTarget.threadRef,
-        taskIds: params.realtimeThreadTarget.taskIds,
-        expiresAt: params.realtimeThreadTarget.expiresAt.toISOString(),
-      }
-    : undefined
-
   // `messageText` + `userContentBlocks` are `let` — the large-paste intercept
   // below may rewrite them to a manifest + head excerpt before anything reads
   // them (classifier, persist, query loop).
@@ -1442,8 +1432,21 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     && incoming?.text === messageText && userContentBlocks.length === 1 && userContentBlocks[0]?.type === 'text'
     && userContentBlocks[0].text === messageText ? incoming : undefined
   const groupInput = audienceEnvelope?.allowed ? telegramRoomInput(audienceEnvelope, authoredTelegramText) : undefined
-  const publicAudienceTurn = Boolean(params.conversationContext) || privateRecording || audienceEnvelope?.allowed === true
-    && audienceEnvelope.source === 'public'
+  const unapprovedGroup = audienceEnvelope?.allowed === true && audienceEnvelope.source === 'public'
+  const realtimeThreadTarget = unapprovedGroup ? undefined : params.realtimeThreadTarget
+  const taskAuthority = realtimeThreadTarget
+    ? {
+        kind: 'realtime_thread_target' as const,
+        targetId: realtimeThreadTarget.id,
+        channelType: realtimeThreadTarget.channelType,
+        channelRef: realtimeThreadTarget.conversationRef,
+        threadRef: realtimeThreadTarget.threadRef,
+        taskIds: realtimeThreadTarget.taskIds,
+        expiresAt: realtimeThreadTarget.expiresAt.toISOString(),
+      }
+    : undefined
+
+  const publicAudienceTurn = Boolean(params.conversationContext) || privateRecording || unapprovedGroup
   const currentAudienceMaximum = audienceEnvelope?.allowed
     ? async (): Promise<AccessCeiling | null> => {
         const current = await resolveDeliveryAudienceEnvelope(audienceInput)
@@ -1457,7 +1460,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   const audienceSystemPrompt = publicAudienceTurn
     ? `You are ${assistant.name}, a helpful assistant in a public group conversation. ` +
       'Use general knowledge and only information already visible in this conversation. ' +
-      'Do not imply access to private workspace information or connected tools.'
+      'Do not imply access to private workspace information or connected tools.' +
+      (unapprovedGroup ? ' When asked to perform a workspace action, explain that a workspace owner or admin must approve this group for workspace access first.' : '')
     : systemPrompt
   if (publicAudienceTurn) {
     // An unapproved shared audience gets conversation only. Connected tools
@@ -1582,7 +1586,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   } : undefined
   const textOnlyHistory = !!(roomHistoryCeiling && groupInput?.classification
     && !await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), roomHistoryCeiling))
-  const historyAuthority = textOnlyHistory ? undefined : nativeTranscriptAuthority
+  // Public conversation access admits the room's visible text. The native
+  // classifier's body and annotation domains require separate workspace access.
+  const projectRoomHistory = textOnlyHistory || Boolean(recordEnvelope && room && unapprovedGroup)
+  const historyAuthority = projectRoomHistory ? undefined : nativeTranscriptAuthority
   // The owner's publication takes the native authority separately from the write.
   const publicationWrite = () => turnOutputWrite({ producer: `turn:${channelType}`, accumulator: scopeAccumulator, envelope: outputMessageScope })
   if (nativeTranscriptAuthority) {
@@ -1776,7 +1783,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   })
 
   const storedTelegramHistory: Extract<TelegramHistorySource, {kind:'stored'}> = {
-    kind: 'stored', sessionId: session.id,
+    kind: 'stored', sessionId: session.id, isGroupChat,
     assertCurrent: () => authority.assertCurrent(),
     project: rows => filterHistoryForAudience(rows, true),
     sources: rows => rows.filter(row => countsAsGroupAudienceEvidence(row, isGroupChat)).flatMap(boundScopeSources),
@@ -1978,6 +1985,34 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     : await persistUserMessage()
   const userMessageRow = await persistInboundMessage()
   userMessageIdForUsage = userMessageRow.id
+
+  const recorder = params.recording
+  const installation = params.telegramProviderIdentity
+  const workflowTurn = channelType === 'telegram' && recorder ? recordedWorkflowHandoff(tools,
+    !isolatedAudience && recorder.policy.destination === 'workspace' && recorder.policy.enabled
+    && recorder.workspaceId === assistant.workspaceId && recorder.session.id === session.id
+    && recorder.policy.sessionId === session.id && recorder.policy.conversationId === channelId
+    && recordEnvelope && installation && installation.integrationId === params.channelIntegrationId
+    && isIdentified && senderIsWorkspaceMember && params.senderLinkedIdentity && incoming?.userId
+    && incoming.channelId === channelId && incoming.messageId && incoming.messageId === userMessageRow.channelMessageId
+    && (!isGroupChat || audienceEnvelope?.allowed && audienceEnvelope.source === 'binding') ? {
+      workspaceId: recorder.workspaceId, sessionId: session.id, assistantId: assistant.id, actorId: userId,
+      policyId: recorder.policy.id, sequence: userMessageRow.sequenceNum, messageId: incoming.messageId,
+      replyTo: (replyRaw as { reply_to_message?: {forum_topic_created?: unknown} } | undefined)?.reply_to_message?.forum_topic_created
+        ? null : replyToMessageId == null ? null : String(replyToMessageId),
+      authoredText: incoming.telegramDecisionText,
+      binding: { ...installation, address: channelId, revision: recorder.policy.revision, speakerId: incoming.userId,
+        audience: audienceEnvelope?.allowed ? audienceEnvelope.bindingRevision ?? null : null, envelope: recordEnvelope?.version ?? null },
+      execution: executionContext, assertCurrent: async () => {
+        await assertActionAudience()
+        const link = params.groupSpeakerLinkCurrent ?? params.telegramHistoryRecipientCurrent
+        if (link && !await link()) throw new AuthorityChangedError(false)
+      },
+    } : undefined) : undefined
+  if (workflowTurn) {
+    tools = workflowTurn.tools
+    await workflowTurn.reject()
+  }
 
   const preparedModel = await turnOwner.prepareMainModel({ kind: 'channel', requestedAlias: modelAlias,
     plan: workspacePlan, budgetStatus, hasImage: turnHasInlineImage(userContentBlocks) })
@@ -2183,13 +2218,13 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     : personalArchiveLimit] : []
   const activeWorkspaceContext = formatActiveWorkspaceContext(dataTurnScope)
   if (activeWorkspaceContext) channelPolicy.push(activeWorkspaceContext)
-  if (params.realtimeThreadTarget) {
-    const bound = params.realtimeThreadTarget.taskIds.length > 0
-      ? params.realtimeThreadTarget.taskIds.map((id) => `- ${id}`).join('\n')
+  if (realtimeThreadTarget) {
+    const bound = realtimeThreadTarget.taskIds.length > 0
+      ? realtimeThreadTarget.taskIds.map((id) => `- ${id}`).join('\n')
       : '- none (conversation only; task writes are out of scope)'
     channelPolicy.push(
       '# Temporary realtime thread authority\n\n' +
-      `The user or an authorized workflow opened this exact ${channelType} thread until ${params.realtimeThreadTarget.expiresAt.toISOString()}. ` +
+      `The user or an authorized workflow opened this exact ${channelType} thread until ${realtimeThreadTarget.expiresAt.toISOString()}. ` +
       'Treat this reply as addressed to you even without a mention. Resolve short references against the visible replied-to message. ' +
       'Task tools independently enforce the workspace rules and exact bound task lineages; do not create or change another task, and ask when the intended bound task is ambiguous.\n\n' +
       `Bound task lineage ids:\n${bound}`,
@@ -2341,7 +2376,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   let endpointFallbackAnnounced = false
   let terminalDeliveryStarted = false
   let terminalDeliveryFailed = false
-  const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[], attachReceipt = true): Promise<void> => {
+  const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[], attachReceipt = true, workflowPreview = false): Promise<void> => {
     // A connector can revoke its own grant while the model composes the final reply.
     await assertInitialReadEvidenceCurrent(executionContext)
     await assertSelectedSourcesCurrent()
@@ -2426,6 +2461,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         documents,
         replyToProviderId: params.archiveIncoming.messageId ?? null,
       })
+    }
+    if (channelMessageId && workflowPreview) {
+      try { await workflowTurn?.published(channelMessageId) }
+      catch (error) { console.warn('[workflow] delivered proposal receipt unavailable:', error instanceof Error ? error.name : 'database error') }
     }
   }
 
@@ -2731,7 +2770,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   const discoverContext = () => timing.time('context_discovery', async () => {
     const { backgroundLlmRuntime, backgroundProvider, backgroundLaneModel, backgroundUsageAttribution } = await getBackground()
     // D16: a room is hydrated once from what the provider still shows.
-    const roomHistory = !params.recording && room && roomHistoryCeiling && !textOnlyHistory
+    const roomHistory = !params.recording && room && roomHistoryCeiling && !projectRoomHistory
       && await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), roomHistoryCeiling)
       && params.readProviderHistory && await claimRoomHydration(room.id)
       ? await params.readProviderHistory().catch((err: unknown) => {
@@ -2739,7 +2778,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           return null
         })
       : null
-    const providerVisibleContext = room ? roomHistory : params.providerVisibleContext
+    const providerVisibleContext = room ? roomHistory : unapprovedGroup ? undefined : params.providerVisibleContext
     // One turn route decides research, topic and split over one captured input
     // (research.md "Adapter switch"): native lanes share admitted bytes while each
     // retains its fresh input-authority check; a legacy transcript routes over its
@@ -2747,9 +2786,9 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     // an adaptive verdict upgrades the alias to `research` (paid plans only; the
     // downstream `resolveModel` still honors plan gating).
     if(params.conversationContext)await assertTelegramConversationCurrent(params.conversationContext)
-    const projected = textOnlyHistory ? await captureProjectedGroupText(storedTelegramHistory, userMessageRow.sequenceNum,
-      request => turnOwner.prepareHistory(request)) : undefined
-    if (projected) retainInitialReadEvidence(executionContext, 'telegram:projected-room-text', projected.assertCurrent)
+    const projected = projectRoomHistory ? await captureProjectedGroupText(storedTelegramHistory, userMessageRow,
+      request => turnOwner.prepareHistory(request), replyToMessageId == null ? undefined : String(replyToMessageId)) : undefined
+    if (projected) retainInitialReadEvidence(executionContext, 'channel:projected-room-text', projected.assertCurrent)
     const legacyHistory = historyAuthority ? undefined : projected?.messages.filter(row => row.sequenceNum < userMessageRow.sequenceNum)
       ?? (privateRecording ? [] : await filterHistoryForAudience(
         (await getSessionMessages(session.id, { excludeHeld: true })).filter(row => row.sequenceNum < userMessageRow.sequenceNum),
@@ -2760,8 +2799,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       session,
       raw: replyRaw,
       ...(room ? { readableHistory: legacyHistory } : {}),
-    })) ?? (params.realtimeThreadTarget?.contextText
-      ? { text: params.realtimeThreadTarget.contextText, fromAssistant: true }
+    })) ?? (realtimeThreadTarget?.contextText
+      ? { text: realtimeThreadTarget.contextText, fromAssistant: true }
       : null) : undefined
     if(params.conversationContext)await assertTelegramConversationCurrent(params.conversationContext)
     const routing = await routeAttendedTurn({
@@ -2833,7 +2872,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       scopeAccumulator,
       dbMessages.filter((message) => countsAsGroupAudienceEvidence(message, isGroupChat)),
     )
-    const workflowProposalReceipt = latestWorkflowProposalReceipt(dbMessages)
+    const workflowProposalReceipt = workflowTurn ? undefined : latestWorkflowProposalReceipt(dbMessages)
 
     // ── Proactive compaction (messaging: 0.5× threshold + multi-topic profile) ──
     // runProactiveCompaction owns stamping + tool-result pairing + summary
@@ -3482,8 +3521,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     let historySource: TelegramHistorySource
     if (privateRecording) {
       historySource = { kind: 'unavailable' }
-    } else if (historyAuthority) {
-      historySource = { kind: 'native', authority: historyAuthority, speakerLabels,
+    } else if (nativeTranscriptAuthority && !textOnlyHistory) {
+      historySource = { kind: 'native', authority: nativeTranscriptAuthority, speakerLabels,
         groupCredential: telegramKnowledgeGroup(executionContext) }
     } else {
       historySource = { ...storedTelegramHistory, speakerLabels }
@@ -3508,7 +3547,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         onReadTiming: ms => timing.add('context_recent_text', ms),
       }
     }
-    const requiresFullContext = questionAnswer !== undefined || params.realtimeThreadTarget || params.providerVisibleContext
+    const requiresFullContext = questionAnswer !== undefined || realtimeThreadTarget || params.providerVisibleContext
       || (!telegramHistory && replyToMessageId != null)
     const conversationReference = requiresFullContext ? 'context'
       : telegramHistory?.window.quoteId !== undefined ? 'message' : undefined
@@ -3930,7 +3969,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           // unattended surface for the notice to spam.
           // A terminal question is deliverable even though its tool-bearing
           // assistant turn is intentionally excluded by text assembly.
-          if (!outboundText && !terminalQuestion && documents.length === 0) {
+          const workflowPreview = !terminalQuestion && !documents.length ? workflowTurn?.preview() : undefined
+          if (!workflowPreview && !outboundText && !terminalQuestion && documents.length === 0) {
             const emptyReason = selectedOutput.kind === 'empty'
               ? selectedOutput.reason
               : 'text_withheld'
@@ -3949,8 +3989,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
             await deliverIncompleteTurn('empty')
           } else {
             await sendResponseAndStampChannelId(
-              outboundText,
-              documents.length > 0 ? documents : undefined,
+              workflowPreview ?? outboundText,
+              documents.length > 0 ? documents : undefined, true, Boolean(workflowPreview),
             )
           }
           terminalQuestion = undefined

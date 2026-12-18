@@ -85,6 +85,7 @@ export function oneStepReminderDefinition(params: {
    * "Channel delivery".
    */
   deliver?: ReminderDeliverTarget
+  viewId?: string | null
   /** Optional research-depth override for the reminder's agentic turn. */
   depth?: ResearchDepthConfig
   /** Model tier for the run. Defaults to Pro (`REMINDER_DEFAULT_MODEL_ALIAS`). */
@@ -105,7 +106,7 @@ export function oneStepReminderDefinition(params: {
         type: 'assistant_call',
         target: { assistantId: params.assistantId },
         prompt: frameSchedulerPrompt(params.instructions),
-        ...(params.deliver ? { deliver: params.deliver } : {}),
+        ...(params.deliver ? { deliver: params.deliver } : params.viewId ? { page: { id: params.viewId } } : {}),
         session: 'persistent',
         nextStepId: null,
         modelAlias: params.modelAlias ?? REMINDER_DEFAULT_MODEL_ALIAS,
@@ -138,6 +139,7 @@ export async function buildOneStepReminderWorkflow(
     instructions: string
     /** Delivery target; omit for a doc-maintaining job (page is the surface). */
     deliver?: ReminderDeliverTarget
+    viewId?: string | null
     name?: string
     /** Optional research-depth override threaded onto the assistant_call step. */
     depth?: ResearchDepthConfig
@@ -157,6 +159,7 @@ export async function buildOneStepReminderWorkflow(
     /** Internal canonical Goal source, never human/configuration flags. */
     captureGoalSource?: (material: Parameters<WorkflowStore['create']>[0]) => Promise<object>
   },
+  onSchedulePublished?: NonNullable<Parameters<WorkflowStore['create']>[1]>['onSchedulePublished'],
 ): Promise<string> {
   const material: Parameters<WorkflowStore['create']>[0] = {
     userId: params.userId,
@@ -167,6 +170,7 @@ export async function buildOneStepReminderWorkflow(
       assistantId: params.assistantId,
       instructions: params.instructions,
       deliver: params.deliver,
+      viewId: params.viewId,
       depth: params.depth,
       modelAlias: params.modelAlias,
       tools: params.tools,
@@ -177,6 +181,6 @@ export async function buildOneStepReminderWorkflow(
     authoringAuthority: params.authoringAuthority,
   }
   const sourceGoal = await params.captureGoalSource?.(material)
-  const workflow = sourceGoal ? await store.create(material, { sourceGoal }) : await store.create(material)
+  const workflow = await store.create(material, { sourceGoal, onSchedulePublished, scheduleViewId: params.viewId })
   return workflow.id
 }

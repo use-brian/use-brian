@@ -137,6 +137,8 @@ describe('[COMP:api/execution-context] trusted execution resolution', () => {
           departments: { [department]: 'internal' }, projects: { [project]: 'member' } } } }
     const deps = { resolveScope: async () => scoped, createSessionLease: vi.fn(() => authority) }
     for (const patch of [ { sessionAuthority: undefined }, { sessionAuthority: { ...room, contextGroupId: 'other' } },
+      { sessionAuthority: { ...room, mode: undefined } }, { sessionAuthority: { ...room, visibility: 'personal' as const } },
+      { sessionAuthority: { ...room, anchorRef: 'other' } },
       { sessionAuthority: { ...room, contextCompartments: labels.slice(1) } }, { sessionAuthority: { ...room, anchorKind: 'doc_thread' as const } },
       { pinnedWriteDefaults: { compartments: [], projectIds: [] } }, { surface: { systemRead: true as const } },
       { destination: { clearance: 'internal' as const, compartments: labels.slice(1), projectIds: [project] } } ]) {

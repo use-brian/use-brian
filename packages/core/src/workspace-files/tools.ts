@@ -1,7 +1,7 @@
-import type { FileTransferService } from './api.js'
+import { FILE_DOWNLOAD_FORMATS, type FileDownloadFormat, type FileDownloadTicket, type FileTransferService } from './api.js'
 import { z } from 'zod'
 import { createHash } from 'node:crypto'
-import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
+import { buildTool, type Tool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { tolerantInt } from '@use-brian/agent-runtime/tools/schema-tolerance.js'
 import {
   applyExplicitCloses,
@@ -25,7 +25,7 @@ import {
 import type { CachedFile } from '../files/types.js'
 import { promoteCachedFile } from './promote.js'
 import type { AccessContext } from '@use-brian/agent-runtime/security/access-context.js'
-import { scopeEvidenceFromRows } from '@use-brian/agent-runtime/security/context-scope.js'
+import { scopeEvidenceFromRows, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import { createSendFileTool } from './send-file.js'
 import { createRenderPdfTool, type RenderPdfDocPageReader } from './render-pdf.js'
 import type { PdfRenderer } from '../doc/convert/to-pdf.js'
@@ -74,6 +74,46 @@ export type FileToolEvent =
   | { type: 'file_searched'; resultCount: number; query?: string }
 
 export const MAX_FILE_READ_BYTES = 10 * 1024 * 1024
+
+export type RecordingDownloadTicket = FileDownloadTicket
+
+const downloadFormat = z.enum(FILE_DOWNLOAD_FORMATS).default('original')
+  .describe('Original bytes, or audio for the full primary audio track of a video.')
+
+/** Recording authority and storage live in the host. Apply Files capability
+ * and transfer policy before asking it to prepare a signed attachment. */
+export function createRecordingFileDownloadTool(
+  download: (recordingId: string, context: ToolContext, format: FileDownloadFormat) => Promise<{ ticket: RecordingDownloadTicket; evidence: ScopeEvidence } | null>,
+  resolvePolicy?: ResolveFileToolPolicy,
+): Tool {
+  const policies = ['getRecordingDownload', 'getFileDownload'] as const
+  return buildTool({
+    name: 'getRecordingDownload',
+    description: 'Get a short-lived attachment URL for the original recording or its full audio track. Media can be available before transcription finishes. Resolve the recordingId with listRecordings and fetch the URL in client code before it expires. For transcript passages use searchRecording.',
+    requiresCapability: 'files',
+    isReadOnly: true,
+    isConcurrencySafe: true,
+    resolveConfirmation: resolvePolicy && (async context =>
+      (await Promise.all(policies.map(name => resolvePolicy(name, context)))).includes('ask')),
+    inputSchema: z.object({ recordingId: z.string().uuid(), format: downloadFormat }).strict(),
+    async execute({ recordingId, format = 'original' }, context) {
+      const gate = workspaceGate(context.workspaceId)
+      if (gate) return gate
+      for (const name of policies) {
+        const blocked = await policyBlockGate(resolvePolicy, name, context)
+        if (blocked) return blocked
+      }
+      try {
+        const result = await download(recordingId, context, format)
+        return result
+          ? { data: result.ticket, scopeEvidence: result.evidence }
+          : { data: 'The recording download is unavailable for this capture.', isError: true }
+      } catch {
+        return { data: 'Could not prepare the recording download. Try again with current access.', isError: true }
+      }
+    },
+  })
+}
 
 export type FileToolEventContext = {
   userId: string
@@ -841,15 +881,27 @@ export function createFileTools(
     }
   })
   const getFileDownload = buildTool({
-    name:'getFileDownload',requiresCapability:'files',isReadOnly:true,resolveConfirmation:confirm('getFileDownload'),
-    description:'Get a 60-second signed URL for exact bytes of the current file revision, including large files. Fetch in client code. The URL is a temporary bearer capability; use fileRead for text or searchFileContent for passages.',inputSchema:z.object({file:idOrPathShape}).strict(),
-    async execute(input,context) {
-      const gate=workspaceGate(context.workspaceId);if(gate)return gate
-      const blocked=await blockedGate('getFileDownload',context);if(blocked)return blocked
-      if (!api.download) return {data:'File downloads are unavailable.',isError:true}
-      const result=await api.download(ctxFor(context),input.file)
-      if (!result.ok) return {data:errorMessage(result.error),isError:true}
-      return {data:{file:fullFile(result.value.file),url:result.value.url,expiresAt:result.value.expiresAt},scopeEvidence:scopeEvidenceFromRows([result.value.file])}
+    name: 'getFileDownload', requiresCapability: 'files', isReadOnly: true, resolveConfirmation: confirm('getFileDownload'),
+    description: 'Get a short-lived attachment URL for the exact current file bytes or the full audio track of a video. Fetch in client code before it expires. For text use fileRead or searchFileContent.',
+    inputSchema: z.object({ file: idOrPathShape, format: downloadFormat }).strict(),
+    async execute({ file: idOrPath, format = 'original' }, context) {
+      const gate = workspaceGate(context.workspaceId)
+      if (gate) return gate
+      const blocked = await blockedGate('getFileDownload', context)
+      if (blocked) return blocked
+      if (!api.download) return { data: 'File downloads are unavailable.', isError: true }
+      try {
+        const ctx = ctxFor(context)
+        const result = format === 'original' ? await api.download(ctx, idOrPath) : await api.download(ctx, idOrPath, format)
+        if (!result.ok) return {
+          data: result.error.kind === 'audio_export_unsupported' ? 'Audio downloads require an audio or video file.' : errorMessage(result.error),
+          isError: true,
+        }
+        const { file, url, expiresAt, fileName } = result.value
+        return { data: { file: fullFile(file), url, expiresAt, fileName: fileName ?? file.name }, scopeEvidence: scopeEvidenceFromRows([file]) }
+      } catch {
+        return { data: 'Could not prepare the file download. Try again with current access.', isError: true }
+      }
     }
   })
   return { startFileUpload, getFileUploadParts, completeFileUpload, abortFileUpload, getFileDownload, fileWrite, fileAppend, fileRead, fileReadBytes, fileSearch, fileSetMeta, fileDelete, saveFileToBrain, saveFileBytes, sendFile, renderPdf }

@@ -21,6 +21,7 @@ import {
   resetSurfaceCache,
 } from "@/lib/surface-cache";
 import { recordingsCacheKey } from "@/lib/surface-prefetch";
+import { WorkspaceContextProvider } from "@/lib/workspace-context";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -29,6 +30,10 @@ vi.mock("@/contexts/workspace-context", () => ({
 }));
 vi.mock("@/lib/user", () => ({
   getUserInfo: () => ({ id: "u1", name: "n", email: "e" }),
+}));
+vi.mock("@/lib/api/workspaces", async (importOriginal) => ({
+  ...await importOriginal<typeof import("@/lib/api/workspaces")>(),
+  updateWorkspacePickerPreferences: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("next/link", () => ({
   default: ({ children, href }: { children: React.ReactNode; href: string }) => (
@@ -74,7 +79,9 @@ async function mount(locale: "en" | "ja" | "zh" | "zh-CN" = "en", dictionary = d
   await act(async () => {
     root!.render(
       <I18nProvider locale={locale} dict={dictionary}>
-        <RecordingsPanel />
+        <WorkspaceContextProvider value={{ workspaceId: "w1", name: "Fixture", role: "member", clearance: "internal", me: { id: "u1" } }}>
+          <RecordingsPanel />
+        </WorkspaceContextProvider>
       </I18nProvider>,
     );
     await settle();
@@ -102,6 +109,28 @@ afterEach(() => {
 });
 
 describe("[COMP:app-web/recordings-board] recordings board paints from the surface cache", () => {
+  it("offers downloads for stored media while keeping reserved rows out of the download flow", async () => {
+    api.listRecordings.mockResolvedValue([
+      { ...rec("stored", "Stored meeting"), status: "processing", hasDownloadableMedia: true },
+      { ...rec("video", "Stored video"), mime: "video/webm", hasDownloadableMedia: true },
+      { ...rec("reserved", "Reserved meeting"), status: "awaiting_upload", hasDownloadableMedia: false },
+    ]);
+    await mount();
+    const rows = Array.from(host!.querySelectorAll("li"));
+    const stored = rows.find((row) => row.textContent?.includes("Stored meeting"));
+    const video = rows.find((row) => row.textContent?.includes("Stored video"));
+    const reserved = rows.find((row) => row.textContent?.includes("Reserved meeting"));
+    expect(stored).toBeDefined();
+    expect(video).toBeDefined();
+    expect(reserved).toBeDefined();
+    const button = stored!.querySelector<HTMLButtonElement>('button[aria-label="Download recording"]');
+    expect(button?.disabled).toBe(false);
+    expect(button?.hasAttribute("aria-haspopup")).toBe(false);
+    const videoButton = video!.querySelector<HTMLButtonElement>('button[aria-label="Download recording"]');
+    expect(videoButton?.getAttribute("aria-haspopup")).toBe("menu");
+    expect(reserved!.querySelector('button[aria-label="Download recording"]')).toBeNull();
+  });
+
   it("first paint renders the warmed rows while the fetch is still pending", async () => {
     const key = recordingsCacheKey("w1", "all", "");
     await loadSurfaceCache(key, async () => [rec("r1", "Weekly sync")]);

@@ -32,7 +32,7 @@ import { pinPolicyEpoch, policyEpochFromCurrentSnapshot } from './policy-epoch.j
 import { readSessionAuthorityFacts } from './session-authority-facts.js'
 import { conversationReadersActive } from '../db/conversation-visibility.js'
 import { minSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
-import { usesStoredPrivateChat } from '../session-kind.js'
+import { usesStoredPrivateChat, usesStoredProjectRoom } from '../session-kind.js'
 import { hasDepartmentProjectRoomLabels } from './project-department.js'
 import { roomAudienceCeiling } from '../routes/_room-binding.js'
 import { findAssistantById } from '../db/users.js'
@@ -229,9 +229,8 @@ function isNativeProjectRoom(input: ResolveExecutionContextInput, projectId: str
   const room = input.sessionAuthority
   return input.identity.kind === 'attended' && input.identity.principal.kind === 'workspace_member'
     && input.identity.principal.authenticationKind === 'native_session' && input.identity.principal.userId === input.userId
-    && input.lifecycle.channelType === 'web' && room?.channelType === 'web' && room.id === input.lifecycle.sessionId
-    && room.channelId === input.lifecycle.channelId && room.appOrigin === 'chat' && room.visibility === 'workspace'
-    && room.anchorKind === 'none' && room.anchorRef == null && room.mode === null && !input.ignoreSessionBinding
+    && input.lifecycle.channelType === 'web' && !!room && usesStoredProjectRoom(room)
+    && room.id === input.lifecycle.sessionId && room.channelId === input.lifecycle.channelId && !input.ignoreSessionBinding
     && room.contextGroupId === departmentId && room.contextProjectId === projectId
     && hasDepartmentProjectRoomLabels(room.contextCompartments, departmentId, projectId)
 }

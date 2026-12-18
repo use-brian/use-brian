@@ -22,6 +22,19 @@ describe('[COMP:api/migration-order] Migration file ordering', () => {
     expect(ordered[1]).toEqual({ dir: '/overlay', file: '000_overlay_v1.sql' })
   })
 
+  it('seeds Home after workflow scope and before the released Project cutover', () => {
+    const files = [
+      '8400_native_department_workflow_scope.sql',
+      '8400_z_seed_home_departments.sql',
+      '8401_all_workspace_department_project_cutover.sql',
+      '8402_finish_interim_workspace_projects.sql',
+      '8403_native_publication_proof_projection.sql',
+      '8404_recorded_workflow_proposals.sql',
+      '8405_workspace_home_department_policy.sql',
+    ]
+    expect(orderMigrationFiles([{ dir: '/open', files: [...files].reverse() }]).map(row => row.file)).toEqual(files)
+  })
+
   it('interleaves numbered files from multiple dirs into one sequence', () => {
     const ordered = orderMigrationFiles([
       { dir: '/open', files: ['281_recording_surcharges.sql', '285_goals.sql', '001_doc_brain_sync.sql'] },

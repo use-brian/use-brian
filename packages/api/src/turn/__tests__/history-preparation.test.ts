@@ -18,7 +18,7 @@ vi.mock('../lease.js', async importOriginal => ({ ...await importOriginal<typeof
 }))
 import { openAssistantTurn, type AssistantTurn } from '../kernel.js'
 import { abortLocalTurn } from '../lease.js'
-import { configureTurnHistoryReaders, readRecentTurnHistory, type TurnHistoryReaders } from '../history.js'
+import { configureTurnHistoryReaders, readRecentChannelText, readRecentTurnHistory, type TurnHistoryReaders } from '../history.js'
 import { configureHarnessTurnContext } from '../../project-harness/turn-context.js'
 import { currentTurnFrame, setTurnSqlRecording } from '../../db/turn-sql-accounting.js'
 import type { SessionMessage } from '../../db/sessions.js'
@@ -112,6 +112,21 @@ describe('[COMP:api/turn-kernel] owner prepareHistory', () => {
     expect(r.stored).toHaveBeenCalledTimes(2)
     expect((await readRecentTurnHistory(identity.session, 3, { native: null })).map(item => item.sequenceNum)).toEqual([1,2])
     expect(r.stored).toHaveBeenLastCalledWith(identity.session, { fromSequence: 1, throughSequence: 2 })
+  })
+
+  it('gives stored group dialogue and paging only the caption before the first file marker', async () => {
+    readers({ stored: vi.fn(async () => [
+      { ...row('image'), channelMessageId: 'image', content: [
+        { type: 'image', data: 'Fictional stored image' },
+        { type: 'text', text: 'Trail map <attached_file>file with </attached_file> internal tail</attached_file>' },
+      ] },
+      { ...row('older'), channelMessageId: 'older', content: 'Older caption <attached_file unfinished' },
+      { ...row('tool'), channelMessageId: 'tool', content: [{ type: 'tool_result' }, { type: 'text', text: 'Tool output' }] },
+    ]) })
+    const source = { kind: 'stored' as const, sessionId: identity.session, isGroupChat: true,
+      assertCurrent: async () => {}, project: async (rows: SessionMessage[]) => rows, sources: () => [] }
+    const result = await readRecentChannelText(source, { beforeSequence: 3 }, new AbortController().signal, true)
+    expect(result).toMatchObject({ available: true, messages: [{ text: 'Trail map' }, { text: 'Older caption' }] })
   })
 
   it('reads the stored transcript with the adapter projection, held rows excluded by the reader', async () => {
