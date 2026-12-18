@@ -1,4 +1,5 @@
 import { sessionKindSql } from '../session-kind.js'
+import { retirementSetup } from './department-oauth-consent-execution.js'
 
 /** [COMP:api/migration-execution-sql] Pending cutovers only. A user's own
  * personal chat can be provenance without imposing a private Task partition.
@@ -63,7 +64,8 @@ $task_cutover$;
 
 export function departmentTaskFocusExecutionSql(sql: string): string {
   const lock = 'LOCK TABLE public.workspaces IN SHARE ROW EXCLUSIVE MODE;'
-  return sql.replace(lock, () => lock + setup)
+  return sql.replace(lock, () => lock + setup + retirementSetup)
+    .replace('PERFORM public.finish_owned_workspace_department_project_cutover(', 'PERFORM pg_temp.cutover_finish(')
     .replace('PERFORM public.detach_owned_workspace_task_focus(', 'PERFORM pg_temp.cutover_task_focus(')
-    .replace('COMMIT;', 'DROP FUNCTION pg_temp.cutover_task_focus(uuid,uuid);\nCOMMIT;')
+    .replace('COMMIT;', 'DROP FUNCTION pg_temp.cutover_finish(uuid,uuid);\nDROP FUNCTION pg_temp.cutover_task_focus(uuid,uuid);\nCOMMIT;')
 }

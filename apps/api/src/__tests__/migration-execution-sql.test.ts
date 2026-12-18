@@ -257,6 +257,8 @@ test('[COMP:api/migration-execution-sql] pending cutovers authenticate 8395 and 
   const db = new PGlite()
   try {
     const original = await readFile(new URL('8395_detach_owned_workspace_task_focus.sql', migrations), 'utf8')
+    const finish = await readFile(new URL('8396_finish_owned_workspace_department_project_cutover.sql', migrations), 'utf8')
+    const retirement = finish.match(/CREATE FUNCTION public\.finish_owned_workspace_department_project_cutover[\s\S]*?\$finish\$;/)![0]
     const definition = original.match(/CREATE FUNCTION public\.detach_owned_workspace_task_focus[\s\S]*?\$cleanup\$;/)![0]
     await db.exec(`CREATE ROLE migration_owner NOSUPERUSER NOBYPASSRLS;
       GRANT USAGE,CREATE ON SCHEMA public TO migration_owner; SET ROLE migration_owner;
@@ -264,13 +266,13 @@ test('[COMP:api/migration-execution-sql] pending cutovers authenticate 8395 and 
       CREATE TABLE workspaces(id uuid, owner_user_id uuid);
       CREATE TABLE owned_workspace_department_project_cutovers(workspace_id uuid);
       CREATE TABLE workspace_projects(department_id uuid,department_seed_source_project_id uuid,department_browse_enabled boolean);
-      ${definition}`)
+      ${definition}\n${retirement}`)
     for (const file of ['8401_all_workspace_department_project_cutover.sql','8402_finish_interim_workspace_projects.sql']) {
       const sql = toMigrationExecutionSql(await readFile(new URL(file, migrations), 'utf8'), file)
       await db.exec(sql)
-      assert.deepEqual((await db.query(`SELECT to_regprocedure('pg_temp.cutover_task_focus(uuid,uuid)') AS helper,
+      assert.deepEqual((await db.query(`SELECT to_regprocedure('pg_temp.cutover_finish(uuid,uuid)') AS finish, to_regprocedure('pg_temp.cutover_task_focus(uuid,uuid)') AS helper,
         prosrc AS body FROM pg_proc WHERE oid='public.detach_owned_workspace_task_focus(uuid,uuid)'::regprocedure`)).rows,
-        [{ helper: null, body: definition.split('$cleanup$')[1] }])
+        [{ helper: null, finish: null, body: definition.split('$cleanup$')[1] }])
       await db.exec(`BEGIN; ${definition.replace('CREATE FUNCTION', 'CREATE OR REPLACE FUNCTION').replace('retained := 0;', 'retained := 1;')}`)
       await assert.rejects(db.exec(atomicMigrationSql(sql,file)), /unexpected_task_focus_cleanup_body/)
       await db.exec('ROLLBACK')

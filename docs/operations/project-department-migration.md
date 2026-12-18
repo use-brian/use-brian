@@ -20,6 +20,8 @@ Retirement checks foreign keys as well as scope fields that do not have foreign 
 
 For a Task created by the starter of an enrolled personal Web chat, the runner can remove a single focus-only Project association when the Task and source have no other scope requirements. A direct child must have the same source and a verified parent move in the same transaction. The migration preserves chat privacy, Task visibility fields, parent links and source IDs. A retained chat or Task still blocks the release. Investigate on a restored copy without clearing provenance or modifying cleanup receipts.
 
+An unbound Brain OAuth consent can retain its original list of eligible Project IDs when every entry is a retiring active focus-only Project in that workspace. The list stays unchanged. Retired IDs cannot be reused and the consent grants no access to replacements. A selected Project, hard label, nested grant or other credential reference still blocks retirement.
+
 ## Check legacy data before upgrade (schema 8385)
 
 Run the [read-only SQL preflight](../../scripts/operations/project-cutover-preflight.sql) from the repository root against a recent restored copy, using a role with complete read visibility:

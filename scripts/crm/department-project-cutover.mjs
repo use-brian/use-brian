@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { randomUUID as id } from 'node:crypto'
 import pg from 'pg'
 import { register } from 'tsx/esm/api'
+import { seedConsent } from './department-project-consent.mjs'
 import { seedPrivateHistory, filePrivateMessage, verifyPrivateHistory } from './department-project-private-history.mjs'
 import { verifyQuarantineGovernance } from './department-project-quarantine-governance.mjs'
 import { createLocalFixture } from './local-fixture.mjs'
@@ -25,7 +26,7 @@ async function connected(url, run) {
 
 // [COMP:api/migration-execution-sql] Exercise child-before-root physical order.
 const rootTask='ffffffff-ffff-4000-8000-000000000001', childTask=id(), otherAssistant=id()
-let privateHistory, unrelatedHistory, taskHistory, beforeReaders
+let privateHistory, unrelatedHistory, taskHistory, beforeReaders, verifyConsent
 const homeFile = '8400_z_seed_home_departments.sql'
 const preflightBoundary = '8386_project_department_migration_preview.sql'
 const fixture = await createLocalFixture({ pgBin, beforeApplyFile:['8203_private_legacy_history.sql', preflightBoundary, homeFile, cutoverFile],
@@ -47,7 +48,7 @@ const fixture = await createLocalFixture({ pgBin, beforeApplyFile:['8203_private
     await db.query("INSERT INTO assistants(id,name,workspace_id,kind,clearance,team_scope_mode) VALUES($1,'Cutover test assistant',$2,'standard','internal','all')", [assistant, w])
     await db.query("INSERT INTO workspaces(id,name,owner_user_id,department_read_v2,project_shared_spaces) VALUES($1,'Other workspace',$2,true,false)", [other, outsiderOwner])
     await db.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'owner','confidential'),($1,$3,'member','confidential')", [other,outsiderOwner,owner])
-    await db.query("INSERT INTO assistants(id,name,workspace_id,kind,clearance,team_scope_mode) VALUES($1,'Other assistant',$2,'standard','internal','all')", [otherAssistant,other])
+    await db.query("INSERT INTO assistants(id,name,workspace_id,kind,clearance,team_scope_mode) VALUES($1,'Other assistant',$2,'primary','internal','all')", [otherAssistant,other])
     taskHistory = await seedPrivateHistory(db,{owner,seller:outsiderOwner,assistant:otherAssistant})
     privateHistory = await seedPrivateHistory(db,{owner,seller,assistant})
     unrelatedHistory = await seedPrivateHistory(db,{owner,seller,assistant})
@@ -125,6 +126,9 @@ async function checkRollback(db,appUrl) {
     await assert.rejects(db.query(sql),blocked)
     await db.query('ROLLBACK')
     assert.equal((await db.query('SELECT 1 FROM owned_workspace_task_focus_moves')).rowCount,0)
+    const {atomicMigrationSql} = await tsImport('../../packages/api/src/migrations/transaction-sql.ts',import.meta.url)
+    verifyConsent = await seedConsent(db,{workspace:other,actor:outsiderOwner,assistant:otherAssistant,project:otherProject,
+      cutover:atomicMigrationSql(toMigrationExecutionSql(sql,cutoverFile),cutoverFile)})
 }
 async function seedAogb(db) {
     // Seed only the predecessor state. Home and its authority must come from the migration.
@@ -198,6 +202,7 @@ try {
         [{title:'Chat task',source_session_id:taskHistory.chat,parent_id:parent,project_ids:[],compartments:[],prior:[otherProject],widening:false}])
     }
   })
+  await connected(fixture.adminUrl,verifyConsent)
   assert.deepEqual(await checkTaskReaders(fixture.appUrl),beforeReaders)
   await connected(fixture.appUrl, db => verifyPrivateHistory(db, privateHistory))
   const [salesProject, financeProject] = [sales,finance].map(d => projects.find(p => p.department_id === d).id)
