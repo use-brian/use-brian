@@ -23,11 +23,13 @@ async function connected(url, run) {
   try { return await run(db) } finally { await db.end() }
 }
 
-let privateHistory, unrelatedHistory
+// [COMP:api/migration-execution-sql] Exercise child-before-root physical order.
+const rootTask='ffffffff-ffff-4000-8000-000000000001', childTask=id(), otherAssistant=id()
+let privateHistory, unrelatedHistory, taskHistory, beforeReaders
 const homeFile = '8400_z_seed_home_departments.sql'
 const preflightBoundary = '8386_project_department_migration_preview.sql'
 const fixture = await createLocalFixture({ pgBin, beforeApplyFile:['8203_private_legacy_history.sql', preflightBoundary, homeFile, cutoverFile],
-  beforeApply: ({adminUrl,file}) => connected(adminUrl, async db => {
+  beforeApply: ({adminUrl,appUrl,file}) => connected(adminUrl, async db => {
     if (file === preflightBoundary) {
       const sql = await readFile(new URL('../operations/project-cutover-preflight.sql', import.meta.url), 'utf8')
       const results = await db.query(sql)
@@ -36,20 +38,22 @@ const fixture = await createLocalFixture({ pgBin, beforeApplyFile:['8203_private
       return
     }
     if (file === homeFile) return seedLegacyProjects(db)
-    if (file === cutoverFile) return checkRollback(db)
+    if (file === cutoverFile) return checkRollback(db,appUrl)
     for (const user of [owner, seller, accountant, bystander, outsiderOwner]) {
       await db.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)', [user])
     }
     await db.query("INSERT INTO workspaces(id,name,owner_user_id,department_read_v2,project_shared_spaces) VALUES($1,'Cutover test',$2,false,false)", [w, owner])
     await db.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'owner','confidential'),($1,$3,'member','confidential'),($1,$4,'member','confidential'),($1,$5,'member','confidential'),($1,$6,'admin','confidential')", [w, owner, seller, accountant, bystander, outsiderOwner])
     await db.query("INSERT INTO assistants(id,name,workspace_id,kind,clearance,team_scope_mode) VALUES($1,'Cutover test assistant',$2,'standard','internal','all')", [assistant, w])
+    await db.query("INSERT INTO workspaces(id,name,owner_user_id,department_read_v2,project_shared_spaces) VALUES($1,'Other workspace',$2,true,false)", [other, outsiderOwner])
+    await db.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'owner','confidential'),($1,$3,'member','confidential')", [other,outsiderOwner,owner])
+    await db.query("INSERT INTO assistants(id,name,workspace_id,kind,clearance,team_scope_mode) VALUES($1,'Other assistant',$2,'standard','internal','all')", [otherAssistant,other])
+    taskHistory = await seedPrivateHistory(db,{owner,seller:outsiderOwner,assistant:otherAssistant})
     privateHistory = await seedPrivateHistory(db,{owner,seller,assistant})
     unrelatedHistory = await seedPrivateHistory(db,{owner,seller,assistant})
   }) })
 async function seedLegacyProjects(db) {
     await seedAogb(db)
-    await db.query("INSERT INTO workspaces(id,name,owner_user_id,department_read_v2,project_shared_spaces) VALUES($1,'Other workspace',$2,true,false)", [other, outsiderOwner])
-    await db.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'owner','confidential')", [other,outsiderOwner])
     await db.query("INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key) VALUES($1,$2,'Other Sales',$3,'team','sales',$4)", [otherTeam,other,outsiderOwner,`team:${otherTeam}`])
     await db.query("INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by) VALUES($1,$2,'Atlas','atlas',$3)", [otherProject,other,outsiderOwner])
     for (const [department, name] of [[sales,'Sales'], [finance,'Finance']]) {
@@ -72,7 +76,21 @@ async function seedLegacyProjects(db) {
     await db.query("SELECT set_config('app.current_user_id',$1,false)", [owner])
     await db.query("INSERT INTO tasks(id,workspace_id,title,sensitivity,project_ids,compartments,home_kind,home_id) VALUES($1,$2,'Existing task','internal',$3,$4,'project',$5)", [task,w,[old],[oldLabel,salesLabel],old])
 }
-async function checkRollback(db) {
+async function checkTaskReaders(appUrl) {
+  return connected(appUrl, async db => {
+    await verifyPrivateHistory(db,taskHistory)
+    const readers = []
+    for (const actor of [outsiderOwner,owner,seller]) {
+      await db.query("SELECT set_config('app.current_user_id',$1,false)", [actor])
+      readers.push((await db.query('SELECT id,parent_id FROM tasks WHERE workspace_id=$1 AND id=ANY($2) ORDER BY id',
+        [other,[rootTask,childTask]])).rows)
+    }
+    assert.deepEqual(readers[0],[{id:childTask,parent_id:rootTask},{id:rootTask,parent_id:null}])
+    assert.deepEqual(readers[2],[])
+    return readers
+  })
+}
+async function checkRollback(db,appUrl) {
     await db.query('CREATE TABLE public.cutover_dependency_test(project_id uuid REFERENCES workspace_projects(id) ON DELETE CASCADE)')
     await db.query('ALTER TABLE public.cutover_dependency_test ENABLE ROW LEVEL SECURITY')
     await db.query('ALTER TABLE public.cutover_dependency_test FORCE ROW LEVEL SECURITY')
@@ -91,6 +109,22 @@ async function checkRollback(db) {
     assert.deepEqual((await db.query('SELECT project_ids FROM tasks WHERE id=$1',[task])).rows[0].project_ids,[old])
     assert.equal((await db.query("SELECT relforcerowsecurity FROM pg_class WHERE oid='public.cutover_dependency_test'::regclass")).rows[0].relforcerowsecurity,true)
     await db.query('DROP TABLE public.cutover_dependency_test')
+    await db.query("SELECT set_config('app.current_user_id',$1,false)",[outsiderOwner])
+    await db.query("SELECT classify_conversation_envelope($1,true)",[taskHistory.chat])
+    for (const [key,parent] of [[rootTask,null],[childTask,rootTask]]) {
+      await db.query(`INSERT INTO tasks(id,workspace_id,title,sensitivity,project_ids,compartments,source,source_session_id,created_by_user_id,parent_id)
+        VALUES($1,$2,'Chat task','internal',$3,'{}','user',$4,$5,$6)`,[key,other,[otherProject],taskHistory.chat,outsiderOwner,parent])
+    }
+    const blocked = /department_project_cutover_has_retained_web_chats_or_tasks/
+    const {tsImport} = await import('tsx/esm/api')
+    const {toMigrationExecutionSql} = await tsImport('../../packages/api/src/migrations/execution-sql.ts',import.meta.url)
+    await assert.rejects(db.query(toMigrationExecutionSql(sql,cutoverFile)),blocked)
+    await db.query('ROLLBACK')
+    assert.equal((await db.query('SELECT enroll_conversation_legacy_history($1) AS ok',[taskHistory.chat])).rows[0].ok,true)
+    beforeReaders = await checkTaskReaders(appUrl)
+    await assert.rejects(db.query(sql),blocked)
+    await db.query('ROLLBACK')
+    assert.equal((await db.query('SELECT 1 FROM owned_workspace_task_focus_moves')).rowCount,0)
 }
 async function seedAogb(db) {
     // Seed only the predecessor state. Home and its authority must come from the migration.
@@ -154,6 +188,17 @@ try {
     assert.ok(rows.every(p => p.id !== old && p.status === 'active' && p.name === 'Atlas'))
     return rows
   })
+  await connected(fixture.adminUrl, async db => {
+    for (const [key,parent] of [[rootTask,null],[childTask,rootTask]]) {
+      assert.deepEqual((await db.query(`SELECT t.title,t.source_session_id,t.parent_id,t.project_ids,t.compartments,
+          m.previous_scope->'projectIds' AS prior,a.widening
+        FROM tasks t JOIN owned_workspace_task_focus_moves m ON m.task_id=t.id AND m.workspace_id=t.workspace_id
+        JOIN context_scope_reclassification_events a ON a.row_id=t.id::text AND a.workspace_id=t.workspace_id
+        WHERE t.id=$1 AND t.workspace_id=$2`,[key,other])).rows,
+        [{title:'Chat task',source_session_id:taskHistory.chat,parent_id:parent,project_ids:[],compartments:[],prior:[otherProject],widening:false}])
+    }
+  })
+  assert.deepEqual(await checkTaskReaders(fixture.appUrl),beforeReaders)
   await connected(fixture.appUrl, db => verifyPrivateHistory(db, privateHistory))
   const [salesProject, financeProject] = [sales,finance].map(d => projects.find(p => p.department_id === d).id)
   const { listChatAssistants, resolveChatScope } = await import('../../packages/api/src/workspace-access/chat-assistants.ts')

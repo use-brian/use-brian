@@ -18,6 +18,8 @@ The cutover has an end-to-end fixture on PostgreSQL 18 with the full migration c
 
 Retirement checks foreign keys as well as scope fields that do not have foreign keys, including knowledge-source bindings, credential consent and saved workflow authority. Audit before-images are not live bindings. A hard legacy Project label alone is not a blocker. Unverifiable private history, independent source restrictions, surviving live references, unknown task scope, or a missing or colliding destination roll back the cutover.
 
+For a Task created by the starter of an enrolled personal Web chat, the runner can remove a single focus-only Project association when the Task and source have no other scope requirements. A direct child must have the same source and a verified parent move in the same transaction. The migration preserves chat privacy, Task visibility fields, parent links and source IDs. A retained chat or Task still blocks the release. Investigate on a restored copy without clearing provenance or modifying cleanup receipts.
+
 ## Check legacy data before upgrade (schema 8385)
 
 Run the [read-only SQL preflight](../../scripts/operations/project-cutover-preflight.sql) from the repository root against a recent restored copy, using a role with complete read visibility:
