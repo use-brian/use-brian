@@ -24,7 +24,7 @@ import { Fragment, useEffect, useState, type MouseEvent, type ReactNode } from "
 import { FileText } from "lucide-react";
 import { renderWidget } from "@use-brian/views-renderer";
 import type { A2UIWidget, ViewPayload } from "@use-brian/views-renderer";
-import { scanStamps, TABLE_MIN_COLUMN_WIDTH, tableColumnWidth } from "@use-brian/shared";
+import { scanStamps, TABLE_DEFAULT_COLUMN_WIDTH, tableColumnWidth } from "@use-brian/shared";
 import { drawingBlockSchema } from '@use-brian/shared/drawing';
 import { BlockDrawing } from './block-drawing';
 import type { PublicBlock, PublicComment } from "@/lib/api/public-share";
@@ -621,7 +621,7 @@ function BlockView({
         ? block.columnWidths.map(tableColumnWidth)
         : [];
       const sized = widths.some((width) => width !== null);
-      const columnWidths = sized ? widths.map((width) => width ?? TABLE_MIN_COLUMN_WIDTH) : [];
+      const columnWidths = sized ? widths.map((width) => width ?? TABLE_DEFAULT_COLUMN_WIDTH) : [];
       // Anchor threads cell by cell in reading order: a thread placed (or
       // already marked) in an earlier cell is not re-tried in later ones; what
       // no cell can place tints the whole table.

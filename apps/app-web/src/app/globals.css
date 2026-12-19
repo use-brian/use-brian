@@ -1337,7 +1337,7 @@
   }
   /* Phone (responsive contract M5, report B row 33): a 4th column ran past
      the right edge with nothing to scroll it, because the frame capped itself
-     at the column width and cells cannot shrink below 5rem. Below `md` the
+     at the column width and auto-sized cells have a 5rem minimum. Below `md` the
      block is a horizontal scroller around an uncapped frame - the grips and
      append rails scroll with it since they live INSIDE the frame - the same
      shape as the read-only renderer's `doc-public-table-wrap`. */
@@ -1368,6 +1368,11 @@
   .doc-collab-editor .ProseMirror .doc-table:has(colgroup) {
     max-width: none;
     overflow-wrap: anywhere;
+  }
+  /* Explicit column widths can be narrower than the automatic layout. */
+  .doc-collab-editor .ProseMirror .doc-table:has(> colgroup) :is(td, th),
+  .doc-public-body .doc-public-table:has(> colgroup) :is(td, th) {
+    min-width: 0;
   }
   .doc-table-divider {
     position: absolute;
