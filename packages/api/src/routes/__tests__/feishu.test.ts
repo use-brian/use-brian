@@ -400,20 +400,28 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(assertRecipientCurrent).toHaveBeenCalledOnce()
   })
 
-  it('acknowledges the message and sends only the final reply if CardKit scope is denied', async () => {
-    const cards = {
-      open: vi.fn().mockRejectedValue(new FeishuApiError(
-        { response: { data: { code: 99991672 } } }, 'create_streaming_card', '/open-apis/cardkit/v1/cards',
-      )),
-      update: vi.fn(), finish: vi.fn(),
-    }
-    mocks.api.streamingCards = cards
-    mocks.api.send.mockResolvedValue({ messageId: 'om_final' })
+  it('edits tool progress and the final answer in the same topic when CardKit permission is denied', async () => {
+    const { factory, request: providerRequest } = sdkTransport()
+    providerRequest.mockResolvedValueOnce({ code: 99991672 })
+    const { createFeishuApi } = await vi.importActual<typeof import('../../feishu/client.js')>('../../feishu/client.js')
+    mocks.createFeishuApi.mockImplementation((credentials, _, dispatch) => dispatch
+      ? createFeishuApi(credentials, factory, dispatch) : mocks.api)
+    const assertCurrent = vi.fn(async () => {})
     let delivery: unknown
     mocks.processChannelMessage.mockImplementation(async ({ hooks }) => {
+      hooks.bindDeliveryAuthority({ assertCurrent, assertRecipientCurrent: assertCurrent })
       await hooks.onProcessingStart()
-      await hooks.onStatus('Researching')
-      await hooks.onToolStart('tool-1', 'mcp_search')
+      const now = Date.now()
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+      try {
+        await hooks.onStatus('Researching')
+        await hooks.onToolStart('tool-1', 'webSearch')
+        await hooks.onToolInput('tool-1', 'webSearch', { query: 'weather' })
+        clock.mockReturnValue(now + 1500)
+        await hooks.onToolResult([{ type: 'tool_result', toolUseId: 'tool-1' }])
+      } finally {
+        clock.mockRestore()
+      }
       delivery = await hooks.sendResponse('**Final answer**')
       await hooks.onCleanup()
     })
@@ -423,16 +431,27 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
       .send({ channelId: CHANNEL_ROW_ID, message }).expect(202)
 
-    await vi.waitFor(() => expect(delivery).toEqual({ channelMessageId: 'om_final' }))
+    await vi.waitFor(() => expect(delivery).toEqual({ channelMessageId: 'om_reply' }))
     expect(mocks.processChannelMessage).toHaveBeenCalledOnce()
     expect(mocks.api.addReaction).toHaveBeenCalledExactlyOnceWith('om_current', 'EYES')
-    expect(cards.open).toHaveBeenCalledOnce()
-    expect(cards.update).not.toHaveBeenCalled()
-    expect(cards.finish).not.toHaveBeenCalled()
-    expect(mocks.api.editPost).not.toHaveBeenCalled()
-    expect(mocks.api.send).toHaveBeenCalledExactlyOnceWith('oc_chat', { markdown: '**Final answer**' }, {
-      replyTo: 'om_current', replyInThread: true, resolveMentionsInText: true,
-    })
+    const requests = providerRequest.mock.calls.map(([call]) => call)
+    expect(requests.map(call => new URL(call.url).pathname)).toEqual([
+      '/open-apis/cardkit/v1/cards',
+      '/open-apis/im/v1/messages/om_current/reply',
+      '/open-apis/im/v1/messages/om_reply',
+      '/open-apis/im/v1/messages/om_reply',
+      '/open-apis/im/v1/messages/om_reply',
+      '/open-apis/im/v1/messages/om_reply',
+    ])
+    expect(requests[1].data).toMatchObject({ msg_type: 'post', reply_in_thread: true })
+    expect(requests.slice(1).map(call => JSON.stringify(call.data))).toEqual([
+      expect.stringContaining('Thinking...'),
+      expect.stringContaining('Researching'),
+      expect.stringContaining('⏳ Searching the web'),
+      expect.stringContaining('✓ Searching'),
+      expect.stringContaining('**Final answer**'),
+    ])
+    expect(assertCurrent).toHaveBeenCalledTimes(requests.length)
   })
 
   it('replaces task progress with access guidance and a check-before-repeat notice', async () => {

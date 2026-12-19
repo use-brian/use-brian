@@ -75,7 +75,7 @@ describe('[COMP:channels/feishu] protected REST dispatch', () => {
       const assertCurrent = vi.fn(async () => {})
       request.mockResolvedValueOnce({ code: 0, data: { card_id: 'card_progress' } })
       const api = createFeishuApi(credentials, factory, { ...target, assertCurrent })
-      const { card } = await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...', target)
+      const card = await FeishuTurnCard.open(api, 'oc_chat', 'Thinking...', target)
       expect(card?.messageId).toBe('om_reply')
       card?.status('Running a protected read')
       assertCurrent.mockRejectedValue(new Error('delivery authorization changed'))
