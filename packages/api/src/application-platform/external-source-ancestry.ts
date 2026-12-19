@@ -13,6 +13,16 @@ function denied(): never { throw new SourceProtocolError('source_access_denied')
 
 /** Metadata only: retain every external ancestor, including obligations on historical native versions. */
 export async function readExternalSourceAncestors(workspaceId: string, rawRoots: readonly ScopeSource[], client?: Pick<PoolClient, 'query'>) {
+  return readAncestors(workspaceId, rawRoots, client, !!client)
+}
+
+/** Metadata only, on the owner transaction already holding the native reply lock.
+ * A user-role transaction must use the admitted reader above. */
+export function readReplyExternalAncestors(client: PoolClient, workspaceId: string, roots: readonly ScopeSource[]) {
+  return readAncestors(workspaceId, roots, client, false)
+}
+
+async function readAncestors(workspaceId: string, rawRoots: readonly ScopeSource[], client: Pick<PoolClient, 'query'> | undefined, admitted: boolean) {
   const roots = structuredClone(rawRoots)
   if (roots.some(source => source.workspaceId !== workspaceId)) denied()
   const ancestors: ScopeSource[] = []
@@ -24,7 +34,10 @@ export async function readExternalSourceAncestors(workspaceId: string, rawRoots:
     if (!part.length) continue
     let rows: Array<{ nodeVersion: string; source: ScopeSource | null }>
     try {
-      rows = (await (client ?? getPool()).query<{ nodeVersion: string; source: ScopeSource | null }>(`SELECT node_version AS "nodeVersion",source FROM ${client ? 'read_admitted_external_source_dependencies' : 'read_external_source_dependencies'}($1,$2,$3,$4)`, [workspaceId,part.map(source => source.resourceKind),part.map(source => source.resourceId),part.map(source => source.version)])).rows
+      const reader = admitted ? 'read_admitted_external_source_dependencies' : 'read_external_source_dependencies'
+      rows = (await (client ?? getPool()).query<{ nodeVersion: string; source: ScopeSource | null }>(
+        `SELECT node_version AS "nodeVersion",source FROM ${reader}($1,$2,$3,$4)`,
+        [workspaceId,part.map(source => source.resourceKind),part.map(source => source.resourceId),part.map(source => source.version)])).rows
     } catch (error) {
       const unavailable = contextVerificationUnavailable(error, 'ancestry')
       if (unavailable) throw unavailable

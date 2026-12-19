@@ -1,3 +1,4 @@
+import { reservePublicationConnection } from '../db/publication-connection.js'
 /** Explicit publication of prepared workflow text, not permission to read its sources. */
 import { createHash } from 'node:crypto'
 import type {
@@ -39,23 +40,8 @@ type ConsentRow = {
   workflow_revision: string; channel_type: 'telegram'; channel_id: string; channel_integration_id: string
   approved_at: Date; expires_at: Date; revoked_at: Date | null
 }
-// A dispatch holds one connection while authority readers use the system pool.
-// Reserve at least one reader slot instead of deadlocking a small self-host pool.
-let activeLocks = 0
-const lockWaiters: Array<() => void> = []
-async function reserveLockConnection(): Promise<() => void> {
-  const capacity = (getPool().options.max ?? 4) - 1
-  if (capacity < 1) throw new Error('Workflow publication requires PG_POOL_MAX of at least 2')
-  if (activeLocks >= capacity) await new Promise<void>(resolve => lockWaiters.push(resolve))
-  else activeLocks++
-  return () => {
-    const next = lockWaiters.shift()
-    if (next) next()
-    else activeLocks--
-  }
-}
 async function withConsentLock<T>(workflowId: string, userId: string, shared: boolean, action: (client: PoolClient) => Promise<T>): Promise<T> {
-  const releaseSlot = await reserveLockConnection()
+  const releaseSlot = await reservePublicationConnection()
   let client: PoolClient | undefined
   try {
     client = await getPool().connect()

@@ -9,6 +9,7 @@ import { beginClosureAdmission } from '../context-scope/admission-closure.js'
 import {admitTurnConversationRecords,assertConversationFloor,recordEvidenceParts} from '../context-scope/conversation-record-admission.js'
 import { z } from 'zod'
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
+import { reservePublicationConnection } from './publication-connection.js'
 import { createMemory } from './memories.js'
 import { pinPublicMemberConversationPublication, type PublicTurnConversationBinding } from './public-conversation.js'
 /** Immutable session-context storage. [COMP:api/application-persistence] */
@@ -51,7 +52,7 @@ import type {NativeTitleHead} from '../application-platform/native-title-group-e
 import { readConversationPreparation } from '../application-platform/conversation-evidence.js'
 import {captureConversationQuery,conversationCaptureSources,type ConversationSelection,type ConversationCaptures} from './conversation-store.js'
 import { conversationReadersActive } from './conversation-visibility.js'
-import { readExternalSourceAncestors } from '../application-platform/external-source-ancestry.js'
+import { readExternalSourceAncestors, readReplyExternalAncestors } from '../application-platform/external-source-ancestry.js'
 import { readApplicationFieldAncestors } from '../application-platform/field-evidence.js'
 import { getSharedRetainedSourceAuthority } from '../application-platform/source-runtime.js'
 import { applyApplicationRLSContext, getApplicationExecutionBinding, releaseApplicationTransactionBinding } from '../application-platform/execution-context.js'
@@ -593,8 +594,45 @@ type PendingSessionContextRevision={
  evidence:DerivedWriteEvidence;floor:ScopeEvidence;
 }
 const pendingContextRevisions=new WeakMap<object,PendingSessionContextRevision>()
+/** A conversation record certifies previous utterances. Only independently
+ * consumed inputs can add governed observations to this reply. */
+async function prepareReplyRetention(execution: ExecutionContext, combined: readonly ScopeSource[], measure: PublicationMeasure) {
+  const workspaceId = execution.security.access.workspaceId
+  const direct = combined.filter(source => source.resourceKind === 'external_source')
+  const roots = combined.filter(source => source.resourceKind !== 'conversation_record'
+    && source.resourceKind !== 'private_transcript' && source.resourceKind !== 'external_source')
+  if (!roots.length && !direct.length) return
+
+  // Resolve the connector decision before acquiring the destination lock.
+  // This metadata walk grants no right to read native content.
+  const inherited = await measure('publication_external_ancestry', () => readExternalSourceAncestors(workspaceId, roots))
+  const observations = [...direct, ...inherited]
+  const resolve = () => retainedHosts.get(execution) ?? getSharedRetainedSourceAuthority()?.coordinator.prepare
+  const prepare = resolve()
+  let proof: PreparedExternalSourceAuthority | undefined
+  if (observations.length) {
+    if (!prepare) changed()
+    proof = await measure('publication_retain_source_authority', () => prepare(execution, structuredClone(observations), 'retain'))
+    if (!proof) changed()
+  }
+  return {
+    pin: proof && ((client: PoolClient) => pinPreparedExternalSourceAuthority(client, execution, proof, observations)),
+    async verify(client: PoolClient) {
+      // Also catch a new obligation on an initially native-only batch.
+      const current = await readReplyExternalAncestors(client, workspaceId, roots)
+      if (!proof) {
+        if (current.length) changed()
+        return
+      }
+      if (resolve() !== prepare) changed()
+      // Reactivate exactly the same receipts. Never reissue a decision.
+      await pinPreparedExternalSourceAuthority(client, execution, proof, [...direct, ...current])
+    },
+  }
+}
+
 /** The narrow owner frame for an already-admitted original reply. It performs
- * no current authority/source permission checks. Canonical SQL still enforces
+ * no repeat native admission. Canonical SQL still enforces
  * the original destination, lease, evidence floor and deferred frame integrity.
  * The callback is internal to the native writer, never an adapter/tool port. */
 async function withAdmittedReplyRetention<T>(admission: NativeReplyRetention, authority: SessionContextAuthority,
@@ -610,10 +648,15 @@ async function withAdmittedReplyRetention<T>(admission: NativeReplyRetention, au
  if(bufferedCommand&&!isBoundBufferedTerminalCommand(bufferedCommand,execution,token))changed()
  const normalized=combined.map(({workspaceId,userId,assistantId,sensitivity,compartments,projectIds,resourceKind,resourceId,version})=>
   ({workspaceId,userId,assistantId,sensitivity,compartments,projectIds,resourceKind,resourceId,version}))
- const client=await measure('publication_pool_wait',()=>getPool().connect())
+ let acquired: PoolClient | undefined, releaseSlot: (() => void) | undefined
  let committed=false,released=false,attempted=false,transactionId:string|undefined
  const state:{outcome:'unknown'|'committed'|'rolled_back'}={outcome:'unknown'}
  try {
+  const retention=await prepareReplyRetention(execution,normalized,measure)
+  if(retention?.pin)releaseSlot=await reservePublicationConnection()
+  local()
+  const client=await measure('publication_pool_wait',()=>getPool().connect())
+  acquired=client
   return await runWithAgentAccess(execution.security.access,async()=>{
    await client.query('BEGIN')
    await applyRLSGucs(client,execution.security.access.userId,execution.assistant.id)
@@ -626,8 +669,13 @@ async function withAdmittedReplyRetention<T>(admission: NativeReplyRetention, au
     'SELECT lock_native_session_context_publication($1,$2),pg_current_xact_id()::text AS "transactionId"',[binding.workspaceId,binding.sessionId]))
    transactionId=lock.rows[0]?.transactionId
    local()
+   if(retention?.pin){
+    await retention.pin(client)
+    local()
+   }
    const value=await measure('publication_write',()=>run(client))
    await measure('publication_constraints',()=>client.query('SET CONSTRAINTS ALL IMMEDIATE'))
+   if(retention)await measure('publication_precommit_source_authority',()=>retention.verify(client))
    local()
    attempted=true
    try {
@@ -651,9 +699,15 @@ async function withAdmittedReplyRetention<T>(admission: NativeReplyRetention, au
    throw Object.assign(error instanceof Error?error:new Error('scope_source_changed'),{
     retrySafe:false,operationMayHaveExecuted:state.outcome!=='rolled_back',publicationOutcome:state.outcome})
   }
+  if(error instanceof SourceProtocolError){
+   if(error.code==='source_access_denied')changed(error)
+   throw Object.assign(error,{reason:'authority_changed' as const})
+  }
   throw error
  }finally{
-  if(!released){if(committed)client.release();else await rollbackAndRelease(client)}
+  try {
+   if(acquired&&!released){if(committed)acquired.release();else await rollbackAndRelease(acquired)}
+  } finally {releaseSlot?.()}
  }
 }
 

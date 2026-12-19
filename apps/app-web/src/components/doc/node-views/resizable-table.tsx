@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { NodeViewContent, type NodeViewProps } from "@tiptap/react";
 import {
+  TABLE_DEFAULT_COLUMN_WIDTH,
   TABLE_MAX_COLUMN_WIDTH,
   TABLE_MIN_COLUMN_WIDTH,
   tableColumnWidth,
@@ -17,6 +18,11 @@ function clampWidth(width: number) {
 function measuredWidths(table: HTMLTableElement | null) {
   const row = table?.querySelector("tr");
   return row ? Array.from(row.cells, cell => cell.getBoundingClientRect().width) : [];
+}
+
+function captureWidths(table: HTMLTableElement | null) {
+  // Rounding a fitted column down even a fraction of a pixel can wrap its text.
+  return measuredWidths(table).map(width => clampWidth(Math.ceil(width)));
 }
 
 function resize(widths: number[], column: number, delta: number) {
@@ -53,7 +59,7 @@ export function stepColumnWidth(
   column: number,
   direction: 1 | -1,
 ) {
-  const widths = measuredWidths(table).map(clampWidth);
+  const widths = captureWidths(table);
   const next = resize(widths, column, direction * KEYBOARD_STEP_PX);
   if (next[column] !== widths[column]) saveWidths(view, next);
 }
@@ -79,7 +85,7 @@ export function ResizableTable({ view, tableRef, label }: {
   const stored: (number | null)[] = [];
   firstRow?.forEach(cell => stored.push(tableColumnWidth(cell.attrs.colwidth?.[0])));
   const sized = stored.some(width => width !== null);
-  const saved = sized ? stored.map(width => width ?? TABLE_MIN_COLUMN_WIDTH) : null;
+  const saved = sized ? stored.map(width => width ?? TABLE_DEFAULT_COLUMN_WIDTH) : null;
   const layout = drag.current?.view.node === view.node && preview ? preview : saved;
 
   useEffect(() => {
@@ -153,7 +159,7 @@ export function ResizableTable({ view, tableRef, label }: {
               column,
               pointerId: event.pointerId,
               startX: event.clientX,
-              widths: measuredWidths(tableRef.current).map(clampWidth),
+              widths: captureWidths(tableRef.current),
             };
           }}
           onPointerMove={event => {

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { createExecutionContext, executionToolContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { buildTool, type ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { createAuthorityLease } from '../../context-scope/authority-lease.js'
+import { accessScopeLabelFailure, intersectAccessCeilings } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import { readWorkspaceMcpConsent, snapshotWorkspaceMcpConsent, workspaceMcpMaximum } from '../consent.js'
 
 const actor = '11111111-1111-4111-8111-111111111111'
@@ -27,6 +28,17 @@ function fixture(readOnly = false) {
 }
 
 describe('[COMP:api/workspace-mcp] explicit operation consent', () => {
+  it('does not transfer a retired Project maximum to a replacement, even with unrestricted current access', () => {
+    const consent = snapshotWorkspaceMcpConsent(fixture())
+    const maximum = workspaceMcpMaximum(consent,workspace,actor)
+    const replacement = '55555555-5555-4555-8555-555555555555'
+    for (const projectIds of [null,[replacement]]) {
+      const effective = intersectAccessCeilings({...maximum,projectIds},maximum)
+      expect(accessScopeLabelFailure({sensitivity:'internal',compartments:[],projectIds:[replacement]},effective)).toBe('projects')
+      expect(accessScopeLabelFailure({sensitivity:'internal',compartments:[],projectIds:[]},effective)).toBeNull()
+    }
+    expect(consent.projectIds).toEqual([project])
+  })
   it('snapshots available native work without using configure as a blanket write permission', () => {
     const input = fixture()
     const consent = snapshotWorkspaceMcpConsent(input)

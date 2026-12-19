@@ -63,9 +63,9 @@ describe('[COMP:views/blocks] Phase 2.5 rich block kinds', () => {
     })
 
     it('accepts one bounded pixel width or null per column', () => {
-      const sized = { ...validTable, columnWidths: [null, 256] }
+      const sized = { ...validTable, columnWidths: [44, null] }
       expect(blockSchema.parse(sized)).toEqual(sized)
-      for (const columnWidths of [[80], [256, 79], [256, 2001], [256, 120.5], [256, '80']]) {
+      for (const columnWidths of [[80], [256, 43], [256, 2001], [256, 120.5], [256, '80']]) {
         expect(blockSchema.safeParse({ ...validTable, columnWidths }).success).toBe(false)
       }
     })

@@ -150,6 +150,28 @@ describe("[COMP:app-web/doc-table] TableView interaction frame", () => {
     expect(editor.state.doc.textContent).toBe(original.textContent);
   });
 
+  it("shrinks an 80px first column to 44px without squeezing a fitted neighbor", async () => {
+    const host = await mountTable();
+    const divider = host.querySelector<HTMLElement>(".doc-table-divider")!;
+    const widths = [80, 84.125, 80];
+    host.querySelector("tr")!.querySelectorAll("td, th").forEach((cell, column) => {
+      cell.getBoundingClientRect = () => ({ width: widths[column] } as DOMRect);
+    });
+    await act(async () => {
+      divider.dispatchEvent(pointerEvent("pointerdown", { clientX: 80 }));
+      divider.dispatchEvent(pointerEvent("pointermove", { clientX: 50 }));
+    });
+    expect(host.querySelector("col")?.style.width).toBe("50px");
+    await act(async () => {
+      divider.dispatchEvent(pointerEvent("pointerup", { clientX: 10 }));
+    });
+    expect(divider.getAttribute("aria-valuemin")).toBe("44");
+    expect(divider.getAttribute("aria-valuenow")).toBe("44");
+    lastEditor!.state.doc.firstChild!.forEach(row => {
+      expect(row.content.content.map(cell => cell.attrs.colwidth)).toEqual([[44], [85], [80]]);
+    });
+  });
+
   it("leaves a concurrently edited table intact when a stale drag ends", async () => {
     const host = await mountTable();
     const editor = lastEditor!;

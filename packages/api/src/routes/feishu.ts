@@ -1262,13 +1262,12 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
 
     let turnCard: FeishuTurnCard | undefined
     let cardAttempted = false
-    let cardPermissionDenied = false
     let statusClosed = false
     let statusMessageId: string | undefined
     let postProgressFailed = false
     let fallbackReplySent = false
     let pendingConfirmation = false
-    let lastStatusUpdate = 0
+    let lastToolEditAt: number | undefined
     const timeline: Array<{ id: string; name: string; description?: string; done: boolean; failed?: boolean }> = []
 
     function statusText(): string {
@@ -1293,30 +1292,29 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     }
 
     async function setStatus(text: string, force = false): Promise<void> {
-      if (statusClosed || cardPermissionDenied || postProgressFailed) return
+      if (statusClosed || postProgressFailed) return
       if (!cardAttempted && !statusMessageId && !turnCard) {
         cardAttempted = true
-        const opened = await FeishuTurnCard.open(api, incoming.channelId, text, {
+        turnCard = await FeishuTurnCard.open(api, incoming.channelId, text, {
           replyTo: replyTarget, replyInThread: params.replyInThread,
         })
-        turnCard = opened.card
-        if (opened.permissionDenied) {
-          cardPermissionDenied = true
-          return
-        }
       }
       if (turnCard) {
         turnCard.status(text)
         return
       }
-      const now = Date.now()
-      if (!force && now - lastStatusUpdate < STATUS_THROTTLE_MS) return
-      lastStatusUpdate = now
       if (statusMessageId) {
+        // Opening the post or announcing a phase must not hide the first tool.
+        if (!force) {
+          const now = Date.now()
+          if (lastToolEditAt !== undefined && now - lastToolEditAt < STATUS_THROTTLE_MS) return
+          lastToolEditAt = now
+        }
         await editStatusPost(statusMessageId, text, 'progress').catch(() => {})
         return
       }
       try {
+        lastToolEditAt = undefined
         statusMessageId = await adapter.sendStatus(
           incoming.channelId, text, replyTarget ? { threadTs: replyTarget } : undefined,
         )

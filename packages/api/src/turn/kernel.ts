@@ -339,6 +339,7 @@ class AssistantTurnOwner {
   private finalizingReply = false
   private finalizationBegun = false
   private publishedReply = false
+  private savedClosingReply?: SessionMessage
   private bufferedPublicationBound=false
   private publicationOperationId: string = randomUUID()
   private publicationState: TurnCompletionState['state'] = 'unpublished'
@@ -1182,7 +1183,15 @@ class AssistantTurnOwner {
       }
       throw error
     }
-    if (request.disposition !== 'reply') return rows
+    if (request.disposition === 'closing') {
+      // A closing row cannot certify the primary publication. Remember its
+      // identity only for the route's confirmation of delivered synthesis.
+      const row = rows.length === 1 ? rows[0] : undefined
+      const content = row?.content as ContentBlock[] | undefined
+      this.savedClosingReply = row?.role === 'assistant' && Array.isArray(content) && content.length === 1
+        && content[0].type === 'text' && content[0].text.trim() ? row : undefined
+      return rows
+    }
     this.publicationState = 'committed'
     // The 8277 header committed with these rows: the identity is now durable.
     if (publication.completion && rows.length) this.completionRecorded = true
@@ -1205,8 +1214,9 @@ class AssistantTurnOwner {
       state: this.publicationState, publishedReply: this.isPublishedReply() })
   }
   isPublishedReply(): boolean { return (this.bufferedPublicationBound?this.terminal.isCommitted():this.publishedReply) && !this.params.abortController.signal.aborted }
-  notice(error: unknown): { code: string; message: string } | null {
-    if (!this.isPublishedReply() || !isAuthorityChangedError(error) || error.operationMayHaveExecuted !== false) return null
+  notice(error: unknown, deliveredSynthesis?: SessionMessage): { code: string; message: string } | null {
+    if (!isAuthorityChangedError(error) || error.operationMayHaveExecuted !== false || this.params.abortController.signal.aborted) return null
+    if (!this.isPublishedReply() && (!deliveredSynthesis || deliveredSynthesis !== this.savedClosingReply)) return null
     return { code: 'post_reply_authority_changed',
       message: 'Your reply was saved. Some follow-up processing stopped because access changed. Your next message will use the current permissions.' }
   }

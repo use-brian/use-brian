@@ -13,6 +13,7 @@ import {parseConversationRecord} from '../db/conversation-record.js'
 import {readAdmittedSessionQuery} from '../db/conversation-store.js'
 import {publishSessionTitle,readSessionTitle,sessionTitleHead} from '../db/session-title-store.js'
 import {admitModelInput,admitModelOutput} from '../context-scope/admission.js'
+import { AuthorityChangedError } from '../context-scope/authority-lease.js'
 
 function extractPlainText(content:unknown):string {
  if(typeof content==='string')return content
@@ -102,7 +103,14 @@ export async function prepareAttendedRecordTitle(authority:SessionContextAuthori
   if(rows.length!==1)throw new Error('conversation_title_unavailable')
   return rows[0].value
  })
- const seed=recordTitleSeed.parse(await query('public.prepare_native_conversation_title($1,$2,$3,$4)',original))
+ // Only the initial read is known to precede every title effect. Preserve
+ // unrelated database failures and any uncertainty after publication.
+ const seed=recordTitleSeed.parse(await query('public.prepare_native_conversation_title($1,$2,$3,$4)',original)
+  .catch((error: unknown) => {
+   if (error instanceof Error && 'code' in error && error.code === '42501' && error.message === 'conversation_access_denied')
+    throw Object.assign(new AuthorityChangedError(false), { cause: error })
+   throw error
+  }))
  if(seed.sessionId!==sessionId||seed.workspaceId!==execution.security.access.workspaceId)throw new DerivedScopeError('scope_source_changed')
  const record=seed.throughSequence===null?null:parseConversationRecord(seed.record,{workspaceId:seed.workspaceId,sessionId,
   afterSequence:0,throughSequence:seed.throughSequence,topicThroughSequence:0})

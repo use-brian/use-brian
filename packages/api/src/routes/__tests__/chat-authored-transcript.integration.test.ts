@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { LLMProvider, Message, SessionOptions, StopReason, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
+import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { webSearchTool } from '@use-brian/core/tools/base/web-search.js'
 import { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
 import { createDbAnalyticsStore } from '../../db/analytics-store.js'
@@ -132,6 +133,62 @@ async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool],
 }
 
 describe.sequential('[COMP:api/chat-route] native original reply publication', () => {
+  it('preserves a confirmed answer when the title lookup loses its source', async () => {
+    const titles = await import('../attended-session-title.js')
+    const answer = 'The fictional plan is ready.'
+    const h = await harness(() => text(answer))
+    const lookup = vi.spyOn(titles, 'prepareAttendedRecordTitle').mockRejectedValueOnce(new DerivedScopeError('scope_source_changed'))
+    try {
+      const raw = await h.send({ message: 'Check the fictional plan.' })
+      expect(lookup).toHaveBeenCalledOnce()
+      expect((await h.stored()).map(row => row.role)).toEqual(['user', 'assistant'])
+      expect(frames(raw, 'assistant_message_saved')).toHaveLength(1)
+      expect(frames(raw, 'error')).toEqual([])
+      expect(frames(raw, 'notice')).toContainEqual(expect.objectContaining({ code: 'post_reply_authority_changed' }))
+      expect(frames(raw, 'done')).toHaveLength(1)
+      expect(raw.indexOf('event: assistant_message_saved')).toBeLessThan(raw.indexOf('event: notice'))
+    } finally { lookup.mockRestore(); await h.f.cleanup() }
+  })
+
+  it.each([true, false])('private original reply after a governed connector read (may retain=%s)', async mayRetain => {
+    const { persistentSourceFixture } = await import('../../application-platform/__tests__/fixtures/persistent-source.js')
+    const { configureConnectorSourceRuntimeFactory } = await import('../../application-platform/source-runtime.js')
+    let source: Awaited<ReturnType<typeof persistentSourceFixture>> | undefined
+    const read = buildTool({ name: 'readPurchase', description: 'Read a fictional purchase.', isReadOnly: true,
+      inputSchema: z.object({}), execute: async (_input, context) => {
+        if (!source || !context.executionContext || !context.scopeAccumulator) throw new Error('Missing connector context')
+        return { data: await source.readRecord(context.executionContext, context.scopeAccumulator) }
+      } })
+    const answer = 'The fictional purchase is ready.'
+    const background = vi.fn(async function* (_options: Parameters<LLMProvider['stream']>[0]) { yield* text('Fixture title') })
+    const h = await harness(round => round === 0 ? toolRound('read_current', CONVERSATION_CONTEXT_TOOL)
+      : round === 1 ? toolRound('read_purchase', read.name) : (async function* () {
+        if (!mayRetain) await source!.pool.query("UPDATE grants SET actions=array_remove(actions,'retain')")
+        yield* text(answer)
+      })(), [read], background)
+    try {
+      source = await persistentSourceFixture(h.f)
+      configureConnectorSourceRuntimeFactory(source.factory, { instances: source.instances })
+      const raw = await h.send({ message: 'Check the fictional purchase.' })
+      expect(JSON.stringify(h.calls.at(-1)?.messages)).toContain('Fictional independent obligation')
+      if (!mayRetain) {
+        expect(frames(raw, 'error')).toMatchObject([{ code: 'scope_source_changed', retrySafe: false }])
+        expect(frames(raw, 'assistant_message_saved')).toEqual([])
+        expect((await h.stored()).map(row => row.role)).toEqual(['user'])
+        expect(background.mock.calls.some(([options]) => options.systemPrompt?.startsWith('Answer the user'))).toBe(false)
+        return
+      }
+      expect(frames(raw, 'error')).toEqual([])
+      expect(frames(raw, 'done')).toHaveLength(1)
+      expect(frames(raw, 'assistant_message_saved').length).toBeGreaterThan(0)
+      expect((await h.stored()).at(-1)).toMatchObject({ role: 'assistant', content: [{ type: 'text', text: answer }] })
+    } finally {
+      configureConnectorSourceRuntimeFactory(undefined)
+      await source?.cleanup()
+      await h.f.cleanup()
+    }
+  }, 45_000)
+
   it.each(['checkout timeout', 'revoked authority'] as const)('releases pre-admitted frames without another context read despite a later %s', async kind => {
     const staged = 'Fictional text awaiting verification.'
     const later = 'Fictional text after failed verification.'
@@ -269,7 +326,9 @@ describe.sequential('[COMP:api/chat-route] native original reply publication', (
       if (revoke) {
         // Independent title/follow-up work may still refuse after the reply
         // committed, but cannot prevent or undo this admitted transcript save.
-        if (frames(raw, 'error').length) expect(raw.indexOf('event: error')).toBeGreaterThan(raw.indexOf('event: assistant_message_saved'))
+        expect(frames(raw, 'error')).toEqual([])
+        expect(frames(raw, 'notice')).toContainEqual(expect.objectContaining({ code: 'post_reply_authority_changed' }))
+        expect(frames(raw, 'done')).toHaveLength(1)
         await expect(readNativeConversationHistory({ userId:h.f.ownerId, authSessionId:h.device.id,
           authVersion:h.device.authVersion }, h.session.id)).rejects.toBeTruthy()
       } else expect(frames(raw, 'error')).toEqual([])
@@ -493,7 +552,7 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
     } finally { closing.mockRestore(); await h.f.cleanup() }
   })
 
-  it.each(['throws', 'truncates twice'])('answers from confirmed tool receipts when the main provider %s', async (failure) => {
+  it.each(['throws', 'throws after device revocation', 'truncates twice'])('answers from confirmed tool receipts when the main provider %s', async (failure) => {
     const receipt = 'The fictional project is green.'
     const execute = vi.fn(async () => ({ data: receipt }))
     const read = buildTool({ name: 'readFictionalProject', description: 'Read the fictional project status.',
@@ -503,9 +562,15 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
       expect(JSON.stringify(options.messages)).toContain(receipt)
       yield* text(receipt)
     })
+    let revokeDevice!: () => Promise<boolean>
+    let revoked = false
     const h = await harness(round => {
       if (round === 0) return toolRound('read_fictional_history', CONVERSATION_CONTEXT_TOOL)
       if (round === 1) return toolRound('read_fictional_project', read.name)
+      if (failure === 'throws after device revocation') return (async function* (): AsyncGenerator<StreamChunk> {
+        if (!revoked) revoked = await revokeDevice()
+        throw new Error(privateMarker)
+      })()
       if (failure === 'truncates twice') {
         if (round === 2) return text('First draft stops halfway', 'incomplete')
         if (round === 3) return toolRound('read_fictional_project_again', read.name)
@@ -513,10 +578,12 @@ describe.sequential('[COMP:api/chat-route] direct SSE error copy', () => {
       }
       throw new Error(privateMarker)
     }, [read], recover)
+    revokeDevice = () => authSessionStore.revokeForUser(h.f.ownerId, h.device.id)
     const fallback = vi.spyOn(providerClosing, 'closeProviderError')
     try {
       const raw = await h.send({ message: 'Check the fictional project status.', appOrigin: 'chat' })
-      expect(execute).toHaveBeenCalledTimes(failure === 'throws' ? 1 : 2)
+      expect(revoked).toBe(failure === 'throws after device revocation')
+      expect(execute).toHaveBeenCalledTimes(failure === 'truncates twice' ? 2 : 1)
       expect(recover.mock.calls.filter(([options]) => options.systemPrompt?.startsWith('Answer the user'))).toHaveLength(1)
       expect(fallback).not.toHaveBeenCalled()
       expect(frames(raw, 'error')).toEqual([])

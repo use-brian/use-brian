@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { departmentTaskFocusExecutionSql, projectCutover, projectCatchup } from './department-task-focus-execution.js'
 import { memoryStatementVisitor, retiredFunctionDefaultExecutionSql } from './retired-function-default-execution.js'
 import { conversationTriggerPrivilegesExecutionSql } from './historical-function-acl.js'
 import { configuredTaskPublicationExecutionSql } from './configured-task-publication-execution.js'
@@ -25,6 +26,8 @@ const configuredTaskPublication = '8296_configured_task_publication.sql'
 const crmSealedProjection = '8322_crm_summary_sealed_projection.sql'
 const departmentProjects = '8397_native_department_projects.sql'
 const reviewed: Readonly<Record<string, readonly [string, number]>> = {
+  [projectCutover]: ['ecb46dc6bc8e4b77fc2f16c47ff02789131f433ee416ea3de07d87b27485638b', 0],
+  [projectCatchup]: ['80fef39d18b721568ce6a6a55cab1e44485f737224adbe270f871e1b49ec66e4', 0],
   [departmentProjects]: ['54af169fa7499b736fb612d714b000595fce61cf87ebda21e0e1fb115c745a94', 0],
   ...Object.fromEntries(Object.entries(publicationCatalogOrderingSuccessors).map(([file, [digest]]) => [file, [digest, 0] as const])),
   [memoryStatementVisitor]: ['09815f46cc6240c245ffd03b3ae3f5ecfdc0b1849ceaa242456c983213280061', 0],
@@ -209,6 +212,7 @@ export function toMigrationExecutionSql(sql: string, file: string): string {
   if (createHash('sha256').update(sql).digest('hex') !== expected[0]) {
     throw new Error(`${file}: historical migration content changed; refusing execution adapter`)
   }
+  if (file === projectCutover || file === projectCatchup) return departmentTaskFocusExecutionSql(sql)
   if (file === departmentProjects) return departmentProjectLocks(sql)
   if (file === memoryStatementVisitor) return retiredFunctionDefaultExecutionSql(sql)
   const catalogSuccessor = publicationCatalogOrderingSuccessors[file]

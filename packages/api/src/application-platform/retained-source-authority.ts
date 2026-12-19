@@ -25,11 +25,21 @@ function denied(): never { throw new SourceProtocolError('source_access_denied')
 type ObservationRow = { id: string; version: string; profileId: string; instanceId: string; observation: SourceObservation;
   sensitivity: ScopeSource['sensitivity']; compartments: string[]; projectIds: string[] }
 
-/** Pin only in the canonical operation's existing transaction; no owner impersonation or remote SQL. */
-export async function pinPreparedExternalSourceAuthority(client: PoolClient, execution: ExecutionContext, token: PreparedExternalSourceAuthority) {
+function evidenceKey(values: readonly ScopeSource[]) {
+  return JSON.stringify([...new Set(values.map(source =>
+    JSON.stringify([source.resourceKind,source.resourceId,source.version,resourceScopeKey(source)])))].sort())
+}
+
+/** Pin only in the canonical operation's existing transaction. An admitted
+ * reply must cover the exact observations, including inherited obligations
+ * which are not direct edges in the reply's SQL payload. */
+export async function pinPreparedExternalSourceAuthority(client: PoolClient, execution: ExecutionContext,
+  token: PreparedExternalSourceAuthority, expectedRetention?: readonly ScopeSource[]) {
   const binding = prepared.get(token)
   if (!binding || binding.execution !== execution) denied()
   try {
+    if (expectedRetention && (binding.action !== 'retain'
+      || evidenceKey(binding.batches.flatMap(batch => batch.sources)) !== evidenceKey(expectedRetention))) denied()
     await execution.security.authority.assertCurrent()
     // Metadata integrity confers no rights; actual admission follows receipt activation.
     await binding.assertAncestryCurrent()
@@ -80,8 +90,6 @@ export function createRetainedSourceAuthorityCoordinator(options: { factory: Con
         if (roots.some(source => source.workspaceId !== workspaceId)) denied()
         const nativeRoots = roots.filter(source => source.resourceKind !== 'external_source')
         const ancestry = await readExternalSourceAncestors(workspaceId, nativeRoots)
-        const evidenceKey = (values: readonly ScopeSource[]) => JSON.stringify([...new Set(values.map(source =>
-          JSON.stringify([source.resourceKind,source.resourceId,source.version,resourceScopeKey(source)])))].sort())
         const ancestryKey = evidenceKey(ancestry)
         let ancestryInvalid = false
         const assertAncestryCurrent = async (client?: PoolClient) => {

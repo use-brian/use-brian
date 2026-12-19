@@ -19,20 +19,17 @@ export class FeishuTurnCard {
 
   static async open(
     api: FeishuApi, chatId: string, text: string, opts?: FeishuSendOptions,
-  ): Promise<{ card?: FeishuTurnCard; permissionDenied?: true }> {
-    if (!api.streamingCards) return {}
+  ): Promise<FeishuTurnCard | undefined> {
+    if (!api.streamingCards) return undefined
     try {
       const result = await api.streamingCards.open(chatId, text, opts)
       const card = new FeishuTurnCard(api.streamingCards, result.cardId, result.messageId)
       card.sent = text
-      return { card }
+      return card
     } catch (error) {
       reportCardFailure('open', error)
-      if (error instanceof FeishuApiError && error.operation === 'create_streaming_card'
-        && feishuProviderErrorCode(error) === FEISHU_PERMISSION_DENIED) {
-        return { permissionDenied: true }
-      }
-      return {}
+      // CardKit permission is independent of sending and editing rich-text posts.
+      return undefined
     }
   }
 

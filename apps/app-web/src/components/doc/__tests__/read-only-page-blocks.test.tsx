@@ -73,15 +73,15 @@ describe("[COMP:app-web/share-dialog] ReadOnlyPageBlocks table", () => {
   });
 
   it("renders saved widths in the scrollable public table", () => {
-    const block = { kind: "table", id: "sized", columnWidths: [null, 320], rows: [[cell("A"), cell("B")]] };
+    const block = { kind: "table", id: "sized", columnWidths: [44, null, 320], rows: [[cell("1"), cell("A"), cell("B")]] };
     const html = renderToString(
       <ReadOnlyPageBlocks blocks={[block]} payload={emptyPayload} source={source} />,
     );
     const doc = new DOMParser().parseFromString(html, "text/html");
     const table = doc.querySelector("table")!;
     expect(table.parentElement?.classList.contains("overflow-x-auto")).toBe(true);
-    expect(table.style.width).toBe("400px");
-    expect(Array.from(table.querySelectorAll("col"), (col) => col.style.width)).toEqual(["80px", "320px"]);
+    expect(table.style.width).toBe("444px");
+    expect(Array.from(table.querySelectorAll("col"), (col) => col.style.width)).toEqual(["44px", "80px", "320px"]);
   });
 
   it("renders nothing for a table with no rows", () => {

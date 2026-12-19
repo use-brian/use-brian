@@ -39,13 +39,13 @@ describe('[COMP:doc-model/encode] Page ↔ Y.Doc round-trip', () => {
   it('persists cell widths from the editor through snapshot, CRDT reload and reseed', () => {
     const doc = blocksToPMDoc(ALL_KINDS_PAGE.blocks.filter((block) => block.kind === 'table'))
     const table = doc.content[0]!
-    for (const row of table.content!) row.content![1].attrs = { colwidth: [336] }
+    for (const row of table.content!) row.content![1].attrs = { colwidth: [44] }
     const page = { blocks: pmDocToBlocks(doc) }
     const restored = snapshotFromUpdate(pageToYDocUpdate(page, 'Sized table')).page
-    expect(restored.blocks[0]).toMatchObject({ columnWidths: [null, 336] })
+    expect(restored.blocks[0]).toMatchObject({ columnWidths: [null, 44] })
     for (const row of blocksToPMDoc(restored.blocks).content[0]!.content!) {
       expect(row.content![0].attrs?.colwidth).toBeUndefined()
-      expect(row.content![1].attrs?.colwidth).toEqual([336])
+      expect(row.content![1].attrs?.colwidth).toEqual([44])
     }
   })
 
