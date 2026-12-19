@@ -1,11 +1,15 @@
 import {takeTurnLease} from '../../turn/lease.js'
 import {afterAll,afterEach,describe,expect,it} from 'vitest'
+import {executionToolContext} from '@use-brian/agent-runtime/security/execution-context.js'
 import {boundScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
+import {admitModelInput,createTurnDeliveryAdmission} from '../../context-scope/admission.js'
+import {readExternalSourceAncestors} from '../external-source-ancestry.js'
 import {applyRLSGucs,getAppPool,getPool,rollbackAndRelease,runWithAgentAccess} from '../../db/client.js'
 import {addSessionMessage,createWorkspaceChatSession,claimTurnLease,releaseTurnLease} from '../../db/sessions.js'
 import {bindSessionContextRetainedAuthority,withSessionMessagePublication} from '../../db/session-context-revisions.js'
 import {persistentSourceFixture} from './fixtures/persistent-source.js'
-import {readAdmittedSessionQuery} from '../../db/conversation-store.js'
+import {publishBufferedWebConversation,publishNativeSessionMessageBatch,readAdmittedSessionQuery} from '../../db/conversation-store.js'
+import {createBufferedWebPublication} from '../../db/conversation-publication-recovery.js'
 import {persistentContextFixture} from './fixtures/persistent-context.js'
 const {assertLocalFixture}=await import(new URL('../../../../../scripts/crm/local-fixture.mjs',import.meta.url).href)
 await assertLocalFixture()
@@ -104,6 +108,83 @@ describe.sequential('[COMP:api/application-persistence] actual field-aware nativ
   const after=(await f.pool.query('SELECT resource_id,version,source_scope FROM application_field_observations WHERE workspace_id=$1 ORDER BY resource_id,version',[f.workspaceId])).rows
   expect(after.filter(row=>original.some(before=>before.resource_id===row.resource_id&&before.version===row.version))).toEqual(original)
  })
+ async function originalReply(viaMemory=false){
+  fixture=await persistentContextFixture('confidential')
+  const f=fixture
+  independent=await persistentSourceFixture(f)
+  const source=independent
+  const authored=await addSessionMessage({sessionId:f.session.id,role:'user',senderUserId:f.ownerId,
+   content:[{type:'text',text:'Check the fictional purchase.'}],scope:f.envelope})
+  const slot=await takeTurnLease({sessionId:f.session.id,admission:'room',assistantId:f.assistantId})
+  if(!slot.taken)throw new Error('Expected the native reply fixture to acquire the turn')
+  const authority=await f.modelContext(),retentions:string[]=[]
+  bindSessionContextRetainedAuthority(authority.execution,async(execution,sources,action)=>{
+   const prepared=await source.coordinator.prepare(execution,sources,action)
+   if(action==='retain')retentions.push(prepared.operationId)
+   return prepared
+  })
+  authority.accumulator.note({sources:boundScopeSources(authored)})
+  const context={...executionToolContext(authority.execution,{appId:'fixture'}),scopeAccumulator:authority.accumulator}
+  const delivery=createTurnDeliveryAdmission(authority.execution,authority.accumulator,f.session,undefined,f.envelope)!
+  await admitModelInput(context)
+  const admittedReply=delivery.retainAdmittedReply(context,slot.token)
+  expect(admittedReply).toBeDefined()
+  // The tool adds its observation after the original native input was admitted.
+  // read_scope_source also returns snapshot state. Only the observation travels with a tool result.
+  const {workspaceId,userId,assistantId,sensitivity,compartments,projectIds,resourceKind,resourceId,version}=source.root
+  const memory={workspaceId,userId,assistantId,sensitivity,compartments,projectIds,resourceKind,resourceId,version}
+  authority.accumulator.note({sources:viaMemory?[memory]:source.observations})
+  const input={sessionId:f.session.id,authority,publication:{turnToken:slot.token,admittedReply},
+   derivation:{producer:'fixture:governed-reply',sources:authority.accumulator.evidence.sources!},derivationTarget:f.envelope,
+   messages:[{role:'assistant',senderAssistantId:f.assistantId,content:[{type:'text',text:'Fictional independent obligation'}]}]}
+  const publish=()=>viaMemory
+   ?publishBufferedWebConversation({...input,operation:createBufferedWebPublication(authority,authored.id,slot.token)})
+   :publishNativeSessionMessageBatch(input)
+  return {f,source,publish,delivery,token:slot.token,authored,retentions,authority}
+ }
+ it.each([false,true])('retains governed evidence on the admitted original reply and enforces later withdrawal (via memory=%s)',async viaMemory=>{
+  const {f,source,publish,delivery,token,authored,retentions}=await originalReply(viaMemory)
+  try{
+   const [saved]=await publish()
+   expect(saved.sequenceNum).toBe(authored.sequenceNum+1)
+   // The fixture already retained a memory. Check only this reply's independent operation.
+   expect(retentions).toHaveLength(1)
+   const receipts=await f.pool.query<{observation_id:string}>(`SELECT observation_id FROM external_source_authorizations
+    WHERE workspace_id=$1 AND operation_id=$2 AND action='retain' AND derivation_receipt IS NOT NULL
+    AND actor_kind='human' AND actor_id=$3 AND assistant_id=$4
+    AND recipient_kind='human' AND recipient_id=$3 AND recipient_assistant_id=$4`,
+    [f.workspaceId,retentions[0],f.ownerId,f.assistantId])
+   expect(receipts.rows.map(row=>row.observation_id).sort()).toEqual(source.observations.map(row=>row.resourceId).sort())
+   expect(await readExternalSourceAncestors(f.workspaceId,boundScopeSources(saved))).toEqual(source.observations)
+   await releaseTurnLease(f.session.id,'completed',token)
+   const visible=async()=>{
+    const authority=await f.modelContext()
+    bindSessionContextRetainedAuthority(authority.execution,source.coordinator.prepare)
+    const {history}=await readAdmittedSessionQuery({sessionId:f.session.id,throughSequence:saved.sequenceNum,authority})
+    return history.map(row=>row.id)
+   }
+   expect(await visible()).toContain(saved.id)
+   await source.pool.query('DELETE FROM grants WHERE account_id=$1',[f.ownerId])
+   expect(await visible()).toEqual([authored.id])
+  }finally{delivery.dispose()}
+ },45_000)
+ it.each([['derive',false],['retain',false],['retain',true]] as const)('refuses an admitted original reply when the source withdraws %s before publication (via memory=%s)',async (action,viaMemory)=>{
+  const {f,source,publish,delivery,authored}=await originalReply(viaMemory)
+  try{
+   await source.pool.query('UPDATE grants SET actions=array_remove(actions,$2) WHERE account_id=$1',[f.ownerId,action])
+   await expect(publish()).rejects.toMatchObject({code:'scope_source_changed',cause:{code:'source_access_denied'}})
+   expect((await f.pool.query('SELECT id FROM session_messages WHERE session_id=$1',[f.session.id])).rows).toEqual([{id:authored.id}])
+  }finally{delivery.dispose()}
+ },45_000)
+ it.each(['empty','context'] as const)('rejects an unrelated %s proof for an inherited observation',async kind=>{
+  const {f,source,publish,delivery,authored,authority}=await originalReply(true)
+  try{
+   bindSessionContextRetainedAuthority(authority.execution,(execution,sources)=>
+    kind==='empty'?source.coordinator.prepare(execution,[],'retain'):source.coordinator.prepare(execution,sources,'context'))
+   await expect(publish()).rejects.toMatchObject({code:'scope_source_changed',cause:{code:'source_access_denied'}})
+   expect((await f.pool.query('SELECT id FROM session_messages WHERE session_id=$1',[f.session.id])).rows).toEqual([{id:authored.id}])
+  }finally{delivery.dispose()}
+ },45_000)
  it('requires fresh retain rights independently of valid context/query rights',async()=>{
   fixture=await persistentContextFixture('confidential');const f=fixture;await f.history();independent=await persistentSourceFixture(f)
   const carrier=await independent.writeTranscript(),authority=await f.modelContext()

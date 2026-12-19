@@ -89,7 +89,7 @@ flowchart TD
     C -->|Reply or stream event| K[Verify turn is active and output belongs to original chat]
     K -->|Admitted and locally bound| L[Release original output without recipient authorization]
     L --> O[Release final pending frames before admitted-reply persistence]
-    O --> P[Persist admitted reply with full lineage without renewed permissions]
+    O --> P[Persist admitted reply with full lineage with required connector receipts]
     P --> R[Later history reads independently check viewer and sources]
     B -->|Refused| X[Refuse affected operation or stop failed execution]
     Q -->|Stopped, disposed or binding failed| X
@@ -106,18 +106,19 @@ Three decisions should not be conflated:
 
 1. **Confirmation** asks whether this action may proceed. A pending request is not execution. Approval is not a data grant; the live dispatch check comes **after** the wait.
 2. **Loop-input admission** asks once whether an eligible native original-reply loop may use its accumulated sources and retained initial reads under current authority. The branded `createLoopInputAdmission` callback retains that admission for the loop, not a reusable audience proof. Later passes, including tool-result continuations and provider replacements, use only local continuation guards. Newly acquired data still requires its own scoped read/result checks. Other profiles and fallbacks remain live by default, including provider-owned input admission where applicable.
-3. **Original-reply release** checks local identity, ownership and cancellation, not whether the stored audience may receive the accumulated sources. Eligible native web turns have no separate original-recipient/stored-audience authorization at model dispatch, output staging or physical release. There is no audience proof cache. Newly read tool sources pass their own live tool/read and result checks, not repeated accumulated-context admission or a separate reply-audience proof. Shared-room read limits, optional context source admission and Page anchor/input-source checks remain context-read limits. Saving this admitted original reply has no renewed accumulated-context, recipient, current membership or source-retention authorization. Later history reads remain live decisions. Other channels and fallback policies are unchanged. These checks do not promise database snapshot atomicity.
+3. **Original-reply release** checks local identity, ownership and cancellation, not whether the stored audience may receive the accumulated sources. Eligible native web turns have no separate original-recipient/stored-audience authorization at model dispatch, output staging or physical release. There is no audience proof cache. Newly read tool sources pass their own live tool/read and result checks, not repeated accumulated-context admission or a separate reply-audience proof. Shared-room read limits, optional context source admission and Page anchor/input-source checks remain context-read limits. Saving this admitted original reply has no renewed accumulated-context, recipient or native membership check. Later history reads remain live decisions. Other channels and fallback policies are unchanged. These checks do not promise database snapshot atomicity.
 
-Successful host-branded admission binds the original execution, session,
-destination and pinned ceiling to the exact source accumulator. Saving the
-original reply uses an owner-only, transaction-local SQL frame introduced by
-`8385_admitted_native_reply_retention.sql`. It persists full source lineage under
-canonical structural, lease, Stop and completion checks, without current
-membership or source-retention authorization. These lease checks protect turn
-ownership and lifecycle, not renewed permission to use accumulated context.
-No renewed accumulated-context or recipient permission check runs during model
-passes, output or saving this admitted original reply. Storage can still fail
-technically, so admission does not guarantee saving.
+The original admission binds the execution, session, destination and pinned
+ceiling to the exact source accumulator. The owner-only transaction introduced
+by `8385_admitted_native_reply_retention.sql` saves the full lineage and checks
+the turn lease, Stop state, structure and completion. Native membership changes
+alone do not block a native-only save.
+
+A connector can allow reading an observation while forbidding storage of a
+derivative. For each direct or inherited governed observation, the writer binds
+fresh `derive` and `retain` decisions to the same transaction as the reply.
+A previous utterance alone does not count as a new use of its upstream sources.
+If a required decision is missing or expires, the write rolls back.
 
 ### Which code checks what at each boundary?
 
@@ -128,7 +129,7 @@ technically, so admission does not guarantee saving.
 | Tool name and arguments | The executor looks up the registered tool, checks required capability, parses the schema and calls `toolInputScopeRefusal` **before asking for approval**. Explicit read labels must fit the destination and read ceiling; authored labels are checked against the assistant's write axes. A call by ID with no explicit labels still has resource checks inside the scoped store. Connector exposure is a separate audience check: labelled connectors need membership/mutation reach and applicable Project scope; seeing a connector does not classify everything in its upstream account. |
 | Confirmation and dispatch | Dynamic `resolveConfirmation` or static `requiresConfirmation` selects whether to ask. An applicable workflow grant can allow/block an ordinary confirmation, not `durable_attended`. Durable attended calls require a recorded approval and explicit allow. A call queued for later approval is not executed now. After confirmation and the execution-slot wait, `authority.execute(invoke)` checks live authority. The native prepared-tool wrapper also binds original actor, assistant, workspace, session and execution, and reapplies canonical access plus any narrower enclosing scope. The generic executor has a no-authority fallback; it is not the native path described here. |
 | Return from tool | The lease checks on success **and on throw**. Loss of authority after dispatch makes the result unsafe to return; a mutation may already have happened. On a verified return, `admitToolResultScope` checks trusted result scope for the destination and applicable actor/source visibility **before** observers receive it. Successful admitted evidence joins the accumulator; only then is a result rendered for subsequent model input. An out-of-scope request/result can be a tool error; an authority-boundary failure is fatal to this context. |
-| Emit, stage, publish | The kernel ties the event to its original execution, accumulator and sink. Native original-reply calls use the local original check, not full delivery-audience authorization. `authorizeBufferedDelivery` checks only identity, ownership and cancellation, with sticky refusal and disposal enforced. Local execution/destination/ceiling bindings remain. There is no separate audience authorization at staging or physical release, including for newly read tool sources. Generic `authorizeDelivery` remains for other policies. Final pending frames are released before admitted original-reply persistence. The owner-only transaction-local SQL frame persists full lineage with canonical structural, lease, Stop and completion checks, not current membership or source-retention authorization. Technical storage failure can leave a visible but unsaved answer without retracting released text. Later history reads check current viewer and source authority and may hide a saved reply after refresh following revocation. |
+| Emit, stage, publish | The kernel ties the event to its original execution, accumulator and sink. Native original-reply calls use the local original check, not full delivery-audience authorization. `authorizeBufferedDelivery` checks only identity, ownership and cancellation, with sticky refusal and disposal enforced. Local execution/destination/ceiling bindings remain. There is no separate audience authorization at staging or physical release, including for newly read tool sources. Generic `authorizeDelivery` remains for other policies. Final pending frames are released before admitted original-reply persistence. The owner-only transaction-local SQL frame persists full lineage with canonical structural, lease, Stop and completion checks. Only governed connector inputs require separate derive and retain decisions. A refusal or storage failure can leave a visible but unsaved answer without retracting released text. Later history reads check current viewer and source authority and may hide a saved reply after refresh following revocation. |
 
 ### What a live “refresh” reads and compares
 

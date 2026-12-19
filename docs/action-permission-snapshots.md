@@ -38,18 +38,18 @@ remain enforced at every handoff. Revocation after loop input admission does not
 trigger context reauthorization in that loop or independently block original
 reply release. This does not authorize forwarding.
 
-Final pending frames precede original-reply persistence, not a renewed live
-retention/publication permission check. Revocation alone does not prevent saving.
-Successful host-branded admission binds the original execution, session,
-destination and pinned ceiling to the exact source accumulator. Saving the
-original reply uses an owner-only, transaction-local SQL frame introduced by
-`8385_admitted_native_reply_retention.sql`. It persists full source lineage under
-canonical structural, lease, Stop and completion checks, without current
-membership or source-retention authorization. These lease checks protect turn
-ownership and lifecycle, not renewed permission to use accumulated context.
-No renewed accumulated-context or recipient permission check runs during model
-passes, output or saving this admitted original reply. Storage can still fail
-technically, so admission does not guarantee saving.
+The host releases the final pending frames before saving the reply.
+The original admission binds the execution, session, destination and pinned
+ceiling to the exact source accumulator. The owner-only transaction introduced
+by `8385_admitted_native_reply_retention.sql` saves the full lineage and checks
+the turn lease, Stop state, structure and completion. Native membership changes
+alone do not block a native-only save.
+
+A connector can allow reading an observation while forbidding storage of a
+derivative. For each direct or inherited governed observation, the writer binds
+fresh `derive` and `retain` decisions to the same transaction as the reply.
+A previous utterance alone does not count as a new use of its upstream sources.
+If a required decision is missing or expires, the write rolls back.
 
 Later history reads independently check current viewer and source authority, so
 a saved reply may be hidden after refresh following revocation. Other profiles,

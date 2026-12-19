@@ -6,17 +6,20 @@ import type { Session } from '../sessions.js'
 import { createTurnDeliveryAdmission } from '../../context-scope/admission.js'
 import { TurnStoppedError, TurnLeaseLostError } from '../../turn/lease.js'
 import { withSessionMessagePublication } from '../session-context-revisions.js'
+import { reservePublicationConnection } from '../publication-connection.js'
 
 const db = vi.hoisted(() => ({ query: vi.fn(), appQuery: vi.fn(), connect: vi.fn(), appConnect: vi.fn(),
-  status: vi.fn(), release: vi.fn(), rollback: vi.fn() }))
+  status: vi.fn(), release: vi.fn(), rollback: vi.fn(), ancestry: vi.fn() }))
 vi.mock('../client.js', async importOriginal => ({
   ...await importOriginal<typeof import('../client.js')>(),
-  getPool: () => ({ connect: db.connect, query: db.status }),
+  getPool: () => ({ connect: db.connect, query: db.status, options: { max: 2 } }),
   getAppPool: () => ({ connect: db.appConnect }),
   applyRLSGucs: vi.fn(), rollbackAndRelease: db.rollback,
   runWithAgentAccess: async (_access: unknown, run: () => Promise<unknown>) => run(),
 }))
-vi.mock('../../application-platform/external-source-ancestry.js', () => ({ readExternalSourceAncestors: async () => [] }))
+vi.mock('../../application-platform/external-source-ancestry.js', () => ({
+  readExternalSourceAncestors: async () => [], readReplyExternalAncestors: db.ancestry,
+}))
 vi.mock('../../application-platform/field-evidence.js', () => ({ readApplicationFieldAncestors: async () => [] }))
 vi.mock('../../application-platform/source-runtime.js', () => ({ getSharedRetainedSourceAuthority: () => undefined }))
 vi.mock('../../application-platform/execution-context.js', () => ({
@@ -53,6 +56,7 @@ function fixture(channelId = 'channel') {
 }
 beforeEach(() => {
   vi.resetAllMocks()
+  db.ancestry.mockResolvedValue([])
   db.connect.mockResolvedValue({ query: db.query, release: db.release })
   db.appConnect.mockResolvedValue({ query: db.appQuery, release: db.release })
   db.query.mockImplementation(async (sql: string) => ({ rows: sql.includes('transactionId') ? [{ transactionId: '123' }] : [] }))
@@ -69,7 +73,30 @@ async function admitted() {
   return { ...f, authority, admittedReply, save }
 }
 const statements = () => db.query.mock.calls.map(call => call[0] as string)
-describe('admitted native reply owner publication', () => {
+describe('[COMP:api/native-turn-frame] admitted native reply owner publication', () => {
+  it('keeps one reader slot free when two governed publications share a two-connection pool', async () => {
+    const release = await reservePublicationConnection()
+    const acquired = vi.fn()
+    const queued = reservePublicationConnection().then(unlock => { acquired(); unlock() })
+    await Promise.resolve()
+    expect(acquired).not.toHaveBeenCalled()
+    release()
+    await queued
+    expect(acquired).toHaveBeenCalledOnce()
+  })
+  it('refuses a direct observation without a configured connector before writing', async () => {
+    const f = await admitted()
+    f.accumulator.note({ sources: [{ ...source('new'), resourceKind: 'external_source' }] })
+    await expect(f.save()).rejects.toMatchObject({ code: 'scope_source_changed' })
+    expect(db.connect).not.toHaveBeenCalled()
+  })
+  it('rolls back if an external obligation appears on a previously native-only batch', async () => {
+    const f = await admitted()
+    db.ancestry.mockResolvedValueOnce([{ ...source('new'), resourceKind: 'external_source' }])
+    await expect(f.save()).rejects.toMatchObject({ code: 'scope_source_changed' })
+    expect(db.rollback).toHaveBeenCalledOnce()
+    expect(statements()).not.toContain('COMMIT')
+  })
   it('saves after revocation on the independent owner pool without pre/postcommit authority queries', async () => {
     const f = await admitted()
     f.assertCurrent.mockRejectedValue(new Error('revoked'))

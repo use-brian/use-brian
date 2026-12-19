@@ -49,7 +49,9 @@ subsequent loops and later history reads at their independent permission boundar
 
 There is no separate original-recipient or stored-audience authorization step at
 model dispatch, reply staging, physical release or original-reply persistence.
-There is no save-time recheck of current membership or source-retention permission.
+There is no save-time recheck of the original native admission. An independently
+governed connector authorizes storing a derivative separately from reading it.
+The original turn cannot grant that right on the connector's behalf.
 
 ## 4. Goals and non-goals
 
@@ -155,7 +157,12 @@ of authentication or scoped read operations during request preparation.
 
 - Release final pending original-reply frames before attempting persistence.
 - Save an already-admitted original reply without renewed accumulated-context,
-  recipient, current-membership or source-retention permission checks.
+  recipient or native membership checks. Preserve independent connector
+  requirements for direct and inherited data, including paired derive and
+  retain receipts for the actual write. Check the full reply and annotation
+  together. Refuse the batch if an external source withholds either right.
+- Independent follow-up work keeps its own live checks. A refusal of optional
+  work must not prevent closing the original reply.
 - Bind persistence to the original execution, session, destination, pinned
   ceiling, tracked source accumulator and original turn token.
 - Preserve complete provenance, conservative scope requirements, payload/frame
@@ -234,7 +241,7 @@ sequenceDiagram
         C-->>U: Release final pending frames
         C->>D: Save reply and linked source provenance
         D->>D: Validate original destination, turn token and structural integrity
-        Note over C,D: No renewed context, recipient or retention permission checks
+        Note over C,D: Keep native admission and bind any required connector receipts
         D-->>C: Saved or structural refusal or technical failure
         Note over C,D: Stop prevents further output but may retain already-delivered text
     end
@@ -344,7 +351,7 @@ was unsaved because a later operation failed, or log protected content solely to
 explain an authorization decision.
 
 Success is demonstrated by no renewed accumulated-context or original-reply
-retention permission queries on the eligible continuation path, unchanged
+native retention permission queries on the eligible continuation path, unchanged
 independent tool/read and history protections, and successful persistence with
 provenance after mid-loop revocation. No numeric latency improvement is claimed
 without measurement.

@@ -75,10 +75,13 @@ export async function persistentSourceFixture(f: Awaited<ReturnType<typeof persi
     const factory = createConnectorSourceRuntimeFactory({ issuer, keys, instances })
     const coordinator = createRetainedSourceAuthorityCoordinator({ factory, instances })
     const execution = await f.execution(), accumulator = new ContextScopeAccumulator()
-    const runtime = await factory({ workspaceId: f.workspaceId, instanceId: instance.id, execution, accumulator,
-      headers: { Authorization: `Bearer ${token}` } })
-    if (!runtime) throw new Error('Persistent fixture source runtime missing')
-    await runtime.call('readRecord', { id: 'fixture-record', fields: ['description'] })
+    const readRecord = async (actor: typeof execution, evidence: ContextScopeAccumulator) => {
+      const runtime = await factory({ workspaceId: f.workspaceId, instanceId: instance.id, execution: actor, accumulator: evidence,
+        headers: { Authorization: `Bearer ${token}` } })
+      if (!runtime) throw new Error('Persistent fixture source runtime missing')
+      return runtime.call('readRecord', { id: 'fixture-record', fields: ['description'] })
+    }
+    await readRecord(execution, accumulator)
     const observations = accumulator.evidence.sources!
     const prepared = await coordinator.prepare(execution, observations, 'retain')
     const tx = await getAppPool().connect()
@@ -134,6 +137,6 @@ export async function persistentSourceFixture(f: Awaited<ReturnType<typeof persi
       } catch (error) { await tx.query('ROLLBACK'); throw error }
       finally { tx.release() }
     }
-    return { root, observations, pool, coordinator, factory, instances, independentlyAuthorized, writeTranscript, readTranscript, cleanup }
+    return { root, observations, pool, coordinator, factory, instances, readRecord, independentlyAuthorized, writeTranscript, readTranscript, cleanup }
   } catch (error) { await cleanup(); throw error }
 }

@@ -1,8 +1,10 @@
 import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createSkillInvocationBuffer } from '@use-brian/core/skills/invocation-buffer.js'
 import type { ContentBlock } from '@use-brian/agent-runtime/providers/types.js'
 import type { AccessCeiling } from '@use-brian/agent-runtime/security/access-ceiling.js'
+import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { AuthorityChangedError, createAuthorityLease } from '../../context-scope/authority-lease.js'
 import { DeliveryAudienceUnverifiedError } from '../../context-scope/delivery-authority.js'
 import type { TurnLoopResult } from '../../turn/kernel.js'
@@ -36,6 +38,20 @@ const content: ContentBlock[] = [{ type: 'text', text: 'Hello.' }]
 const completed: TurnLoopResult = { selection: { kind: 'text', text: 'Hello.' }, finalText: null, aborted: false }
 
 describe('[COMP:api/chat-post-reply] completed reply authority refusal', async () => {
+  it('recognizes only the delivered closing row without marking primary completion', async () => {
+    const controller = new AbortController(), owner = await replyOwner(controller)
+    const [saved] = await owner.publish({ disposition: 'closing', rows: [{ role: 'assistant', content }],
+      write: { scope: {} as never }, execute: operation => operation() })
+    expect(owner.completion).toMatchObject({ state: 'unpublished', publishedReply: false })
+    const refusal = new AuthorityChangedError()
+    expect(owner.notice(refusal)).toBeNull()
+    expect(owner.notice(refusal, { ...saved })).toBeNull()
+    expect(owner.notice(new Error('unrelated'), saved)).toBeNull()
+    expect(owner.notice(new AuthorityChangedError(true), saved)).toBeNull()
+    expect(owner.notice(refusal, saved)).toMatchObject({ code: 'post_reply_authority_changed' })
+    controller.abort()
+    expect(owner.notice(refusal, saved)).toBeNull()
+  })
   it('announces text completion once without claiming a saved reply or hiding a later failure', async () => {
     const boundary = await replyOwner(), announce = vi.fn()
     boundary.announceTextCompletion(announce)
@@ -299,6 +315,106 @@ describe('[COMP:api/chat-post-reply] foreground route boundary', () => {
   })
 })
 
+
+describe('[COMP:api/chat-post-reply] native recovery precedes optional work', () => {
+  function between(from: string, to: string) {
+    const start = route.indexOf(from), end = route.indexOf(to, start)
+    if (start < 0 || end <= start) throw new Error('Missing chat recovery boundary ' + from)
+    return route.slice(start, end)
+  }
+  const empty = between('const hasEmptyFinalTurn =', 'let finalizedOutput:')
+  const analysis = between('const stateStore = options.sessionStateStore', '}, onEvent: async (event, provenance')
+  const feedback = between('// CL-8: emitted provider errors', '// If the final buffered turn had no text')
+  const synthesis = between('// If the final buffered turn had no text', '} catch (err) {\n        // Recovery is for provider failures only.')
+  const failure = between('// Recovery is for provider failures only.', 'throw err\n      }\n')
+  const metadata = between('// Intermediate tool rows are not the answer.', '// ── Reply evidence').split("turnTiming.mark('flush')\n      }")[0]
+  function setup(answer: string, queryLoopError: Error | null = null) {
+    const denied = new AuthorityChangedError()
+    const sink = { incrementSucceeded: vi.fn(), incrementUserCorrectedAfter: vi.fn() }
+    const skillInvocationBuffer = createSkillInvocationBuffer({ sink })
+    const scope = {
+      permissionContext: {}, pageBoundTurn: false, queryLoopError, recoveryDelivered: false, deliveredSynthesis: undefined,
+      pendingAssistantTurns: [{ content: [{ type: 'text', text: answer }], toolResults: [], stopReason: 'end_turn' }],
+      skillInvocationBuffer, authority: { execute: vi.fn(async () => { throw denied }) },
+      options: { sessionStateStore: {} }, programmatic: false, classifySession: () => ({}),
+      executionContext: {}, scopeAccumulator: { evidence: {} }, ContextScopeAccumulator: class {},
+      ownedTurn: { admitOriginalLoopInput: vi.fn(), afterReplyPublication: async (save: () => Promise<void>, run: () => Promise<void>) => { await save(); await run() } },
+      publishReply: vi.fn(), turnTiming: { mark: vi.fn(), time: (_key: string, run: () => Promise<void>) => run() },
+      runTurnSessionStateDiff: vi.fn(async () => { throw denied }), bindScopeSources: vi.fn(), storedUserSource: {},
+      isAuthorityChangedError: (err: unknown) => err instanceof AuthorityChangedError,
+      isDeliveryAudienceUnverifiedError: () => false, isContextVerificationReadFailure: () => false,
+      abortController: new AbortController(), userMessageText: 'question', hasFiles: false, discovered: undefined,
+      user: {}, assistant: {}, session: {}, storedUserMsg: {}, backgroundProvider: {}, backgroundModel: 'model',
+      backgroundUsageAttribution: {}, recordOverheadUsage: vi.fn(), console: { log: vi.fn(), warn: vi.fn() },
+      err: new Error('provider failed'), settleResearch: vi.fn(), flushBufferedTurns: vi.fn(), flushed: false, DerivedScopeError,
+      loopThrew: false, lastAssistantMessageId: 'tool-round', pendingClaimLedger: [{}], recallBuffer: { discard: vi.fn() },
+      composeEmptyTurnSynthesis: vi.fn(async () => ({ text: 'answer' })), recoverUsefulReply: vi.fn(async () => 'answer'),
+      saveClosingReply: vi.fn(), announceClosingReply: vi.fn(),
+    }
+    const run = (block: string) => {
+      const code = ts.transpileModule(`return (async () => { ${empty} \n ${block} })();`,
+        { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText
+      return new Function(...Object.keys(scope), code)(...Object.values(scope))
+    }
+    return { scope, run, denied, sink }
+  }
+  it('saves the partial buffer and reaches admitted synthesis despite revoked follow-up access', async () => {
+    const { run, scope } = setup('  ')
+    scope.skillInvocationBuffer.addInvocation('skill')
+    await run(analysis)
+    await run(metadata)
+    expect(scope.recallBuffer.discard).toHaveBeenCalledOnce()
+    await run(feedback + synthesis)
+    expect(scope.publishReply).toHaveBeenCalledOnce()
+    expect(scope.runTurnSessionStateDiff).not.toHaveBeenCalled()
+    expect(scope.authority.execute).not.toHaveBeenCalled()
+    expect(scope.skillInvocationBuffer.getInvocations()).toEqual([])
+    expect(scope.ownedTurn.admitOriginalLoopInput).toHaveBeenCalledOnce()
+    expect(scope.saveClosingReply).toHaveBeenCalledWith('answer', expect.any(Function))
+  })
+  it('never analyzes a yielded failure or authorizes discarding its picks', async () => {
+    const { run, scope } = setup('partial', new Error('provider failed'))
+    scope.skillInvocationBuffer.addInvocation('skill')
+    await run(analysis)
+    await run(feedback)
+    expect(scope.publishReply).toHaveBeenCalledOnce()
+    expect(scope.runTurnSessionStateDiff).not.toHaveBeenCalled()
+    expect(scope.authority.execute).not.toHaveBeenCalled()
+    expect(scope.skillInvocationBuffer.getInvocations()).toEqual([])
+  })
+  it('discards picks locally before recovering a thrown provider error', async () => {
+    const { run, scope } = setup('partial')
+    scope.skillInvocationBuffer.addInvocation('skill')
+    await run(failure)
+    expect(scope.flushBufferedTurns).toHaveBeenCalledWith(expect.any(String), true)
+    expect(scope.authority.execute).not.toHaveBeenCalled()
+    expect(scope.skillInvocationBuffer.getInvocations()).toEqual([])
+    expect(scope.saveClosingReply).toHaveBeenCalledWith('answer', expect.any(Function))
+  })
+  it('preserves a failed publication and a structural refusal', async () => {
+    const { run, scope, denied } = setup('')
+    scope.publishReply.mockRejectedValue(denied)
+    await expect(run(analysis)).rejects.toBe(denied)
+    scope.err = denied
+    await expect(run(failure)).rejects.toBe(denied)
+    scope.err = new DerivedScopeError('scope_source_changed')
+    await expect(run(failure)).rejects.toBe(scope.err)
+    scope.flushed = true
+    scope.err = new Error('write failed')
+    await expect(run(failure)).rejects.toBe(scope.err)
+    expect(scope.recoverUsefulReply).not.toHaveBeenCalled()
+  })
+  it('keeps live checks for analysis and real success writes, skipping an empty pick list', async () => {
+    const { run, scope, denied, sink } = setup('complete')
+    await expect(run(analysis)).rejects.toBe(denied)
+    expect(scope.runTurnSessionStateDiff).toHaveBeenCalledOnce()
+    await run(feedback)
+    expect(scope.authority.execute).not.toHaveBeenCalled()
+    scope.skillInvocationBuffer.addInvocation('skill')
+    await expect(run(feedback)).rejects.toBe(denied)
+    expect(sink.incrementSucceeded).not.toHaveBeenCalled()
+  })
+})
 
 describe('[COMP:api/chat-post-reply] nonblocking commitment analysis', () => {
   const start = route.indexOf('            const stateJobKind = classifySession(session)')

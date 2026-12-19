@@ -95,19 +95,28 @@ forwarding to a new destination. Other profiles, channels and fallbacks retain
 their default live checks; see the [action and delivery contract](action-permission-snapshots.md).
 
 Final pending frames are released **before** the original-reply persistence
-attempt. Revocation or reclassification after admission does not itself prevent
-saving. Bytes already sent cannot be recalled.
+attempt. Bytes already sent cannot be recalled.
 
-Successful host-branded admission binds the original execution, session,
-destination and pinned ceiling to the exact source accumulator. Saving the
-original reply uses an owner-only, transaction-local SQL frame introduced by
-`8385_admitted_native_reply_retention.sql`. It persists full source lineage under
-canonical structural, lease, Stop and completion checks, without current
-membership or source-retention authorization. These lease checks protect turn
-ownership and lifecycle, not renewed permission to use accumulated context.
-No renewed accumulated-context or recipient permission check runs during model
-passes, output or saving this admitted original reply. Storage can still fail
-technically, so admission does not guarantee saving.
+The original admission binds the execution, session, destination and pinned
+ceiling to the exact source accumulator. The owner-only transaction introduced
+by `8385_admitted_native_reply_retention.sql` saves the full lineage and checks
+the turn lease, Stop state, structure and completion. Native membership changes
+alone do not block a native-only save.
+
+A connector can allow reading an observation while forbidding storage of a
+derivative. For each direct or inherited governed observation, the writer binds
+fresh `derive` and `retain` decisions to the same transaction as the reply.
+A previous utterance alone does not count as a new use of its upstream sources.
+If a required decision is missing or expires, the write rolls back. Stop cannot
+mint a new connector decision after cancellation. Governed publication shares
+the workflow publication limit so that at least one system connection remains
+available for authority reads. It needs a system pool of at least two.
+
+On a failed or empty native turn, save the paired rows and continue recovery
+without starting state analysis or recording successful skill invocations.
+A saved and delivered synthesis can receive the same access-change notice as
+a saved primary answer if optional work later loses authority. It does not
+create a second completion record or authorize the follow-up.
 
 Saving does not grant later read access: history reads still check current viewer
 and source authority. A saved reply may therefore be hidden after refresh
@@ -202,8 +211,8 @@ discovery grants no permission, and no authorization result is cached between ca
   New tool reads and dispatch/return checks stay live without reauthorizing all
   accumulated context or adding a reply-audience proof.
 - Binding, ceiling, cancellation and sticky refusal are enforced. Final pending
-  frames precede admitted-reply persistence with full lineage and no current
-  membership/source-retention authorization. Structural refusal or technical
+  frames precede admitted-reply persistence with full lineage and no renewed
+  native membership check. Structural refusal or technical
   storage failure does not retract the visible answer.
 - Reload returns a saved assistant reply with protected native dependencies to
   its authorized reader, and refuses a withdrawn or unrelated reader.

@@ -2460,6 +2460,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
     // the outer catch to send a clean `done` event instead of the
     // generic `error`, since the user already saw a useful message.
     let recoveryDelivered = false
+    let deliveredSynthesis: SessionMessage | undefined
     let retryableProviderFailure = false
     // Set when this turn opened an assistant-run presence entry on a doc
     // page (see below) so the outer `finally` can close it on every exit path.
@@ -4831,6 +4832,11 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // too (unlike `turn_complete`, which is terminal-only).
       const bufferedOutput = createBufferedTurnOutput()
       const pendingAssistantTurns = bufferedOutput.turns
+      const hasEmptyFinalTurn = () => {
+        const last = pendingAssistantTurns.at(-1)
+        return !!last && !last.content.some(block =>
+          block.type === 'tool_use' || (block.type === 'text' && block.text.trim().length > 0))
+      }
       let finalizedOutput: ReturnType<typeof finalizedTurnOutput> = null
       const pendingHostObservations:HostObservation[][]=[]
       let lastAssistantMessageId: string | null = null
@@ -4922,7 +4928,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
        * result, and persist each turn's assistant message + (tool_results
        * as a user message). Idempotent via the `flushed` guard.
        */
-      const flushBufferedTurns = async (synthesisReason: string) => {
+      const flushBufferedTurns = async (synthesisReason: string, loopThrew = false) => {
         if (flushed) return
         // A stopped turn whose session a newer turn has since claimed (stop,
         // then retry or edit) no longer owns the transcript: the successor
@@ -4964,8 +4970,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // ONE owner publication for every buffered row (turn-kernel.md "Reply
         // publication"; scoped-context.md → "Live authority for interactive
         // and public turns"). Admitted native original replies retain their
-        // existing proof, exact destination and complete source lineage without
-        // renewed permission checks. Other policies keep live retention.
+        // exact destination and complete source lineage. Only independently
+        // governed connector data needs separate derive and retain decisions.
         // A refusal before the transaction persists nothing; one after it
         // reports `operationMayHaveExecuted`. Per-row checks cost two audience
         // and two lease resolutions per turn and, with a round trip per
@@ -5073,7 +5079,10 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           }
         } }))
 
-        if (ownedTurn.abortKind === 'stop') {
+        // Intermediate tool rows are not the answer. Never let optional
+        // provenance or recall writes stand between these rows and recovery.
+        if (ownedTurn.abortKind === 'stop' || (permissionContext && (loopThrew || queryLoopError || hasEmptyFinalTurn()))) {
+          pendingClaimLedger = null
           recallBuffer?.discard()
           turnTiming.mark('flush')
           return
@@ -5110,7 +5119,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           })
           pendingClaimLedger = null
         }
-        if (recallBuffer && lastAssistantMessageId) {
+        if (recallBuffer && lastAssistantMessageId && Object.values(recallBuffer.snapshot()).some(ids => ids.length)) {
           try {
             await authority.execute(() => recallBuffer!.flush(lastAssistantMessageId!))
           } catch (err) {
@@ -8115,7 +8124,12 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             }
             const publishReply = () => flushBufferedTurns('[Tool did not return a result. Treat as failed and do not retry.]')
             const stateStore = options.sessionStateStore
-            if (!stateStore || pageBoundTurn) { await publishReply(); return }
+            // The native loop still owes recovery or synthesis. Save paired
+            // rows, but don't authorize a separate analysis of a partial answer.
+            if (!stateStore || pageBoundTurn || (permissionContext && (queryLoopError || hasEmptyFinalTurn()))) {
+              await publishReply()
+              return
+            }
             // Ordinary native chat persists a small job, then releases the turn.
             // The safety-net model runs with fresh authority in the worker.
             const stateJobKind = classifySession(session)
@@ -8897,9 +8911,13 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // `docs/architecture/context-engine/memory-consolidation.md` →
         // "Skill invocation feedback (CL-8 lock)" and shaped through
         // the buffer's `getNextUserMessage` hook for a follow-up patch.
-        if (skillInvocationBuffer) {
+        // Discarding picks is local. Only a real success write needs live
+        // authority, never the continuation that closes an empty native turn.
+        if (queryLoopError || (permissionContext && hasEmptyFinalTurn())) {
+          skillInvocationBuffer?.clear()
+        } else if (skillInvocationBuffer?.getInvocations().length) {
           try {
-            await authority.execute(() => skillInvocationBuffer!.flush(queryLoopError ? 'error' : 'success'))
+            await authority.execute(() => skillInvocationBuffer.flush('success'))
           } catch (err) {
             if (isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err)) throw err
             console.error('[chat] CL-8 skill invocation buffer flush failed:', err)
@@ -8927,11 +8945,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         )
 
         if (finalTurn && !queryLoopError && !abortController.signal.aborted && !recoveryDelivered) {
-          const hasText = finalTurn.content.some(
-            (b) => b.type === 'text' && 'text' in b && b.text.trim().length > 0,
-          )
-          const hasToolCall = finalTurn.content.some((b) => b.type === 'tool_use')
-          if (!hasText && !hasToolCall) {
+          if (hasEmptyFinalTurn()) {
             // We get here when the model emitted thinking tokens but no
             // text and no tool call — `stopReason=end_turn` with empty
             // content. `forceTextResponse` and the `EMPTY_RETRY_PLAN` in
@@ -9007,6 +9021,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               const saved = await saveClosingReply(closingText, () => deliverClosingReply(closingText))
               announceClosingReply(saved)
               if (!permissionContext) deliverClosingReply(synthesised)
+              else deliveredSynthesis = saved
             } else {
               await assertDeliveryAudience()
               writeEvent('text_delta', {
@@ -9018,14 +9033,14 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           }
         }
       } catch (err) {
-        // Live authority and recipient refusals are structural. Persisting a
-        // partial buffer or synthesizing recovery text would cross the very
-        // boundary that refused this turn.
-        if (isAuthorityChangedError(err) || isDeliveryAudienceUnverifiedError(err) || isContextVerificationReadFailure(err)) throw err
+        // Recovery is for provider failures only. A failed or uncertain
+        // publication must never produce an unpaired second answer.
+        if (flushed || err instanceof DerivedScopeError || isAuthorityChangedError(err)
+          || isDeliveryAudienceUnverifiedError(err) || isContextVerificationReadFailure(err)) throw err
         // Any throw from the loop — flush whatever we have so the DB
         // stays well-paired, then rethrow to the outer handler.
         await flushBufferedTurns(
-          '[Stream terminated unexpectedly before the tool result was recorded.]',
+          '[Stream terminated unexpectedly before the tool result was recorded.]', true,
         )
         await settleResearch('', true)
 
@@ -9034,14 +9049,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         // `succeeded`. The synchronous `invocations` + `last_invoked_at`
         // counters were already bumped inside `useSkill.execute`, so the
         // skill is recorded as picked-but-not-succeeded.
-        if (skillInvocationBuffer) {
-          try {
-            await authority.execute(() => skillInvocationBuffer!.flush('error'))
-          } catch (flushErr) {
-            if (isAuthorityChangedError(flushErr) || isDeliveryAudienceUnverifiedError(flushErr)) throw flushErr
-            console.error('[chat] CL-8 skill invocation buffer error-flush failed:', flushErr)
-          }
-        }
+        skillInvocationBuffer?.clear()
 
         // A yielded failure already attempted recovery. A throw can use the
         // same guarded recovery from paired results once the buffer is saved.
@@ -9378,7 +9386,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       res.end()
     } catch (err) {
       const yieldedProviderFailure = customEndpointForProviderError !== undefined
-      const postReplyNotice = turnOwner?.notice(err) ?? null
+      const postReplyNotice = turnOwner?.notice(err, deliveredSynthesis) ?? null
       // A confirmed Stop is an outcome, never a failure (chat-app.md "Stopping
       // a turn", M5Q-1): whatever the aborted preparation threw (the kernel's
       // TurnStoppedError, an aborted classifier's refused context), the stream

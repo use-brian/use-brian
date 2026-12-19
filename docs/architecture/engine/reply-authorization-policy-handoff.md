@@ -50,7 +50,7 @@ flowchart TD
     L -->|Yes| V[Release to original connection, including final pending text]
     V --> P{Canonical structure, turn lease, Stop and completion valid?}
     P -->|No or technical storage failure| Z[Answer can be visible but unsaved, with an error]
-    P -->|Yes| S[Persist full lineage without renewed permission checks]
+    P -->|Yes| S[Persist full lineage with required connector receipts]
     S --> Q[Later history read: check current viewer and source authority]
 ```
 
@@ -72,7 +72,7 @@ sequenceDiagram
         M-->>W: Text for the original reply
         W->>W: Verify local binding and cancellation
         W-->>U: Can release text without a new recipient proof
-        W->>W: Persist admitted reply and full lineage without renewed permissions
+        W->>W: Persist admitted reply and full lineage with required connector receipts
         Note over W,U: Revocation alone does not prevent saving but storage can fail
     else Model requests a tool
         M-->>W: Tool call
@@ -92,16 +92,17 @@ renewed accumulated-context or recipient permission checks. Later history reads
 independently check the current viewer and sources, so a saved
 reply may be hidden after refresh following revocation.
 
-Successful host-branded admission binds the original execution, session,
-destination and pinned ceiling to the exact source accumulator. Saving the
-original reply uses an owner-only, transaction-local SQL frame introduced by
-`8385_admitted_native_reply_retention.sql`. It persists full source lineage under
-canonical structural, lease, Stop and completion checks, without current
-membership or source-retention authorization. These lease checks protect turn
-ownership and lifecycle, not renewed permission to use accumulated context.
-No renewed accumulated-context or recipient permission check runs during model
-passes, output or saving this admitted original reply. Storage can still fail
-technically, so admission does not guarantee saving.
+The original admission binds the execution, session, destination and pinned
+ceiling to the exact source accumulator. The owner-only transaction introduced
+by `8385_admitted_native_reply_retention.sql` saves the full lineage and checks
+the turn lease, Stop state, structure and completion. Native membership changes
+alone do not block a native-only save.
+
+A connector can allow reading an observation while forbidding storage of a
+derivative. For each direct or inherited governed observation, the writer binds
+fresh `derive` and `retain` decisions to the same transaction as the reply.
+A previous utterance alone does not count as a new use of its upstream sources.
+If a required decision is missing or expires, the write rolls back.
 
 Implementation plan: branded [`createLoopInputAdmission`](../../../packages/agent-runtime/src/engine/loop-input-admission.ts) wraps the full initial check once, then enforces local continuation. Existing boundaries: [native eligibility and local versus full admission](../../../packages/api/src/context-scope/admission.ts#L53), [model input in the turn kernel](../../../packages/api/src/turn/kernel.ts#L1362), [native SSE policy selection](../../../packages/api/src/routes/chat.ts#L8096), [release before transcript publication](../../../packages/api/src/routes/chat.ts#L4999), and [live lease before and after a tool](../../../packages/api/src/context-scope/authority-lease.ts#L49).
 
@@ -114,7 +115,7 @@ Implementation plan: branded [`createLoopInputAdmission`](../../../packages/agen
 | Private chat | Local bindings keep the reply in the original session and destination. This does not authorize forwarding elsewhere. |
 | Shared room or Page thread | Shared-room read restrictions, including exclusion of user-private context and shared Project limits, remain. Optional context source admission and Page anchor/input-source checks remain context-read limits, not a new reply-audience step. |
 | Recipient or destination changes | Local execution/destination/ceiling and sink bindings remain enforced at each handoff. A new destination is outside this original-reply policy. |
-| Retention/publication fails after generation | Release final pending frames first, then persist under the admitted original-reply frame without current membership or source-retention authorization. Canonical structural/lifecycle checks or technical storage failure can leave a visible answer unsaved with an error. Revocation alone does not prevent saving. Released bytes cannot be retracted. |
+| Retention/publication fails after generation | Release final pending frames first, then persist under the admitted original-reply frame without renewing the native membership decision. Canonical structural/lifecycle checks or technical storage failure can leave a visible answer unsaved with an error. Missing connector receipts can also block storage. Released bytes cannot be retracted. |
 | Saved reply read later | Current viewer and source checks still apply. Neither original presentation nor successful retention authorizes a later history read. |
 | Stop, disposal or local binding failure | Prevent further release. Sticky refusal remains enforced. |
 
