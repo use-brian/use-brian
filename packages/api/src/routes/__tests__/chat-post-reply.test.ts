@@ -192,9 +192,9 @@ const metadataStart = route.indexOf('      // Metadata has its own durable, fres
 const metadataScheduling = route.slice(metadataStart, route.indexOf('      if (shouldTitle) {', metadataStart))
 function titleScheduling(accepted: boolean, failure?: Error) {
   const enqueue = vi.fn(async () => { if (failure) throw failure; return accepted })
-  const readTitle = vi.fn(async () => null)
+  const readTitle = vi.fn(async (): Promise<{ title: string; manual: boolean } | null> => null)
   const scope = {
-    programmatic: undefined, pageBoundTurn: false,
+    programmatic: undefined, pageBoundTurn: false, DerivedScopeError, AuthorityChangedError, deliveredSynthesis: undefined,
     options: { enqueueSessionTitleJob: enqueue }, nativeTranscriptAuthority: {}, turnOwner: { released: true, isPublishedReply: () => true },
     postReply: { isPublishedReply: () => true },
     classifySession: () => ({ anchor: { kind: 'none' }, transport: 'web', lane: 'conversation' }),
@@ -212,6 +212,26 @@ function titleScheduling(accepted: boolean, failure?: Error) {
 }
 
 describe('[COMP:api/chat-post-reply] durable title scheduling', () => {
+  it.each(['title', 'count'])('stops optional %s reads on a changed source after publication', async read => {
+    const test = titleScheduling(false)
+    const failure = new DerivedScopeError('scope_source_changed')
+    if (read === 'title') test.readTitle.mockRejectedValueOnce(failure)
+    else {
+      test.readTitle.mockResolvedValueOnce({ title: 'Existing title', manual: false })
+      test.scope.preparedHistory.readTurnCount.mockRejectedValueOnce(failure)
+    }
+    await expect(test.run()).rejects.toMatchObject({ reason: 'authority_changed', operationMayHaveExecuted: false, cause: failure })
+  })
+  it('preserves uncertain outcomes and refusals without a confirmed reply', async () => {
+    const test = titleScheduling(false)
+    const uncertain = Object.assign(new DerivedScopeError('scope_source_changed'), { operationMayHaveExecuted: true })
+    test.readTitle.mockRejectedValueOnce(uncertain)
+    await expect(test.run()).rejects.toBe(uncertain)
+    test.scope.turnOwner.isPublishedReply = () => false
+    const failed = new DerivedScopeError('scope_source_changed')
+    test.readTitle.mockRejectedValueOnce(failed)
+    await expect(test.run()).rejects.toBe(failed)
+  })
   it('queues ordinary Chat even when page tools are available, without reading title history inline', async () => {
     const test = titleScheduling(true)
     await expect(test.run()).resolves.toEqual({ titleQueued: true, shouldTitle: false })

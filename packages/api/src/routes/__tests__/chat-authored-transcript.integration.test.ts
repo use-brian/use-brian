@@ -22,6 +22,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import type { LLMProvider, Message, SessionOptions, StopReason, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { CONVERSATION_CONTEXT_TOOL } from '@use-brian/agent-runtime/engine/query-loop.js'
+import { DerivedScopeError } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { webSearchTool } from '@use-brian/core/tools/base/web-search.js'
 import { AnalyticsLogger } from '@use-brian/core/analytics/logger.js'
 import { createDbAnalyticsStore } from '../../db/analytics-store.js'
@@ -132,6 +133,23 @@ async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool],
 }
 
 describe.sequential('[COMP:api/chat-route] native original reply publication', () => {
+  it('preserves a confirmed answer when the title lookup loses its source', async () => {
+    const titles = await import('../attended-session-title.js')
+    const answer = 'The fictional plan is ready.'
+    const h = await harness(() => text(answer))
+    const lookup = vi.spyOn(titles, 'prepareAttendedRecordTitle').mockRejectedValueOnce(new DerivedScopeError('scope_source_changed'))
+    try {
+      const raw = await h.send({ message: 'Check the fictional plan.' })
+      expect(lookup).toHaveBeenCalledOnce()
+      expect((await h.stored()).map(row => row.role)).toEqual(['user', 'assistant'])
+      expect(frames(raw, 'assistant_message_saved')).toHaveLength(1)
+      expect(frames(raw, 'error')).toEqual([])
+      expect(frames(raw, 'notice')).toContainEqual(expect.objectContaining({ code: 'post_reply_authority_changed' }))
+      expect(frames(raw, 'done')).toHaveLength(1)
+      expect(raw.indexOf('event: assistant_message_saved')).toBeLessThan(raw.indexOf('event: notice'))
+    } finally { lookup.mockRestore(); await h.f.cleanup() }
+  })
+
   it.each([true, false])('private original reply after a governed connector read (may retain=%s)', async mayRetain => {
     const { persistentSourceFixture } = await import('../../application-platform/__tests__/fixtures/persistent-source.js')
     const { configureConnectorSourceRuntimeFactory } = await import('../../application-platform/source-runtime.js')

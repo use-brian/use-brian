@@ -9188,16 +9188,28 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       // title as an auto-generated placeholder to replace (isPlaceholderTitle —
       // open default false), or every ~10 human turns. The NULL check is robust
       // against tool-use inflating the message count.
+      // These lookups precede title generation and any title write. If the
+      // source changed, stop here. Only the turn owner can certify a saved reply.
+      const readTitleMetadata = async <T,>(read: () => Promise<T>): Promise<T> => {
+        try { return await read() } catch (error) {
+          if (error instanceof DerivedScopeError && error.code === 'scope_source_changed'
+            && (!('operationMayHaveExecuted' in error) || error.operationMayHaveExecuted === false)
+            && (turnOwner?.isPublishedReply() || deliveredSynthesis)) {
+            throw Object.assign(new AuthorityChangedError(false), { cause: error })
+          }
+          throw error
+        }
+      }
       const recordTitle = !pageBoundTurn && !titleQueued && nativeTranscriptAuthority && storedUserSource?.resourceKind === 'conversation_record'
-        ? await prepareAttendedRecordTitle(nativeTranscriptAuthority, pinSessionTitleClaims(req)) : null
+        ? await readTitleMetadata(() => prepareAttendedRecordTitle(nativeTranscriptAuthority, pinSessionTitleClaims(req))) : null
       const currentTitle = recordTitle ? recordTitle.previous : !pageBoundTurn && !titleQueued && nativeTranscriptAuthority
-        ? await readSessionTitle(session.id,nativeTranscriptAuthority) : null
+        ? await readTitleMetadata(() => readSessionTitle(session.id, nativeTranscriptAuthority)) : null
       const needsFirstTitle = !currentTitle || isPlaceholderTitle(currentTitle.title)
       const isNotification = classifySession(session).anchor.kind === 'inbox'
       let shouldTitle = !pageBoundTurn && !titleQueued && needsFirstTitle && !isNotification && !currentTitle?.manual
       if (!pageBoundTurn && !titleQueued && !shouldTitle && !isNotification && !currentTitle?.manual) {
         const turnCount = recordTitle ? recordTitle.turnCount : nativeTranscriptAuthority
-          ? await (preparedHistory ?? await readAttendedSessionHistory(nativeTranscriptAuthority, session.id)).readTurnCount!(nativeTranscriptAuthority)
+          ? await readTitleMetadata(async () => (preparedHistory ?? await readAttendedSessionHistory(nativeTranscriptAuthority, session.id)).readTurnCount!(nativeTranscriptAuthority))
           : Math.floor(await authority.execute(() => countSessionTurns(session.id)) / 2)
         shouldTitle = turnCount > 1 && turnCount % 10 === 0
       }

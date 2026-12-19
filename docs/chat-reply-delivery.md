@@ -116,7 +116,10 @@ On a failed or empty native turn, save the paired rows and continue recovery
 without starting state analysis or recording successful skill invocations.
 A saved and delivered synthesis can receive the same access-change notice as
 a saved primary answer if optional work later loses authority. It does not
-create a second completion record or authorize the follow-up.
+create a second completion record or authorize the follow-up. If a title
+or turn-count lookup loses its source after confirmed delivery, stop the
+lookup and send the saved-reply notice and `done`. A refused or uncertain
+reply save must never receive that notice.
 
 Saving does not grant later read access: history reads still check current viewer
 and source authority. A saved reply may therefore be hidden after refresh
