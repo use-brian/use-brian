@@ -10,7 +10,7 @@ export const CONNECTOR_SOURCE_RESTRICTION =
 
 /** A required catalog read failed. Availability cannot be verified. */
 export const CONNECTOR_PREPARATION_UNAVAILABLE =
-  'Connected apps could not be prepared for this turn, so connector tools are unavailable right now. Retrying the request later may work.'
+  'Connected apps could not be prepared for this turn. Access is unverified. Retrying the request later may work.'
 
 export class CapabilityCatalogUnavailableError extends Error {
   constructor() {
