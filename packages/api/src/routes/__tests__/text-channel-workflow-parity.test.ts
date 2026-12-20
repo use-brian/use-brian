@@ -20,6 +20,8 @@ vi.mock('../../db/wechat-context-tokens.js', () => ({
 vi.mock('@use-brian/channels', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@use-brian/channels')>()),
   createWechatAdapter: vi.fn(() => ({ sendMessage: mocks.sendMessage })),
+  // The route requests a typing ticket before dispatch. Keep the parity test offline.
+  createIlinkClient: vi.fn(() => ({ getConfig: async () => ({}) })),
 }))
 vi.mock('../../db/workspace-store.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../db/workspace-store.js')>()),

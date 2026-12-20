@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { ContentBlock, LLMProvider, StreamChunk } from '@use-brian/agent-runtime/providers/types.js'
 import { getAppPool, getPool } from '../../db/client.js'
 import { initializeConversationVisibility } from '../../db/conversation-visibility.js'
+import { addSessionMessage, findOrCreateSession } from '../../db/sessions.js'
 import { findAssistantById } from '../../db/users.js'
 import { createDbLinkedAccountStore } from '../../db/linked-accounts.js'
 import { createDbMemoryStore } from '../../db/memory-store.js'
@@ -25,7 +26,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
   afterAll(async () => { await getAppPool().end(); await getPool().end() })
 
   const scenarios = ['current', 'selected connector disabled', 'unrelated connector disabled', 'recipient unlinked', 'roster unavailable',
-    'connector outside chat department', 'matching chat department'] as const
+    'connector outside chat department', 'matching chat department', 'referenced retry', 'listing unavailable'] as const
   it.each(scenarios)('uses the selected source and requires the original recipient (%s)', async scenario => {
     const fixture = await persistentContextFixture('internal')
     const key = randomBytes(32)
@@ -33,13 +34,17 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
     const label = 'Exhibit Archive'
     const operation = 'listExhibits'
     const answer = 'The archive lists 17 exhibits.'
-    const unavailable = 'I could not read the exhibit archive.'
+    const unavailable = scenario === 'listing unavailable' || scenario === 'roster unavailable'
+      ? 'I could not verify access to the exhibit archive.' : 'I could not read the exhibit archive.'
     const usage = { inputTokens: 2, outputTokens: 2 }
     const offeredCalls: string[] = []
     const delivered: string[] = []
     const notices: Error[] = []
+    const retry = scenario === 'referenced retry'
+    const listingUnavailable = scenario === 'listing unavailable'
     const discover = vi.spyOn(mcpClient, 'discoverMcpServer').mockImplementation(async (target, name) => {
       expect(target).toBe(url)
+      if (listingUnavailable) throw new Error('Exhibit archive unavailable')
       return {
         name, url, tools: [{
           name: operation, description: 'List the exhibits on display.',
@@ -73,6 +78,15 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
       )).rows[0]
       await fixture.pool.query("INSERT INTO channel_routes(provider,provider_id,assistant_id) VALUES('feishu',$1,$2)",
         [sender, fixture.assistantId])
+
+      const question = 'How many exhibits are in the archive?'
+      const incoming = retry ? 'om_' + randomUUID() : root
+      if (retry) {
+        const thread = await findOrCreateSession({ assistantId: fixture.assistantId, userId: fixture.ownerId,
+          channelType: 'feishu', channelId: threadChannelId })
+        await addSessionMessage({ sessionId: thread.id, senderUserId: fixture.ownerId, channelMessageId: root,
+          role: 'user', content: [{ type: 'text', text: question }], scope: { ...fixture.envelope, userId: fixture.ownerId } })
+      }
 
       const instances = createConnectorInstanceStore(key)
       const listWorkspaceConnectors = vi.spyOn(instances, 'listByWorkspaceSystem')
@@ -114,7 +128,8 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         workspaceId: fixture.workspaceId, provider: 'poster-library', label: 'Poster Library', createdBy: fixture.ownerId,
         connected: true, custom: true, url: 'https://posters.example.invalid/mcp', credentials: { type: 'none' },
       })
-      const search = 'connector:' + archive.id + ' list exhibits'
+      const byTask = scenario === 'current'
+      const search = byTask || retry ? 'exhibits on display' : hasDepartment ? label.toLowerCase() : 'connector:' + archive.id + ' list exhibits'
       const providerText = (text: string): StreamChunk[] => [
         { type: 'message_start', model: 'fixture' },
         { type: 'text_delta', text },
@@ -144,28 +159,52 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
                 block.type === 'tool_result' && block.toolUseId.startsWith('fixture-call-')).at(-1)
             switch (offeredCalls.at(-1)) {
               case undefined:
-                expect(messages).toHaveLength(1)
+                if (!retry) expect(messages).toHaveLength(1)
                 expect(listActive).toHaveBeenCalledOnce()
-                if (rosterUnavailable) {
+                expect(discover).not.toHaveBeenCalled()
+                if (byTask || rosterUnavailable) {
                   yield* invoke('loadAvailableTools', { query: search })
                   return
                 }
                 expect(fullCatalogReads()).toBe(1)
                 expect(offeredTools).toContain('discoverAvailableTools')
+                if (retry) expect(offeredTools).not.toContain('loadAvailableTools')
                 yield* invoke('discoverAvailableTools', { query: search })
                 return
-              case 'discoverAvailableTools':
+              case 'discoverAvailableTools': {
+                expect(call).not.toHaveBeenCalled()
                 if (outsideDestination) {
+                  expect(discover).not.toHaveBeenCalled()
                   expect(result?.content).not.toContain('connector_discovery_required')
                   expect(result?.content).not.toContain(label)
                   yield* invoke('loadAvailableTools', { query: search })
                   return
                 }
-                expect(result?.content).toContain('connector_discovery_required')
-                expect(discover).not.toHaveBeenCalled()
+                expect(discover).toHaveBeenCalledOnce()
+                if (listingUnavailable) {
+                  expect(result?.isError).toBe(true)
+                  expect(result?.content).toContain('connector_unverified')
+                  expect(result?.content).not.toContain(operation)
+                  yield* providerText(unavailable)
+                  return
+                }
+                expect(result?.isError).not.toBe(true)
+                const { matches } = JSON.parse(result!.content)
+                expect(matches).not.toHaveProperty('pendingConnectors')
+                expect(matches.operations).toContainEqual({
+                  name: operation, source: 'connector:' + archive.id, description: 'List the exhibits on display.',
+                })
+                expect(offeredTools).not.toContain('mcp_call')
+                if (retry) {
+                  expect(offeredTools).toContain('readChatHistory')
+                  yield* invoke('readChatHistory', {})
+                  return
+                }
                 expect(offeredTools).toContain('loadAvailableTools')
                 yield* invoke('loadAvailableTools', { query: search })
                 return
+              }
+              case 'mcp_search':
               case 'loadAvailableTools': {
                 if (outsideDestination) {
                   expect(result?.content).not.toContain(operation)
@@ -179,6 +218,8 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
                   yield* invoke('readChatHistory', {})
                   return
                 }
+                expect(discover).toHaveBeenCalledOnce()
+                expect(call).not.toHaveBeenCalled()
                 expect(offeredTools).toContain('mcp_call')
                 const route = result?.content.match(/Use mcp_call with server="([^"]+)", tool="(listExhibits)"/)
                 expect(route?.[1]).toBe('connector:' + archive.id)
@@ -192,6 +233,14 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
               case 'readChatHistory':
                 expect(result?.isError).not.toBe(true)
                 expect(result?.content).toContain('permitted conversation context')
+                if (retry) {
+                  expect(JSON.stringify(messages)).toContain(question)
+                  expect(discover).toHaveBeenCalledOnce()
+                  expect(call).not.toHaveBeenCalled()
+                  expect(offeredTools).toContain('mcp_search')
+                  yield* invoke('mcp_search', { query: search })
+                  return
+                }
                 expect(offeredTools).not.toContain('mcp_call')
                 yield* providerText(unavailable)
                 return
@@ -214,7 +263,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
           } }
         },
       }
-      const prompt = 'How many exhibits are in the archive?'
+      const prompt = retry ? 'Please try the archive again.' : question
       const assistant = (await findAssistantById(fixture.assistantId))!
       await processChannelMessage({
         userId: fixture.ownerId, ownerId: fixture.ownerId, assistant, isIdentified: true,
@@ -224,7 +273,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         credentialCurrent: async () => {
           const current = await accounts.findByProvider('feishu', sender)
           return current?.id === link.id && current?.linkedAtGeneration === link.generation
-        }, incomingChannelMessageId: root,
+        }, incomingChannelMessageId: incoming, replyToMessageId: retry ? root : null,
         messageText: prompt, userContentBlocks: [{ type: 'text', text: prompt }], abortController: new AbortController(),
         provider, modelAlias: 'max', systemPrompt: 'Fictional private channel.', tools: new Map(),
         memoryStore: createDbMemoryStore(), capabilityStore: capabilities, sessionRef: {},
@@ -243,15 +292,20 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         'SELECT id,role,sequence_num,channel_message_id FROM session_messages WHERE session_id=$1 ORDER BY sequence_num', [session.id],
       )
       expect(messages[0]).toMatchObject({ role: 'user', sequence_num: 1, channel_message_id: root })
+      const input = messages.find(row => row.channel_message_id === incoming)
+      expect(input).toMatchObject({ role: 'user', sequence_num: retry ? 2 : 1 })
       const { rows: completions } = await fixture.pool.query(
         "SELECT published_reply AS reply,stopped FROM native_turn_completions WHERE session_id=$1 AND input_kind='session_message' AND input_ref=$2",
-        [session.id, messages[0].id],
+        [session.id, input.id],
       )
-      const expectedTools = rosterUnavailable ? ['loadAvailableTools', 'readChatHistory']
+      const expectedTools = retry ? ['discoverAvailableTools', 'readChatHistory', 'mcp_search', 'mcp_call']
+        : listingUnavailable ? ['discoverAvailableTools']
+        : byTask ? ['loadAvailableTools', 'mcp_call'] : rosterUnavailable ? ['loadAvailableTools', 'readChatHistory']
         : outsideDestination ? ['discoverAvailableTools', 'loadAvailableTools'] : ['discoverAvailableTools', 'loadAvailableTools', 'mcp_call']
       expect(offeredCalls).toEqual(expectedTools)
       expect(discover).toHaveBeenCalledTimes(rosterUnavailable || outsideDestination ? 0 : 1)
-      expect(call).toHaveBeenCalledTimes(rosterUnavailable || outsideDestination || scenario === 'selected connector disabled' ? 0 : 1)
+      const readUnavailable = rosterUnavailable || listingUnavailable || outsideDestination || scenario === 'selected connector disabled'
+      expect(call).toHaveBeenCalledTimes(readUnavailable ? 0 : 1)
       expect(listActive).toHaveBeenCalledOnce()
       expect(fullCatalogReads()).toBe(rosterUnavailable ? 0 : 1)
       await vi.waitFor(async () => {
@@ -260,12 +314,12 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
            FROM turn_events WHERE session_id=$1 AND kind='tool_call' ORDER BY step_ordinal`, [session.id],
         )
         expect(rows).toEqual(expectedTools.map(name => ({
-          name, has_result: true, is_error: name === 'mcp_call' && scenario === 'selected connector disabled',
+          name, has_result: true, is_error: listingUnavailable || (name === 'mcp_call' && scenario === 'selected connector disabled'),
         })))
       })
       if (scenario !== 'recipient unlinked') {
         expect(notices).toEqual([])
-        expect(delivered).toEqual([rosterUnavailable || outsideDestination || scenario === 'selected connector disabled' ? unavailable : answer])
+        expect(delivered).toEqual([readUnavailable ? unavailable : answer])
         expect(messages.at(-1)).toMatchObject({ role: 'assistant', channel_message_id: 'om_fixture_reply' })
         expect(completions).toEqual([{ reply: true, stopped: false }])
       } else {

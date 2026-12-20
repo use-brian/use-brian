@@ -1152,6 +1152,8 @@ export async function prepareCapabilityCatalog(input: PrepareCapabilityCatalogIn
     const indexed: LocalSource = {
       kind: 'local', serverName: source.serverName, label: source.label, tools: [],
       descriptors: known.map(localDescriptor),
+      chatDiscovery: source.ref.family === 'remote-mcp' && (profile.surface === 'web' || profile.surface === 'channel')
+        ? dynamicSources.length === 1 ? 'single' : 'named' : undefined,
       resolve: resolveDynamic(source),
       ...(usable ? {} : {
         async discover() {

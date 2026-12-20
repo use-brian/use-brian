@@ -299,6 +299,120 @@ describe('[COMP:core/tool-search-lazy] descriptor-only local entries', () => {
     expect(discover).toHaveBeenCalledOnce()
   })
 
+  it('identifies a pending connector during inspection and loads it once by a unique short name', async () => {
+    const discover = vi.fn(async () => descriptors)
+    const resolve = vi.fn(async () => null)
+    const source = lazySource(resolve, { serverName: 'connector:planner', label: 'Team Planner North', chatDiscovery: 'named', descriptors: [], discover })
+    const { search, byName } = searchPair([source, lazySource(resolve)])
+    const inspect = context({ requestTools: byName,
+      admittedToolCatalog: { mode: 'eager', metadataOnly: true, definitions: [], loadSchemas() {} } })
+    for (const query of ['TEAM PLANNER NORTH', 'Team Planner calendar events']) {
+      expect((await search.execute({ query }, inspect)).data).toMatchObject({
+        pendingConnectors: [{ label: 'Team Planner North', query: 'connector:planner' }],
+      })
+    }
+    const direct = new Map(byName)
+    direct.delete('mcp_call')
+    expect((await search.execute({ query: 'Team Planner North' }, { ...inspect, requestTools: direct })).data)
+      .not.toHaveProperty('pendingConnectors')
+    for (const query of ['Team', 'Team Planners', 'connector:missing Team Planner']) {
+      await search.execute({ query }, context())
+    }
+    expect(discover).not.toHaveBeenCalled()
+    const result = await search.execute({ query: 'team planner calendar events' }, context())
+    expect(result.data).toContain('server="connector:planner", tool="calendarListEvents"')
+    await search.execute({ query: 'Team Planner North' }, context())
+    expect(discover).toHaveBeenCalledOnce()
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('limits unnamed discovery to an explicit task load of the eligible remote source', async () => {
+    const discover = vi.fn(async () => descriptors)
+    const source = lazySource(async () => null, { serverName: 'connector:one', label: 'Team Planner', descriptors: [],
+      discover, chatDiscovery: 'single' })
+    const { search, byName } = searchPair([source])
+    const task = context({ requestTools: byName, admittedToolCatalog: {
+      mode: 'eager', definitions: [], loadSchemas() {},
+    } })
+    for (const query of ['', 'connector:other calendar', '   ']) await search.execute({ query }, task)
+    await search.execute({ query: 'calendar' }, context())
+    await searchPair([source], { catalogIncomplete: true }).search.execute({ query: 'calendar' }, task)
+    expect(discover).not.toHaveBeenCalled()
+    const result = await search.execute({ query: 'calendar events' }, task)
+    expect(discover).toHaveBeenCalledOnce()
+    expect(discover).toHaveBeenCalledWith()
+    expect(result.data).toContain('server="connector:one", tool="calendarListEvents"')
+  })
+
+  it('keeps abbreviated searches from choosing between accounts or using an incomplete catalog', async () => {
+    const discover = vi.fn(async () => descriptors)
+    const source = lazySource(async () => null, { serverName: 'connector:north', label: 'Team Planner North', chatDiscovery: 'named', descriptors: [], discover })
+    const sibling = lazySource(async () => null, { serverName: 'connector:south', label: 'Team Planner South' })
+    for (const pair of [searchPair([source, sibling]), searchPair([source, { ...sibling, descriptors: [], discover }]),
+      searchPair([source], { catalogIncomplete: true })]) {
+      await pair.search.execute({ query: 'Team Planner' }, context())
+    }
+    expect(discover).not.toHaveBeenCalled()
+  })
+
+  it('shares one live listing across metadata and schema searches, including non-English queries', async () => {
+    const discover = vi.fn(async () => [{ ...descriptors[0]!, description: '查看展览记录' }])
+    const resolve = vi.fn(async () => null)
+    const { search, byName } = searchPair([lazySource(resolve, {
+      serverName: 'connector:one', label: 'Team Planner', descriptors: [], discover, chatDiscovery: 'single',
+    })])
+    const definitions = [{ name: 'readChatHistory', description: 'Chat history', parameters: { type: 'object' as const, properties: {} } }]
+    const catalog = { mode: 'eager' as const, definitions, loadSchemas: vi.fn() }
+    const inspect = context({ requestTools: byName, admittedToolCatalog: { ...catalog, metadataOnly: true, verifyRemote: true } })
+    await search.execute({ query: 'readChatHistory' }, inspect)
+    await search.execute({ query: 'Team Planner' }, { ...inspect, requestTools: new Map() })
+    expect(discover).not.toHaveBeenCalled()
+    const [info, full] = await Promise.all([
+      search.execute({ query: '展览记录' }, inspect),
+      search.execute({ query: 'Team Planner' }, context({ requestTools: byName, admittedToolCatalog: catalog })),
+    ])
+    expect(discover).toHaveBeenCalledOnce()
+    expect(discover).toHaveBeenCalledWith()
+    expect(info.data).toEqual({ operations: [{ name: 'calendarListEvents', source: 'connector:one', description: '查看展览记录' }], moreMatches: false })
+    expect(full.data).toContain('server="connector:one", tool="calendarListEvents"')
+    expect(resolve).not.toHaveBeenCalled()
+  })
+
+  it('prefers a complete label over a longer sibling prefix or shorter substring', async () => {
+    const shorter = vi.fn(async () => descriptors)
+    const longer = vi.fn(async () => descriptors)
+    const one = lazySource(async () => null, { serverName: 'connector:short', label: 'Team Planner', descriptors: [], discover: shorter, chatDiscovery: 'named' })
+    const two = lazySource(async () => null, { serverName: 'connector:long', label: 'Team Planner North', descriptors: [], discover: longer, chatDiscovery: 'named' })
+    const { search } = searchPair([one, two])
+    await search.execute({ query: 'Team Planner North calendar' }, context())
+    expect(longer).toHaveBeenCalledOnce()
+    expect(shorter).not.toHaveBeenCalled()
+    const indexed = searchPair([{ ...one, descriptors }, two])
+    await indexed.search.execute({ query: 'Team Planner calendar' }, context())
+    expect(longer).toHaveBeenCalledOnce()
+  })
+
+  it('keeps failures unverified on the next search and never starts CLI metadata discovery', async () => {
+    const remote = vi.fn(async () => { throw new Error('unreachable') })
+    const cli = vi.fn(async () => descriptors)
+    const { search, byName } = searchPair([
+      lazySource(async () => null, { serverName: 'connector:remote', label: 'Team Planner', descriptors: [], discover: remote, chatDiscovery: 'named' }),
+      lazySource(async () => null, { serverName: 'connector:cli', label: 'Local Utility', descriptors: [], discover: cli }),
+    ])
+    const inspect = context({ requestTools: byName, admittedToolCatalog: {
+      mode: 'eager', definitions: [], loadSchemas() {}, metadataOnly: true, verifyRemote: true,
+    } })
+    await search.execute({ query: 'Local Utility' }, inspect)
+    await search.execute({ query: 'calendar' }, inspect)
+    expect(remote).not.toHaveBeenCalled()
+    expect(cli).not.toHaveBeenCalled()
+    const [first, second] = await Promise.all([1, 2].map(() => search.execute({ query: 'Team Planner' }, inspect)))
+    expect(first.data).toMatchObject({ unverified: [expect.stringContaining('Access is unverified')] })
+    expect(second.data).toEqual(first.data)
+    expect((await search.execute({ query: 'calendar' }, context())).data).toContain('Access is unverified')
+    expect(remote).toHaveBeenCalledOnce()
+  })
+
   it('reports a failed discovery honestly instead of an empty source', async () => {
     const discover = vi.fn(async (): Promise<LocalToolDescriptor[]> => { throw new Error('offline') })
     const source: LocalSource = { kind: 'local', serverName: 'connector:fixture', label: 'Team Planner', tools: [], discover, resolve: async () => null }

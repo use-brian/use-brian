@@ -3609,7 +3609,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         const roster = await channelToolRoster()
         if (!roster) return { tools: new Map<string, Tool>(), activeCapabilities: new Set<string>(), unavailable: [CONNECTOR_PREPARATION_UNAVAILABLE], catalogIncomplete: true }
         return { tools: roster.allTools, activeCapabilities: roster.activeCapabilities, unavailable: roster.unavailableCapabilities,
-          search: roster.search, catalogIncomplete: roster.catalogIncomplete, archiveAudience: roster.archiveAudience }
+          search: roster.search, catalogIncomplete: roster.catalogIncomplete, archiveAudience: roster.archiveAudience, verifyRemote: true }
       } : undefined,
       loadAvailableTools: Boolean(canDiscoverTools && !telegramHistory && !conversationReference),
       loadToolRoster: canDiscoverTools && createConnectorCapabilityRequest && conversationReference !== 'context' ? async () => {

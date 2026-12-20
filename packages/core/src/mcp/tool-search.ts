@@ -102,10 +102,12 @@ export type LocalSource = {
    */
   resolve?: (toolName: string) => Promise<Tool | LocalToolResolution | null | undefined>
   /**
-   * Undiscovered dynamic source: advertised by name only and discovered when
-   * an `mcp_search` query names it. Returns the discovered descriptors.
+   * List operation descriptors for a selected dynamic source. No search
+   * terms or record arguments cross this boundary.
    */
   discover?: () => Promise<LocalToolDescriptor[]>
+  /** Only the attended catalog can permit live metadata checks and unnamed task searches. */
+  chatDiscovery?: 'single' | 'named'
   /** Human label shown beside a stable `serverName` identity. */
   label?: string
   /** Source summary for the search description; derived from names when absent. */
@@ -212,6 +214,7 @@ type UndiscoveredSource = {
   label?: string
   discover: NonNullable<LocalSource['discover']>
   resolve?: LocalSource['resolve']
+  chatDiscovery?: LocalSource['chatDiscovery']
   terms: string[]
   pending?: Promise<LocalToolDescriptor[] | null>
 }
@@ -262,8 +265,8 @@ export function exactConnectorSearchResult(status: keyof typeof exactConnectorNo
 
 /** Tokenize a tool name + description for the keyword search index. */
 function tokenize(name: string, description: string): string[] {
-  const nameTokens = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().match(/[a-z0-9]+/g) ?? []
-  const descTokens = (description.toLowerCase().match(/[a-z0-9]+/g) ?? [])
+  const nameTokens = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+  const descTokens = (description.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
     .filter((t) => t.length > 2) // drop short words
   return [...new Set([...nameTokens, ...descTokens])]
 }
@@ -322,6 +325,7 @@ export function buildToolIndex(sources: ToolSource[]): McpToolIndex {
         server: source.serverName,
         label: source.label,
         discover: source.discover,
+        chatDiscovery: source.chatDiscovery,
         resolve: source.resolve,
         terms: [...new Set([source.serverName, label].map((name) => name.toLowerCase().trim()).filter((name) => name.length > 2))],
       })
@@ -678,14 +682,41 @@ export function createMcpSearchTools(params: {
   }
   for (const entry of index.entries) registerEntry(entry)
 
-  // Undiscovered dynamic sources load only when a search names them. Each
-  // source is discovered at most once per index; a failure stays honest.
-  const discoveryNotes = new Map<string, string>()
-  const unverifiedSources = new Set<string>()
-  async function discoverNamedSources(query: string, exactServer?: string): Promise<void> {
-    const normalized = query.toLowerCase()
-    const targeted = (index.undiscovered ?? []).filter((source) =>
-      exactServer ? source.server === exactServer : source.terms.some((term) => normalized.includes(term)))
+  // Retain failures for the index lifetime. A second query cannot turn a
+  // failed request into an apparently empty list or consume another caller's warning.
+  const unverifiedSources = new Map<string, string>()
+  // Keep label resolution stable as siblings load, fail or return no operations.
+  const labels = new Map<string, string>()
+  const phrase = (value: string) => ' ' + (value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []).join(' ') + ' '
+  for (const source of index.undiscovered ?? []) {
+    if (source.label) labels.set(source.server, phrase(source.label))
+  }
+
+  function matchingSources(query: string, exactServer?: string): UndiscoveredSource[] {
+    const pending = index.undiscovered ?? []
+    if (exactServer) return pending.filter(source => source.server === exactServer)
+    const normalized = query.trim().toLowerCase()
+    if (!normalized) return []
+    const words = phrase(query)
+    const full = [...labels.values()].filter(label => label.trim().length > 2 && words.includes(label))
+    const named = pending.filter(source => {
+      if (!source.chatDiscovery || !source.label) return source.terms.some(term => normalized.includes(term))
+      const label = labels.get(source.server)!
+      return normalized.includes(source.server.toLowerCase())
+        || full.includes(label) && !full.some(other => other !== label && other.includes(label))
+    })
+    if (named.length || full.length || catalogIncomplete) return named
+
+    // Only two complete leading words, unique across the admitted catalog.
+    const candidates = [...labels].filter(([, label]) => {
+      const parts = label.trim().split(' ')
+      return parts.length > 2 && words.includes(' ' + parts.slice(0, 2).join(' ') + ' ')
+    })
+    return candidates.length === 1
+      ? pending.filter(source => source.chatDiscovery && source.server === candidates[0]![0]) : []
+  }
+
+  async function discoverSources(targeted: UndiscoveredSource[]): Promise<void> {
     await Promise.all(targeted.map(async (source) => {
       const pending = source.pending ??= source.discover().catch((error) => {
         console.warn(`[mcp_search] discovery failed for ${source.label ?? source.server}:`, error)
@@ -696,9 +727,8 @@ export function createMcpSearchTools(params: {
       index.undiscovered.splice(index.undiscovered.indexOf(source), 1)
       const label = source.label ?? source.server
       if (!descriptors || !source.resolve) {
-        unverifiedSources.add(source.server)
+        unverifiedSources.set(source.server, label)
         index.serverSummaries.set(source.server, `${label}: tools could not be loaded right now`)
-        discoveryNotes.set(source.server, `Could not load the tools from ${label} right now.`)
         return
       }
       for (const descriptor of descriptors) {
@@ -719,6 +749,7 @@ export function createMcpSearchTools(params: {
   const entryLabel = (entry: IndexedTool) => entry.kind === 'remote' ? entry.displayName : entry.label
   for (const entry of index.entries) {
     const label = entryLabel(entry)
+    if (label && index.undiscovered?.length) labels.set(entry.server, phrase(label))
     if (!label || label === entry.server
       || ambiguousEntryKeys.has(`${entry.server}:${entry.toolName}`)) continue
     const key = `${label}:${entry.toolName}`
@@ -792,9 +823,26 @@ export function createMcpSearchTools(params: {
       const admittedNames = catalog ? new Set(catalog.definitions.map(tool => tool.name)) : undefined
       const proxy = context.requestTools?.get('mcp_call')
       const directOnly = context.requestTools != null && (!proxy || proxy.hiddenFromModel === true)
-      if (!catalog?.metadataOnly && !directOnly && index.undiscovered?.length) await discoverNamedSources(query, exact?.server)
-      const notes = exact ? [] : [...discoveryNotes.values()]
-      discoveryNotes.clear()
+      const targeted = !directOnly && index.undiscovered?.length ? matchingSources(query, exact?.server) : []
+      const sole = index.undiscovered?.length === 1 ? index.undiscovered[0] : undefined
+      if (!directOnly && !exact && !catalogIncomplete && !targeted.length && query.trim()
+        && catalog && proxy && sole?.chatDiscovery === 'single'
+        && !admittedNames?.has(query.trim()) && !index.entries.some(entry => entry.toolName === query.trim())) {
+        targeted.push(sole)
+      }
+      const live = catalog?.metadataOnly
+        ? targeted.filter(source => catalog.verifyRemote && proxy && source.chatDiscovery)
+        : targeted
+      if (live.length) {
+        context.abortSignal?.throwIfAborted()
+        await discoverSources(live)
+        context.abortSignal?.throwIfAborted()
+      }
+      const notes = exact || directOnly ? [] : [...unverifiedSources.values()].map(label =>
+        `Could not load the tools from ${label} right now. Access is unverified.`)
+      if (!exact && !directOnly && !catalog?.metadataOnly && query.trim() && index.undiscovered?.length) {
+        notes.push('Some connected operations still require discovery. Search by the full source label or connector selector before reporting missing access.')
+      }
       const noteText = notes.length ? `\n\n${notes.join(' ')}` : ''
       // The installed binding, not the canonical spelling, determines whether
       // a direct-only surface can discover and call an entry. Canonical names
@@ -837,20 +885,24 @@ export function createMcpSearchTools(params: {
       const matches = rankToolEntries(entries, exact?.keywords ?? query)
       const results = matches.slice(offset, offset + limit)
       if (catalog?.metadataOnly) {
-        return { meta, data: {
+        const pendingConnectors = targeted.filter(source => index.undiscovered?.includes(source) && parseExactConnectorSearch(source.server)?.server === source.server)
+          .slice(0, limit).map(source => ({ label: source.label ?? source.server, query: source.server }))
+        return { meta: pendingConnectors.length ? { ...meta, pendingConnectorCount: pendingConnectors.length } : meta, data: {
+          ...(pendingConnectors.length ? { pendingConnectors } : {}),
+          ...(notes.length ? { unverified: notes } : {}),
           operations: results.map(entry => ({
             name: directOnly && entry.kind !== 'native' ? directNames.get(entry)! : entry.toolName,
             source: entry.server, description: entry.description,
           })),
           moreMatches: offset + results.length < matches.length,
-          ...(!exact && index.undiscovered?.length ? { coverage: 'Some connected operations require full tool discovery.' } : {}),
+          ...(!exact && index.undiscovered?.length ? { coverage: 'Some connected operations require full tool discovery. Search by the full source label or connector selector before reporting missing access.' } : {}),
         } }
       }
       const nextOffset = offset + results.length < matches.length ? offset + results.length : null
       const scope = catalog ? 'admitted Brian tools and indexed sources' : 'supplied source index only (no Brian turn catalog)'
       const summary = exact
         ? `Catalog scope: this connector. totalMatches=${matches.length}; offset=${offset}; nextOffset=${nextOffset ?? 'null'}. Use the same query and nextOffset for another page.`
-        : `Catalog scope: ${scope}. Searchable operations: ${entries.length} (${nativeEntries.length} native, ${sourceEntries.length} indexed). totalMatches=${matches.length}; offset=${offset}; nextOffset=${nextOffset ?? 'null'}. Discovery/proxy helpers are not operations. Only this page is shown; use the same query and nextOffset for the next page. A keyword result is not the complete inventory. Discovery is metadata, not permission to execute.`
+        : `Catalog scope: ${scope}. Searchable operations: ${entries.length} (${nativeEntries.length} native, ${sourceEntries.length} indexed). totalMatches=${matches.length}; offset=${offset}; nextOffset=${nextOffset ?? 'null'}. Discovery/proxy helpers are not operations. Only this page is shown; use the same query and nextOffset for the next page. A keyword miss cannot establish that a connector is unavailable. A keyword result is not the complete inventory. Discovery is metadata, not permission to execute.`
       if (results.length === 0) {
         if (exact) return { meta, data: `No matching operations from this connector on this page. ${summary} Use the connector route alone to list its operations.` }
         const sources = [...new Set(entries.map(entry => entry.server))]

@@ -387,8 +387,10 @@ export type ToolContext = {
     definitions: readonly ToolDefinition[]
     mode: ToolSchemaRegistrationMode
     loadSchemas(names: readonly string[]): void
-    /** Search stored descriptors only. Initial channel discovery cannot activate a connector. */
+    /** Return operation metadata without installing schemas or resolving tools. */
     metadataOnly?: boolean
+    /** Allow an attended metadata check to list remote operations. Stored inspection stays offline. */
+    verifyRemote?: boolean
   }
   /** Worker manager for tracking background worker lifecycle. The loop reads
    * only the `WorkerCoordinator` port; core widens it to `WorkerManager`. */

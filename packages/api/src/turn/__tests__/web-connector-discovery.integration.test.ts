@@ -18,6 +18,7 @@ const { createDbMemoryStore } = await import('../../db/memory-store.js')
 const { createDbCapabilityStore } = await import('../../db/capability-store.js')
 const { createPendingApprovalsStore } = await import('../../db/pending-approvals-store.js')
 const mcpClient = await import('../../mcp/client.js')
+const { getSharedDescriptorLifecycle, remoteDescriptorSourceKey } = await import('../../mcp/descriptors.js')
 const workspaceStore = await import('../../db/workspace-store.js')
 const { createDbAssistantConnectorStore } = await import('../../db/assistant-connector-store.js')
 const { createConnectorInstanceStore, connectorInstanceGovernanceId } = await import('../../db/connector-instance-store.js')
@@ -36,6 +37,7 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
     const url = 'https://archive.example.invalid/mcp'
     const label = 'Exhibit Archive'
     const operation = 'listExhibits'
+    const task = 'exhibits on display history'
     const discover = vi.spyOn(mcpClient, 'discoverMcpServer').mockImplementation(async (target, name) => {
       expect(target).toBe(url)
       return { name, url, tools: [{ name: operation, description: 'List the exhibits on display.',
@@ -55,8 +57,9 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
 
       const requested: string[] = []
       const usage = { inputTokens: 2, outputTokens: 2 }
-      let phase: 'new' | 'follow-up' | 'denied' | 'granted during turn' | 'roster unavailable' = 'new'
+      let phase: 'new' | 'follow-up' | 'history first' | 'discovery failed' | 'denied' | 'granted during turn' | 'roster unavailable' = 'new'
       const unavailable = 'I cannot access the exhibits in this chat.'
+      const unverified = 'I could not verify which exhibits are on display.'
       const answered = 'The archive lists 17 exhibits.'
       const text = (reply: string): StreamChunk[] => [{ type: 'message_start', model: 'fixture' }, { type: 'text_delta', text: reply },
         { type: 'message_end', stopReason: 'end_turn', usage }]
@@ -79,13 +82,13 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
               expect(tools).not.toContain('mcp_call')
               if (!requested.length) { yield* invoke('loadAvailableTools', { query: label }); return }
               if (requested.at(-1) === 'loadAvailableTools') {
-                expect(result?.content).toContain('could not be prepared')
+                expect(result?.content).toContain('Access is unverified')
                 yield* invoke('readChatHistory', {})
                 return
               }
               expect(result?.content).toContain('permitted conversation context')
               expect(JSON.stringify(messages)).toContain('Read the exhibit archive now.')
-              yield* text(unavailable)
+              yield* text(unverified)
               return
             }
             if (tools.includes('loadAvailableTools')) {
@@ -95,7 +98,8 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
                 yield* invoke('loadAvailableTools', { query: label })
                 return
               }
-              if (phase === 'new') yield* invoke('loadAvailableTools', { query: label })
+              if (phase === 'history first') yield* invoke('readChatHistory', {})
+              else if (phase === 'new' || phase === 'discovery failed') yield* invoke('loadAvailableTools', { query: task })
               else yield* invoke(operation, {})
               return
             }
@@ -109,12 +113,25 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
             }
             if (result?.name === 'mcp_search' || result?.name === 'loadAvailableTools') {
               const route = result.content.match(/Use mcp_call with server="([^"]+)", tool="(listExhibits)"/)
+              if (phase === 'new' || phase === 'discovery failed') expect(result.content).toContain('readChatHistory')
+              if (phase === 'discovery failed') {
+                expect(result.content).toContain('Could not load the tools from ' + label)
+                expect(route).toBeNull()
+                yield* text(unverified)
+                return
+              }
               if (!route) { yield* text(unavailable); return }
               if (!tools.includes('mcp_call')) throw new Error('The route is missing its dispatcher')
               yield* invoke('mcp_call', { server: route[1], tool: route[2], args: {} })
               return
             }
             if (tools.includes('mcp_search')) {
+              if (phase === 'history first') {
+                expect(result?.name).toBe('readChatHistory')
+                expect(discover).not.toHaveBeenCalled()
+                yield* invoke('mcp_search', { query: task })
+                return
+              }
               expect(tools).toContain('readChatHistory')
               yield* invoke('mcp_search', { query: label }); return
             }
@@ -148,6 +165,27 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
       expect(requested).toEqual([operation, 'mcp_search', 'mcp_call'])
       expect(call.mock.calls.map(([target, name, args]) => [target, name, args])).toEqual([[url, operation, {}]])
 
+      // Start both turns without the descriptors cached by the previous read.
+      const coldStart = () => {
+        getSharedDescriptorLifecycle().invalidate(remoteDescriptorSourceKey(archive.id))
+        discover.mockClear()
+        call.mockClear()
+      }
+      phase = 'history first'
+      coldStart()
+      expect(await ask(session.id, 'Check our chat history and count the exhibits on display again.')).toContain(answered)
+      expect(requested).toEqual(['readChatHistory', 'mcp_search', 'mcp_call'])
+      expect(discover).toHaveBeenCalled()
+      expect(call.mock.calls.map(([target, name, args]) => [target, name, args])).toEqual([[url, operation, {}]])
+
+      phase = 'discovery failed'
+      coldStart()
+      discover.mockRejectedValueOnce(new Error('Exhibit catalog unavailable'))
+      expect(await ask(session.id, 'Can you verify the current exhibits on display?')).toContain(unverified)
+      expect(requested).toEqual(['loadAvailableTools'])
+      expect(discover).toHaveBeenCalledOnce()
+      expect(call).not.toHaveBeenCalled()
+
       phase = 'denied'
       await switches.setEnabled(f.assistantId, connectorInstanceGovernanceId(archive.provider, archive.id), false)
       discover.mockClear()
@@ -177,7 +215,7 @@ describe('[COMP:api/turn-kernel] current-turn connector access', () => {
       try {
         discover.mockClear()
         call.mockClear()
-        expect(await ask(fresh.id, 'Check the earlier request while the archive is unavailable.')).toContain(unavailable)
+        expect(await ask(fresh.id, 'Check the earlier request while the archive is unavailable.')).toContain(unverified)
         expect(requested).toEqual(['loadAvailableTools', 'readChatHistory'])
         expect(ownerLookup).toHaveBeenCalledOnce()
         expect(discover).not.toHaveBeenCalled()
