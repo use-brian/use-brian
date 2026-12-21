@@ -26,6 +26,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { inboxCacheKey, surfaceDataKey } from "@/lib/surface-prefetch";
 import { listContextProjects } from "@/lib/api/context-scopes";
+import { canWriteProjectPage, projectDisplayName } from "@/components/projects/project-display";
+import { SearchableSelect, type SearchableSelectItem } from "@/components/ui/searchable-select";
 import {
   markSurfaceCacheStale,
   readSurfaceCache,
@@ -91,7 +93,7 @@ import {
   type ContextAwareReparentMove,
   type TreeNode,
 } from "@/lib/sidebar-tree";
-import { orderTeamspaces, parseSectionDropId, parseTeamspaceSortId, sectionDropId, teamspaceSortId } from "@/lib/sidebar-sections";
+import { orderTeamspaces, parseSectionDropId, parseTeamspaceSortId, projectDropId, sectionDropId, teamspaceSortId } from "@/lib/sidebar-sections";
 import { useSidebarPreference } from "@/lib/workspace-apps";
 import { fetchInbox, type InboxPayload } from "@/lib/api/inbox";
 import { DOC_COMMENTS_CHANGED_EVENT } from "@/lib/comment-events";
@@ -210,6 +212,19 @@ type Props = {
 
 function collapseKey(workspaceId: string): string {
   return `doc:sidebar:collapsed:${workspaceId}`;
+}
+
+function ProjectDropHeader({ id, disabled, children }: { id: string; disabled: boolean; children: React.ReactNode }) {
+  const drop = useDroppable({ id: projectDropId(id), disabled });
+  return <div ref={drop.setNodeRef} className={`flex min-h-8 items-center rounded px-1 ${drop.isOver ? "ring-1 ring-sidebar-foreground" : ""}`}>{children}</div>;
+}
+
+function MoveDestination({ items, onChange }: { items: SearchableSelectItem[]; onChange: (value: string) => void }) {
+  const [value, setValue] = useState(items[0].value);
+  const t = useT().docPage;
+  return <SearchableSelect value={value} items={items} aria-label={t.sidebarRowMoveTo}
+    searchPlaceholder={t.viewToolbar.searchPlaceholder} emptyMessage={t.find.noResults}
+    onValueChange={(next) => { if (next) { setValue(next); onChange(next); } }} />;
 }
 
 export function DocSidebar(props: Props) {
@@ -382,6 +397,8 @@ export function DocSidebar(props: Props) {
   // Projects cache, which `workspace_config` signals mark stale.
   const projectRegistry = useCachedResource(surfaceDataKey("projects", workspaceId), () => listContextProjects(workspaceId, true));
   const sharedProjects = useMemo(() => (projectRegistry.data ?? []).filter((project) => project.shared), [projectRegistry.data]);
+  const writableProjects = useMemo(() => sharedProjects.filter(canWriteProjectPage), [sharedProjects]);
+  const writableProjectIds = useMemo(() => new Set(writableProjects.map(p => p.id)), [writableProjects]);
   const projectTrees = useMemo(() => {
     const groups = groupRowsBySharedProject(allRows);
     return new Map([...groups].map(([projectId, rows]) => [projectId, buildTree(rows)]));
@@ -429,6 +446,39 @@ export function DocSidebar(props: Props) {
     );
   }
 
+  function sectionMove(viewId: string, section: { teamspaceId: string | null; sharedProjectId?: string }): SidebarMove {
+    const sharedProjectId = section.sharedProjectId ?? null;
+    const roots = allRows.filter(row => row.nestParentId === null && (row.teamspaceId ?? null) === section.teamspaceId
+      && (row.sharedProjectId ?? null) === sharedProjectId);
+    return { viewId, nestParentId: null, position: appendPosition(roots), teamspaceId: section.teamspaceId, sharedProjectId };
+  }
+
+  async function moveToSection(row: ViewListRow) {
+    const items = [
+      ...orderedTeamspaces.filter(ts => ts.id !== row.teamspaceId).map(ts => ({
+        value: sectionDropId(ts.id), label: `${t.sidebarTeamspacesGroup}: ${ts.name}`,
+      })),
+      ...writableProjects.filter(p => p.id !== row.sharedProjectId).map(p => ({
+        value: projectDropId(p.id), label: `${copy.contextScope.sharedProjects.pagesSection}: ${projectDisplayName(p)}`,
+      })),
+    ];
+    if (!items.length) return;
+    let choice = items[0].value;
+    const confirmed = await confirmDialog({
+      title: t.moveContextConfirmTitle,
+      description: format(t.moveContextConfirm, { name: row.name?.trim() || t.breadcrumbUntitled }),
+      content: <MoveDestination items={items} onChange={value => { choice = value; }} />,
+      confirmLabel: t.moveContextConfirmAction, cancelLabel: t.cancel,
+    });
+    const section = parseSectionDropId(choice);
+    if (confirmed && section) props.onMove({ ...sectionMove(row.id, section), contextMoveConfirmed: true });
+  }
+
+  function canDropInto(teamspaceId?: string | null, projectId?: string | null) {
+    if (projectId) return !!(draggedRow?.teamspaceId || draggedRow?.sharedProjectId) && writableProjectIds.has(projectId);
+    return !!teamspaceId || !draggedRow?.sharedProjectId;
+  }
+
   async function handleDragEnd(event: DragEndEvent) {
     setDraggingId(null);
     const { active, over } = event;
@@ -444,22 +494,10 @@ export function DocSidebar(props: Props) {
       return;
     }
 
-    // Section-header drop — file the dragged page (and, server-side, its
-    // whole subtree) at that teamspace's root, appended after its roots.
+    // File the page and its subtree after the destination section's roots.
     const section = parseSectionDropId(String(over.id));
     if (section) {
-      if (draggedRow?.sharedProjectId) return;
-      const sectionRoots = allRows.filter(
-        (r) =>
-          r.nestParentId === null &&
-          !r.sharedProjectId && (r.teamspaceId ?? null) === section.teamspaceId,
-      );
-      await confirmAndMove({
-        viewId: draggedId,
-        nestParentId: null,
-        position: appendPosition(sectionRoots),
-        teamspaceId: section.teamspaceId,
-      });
+      if (canDropInto(section.teamspaceId, section.sharedProjectId)) await confirmAndMove(sectionMove(draggedId, section));
       return;
     }
 
@@ -468,15 +506,15 @@ export function DocSidebar(props: Props) {
     if (target.nodeId === draggedId) return; // dropped on self
 
     const targetRow = allRows.find((r) => r.id === target.nodeId);
-    if (!targetRow || (targetRow.sharedProjectId ?? null) !== (draggedRow?.sharedProjectId ?? null)) return;
+    if (!targetRow || !canDropInto(targetRow.teamspaceId, targetRow.sharedProjectId)) return;
 
     if (target.intent === "onto") {
-      // Reparent under the target; append to the end of its children. The
-      // child adopts the target's teamspace server-side — no teamspaceId here.
+      // Pin the collection in case the target moves while the dialog is open.
       const siblings = allRows.filter((r) => r.nestParentId === target.nodeId);
       await confirmAndMove({
         viewId: draggedId,
         nestParentId: target.nodeId,
+        sharedProjectId: targetRow.sharedProjectId ?? null,
         position: appendPosition(siblings),
       });
       return;
@@ -528,11 +566,13 @@ export function DocSidebar(props: Props) {
             draftPruneByid={props.draftPruneByid}
             keptByAncestry={keptByAncestry}
             onMoveToRoot={moveToRoot}
+            onMoveToSection={(node.row.teamspaceId || node.row.sharedProjectId) && orderedTeamspaces.length + writableProjects.length > 1
+              ? moveToSection : undefined}
             previous={nodes[index - 1]?.row}
             next={nodes[index + 1]?.row}
             onPlaceSibling={(id, target, side) => void confirmAndMove(siblingMove(id, target, side))}
             moveDisabled={offline}
-            dropDisabled={(draggedRow?.sharedProjectId ?? null) !== (node.row.sharedProjectId ?? null)}
+            dropDisabled={!canDropInto(node.row.teamspaceId, node.row.sharedProjectId)}
             draggingId={draggingId}
           />
         ))}
@@ -654,7 +694,7 @@ export function DocSidebar(props: Props) {
                 onNewPage={() => props.onNewDraft(ts.id)}
                 newPageDisabled={props.busyNewDraft}
                 dragging={draggingId !== null}
-                dropDisabled={!!draggedRow?.sharedProjectId}
+                dropDisabled={offline}
                 sortDisabled={!canSortTeamspaces}
                 sortPlacement={draggedTeamspaceIndex < 0 || draggedTeamspaceIndex === index
                   ? null : draggedTeamspaceIndex < index ? "after" : "before"}
@@ -679,21 +719,18 @@ export function DocSidebar(props: Props) {
               </TeamspaceRow>
             ))}
 
-            {/* Projects — shared Project collections. A page here is shared
-                with that Project's participants; moves in or out are refused
-                server-side, so these sections are not drop targets. */}
+            {/* Project headers remain drop targets even before the first page exists. */}
             {sharedProjects.length > 0 || projectTrees.size > 0 ? (
               <section className="mt-4" aria-label={copy.contextScope.sharedProjects.pagesSection}>
                 <div className="mb-1 px-1 text-[11px] font-semibold uppercase tracking-wide text-sidebar-foreground/45">
                   {copy.contextScope.sharedProjects.pagesSection}
                 </div>
-                {[...sharedProjects.map((project) => ({ id: project.id, name: project.name, writable: project.status === "active"
-                    && (project.shared?.myRole === "owner" || project.shared?.myRole === "participant") })),
+                {[...sharedProjects.map((project) => ({ id: project.id, name: projectDisplayName(project), writable: writableProjectIds.has(project.id) })),
                   ...[...projectTrees.keys()].filter((id) => !sharedProjects.some((p) => p.id === id))
                     .map((id) => ({ id, name: copy.contextScope.sharedProjects.badge, writable: false }))]
                   .map((project) => (
                   <div key={project.id} className="group/proj">
-                    <div className="flex items-center rounded px-1">
+                    <ProjectDropHeader id={project.id} disabled={!canDropInto(null, project.id)}>
                       <span className="min-w-0 flex-1 truncate text-sm text-sidebar-foreground/80" title={project.name}>{project.name}</span>
                       {project.writable ? (
                         <button
@@ -706,7 +743,7 @@ export function DocSidebar(props: Props) {
                           <Plus className="size-3.5" />
                         </button>
                       ) : null}
-                    </div>
+                    </ProjectDropHeader>
                     {renderSectionBody(projectTrees.get(project.id) ?? [])}
                   </div>
                 ))}

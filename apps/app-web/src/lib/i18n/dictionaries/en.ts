@@ -2513,6 +2513,7 @@ export const en = {
     sidebarRowMoveUp: "Move up",
     sidebarRowMoveDown: "Move down",
     sidebarRowMoveToRoot: "Move to root",
+    sidebarRowMoveTo: "Move to…",
     // Teamspaces - sidebar sections + settings modal
     // (docs/architecture/features/teamspaces.md)
     sidebarPrivate: "Private",
@@ -13654,7 +13655,8 @@ export const en = {
     screenCaptureFailed: "Screen recording could not start. Choose the screen or window again and retry.",
     streamToPage: "Stream transcript and notes to a page",
     liveDestinationLabel: "Meeting page destination",
-    liveDestinationSearch: "Search pages...",
+    liveDestinationSearch: "Search projects and pages...",
+    liveNewInProject: "New page in project: {project}",
     liveMeetingNotesFolder: "New page in Meeting notes folder (default)",
     meetingNotesFolderName: "Meeting notes",
     liveNewRoot: "Create a new page at workspace root",

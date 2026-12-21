@@ -40,9 +40,10 @@ function sourceBranches({ projectScoped = false, countsOnly = false, conversatio
     if (!placedKind) return ` AND ${original}`
     const tier = placedKind === 'page' ? `${alias}.clearance`
       : placedKind === 'conversation' ? `coalesce(${alias}.effective_clearance,'internal')` : `${alias}.sensitivity`
-    return ` AND COALESCE((SELECT p.destination_project_id=$3::uuid FROM project_placements p
-      WHERE p.resource_kind='${placedKind}' AND p.resource_id=${alias}.id
-        AND sensitivity_rank(${tier}) <= sensitivity_rank(p.department_clearance)), ${original})`
+    // Do not shadow the outer saved_views alias (p) in the correlated lookup.
+    return ` AND COALESCE((SELECT placement.destination_project_id=$3::uuid FROM project_placements placement
+      WHERE placement.resource_kind='${placedKind}' AND placement.resource_id=${alias}.id
+        AND sensitivity_rank(${tier}) <= sensitivity_rank(placement.department_clearance)), ${original})`
   }
   const select: typeof record = countsOnly ? (prefix) => `SELECT '${prefix}' AS source` : record
   return {
@@ -56,7 +57,9 @@ function sourceBranches({ projectScoped = false, countsOnly = false, conversatio
           FROM teamspaces t WHERE t.id=p.teamspace_id AND t.workspace_id=p.workspace_id),p.clearance),
         ARRAY(SELECT g.compartment_key FROM teamspaces t JOIN workspace_groups g ON g.id=t.workspace_group_id
           WHERE t.id=p.teamspace_id AND t.workspace_id=p.workspace_id AND g.compartment_key IS NOT NULL)
-          || CASE WHEN p.shared_project_id IS NULL THEN '{}'::text[] ELSE ARRAY['project:'||p.shared_project_id::text] END,NULL::uuid)`,
+          || CASE WHEN p.shared_project_id IS NULL THEN '{}'::text[] ELSE ARRAY['project:'||p.shared_project_id::text] END
+          || ARRAY(SELECT 'team:'||pr.department_id::text FROM workspace_projects pr
+            WHERE pr.id=p.shared_project_id AND pr.workspace_id=p.workspace_id AND pr.department_id IS NOT NULL),NULL::uuid)`,
   knowledge: `${select('knowledge', 'k', 'k.title', `concat_ws(' ',k.summary,k.content,
       (SELECT string_agg(c.chunk_text,' ' ORDER BY c.chunk_index) FROM kb_chunks c
         WHERE c.workspace_id=k.workspace_id AND c.knowledge_entry_id=k.id AND ${live('c')} AND ${department('c')}))`,

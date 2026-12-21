@@ -121,12 +121,25 @@ export async function withPagePlacement<T>(
       if (input.sharedProjectId !== undefined && input.sharedProjectId !== parentShared) throw new WorkspaceAccessError('project_placement_move_refused', 409)
       placement.sharedProjectId = parentShared
     }
-    await rejectNativeScalarProject(client, workspaceId, [placement.sharedProjectId, placement.projectId, inheritedFocus], 'page')
+    // A native Project is allowed only as a live shared collection, never
+    // as a bare focus. The Page floor resolves its Department from the pair.
+    await rejectNativeScalarProject(client, workspaceId,
+      [placement.projectId, inheritedFocus].filter(id => id !== placement.sharedProjectId), 'page')
+    let projectDepartment: string | null = null
     if (placement.sharedProjectId) {
       if (input.teamspaceId) throw new WorkspaceAccessError('access_mode_destination_conflict', 409)
-      const live = await client.query(`SELECT 1 FROM project_shared_scopes s JOIN workspaces w ON w.id=s.workspace_id
-        WHERE s.project_id=$1 AND s.workspace_id=$2 AND s.status='active' AND w.project_shared_spaces`, [placement.sharedProjectId, workspaceId])
-      if (!live.rows.length) throw new WorkspaceAccessError('project_shared_disabled', 409)
+      const live = await client.query<{ department: string | null }>(`SELECT p.department_id AS department
+        FROM project_shared_scopes s JOIN workspaces w ON w.id=s.workspace_id
+        JOIN workspace_projects p ON p.workspace_id=s.workspace_id AND p.id=s.project_id
+        WHERE s.project_id=$1 AND s.workspace_id=$2 AND s.status='active' AND w.project_shared_spaces
+          AND p.status='active' AND saved_view_operation_scope_allows(w.id,'internal',NULL,p.id,true,p.id)`,
+      [placement.sharedProjectId, workspaceId])
+      if (!live.rows.length) throw new WorkspaceAccessError('context_not_available', 404)
+      projectDepartment = live.rows[0].department
+      if (projectDepartment && ((input.nestParentId && inheritedFocus !== placement.sharedProjectId)
+        || (placement.projectId !== undefined && placement.projectId !== placement.sharedProjectId))) {
+        throw new WorkspaceAccessError('access_mode_destination_conflict', 409)
+      }
       if (!input.nestParentId) placement.teamspaceId = null
       if (placement.projectId === undefined) placement.projectId = placement.sharedProjectId
     }
@@ -141,7 +154,8 @@ export async function withPagePlacement<T>(
            AND saved_view_root_operation_scope_allows(id,true) AND (NOT $3::boolean OR saved_view_edit_operation_scope_allows(id))
            FOR UPDATE`, [copySource.pageId, workspaceId, !!move])).rows[0]
       if (!row) throw new WorkspaceAccessError('context_not_available', 404)
-      await rejectNativeScalarProject(client, workspaceId, [row.projectId, row.sharedProjectId], 'page')
+      if (row.sharedProjectId !== (placement.sharedProjectId ?? null)) throw new WorkspaceAccessError('page_copy_destination_floor_conflict', 409)
+      if (row.projectId !== row.sharedProjectId) await rejectNativeScalarProject(client, workspaceId, [row.projectId], 'page')
       if (!move && policy?.setupState !== 'ready') throw new WorkspaceAccessError('access_mode_setup_required', 409)
       // Recordings/workflow anchors need their own current source/hold adapter.
       // saved_views itself has no canonical scope-held kind.
@@ -221,7 +235,8 @@ export async function withPagePlacement<T>(
       if (team && ranks[team.sensitivity] > ranks[sensitivity]) sensitivity = team.sensitivity
       const shared = placement.sharedProjectId ?? null
       const envelope = { visibility: placement.teamspaceId || shared ? 'workspace' as const : 'private' as const,
-        sensitivity, compartments: [...(team?.compartment ? [team.compartment] : []), ...(shared ? [`project:${shared}`] : [])],
+        sensitivity, compartments: [...(team?.compartment ? [team.compartment] : []),
+          ...(projectDepartment ? [`team:${projectDepartment}`] : []), ...(shared ? [`project:${shared}`] : [])],
         projectIds: placement.projectId ? [placement.projectId] : [] }
       await admitWorkspaceResource(client, workspaceId, userId, {
         visibility: envelope.visibility, sensitivity,

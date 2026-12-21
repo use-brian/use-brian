@@ -2434,6 +2434,7 @@ export const zh: Dictionary = {
     sidebarRowMoveUp: "上移",
     sidebarRowMoveDown: "下移",
     sidebarRowMoveToRoot: "移至根層級",
+    sidebarRowMoveTo: "移至…",
     // 團隊空間 - 側邊欄區段 + 設定視窗
     // (docs/architecture/features/teamspaces.md)
     sidebarPrivate: "私人",
@@ -13328,7 +13329,8 @@ export const zh: Dictionary = {
     screenCaptureFailed: "無法啟動螢幕錄影。請重新選擇螢幕或視窗後重試。",
     streamToPage: "将逐字稿和会议笔记实时传送到页面",
     liveDestinationLabel: "会议页面目标位置",
-    liveDestinationSearch: "搜索页面...",
+    liveDestinationSearch: "搜尋專案和頁面...",
+    liveNewInProject: "在專案中新增頁面：{project}",
     liveMeetingNotesFolder: "在會議筆記資料夾中建立新頁面（預設）",
     meetingNotesFolderName: "會議筆記",
     liveNewRoot: "在工作區根目錄建立新頁面",

@@ -1578,6 +1578,7 @@ export type ReparentViewInput = {
   position: number;
   siblingAnchor?: { id: string; side: "before" | "after" };
   teamspaceId?: string | null;
+  sharedProjectId?: string | null;
   contextMoveConfirmed?: boolean;
 };
 
@@ -1596,7 +1597,7 @@ export type ReparentViewInput = {
  * server-side regardless.
  *
  * Maps to `PATCH /api/views/:id/reparent` with body
- * `{ nestParentId, position, siblingAnchor?, teamspaceId?, contextMoveConfirmed? }` → returns
+ * `{ nestParentId, position, siblingAnchor?, teamspaceId?, sharedProjectId?, contextMoveConfirmed? }` → returns
  * the updated `ViewMetadata`. A context-changing move sends the confirmation
  * flag only after the user accepts the sidebar's preflight dialog.
  */

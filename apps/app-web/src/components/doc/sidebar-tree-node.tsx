@@ -81,6 +81,7 @@ type SidebarTreeNodeProps = {
   onUnsave: (id: string) => void;
   onDelete: (id: string) => void;
   onMoveToRoot: (id: string) => void;
+  onMoveToSection?: (row: TreeNode["row"]) => void;
   /** viewId → autoPruneAt, for the draft prune caption (the list omits it). */
   draftPruneByid: Record<string, string | null>;
   /**
@@ -343,6 +344,11 @@ export function SidebarTreeNode(props: SidebarTreeNodeProps) {
               >
                 {t.sidebarRowMoveDown}
               </DropdownMenuItem>
+              {props.onMoveToSection && (
+                <DropdownMenuItem className="min-h-11 md:min-h-0" disabled={moveDisabled} onClick={() => props.onMoveToSection?.(row)}>
+                  {t.sidebarRowMoveTo}
+                </DropdownMenuItem>
+              )}
               {row.nestParentId !== null && (
                 <DropdownMenuItem disabled={moveDisabled} onClick={() => onMoveToRoot(row.id)}>
                   {t.sidebarRowMoveToRoot}

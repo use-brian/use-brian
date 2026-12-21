@@ -9,6 +9,7 @@ import {
   orderTeamspaces,
   parseSectionDropId,
   parseTeamspaceSortId,
+  projectDropId,
   sectionDropId,
   teamspaceSortId,
 } from "../sidebar-sections";
@@ -17,6 +18,12 @@ describe("[COMP:app-web/teamspace-sections] sectionDropId / parseSectionDropId",
   it("round-trips a teamspace id", () => {
     const id = "2e9f1b34-0000-4000-8000-000000000002";
     expect(parseSectionDropId(sectionDropId(id))).toEqual({ teamspaceId: id });
+  });
+
+  it("distinguishes a Project header from Private and Teamspace sorting", () => {
+    const encoded = projectDropId("atlas");
+    expect(parseSectionDropId(encoded)).toEqual({ teamspaceId: null, sharedProjectId: "atlas" });
+    expect(parseTeamspaceSortId(encoded)).toBeNull();
   });
 
   it("round-trips the Private section as a null teamspace", () => {

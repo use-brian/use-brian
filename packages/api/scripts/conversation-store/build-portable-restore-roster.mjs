@@ -26,7 +26,8 @@ import {publicationProjectionClassification} from './installation-authentication
 import {recordedProposalClassification} from './installation-authentication-8404.mjs'
 import {homeDepartmentPolicyClassification} from './installation-authentication-8405.mjs'
 import {privateMemoryRecordClassification} from './installation-authentication-8406.mjs'
-import {quotaFallbackRelease} from './installation-authentication-8407.mjs'
+import {quotaFallbackClassification} from './installation-authentication-8407.mjs'
+import {pageProjectClassification,pageProjectRelease} from './installation-authentication-8408.mjs'
 
 import {
  crmSummaryAuthorityEpochs,crmSummaryCredentialRule,crmSummaryDerivedRules,crmSummaryOriginStamps,
@@ -430,7 +431,10 @@ export async function buildRoster(client,inventory){
   // The transfer projection passes NULL seal fields to the INSERT branch; no
   // origin transaction or destination is consulted when this guard fires.
   if(bodies.get(key).proname==='protect_configured_task_receipt'&&table==='episode_extraction_items')continue
-  const branches=validatorBranchReads[bodies.get(key).proname]
+  // 8408 reads page_grants only on collection-changing UPDATE, never on
+  // INSERT. Ordering that branch before pages would introduce a false cycle.
+  const branches=key==='saved_views.saved_views_shared_project_guard' && triggers['saved_views.page_collection_edges']
+   ? {saved_views:['workspace_projects','project_shared_scopes']} : validatorBranchReads[bodies.get(key).proname]
   if(branches&&Object.keys(branches).length&&!branches[table])throw Error('portable_roster_validator_review_stale: '+key)
   for(const read of branches?branches[table]??[]:tablesReadBy(bodies.get(key).prosrc))if(read!==table&&['durable','rebound'].includes(tables[read]?.class))(validatorReads[table]??=new Set()).add(read)
  }
@@ -544,8 +548,7 @@ export async function currentHeadClassification(){
  const predecessor=homeClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8')))))
  const memory=privateMemoryRecordClassification(homeDepartmentPolicyClassification(recordedProposalClassification(publicationProjectionClassification(predecessor))))
- // 8407 adds a deferrable profile self-reference without adding tables.
- return {...memory,ledgerCount:memory.ledgerCount+1}
+ return pageProjectClassification(quotaFallbackClassification(memory))
 }
 
 async function main(){
@@ -569,7 +572,7 @@ async function main(){
   const target=values.cohort===undefined?rosterPath:here+cohortRosters[values.cohort]
   const inventory=values['current-head']?await currentHeadClassification():JSON.parse(await readFile(values.inventory,'utf8'))
   const roster=await buildRoster(client,inventory)
-  if(values['current-head']&&roster.inventory.ledgerHead!==quotaFallbackRelease.migration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
+  if(values['current-head']&&roster.inventory.ledgerHead!==pageProjectRelease.migration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
   if(values.cohort!==undefined&&roster.inventory.ledgerHead!==values.cohort)throw Error('portable_roster_cohort_head_mismatch: '+roster.inventory.ledgerHead)
   const text=JSON.stringify(roster,null,values.cohort ? 1 : 2)+'\n'
   if(values.check){if(await readFile(target,'utf8')!==text)throw Error('portable_roster_stale');console.log('portable restore roster is current: '+target.slice(here.length))}

@@ -14,6 +14,8 @@ import {
 } from "@/components/recordings/live-recording-picker";
 import { useT } from "@/lib/i18n/client";
 import { listViews } from "@/lib/api/views";
+import { listContextProjects } from "@/lib/api/context-scopes";
+import { canWriteProjectPage, projectDisplayName } from "@/components/projects/project-display";
 import {
   startLiveRecordingPage,
   streamLiveRecordingWindow,
@@ -34,11 +36,15 @@ export type LiveWindow = {
 };
 
 export function decodeLiveDestination(value: string): {
-  destination: "new" | "existing" | "meeting-notes";
+  destination: "new" | "existing" | "meeting-notes" | "project";
+  sharedProjectId?: string;
   pageId?: string;
   parentPageId?: string | null;
 } {
   if (value === LIVE_MEETING_NOTES) return { destination: "meeting-notes" };
+  if (value.startsWith("project:")) {
+    return { destination: "project", sharedProjectId: value.slice("project:".length) };
+  }
   if (value.startsWith("existing:")) {
     return { destination: "existing", pageId: value.slice("existing:".length) };
   }
@@ -54,10 +60,18 @@ export function useLiveRecordingPage(workspaceId: string, assistantId: string) {
   const failedWindowsRef = useRef(new WeakMap<LiveRecordingPage, number>());
 
   const prepare = useCallback(async (navigate = true): Promise<LiveRecordingPage | null> => {
-    const pages = await listViews({ workspaceId, state: "saved", signal: AbortSignal.timeout(5_000) }).catch(() => []);
+    const signal = AbortSignal.timeout(5_000);
+    const [pages, projects] = await Promise.all([
+      listViews({ workspaceId, state: "saved", signal }).catch(() => []),
+      listContextProjects(workspaceId, false, signal).catch(() => []),
+    ]);
     const items: SearchableSelectItem[] = [
       { value: LIVE_MEETING_NOTES, label: t.liveMeetingNotesFolder },
       { value: LIVE_NEW_ROOT, label: t.liveNewRoot },
+      ...projects.filter(canWriteProjectPage).map((project) => ({
+        value: `project:${project.id}`,
+        label: t.liveNewInProject.replace("{project}", projectDisplayName(project)),
+      })),
       ...pages.map((page) => ({
         value: liveNewUnder(page.id),
         label: t.liveNewUnder.replace("{page}", page.name),

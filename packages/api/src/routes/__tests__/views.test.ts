@@ -1717,6 +1717,7 @@ describe('[COMP:api/views-routes] reparent (page tree)', () => {
       undefined,
       undefined,
       undefined,
+      undefined,
     )
     expect(res.body.nestParentId).toBe(PARENT_ID)
     expect(res.body.position).toBe(2)
@@ -1736,6 +1737,7 @@ describe('[COMP:api/views-routes] reparent (page tree)', () => {
       'sv-page-1',
       null,
       0,
+      undefined,
       undefined,
       undefined,
       undefined,
