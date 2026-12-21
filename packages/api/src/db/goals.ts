@@ -1,6 +1,6 @@
 import { rejectNativeGoalProject } from './scalar-project-admission.js'
 import { runtimeSuccessors } from '@use-brian/core/workflow/executor.js'
-import { WorkflowDefinitionSchema } from '@use-brian/core/workflow/schemas.js'
+import { SavedWorkflowDefinitionSchema as WorkflowDefinitionSchema } from '@use-brian/core/workflow/schemas.js'
 import { accessCeilingContains, pinAccessCeiling, type AuthoringAuthority } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import { resolveGoalAuthoritySystem,resolveWorkflowAuthoringScope } from '../context-scope/workflow-authority.js'
 import { readWorkflowRunInTransaction } from './workflow-store.js'

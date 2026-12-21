@@ -2,7 +2,7 @@ import { resolveRetainedGoalWorkflowRuntime } from '../workspace-access/goal-sou
 import type { PoolClient } from 'pg'
 import { isDeepStrictEqual } from 'node:util'
 import { computeNextRun } from '@use-brian/core/scheduling/schedule.js'
-import { WorkflowDefinitionSchema } from '@use-brian/core/workflow/schemas.js'
+import { SavedWorkflowDefinitionSchema as WorkflowDefinitionSchema } from '@use-brian/core/workflow/schemas.js'
 import { WorkspaceAccessError } from '../workspace-access/policy.js'
 import { assertLegacyJobCreation, lockOperationalPolicy, readWorkflowScheduleAuthority } from '../workspace-access/operational-admission.js'
 import type { StructuredSchedule } from '@use-brian/core/scheduling/schedule.js'

@@ -22,8 +22,10 @@ import type {
   WorkflowStep,
 } from "@/lib/api/workflow";
 
-/** Mirrors core `MAX_FAN_OUT_WIDTH` (schemas.ts) — schema-enforced on save. */
-export const MAX_FAN_OUT_WIDTH = 5;
+import { workflowFanOutWidth } from "@use-brian/shared";
+
+/** Same authoring limit as the API; Next inlines this public value at build time. */
+export const MAX_FAN_OUT_WIDTH = workflowFanOutWidth(process.env.NEXT_PUBLIC_WORKFLOW_MAX_FAN_OUT_WIDTH);
 
 /** Reserved layout key for the trigger node. */
 export const TRIGGER_KEY = "__trigger";

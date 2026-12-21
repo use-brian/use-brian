@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { WorkflowDefinitionSchema, WorkflowTriggerSchema } from '../schemas.js'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { SavedWorkflowDefinitionSchema, WorkflowDefinitionSchema, WorkflowTriggerSchema } from '../schemas.js'
 
 describe('[COMP:workflow/schemas] WorkflowDefinitionSchema', () => {
   it('accepts a linear two-step assistant_call → tool_call', () => {
@@ -619,6 +619,23 @@ describe('[COMP:workflow/schemas] Parallel fan-out + layout', () => {
     expect(r.success).toBe(false)
     if (!r.success) {
       expect(r.error.issues.some((i) => i.message.includes('more than once'))).toBe(true)
+    }
+  })
+
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('limits step and trigger authoring without invalidating saved graphs', () => {
+    const targets = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6']
+    const branches = targets.map(id => callStep(id, null))
+    for (const def of [
+      { startStepId: targets, steps: branches },
+      { startStepId: 'a', steps: [callStep('a', targets), ...branches] },
+    ]) {
+      vi.stubEnv('NEXT_PUBLIC_WORKFLOW_MAX_FAN_OUT_WIDTH', '6')
+      expect(WorkflowDefinitionSchema.safeParse(def).success).toBe(true)
+      vi.stubEnv('NEXT_PUBLIC_WORKFLOW_MAX_FAN_OUT_WIDTH', '2')
+      expect(WorkflowDefinitionSchema.safeParse(def).success).toBe(false)
+      expect(SavedWorkflowDefinitionSchema.safeParse(def).success).toBe(true)
     }
   })
 
