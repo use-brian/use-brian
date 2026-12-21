@@ -126,6 +126,7 @@ import {
   ChannelTurnIncompleteError,
   CONTEXT_NOT_AVAILABLE_MESSAGE,
   CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE,
+  CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_REJECTION,
 } from './_channel-error-text.js'
@@ -2384,6 +2385,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   // Errors during the stamp are logged after delivery has already happened.
   let terminalQuestion: ChannelQuestion | undefined
   let endpointFallbackAnnounced = false
+  let quotaFallbackAnnounced = false
   let terminalDeliveryStarted = false
   let terminalDeliveryFailed = false
   const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[], attachReceipt = true, workflowPreview = false): Promise<void> => {
@@ -2410,7 +2412,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       ? CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE
       : null
     if (endpointNotice) endpointFallbackAnnounced = true
-    const pendingNotice = imageFallbackNotice ?? endpointNotice
+    const quotaNotice = customLlmRuntime?.fallback.quotaProfileId && !quotaFallbackAnnounced
+      ? CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE : null
+    if (quotaNotice) quotaFallbackAnnounced = true
+    const pendingNotice = imageFallbackNotice ?? ([quotaNotice, endpointNotice].filter(Boolean).join('\n') || null)
     imageFallbackNotice = null
     const actions = questionBinding ? channelQuestionActions(questionBinding, terminalQuestion) : undefined
     // A later chunk's refusal may follow a successful first send. Only a
@@ -4024,6 +4029,14 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
               : calculateCost(event.response.model, usage)
 
 
+            if (customLlmRuntime?.fallback.quotaProfileId) {
+              analytics?.logEvent({
+                userId, assistantId: assistant.id, sessionId: session.id,
+                eventName: 'custom_llm_quota_fallback', channelType,
+                metadata: { endpoint_profile: sanitizeAnalytics(customLlmRuntime.selector),
+                  fallback_profile: sanitizeAnalytics(customLlmRuntime.fallback.quotaProfileId) },
+              })
+            }
             if (customLlmRuntime?.fallback.used) {
               analytics?.logEvent({
                 userId, assistantId: assistant.id, sessionId: session.id,

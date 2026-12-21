@@ -15,6 +15,8 @@ export function isCustomLlmTier(value: string): value is CustomLlmTier {
 export type WorkspaceCustomLlmProfile = {
   id: string
   endpointId: string
+  /** Explicit admin consent for a single, separately billed custom profile. */
+  quotaFallbackProfileId?: string | null
   workspaceId: string
   name: string
   modelId: string
@@ -113,6 +115,13 @@ export type WorkspaceCustomLlmEndpointStore = {
   setTierDefault(params: { actingUserId: string; workspaceId: string; tier: CustomLlmTier; profileId: string }): Promise<WorkspaceCustomLlmTierDefault | null>
   setManagedTierRoute(params: { actingUserId: string; workspaceId: string; tier: CustomLlmTier; modelAlias: string }): Promise<WorkspaceModelTierRoute>
   clearTierDefault(params: { actingUserId: string; workspaceId: string; tier: CustomLlmTier }): Promise<void>
+  setQuotaFallback(params: {
+    actingUserId: string
+    workspaceId: string
+    endpointId: string
+    profileId: string
+    quotaFallbackProfileId: string | null
+  }): Promise<WorkspaceCustomLlmProfile | null>
   setFallbackPolicy(params: {
     actingUserId: string
     workspaceId: string
@@ -139,6 +148,7 @@ const ENDPOINT_COLS = `
 const PROFILE_COLS = `
   id,
   endpoint_id AS "endpointId",
+  quota_fallback_profile_id AS "quotaFallbackProfileId",
   workspace_id AS "workspaceId",
   name,
   model_id AS "modelId",
@@ -154,6 +164,7 @@ const PROFILE_COLS = `
 const RUNTIME_PROFILE_COLS = `
   p.id,
   p.endpoint_id AS "endpointId",
+  p.quota_fallback_profile_id AS "quotaFallbackProfileId",
   p.workspace_id AS "workspaceId",
   p.name,
   p.model_id AS "modelId",
@@ -324,6 +335,7 @@ export function createDbWorkspaceCustomLlmEndpointStore(
         actingUserId,
         `UPDATE workspace_custom_llm_profiles
             SET name = $4,
+                quota_fallback_profile_id = CASE WHEN model_id = $5 THEN quota_fallback_profile_id END,
                 model_id = $5,
                 context_window = $6,
                 max_output_tokens = $7,
@@ -394,6 +406,25 @@ export function createDbWorkspaceCustomLlmEndpointStore(
         [workspaceId, tier, modelAlias, actingUserId],
       )
       return result.rows[0]!
+    },
+
+    async setQuotaFallback({ actingUserId, workspaceId, endpointId, profileId, quotaFallbackProfileId }) {
+      const result = await queryWithRLS<WorkspaceCustomLlmProfile>(
+        actingUserId,
+        `UPDATE workspace_custom_llm_profiles AS src
+            SET quota_fallback_profile_id = $4, updated_at = now()
+          WHERE src.workspace_id = $1 AND src.endpoint_id = $2 AND src.id = $3
+            AND ($4::uuid IS NULL OR EXISTS (
+              SELECT 1 FROM workspace_custom_llm_profiles dst
+               WHERE dst.workspace_id = src.workspace_id AND dst.id = $4
+                 AND dst.endpoint_id <> src.endpoint_id AND dst.model_id = src.model_id
+                 AND dst.supports_tools AND dst.verified_at IS NOT NULL
+                 AND (NOT src.supports_vision OR dst.supports_vision)
+            ))
+          RETURNING ${PROFILE_COLS}`,
+        [workspaceId, endpointId, profileId, quotaFallbackProfileId],
+      )
+      return result.rows[0] ?? null
     },
 
     async setFallbackPolicy({ actingUserId, workspaceId, endpointId, fallbackToDefaultOnFailure }) {

@@ -616,6 +616,84 @@ async function drain(stream: AsyncIterable<{ type: string }>): Promise<string[]>
   return seen
 }
 
+describe('[COMP:api/custom-llm-endpoints] subscription quota fallback', () => {
+  const paidId = '00000000-0000-4000-8000-000000000032'
+  const primary = fallbackRuntime({ apiKey: 'plan', quotaFallbackProfileId: paidId })
+  const paid = fallbackRuntime({ id: paidId, endpointId: paidId, baseUrl: 'https://paid.example/v1',
+    apiKey: 'metered', maxOutputTokens: 1024, quotaFallbackProfileId: primary.id })
+  const request: ProviderRequest = { model: 'gemini-pro', systemPrompt: '', messages: [{ role: 'user', content: 'hi' }] }
+  async function setup(fetchFn: typeof fetch, allowFailureFallback = true, backup = paid) {
+    const store = {
+      getRuntimeSystem: vi.fn().mockResolvedValueOnce(primary).mockResolvedValueOnce(backup),
+    } as unknown as WorkspaceCustomLlmEndpointStore
+    const resolved = await createWorkspaceCustomLlmResolver(store, { fetchFn })({
+      workspaceId: primary.workspaceId, requestedModel: customLlmAlias(primary.id), allowFailureFallback,
+    })
+    if (!resolved) throw new Error('missing profile')
+    return resolved
+  }
+  const quota = (period: string) => Response.json({ error: { message: `${period} allocated quota exceeded` } }, { status: 429 })
+
+  it.each(['hour', 'week', 'month'])('uses the paid profile on %s exhaustion and retries primary on the next call', async period => {
+    const fetchFn = vi.fn().mockResolvedValueOnce(quota(period)).mockResolvedValueOnce(textSse()).mockResolvedValueOnce(textSse())
+    const route = await setup(fetchFn)
+    const models: string[] = []
+    for (let i = 0; i < 2; i++) {
+      for await (const chunk of route.provider.stream(request)) if (chunk.type === 'message_start') models.push(chunk.model)
+    }
+    expect(models).toEqual([customLlmAlias(paidId), customLlmAlias(primary.id)])
+    expect(fetchFn.mock.calls.map(([url, init]) => [url, new Headers(init.headers).get('authorization')])).toEqual([
+      ['https://model.example/v1/chat/completions', 'Bearer plan'],
+      ['https://paid.example/v1/chat/completions', 'Bearer metered'],
+      ['https://model.example/v1/chat/completions', 'Bearer plan'],
+    ])
+    expect(JSON.parse(fetchFn.mock.calls[1]![1].body).max_tokens).toBe(1024)
+    expect(route.providerKeySource).toBe('user')
+    expect(route.fallback).toMatchObject({ used: false, quotaProfileId: paidId })
+  })
+
+  it('keeps the primary usable if backup credentials cannot be read', async () => {
+    const fetchFn = vi.fn().mockResolvedValueOnce(textSse())
+    const store = { getRuntimeSystem: vi.fn().mockResolvedValueOnce(primary).mockRejectedValueOnce(new Error('key unavailable')) }
+    const route = await createWorkspaceCustomLlmResolver(store as unknown as WorkspaceCustomLlmEndpointStore, { fetchFn })({
+      workspaceId: primary.workspaceId, requestedModel: customLlmAlias(primary.id), allowFailureFallback: true,
+    })
+    await drain(route!.provider.stream(request))
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+    expect(fetchFn.mock.calls[0]![0]).toContain('model.example')
+  })
+
+  it('returns to the plan mid-session with complete tool history after an SSE quota error', async () => {
+    const fetchFn = vi.fn().mockResolvedValueOnce(new Response('data: {"error":{"message":"week allocated quota exceeded"}}\n\n'))
+      .mockResolvedValueOnce(toolSse()).mockResolvedValueOnce(textSse())
+    const route = await setup(fetchFn)
+    const session = route.provider.createSession({ model: request.model, systemPrompt: '' })
+    await drain(session.send(request.messages))
+    await drain(session.send([{ role: 'user', content: [{ type: 'tool_result', name: 'connectionCheck', toolUseId: 'call_1', content: 'done' }] }]))
+    expect(fetchFn.mock.calls[2]![0]).toContain('model.example')
+    expect(JSON.parse(fetchFn.mock.calls[2]![1].body).messages).toMatchObject([
+      { role: 'user' }, { role: 'assistant', tool_calls: [{ id: 'call_1' }] }, { role: 'tool', tool_call_id: 'call_1' },
+    ])
+  })
+
+  it.each(['usage', 'concurrency', 'unknown'])('does not bill for %s throttling', async period => {
+    const fetchFn = vi.fn().mockResolvedValueOnce(quota(period))
+    const route = await setup(fetchFn)
+    await expect(drain(route.provider.stream(request))).rejects.toThrow('HTTP 429')
+    expect(fetchFn).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not use an incompatible target, run in background, or chain a failed backup', async () => {
+    for (const [enabled, backup, calls] of [[true, { ...paid, modelId: 'other' }, 1], [false, paid, 1], [true, paid, 2]] as const) {
+      const fetchFn = vi.fn().mockImplementation(() => quota('hour'))
+      const route = await setup(fetchFn, enabled, backup)
+      await expect(drain(route.provider.stream(request))).rejects.toThrow('HTTP 429')
+      expect(fetchFn).toHaveBeenCalledTimes(calls)
+      expect(route.fallback.quotaProfileId).toBeUndefined()
+    }
+  })
+})
+
 describe('[COMP:api/custom-llm-endpoints] endpoint failure fallback', () => {
   it('fails the turn when the connection has not opted in', async () => {
     const runtime = fallbackRuntime()
