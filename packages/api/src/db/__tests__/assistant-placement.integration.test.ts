@@ -1,6 +1,10 @@
 /** Real RLS and membership expiry, using the disposable PostgreSQL fixture. */
 import { randomUUID } from 'node:crypto'
+import request from 'supertest'
 import { afterAll, describe, expect, it } from 'vitest'
+import { accountRoutes } from '../../routes/account.js'
+import { createTestApp } from '../../routes/__tests__/helpers.js'
+import { createDbLinkCodeStore } from '../link-codes.js'
 import { getPool, getAppPool, queryWithRLS } from '../client.js'
 import { resolveAssistantAccess, listAccessibleAssistants } from '../users.js'
 import { loadDepartmentSnapshot } from '../../context-scope/department-resolver.js'
@@ -31,6 +35,25 @@ async function fixture() {
 }
 
 suite('[COMP:api/assistant-placement] Department assistant audience', () => {
+  it('[COMP:api/account-route] links a workspace member through the visible assistant only', async () => {
+    const { workspace, outsider: member, shared } = await fixture()
+    // This member is outside the private assistant's department and owns neither assistant.
+    await q("UPDATE workspace_members SET clearance='internal' WHERE workspace_id=$1 AND user_id=$2", [workspace, member])
+    await q("UPDATE assistants SET clearance='internal' WHERE id=$1", [shared])
+    const linkCodeStore = createDbLinkCodeStore()
+    const app = createTestApp('/api/account', accountRoutes({ linkCodeStore }), { userId: member })
+    const mint = () => request(app).post('/api/account/feishu/link-code')
+    const { body } = await mint().expect(200)
+    expect(await linkCodeStore.claim(body.code, `ou_${randomUUID()}`)).toMatchObject({
+      userId: member, assistantId: shared,
+    })
+    expect((await q('SELECT role, clearance FROM workspace_members WHERE workspace_id=$1 AND user_id=$2',
+      [workspace, member])).rows).toEqual([{ role: 'member', clearance: 'internal' }])
+
+    await q("UPDATE assistants SET clearance='confidential' WHERE id=$1", [shared])
+    await mint().expect(409, { error: 'no_assistant' })
+  })
+
   it('[COMP:api/self-host-feed-cloud-link] scopes binding replacements and in-flight changes to the approved installation', async () => {
     const { workspace, departmentOwner: user } = await fixture()
     const assistants = (await q("INSERT INTO assistants(name,workspace_id,clearance,kind,app_type) VALUES('Voice A',$1,'public','app','distribution'),('Voice B',$1,'public','app','distribution') RETURNING id", [workspace])).rows

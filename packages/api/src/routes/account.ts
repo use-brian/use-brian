@@ -1,4 +1,4 @@
-import { Router } from 'express'
+import { Router, type RequestHandler } from 'express'
 import multer from 'multer'
 import { query, queryWithRLS, getPool } from '../db/client.js'
 import {
@@ -99,6 +99,12 @@ const upload = multer({
   limits: { fileSize: 5 * 1024 * 1024, files: 1 },
 })
 
+// Settings links identify the caller. The receiving channel keeps its own routing.
+async function accountLinkAssistantId(userId: string): Promise<string | undefined> {
+  const assistant = await getDefaultAssistant(userId) ?? (await listAccessibleAssistants(userId))[0]
+  return assistant?.id
+}
+
 /**
  * Account / privacy routes.
  * See docs/architecture/features/privacy-controls.md for the full spec and the
@@ -107,9 +113,7 @@ const upload = multer({
  *   GET    /api/account/linked-accounts      — list linked provider accounts
  *   DELETE /api/account/linked-accounts/:id — unlink a provider account
  *   POST   /api/account/telegram/link-code   — mint a 6-char Telegram link code
- *                                              (first-owned assistant, Settings flow)
- *   POST   /api/account/slack/link-code      — mint a 6-char Slack link code (same rule;
- *                                              pasted to the Brian app in Slack)
+ *   POST   /api/account/slack/link-code      — mint a 6-char Slack link code
  *   POST   /api/account/feishu/link-code     — mint a 6-char Feishu/Lark link code
  *   POST   /api/account/wechat/link-code     — mint a scoped 8-char code for one WeChat channel
  *   DELETE /api/account/wechat/bindings/:id  — revoke the caller's own WeChat binding
@@ -460,8 +464,7 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
         // not have a username; the user can paste the code into this bot.
         botUsername = route.botUsername
       } else {
-        const assistant = await getDefaultAssistant(userId) ?? (await listAccessibleAssistants(userId))[0]
-        assistantId = assistant?.id
+        assistantId = await accountLinkAssistantId(userId)
         if (!assistantId) {
           res.status(409).json({ error: 'no_assistant' })
           return
@@ -477,87 +480,37 @@ export function accountRoutes(options: AccountRouteOptions = {}): Router {
     }
   })
 
-  // ── POST /api/account/slack/link-code ───────────────────────────
-  // Settings → Account → Connected accounts "Connect" flow for Slack. Same
-  // shape as the Telegram route above: mint a 6-char code preferring the
-  // account's accessible default assistant, then its first accessible assistant.
-  // Canonical access checks select a link anchor; linking grants no new access.
-  // The user sends the code to the Brian app
-  // in Slack (a DM, or an @mention in a channel — the adapter strips the
-  // mention) and the Slack message handler redeems it (slack.ts →
-  // "5a-link"), upserting the `slack` identity; from then on
-  // `resolveSlackSender` routes that Slack id to THIS account before the
-  // profile-email path. This is the remedy for a Slack profile email that
-  // is not the email of the account the person actually uses (the
-  // 2026-08-18 non-member incident). Open in both editions: the Slack
-  // route and the claim path are OSS. See
-  // docs/architecture/channels/channel-user-identity.md → "Slack".
-
-  router.post('/slack/link-code', async (req, res) => {
-    const userId = req.userId
-    if (!userId) {
-      res.status(401).json({ error: 'Missing or invalid Authorization header' })
-      return
-    }
-    if (!options.linkCodeStore) {
-      res.status(503).json({ error: 'Slack linking not configured' })
-      return
-    }
-
-    try {
-      const assistant = await getDefaultAssistant(userId)
-        ?? (await listAccessibleAssistants(userId))[0]
-      const assistantId = assistant?.id
-      if (!assistantId) {
-        res.status(409).json({ error: 'no_assistant' })
+  // Slack and Feishu redeem these codes in their own inbound message handlers.
+  function accountLinkCode(provider: 'Slack' | 'Feishu'): RequestHandler {
+    return async (req, res) => {
+      const userId = req.userId
+      if (!userId) {
+        res.status(401).json({ error: 'Missing or invalid Authorization header' })
+        return
+      }
+      if (!options.linkCodeStore) {
+        res.status(503).json({ error: `${provider} linking not configured` })
         return
       }
 
-      const code = await options.linkCodeStore.create({ userId, assistantId })
-      res.json({ code: code.code, expiresAt: code.expiresAt })
-    } catch (err) {
-      console.error('[account] slack link-code failed:', err)
-      res.status(500).json({ error: 'Failed to generate linking code' })
-    }
-  })
+      try {
+        const assistantId = await accountLinkAssistantId(userId)
+        if (!assistantId) {
+          res.status(409).json({ error: 'no_assistant' })
+          return
+        }
 
-  // ── POST /api/account/feishu/link-code ────────────────────────
-  // Same first-owned-assistant handshake as Telegram. The user sends the code
-  // to Brian in Feishu/Lark; routes/feishu.ts redeems it and uses the claimed
-  // identity before falling back to an anonymous channel shadow.
-
-  router.post('/feishu/link-code', async (req, res) => {
-    const userId = req.userId
-    if (!userId) {
-      res.status(401).json({ error: 'Missing or invalid Authorization header' })
-      return
-    }
-    if (!options.linkCodeStore) {
-      res.status(503).json({ error: 'Feishu linking not configured' })
-      return
-    }
-
-    try {
-      const assistantRow = await query<{ id: string }>(
-        `SELECT id FROM assistants
-         WHERE owner_user_id = $1
-         ORDER BY created_at ASC
-         LIMIT 1`,
-        [userId],
-      )
-      const assistantId = assistantRow.rows[0]?.id
-      if (!assistantId) {
-        res.status(409).json({ error: 'no_assistant' })
-        return
+        const code = await options.linkCodeStore.create({ userId, assistantId })
+        res.json({ code: code.code, expiresAt: code.expiresAt })
+      } catch (err) {
+        console.error(`[account] ${provider.toLowerCase()} link-code failed:`, err)
+        res.status(500).json({ error: 'Failed to generate linking code' })
       }
-
-      const code = await options.linkCodeStore.create({ userId, assistantId })
-      res.json({ code: code.code, expiresAt: code.expiresAt })
-    } catch (err) {
-      console.error('[account] feishu link-code failed:', err)
-      res.status(500).json({ error: 'Failed to generate linking code' })
     }
-  })
+  }
+
+  router.post('/slack/link-code', accountLinkCode('Slack'))
+  router.post('/feishu/link-code', accountLinkCode('Feishu'))
 
   // ── POST /api/account/whatsapp/link-code ────────────────────────
   // Settings → Account → Connected accounts "Connect" flow for the official

@@ -323,11 +323,7 @@ describe('[COMP:api/account-route] Account routes', () => {
     })
   })
 
-  // ── POST /slack/link-code ────────────────────────────────────
-  // Canonical assistant access selects the link anchor. Redemption and
-  // link-first routing live in slack.ts (`resolveSlackSender`).
-
-  describe('Slack link assistant eligibility', () => {
+  describe.each(['slack', 'feishu'])('%s link assistant eligibility', provider => {
     const linkCodeStore = {
       create: vi.fn(),
       findValidCode: vi.fn(),
@@ -337,27 +333,27 @@ describe('[COMP:api/account-route] Account routes', () => {
 
     beforeEach(() => {
       linkCodeStore.create.mockResolvedValue({
-        code: 'SLK123',
+        code: 'ABC123',
         expiresAt: new Date('2026-06-10T00:05:00Z'),
       })
     })
 
-    function requestSlackCode() {
+    function requestCode() {
       const app = createTestApp(
         '/api/account',
         accountRoutes({ linkCodeStore: linkCodeStore as never }),
         { userId: 'u_1' },
       )
-      return request(app).post('/api/account/slack/link-code')
+      return request(app).post(`/api/account/${provider}/link-code`)
     }
 
     it('prefers the canonical default assistant without listing other assistants', async () => {
       mockGetDefaultAssistant.mockResolvedValueOnce({ id: 'a_default' } as never)
 
-      const res = await requestSlackCode()
+      const res = await requestCode()
 
       expect(res.status).toBe(200)
-      expect(res.body.code).toBe('SLK123')
+      expect(res.body).toEqual({ code: 'ABC123', expiresAt: '2026-06-10T00:05:00.000Z' })
       expect(mockGetDefaultAssistant).toHaveBeenCalledWith('u_1')
       expect(mockListAccessibleAssistants).not.toHaveBeenCalled()
       expect(linkCodeStore.create).toHaveBeenCalledWith({
@@ -367,13 +363,13 @@ describe('[COMP:api/account-route] Account routes', () => {
 
     it('uses the first canonically accessible assistant when there is no default', async () => {
       mockListAccessibleAssistants.mockResolvedValueOnce([
-        { id: 'a_workspace' }, { id: 'a_later' },
+        { id: 'a_workspace', role: 'member' }, { id: 'a_later' },
       ] as never)
 
-      const res = await requestSlackCode()
+      const res = await requestCode()
 
       expect(res.status).toBe(200)
-      expect(res.body.code).toBe('SLK123')
+      expect(res.body).toEqual({ code: 'ABC123', expiresAt: '2026-06-10T00:05:00.000Z' })
       expect(mockGetDefaultAssistant).toHaveBeenCalledWith('u_1')
       expect(mockListAccessibleAssistants).toHaveBeenCalledWith('u_1')
       expect(linkCodeStore.create).toHaveBeenCalledWith({
@@ -383,7 +379,7 @@ describe('[COMP:api/account-route] Account routes', () => {
     })
 
     it('returns 409 no_assistant when canonical access finds no eligible assistant', async () => {
-      const res = await requestSlackCode()
+      const res = await requestCode()
 
       expect(res.status).toBe(409)
       expect(res.body.error).toBe('no_assistant')
@@ -395,7 +391,7 @@ describe('[COMP:api/account-route] Account routes', () => {
     it('does not fall back or mint a code when the default access lookup fails', async () => {
       mockGetDefaultAssistant.mockRejectedValueOnce(new Error('access lookup unavailable'))
 
-      expect((await requestSlackCode()).status).toBe(500)
+      expect((await requestCode()).status).toBe(500)
       expect(mockListAccessibleAssistants).not.toHaveBeenCalled()
       expect(linkCodeStore.create).not.toHaveBeenCalled()
     })
@@ -403,49 +399,25 @@ describe('[COMP:api/account-route] Account routes', () => {
     it('does not mint a code when the accessible assistant lookup fails', async () => {
       mockListAccessibleAssistants.mockRejectedValueOnce(new Error('access lookup unavailable'))
 
-      expect((await requestSlackCode()).status).toBe(500)
+      expect((await requestCode()).status).toBe(500)
       expect(mockListAccessibleAssistants).toHaveBeenCalledWith('u_1')
       expect(linkCodeStore.create).not.toHaveBeenCalled()
     })
-  })
 
-  it('returns 503 for Slack when no link code store configured', async () => {
-    const app = createTestApp('/api/account', accountRoutes(), { userId: 'u_1' })
-    const res = await request(app).post('/api/account/slack/link-code')
-    expect(res.status).toBe(503)
-    expect(mockGetDefaultAssistant).not.toHaveBeenCalled()
-    expect(mockListAccessibleAssistants).not.toHaveBeenCalled()
-  })
+    it('requires a signed-in user before looking up assistants', async () => {
+      const app = createTestApp('/api/account', accountRoutes({ linkCodeStore: linkCodeStore as never }))
+      await request(app).post(`/api/account/${provider}/link-code`).expect(401)
+      expect(mockGetDefaultAssistant).not.toHaveBeenCalled()
+      expect(mockListAccessibleAssistants).not.toHaveBeenCalled()
+      expect(linkCodeStore.create).not.toHaveBeenCalled()
+    })
 
-  // ── POST /feishu/link-code ──────────────────────────────────
-
-  it('mints a Feishu link code for the first-owned assistant', async () => {
-    const linkCodeStore = {
-      create: vi.fn().mockResolvedValue({
-        code: 'FSH123',
-        expiresAt: new Date('2026-06-10T00:05:00Z'),
-      }),
-      findValidCode: vi.fn(),
-      claim: vi.fn(),
-      getByUserAndAssistant: vi.fn(),
-    }
-    const app = createTestApp(
-      '/api/account',
-      accountRoutes({ linkCodeStore: linkCodeStore as never }),
-      { userId: 'u_1' },
-    )
-    mockQuery.mockResolvedValueOnce({ rows: [{ id: 'a_first' }], rowCount: 1 } as never)
-
-    const res = await request(app).post('/api/account/feishu/link-code')
-    expect(res.status).toBe(200)
-    expect(res.body.code).toBe('FSH123')
-    expect(linkCodeStore.create).toHaveBeenCalledWith({ userId: 'u_1', assistantId: 'a_first' })
-  })
-
-  it('returns 503 for Feishu when no link code store is configured', async () => {
-    const app = createTestApp('/api/account', accountRoutes(), { userId: 'u_1' })
-    const res = await request(app).post('/api/account/feishu/link-code')
-    expect(res.status).toBe(503)
+    it('returns 503 when no link code store is configured', async () => {
+      const app = createTestApp('/api/account', accountRoutes(), { userId: 'u_1' })
+      await request(app).post(`/api/account/${provider}/link-code`).expect(503)
+      expect(mockGetDefaultAssistant).not.toHaveBeenCalled()
+      expect(mockListAccessibleAssistants).not.toHaveBeenCalled()
+    })
   })
 
   // ── POST /whatsapp/link-code ─────────────────────────────────
