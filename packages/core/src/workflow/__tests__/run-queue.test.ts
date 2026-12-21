@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import {
   createRunQueueWorker,
   type ClaimedRun,
@@ -70,7 +70,23 @@ describe('[COMP:workflow/run-queue] createRunQueueWorker', () => {
     expect(store.claims).toBe(1) // one empty claim, then stop
   })
 
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('uses the configured replica and workspace caps unless injected explicitly', async () => {
+    vi.stubEnv('WORKFLOW_RUN_CONCURRENCY', '1')
+    vi.stubEnv('WORKFLOW_WORKSPACE_CONCURRENCY', '7')
+    const store = makeStore([run(1), run(2)])
+    const claim = vi.spyOn(store, 'claimNextPendingRunSystem')
+    const gate = deferred<void>()
+    const worker = createRunQueueWorker({ store, advance: () => gate.promise })
+    await worker.tick()
+    expect(claim).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceCap: 7 }))
+    worker.stop()
+    gate.resolve()
+  })
+
   it('never advances more than maxConcurrent at once', async () => {
+    vi.stubEnv('WORKFLOW_RUN_CONCURRENCY', '1')
     const store = makeStore([run(1), run(2), run(3), run(4)])
     let inFlight = 0
     let peak = 0

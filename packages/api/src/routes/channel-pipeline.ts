@@ -3,6 +3,7 @@ import { assertTelegramConversationCurrent, TelegramConversationUnavailableError
 import { recordingInputScope, type RecordingAdmission } from '../channel-recording.js'
 import { assembleTurnPublication } from '../turn/publication.js'
 import { createTurnTiming } from './turn-timings.js'
+import { acquireChannelSlot } from '../turn/concurrency.js'
 import { isInputAuthorityError } from '@use-brian/agent-runtime/providers/input-authority.js'
 import { admitCurrentAuthoredInput } from './attended-session-context.js'
 import { routeAttendedTurn } from './attended-turn-routing.js'
@@ -1224,7 +1225,15 @@ export async function processChannelMessage(params: ChannelPipelineParams): Prom
   // One SQL ledger spans this adapter and its owner (turn-kernel.md
   // "Per-turn SQL accounting phases"); recording off, it enters no frame.
   const sqlScope = openTurnSqlScope()
+  let releaseSlot: (() => void) | undefined
   try {
+    // Register Stop before queuing, but defer context and model work until admission.
+    const slot = acquireChannelSlot(params.abortController.signal)
+    if (slot) {
+      try { releaseSlot = await slot }
+      catch (error) { if (params.abortController.signal.aborted) return; throw error }
+      if (params.abortController.signal.aborted) return
+    }
     const run = () => sqlScope.run(() => processChannelMessageTurn({ ...params, hooks }, () => channelStopRequested, sqlScope))
     const providerRoom = params.conversationContext
     const identity = providerRoom?.providerContextIdentity
@@ -1243,6 +1252,7 @@ export async function processChannelMessage(params: ChannelPipelineParams): Prom
       }, run)
     } else await run()
   } finally {
+    releaseSlot?.()
     try {
       if (processingStarted) await hooks.onCleanup?.()
     } finally {

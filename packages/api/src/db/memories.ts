@@ -8,9 +8,9 @@ import {readApplicationFieldAncestors} from '../application-platform/field-evide
 import {z} from 'zod'
 import {readRetainedContextFrame,readRetainedQueryFrame} from './session-context-revisions.js'
 import {assertPreparedConversationCohortEvidence,scopeEvidenceFailureOf,validateCallerScopeEvidence} from '../context-scope/caller-evidence.js'
-import { contextVerificationUnavailable, type DeliveryVerificationPhase } from '../context-scope/delivery-failure.js'
+import { ContextVerificationUnavailableError, contextVerificationUnavailable, type DeliveryVerificationPhase } from '../context-scope/delivery-failure.js'
 import {decodeConversationPreparationCohort,readConversationPreparation,type PreparationCohortEvidence} from '../application-platform/conversation-evidence.js'
-import {captureSessionAuthority} from '../context-scope/authority-lease.js'
+import {captureSessionAuthority,readTurnContext} from '../context-scope/authority-lease.js'
 import {sessionAuthorityFactsParameters} from '../context-scope/session-authority-facts.js'
 import {currentApplicationReadTransaction,getApplicationExecutionBinding} from '../application-platform/execution-context.js'
 import { sessionKindSql } from '../session-kind.js'
@@ -31,7 +31,7 @@ import { assertExecutionResourceScope, buildAccessPredicate } from './access-pre
 import { currentAgentAccess,runWithAgentAccess } from './agent-access-context.js'
 import { buildMemoryAccessPredicate } from './memory-access-predicate.js'
 import { assertAuthorshipPresent } from './authorship-guard.js'
-import { applyRLSGucs, commitTransaction, getAppPool, getPool, query, queryGated, rlsGucSettings, rollbackAndRelease } from './client.js'
+import { applyRLSGucs, commitTransaction, getAppPool, getPool, query, queryGated, rlsGucSettings, rollbackAndRelease, withRLSTransaction } from './client.js'
 import { conversationReadersActive, promptMemorySectionsActive, promptMemorySectionsV2Active, retainedConversationOutputFilter } from './conversation-visibility.js'
 import { usesPrivateResponderTranscript } from './private-transcript.js'
 import { emitMentionedEdges } from './edge-hooks.js'
@@ -739,6 +739,7 @@ function memoryReadFailureAt(phase: DeliveryVerificationPhase) {
 
 /** One current metadata cohort and retained scope frame for this exact viewer. */
 async function readNativeMemoryFrame<T>(ctx: AccessContext, authority: SessionContextAuthority,
+  promptIndex: boolean,
   capture: (client: pg.PoolClient, ceiling: ReturnType<typeof intersectAccessCeilings>) => Promise<{value:T;sources:ScopeSource[]}>,
 ): Promise<T> {
  if(ctx.systemRead||currentApplicationReadTransaction(ctx)||!ctx.userId)throw new DerivedScopeError('scope_evidence_missing')
@@ -749,20 +750,25 @@ async function readNativeMemoryFrame<T>(ctx: AccessContext, authority: SessionCo
  if(!(e.identity.kind==='delegated'||e.identity.kind==='attended'&&e.identity.principal.kind==='workspace_member'||hasWorkspaceMcpRetainedAuthority(e)||privateOAuthReader)||e.ownership.kind!=='workspace'||e.security.access.userId!==ctx.userId
    ||e.security.access.workspaceId!==ctx.workspaceId||e.assistant.id!==ctx.assistantId)throw new DerivedScopeError('scope_evidence_missing')
  await e.security.authority.assertCurrent().catch(memoryReadFailureAt('retained_context'))
- const discover=async(client?:pg.PoolClient)=>{
+ const discover=async(client:pg.PoolClient)=>{
   const statement='SELECT source FROM read_native_memory_query_metadata($1)'
-  const rows=(await(client?client.query<{source:unknown}>(statement,[ctx.workspaceId]):queryMemoryViewer<{source:unknown}>(ctx,statement,[ctx.workspaceId]))).rows
+  const {rows}=await client.query<{source:unknown}>(statement,[ctx.workspaceId]).catch(memoryReadFailureAt('prompt_memory_metadata'))
   if(rows.length>4096)throw new DerivedScopeError('scope_evidence_missing')
   return rows.map(row=>memoryQuerySource.parse(row.source))
  }
- const roots=await discover().catch(memoryReadFailureAt('prompt_memory_metadata'))
- return readRetainedQueryFrame(authority,roots,async client=>{
-   const requested=pinAccessCeiling({...authority.execution.security.access,...Object.fromEntries(Object.entries(ctx).filter(([,v])=>v!==undefined))})
-   const ceiling=intersectAccessCeilings(authority.execution.security.ceiling,requested)
-   await runWithAgentAccess({...authority.execution.security.access,...ceiling},()=>applyRLSGucs(client,ctx.userId))
+ const acquire=async()=>{
+  // Classify the metadata statement, not its transaction's COMMIT.
+  const roots=await runWithAgentAccess(memoryViewerAccess(ctx),()=>withRLSTransaction(ctx.userId,discover))
+  return readRetainedQueryFrame(authority,roots,async client=>{
+   const requested=pinAccessCeiling({...e.security.access,...Object.fromEntries(Object.entries(ctx).filter(([,v])=>v!==undefined))})
+   const ceiling=intersectAccessCeilings(e.security.ceiling,requested)
+   await runWithAgentAccess({...e.security.access,...ceiling},()=>applyRLSGucs(client,ctx.userId))
    if(JSON.stringify(await discover(client))!==JSON.stringify(roots))throw new DerivedScopeError('scope_source_changed')
    return capture(client,ceiling)
- }).catch(memoryReadFailureAt('retained_context'))
+  }).catch(memoryReadFailureAt('retained_context'))
+ }
+ // This frame also serves general Memory tools. Only detached prompt reads qualify.
+ return promptIndex ? readTurnContext(e,acquire) : acquire()
 }
 
 function parseMemoryProjection(raw: unknown[], workspaceId: string): MemoryProjection {
@@ -835,7 +841,7 @@ async function queryMemoryCollection<T extends pg.QueryResultRow>(ctx: AccessCon
   if (!authority) return queryMemoryViewer<T>(ctx,sql,params)
   const values = structuredClone(params)
   const workspaceId = ctx.workspaceId
-  return readNativeMemoryFrame(ctx,authority,async (client,ceiling) => {
+  return readNativeMemoryFrame(ctx,authority,promptIndex,async (client,ceiling) => {
     if (promptIndex) await client.query('SAVEPOINT prompt_memory_index')
     const result = await client.query<{value:unknown}>('SELECT value FROM read_native_memory_query_projection($1,$2,$3)',
       [workspaceId,[...fields],true]).catch(async error => {
@@ -844,6 +850,7 @@ async function queryMemoryCollection<T extends pg.QueryResultRow>(ctx: AccessCon
         const allowed = await readMemoryCatalogMask(client,workspaceId)
         if (allowed && fields.some(field => !allowed.has(field))) throw new PromptMemoryProjectionDenied()
       }
+      if (promptIndex) throw contextVerificationUnavailable(error,'prompt_memory_capture') ?? error
       throw error
     })
     if (promptIndex) await client.query('RELEASE SAVEPOINT prompt_memory_index')
@@ -2489,13 +2496,13 @@ export async function getPairedPromptMemoryIndexes(ctx: AccessContext,limit: num
   }
   if (room && !conversationReadersActive()) return scalar()
   try {
-    const paired = await readNativeMemoryFrame(ctx,authority,async (client,ceiling) => {
+    const paired = await readNativeMemoryFrame(ctx,authority,true,async (client,ceiling) => {
       const { rows } = await client.query<{ cohort: 'ranked' | 'workspace'; value: unknown }>(
         `SELECT 'ranked' AS cohort,value,ordinality FROM read_native_memory_query_projection($1,$2,true) WITH ORDINALITY
          UNION ALL
          SELECT 'workspace' AS cohort,value,ordinality FROM read_native_memory_query_projection($1,$3,true) WITH ORDINALITY
          ORDER BY cohort,ordinality`, [workspaceId,[...MEMORY_RANKED_FIELDS],[...MEMORY_INDEX_FIELDS]],
-      )
+      ).catch(memoryReadFailureAt('prompt_memory_capture'))
       const rankedProjection = parseMemoryProjection(rows.filter(row => row.cohort === 'ranked').map(row => row.value),workspaceId)
       const workspaceProjection = parseMemoryProjection(rows.filter(row => row.cohort === 'workspace').map(row => row.value),workspaceId)
       let rankedAllowed = true, workspaceAllowed = true
@@ -2606,8 +2613,9 @@ export async function getNativePromptMemoryContext(ctx:AccessContext,limit:numbe
   const self=selfEntitySelection(viewer)
   // Two sessions can create the same immutable Memory domain. If the other
   // insert first becomes visible mid-snapshot, PostgreSQL aborts our read.
-  // Retry this entire owner once under a new snapshot and the same live lease.
-  const read = async () => {
+  // Share the turn's allowance with history. Only a failed acquisition, never
+  // a failed COMMIT acknowledgement, can start another snapshot.
+  return readTurnContext(execution, async () => {
     execution.lifecycle.abortSignal.throwIfAborted()
     const client=await getAppPool().connect().catch(memoryReadFailureAt('pool_checkout'))
     try {
@@ -2659,17 +2667,15 @@ export async function getNativePromptMemoryContext(ctx:AccessContext,limit:numbe
         const team=await readWorkspacePromptSection(client,viewer,'voice',
           promptSelfSettingsMatch(teamSettings,selfSettings) ? self : undefined)
         return {indexes,...team}
-      }).catch(error => { throw contextVerificationUnavailable(error, verificationPhase) ?? error })
+      }).catch(error => {
+        if (error?.code === '40001') throw new ContextVerificationUnavailableError('serialization_conflict', error, verificationPhase)
+        throw contextVerificationUnavailable(error, verificationPhase) ?? error
+      })
       execution.lifecycle.abortSignal.throwIfAborted()
       await commitTransaction(client)
       return result
     } finally { await rollbackAndRelease(client) }
-  }
-  try { return await read() }
-  catch (error) {
-    if ((error as { code?: string }).code !== '40001') throw error
-    return read()
-  }
+  })
 }
 
 /**

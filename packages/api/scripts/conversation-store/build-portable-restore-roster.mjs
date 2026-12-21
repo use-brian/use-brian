@@ -25,6 +25,7 @@ import {admittedReplyRetentionClassification} from './installation-authenticatio
 import {publicationProjectionClassification} from './installation-authentication-8403.mjs'
 import {recordedProposalClassification} from './installation-authentication-8404.mjs'
 import {homeDepartmentPolicyClassification} from './installation-authentication-8405.mjs'
+import {privateMemoryRecordClassification} from './installation-authentication-8406.mjs'
 import {quotaFallbackRelease} from './installation-authentication-8407.mjs'
 
 import {
@@ -542,9 +543,9 @@ export function renderRosterMarkdown(roster){
 export async function currentHeadClassification(){
  const predecessor=homeClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8')))))
- const home=homeDepartmentPolicyClassification(recordedProposalClassification(publicationProjectionClassification(predecessor)))
+ const memory=privateMemoryRecordClassification(homeDepartmentPolicyClassification(recordedProposalClassification(publicationProjectionClassification(predecessor))))
  // 8407 adds a deferrable profile self-reference without adding tables.
- return {...home,ledgerCount:home.ledgerCount+1}
+ return {...memory,ledgerCount:memory.ledgerCount+1}
 }
 
 async function main(){

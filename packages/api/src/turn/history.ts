@@ -81,7 +81,7 @@ export type TurnHistoryRequest = {
   /** Inclusive highest sequence to read. */
   throughSequence?: number
   /** Native only: the topic classifier's captured read continuation. */
-  classified?: { readHistory(authority: SessionContextAuthority, fromSequence?: number | null): Promise<PreparedAttendedSessionHistory> }
+  classified?: { topicThroughSequence?: number; readHistory(authority: SessionContextAuthority, fromSequence?: number | null): Promise<PreparedAttendedSessionHistory> }
   /** Stored only (channel): the adapter's declared audience projection. */
   projectStored?: (rows: SessionMessage[]) => Promise<SessionMessage[]>
   /** Stored public lane with its original credential and canonical generation. */
@@ -107,7 +107,10 @@ export function captureTurnHistory(sessionId: string, input: TurnHistoryRequest)
   return async () => {
     if (request.native) {
       const authority=request.native
-      const record=await tryReadTurnConversationRecord(authority.execution,request.fromSequence,request.throughSequence)
+      // Match the classifier's prior-topic window. Publishing the pending
+      // annotation must not change the exact selection used by a tool write.
+      const topicThrough = request.classified?.topicThroughSequence
+      const record=await tryReadTurnConversationRecord(authority.execution,request.fromSequence,request.throughSequence,topicThrough)
       if(record){
         request.evidence?.noteSource(record.source)
         const count=record.rows.filter(row=>row.role==='user').length
@@ -121,7 +124,7 @@ export function captureTurnHistory(sessionId: string, input: TurnHistoryRequest)
         },async readCompleteRecord(current:SessionContextAuthority){
           assertBound(current)
           if((request.fromSequence??1)<=1)return record.rows
-          const complete=await tryReadTurnConversationRecord(current.execution,null,request.throughSequence)
+          const complete=await tryReadTurnConversationRecord(current.execution,null,request.throughSequence,topicThrough)
           if(!complete)throw new DerivedScopeError('scope_source_changed')
           return complete.rows
         },async readTurnCount(current:SessionContextAuthority){

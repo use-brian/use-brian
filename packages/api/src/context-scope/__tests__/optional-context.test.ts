@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { createExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { ContextVerificationUnavailableError } from '../delivery-failure.js'
 import { readOptionalContext } from '../optional-context.js'
 
 const source: ScopeSource = {
@@ -63,6 +64,14 @@ describe('[COMP:api/optional-context] source admission before prompt assembly', 
     expect(input.accumulator.evidence).toEqual(before)
     input.assertCurrent.mockRejectedValueOnce(new Error('authority changed'))
     await expect(readOptionalContext(options)).rejects.toThrow('authority changed')
+  })
+
+  it('does not turn an exhausted prompt verification into an optional miss', async () => {
+    const input = setup(), before = input.accumulator.evidence
+    const failure = new ContextVerificationUnavailableError('statement_timeout', null, 'prompt_memory_projection')
+    await expect(readOptionalContext({ ...input, read: async () => { throw failure }, evidence: () => ({}),
+      fallback: '', authorize: vi.fn() })).rejects.toBe(failure)
+    expect(input.accumulator.evidence).toEqual(before)
   })
 
   it('never treats unproven legacy text as unrestricted context', async () => {

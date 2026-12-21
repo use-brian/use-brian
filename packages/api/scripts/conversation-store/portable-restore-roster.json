@@ -2,7 +2,7 @@
   "format": 1,
   "status": "reviewed contract; fail closed on any unknown table, sequence, trigger, policy or reference",
   "inventory": {
-    "ledgerCount": 883,
+    "ledgerCount": 884,
     "ledgerHead": "8407_custom_llm_quota_fallback.sql"
   },
   "rules": {

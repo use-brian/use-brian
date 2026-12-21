@@ -4,8 +4,8 @@ import { ContextScopeAccumulator } from '@use-brian/agent-runtime/security/conte
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { boundScopeSources } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { memoryLearningSchema } from '@use-brian/core/memory/learning.js'
-import { Pool, type PoolClient } from 'pg'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { Client, Pool, type PoolClient } from 'pg'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { withBootstrap } from '../../__tests__/fixtures/bootstrap-role.js'
 import { bindSessionTurnAuthority } from '../../context-scope/authority-lease.js'
 import { resolveExecutionContextSystem } from '../../context-scope/execution-context.js'
@@ -50,7 +50,8 @@ async function privateTurn(departmentV2 = false) {
       abortSignal: new AbortController().signal } })
   const token = await claimTurnLease(session.id, f.assistantId)
   if (!token) throw new Error('Missing test turn lease')
-  const disposeBinding = bindSessionTurnAuthority(execution.security.authority, { sessionId: session.id, assistantId: f.assistantId, token })
+  const disposeBinding = bindSessionTurnAuthority(execution.security.authority, { sessionId: session.id, assistantId: f.assistantId, token },
+    { execution, canRefresh: () => true })
   const params = [f.workspaceId, f.ownerId, f.assistantId, session.id, auth.id, auth.authVersion, f.ownerId, true, true, token]
   function captureCurrent(db: PoolClient, reader: 'original' | 'packed' = 'original') {
     const operation = reader === 'packed' ? 'capture_native_prompt_memory_sections_v2' : 'capture_native_prompt_memory_sections'
@@ -350,6 +351,34 @@ describe.sequential('reviewed native prompt Memory owner', () => {
       await expect(client.query(sql)).rejects.toThrow('prompt_memory_executable_contract_changed')
     } finally { await rollbackAndRelease(client) }
   }, 120_000)
+
+  it.each(['packed','paired'] as const)('does not reacquire %s Memory after losing the COMMIT acknowledgement', async reader => {
+    const f = await privateTurn()
+    const original = Client.prototype.query
+    let committing: Client | undefined, captures = 0
+    const spy = vi.spyOn(Client.prototype,'query').mockImplementation(function (this: Client, ...args: unknown[]) {
+      const [sql] = args
+      const result = Reflect.apply(original,this,args)
+      if (typeof sql !== 'string') return result
+      if (sql.includes(reader === 'packed' ? 'THEN public.capture_native_prompt_memory_sections' : "SELECT 'ranked' AS cohort")) {
+        committing = this
+        captures++
+      }
+      if (this !== committing || sql !== 'COMMIT') return result
+      committing = undefined
+      return result.then(() => {
+        // Commit really succeeded; only the caller's acknowledgement is lost.
+        throw reader === 'packed' ? Object.assign(new Error('serialization failure'), {code:'40001'})
+          : new Error('Connection terminated due to connection timeout')
+      })
+    } as typeof original)
+    try {
+      const read = reader === 'packed' ? f.read() : store.getPairedPromptIndexes!(f.authority.execution.security.access,10,f.authority)
+      await expect(read).rejects.toMatchObject({code:reader === 'packed' ? '40001' : 'context_verification_unavailable'})
+      expect(captures).toBe(1)
+      expect(f.authority.accumulator.evidence.sources).toBeUndefined()
+    } finally { spy.mockRestore(); await f.cleanup() }
+  })
 
   it.each([false,true])('handles a real concurrent immutable domain write, host retry %s', async retry => {
     const f = await privateTurn()
