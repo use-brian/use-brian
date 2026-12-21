@@ -146,7 +146,7 @@ export function createRemoteMcpSession(ports: RemoteMcpSessionPorts): RemoteMcpS
     if (!instanceId || !connectorInstanceStore) return {}
     const creds = await connectorInstanceStore.getAuthCredentialsSystem(instanceId)
     const headers = buildConnectorAuthHeaders(creds)
-    authority.pinAuth(instanceId, headers)
+    authority.pinAuth(instanceId, headers, creds?.type === 'bearer' && !!creds.mcpSigningSecret)
     return headers
   }
 

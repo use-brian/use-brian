@@ -12,16 +12,31 @@ import { zhCN } from '@/lib/i18n/dictionaries/zh-cn';
 import { invalidateSurfaceCache } from '@/lib/surface-cache';
 import { WORKSPACE_IDENTITY_REFRESH_EVENT } from '@/lib/workspace-identity-events';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), confirm: vi.fn(), saved: vi.fn(), viewer: { workspaceId: 'workspace-fixture', me: { id: 'viewer-fixture' }, role: 'owner' }, source: null as null | { id:string; connectorInstanceId:string; status:string; attendedProfile:string } }));
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), confirm: vi.fn(), saved: vi.fn(), changed: vi.fn(), viewer: { workspaceId: 'workspace-fixture', me: { id: 'viewer-fixture' }, role: 'owner' }, source: null as null | { id:string; connectorInstanceId:string; status:string; attendedProfile:string; setupAssistantId?:string } }));
 vi.mock('@/lib/auth-fetch', () => ({ authFetch: mocks.fetch }));
 vi.mock('@/lib/workspace-context', () => ({ useWorkspaceContext: () => mocks.viewer }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ confirmDialog: mocks.confirm }));
 const t = en.attendedSourceSetup;
+const directory = [{ id: 'assistant-fixture', name: 'Default', workspaceId: 'workspace-fixture' }];
+const second = { id: 'assistant-other', name: 'Operations', workspaceId: 'workspace-fixture' };
+vi.mock('@/app/w/[workspaceId]/studio/assistants/use-assistants-data', () => ({
+ useAssistantsData: () => ({ assistants: directory }),
+}));
+async function selectAssistant(name: string) {
+ const trigger = host.querySelector('[role=combobox]')!;
+ await act(async () => { trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })); });
+ const option = [...document.querySelectorAll<HTMLElement>('[role=option]')].find(item => item.textContent === name);
+ expect(option).toBeDefined();
+ await act(async () => {
+   option!.dispatchEvent(Object.assign(new Event('pointerdown', { bubbles: true }), { pointerType: 'touch' }));
+   option!.click();
+ });
+}
 let host: HTMLDivElement, root: Root;
-const overview = () => ({ workspaceId: mocks.viewer.workspaceId, actor: { userId: mocks.viewer.me.id, assistantId: 'assistant-fixture' }, validForMs: 30_000, sources: { state: 'unavailable', items: mocks.source ? [mocks.source] : [] } });
+const overview = () => ({ workspaceId: mocks.viewer.workspaceId, actor: { userId: mocks.viewer.me.id, assistantId: 'assistant-fixture' }, validForMs: 30_000, sources: { state: 'unavailable', items: mocks.source ? [{...mocks.source}] : [] } });
 const response = (body: unknown, status = 200) => ({ ok: status < 300, status, json: async () => body });
 const commands = () => mocks.fetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
-async function render(dict: Dictionary = en, locale: 'en'|'ja'|'zh'|'zh-CN' = 'en', instanceId = 'instance-fixture') { await act(async () => { root.render(<I18nProvider locale={locale} dict={dict}><AttendedSourceSetup instanceId={instanceId} onCredentialsSaved={mocks.saved}/></I18nProvider>); }); }
+async function render(dict: Dictionary = en, locale: 'en'|'ja'|'zh'|'zh-CN' = 'en', instanceId = 'instance-fixture') { await act(async () => { root.render(<I18nProvider locale={locale} dict={dict}><AttendedSourceSetup instanceId={instanceId} onCredentialsSaved={mocks.saved} onSourceChanged={mocks.changed}/></I18nProvider>); }); }
 async function click(label: string) { const button = [...host.querySelectorAll('button')].find(item => item.textContent === label); expect(button).toBeDefined(); await act(async () => button!.click()); }
 async function input(label: string, value: string) { const wrapper = [...host.querySelectorAll('label')].find(item => item.firstChild?.textContent === label)!; const field = wrapper.querySelector('input,textarea')!; await act(async () => { Object.getOwnPropertyDescriptor(field.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value')!.set!.call(field,value); field.dispatchEvent(new Event('input', { bubbles: true })); }); }
 async function reviewed() {
@@ -31,13 +46,18 @@ async function reviewed() {
 }
 beforeEach(() => {
  mocks.viewer = { workspaceId: 'workspace-fixture', me: { id: 'viewer-fixture' }, role: 'owner' };
+ directory.splice(1);
  mocks.source = null;
- mocks.confirm.mockReset().mockResolvedValue(true); mocks.saved.mockReset();
+ mocks.confirm.mockReset().mockResolvedValue(true); mocks.saved.mockReset(); mocks.changed.mockReset();
  mocks.fetch.mockReset().mockImplementation(async (_url,init) => {
-  if (init?.method !== 'POST') return response(overview());
+  if (init?.method !== 'POST') {
+   const data = overview();
+   data.actor.assistantId = new URL(_url, 'https://brain.example').searchParams.get('assistantId') ?? '';
+   return response(data);
+  }
   const body = JSON.parse(init.body);
   if (body.kind === 'connector.identity.prepare') return response({ issuer:'https://brain.example', publicJwks:{keys:[]} });
-  if (body.kind === 'connector.source.review') { mocks.source={id:'profile-fixture',connectorInstanceId:'instance-fixture',status:'pending',attendedProfile:'attended_governed_read_v1'}; return response({ profileId:'profile-fixture', reviewId:'review-fixture', expiresAt:new Date(Date.now()+60_000).toISOString(), connectorInstanceId:'instance-fixture', workspaceId:'workspace-fixture', userId:'viewer-fixture', assistantId:'assistant-fixture', state:'pending' }); }
+  if (body.kind === 'connector.source.review') { mocks.source={id:'profile-fixture',connectorInstanceId:'instance-fixture',status:'pending',attendedProfile:'attended_governed_read_v1'}; return response({ profileId:'profile-fixture', reviewId:'review-fixture', expiresAt:new Date(Date.now()+60_000).toISOString(), connectorInstanceId:'instance-fixture', workspaceId:'workspace-fixture', userId:'viewer-fixture', assistantId:body.assistantId, state:'pending' }); }
   if(body.kind === 'connector.source.revoke') { if(mocks.source)mocks.source.status='revoked'; return response({revoked:true}); }
   return response({state:'qualified'});
  });
@@ -47,19 +67,68 @@ afterEach(async () => { await act(async () => root.unmount()); host.remove(); in
 describe('[COMP:app-web/attended-source-setup] canonical owner setup', () => {
  for (const [locale,dict] of [['en',en],['ja',ja],['zh',zh],['zh-CN',zhCN]] as const) it(`localizes setup and owner-only status in ${locale}`, async () => {
   await render(dict,locale); expect(host.textContent).toContain(dict.attendedSourceSetup.notConfigured); expect(host.querySelector('select')).toBeNull();
-  mocks.viewer.role='admin'; await render(dict,locale); expect(host.textContent).toBe(dict.attendedSourceSetup.ownerOnly); expect(host.querySelector('input')).toBeNull();
+  mocks.viewer.role='admin'; await render(dict,locale); expect(host.textContent).toBe(dict.attendedSourceSetup.ownerOnly); expect(host.querySelector('input[type=password]')).toBeNull();
  });
+ it('requires consent, shows the signing secret once and clears it on identity changes', async () => {
+  await render(); await input(t.bearer,'fictional-secret');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await click(t.pair); expect(commands()).toEqual([]);
+  mocks.fetch.mockResolvedValueOnce(response({ signingSecret: 'A'.repeat(43) }));
+  await click(t.pair);
+  expect(commands()).toEqual([{authType:'bearer', bearerToken:'fictional-secret', generateSigningSecret:true}]);
+  const field = () => host.querySelector<HTMLInputElement>('input[readonly]');
+  expect(field()?.value).toBe('A'.repeat(43));
+  await act(async () => { window.dispatchEvent(new CustomEvent(WORKSPACE_IDENTITY_REFRESH_EVENT)); });
+  expect(field()).toBeNull();
+ })
  it('writes bearer credentials to the exact workspace instance and clears the secret', async () => {
   await render(); await input(t.bearer,'fictional-secret'); await click(t.saveCredentials);
   expect(commands()).toEqual([{authType:'bearer',bearerToken:'fictional-secret'}]);
   expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith('/workspaces/workspace-fixture/connectors/instance-fixture/credentials'))).toBe(true);
-  expect((host.querySelector('input[type=password]') as HTMLInputElement).value).toBe(''); expect(mocks.saved).toHaveBeenCalledOnce(); expect(host.textContent).toContain(t.credentialsSaved);
+  expect((host.querySelector('input[type=password]') as HTMLInputElement).value).toBe(''); expect(mocks.saved).toHaveBeenCalledOnce(); expect(mocks.changed).not.toHaveBeenCalled(); expect(host.textContent).toContain(t.credentialsSaved);
  });
  it('requires exact human confirmation and applies only the saved review with its assistant', async () => {
   await render(); await reviewed(); expect(commands().map(item=>item.kind)).toEqual(['connector.identity.prepare','connector.source.review']);
   await click(t.apply); const confirmation=renderToStaticMarkup(mocks.confirm.mock.calls[0][0].content);
   expect(confirmation).toContain('fictional-tenant'); expect(confirmation).toContain('record-1'); expect(confirmation).toContain('review-fixture');
   expect(commands().at(-1)).toEqual({kind:'connector.source.apply',assistantId:'assistant-fixture',reviewId:'review-fixture'});
+ });
+ it('at phone width requires a choice and binds preparation, review and apply to a non-primary assistant', async () => {
+  host.style.width = '390px';
+  directory.push(second);
+  await render();
+  expect(host.querySelector('input[type=password]')).toBeNull();
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  await selectAssistant('Operations');
+  expect(host.textContent).toContain(second.id);
+  await reviewed();
+  expect(host.querySelector('[role=combobox]')?.hasAttribute('disabled')).toBe(true);
+  await click(t.apply);
+  expect(mocks.changed).toHaveBeenCalledTimes(2);
+  expect(mocks.saved).not.toHaveBeenCalled();
+  expect(commands().map(item=>item.assistantId)).toEqual([second.id,second.id,second.id]);
+  expect(mocks.confirm.mock.calls[0][0].description).toContain(second.name);
+ });
+ it('clears credentials and identity when switching and refuses a mismatched overview',async()=>{
+  directory.push(second);
+  await render(); await selectAssistant('Default');
+  await input(t.bearer,'fixture-secret'); await click(t.prepare);
+  expect(host.textContent).toContain('brain.example');
+  mocks.fetch.mockResolvedValue(response(overview()));
+  await selectAssistant('Operations');
+  expect(host.textContent).not.toContain('brain.example');
+  expect(host.querySelector('input[type=password]')).toBeNull();
+  expect(host.textContent).toContain(t.unavailable);
+ });
+ it('identifies the existing setup separately from a new choice and revokes only that profile', async () => {
+  directory.push(second);
+  mocks.source = { id: 'pending-other', connectorInstanceId: 'instance-fixture', status: 'pending', attendedProfile: 'attended_governed_read_v1', setupAssistantId: 'assistant-fixture' };
+  await render(); await selectAssistant('Operations');
+  expect(host.textContent).toContain(t.setupAssistant + ' Default');
+  await click(t.revoke);
+  expect(mocks.changed).toHaveBeenCalledOnce();
+  expect(mocks.confirm.mock.calls[0][0].description).toContain('Default');
+  expect(commands()).toEqual([{kind:'connector.source.revoke',profileId:'pending-other'}]);
  });
  it('does not apply a declined review', async () => { mocks.confirm.mockResolvedValue(false); await render(); await reviewed(); await click(t.apply); expect(commands()).toHaveLength(2); });
  it('clears secrets and reviews on authority changes and ignores late preparation', async () => {

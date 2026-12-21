@@ -25,7 +25,7 @@ function perplexityResponse(content: string, urls: string[] = []) {
 
 const PPLX: EnginesEnv = { ENGINES_PERPLEXITY_API_KEY: 'pplx-k' }
 
-afterEach(() => vi.useRealTimers())
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
 
 describe('[COMP:core/ask-engines] engine ask framework', () => {
   describe('availability', () => {
@@ -186,7 +186,8 @@ describe('[COMP:core/ask-engines] engine ask framework', () => {
   })
 
   describe('[COMP:core/answer-engine-pacing] provider concurrency policy', () => {
-    it('serializes Perplexity across independent panels while preserving each panel order', async () => {
+    it.each([[undefined, 1], ['2', 2]] as const)('shares Perplexity concurrency %s across panels and preserves order', async (raw, expected) => {
+      vi.stubEnv('ENGINES_PERPLEXITY_CONCURRENCY', raw)
       let active = 0
       let maxActive = 0
       const fetchMock = vi.fn().mockImplementation(async (_url, init) => {
@@ -205,13 +206,14 @@ describe('[COMP:core/ask-engines] engine ask framework', () => {
         second.run({ questions: ['b1', 'b2'] }),
       ])
 
-      expect(maxActive).toBe(1)
+      expect(maxActive).toBe(expected)
       expect(fetchMock).toHaveBeenCalledTimes(4)
       expect(runA.payload.results.map((result) => result.question)).toEqual(['a1', 'a2'])
       expect(runB.payload.results.map((result) => result.question)).toEqual(['b1', 'b2'])
     })
 
-    it('keeps the default provider concurrency at four', async () => {
+    it.each([[undefined, 4], ['2', 2]] as const)('uses provider concurrency %s', async (raw, expected) => {
+      vi.stubEnv('ENGINES_CONCURRENCY', raw)
       let active = 0
       let maxActive = 0
       const fetchMock = vi.fn().mockImplementation(async () => {
@@ -228,7 +230,7 @@ describe('[COMP:core/ask-engines] engine ask framework', () => {
 
       const run = await asker.run({ questions: Array.from({ length: 8 }, (_, index) => `q${index}`) })
 
-      expect(maxActive).toBe(4)
+      expect(maxActive).toBe(expected)
       expect(run.payload.results.map((result) => result.question)).toEqual(
         Array.from({ length: 8 }, (_, index) => `q${index}`),
       )

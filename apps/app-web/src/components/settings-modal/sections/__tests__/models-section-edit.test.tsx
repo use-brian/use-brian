@@ -46,6 +46,7 @@ vi.mock("@/lib/api/custom-llm-endpoints", () => ({
   deleteCustomLlmProfile: vi.fn(),
   getCustomLlmConfiguration,
   setCustomLlmTierDefault: vi.fn(),
+  setCustomLlmQuotaFallback: vi.fn(),
   updateCustomLlmProfile,
 }));
 vi.mock("../custom-llm-endpoints-block", () => ({
@@ -59,6 +60,8 @@ import { I18nProvider } from "@/lib/i18n/client";
 import type { Dictionary } from "@/lib/i18n/dictionaries";
 import { en } from "@/lib/i18n/dictionaries/en";
 import { clearWorkspaceModelRoute, setWorkspaceModelRoute, type MenuModel } from "@/lib/api/models";
+import { confirmDialog } from "@/components/ui/confirm-dialog";
+import { setCustomLlmQuotaFallback } from "@/lib/api/custom-llm-endpoints";
 import { resetSurfaceCache } from "@/lib/surface-cache";
 import { ModelsSection } from "../models-section";
 
@@ -146,6 +149,38 @@ describe("[COMP:app-web/models-settings] workspace tier routing", () => {
     await act(async () => trigger!.click());
     return Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'));
   }
+
+  it("requires consent before saving a paid backup and lets admins turn it off", async () => {
+    const paid = { ...endpoint, id: "endpoint-2", name: "PAYG", profiles: [
+      { ...profile, id: "paid", endpointId: "endpoint-2" },
+      { ...profile, id: "other", endpointId: "endpoint-2", modelId: "different" },
+    ] };
+    getCustomLlmConfiguration.mockResolvedValueOnce({ endpoints: [endpoint, paid], tierDefaults: [] })
+      .mockResolvedValue({ endpoints: [{ ...endpoint, profiles: [{ ...profile, quotaFallbackProfileId: "paid" }] }, paid], tierDefaults: [] });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const open = () => openTier(container, `${t.quotaFallback}: hinson-pro / terra-high`);
+    try {
+      await act(async () => root.render(<I18nProvider locale="en" dict={en}><ModelsSection /></I18nProvider>));
+      await act(async () => click(container, button => button.textContent === t.viewProviders));
+      const choices = await open();
+      expect(choices.map(option => option.textContent)).toEqual([t.quotaOff, "PAYG / terra-high"]);
+      await act(async () => choices[1].click());
+      expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ description: t.quotaConsent }));
+      expect(setCustomLlmQuotaFallback).not.toHaveBeenCalled();
+      vi.mocked(confirmDialog).mockResolvedValueOnce(true);
+      const retry = await open();
+      await act(async () => retry[1].click());
+      expect(setCustomLlmQuotaFallback).toHaveBeenCalledWith("ws-1", endpoint.id, profile.id, "paid");
+      const saved = await open();
+      await act(async () => saved[0].click());
+      expect(setCustomLlmQuotaFallback).toHaveBeenLastCalledWith("ws-1", endpoint.id, profile.id, null);
+      expect(confirmDialog).toHaveBeenCalledTimes(2);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+    }
+  });
 
   it("saves a cross-tier managed route, renders its exact saved alias, and restores Auto", async () => {
     const menu = {

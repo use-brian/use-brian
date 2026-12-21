@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { concurrencyLimit } from '../../concurrency.js'
 import { buildPublicCurrentTurnRead } from './public-current-turn-read.js'
 import { createSearchStack } from './search-stack.js'
 import { braveProvider, createBraveProvider } from './search-brave.js'
@@ -19,7 +20,6 @@ import {
   type SearchProviderName,
 } from './search-filters.js'
 
-const PANEL_CONCURRENCY = 4
 const SEARCH_REQUEST_TIMEOUT_MS = 15_000
 const MAX_SEARCH_ATTEMPTS = 3
 const MAX_RETRY_DELAY_MS = 5_000
@@ -291,7 +291,7 @@ export function createWebSearchTool(pool?: ExternalCredentialPool) {
   inputSchema: webSearchInputSchema,
   isConcurrencySafe: true,
   isReadOnly: true,
-  // Exact-provider panels can require seven bounded-concurrency waves. Each
+  // Exact-provider panels can require multiple bounded-concurrency waves. Each
   // provider request gets its own deadline below so one slow request cannot
   // abort queued work that has not started yet.
   timeoutMs: NO_TOOL_TIMEOUT,
@@ -346,7 +346,7 @@ export function createWebSearchTool(pool?: ExternalCredentialPool) {
       const measurement = input.resultMode === 'measurement'
       const trackedDomains = [...new Set((input.trackDomains ?? []).map(normalizeDomain).filter((domain): domain is string => Boolean(domain)))]
       const strictStack = createSearchStack([selected])
-      const searches = await mapPool(queries, selected.panelConcurrency ?? PANEL_CONCURRENCY, async (query) => {
+      const searches = await mapPool(queries, selected.panelConcurrency ?? concurrencyLimit('WEB_SEARCH_CONCURRENCY'), async (query) => {
         let final: {
           value: Awaited<ReturnType<typeof strictStack>>
           timedOut: boolean

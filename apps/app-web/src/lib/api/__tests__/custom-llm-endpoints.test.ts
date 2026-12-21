@@ -12,6 +12,7 @@ import {
   deleteCustomLlmEndpoint,
   listCustomLlmEndpoints,
   setCustomLlmTierDefault,
+  setCustomLlmQuotaFallback,
   updateCustomLlmProfile,
 } from "../custom-llm-endpoints";
 
@@ -21,6 +22,13 @@ const ok = (body: unknown = {}) => new Response(JSON.stringify(body), { status: 
 beforeEach(() => mockFetch.mockReset());
 
 describe("[COMP:app-web/custom-llm-endpoints] custom endpoint SDK", () => {
+  it.each(["paid", null])("sets a profile quota backup to %s", async (quotaFallbackProfileId) => {
+    mockFetch.mockResolvedValueOnce(ok({ profile: { quotaFallbackProfileId } }));
+    await expect(setCustomLlmQuotaFallback("ws", "plan", "main", quotaFallbackProfileId)).resolves.toEqual({ quotaFallbackProfileId });
+    expect(mockFetch).toHaveBeenCalledWith(expect.stringContaining("/ws/custom-llm-endpoints/plan/profiles/main/quota-fallback"),
+      expect.objectContaining({ method: "PATCH", body: JSON.stringify({ quotaFallbackProfileId }) }));
+  });
+
   it("lists and creates endpoint profiles", async () => {
     mockFetch
       .mockResolvedValueOnce(ok({ endpoints: [{ id: "endpoint-1" }], tierDefaults: [] }))

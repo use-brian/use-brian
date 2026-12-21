@@ -95,7 +95,7 @@ export type ImapMailboxCredentials = {
 
 export type ConnectorCredentials =
   | { type: 'oauth'; client_id: string; client_secret: string }
-  | { type: 'bearer'; token: string }
+  | { type: 'bearer'; token: string; mcpSigningSecret?: string }
   | { type: 'custom_header'; header: string; value: string }
   | { type: 'cloudflare_service_token'; clientId: string; clientSecret: string }
   | ({ type: 'imap' } & ImapMailboxCredentials)
@@ -121,7 +121,10 @@ export function normalizeStoredCredentials(raw: unknown): ConnectorCredentials |
   const t = obj.type as string | undefined
   switch (t) {
     case 'bearer':
-      return typeof obj.token === 'string' ? { type: 'bearer', token: obj.token } : null
+      if (typeof obj.token !== 'string') return null
+      if (obj.mcpSigningSecret === undefined) return { type: 'bearer', token: obj.token }
+      if (typeof obj.mcpSigningSecret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(obj.mcpSigningSecret)) return null
+      return { type: 'bearer', token: obj.token, mcpSigningSecret: obj.mcpSigningSecret }
     case 'custom_header':
       return typeof obj.header === 'string' && typeof obj.value === 'string'
         ? { type: 'custom_header', header: obj.header, value: obj.value }

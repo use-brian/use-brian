@@ -72,7 +72,7 @@ import { createAccumulator } from './accumulator.js'
 import { extractStatus } from './wrap-fallback.js'
 import { assertInputAuthority, isInputAuthorityError } from './input-authority.js'
 
-export type EndpointFallbackReason = 'http_status' | 'network' | 'stream_error' | 'empty_stream'
+export type EndpointFallbackReason = 'quota' | 'http_status' | 'network' | 'stream_error' | 'empty_stream'
 
 export type EndpointFallbackEvent = {
   reason: EndpointFallbackReason
@@ -83,6 +83,8 @@ export type EndpointFallbackEvent = {
 }
 
 export type WrapEndpointFallbackOptions = {
+  /** Separate opt-in, never a default/platform destination. One hop only. */
+  quotaFallback?: LLMProvider
   /**
    * Fired once per provider call that actually fell back and SUCCEEDED.
    * A fallback that also fails rethrows the primary error and reports
@@ -106,15 +108,23 @@ function errorDetail(err: unknown): string {
 /**
  * Classify a throw from the primary endpoint.
  *
- * Everything that is not an explicit non-5xx status is eligible. A 4xx is
+ * Only explicit allocation errors qualify for the quota route. Otherwise a 4xx is
  * the endpoint answering correctly that the REQUEST is wrong (bad key, bad
  * model id, oversized payload); replaying it elsewhere hides a
  * configuration error the admin needs to see, and would keep hiding it.
  */
-function classify(err: unknown): EndpointFallbackEvent | null {
+function classify(err: unknown, allowQuota: boolean): EndpointFallbackEvent | null {
   if (isInputAuthorityError(err)) return null
   const detail = errorDetail(err)
   const status = extractStatus(err)
+  // DashScope Coding Plan distinguishes hour/week/month allocation from
+  // transient 'usage' and 'concurrency' errors. A 429 alone is not consent
+  // to spend money. Custom endpoints keep the upstream body in cause only.
+  if (allowQuota && err instanceof Error && typeof err.cause === 'string' &&
+      (status === 429 || status === 403 || (status === null && detail.includes('returned an error mid-stream'))) &&
+      /\b(?:hour|week|month) allocated quota exceeded\b/i.test(err.cause)) {
+    return { reason: 'quota', status, detail: 'subscription allocation exhausted' }
+  }
   if (status !== null) {
     if (status >= 500 && status < 600) return { reason: 'http_status', status, detail }
     return null
@@ -175,18 +185,20 @@ async function* replay(buffered: StreamChunk[], rest?: AsyncIterator<StreamChunk
  */
 export function wrapEndpointFallback(
   primary: LLMProvider,
-  fallback: LLMProvider,
+  fallback: LLMProvider | undefined,
   opts?: WrapEndpointFallbackOptions,
 ): LLMProvider {
+  const quotaFallback = opts?.quotaFallback
   /**
    * `onServed` fires once the attempt finished cleanly, naming the side whose
    * chunks were yielded. The session lane uses it to keep its transcript.
    */
   async function* attempt(
     runPrimaryStream: () => AsyncIterable<StreamChunk>,
-    runFallbackStream: () => AsyncIterable<StreamChunk>,
-    onServed?: (side: 'primary' | 'fallback', chunks: StreamChunk[]) => void,
+    runFallbackStream: (provider: LLMProvider) => AsyncIterable<StreamChunk>,
+    onServed?: (side: 'primary' | 'fallback' | 'quota', chunks: StreamChunk[]) => void,
     checkInput?: () => Promise<void>,
+    signal?: AbortSignal,
   ): AsyncGenerator<StreamChunk> {
     await assertInputAuthority(checkInput)
     const result = await runPrimary(runPrimaryStream())
@@ -201,10 +213,11 @@ export function wrapEndpointFallback(
     }
 
     const decision: EndpointFallbackEvent | null = result.kind === 'failed'
-      ? classify(result.error)
+      ? classify(result.error, !!quotaFallback)
       : { reason: 'empty_stream', status: null, detail: 'endpoint stream produced no text, thinking, or tool call' }
 
-    if (!decision) {
+    const target = decision?.reason === 'quota' ? quotaFallback : fallback
+    if (!decision || !target) {
       // Not an endpoint failure we may paper over (4xx, or a deliberate
       // abort). Surface it unchanged.
       if (result.kind === 'failed') throw result.error
@@ -219,7 +232,8 @@ export function wrapEndpointFallback(
     // the turn, flipping its billing to platform and telling the user a
     // built-in model had answered.
     await assertInputAuthority(checkInput)
-    const fallbackResult = await runPrimary(runFallbackStream())
+    signal?.throwIfAborted()
+    const fallbackResult = await runPrimary(runFallbackStream(target))
     if (fallbackResult.kind === 'failed' && isInputAuthorityError(fallbackResult.error)) throw fallbackResult.error
     if (fallbackResult.kind === 'committed') {
       opts?.onFallback?.(decision)
@@ -228,7 +242,7 @@ export function wrapEndpointFallback(
         served.push(chunk)
         yield chunk
       }
-      onServed?.('fallback', served)
+      onServed?.(decision.reason === 'quota' ? 'quota' : 'fallback', served)
       return
     }
 
@@ -252,21 +266,23 @@ export function wrapEndpointFallback(
     toolSchemaMode: model => primary.toolSchemaMode?.(model) ?? 'eager',
     // Any possible serving provider must support the advertised effort.
     supportedThinkingLevels: (model, route) => {
-      const other = fallback.supportedThinkingLevels?.(model, route) ?? []
-      return (primary.supportedThinkingLevels?.(model, route) ?? []).filter(level => other.includes(level))
+      const levels = primary.supportedThinkingLevels?.(model, route) ?? []
+      return levels.filter(level => [fallback, quotaFallback].every(provider =>
+        !provider || provider.supportedThinkingLevels?.(model, route)?.includes(level)))
     },
 
     stream(request: ProviderRequest): AsyncIterable<StreamChunk> {
       return attempt(
         () => primary.stream(request),
-        () => fallback.stream(request),
+        target => target.stream(request),
         undefined,
         request.assertInputAuthority,
+        request.signal,
       )
     },
 
     createSession(sessionOpts: SessionOptions): ProviderSession {
-      const primarySession = primary.createSession(sessionOpts)
+      let primarySession: ProviderSession | null = primary.createSession(sessionOpts)
       // A provider session is incremental: after its first send it receives
       // only the new messages (usually tool results) and holds the rest of
       // the conversation privately. A fallback session created on a LATER
@@ -277,7 +293,7 @@ export function wrapEndpointFallback(
       // fallback session with all of it.
       const transcript: Message[] = []
       let fallbackSession: ProviderSession | null = null
-      // Once the fallback has served a send, it keeps the session. The
+      // Only the platform outage fallback keeps the session. The
       // endpoint's own history never saw the fallback's reply, so the next
       // delta (results for the FALLBACK's tool calls) would be a tool result
       // with no matching call there.
@@ -306,19 +322,27 @@ export function wrapEndpointFallback(
             })()
           }
           return attempt(
-            () => primarySession.send(messages, sendOpts),
             () => {
+              if (primarySession) return primarySession.send(messages, sendOpts)
+              // After a paid send, try the subscription again with the full
+              // transcript, including any tool calls made on the paid route.
+              primarySession = primary.createSession(sessionOpts)
+              return primarySession.send([...transcript, ...messages], sendOpts)
+            },
+            target => {
               // Always a fresh session here: a previous fallback that failed
               // may have left partial state, and only a session that has
               // SERVED (sticky, above) is known to hold the transcript.
-              fallbackSession = fallback.createSession(sessionOpts)
+              fallbackSession = target.createSession(sessionOpts)
               return fallbackSession.send([...transcript, ...messages], sendOpts)
             },
             (side, chunks) => {
               record(messages, chunks)
               if (side === 'fallback') stickToFallback = true
+              if (side === 'quota') primarySession = null
             },
             sendOpts?.assertInputAuthority ?? sessionOpts.assertInputAuthority,
+            sendOpts?.signal ?? sessionOpts.signal,
           )
         },
       }

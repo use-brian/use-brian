@@ -1,8 +1,7 @@
 import { z } from 'zod'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
 import type { WorkerManager } from './worker.js'
-
-const ORDINARY_WORKER_CONCURRENCY_CAP = 4
+import { concurrencyLimit } from '../concurrency.js'
 
 function atCapacity(active: number, cap: number): { data: string; isError: true } {
   return {
@@ -34,9 +33,10 @@ export function createWorkerTools(manager: WorkerManager): {
   sendWorkerMessage: Tool
   stopWorker: Tool
 } {
+  const ordinaryCap = concurrencyLimit('ORDINARY_WORKER_CONCURRENCY')
   const spawnWorker = buildTool({
     name: 'spawnWorker',
-    description: 'Spawn an isolated read-only worker that runs concurrently with this turn. Use whenever 2 or more self-contained subtasks can make meaningful progress independently and worker startup is likely to reduce user wait time; this is not limited to web research. Prefer one connector batch operation or sibling concurrency-safe tool calls when they can do the same work with less overhead. Do not spawn for trivial work, serial dependencies, duplicate lookups, operations contending on one serialized resource, or final synthesis. Spawn independent workers together in the same turn. Write self-contained prompts because workers cannot see this conversation. Ordinary turns allow up to 4 active workers per parent session; research mode has its own configured pool cap.',
+    description: `Spawn an isolated read-only worker that runs concurrently with this turn. Use whenever 2 or more self-contained subtasks can make meaningful progress independently and worker startup is likely to reduce user wait time; this is not limited to web research. Prefer one connector batch operation or sibling concurrency-safe tool calls when they can do the same work with less overhead. Do not spawn for trivial work, serial dependencies, duplicate lookups, operations contending on one serialized resource, or final synthesis. Spawn independent workers together in the same turn. Write self-contained prompts because workers cannot see this conversation. Ordinary turns allow up to ${ordinaryCap} active workers per parent session; research mode has its own configured pool cap.`,
     inputSchema: z.object({
       // `description` is a cosmetic UI label (the `worker_start` payload).
       // It is TRUNCATED to 80 chars, not rejected — the model routinely
@@ -53,15 +53,14 @@ export function createWorkerTools(manager: WorkerManager): {
     isReadOnly: false,
 
     async execute(input, context) {
-      // Research mode sets a separate manager-level pool cap. Ordinary turns
+      // Research mode sets a separate session cap on the shared manager. Ordinary turns
       // use a per-session ceiling so one user's fan-out neither consumes an
       // unbounded number of workers nor blocks unrelated sessions sharing the
       // singleton manager.
-      if (manager.maxConcurrent === null) {
-        const activeForSession = manager.pendingCountFor(context.sessionId)
-        if (activeForSession >= ORDINARY_WORKER_CONCURRENCY_CAP) {
-          return atCapacity(activeForSession, ORDINARY_WORKER_CONCURRENCY_CAP)
-        }
+      const { cap } = manager.capacityForSession(context.sessionId)
+      if (cap === null) {
+        const pending = manager.pendingCountFor(context.sessionId)
+        if (pending >= ordinaryCap) return atCapacity(pending, ordinaryCap)
       }
 
       const result = manager.spawn(input.prompt, context, context.requestTools, input.description)

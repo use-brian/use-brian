@@ -5,7 +5,7 @@ import type { PlanStepStatus, PlanStore } from './plan-types.js'
 
 /**
  * Auto-seed (Phase 3): turn an existing decomposition signal — the worker
- * splitter's ≤3 parallel sub-task prompts — into a plan, so the completeness
+ * splitter's parallel sub-task prompts — into a plan, so the completeness
  * gate has something to enforce even when a (weaker) model forgets to call
  * `setPlan`. Reuses the splitter signal only; no new per-turn LLM call
  * (locked decision C). Writes `source='auto-seed'`.

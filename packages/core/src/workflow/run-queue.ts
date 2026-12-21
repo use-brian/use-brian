@@ -26,6 +26,8 @@
  * [COMP:workflow/run-queue]
  */
 
+import { concurrencyLimit } from '../concurrency.js'
+
 /** A claimed pending run, ready to advance. */
 export type ClaimedRun = {
   runId: string
@@ -130,7 +132,7 @@ export const RUN_QUEUE_DEFAULTS = {
   intervalMs: 15_000,
   /** Each run is a multi-step LLM pipeline; the bound protects the DB pool
    *  and provider rate limits, not CPU. */
-  maxConcurrent: 5,
+  get maxConcurrent() { return concurrencyLimit('WORKFLOW_RUN_CONCURRENCY') },
   /** Covers the claim→advance gap only (advance flips the run to `running`
    *  within its first store write). */
   leaseSeconds: 120,
@@ -147,7 +149,7 @@ export const RUN_QUEUE_DEFAULTS = {
    */
   abandonedSeconds: 3_600,
   maxClaimAttempts: 3,
-  workspaceCap: 3,
+  get workspaceCap() { return concurrencyLimit('WORKFLOW_WORKSPACE_CONCURRENCY') },
 } as const
 
 export function createRunQueueWorker(deps: RunQueueWorkerDeps): RunQueueWorker {

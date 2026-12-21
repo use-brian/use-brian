@@ -1399,6 +1399,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         : connectors.find((c) => parsedGovernanceId
           ? c.id === parsedGovernanceId.instanceId && c.connectorId === providerId
           : c.connectorId === providerId)
+      let workspaceTarget: { workspaceId: string; instanceId: string } | undefined
       let mcpUrl: string | null = personal?.url ?? null
       let mcpName: string = personal?.name ?? connectorId
       // Outbound auth headers (bearer / custom header) for an auth-required
@@ -1450,11 +1451,9 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
               res.status(404).json({ error: 'Connector instance not found' })
               return
             }
+            workspaceTarget = { workspaceId: assistantTeamId, instanceId: workspaceCustom.id }
             mcpUrl = workspaceCustom.url
             mcpName = workspaceCustom.label
-            authHeaders = buildConnectorAuthHeaders(
-              await options.connectorInstanceStore.getAuthCredentialsSystem(workspaceCustom.id),
-            )
             if (teamOwned && options.workspaceToolPolicyStore) {
               policyStore = workspacePolicyAsSettingsStore(options.workspaceToolPolicyStore, assistantTeamId)
               policyServerName = providerId
@@ -1468,13 +1467,41 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       if (!mcpUrl) { res.json({ tools: [], serverName: providerId }); return }
 
       const { discoverMcpServer } = await import('../mcp/client.js')
-      const server = await discoverMcpServer(mcpUrl, mcpName, authHeaders)
+      let unsigned
+      if (workspaceTarget) {
+        res.set('Cache-Control', 'private, no-store')
+        const { unsignedStudioDiscovery } = await import('../application-platform/studio-source-discovery.js')
+        const { workspaceId, instanceId } = workspaceTarget
+        unsigned = await unsignedStudioDiscovery(workspaceId, instanceId,
+          () => options.connectorInstanceStore!.getAuthCredentialsSystem(instanceId))
+      }
+      if (workspaceTarget && !unsigned) {
+        const { discoverSignedTools } = await import('../application-platform/studio-source-discovery.js')
+        try {
+          const { server, assertCurrent } = await discoverSignedTools(req, {
+            ...workspaceTarget, assistantId, name: mcpName,
+          })
+          const tools = await toolPickerPolicies(policyStore, {
+            assistantId, userId: policyUserId, serverName: policyServerName ?? server.name,
+          }, classifyPickerTools(server.tools))
+          const readOnly = policyUserId !== member.userId
+          await assertCurrent()
+          res.json({ tools: visibleToolPolicies(tools, readOnly), readOnly, serverName: server.name })
+        } catch {
+          res.status(403).json({ error: 'Signed discovery unavailable', signedDiscovery: true })
+        }
+        return
+      }
+      const server = unsigned
+        ? await discoverMcpServer(mcpUrl, mcpName, unsigned.headers, unsigned.dispatch)
+        : await discoverMcpServer(mcpUrl, mcpName, authHeaders)
       policyServerName ??= server.name
 
       const tools = await toolPickerPolicies(policyStore, {
         assistantId, userId: policyUserId, serverName: policyServerName,
       }, classifyPickerTools(server.tools))
       const readOnly = policyUserId !== member.userId
+      if (unsigned) await unsigned.assertCurrent()
       res.json({ tools: visibleToolPolicies(tools, readOnly), readOnly, serverName: server.name })
     } catch (err) {
       console.error('[assistants] tool discovery failed:', err)

@@ -2,6 +2,15 @@ import { createPublicKey, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { PassThrough, Writable } from 'node:stream'
 import pg from 'pg'
+import express from 'express'
+import request from 'supertest'
+import { createTokens } from '../../auth/jwt.js'
+import { requireAuth } from '../../auth/middleware.js'
+import { authSessionStore } from '../../db/auth-session-store.js'
+import { createDbCapabilityStore } from '../../db/capability-store.js'
+import { createWorkspaceToolPolicyStore } from '../../db/workspace-tool-policy-store.js'
+import { applicationPlatformRoutes } from '../../routes/application-platform.js'
+import { assistantRoutes } from '../../routes/assistants.js'
 import { afterAll, describe, expect, it } from 'vitest'
 import { createConnectorActorVerifier, SOURCE_PROTOCOL_VERSION,
   type SourceAuthorizationRequest } from '@use-brian/brian-app/connector'
@@ -138,7 +147,7 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
       expect(await independentSourceReplayConsumer(sourcePool)(replay)).toBe(true)
       expect(await independentSourceReplayConsumer(sourcePool)(replay)).toBe(false)
       await expect(sourcePool.query('SELECT id FROM public.users')).rejects.toMatchObject({ code: '42501' })
-      for (const id of [owner,first,second,foreign,unmapped]) await pool.query("INSERT INTO users(id,auth_provider,auth_provider_id) VALUES($1::uuid,'email',$1::text)", [id])
+      for (const id of [owner,first,second,foreign,unmapped]) await pool.query("INSERT INTO users(id,auth_provider,auth_provider_id,email) VALUES($1::uuid,'email',$1::text,$1::text || '@example.test')", [id])
       await pool.query("INSERT INTO workspaces(id,name,owner_user_id,department_read_v2) VALUES($1,'Source boundary fixture',$2,true)", [workspace,owner])
       await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'owner','confidential')", [workspace,owner])
       for (const id of [first,second,foreign,unmapped]) await pool.query("INSERT INTO workspace_members(workspace_id,user_id,role,clearance) VALUES($1,$2,'member','confidential')", [workspace,id])
@@ -154,9 +163,14 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
       for (const [id,fields] of [[owner,['description']],[first,['description','cost']],[second,['description']],[foreign,['description','cost']]] as const) await sourcePool.query("INSERT INTO grants(kind,account_id,record_id,fields,actions) VALUES('human',$1,'order-1',$2,$3)", [id,fields,actions])
       const issuer = `https://${randomUUID()}.installation.example`, audience = 'https://independent-source.example', transportToken = randomBytes(32).toString('base64url')
       const encryptionKey = randomBytes(32), keys = createConnectorActorKeyStore(encryptionKey), instances = createConnectorInstanceStore(encryptionKey)
+      const mcpSigningSecret = randomBytes(32).toString('base64url')
       // Source independently pins deployment keys/instance before starting; no token-selected discovery URL.
       const instance = await instances.createWorkspaceInstance({ workspaceId: workspace, createdBy: owner, provider: randomUUID(), label: 'Independent source fixture', custom: true,
-        connected: true, compartments: [`team:${department}`], projectIds: [], credentials: { type: 'bearer', token: transportToken } })
+        connected: true, compartments: [`team:${department}`], projectIds: [], credentials: { type: 'bearer', token: transportToken, mcpSigningSecret } })
+      expect(await instances.update(first, instance.id, { credentials: { type: 'bearer', token: transportToken,
+        mcpSigningSecret: randomBytes(32).toString('base64url') } })).toBeNull()
+      expect(await instances.update(owner, instance.id, { credentials: { type: 'bearer', token: transportToken } })).not.toBeNull()
+      expect(await instances.getAuthCredentialsSystem(instance.id)).toMatchObject({ mcpSigningSecret })
       const verify = createConnectorActorVerifier({ issuer, audience, workspaceId: workspace, connectorInstanceId: instance.id,
         consumeReplay: independentSourceReplayConsumer(sourcePool), trustedKey: async kid => { const jwk = (await keys.publicJwks(issuer)).keys.find(key => key.kid === kid)
           return jwk ? { key: createPublicKey({ key: jwk, format: 'jwk' }) } : null } })
@@ -167,7 +181,8 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
         const actor = await verify(assertion, request)
         verifiedAuthentication = actor.actor.kind === 'human' ? actor.actor.authenticationKind : undefined
         if (actor.actor.kind === 'human' && request.target === '/api/mcp' && request.body.byteLength) {
-          const { method } = JSON.parse(Buffer.from(request.body).toString())
+          const { method, params } = JSON.parse(Buffer.from(request.body).toString())
+          expect(params.email).toBe(actor.actor.userId + '@example.test')
           if (method === 'tools/list') catalogActors.push(actor.actor.userId)
           if (method === 'tools/call') invokedActors.push(actor.actor.userId)
         }
@@ -177,15 +192,45 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
       await instances.update(owner, instance.id, { url: `${source.url}/mcp` })
       const sourceRuntimeFactory = createConnectorSourceRuntimeFactory({ issuer, keys, instances })
       configureConnectorSourceRuntimeFactory(sourceRuntimeFactory, { instances })
-      const management = new ApplicationManagementService(new ApplicationPlatformService([]))
-      const manage = (command: unknown) => management.executeCommand(owner,workspace,command,{audience:'human',assistantId:assistant})
+      // Exercise the actual Studio HTTP contract. Only the standard assistant
+      // is approved by the independent source, never the workspace primary.
+      const primary = randomUUID()
+      await pool.query("INSERT INTO assistants(id,name,workspace_id,owner_user_id,kind) VALUES($1,'Fixture primary',$2,$3,'primary')", [primary,workspace,owner])
+      const service = new ApplicationPlatformService([])
+      const management = new ApplicationManagementService(service)
+      const studio = express(), secret = randomBytes(32).toString('hex')
+      studio.use('/api/applications', applicationPlatformRoutes({ service, management: { service: management, requireAuth: requireAuth(secret), origins: [] } }))
+      studio.use('/api/assistants', requireAuth(secret), assistantRoutes({
+        connectorStore: createDbConnectorStore(encryptionKey), connectorInstanceStore: instances,
+        connectorGrantStore: createConnectorGrantStore(), mcpSettingsStore: createDbMcpSettingsStore(),
+        workspaceToolPolicyStore: createWorkspaceToolPolicyStore(), capabilityStore: createDbCapabilityStore(),
+      }))
+      async function session(userId: string) {
+        const device = await authSessionStore.create(userId, { deviceLabel: 'Studio fixture', userAgent: 'Fixture', ipAddress: '127.0.0.1' })
+        if (!device) throw new Error('Missing fixture session')
+        return { id: device.id, header: `Bearer ${createTokens(userId, secret, device).accessToken}` }
+      }
+      const operator = await session(owner), member = await session(first)
+      const base = `/api/applications/workspaces/${workspace}/management`
+      const command = (body: object, actor = operator, target = assistant) =>
+        request(studio).post(base + '/commands').set('Authorization',actor.header).send({ ...body, assistantId:target })
+      const manage = async (body: object) => (await command(body).expect(200)).body
+      const catalog = (actor = member) => request(studio)
+        .get(`/api/assistants/${assistant}/connectors/${instance.provider}%3A${instance.id}/tools`)
+        .set('Authorization', actor.header)
+      await command({ kind: 'connector.identity.prepare' }, member).expect(403)
       const publicIdentity = await manage({kind:'connector.identity.prepare'}) as {issuer:string;publicJwks:{keys:unknown[]}}
       expect(publicIdentity.issuer).toBe(issuer); expect(publicIdentity.publicJwks.keys).toHaveLength(1)
       expect(await manage({kind:'connector.identity.prepare'})).toEqual(publicIdentity)
       await expect(management.executeCommand(first,workspace,{kind:'connector.identity.prepare'},{audience:'human',assistantId:assistant})).rejects.toMatchObject({code:'access_unavailable'})
       const review = await manage({kind:'connector.source.review',input:{instanceId:instance.id,tenant:'fixture-tenant',audience,
         sourceBaseUrl:source.url,httpReadPath:'/api/http/read',probeTool:'readRecord',probeInput:{id:'order-1',fields:['description']}}}) as {reviewId:string;profileId:string;bindingRevision:string}
+      expect(review).toMatchObject({ assistantId: assistant, userId: owner, connectorInstanceId: instance.id })
       const sourceProfile = review.profileId
+      const applyReview = { kind: 'connector.source.apply', reviewId: review.reviewId }
+      await command(applyReview, operator, primary).expect(403)
+      await catalog().expect(403)
+      expect(catalogActors).toEqual([])
       expect(review.bindingRevision).toBe('2')
       expect(JSON.stringify(review)).not.toContain(transportToken)
       const pendingActor=await client(first)
@@ -193,14 +238,27 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
         accumulator:new ContextScopeAccumulator(),headers:{Authorization:`Bearer ${transportToken}`}})).rejects.toMatchObject({code:'source_unavailable'})
       const readsBeforeExpired=source.counters.reads
       await pool.query("UPDATE connector_attended_setup_reviews SET expires_at=now()-interval '1 second' WHERE id=$1",[review.reviewId])
-      await expect(manage({kind:'connector.source.apply',reviewId:review.reviewId})).rejects.toMatchObject({code:'access_unavailable'})
+      await command(applyReview).expect(403)
       expect(source.counters.reads).toBe(readsBeforeExpired)
       await pool.query("UPDATE connector_attended_setup_reviews SET expires_at=now()+interval '5 minutes' WHERE id=$1",[review.reviewId])
       await expect(queryWithRLS(owner,'SELECT connector_apply_attended_source($1,NULL)',[review.reviewId])).rejects.toMatchObject({code:'42501'})
       await expect(queryWithRLS(owner,"INSERT INTO connector_attended_setup_approvals(id,review_id,actor_id,snapshot,proof_digest,expires_at) VALUES($1,$2,$3,'fake','fake',now()+interval '1 hour')",[randomUUID(),review.reviewId,owner])).rejects.toMatchObject({code:'42501'})
       await expect(queryWithRLS(owner,"UPDATE connector_source_profiles SET attended_profile=NULL WHERE id=$1",[sourceProfile])).rejects.toMatchObject({code:'22023'})
-      expect(await manage({kind:'connector.source.apply',reviewId:review.reviewId})).toMatchObject({profileId:sourceProfile,state:'qualified'})
-      const setupOverview = await management.overview(owner,workspace,{assistantId:assistant,connectorInstanceId:instance.id})
+      expect(await manage(applyReview)).toMatchObject({profileId:sourceProfile,state:'qualified'})
+      const setupOverview = (await request(studio).get(base).query({assistantId:assistant,connectorInstanceId:instance.id})
+        .set('Authorization',operator.header).expect(200)).body
+      expect(setupOverview.actor).toMatchObject({assistantId:assistant,userId:owner})
+      expect(setupOverview.sources.items[0].setupAssistantId).toBe(assistant)
+      const received = await catalog().expect(200)
+      expect(received.body.tools.map((tool: {name:string}) => tool.name)).toEqual(['readRecord'])
+      expect(catalogActors.at(-1)).toBe(first)
+      expect(verifiedAuthentication).toBe('native_session')
+      expect(JSON.stringify(received.body)).not.toContain(transportToken)
+      expect(JSON.stringify(received.body)).not.toContain(mcpSigningSecret)
+      const beforeRevocation = catalogActors.length
+      await authSessionStore.revokeForUser(first,member.id)
+      await catalog().expect(401)
+      expect(catalogActors).toHaveLength(beforeRevocation)
       expect(setupOverview.sources.items).toEqual([expect.objectContaining({id:sourceProfile,connectorInstanceId:instance.id,status:'qualified',attendedProfile:'attended_governed_read_v1'})])
       expect((await management.overview(owner,workspace,{assistantId:assistant,connectorInstanceId:randomUUID()})).sources.items).toEqual([])
 
@@ -233,7 +291,7 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
           httpReadPath: '/api/http/read', tenant: 'fixture-tenant', bindingRevision: '2', subject: { kind: 'human' as const, id: userId, executingAssistantId: assistant } }
         return { execution, profile, ports, applyInvocation: (sql: pg.PoolClient) => runWithAgentAccess(execution.security.access,
           () => applyRLSGucs(sql, execution.security.access.userId, execution.assistant.id)),
-          access: createSourceAccessClient(execution, profile, ports, { headers: { Authorization: `Bearer ${transportToken}` } }) }
+          access: createSourceAccessClient(execution, profile, ports, { mcpSigningSecret, headers: { Authorization: `Bearer ${transportToken}` } }) }
       }
       let one = await client(first), two = await client(second), unknown = await client(unmapped), outsider = await client(foreign)
       const retainedCoordinator = createRetainedSourceAuthorityCoordinator({ factory: createConnectorSourceRuntimeFactory({ issuer, keys, instances }), instances })
@@ -857,7 +915,7 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
         await expectDeniedRead(beforeRotation, 'cost')
         expect(catalogActors).toHaveLength(signedBeforeRotation)
       } finally {
-        await instances.updateCredentialsSystem(instance.id, { type: 'bearer', token: transportToken })
+        await instances.updateCredentialsSystem(instance.id, { type: 'bearer', token: transportToken, mcpSigningSecret })
       }
       expect(source.counters).toMatchObject({ reads: reads + 2, effects })
       yield 'prepared catalog and signed source invocation'
@@ -971,7 +1029,7 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
       await expect(one.access.readMcp('readRecord', { id: 'order-1', fields: ['cost'] })).rejects.toMatchObject({ code: 'source_access_denied' })
       source.setAfterRead()
       await sourcePool.query("INSERT INTO grants(kind,account_id,record_id,fields,actions) VALUES('human',$1,'order-1',$2,$3)", [first,['description','cost'],actions])
-      const dispatch = createConnectorActorFetch(one.execution, one.profile.mcpUrl, one.profile, one.ports), args = { id: 'order-1', expectedVersion: '1', values: { cost: '38.00' }, idempotencyKey: 'fictional-effect-1' }
+      const dispatch = createConnectorActorFetch(one.execution, one.profile.mcpUrl, one.profile, one.ports, { mcpSigningSecret }), args = { id: 'order-1', expectedVersion: '1', values: { cost: '38.00' }, idempotencyKey: 'fictional-effect-1' }
       const effect = await callRemoteMcpTool(one.profile.mcpUrl, 'updateRecord', args, { Authorization: `Bearer ${transportToken}` }, dispatch)
       expect(await callRemoteMcpTool(one.profile.mcpUrl, 'updateRecord', args, { Authorization: `Bearer ${transportToken}` }, dispatch)).toEqual(effect)
       expect(source.counters.effects).toBe(1)

@@ -5,7 +5,7 @@ import request from 'supertest'
 vi.mock('../../db/client.js', () => ({
   query: vi.fn(),
   queryWithRLS: vi.fn(),
-  getPool: vi.fn(),
+  getPool: () => ({ query: profileQuery }),
 }))
 
 // verifyMembership now delegates to `resolveAssistantAccess` — the single access
@@ -14,6 +14,12 @@ vi.mock('../../db/client.js', () => ({
 vi.mock('../../db/users.js', () => ({
   resolveAssistantAccess: vi.fn(),
 }))
+
+const profileQuery = vi.hoisted(() => vi.fn().mockResolvedValue({ rows: [] }))
+const nativeExecution = vi.hoisted(() => vi.fn())
+const sourceFactory = vi.hoisted(() => vi.fn())
+vi.mock('../../application-platform/native-module-runtime.js', () => ({ resolveNativeApplicationModuleExecution: nativeExecution }))
+vi.mock('../../application-platform/source-runtime.js', () => ({ getSharedConnectorSourceRuntimeFactory: () => sourceFactory }))
 
 const mockVisibleConnectors = vi.hoisted(() => vi.fn())
 vi.mock('../../connectors/usable-connectors.js', () => ({ listUsableWorkspaceConnectors: mockVisibleConnectors }))
@@ -684,6 +690,64 @@ describe('[COMP:routes/assistants-connector-scoping] CLI instance governance rou
 })
 
 describe('[COMP:routes/assistants-connector-scoping] custom instance tool discovery', () => {
+  it.each(['qualified', 'pending', 'revoked during discovery', 'native access denied', 'missing runtime'])(
+    '[COMP:api/external-source-access] binds protected discovery to member, assistant and instance (%s)', async status => {
+      queueMembershipAndTeam('owner', 'ws-1')
+      const provider = '11111111-1111-4111-8111-111111111111'
+      const instance = {
+        id: 'mcp-1', scope: 'workspace', workspaceId: 'ws-1', provider, custom: true, connected: true,
+        label: 'Operations', url: 'https://operations.example/mcp',
+      }
+      connectorInstanceStore.listByWorkspaceSystem.mockResolvedValue([instance])
+      connectorInstanceStore.getAuthCredentialsSystem.mockResolvedValue({ type: 'bearer', token: 'fixture-token' })
+      mockVisibleConnectors.mockResolvedValue([{ instance }])
+      profileQuery.mockResolvedValueOnce({ rows: [{}] })
+      const execution = { security: { provenance: null } }
+      const discover = vi.fn().mockResolvedValue({ name: instance.label, tools: [{ name: 'listRecords', description: 'List records' }] })
+      const assertCurrent = vi.fn()
+      if (status === 'revoked during discovery') assertCurrent.mockRejectedValue(new Error('revoked'))
+      nativeExecution.mockReset().mockResolvedValue(execution)
+      if (status === 'native access denied') nativeExecution.mockRejectedValue(new Error('denied'))
+      sourceFactory.mockReset().mockResolvedValue(status === 'missing runtime' ? null : { discover, assertCurrent })
+      if (status === 'pending') sourceFactory.mockRejectedValue(new Error('pending'))
+      const result = await request(makeApp('u-owner')).get(`/api/assistants/a-1/connectors/${provider}%3Amcp-1/tools`)
+      expect(profileQuery).toHaveBeenCalledWith(expect.stringContaining('original_connector_instance_id'), ['ws-1','mcp-1'])
+      expect(nativeExecution).toHaveBeenCalledWith(expect.objectContaining({ userId: 'u-owner' }), 'ws-1', 'a-1')
+      expect(mockDiscoverMcp).not.toHaveBeenCalled()
+      expect(result.headers['cache-control']).toContain('no-store')
+      expect(JSON.stringify(result.body)).not.toContain('fixture-token')
+      if (status !== 'qualified') {
+        expect(result.status).toBe(403)
+        expect(result.body).toMatchObject({ signedDiscovery: true })
+        expect(result.body.tools).toBeUndefined()
+        return
+      }
+      expect(result.status).toBe(200)
+      expect(sourceFactory).toHaveBeenCalledWith(expect.objectContaining({
+        workspaceId: 'ws-1', instanceId: 'mcp-1', execution, headers: 'instance',
+      }))
+      // Credentials are resolved once by the runtime after native admission.
+      expect(connectorInstanceStore.getAuthCredentialsSystem).not.toHaveBeenCalled()
+      expect(discover).toHaveBeenCalledWith(instance.label)
+      expect(assertCurrent).toHaveBeenCalledOnce()
+      expect(result.body.tools).toMatchObject([{ name:'listRecords' }])
+    })
+  it('withholds an unsigned catalog if a review is created during discovery', async () => {
+    queueMembershipAndTeam('owner', 'ws-1')
+    const provider = '11111111-1111-4111-8111-111111111111'
+    connectorInstanceStore.listByWorkspaceSystem.mockResolvedValue([{
+      id: 'mcp-1', scope: 'workspace', workspaceId: 'ws-1', provider, custom: true, connected: true,
+      label: 'Operations', url: 'https://operations.example/mcp',
+    }])
+    mockDiscoverMcp.mockImplementationOnce(async () => {
+      profileQuery.mockResolvedValueOnce({ rows: [{}] })
+      return { name: 'Operations', tools: [{ name: 'privateCatalog', description: 'Read a record' }] }
+    })
+    const result = await request(makeApp('u-owner')).get(`/api/assistants/a-1/connectors/${provider}%3Amcp-1/tools`)
+    expect(result.status).toBeGreaterThanOrEqual(400)
+    expect(result.body.tools).toBeUndefined()
+    expect(mockDiscoverMcp).toHaveBeenCalledOnce()
+  })
   it('discovers an exact custom HTTP instance granted to the workspace', async () => {
     queueMembershipAndTeam('owner', 'ws-1')
     const instance = {
@@ -716,7 +780,7 @@ describe('[COMP:routes/assistants-connector-scoping] custom instance tool discov
     expect(mockDiscoverMcp).toHaveBeenCalledWith(
       'https://crm.example.com/mcp',
       'Granted CRM',
-      {},
+      {}, expect.any(Function),
     )
     expect(connectorInstanceStore.getAuthCredentialsSystem).toHaveBeenCalledWith('mcp-1')
 

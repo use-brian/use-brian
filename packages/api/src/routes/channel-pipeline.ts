@@ -3,6 +3,7 @@ import { assertTelegramConversationCurrent, TelegramConversationUnavailableError
 import { recordingInputScope, type RecordingAdmission } from '../channel-recording.js'
 import { assembleTurnPublication } from '../turn/publication.js'
 import { createTurnTiming } from './turn-timings.js'
+import { acquireChannelSlot } from '../turn/concurrency.js'
 import { isInputAuthorityError } from '@use-brian/agent-runtime/providers/input-authority.js'
 import { admitCurrentAuthoredInput } from './attended-session-context.js'
 import { routeAttendedTurn } from './attended-turn-routing.js'
@@ -125,6 +126,7 @@ import {
   ChannelTurnIncompleteError,
   CONTEXT_NOT_AVAILABLE_MESSAGE,
   CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE,
+  CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_REJECTION,
 } from './_channel-error-text.js'
@@ -1223,7 +1225,15 @@ export async function processChannelMessage(params: ChannelPipelineParams): Prom
   // One SQL ledger spans this adapter and its owner (turn-kernel.md
   // "Per-turn SQL accounting phases"); recording off, it enters no frame.
   const sqlScope = openTurnSqlScope()
+  let releaseSlot: (() => void) | undefined
   try {
+    // Register Stop before queuing, but defer context and model work until admission.
+    const slot = acquireChannelSlot(params.abortController.signal)
+    if (slot) {
+      try { releaseSlot = await slot }
+      catch (error) { if (params.abortController.signal.aborted) return; throw error }
+      if (params.abortController.signal.aborted) return
+    }
     const run = () => sqlScope.run(() => processChannelMessageTurn({ ...params, hooks }, () => channelStopRequested, sqlScope))
     const providerRoom = params.conversationContext
     const identity = providerRoom?.providerContextIdentity
@@ -1242,6 +1252,7 @@ export async function processChannelMessage(params: ChannelPipelineParams): Prom
       }, run)
     } else await run()
   } finally {
+    releaseSlot?.()
     try {
       if (processingStarted) await hooks.onCleanup?.()
     } finally {
@@ -2374,6 +2385,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   // Errors during the stamp are logged after delivery has already happened.
   let terminalQuestion: ChannelQuestion | undefined
   let endpointFallbackAnnounced = false
+  let quotaFallbackAnnounced = false
   let terminalDeliveryStarted = false
   let terminalDeliveryFailed = false
   const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[], attachReceipt = true, workflowPreview = false): Promise<void> => {
@@ -2400,7 +2412,10 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       ? CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE
       : null
     if (endpointNotice) endpointFallbackAnnounced = true
-    const pendingNotice = imageFallbackNotice ?? endpointNotice
+    const quotaNotice = customLlmRuntime?.fallback.quotaProfileId && !quotaFallbackAnnounced
+      ? CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE : null
+    if (quotaNotice) quotaFallbackAnnounced = true
+    const pendingNotice = imageFallbackNotice ?? ([quotaNotice, endpointNotice].filter(Boolean).join('\n') || null)
     imageFallbackNotice = null
     const actions = questionBinding ? channelQuestionActions(questionBinding, terminalQuestion) : undefined
     // A later chunk's refusal may follow a successful first send. Only a
@@ -4014,6 +4029,14 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
               : calculateCost(event.response.model, usage)
 
 
+            if (customLlmRuntime?.fallback.quotaProfileId) {
+              analytics?.logEvent({
+                userId, assistantId: assistant.id, sessionId: session.id,
+                eventName: 'custom_llm_quota_fallback', channelType,
+                metadata: { endpoint_profile: sanitizeAnalytics(customLlmRuntime.selector),
+                  fallback_profile: sanitizeAnalytics(customLlmRuntime.fallback.quotaProfileId) },
+              })
+            }
             if (customLlmRuntime?.fallback.used) {
               analytics?.logEvent({
                 userId, assistantId: assistant.id, sessionId: session.id,

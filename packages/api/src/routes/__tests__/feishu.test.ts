@@ -1166,21 +1166,22 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(mocks.api.addReaction).toHaveBeenCalledWith('om_1', 'EYES')
   })
 
-  it('claims a link code and merges the prior Feishu shadow before chat', async () => {
+  it('claims a code, merges the shadow and uses the linked member on the next message', async () => {
+    const linkAssistantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     const linkCodeStore = {
       findValidCode: vi.fn(async () => ({ id: 'code-1' })),
       claim: vi.fn(async () => ({
         id: 'code-1',
         userId: 'linked-user-1',
-        assistantId: ASSISTANT_ID,
+        assistantId: linkAssistantId,
       })),
     }
     const linkedAccountStore = {
-      upsert: vi.fn(async () => ({})),
+      upsert: vi.fn().mockResolvedValue({}),
       findByProvider: vi.fn(),
     }
     const { app } = setup({
-      route: { linkCodeStore, linkedAccountStore } as never,
+      route: { linkCodeStore, linkedAccountStore, channelUserStore: { cache: vi.fn() } } as never,
     })
 
     await request(app)
@@ -1192,6 +1193,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     await vi.waitFor(() => expect(linkedAccountStore.upsert).toHaveBeenCalledOnce())
     expect(linkedAccountStore.upsert).toHaveBeenCalledWith(expect.objectContaining({
       userId: 'linked-user-1',
+      assistantId: linkAssistantId,
       provider: 'feishu',
       providerId: 'ou_sender',
       providerMetadata: expect.objectContaining({ brand: 'feishu', channelId: 'oc_chat' }),
@@ -1203,6 +1205,23 @@ describe('[COMP:api/feishu-route] bridge route', () => {
       expect.objectContaining({ reason: 'link-code' }),
     )
     expect(mocks.processChannelMessage).not.toHaveBeenCalled()
+
+    linkedAccountStore.findByProvider.mockResolvedValue({
+      ...linkedAccountStore.upsert.mock.calls[0][0],
+      id: 'link-1', linkedAt: new Date(), linkedAtGeneration: '1738368000.000001',
+    })
+    await request(app)
+      .post('/internal/feishu/inbound')
+      .set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage({ messageId: 'om_next', content: 'Hello Brian' }) })
+      .expect(202)
+    await vi.waitFor(() => expect(mocks.processChannelMessage).toHaveBeenCalledOnce())
+    expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
+      userId: 'linked-user-1',
+      assistant: expect.objectContaining({ id: ASSISTANT_ID }),
+      linkedFeishuAccountAssistantId: linkAssistantId,
+    }))
+    expect(mocks.api.getUserProfile).not.toHaveBeenCalled()
   })
 
   it.each(['p2p', 'group'])('renews the original claimed link and bounds personal context in %s', async chatType => {

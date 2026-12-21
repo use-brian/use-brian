@@ -307,6 +307,7 @@ describe('[COMP:tools/search] webSearch exact-provider panels', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllEnvs()
     for (const key of ENV_KEYS) {
       if (savedEnv[key] === undefined) delete process.env[key]
       else process.env[key] = savedEnv[key]
@@ -563,7 +564,8 @@ describe('[COMP:tools/search] webSearch exact-provider panels', () => {
     })
   })
 
-  it('runs exact Baidu panels serially and records the standard-search cost', async () => {
+  it.each([[undefined, 1], ['2', 2]] as const)('paces Baidu panels at %s and records the standard-search cost', async (raw, expected) => {
+    vi.stubEnv('BAIDU_SEARCH_CONCURRENCY', raw)
     let active = 0
     let maxActive = 0
     fetchSpy.mockImplementation(async (input, init) => {
@@ -584,7 +586,7 @@ describe('[COMP:tools/search] webSearch exact-provider panels', () => {
     )
 
     expect(fetchSpy).toHaveBeenCalledTimes(2)
-    expect(maxActive).toBe(1)
+    expect(maxActive).toBe(expected)
     expect(out.data).toMatchObject({
       provider: 'baidu',
       completed: 2,
@@ -722,7 +724,8 @@ describe('[COMP:tools/search] webSearch exact-provider panels', () => {
     expect(out.meta).not.toHaveProperty('externalCost_flatCostUsd')
   })
 
-  it('lets a 25-query multi-wave panel exceed 15 seconds without aborting queued work', async () => {
+  it.each([[undefined, 4], ['2', 2]] as const)('drains a 25-query panel beyond 15 seconds at concurrency %s', async (raw, expected) => {
+    vi.stubEnv('WEB_SEARCH_CONCURRENCY', raw)
     vi.useFakeTimers()
     const queries = Array.from({ length: 25 }, (_, index) => `q${index + 1}`)
     let active = 0
@@ -753,7 +756,7 @@ describe('[COMP:tools/search] webSearch exact-provider panels', () => {
     const results = await resultPromise
 
     expect(fetchSpy).toHaveBeenCalledTimes(25)
-    expect(maxActive).toBe(4)
+    expect(maxActive).toBe(expected)
     expect(results).toHaveLength(1)
     const block = results[0] as Extract<ContentBlock, { type: 'tool_result' }>
     const data = JSON.parse(String(block.content)) as {

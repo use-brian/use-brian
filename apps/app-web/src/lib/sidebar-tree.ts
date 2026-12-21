@@ -64,6 +64,7 @@ export function siblingMove(viewId: string, target: ViewListRow, side: "before" 
     nestParentId: target.nestParentId,
     position: target.position + (side === "after" ? 1 : 0),
     siblingAnchor: { id: target.id, side },
+    sharedProjectId: target.sharedProjectId ?? null,
     ...(target.nestParentId === null ? { teamspaceId: target.teamspaceId ?? null } : {}),
   };
 }
@@ -73,9 +74,8 @@ export function siblingMove(viewId: string, target: ViewListRow, side: "before" 
  *
  * This is the client-side preflight for the server's authoritative
  * `contextMoveConfirmed` gate. A page-parent destination inherits both
- * context ids from that parent. A root destination may explicitly change the
- * Teamspace; Project stays unchanged because the root-drop UI has no Project
- * target. Missing/stale rows return false and let the server fail honestly.
+ * context ids and the shared collection from that parent. A root destination
+ * can name a Teamspace or a shared Project, independently of legacy focus.
  */
 export function reparentChangesContext(
   rows: ViewListRow[],
@@ -83,6 +83,7 @@ export function reparentChangesContext(
     viewId: string;
     nestParentId: string | null;
     teamspaceId?: string | null;
+    sharedProjectId?: string | null;
   },
 ): boolean {
   const moved = rows.find((row) => row.id === move.viewId);
@@ -90,6 +91,8 @@ export function reparentChangesContext(
 
   const currentTeamspaceId = moved.teamspaceId ?? null;
   const currentProjectId = moved.projectId ?? null;
+  const currentShared = moved.sharedProjectId ?? null;
+  let destinationShared = currentShared;
   let destinationTeamspaceId = currentTeamspaceId;
   let destinationProjectId = currentProjectId;
 
@@ -98,11 +101,15 @@ export function reparentChangesContext(
     if (!parent) return false;
     destinationTeamspaceId = parent.teamspaceId ?? null;
     destinationProjectId = parent.projectId ?? null;
-  } else if (move.teamspaceId !== undefined) {
-    destinationTeamspaceId = move.teamspaceId;
+    destinationShared = parent.sharedProjectId ?? null;
+  } else {
+    if (move.teamspaceId !== undefined) destinationTeamspaceId = move.teamspaceId;
+    if (move.sharedProjectId !== undefined) destinationShared = move.sharedProjectId;
+    else if (move.teamspaceId) destinationShared = null;
   }
 
   return (
+    destinationShared !== currentShared ||
     destinationTeamspaceId !== currentTeamspaceId ||
     destinationProjectId !== currentProjectId
   );

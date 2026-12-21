@@ -2,9 +2,8 @@ import { randomUUID } from 'node:crypto'
 import express from 'express'
 import request from 'supertest'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { getAppPool, getPool } from '../client.js'
+import { getAppPool, getPool, withRLSTransaction } from '../client.js'
 import { createDbSavedViewStore } from '../saved-views-store.js'
-import { createDbPageGrantStore } from '../page-grant-store.js'
 import { createDbWorkspaceGroupStore } from '../workspace-group-store.js'
 import { createWorkspaceStore } from '../workspace-store.js'
 import { runWithAgentAccess } from '../agent-access-context.js'
@@ -23,7 +22,6 @@ async function fixture() {
   await pool.query("INSERT INTO teamspaces(id,workspace_id,name,sensitivity,is_default,created_by) VALUES($1,$2,'General','internal',true,$3)", [teamspaceId, workspaceId, owner])
   for (const actor of [owner, member]) await pool.query('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES($1,$2)', [teamspaceId, actor])
   const lifecycle = vi.fn(), store = createDbSavedViewStore({ onPageLifecycle: lifecycle })
-  const grants = createDbPageGrantStore()
   async function page(position: number, parent: string | null = null, team: string | null = teamspaceId, sharedProjectId: string | null = null) {
     const id = randomUUID()
     await pool.query(`INSERT INTO saved_views(id,workspace_id,created_by,name,name_origin,entity,view_type,binding,page,state,teamspace_id,nest_parent_id,position,clearance,shared_project_id,project_id)
@@ -53,7 +51,7 @@ async function fixture() {
     for (const actor of [owner, member]) await pool.query('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES($1,$2)', [id, actor])
     return id
   }
-  return { workspaceId, owner, member, outsider, teamspaceId, lifecycle, store, grants, page, grant, snapshot, app, destination }
+  return { workspaceId, owner, member, outsider, teamspaceId, lifecycle, store, page, grant, snapshot, app, destination }
 }
 
 afterAll(async () => { await getAppPool().end(); await pool.end() })
@@ -111,6 +109,35 @@ describe('[COMP:doc/page-tree-store] actual changed-row authority and atomicity 
       expect(await f.snapshot()).toEqual(before)
     }
     expect(f.lifecycle).not.toHaveBeenCalled()
+  })
+
+  it('moves a confirmed editable subtree between General and a writable Project, isolating other roots', async () => {
+    const f = await fixture(), project = randomUUID()
+    await pool.query('UPDATE workspaces SET department_read_v2=true, project_shared_spaces=true WHERE id=$1', [f.workspaceId])
+    await pool.query(`INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by)
+      VALUES($1,$2,'Destination','destination',$3)`, [project, f.workspaceId, f.member])
+    await pool.query("INSERT INTO project_shared_scopes(project_id,workspace_id,origin,status) VALUES($1,$2,'created','active')", [project, f.workspaceId])
+    await pool.query('INSERT INTO project_shared_owners(workspace_id,project_id,user_id) VALUES($1,$2,$3)', [f.workspaceId, project, f.member])
+    const root = await f.page(0), child = await f.page(0, root), privatePage = await f.page(7, null, null)
+    const move = (actor: typeof f.member, body: object) => request(f.app(actor)).patch(`/api/views/${root}/reparent`)
+      .send({ nestParentId: null, position: 0, ...body })
+    const before = await f.snapshot()
+    expect((await move(f.member, { sharedProjectId: project })).status).toBe(400)
+    expect([400, 409]).toContain((await move(f.owner, { sharedProjectId: project, contextMoveConfirmed: true })).status)
+    expect(await f.snapshot()).toEqual(before)
+    expect((await move(f.member, { sharedProjectId: project, contextMoveConfirmed: true })).status).toBe(200)
+    for (const id of [root, child]) expect(await f.store.getById(f.member, id)).toMatchObject({ teamspaceId: null, projectId: project, sharedProjectId: project })
+    expect(await f.store.getById(f.owner, privatePage)).toMatchObject({ position: 7 })
+    expect((await move(f.member, { teamspaceId: f.teamspaceId, sharedProjectId: null, contextMoveConfirmed: true })).status).toBe(200)
+    for (const id of [root, child]) expect(await f.store.getById(f.member, id)).toMatchObject({ teamspaceId: f.teamspaceId, projectId: null, sharedProjectId: null })
+    expect(await f.store.getById(f.member, child)).toMatchObject({ nestParentId: root })
+
+    const parent = await f.page(0, null, null, project)
+    const nested = { nestParentId: parent, sharedProjectId: project, contextMoveConfirmed: true }
+    expect((await move(f.member, { ...nested, sharedProjectId: null })).status).toBe(400)
+    expect((await move(f.member, nested)).status).toBe(200)
+    expect(await f.store.getById(f.member, root)).toMatchObject({ nestParentId: parent, sharedProjectId: project })
+    expect(await f.store.getById(f.member, child)).toMatchObject({ nestParentId: root, sharedProjectId: project })
   })
 
   it('keeps a shared Project root separate from private roots in the same null Teamspace', async () => {
@@ -209,28 +236,27 @@ describe('[COMP:doc/page-tree-store] actual changed-row authority and atomicity 
 
   it('rechecks existing-grant downgrade after a planned sibling row lock wait', async () => {
     const f = await fixture(), root = await f.page(0), sibling = await f.page(1)
-    const grantId = await f.grant(sibling, 'edit'), before = await f.snapshot(), blocker = await pool.connect()
+    const grantId = await f.grant(sibling, 'edit'), before = await f.snapshot()
     let pending: Promise<unknown> | undefined
     try {
-      await blocker.query('BEGIN')
-      await blocker.query('SELECT id FROM saved_views WHERE id=$1 FOR UPDATE', [sibling])
-      const pid = (await blocker.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
-      pending = f.store.reparent(f.member, root, null, 1).catch(error => error)
-      let waiting = false
-      for (let attempt = 0; attempt < 200; attempt++) {
-        waiting = (await pool.query('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS waiting', [pid])).rows[0].waiting
-        if (waiting) break
-        await new Promise(resolve => setTimeout(resolve, 10))
-      }
-      expect(waiting).toBe(true)
-      expect(await f.grants.updateGrantRole(f.owner, grantId, 'view')).toBe(true)
-      await blocker.query('COMMIT')
+      await withRLSTransaction(f.owner, async blocker => {
+        // The grant trigger locks the sibling. Keep the downgrade uncommitted
+        // until the move has planned against the old role and is waiting on it.
+        const changed = await blocker.query(`UPDATE page_grants SET role='view'
+          WHERE id=$1 AND revoked_at IS NULL RETURNING pg_backend_pid() AS pid`, [grantId])
+        expect(changed.rowCount).toBe(1)
+        pending = f.store.reparent(f.member, root, null, 1).catch(error => error)
+        for (let attempt = 0; attempt < 200; attempt++) {
+          const { rows } = await pool.query('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS waiting', [changed.rows[0].pid])
+          if (rows[0].waiting) return
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        throw new Error('Page move did not wait for the grant downgrade')
+      })
       expect(await pending).toBe(false)
       expect(await f.snapshot()).toEqual(before)
       expect(f.lifecycle).not.toHaveBeenCalled()
     } finally {
-      await blocker.query('ROLLBACK')
-      blocker.release()
       await pending
     }
   }, 15000)

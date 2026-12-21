@@ -13,6 +13,9 @@ import { ScrollableNav } from "@/components/scrollable-nav";
 import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
+import { useOptionalWorkspaceContext } from "@/lib/workspace-context";
+import { ORGANIZATION_CHANGED_EVENT } from "@/lib/api/workspace-access";
+import { WORKSPACE_IDENTITY_REFRESH_EVENT } from "@/lib/workspace-identity-events";
 import { useWorkspaces } from "@/contexts/workspace-context";
 import { AssistantAvatar } from "@/components/assistant-avatar";
 import { readAssistantDirectory, type StudioAssistantSummary } from "@/lib/api/studio";
@@ -220,6 +223,7 @@ export function AssistantDetail({
   // The rail seed carries no role. Tab bodies gate edit rights on it, so
   // mounting them role-less painted a disabled form that re-enabled (and
   // grew a Save button) a beat later. Hold a skeleton until the role is known.
+  const viewer = useOptionalWorkspaceContext();
   const roleKnown = !!detail.data || !!assistant?.role;
   const { workspaces } = useWorkspaces();
   const directoryKey = workspaceId ? assistantsCacheKey(workspaceId) : null;
@@ -437,7 +441,7 @@ export function AssistantDetail({
           <BrainTab assistantId={id} workspaceId={assistant.workspaceId ?? null} />
         )}
         {roleKnown && tab === "tools" && (
-          <ConnectorsTab
+          <ConnectorsTab key={`${workspaceId}:${id}:${viewer?.me.id}:${viewer?.role}`}
             assistantId={id}
             assistantClearance={assistant.clearance}
             workspaceId={assistant.workspaceId ?? null}
@@ -1468,7 +1472,7 @@ function ConnectorsTab({
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState<string | null>(null);
   const [expandedTools, setExpandedTools] = useState<string | null>(null);
-  const [toolsMap, setToolsMap] = useState<Record<string, { tools: ToolPerm[]; serverName: string; loading: boolean; readOnly?: boolean; unavailable?: boolean }>>({});
+  const [toolsMap, setToolsMap] = useState<Record<string, { tools: ToolPerm[]; serverName: string; loading: boolean; readOnly?: boolean; unavailable?: boolean; signedUnavailable?: boolean }>>({});
 
   // Skills state. Two groups, two tables, two routes - see WorkspaceSkillItem.
   const [skills, setSkills] = useState<SkillItem[]>([]);
@@ -1612,18 +1616,41 @@ function ConnectorsTab({
     }
   }
 
+  const authorityVersion = useRef(0);
+  useEffect(() => {
+    function invalidate(event: Event) {
+      const target = (event as CustomEvent<{workspaceId?: string}>).detail?.workspaceId;
+      if (target && target !== workspaceId) return;
+      authorityVersion.current++;
+      setToolsMap({});
+      setExpandedTools(null);
+      fetchConnectors();
+    }
+    window.addEventListener(WORKSPACE_IDENTITY_REFRESH_EVENT, invalidate);
+    window.addEventListener(ORGANIZATION_CHANGED_EVENT, invalidate);
+    return () => {
+      window.removeEventListener(WORKSPACE_IDENTITY_REFRESH_EVENT, invalidate);
+      window.removeEventListener(ORGANIZATION_CHANGED_EVENT, invalidate);
+    };
+  }, [workspaceId, fetchConnectors]);
+
   async function loadTools(connectorId: string) {
+    const version = authorityVersion.current;
     setToolsMap((prev) => ({ ...prev, [connectorId]: { tools: [], serverName: "", loading: true } }));
     try {
       // Use assistant-scoped endpoint — returns L1 + L2 + effective policy
       const res = await authFetch(`${API_URL}/api/assistants/${assistantId}/connectors/${encodeURIComponent(connectorId)}/tools`);
       if (res.ok) {
         const data = await res.json();
+        if (version !== authorityVersion.current) return;
         setToolsMap((prev) => ({ ...prev, [connectorId]: { tools: data.tools ?? [], serverName: data.serverName ?? "", loading: false, readOnly: data.readOnly === true } }));
       } else {
-        setToolsMap((prev) => ({ ...prev, [connectorId]: { ...prev[connectorId], loading: false, unavailable: true, tools: [] } }));
+        const signedUnavailable = res.status === 403 && (await res.json().catch(() => null))?.signedDiscovery === true;
+        if (version !== authorityVersion.current) return;
+        setToolsMap((prev) => ({ ...prev, [connectorId]: { serverName: "", loading: false, unavailable: true, signedUnavailable, tools: [] } }));
       }
     } catch {
+      if (version !== authorityVersion.current) return;
       setToolsMap((prev) => ({ ...prev, [connectorId]: { ...prev[connectorId], loading: false, unavailable: true, tools: [] } }));
     }
   }
@@ -1669,7 +1696,7 @@ function ConnectorsTab({
       setExpandedTools(null);
     } else {
       setExpandedTools(c.id);
-      if (c.connected && c.enabled && !toolsMap[c.id]) loadTools(c.id);
+      if (c.connected && c.enabled && !toolsMap[c.id]?.loading) loadTools(c.id);
     }
   }
 
@@ -1932,7 +1959,9 @@ function ConnectorsTab({
               <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${isExpanded && c.connected && c.enabled ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
                 <div className="overflow-hidden">
                   <div className="px-5 pb-4 pt-1">
-                    <ConnectorToolGovernance
+                    {isExpanded && c.connected && c.enabled && (toolsMap[c.id]?.signedUnavailable
+                      ? <p role="status" className="text-sm text-muted-foreground">{t.attendedSourceSetup.signedUnavailable}</p>
+                      : <ConnectorToolGovernance
                       connectorId={providerId}
                       scope={c.scope}
                       loading={toolsMap[c.id]?.loading}
@@ -1951,7 +1980,7 @@ function ConnectorsTab({
                       }
                       workspaceId={workspaceId}
                       instanceId={c.instanceId}
-                    />
+                    />)}
                   </div>
                 </div>
               </div>

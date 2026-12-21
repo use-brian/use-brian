@@ -10,6 +10,7 @@
  * Auth:     Authorization: Bearer <API Key>
  */
 
+import { concurrencyLimit } from '../../concurrency.js'
 import type { SearchProvider, SearchResult } from './search-stack.js'
 import { compileSearchFilters } from './search-filters.js'
 import { retryAfterMs, SearchProviderError } from './_fetch-error.js'
@@ -42,10 +43,10 @@ export function createBaiduProvider(pool?: ExternalCredentialPool): SearchProvid
 
   available: () => Boolean(pool || process.env.BAIDU_SEARCH_API_KEY),
 
-  // Baidu documents a low default QPS. Keep exact-provider panels serial so
+  // Baidu documents a low default QPS. Default to serial panels so
   // one panel does not create its own avoidable burst; 429s still use the
   // shared bounded retry path.
-  panelConcurrency: 1,
+  get panelConcurrency() { return concurrencyLimit('BAIDU_SEARCH_CONCURRENCY') },
 
   async search(query, maxResults, signal, filters): Promise<SearchResult[]> {
     const filterParams = compileSearchFilters('baidu', filters)

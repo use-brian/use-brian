@@ -31,7 +31,7 @@ import {
 } from '../connector-instance-store.js'
 import { query, queryWithRLS } from '../client.js'
 import { createDbConnectorStore } from '../connector-store.js'
-import { decryptCredentials, encryptCredentials } from '../channel-integrations.js'
+import { decryptCredentials, encryptCredentials } from '../credential-crypto.js'
 
 const mockQuery = vi.mocked(query)
 const mockQueryWithRLS = vi.mocked(queryWithRLS)
@@ -401,21 +401,31 @@ describe('[COMP:api/connector-instance-store] createConnectorInstanceStore', () 
       expect(params[1]).toBe('oauth')
     })
 
-    it('writes a typed credentials_type for a typed blob', async () => {
+    it('writes the bearer type and guards rotation against a concurrent pairing', async () => {
       const store = createConnectorInstanceStore(key)
-      mockQueryWithRLS.mockResolvedValueOnce({ rows: [fakeRow()], rowCount: 1 } as never)
+      const previous = encryptCredentials({ type: 'bearer', token: 'old' }, key)
+      mockQueryWithRLS
+        .mockResolvedValueOnce({ rows: [{ credentials: previous }], rowCount: 1 } as never)
+        .mockResolvedValueOnce({ rows: [fakeRow({ credentialsType: 'bearer' })], rowCount: 1 } as never)
 
-      await store.update('u_1', 'ci_1', { credentials: { type: 'bearer', token: 't' } })
+      const credentials = { type: 'bearer', token: 'rotated' } as const
+      await store.update('u_1', 'ci_1', { credentials })
 
-      const [, , params] = mockQueryWithRLS.mock.calls[0] as [string, string, unknown[]]
-      expect(params[1]).toBe('bearer')
+      expect(mockQueryWithRLS).toHaveBeenNthCalledWith(1, 'u_1',
+        expect.stringContaining('SELECT credentials FROM connector_instance WHERE id = $1'), ['ci_1'])
+      const [actor, sql, params] = mockQueryWithRLS.mock.calls[1] as [string, string, unknown[]]
+      expect(actor).toBe('u_1')
+      expect(sql).toContain('credentials = $2, credentials_type = $3')
+      expect(sql).toContain('WHERE id = $4 AND credentials IS NOT DISTINCT FROM $1::bytea')
+      expect(params).toEqual([previous, expect.any(Buffer), 'bearer', 'ci_1'])
+      expect(decryptCredentials(params[1] as Buffer, key)).toEqual(credentials)
     })
   })
 
   describe('getAuthCredentials / getAuthCredentialsSystem', () => {
     it('reads without the connected filter and normalizes a typed blob (RLS-gated)', async () => {
       const store = createConnectorInstanceStore(key)
-      const blob = encryptCredentials({ type: 'bearer', token: 't9' } as never, key)
+      const blob = encryptCredentials({ type: 'bearer', token: 't9' }, key)
       mockQueryWithRLS.mockResolvedValueOnce({ rows: [{ credentials: blob }], rowCount: 1 } as never)
 
       const out = await store.getAuthCredentials('u_1', 'ci_1')
@@ -428,7 +438,7 @@ describe('[COMP:api/connector-instance-store] createConnectorInstanceStore', () 
 
     it('system variant stamps a legacy oauth-shaped blob with type oauth', async () => {
       const store = createConnectorInstanceStore(key)
-      const blob = encryptCredentials({ client_id: 'a', client_secret: 'b' } as never, key)
+      const blob = encryptCredentials({ client_id: 'a', client_secret: 'b' }, key)
       mockQuery.mockResolvedValueOnce({ rows: [{ credentials: blob }], rowCount: 1 } as never)
 
       expect(await store.getAuthCredentialsSystem('ci_1')).toEqual({

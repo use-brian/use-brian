@@ -5,6 +5,7 @@
 // This split is load-bearing for the OSS extraction (the open package ships no
 // secrets); `@use-brian/shared-server` stays in the platform, not the submodule.
 // See packages/shared/CLAUDE.md → "Subpath exports".
+export * from './workflow-limits.js'
 export * from './transcript-format.js'
 export * from './conversation-visibility.js'
 export * from './transcript-citations.js'

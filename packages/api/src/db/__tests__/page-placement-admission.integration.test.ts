@@ -9,6 +9,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest'
 import { getAppPool, getPool, queryWithRLS } from '../client.js'
 import { createDbSavedViewStore, copySavedViewPage } from '../saved-views-store.js'
 import { createTeamspaceStore } from '../teamspace-store.js'
+import { projectContent } from '../project-aggregates.js'
 import { runWithAgentAccess } from '../agent-access-context.js'
 import { withPagePlacement } from '../page-placement-admission.js'
 import { createDbDocPageStore } from '../doc-page-store.js'
@@ -58,6 +59,32 @@ async function pageCount(workspaceId: string) {
 }
 afterAll(async () => { await getAppPool().end(); await pool.end() })
 describe('authored page placement admission', () => {
+  it('[COMP:recordings/live-page-route] files notes in a native Project and keeps its Department and roster gates', async () => {
+    const f = await fixture(), project = randomUUID(), h = liveStartApp(f.owner)
+    await pool.query('UPDATE workspaces SET department_read_v2=true, project_shared_spaces=true WHERE id=$1', [f.w])
+    await pool.query(`INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin)
+      VALUES($1,$2,'user',$3,'confidential','store') ON CONFLICT DO NOTHING`, [f.w, f.group, f.owner])
+    await pool.query(`INSERT INTO workspace_projects(id,workspace_id,department_id,name,normalized_name,created_by)
+      VALUES($1,$2,$3,'Atlas','atlas',$4)`, [project, f.w, f.group, f.owner])
+    await pool.query("INSERT INTO project_shared_scopes(project_id,workspace_id,origin,status) VALUES($1,$2,'created','active')", [project, f.w])
+    await pool.query('INSERT INTO project_shared_owners(workspace_id,project_id,user_id) VALUES($1,$2,$3)', [f.w, project, f.owner])
+    const start = () => request(h.app).post('/api/recordings/live/start').send({ workspaceId: f.w, destination: 'project', sharedProjectId: project })
+    const response = await start()
+    expect(response.status).toBe(201)
+    const id = response.body.pageId
+    expect(await store.getById(f.owner, id)).toMatchObject({ sharedProjectId: project, projectId: project, teamspaceId: null, nestParentId: null, state: 'saved' })
+    expect(await pageCount(f.w)).toBe(1)
+    const child = await f.create({ nestParentId: id })
+    expect(child.sharedProjectId).toBe(project)
+    expect(await store.reparent(f.owner, id, null, 0, undefined, f.teamspace, undefined, true, undefined, null)).toBe(true)
+    expect(await store.getById(f.owner, child.id)).toMatchObject({ teamspaceId: f.teamspace, sharedProjectId: null, projectId: null })
+    expect(await store.reparent(f.owner, id, null, 0, undefined, null, undefined, true, undefined, project)).toBe(true)
+    expect((await projectContent(f.owner, f.w, project, 'work', '', 0)).items.map(item => item.id)).toContain(id)
+    await pool.query("UPDATE project_shared_scopes SET status='quarantined' WHERE project_id=$1", [project])
+    expect(await store.getById(f.owner, id)).toBeNull()
+    expect((await start()).status).toBe(404)
+    expect(await pageCount(f.w)).toBe(2)
+  })
   it.each(['ready','legacy'])('[COMP:doc/sub-page-tool] moves stored blocks exactly once under %s admission', async mode => {
     const { owner,w:workspaceId } = await fixture('simple',true,mode === 'ready')
     const source = await store.createDraft({

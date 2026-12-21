@@ -384,6 +384,16 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(previous.sql.split(check)).toHaveLength(1)
   expect(current.sql.split(check)).toHaveLength(3)
  })
+ it('retains the quota fallback and private Memory verifiers when installing the Page project floor', {timeout:pairedProfileTimeout}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const head='8408_page_project_placement.sql'
+  const [previous,current]=await Promise.all([releases.currentReleaseSource('8407_custom_llm_quota_fallback.sql'),releases.currentReleaseSource(head)])
+  expect(current.portableSuccessor.migrations.slice(-3)).toEqual(['8406_private_memory_record_lineage.sql','8407_custom_llm_quota_fallback.sql',head])
+  expect(current.additionalCatalogs.at(-2)).toEqual(previous.additionalCatalogs.at(-1))
+  expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
+  expect(current.sql).toEqual(previous.sql)
+  expect(current.additionalCatalogs.at(-1).scope.triggers).toEqual(['saved_views_shared_project_guard','page_collection_edges'])
+ })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]

@@ -6,16 +6,38 @@ import type { LiveRecordingPage } from "@/lib/api/recordings";
 import { useLiveRecordingPage } from "../use-live-recording-page";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ stream: vi.fn(), start: vi.fn(), confirm: vi.fn(), list: vi.fn(), push: vi.fn(), dispatch: vi.fn() }));
+const mocks = vi.hoisted(() => ({ stream: vi.fn(), projects: vi.fn().mockResolvedValue([]), start: vi.fn(), confirm: vi.fn(), list: vi.fn(), push: vi.fn(), dispatch: vi.fn() }));
 vi.mock("@/lib/recordings/live-transcript-events", () => ({ dispatchLiveTranscriptWindow: mocks.dispatch }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ push: mocks.push }) }));
-vi.mock("@/lib/i18n/client", () => ({ useT: () => ({ recorder: { liveMeetingNotesFolder: "New page in Meeting notes folder (default)", meetingNotesFolderName: "Meeting notes" } }) }));
+vi.mock("@/lib/i18n/client", () => ({ useT: () => ({ recorder: { liveNewInProject: "Project: {project}", liveMeetingNotesFolder: "New page in Meeting notes folder (default)", meetingNotesFolderName: "Meeting notes" } }) }));
 vi.mock("@/lib/api/recordings", () => ({ startLiveRecordingPage: mocks.start, streamLiveRecordingWindow: mocks.stream }));
 
+vi.mock("@/lib/api/context-scopes", () => ({ listContextProjects: mocks.projects }));
 vi.mock("@/lib/api/views", () => ({ listViews: mocks.list }));
 vi.mock("@/components/ui/confirm-dialog", () => ({ confirmDialog: mocks.confirm }));
 
 describe("[COMP:app-web/live-recording-page] default destination", () => {
+  it("offers writable projects even without pages and sends the selected project", async () => {
+    let hook!: ReturnType<typeof useLiveRecordingPage>;
+    function Harness() { hook = useLiveRecordingPage("workspace-1", "assistant-1"); return null; }
+    const root = createRoot(document.createElement("div"));
+    mocks.list.mockResolvedValue([]);
+    const project = { id: "p", name: "Atlas", status: "active", shared: { myRole: "participant", status: "active" } };
+    mocks.projects.mockResolvedValueOnce([project, { ...project, status: "archived" }, { ...project, browseOnly: true },
+      { ...project, shared: { myRole: "oversight", status: "active" } }]);
+    mocks.confirm.mockImplementationOnce(async ({ content }) => {
+      expect(content.props.items.slice(2)).toEqual([{ value: "project:p", label: "Project: Atlas" }]);
+      content.props.onChange("project:p");
+      return true;
+    });
+    mocks.start.mockResolvedValue({ pageId: "page-1" });
+    try {
+      await act(async () => root.render(<Harness />));
+      await hook.prepare();
+      expect(mocks.start).toHaveBeenCalledWith({ workspaceId: "workspace-1", destination: "project", sharedProjectId: "p" });
+    } finally { act(() => root.unmount()); vi.clearAllMocks(); }
+  });
+
   it("preselects the folder and creates nothing until the user confirms", async () => {
     let hook!: ReturnType<typeof useLiveRecordingPage>;
     function Harness() { hook = useLiveRecordingPage("workspace-1", "assistant-1"); return null; }

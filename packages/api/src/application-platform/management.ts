@@ -73,8 +73,14 @@ export class ApplicationManagementService {
     if(appId&&!clients.some(app=>app.id===appId))throw new ApplicationPlatformError('access_unavailable','The application is unavailable.')
     const metadata=await this.transaction(actorId,workspaceId,async client=>{
       const validity=await projectionLifetime(client,workspaceId,actorId)
-      const sources=(await client.query<{id:string;connectorInstanceId:string;status:string;revision:string;attendedProfile:string|null}>(`SELECT id,original_connector_instance_id AS "connectorInstanceId",status,revision::text,attended_profile AS "attendedProfile"
-        FROM connector_source_profiles WHERE workspace_id=$1 AND ($2::uuid IS NULL OR original_connector_instance_id=$2) ORDER BY (status='revoked'),updated_at DESC,id LIMIT 100`,[workspaceId,selection.data.connectorInstanceId??null])).rows
+      const sources=(await client.query<{id:string;connectorInstanceId:string;status:string;revision:string;attendedProfile:string|null;setupAssistantId:string|null}>(`
+        SELECT id,original_connector_instance_id AS "connectorInstanceId",status,revision::text,attended_profile AS "attendedProfile",
+          (SELECT r.assistant_id FROM connector_attended_setup_reviews r
+           WHERE $2::uuid IS NOT NULL AND r.profile_id=p.id AND r.workspace_id=p.workspace_id AND r.actor_id=$3
+             AND assistant_visible_to_member($3,r.assistant_id)
+           ORDER BY r.expires_at DESC,r.id LIMIT 1) AS "setupAssistantId"
+        FROM connector_source_profiles p WHERE workspace_id=$1 AND ($2::uuid IS NULL OR original_connector_instance_id=$2)
+        ORDER BY (status='revoked'),updated_at DESC,id LIMIT 100`,[workspaceId,selection.data.connectorInstanceId??null,actorId])).rows
       return {validForMs:validity,sources}
     })
     const grants=appId?await this.listGrants(actorId,workspaceId,appId):[]

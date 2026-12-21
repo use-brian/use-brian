@@ -581,6 +581,7 @@ export const TuningChatPanel = forwardRef<
   const knownNotices: Record<string, string> = {
     custom_model_image_fallback: tChat.noticeCustomModelImageFallback,
     custom_model_endpoint_fallback: tChat.noticeCustomModelEndpointFallback,
+    custom_model_quota_fallback: tChat.noticeCustomModelQuotaFallback,
     budget_downgraded: tChat.noticeBudgetDowngraded,
   };
   const notice = notices.some((item) => item.code === "queued") ? tGoal.queuedNotice

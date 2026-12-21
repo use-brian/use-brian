@@ -486,8 +486,32 @@ export function createConnectorInstanceStore(encryptionKey: Buffer | null): Conn
         values.push(JSON.stringify(updates.configPatch)); idx++
       }
       if(updates.compartments!==undefined||updates.projectIds!==undefined)sets.push("context_binding_origin = 'explicit'")
+      // Preserve the paired key on ordinary bearer rotation. Compare the
+      // encrypted snapshot in the UPDATE so a concurrent pairing cannot be lost.
+      let credentialGuard = ''
       if (updates.credentials !== undefined) {
-        const encrypted = encryptOrNull(updates.credentials, encryptionKey)
+        let credentials = updates.credentials
+        if (credentials && 'type' in credentials && credentials.type === 'bearer' && credentials.mcpSigningSecret === undefined) {
+          const { rows } = await queryWithRLS<{ credentials: Buffer | null }>(actingUserId,
+            'SELECT credentials FROM connector_instance WHERE id = $1', [id])
+          if (!rows[0]) return null
+          const previous = rows[0].credentials
+          if (previous) {
+            const stored = normalizeStoredCredentials(decryptCredentials(previous, requireKey(encryptionKey, 'read connector credentials')))
+            if (!stored) throw new Error('Invalid stored connector credential')
+            if (stored.type === 'bearer' && stored.mcpSigningSecret) credentials = { ...credentials, mcpSigningSecret: stored.mcpSigningSecret }
+          }
+          credentialGuard = ' AND credentials IS NOT DISTINCT FROM $' + idx++ + '::bytea'
+          values.push(previous)
+        }
+        if (credentials && 'type' in credentials && credentials.type === 'bearer' && credentials.mcpSigningSecret) {
+          // Recheck ownership in the write itself. General membership RLS also
+          // permits non-owners and cannot authorize a signing key rotation.
+          credentialGuard += " AND scope = 'workspace' AND custom AND EXISTS (SELECT 1 FROM workspace_members m"
+            + " WHERE m.workspace_id = connector_instance.workspace_id AND m.role = 'owner' AND m.user_id = $" + idx++ + ")"
+          values.push(actingUserId)
+        }
+        const encrypted = encryptOrNull(credentials, encryptionKey)
         sets.push(`credentials = $${idx}`); values.push(encrypted); idx++
         sets.push(`credentials_type = $${idx}`); values.push(credsTypeOf(updates.credentials)); idx++
         // A fresh credential clears any prior auth-failure (reconnect recovery).
@@ -508,7 +532,7 @@ export function createConnectorInstanceStore(encryptionKey: Buffer | null): Conn
       const result = await queryWithRLS<PublicRow>(
         actingUserId,
         `UPDATE connector_instance SET ${sets.join(', ')}
-         WHERE id = $${idx}
+         WHERE id = $${idx}${credentialGuard}
          RETURNING ${PUBLIC_COLS}`,
         values,
       )

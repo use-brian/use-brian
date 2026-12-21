@@ -133,7 +133,7 @@ export interface ActivationAuthority {
   /** Pin an instance or grant binding against its catalog-time fingerprint. */
   pinBinding(binding: ConnectorContextBinding): void
   /** Pin the auth headers resolved for an instance. */
-  pinAuth(instanceId: string, headers: Record<string, string>): void
+  pinAuth(instanceId: string, headers: Record<string, string>, signedMcp?: boolean): void
   /** Re-check every pin; throws `AuthorityChangedError` on any change. */
   assertBindingsCurrent(mayHaveExecuted?: boolean): Promise<void>
 }

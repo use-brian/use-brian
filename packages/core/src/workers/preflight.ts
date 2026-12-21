@@ -14,6 +14,7 @@ import type { LLMProvider, TokenUsage } from '@use-brian/agent-runtime/providers
 import type { Tool, ToolContext } from '@use-brian/agent-runtime/tools/types.js'
 import { assertModelInputAuthority, type QueryEvent } from '@use-brian/agent-runtime/engine/query-loop.js'
 import { createWorkerManager, type WorkerRunsStore, type WorkerOptions } from './worker.js'
+import { concurrencyLimit } from '../concurrency.js'
 import { classifySplit, type SplitResult } from './splitter.js'
 
 /**
@@ -65,7 +66,7 @@ export type PreflightOptions = {
    * prompt. The research-tier model is passed via `model`.
    */
   researchMode?: boolean
-  /** Cap concurrent workers (memory pressure). Absent → manager default. */
+  /** Cap concurrent workers (memory pressure). Absent → ordinary worker limit. */
   maxConcurrent?: number
   /**
    * When the splitter declines to split (one focused ask, or a short prompt),
@@ -122,13 +123,17 @@ export async function runPreflight(options: PreflightOptions): Promise<Preflight
     manager.setOnEvent((workerId, event) => onEvent(event, workerId, manager.getDescription(workerId) ?? undefined))
   }
 
-  for (const taskPrompt of tasksToRun) {
-    if (context.abortSignal?.aborted) break
-    manager.spawn(taskPrompt, context, tools)
+  // The manager refuses excess spawns rather than queuing them. Run in
+  // waves so a smaller pool never silently drops a classified task.
+  const width = options.maxConcurrent ?? concurrencyLimit('ORDINARY_WORKER_CONCURRENCY')
+  if (!Number.isSafeInteger(width) || width < 1) throw new RangeError('Invalid preflight concurrency')
+  for (let i = 0; i < tasksToRun.length && !context.abortSignal?.aborted; i += width) {
+    for (const taskPrompt of tasksToRun.slice(i, i + width)) {
+      if (context.abortSignal?.aborted) break
+      manager.spawn(taskPrompt, context, tools)
+    }
+    await manager.waitAll()
   }
-
-  // Step 3: Wait for all workers to complete
-  await manager.waitAll()
 
   // Step 4: Collect and format results
   const notifications = manager.drainNotifications()
