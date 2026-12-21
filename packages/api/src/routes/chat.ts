@@ -9508,8 +9508,8 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       }
       res.end()
     } finally {
-      releaseChatSlot?.()
       requestPermissions?.dispose()
+      releaseChatSlot?.()
       presentation.dispose()
       // Include started turns that fail during preparation. Queued input and
       // requests refused before a turn starts have their own route telemetry.
