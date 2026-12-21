@@ -1399,6 +1399,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         : connectors.find((c) => parsedGovernanceId
           ? c.id === parsedGovernanceId.instanceId && c.connectorId === providerId
           : c.connectorId === providerId)
+      let workspaceTarget: { workspaceId: string; instanceId: string } | undefined
       let mcpUrl: string | null = personal?.url ?? null
       let mcpName: string = personal?.name ?? connectorId
       // Outbound auth headers (bearer / custom header) for an auth-required
@@ -1450,6 +1451,7 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
               res.status(404).json({ error: 'Connector instance not found' })
               return
             }
+            workspaceTarget = { workspaceId: assistantTeamId, instanceId: workspaceCustom.id }
             mcpUrl = workspaceCustom.url
             mcpName = workspaceCustom.label
             authHeaders = buildConnectorAuthHeaders(
@@ -1468,6 +1470,24 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       if (!mcpUrl) { res.json({ tools: [], serverName: providerId }); return }
 
       const { discoverMcpServer } = await import('../mcp/client.js')
+      const { requiresSignedDiscovery, discoverSignedTools } = await import('../application-platform/studio-source-discovery.js')
+      if (workspaceTarget && await requiresSignedDiscovery(workspaceTarget.workspaceId, workspaceTarget.instanceId)) {
+        res.set('Cache-Control', 'private, no-store')
+        try {
+          const { server, assertCurrent } = await discoverSignedTools(req, {
+            ...workspaceTarget, assistantId, name: mcpName, headers: authHeaders,
+          })
+          const tools = await toolPickerPolicies(policyStore, {
+            assistantId, userId: policyUserId, serverName: policyServerName ?? server.name,
+          }, classifyPickerTools(server.tools))
+          const readOnly = policyUserId !== member.userId
+          await assertCurrent()
+          res.json({ tools: visibleToolPolicies(tools, readOnly), readOnly, serverName: server.name })
+        } catch {
+          res.status(403).json({ error: 'Signed discovery unavailable', signedDiscovery: true })
+        }
+        return
+      }
       const server = await discoverMcpServer(mcpUrl, mcpName, authHeaders)
       policyServerName ??= server.name
 

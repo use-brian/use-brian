@@ -157,6 +157,12 @@ export const zh: Dictionary = {
     "unsupportedTransport": "已連接，但此頻道不支援核准通知傳遞。",
 },
   attendedSourceSetup: {
+    setupAssistant: "目前設定的助理",
+    signedUnavailable: "暫時無法讀取簽章工具。請檢查此助理的連線授權及你在來源系統中的帳號權限，然後重新開啟此面板。",
+    assistant: "授權助理",
+    chooseAssistant: "選擇助理",
+    assistantHint: "請選擇來源系統核准的助理。切換助理會清除草稿。每個人仍使用自己的權限。",
+    signedTools: "請在工作室 → 助理中選擇已授權的助理，使用自己的帳號查看工具。",
     revoke: "撤銷設定",
     revokeHint: "這會封鎖受保護的存取並保留歷史限制。撤銷後請建立新審查以變更或重新開始設定。",
     "title": "共用使用者身分",

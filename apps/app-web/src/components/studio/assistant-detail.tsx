@@ -437,7 +437,7 @@ export function AssistantDetail({
           <BrainTab assistantId={id} workspaceId={assistant.workspaceId ?? null} />
         )}
         {roleKnown && tab === "tools" && (
-          <ConnectorsTab
+          <ConnectorsTab key={id}
             assistantId={id}
             assistantClearance={assistant.clearance}
             workspaceId={assistant.workspaceId ?? null}
@@ -1468,7 +1468,7 @@ function ConnectorsTab({
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState<string | null>(null);
   const [expandedTools, setExpandedTools] = useState<string | null>(null);
-  const [toolsMap, setToolsMap] = useState<Record<string, { tools: ToolPerm[]; serverName: string; loading: boolean; readOnly?: boolean; unavailable?: boolean }>>({});
+  const [toolsMap, setToolsMap] = useState<Record<string, { tools: ToolPerm[]; serverName: string; loading: boolean; readOnly?: boolean; unavailable?: boolean; signedUnavailable?: boolean }>>({});
 
   // Skills state. Two groups, two tables, two routes - see WorkspaceSkillItem.
   const [skills, setSkills] = useState<SkillItem[]>([]);
@@ -1621,7 +1621,8 @@ function ConnectorsTab({
         const data = await res.json();
         setToolsMap((prev) => ({ ...prev, [connectorId]: { tools: data.tools ?? [], serverName: data.serverName ?? "", loading: false, readOnly: data.readOnly === true } }));
       } else {
-        setToolsMap((prev) => ({ ...prev, [connectorId]: { ...prev[connectorId], loading: false, unavailable: true, tools: [] } }));
+        const signedUnavailable = res.status === 403 && (await res.json().catch(() => null))?.signedDiscovery === true;
+        setToolsMap((prev) => ({ ...prev, [connectorId]: { serverName: "", loading: false, unavailable: true, signedUnavailable, tools: [] } }));
       }
     } catch {
       setToolsMap((prev) => ({ ...prev, [connectorId]: { ...prev[connectorId], loading: false, unavailable: true, tools: [] } }));
@@ -1669,7 +1670,7 @@ function ConnectorsTab({
       setExpandedTools(null);
     } else {
       setExpandedTools(c.id);
-      if (c.connected && c.enabled && !toolsMap[c.id]) loadTools(c.id);
+      if (c.connected && c.enabled && !toolsMap[c.id]?.loading) loadTools(c.id);
     }
   }
 
@@ -1932,7 +1933,9 @@ function ConnectorsTab({
               <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${isExpanded && c.connected && c.enabled ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
                 <div className="overflow-hidden">
                   <div className="px-5 pb-4 pt-1">
-                    <ConnectorToolGovernance
+                    {isExpanded && c.connected && c.enabled && (toolsMap[c.id]?.signedUnavailable
+                      ? <p role="status" className="text-sm text-muted-foreground">{t.attendedSourceSetup.signedUnavailable}</p>
+                      : <ConnectorToolGovernance
                       connectorId={providerId}
                       scope={c.scope}
                       loading={toolsMap[c.id]?.loading}
@@ -1951,7 +1954,7 @@ function ConnectorsTab({
                       }
                       workspaceId={workspaceId}
                       instanceId={c.instanceId}
-                    />
+                    />)}
                   </div>
                 </div>
               </div>

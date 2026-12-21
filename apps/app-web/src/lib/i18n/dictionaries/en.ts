@@ -170,6 +170,12 @@ export const en = {
     "unsupportedTransport": "Connected, but this channel does not support approval delivery.",
 },
   attendedSourceSetup: {
+    setupAssistant: "Assistant in the current setup",
+    signedUnavailable: "Signed tools are unavailable. Check the connection approval for this assistant and your account access at the source, then reopen this panel.",
+    assistant: "Assistant to authorize",
+    chooseAssistant: "Choose an assistant",
+    assistantHint: "Choose the assistant approved by the source. Changing it clears this draft. Each person keeps their own access.",
+    signedTools: "View tools in Studio → Assistants using the approved assistant and your own account.",
     revoke: "Revoke setup",
     revokeHint: "This blocks protected access and preserves prior history restrictions. After revoking, create a new review to change or restart setup.",
     "title": "Shared user identity",

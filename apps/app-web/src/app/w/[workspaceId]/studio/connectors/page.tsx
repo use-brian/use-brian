@@ -1344,6 +1344,7 @@ function ConnectorsList() {
   const [wsToolPolicies, setWsToolPolicies] = useState<Record<string, {
     policies: Record<string, ToolPolicy>;
     tools: WorkspaceToolCatalogItem[];
+    signedDiscovery?: boolean;
     loading: boolean;
     error: boolean;
   }>>({});
@@ -1480,11 +1481,12 @@ function ConnectorsList() {
       const data = (await res.json()) as {
         policies?: Array<{ toolName: string; policy: ToolPolicy }>;
         tools?: WorkspaceToolCatalogItem[];
+        signedDiscovery?: boolean;
       };
       for (const p of data.policies ?? []) map[p.toolName] = p.policy;
       setWsToolPolicies((prev) => ({
         ...prev,
-        [instanceId]: { policies: map, tools: data.tools ?? [], loading: false, error: false },
+        [instanceId]: { policies: map, tools: data.tools ?? [], signedDiscovery: data.signedDiscovery, loading: false, error: false },
       }));
     } catch {
       setWsToolPolicies((prev) => ({
@@ -4069,7 +4071,7 @@ function ConnectorsList() {
                     )}
                   </div>
 
-                  {sel.custom && <AttendedSourceSetup instanceId={iid} onCredentialsSaved={fetchConnectors} />}
+                  {sel.custom && <AttendedSourceSetup instanceId={iid} onCredentialsSaved={() => { void fetchConnectors(); void loadWsToolPolicies(iid); }} />}
 
                   {wsManageError && (
                     <div className="text-[11px] text-destructive bg-destructive/10 border border-destructive/30 rounded-lg px-3 py-2">
@@ -4277,7 +4279,7 @@ function ConnectorsList() {
                         {tc.wsToolPolicyTitle}
                       </div>
                       <p className="text-[11px] text-muted-foreground">{tc.wsToolPolicyDesc}</p>
-                      {polEntry?.error ? (
+                      {polEntry?.signedDiscovery ? <p className="text-sm">{t.attendedSourceSetup.signedTools}</p> : polEntry?.error ? (
                         <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-4 py-3 text-xs text-destructive">
                           <p>{tc.wsToolLoadError}</p>
                           <button

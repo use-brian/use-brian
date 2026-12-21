@@ -12,6 +12,8 @@ import {
   workspaceConnectorInstanceRoutes,
 } from '../connector-instances.js'
 
+const requiresSignedDiscovery = vi.hoisted(() => vi.fn().mockResolvedValue(false))
+vi.mock('../../application-platform/studio-source-discovery.js', () => ({ requiresSignedDiscovery }))
 const mockDiscoverMcpServer = vi.hoisted(() => vi.fn())
 vi.mock('../../mcp/client.js', () => ({
   discoverMcpServer: (...args: unknown[]) => mockDiscoverMcpServer(...args),
@@ -247,6 +249,19 @@ describe('[COMP:api/connector-instances-route] connector instance routes', () =>
       .send({ policy: 'allow', classification: 'write' })
     expect(updated.status).toBe(200)
     expect(setPolicy).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: WS, serverName: `github:${IID}`, toolName: 'issues', updatedBy: 'u1' }))
+  })
+
+  it('returns policies without fetching credentials or probing a protected source outside an assistant', async () => {
+    const { app, get, getAuthCredentials } = makeApp()
+    get.mockResolvedValue(instance({
+      provider: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', custom: true, url: 'https://mcp.example/mcp',
+    }))
+    requiresSignedDiscovery.mockResolvedValueOnce(true)
+    const result = await request(app).get(`/api/workspaces/${WS}/connectors/${IID}/tool-policies`).expect(200)
+    expect(requiresSignedDiscovery).toHaveBeenCalledWith(WS, IID)
+    expect(result.body).toEqual({ policies: [], tools: [], signedDiscovery: true })
+    expect(getAuthCredentials).not.toHaveBeenCalled()
+    expect(mockDiscoverMcpServer).not.toHaveBeenCalled()
   })
 
   it('live-discovers tools for a transferred custom connector with its workspace credential', async () => {

@@ -12,6 +12,8 @@ import { WORKSPACE_IDENTITY_REFRESH_EVENT } from '@/lib/workspace-identity-event
 import { ORGANIZATION_CHANGED_EVENT } from '@/lib/api/workspace-access';
 import { authFetch } from '@/lib/auth-fetch';
 import { publicRuntimeConfig } from '@/lib/runtime-public-config';
+import { useAssistantsData } from '@/app/w/[workspaceId]/studio/assistants/use-assistants-data';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { confirmDialog } from '@/components/ui/confirm-dialog';
 
@@ -23,12 +25,48 @@ export function AttendedSourceSetup({ instanceId, onCredentialsSaved }: { instan
   const { workspaceId, me, role } = useWorkspaceContext();
   const t = useT().attendedSourceSetup;
   if (role !== 'owner') return <p className="text-sm text-muted-foreground">{t.ownerOnly}</p>;
-  return <OwnerSetup key={`${workspaceId}:${me.id}:${instanceId}:${role}`} workspaceId={workspaceId} viewerId={me.id} instanceId={instanceId} onCredentialsSaved={onCredentialsSaved} />;
+  return <AssistantSelection key={`${workspaceId}:${me.id}:${instanceId}:${role}`} workspaceId={workspaceId} viewerId={me.id} instanceId={instanceId} onCredentialsSaved={onCredentialsSaved} />;
 }
 
-function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved }: { workspaceId: string; viewerId: string; instanceId: string; onCredentialsSaved: () => void }) {
+type SetupProps = { workspaceId: string; viewerId: string; instanceId: string; onCredentialsSaved: () => void };
+
+function AssistantSelection(props: SetupProps) {
   const t = useT().attendedSourceSetup;
-  const key = `${applicationManagementCacheKey(workspaceId, viewerId)}:connector:${instanceId}`;
+  const { assistants, error, refresh } = useAssistantsData(props.workspaceId);
+  const [choice, setChoice] = useState<string | null>(null);
+  const options = (assistants ?? []).filter(item => item.workspaceId === props.workspaceId);
+  const selected = choice === null && options.length === 1 ? options[0] : options.find(item => item.id === choice);
+  function picker(locked: boolean) {
+    return <div className="min-w-0 space-y-1">
+      <p className="font-medium">{t.assistant}</p>
+      <Select items={options.map(item => ({ value: item.id, label: item.name }))}
+        disabled={locked || !options.length} value={selected?.id ?? null}
+        onValueChange={id => { if (id && !locked) setChoice(id); }}>
+        <SelectTrigger aria-label={t.assistant} className="w-full min-w-0">
+          <SelectValue placeholder={t.chooseAssistant} className="min-w-0 truncate" />
+        </SelectTrigger>
+        <SelectContent>{options.map(item => <SelectItem key={item.id} value={item.id}>
+          <span className="min-w-0 truncate">{item.name}{item.placementDepartmentName ? ' · ' + item.placementDepartmentName : ''}</span>
+        </SelectItem>)}</SelectContent>
+      </Select>
+      {selected && <code className="block select-all break-all text-xs text-muted-foreground">{selected.id}</code>}
+      <p className="text-xs text-muted-foreground">{t.assistantHint}</p>
+    </div>;
+  }
+  if (!selected) return <section aria-label={t.title} className="min-w-0 space-y-3 rounded-lg border border-border p-4 text-sm">
+    <h3 className="font-semibold">{t.title}</h3>
+    {picker(false)}
+    {(error || assistants && !options.length) ? <><p role="alert">{t.unavailable}</p>
+      <Button className="max-sm:min-h-11" onClick={() => void refresh()}>{t.refresh}</Button></> : null}
+  </section>;
+  return <OwnerSetup key={selected.id} {...props} assistantId={selected.id} assistantName={selected.name} options={options} picker={picker} />;
+}
+
+function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved, assistantId, assistantName, options, picker }: SetupProps & {
+  assistantId: string; assistantName: string; options: { id: string; name: string }[]; picker: (locked: boolean) => React.ReactNode;
+}) {
+  const t = useT().attendedSourceSetup;
+  const key = `${applicationManagementCacheKey(workspaceId, viewerId)}:connector:${instanceId}:assistant:${assistantId}`;
   const [token, setToken] = useState(''), [busy, setBusy] = useState(false), [uncertain, setUncertain] = useState(false);
   const [message, setMessage] = useState(''), [identity, setIdentity] = useState<ApplicationManagementResult | null>(null), [review, setReview] = useState<Review | null>(null);
   const [tenant, setTenant] = useState(''), [audience, setAudience] = useState(''), [sourceBaseUrl, setSourceBaseUrl] = useState('');
@@ -37,7 +75,7 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved }: {
   const preparedReview = useRef<Review | null>(null);
   const epoch = useRef(0), alive = useRef(true), pending = useRef(false), dialog = useRef<AbortController | null>(null);
   const purge = useCallback(() => { epoch.current++; dialog.current?.abort(); pending.current = false; setBusy(false); setToken(''); setReview(null); setIdentity(null); setMessage(''); setTenant(''); setAudience(''); setSourceBaseUrl(''); setProbeTool(''); setProbeJson('{}'); setActionTools(''); setIdempotencyKey(''); }, []);
-  const resource = useCachedResource(key, () => fetchApplicationManagement(workspaceId, viewerId, undefined, undefined, instanceId), { expiresInMs: projectionRemainingMs });
+  const resource = useCachedResource(key, () => fetchApplicationManagement(workspaceId, viewerId, undefined, undefined, instanceId, assistantId), { expiresInMs: projectionRemainingMs });
   const data = useProtectedProjection(key, resource.data, purge, resource.refresh);
   useEffect(() => {
     alive.current = true;
@@ -51,11 +89,11 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved }: {
     // First refresh installs the profile created by our own review. Present the
     // receipt only after the protected projection accepts that new metadata.
     const current = data.sources.items.find(item => item.id === candidate.result.profileId);
-    if (current?.status === 'pending' && candidate.expiresAt > Date.now()) {
+    if (current?.connectorInstanceId === instanceId && candidate.assistantId === assistantId && (!current.setupAssistantId || current.setupAssistantId === assistantId) && current.status === 'pending' && candidate.expiresAt > Date.now()) {
       preparedReview.current = null;
       setReview(candidate);
     }
-  }, [data]);
+  }, [data, assistantId, instanceId]);
   useEffect(() => {
     if (!review) return;
     const timer = setTimeout(() => { dialog.current?.abort(); setReview(null); setMessage(t.expired); }, Math.max(0, review.expiresAt - Date.now()));
@@ -65,6 +103,7 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved }: {
   const sources = data?.sources.items.filter(item => item.connectorInstanceId === instanceId) ?? [];
   const liveSources = sources.filter(item => item.status !== 'revoked');
   const source = liveSources[0] ?? sources[0];
+  const configured = options.find(item => item.id === source?.setupAssistantId);
   const activeProfileId = typeof review?.result.profileId === 'string' ? review.result.profileId : source?.attendedProfile ? source.id : null;
   const status = !data ? (resource.error ? t.unavailable : t.loading) : !source ? t.notConfigured : liveSources.length > 1 ? t.unavailable : source.status === 'qualified' ? (source.attendedProfile?.startsWith('attended_governed_') ? t.qualified : t.unavailable) : source.status === 'pending' ? t.pending : source.status === 'revoked' ? t.revoked : t.unavailable;
 
@@ -100,7 +139,6 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved }: {
     let probeInput: Record<string, unknown>;
     try { const value: unknown = JSON.parse(probeJson); if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(); probeInput = value as Record<string, unknown>; }
     catch { setMessage(t.invalidJson); return; }
-    const assistantId = data!.actor.assistantId;
     const input: AttendedConnectorSetupInput = { instanceId, tenant: tenant.trim(), audience: audience.trim(), sourceBaseUrl: sourceBaseUrl.trim(), probeTool: probeTool.trim(), probeInput,
       ...(actionTools.trim() ? { actions: { tools: actionTools.split('\n').map(value => value.trim()).filter(Boolean), idempotencyMetadataKey: idempotencyKey.trim() } } : {}) };
     const result = await command({ kind: 'connector.source.review', assistantId, input });
@@ -110,35 +148,39 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved }: {
     await resource.refresh();
   }
   async function apply() {
-    if (!review || blocked || review.expiresAt <= Date.now() || dialog.current && !dialog.current.signal.aborted) return;
+    if (!review || review.assistantId !== assistantId || blocked || review.expiresAt <= Date.now() || dialog.current && !dialog.current.signal.aborted) return;
     const selected = review, generation = epoch.current;
     const controller = new AbortController(); dialog.current?.abort(); dialog.current = controller;
-    const accepted = await confirmDialog({ signal: controller.signal, title: t.apply, description: t.confirm, confirmLabel: t.apply, cancelLabel: t.cancel,
+    const accepted = await confirmDialog({ signal: controller.signal, title: t.apply, description: [assistantName, t.confirm].join(' — '), confirmLabel: t.apply, cancelLabel: t.cancel,
       content: <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs">{pretty({ ...selected.result, input: selected.input })}</pre> });
     dialog.current = null;
     if (!accepted || controller.signal.aborted || generation !== epoch.current || selected.expiresAt <= Date.now()) return;
-    await run(async () => { const result = await command({ kind: 'connector.source.apply', assistantId: selected.assistantId, reviewId: selected.reviewId }); if (!result) return; setReview(null); setMessage(result.state === 'qualified' ? t.qualified : t.unavailable); await resource.refresh(); });
+    await run(async () => { const result = await command({ kind: 'connector.source.apply', assistantId: selected.assistantId, reviewId: selected.reviewId }); if (!result) return; setReview(null); onCredentialsSaved(); setMessage(result.state === 'qualified' ? t.qualified : t.unavailable); await resource.refresh(); });
   }
   async function revoke() {
     if (!activeProfileId || blocked) return;
     const generation = epoch.current, controller = new AbortController();
     dialog.current?.abort(); dialog.current = controller;
-    const accepted = await confirmDialog({ signal: controller.signal, title: t.revoke, description: t.revokeHint, confirmLabel: t.revoke, cancelLabel: t.cancel });
+    const accepted = await confirmDialog({ signal: controller.signal, title: t.revoke, description: configured ? [configured.name, t.revokeHint].join(' — ') : t.revokeHint, confirmLabel: t.revoke, cancelLabel: t.cancel });
     dialog.current = null;
     if (!accepted || controller.signal.aborted || generation !== epoch.current) return;
-    await run(async () => { const result = await command({ kind: 'connector.source.revoke', profileId: activeProfileId }); if (!result) return; setReview(null); await resource.refresh(); });
+    await run(async () => { const result = await command({ kind: 'connector.source.revoke', profileId: activeProfileId }); if (!result) return; setReview(null); onCredentialsSaved(); await resource.refresh(); });
   }
   async function refresh() { const generation = epoch.current; const refreshed = await resource.refresh(); if (alive.current && generation === epoch.current && refreshed) { setUncertain(false); setMessage(''); setReview(null); } }
   const fields = [[t.tenant, tenant, setTenant], [t.audience, audience, setAudience], [t.sourceBaseUrl, sourceBaseUrl, setSourceBaseUrl], [t.probeTool, probeTool, setProbeTool]] as const;
   return <section className="min-w-0 space-y-3 rounded-lg border border-border p-4 text-sm" aria-label={t.title}>
-    <h3 className="font-semibold">{t.title}</h3><p>{t.boundary}</p><p role="status">{review ? t.pending : status}</p>
+    <h3 className="font-semibold">{t.title}</h3><p>{t.boundary}</p>
+    {picker(busy || uncertain || !!review)}
+    <p role="status">{review ? t.pending : status}</p>
+    {configured && source.status !== 'revoked' && <p className="break-words">{t.setupAssistant} <strong>{configured.name}</strong>
+      <code className="block select-all break-all text-xs">{configured.id}</code></p>}
     {message && <p role="alert">{message}</p>}
     <Button className="max-sm:min-h-11" disabled={busy} onClick={() => void refresh()}>{t.refresh}</Button>
     {data && <>
       {!review && <>
       <label className="block">{t.bearer}<input className={fieldClass} type="password" autoComplete="new-password" value={token} disabled={blocked || !!review} onChange={event => setToken(event.target.value)} /></label>
       <Button className="max-sm:min-h-11" disabled={blocked || !!review || !token || /[\r\n]/.test(token)} onClick={() => void run(saveCredentials)}>{t.saveCredentials}</Button>
-      <Button className="max-sm:min-h-11" disabled={blocked || !!review} onClick={() => void run(async () => { const result = await command({ kind: 'connector.identity.prepare', assistantId: data.actor.assistantId }); if (result) setIdentity(result); })}>{t.prepare}</Button>
+      <Button className="max-sm:min-h-11" disabled={blocked || !!review} onClick={() => void run(async () => { const result = await command({ kind: 'connector.identity.prepare', assistantId }); if (result) setIdentity(result); })}>{t.prepare}</Button>
       {identity && <div><p>{t.publicMaterial}</p><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs">{pretty(identity)}</pre></div>}
       <fieldset disabled={blocked || !!review} className="space-y-3">
         {fields.map(([label, value, setValue]) => <label key={label} className="block">{label}<input className={fieldClass} value={value} onChange={event => setValue(event.target.value)} /></label>)}

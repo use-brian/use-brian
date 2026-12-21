@@ -157,6 +157,12 @@ export const ja: Dictionary = {
     "unsupportedTransport": "接続済みですが、このチャネルは承認の配信に対応していません。",
 },
   attendedSourceSetup: {
+    setupAssistant: "現在設定されているアシスタント",
+    signedUnavailable: "署名付きツールを取得できません。このアシスタントの接続承認と接続先でのアカウント権限を確認後、パネルを開き直してください。",
+    assistant: "承認するアシスタント",
+    chooseAssistant: "アシスタントを選択",
+    assistantHint: "接続先で承認されたアシスタントを選びます。切り替えると下書きが消えます。各自の権限は変わりません。",
+    signedTools: "Studio → アシスタントで承認済みのアシスタントを選び、自分のアカウントでツールを確認してください。",
     revoke: "設定を取り消す",
     revokeHint: "保護されたアクセスを停止し、履歴の制限を維持します。取り消し後、新しいレビューで設定を変更または再開してください。",
     "title": "共有ユーザーID",

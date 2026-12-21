@@ -250,6 +250,11 @@ export function workspaceConnectorInstanceRoutes(opts: ConnectorInstanceRouteOpt
         }, label)
         tools = await lifecycle.projectToolInventory({ userId: gate.userId, serverName: governanceId, tools: server.tools })
       } else if (gate.instance.custom && gate.instance.url && gate.instance.provider !== 'cli') {
+        const { requiresSignedDiscovery } = await import('../application-platform/studio-source-discovery.js')
+        if (await requiresSignedDiscovery(workspaceId, gate.instance.id)) {
+          res.set('Cache-Control', 'private, no-store').json({ policies, tools: [], signedDiscovery: true })
+          return
+        }
         const credentials = await opts.connectorInstanceStore.getAuthCredentials(gate.userId, gate.instance.id)
         const { discoverMcpServer } = await import('../mcp/client.js')
         const server = await discoverMcpServer(

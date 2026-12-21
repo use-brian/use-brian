@@ -168,6 +168,12 @@ export const zhCN: Dictionary = {
     "unsupportedTransport": "已连接，但此频道不支持批准通知投递。",
 },
   attendedSourceSetup: {
+    setupAssistant: "当前配置的助手",
+    signedUnavailable: "暂时无法读取签名工具。请检查此助手的连接授权及你在来源系统中的账号权限，然后重新打开此面板。",
+    assistant: "授权助手",
+    chooseAssistant: "选择助手",
+    assistantHint: "请选择来源系统批准的助手。切换助手会清空草稿。每个人仍使用自己的权限。",
+    signedTools: "请在工作室 → 助手中选择已授权的助手，使用自己的账号查看工具。",
     revoke: "撤销设置",
     revokeHint: "这会阻止受保护的访问并保留历史限制。撤销后请创建新审核以更改或重新开始设置。",
     "title": "共享用户身份",
