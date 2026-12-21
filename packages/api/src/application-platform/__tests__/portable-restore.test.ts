@@ -373,6 +373,17 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
    },sha256:expect.stringMatching(/^[0-9a-f]{64}$/),
   }])
  })
+ it('authenticates private Memory record lineage without changing historical verifiers', {timeout:pairedProfileTimeout}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const head='8406_private_memory_record_lineage.sql'
+  const [previous,current]=await Promise.all([releases.currentReleaseSource('8405_workspace_home_department_policy.sql'),releases.currentReleaseSource(head)])
+  expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
+  expect(current.additionalCatalogs).toEqual(previous.additionalCatalogs)
+  expect(current.sourceDigest).not.toBe(previous.sourceDigest)
+  const check='snapshot:=public.read_admitted_application_field_snapshot(w,node.id,node.version);'
+  expect(previous.sql.split(check)).toHaveLength(1)
+  expect(current.sql.split(check)).toHaveLength(3)
+ })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]

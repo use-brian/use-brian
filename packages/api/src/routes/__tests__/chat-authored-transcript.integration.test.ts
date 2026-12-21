@@ -56,7 +56,7 @@ const { DeliveryAudienceUnverifiedError } = await import('../../context-scope/de
 const { FeedCollaborationError } = await import('../../db/feed-collaboration-store.js')
 const { sessionRoutes } = await import('../sessions.js')
 const { sessionQuestionRoutes } = await import('../sessions-questions.js')
-const { getAppPool, getPool } = await import('../../db/client.js')
+const { getAppPool, getPool, withRLSTransaction, runWithAgentAccess } = await import('../../db/client.js')
 const { authSessionStore } = await import('../../db/auth-session-store.js')
 const { readNativeConversationHistory } = await import('../../db/chat-presentation.js')
 const { createPersonalWebSession } = await import('../../db/sessions.js')
@@ -133,6 +133,64 @@ async function harness(chunks: ProviderRound, tools: Tool[] = [askQuestionTool],
 }
 
 describe.sequential('[COMP:api/chat-route] native original reply publication', () => {
+  it('saves a private memory once after reading a previous reply', async () => {
+    const summary = 'The fictional kitten is named Willow.'
+    let memoryId: string | undefined
+    const h = await harness(call => {
+      if (call === 0) return toolRound('initial', CONVERSATION_CONTEXT_TOOL)
+      if (call === 1) return text('Willow is a lovely name.')
+      if (call === 2) return toolRound('history', CONVERSATION_CONTEXT_TOOL)
+      if (call === 3) return toolRound('remember', 'saveMemory').map(chunk => chunk.type === 'tool_use_delta'
+        ? { ...chunk, input: JSON.stringify({ summary, scope: 'user' }) } : chunk)
+      if (call === 5) return toolRound('history', CONVERSATION_CONTEXT_TOOL)
+      if (call === 6) return toolRound('recall', 'getMemory').map(chunk => chunk.type === 'tool_use_delta'
+        ? { ...chunk, input: JSON.stringify({ id: memoryId }) } : chunk)
+      return text('Fictional response.')
+    })
+    try {
+      await h.f.memory('Fictional index candidate.', h.f.ownerId)
+      expect(frames(await h.send({ message: 'I named my kitten Willow.' }), 'done')).toHaveLength(1)
+      const raw = await h.send({ message: 'Please remember her name.' })
+      expect(frames(raw, 'tool_result')).toMatchObject([
+        { name: CONVERSATION_CONTEXT_TOOL, isError: false }, { name: 'saveMemory', isError: false },
+      ])
+      expect(frames(raw, 'error')).toEqual([])
+      expect(frames(raw, 'done')).toHaveLength(1)
+      const saved = await h.f.pool.query(`SELECT id, user_id, summary FROM memories WHERE workspace_id=$1 AND summary=$2`, [h.f.workspaceId, summary])
+      expect(saved.rows).toEqual([{ id: expect.any(String), user_id: h.f.ownerId, summary }])
+      memoryId = saved.rows[0].id
+      const next = await h.send({ message: 'What do you remember?' })
+      expect(frames(next, 'error')).toEqual([])
+      expect(frames(next, 'done')).toHaveLength(1)
+      const lineage = await h.f.pool.query(`SELECT s.source_kind, s.source_version, f.type_key, f.selection
+        FROM scope_derivations d JOIN scope_derivation_sources s ON s.workspace_id=d.workspace_id AND s.derivation_id=d.id
+        LEFT JOIN application_field_resources f ON f.workspace_id=s.workspace_id AND f.id=s.source_id
+        WHERE d.workspace_id=$1 AND d.resource_kind='memory' AND d.resource_id=$2 AND d.producer='tool:saveMemory:create'
+        ORDER BY s.source_kind,f.selection`, [h.f.workspaceId, memoryId])
+      const domain = { source_kind: 'application_field', source_version: expect.stringMatching(/^[a-f0-9]{64}$/), type_key: 'memory', selection: 'query_domain' }
+      const record = { source_kind: 'conversation_record', source_version: '1', type_key: null, selection: null }
+      const candidate = { ...domain, selection: 'query' }
+      expect(lineage.rows).toEqual([candidate, candidate, domain, domain, record, record, record, { ...record, source_kind: 'memory' }])
+      expect(frames(next, 'tool_result')).toMatchObject([{ isError: false }, { name: 'getMemory', isError: false, output: expect.stringContaining(summary) }])
+      const read = async (actor: typeof h.f.ownerId) => {
+        const { security } = await h.f.execution(actor)
+        return runWithAgentAccess({ ...security.access, sharedAudience: false }, () => withRLSTransaction(actor, client =>
+          client.query('SELECT id FROM memories WHERE id=$1', [memoryId]), h.f.assistantId))
+      }
+      expect((await read(h.f.ownerId)).rowCount).toBe(1)
+      expect((await read(h.f.firstId)).rowCount).toBe(0)
+      // The virtual query domain is not a native row. Its exact field snapshot
+      // must still be checked even when all selected dialogue remains readable.
+      const added = await h.f.memory('Fictional independent candidate.', h.f.ownerId)
+      expect((await read(h.f.ownerId)).rowCount).toBe(0)
+      await h.f.pool.query('UPDATE memories SET scope_held=true WHERE id=$1', [added.id])
+      expect((await read(h.f.ownerId)).rowCount).toBe(1)
+      const held = await h.f.pool.query('UPDATE session_messages SET scope_held=true WHERE session_id=$1 AND sequence_num=1', [h.session.id])
+      expect(held.rowCount).toBe(1)
+      expect((await read(h.f.ownerId)).rowCount).toBe(0)
+    } finally { await h.f.cleanup() }
+  })
+
   it('preserves a confirmed answer when the title lookup loses its source', async () => {
     const titles = await import('../attended-session-title.js')
     const answer = 'The fictional plan is ready.'

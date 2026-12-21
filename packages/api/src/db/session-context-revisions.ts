@@ -47,7 +47,7 @@ import {
 import { applyRLSGucs, getAppPool, getPool, rollbackAndRelease, runWithAgentAccess } from './client.js'
 import { recordDerivedResource, validateDerivedWriteInputs } from './derived-scope-store.js'
 import { assertPreparedConversationCohortEvidence, scopeEvidenceFailureOf, validateCallerScopeEvidence,readValidatedNativeTitleGroup,readValidatedNativePublicationCohorts } from '../context-scope/caller-evidence.js'
-import { ContextVerificationUnavailableError, contextVerificationUnavailable } from '../context-scope/delivery-failure.js'
+import { ContextVerificationUnavailableError, contextVerificationUnavailable, preventContextRefresh } from '../context-scope/delivery-failure.js'
 import type {NativeTitleHead} from '../application-platform/native-title-group-evidence.js'
 import { readConversationPreparation } from '../application-platform/conversation-evidence.js'
 import {captureConversationQuery,conversationCaptureSources,type ConversationSelection,type ConversationCaptures} from './conversation-store.js'
@@ -117,13 +117,14 @@ function nativeDelegatedSessionPublication(execution:ExecutionContext):boolean{
   &&!getApplicationExecutionBinding(execution)
 }
 async function transaction<T>(authority: SessionContextAuthority, sources: readonly ScopeSource[], action: 'context' | 'retain',
-  run: (client: PoolClient, checked:ScopeEvidence,annotationChecked?:ScopeEvidence) => Promise<T>, writeSessionId?: string, stoppedTurnToken?:string, activeTurnToken?:string,nativeMutation=false,
+  run: (client: PoolClient, checked:ScopeEvidence,annotationChecked?:ScopeEvidence) => Promise<T>, writeSessionId?: string, stoppedTurnToken?:string, activeTurnToken?:string,mutation: boolean | 'memory_create' = false,
   scalarFloor?:Pick<ScopeEvidence,'sensitivity'|'compartments'|'projectIds'>,measure?:PublicationMeasure,annotationFloor?:ScopeEvidence,
   bufferedCommand?:BoundBufferedTerminalCommand, publicConversation?:PublicTurnConversationBinding): Promise<T> {
   const time:PublicationMeasure=measure??((_counter,run)=>run())
+  const nativeMutation = mutation !== false
   const floor=scalarFloor===undefined?{}:structuredClone({sensitivity:scalarFloor.sensitivity,compartments:scalarFloor.compartments,projectIds:scalarFloor.projectIds})
   const pendingFloor=annotationFloor===undefined?undefined:structuredClone(annotationFloor)
-  let publicationAttempted=false
+  let publicationAttempted=false, contextCommitAttempted=false
   const publicationState:{outcome:'not_attempted'|'unknown'|'committed'|'rolled_back'}={outcome:'not_attempted'}
   try {
     const { execution, accumulator } = requireAuthority(authority), before = JSON.stringify(accumulator.evidence)
@@ -133,7 +134,13 @@ async function transaction<T>(authority: SessionContextAuthority, sources: reado
     if(bufferedCommand&&!buffered)changed()
     if (execution.lifecycle.abortSignal.aborted&&!finalizing&&!buffered || sources.some(source => source.workspaceId !== execution.security.access.workspaceId)) changed()
     const recordParts=recordEvidenceParts({...floor,sources:[...sources]})
-    if(recordParts&&(action!=='retain'||writeSessionId!==execution.lifecycle.sessionId||!activeTurnToken&&!stoppedTurnToken))changed()
+    if (recordParts) {
+      const publication = writeSessionId === execution.lifecycle.sessionId && (activeTurnToken || stoppedTurnToken)
+      // A private Memory create carries no transcript token. The locked record
+      // admission below obtains the active turn from the original native lease.
+      const memoryCreate = mutation === 'memory_create' && !writeSessionId && !activeTurnToken && !stoppedTurnToken
+      if (action !== 'retain' || !publication && !memoryCreate) changed()
+    }
     if(!recordParts)await time('publication_opening_authority',()=>execution.security.authority.assertCurrent())
     const freshSources=recordParts?.fresh.sources??sources
     const hasDirectExternal=freshSources.some(source=>source.resourceKind==='external_source')
@@ -278,12 +285,13 @@ async function transaction<T>(authority: SessionContextAuthority, sources: reado
         // retaining the session lock needed by heartbeat/Stop. Flush the exact
         // same checks as a bounded statement, then recheck live authority and
         // cancellation before allowing the transaction to commit.
-        if (writeSessionId) await time('publication_constraints',()=>client.query('SET CONSTRAINTS ALL IMMEDIATE'))
+        if (writeSessionId || mutation === 'memory_create') await time('publication_constraints',()=>client.query('SET CONSTRAINTS ALL IMMEDIATE'))
         await time('publication_precommit_authority',()=>withLockedSourceEvidence({ assistantId: execution.assistant.id, ceiling: execution.security.ceiling, evidence: checked },
           () => execution.security.authority.assertCurrent()))
         if (execution.lifecycle.abortSignal.aborted&&!finalizing || JSON.stringify(accumulator.evidence) !== before
           || host !== retainedHosts.get(execution) || !host && wiring !== getSharedRetainedSourceAuthority()) changed()
         if(action==='retain'){publicationAttempted=true;publicationState.outcome='unknown'}
+        else contextCommitAttempted=true
         try {
           await time('publication_commit',()=>client.query('COMMIT'))
           committed=true;publicationState.outcome='committed'
@@ -334,6 +342,7 @@ async function transaction<T>(authority: SessionContextAuthority, sources: reado
     }
     if (action === 'context') {
       const unavailable = contextVerificationUnavailable(error, 'retained_context')
+      if (unavailable && contextCommitAttempted) preventContextRefresh(unavailable)
       if (unavailable) throw unavailable
     }
     if (typeof error === 'object' && error !== null && 'reason' in error
@@ -401,7 +410,16 @@ export function writeMemoryCreateFrame<T>(authority: SessionContextAuthority, so
   ownerId: string | null, publish: (client: PoolClient, explicitSave: boolean) => Promise<T>): Promise<T> {
   const { execution, accumulator } = requireAuthority(authority)
   const current = privateMemoryCredential(execution, 'saveMemory')
-  if (!current) return writeRetainedContextFrame(authority, sources, client => publish(client, false))
+  if (!current) {
+    if (ownerId === execution.security.access.userId && sources.some(source => source.resourceKind === 'conversation_record')) {
+      if (execution.identity.kind !== 'attended' || execution.identity.principal.kind !== 'workspace_member'
+        || execution.identity.principal.authenticationKind !== 'native_session' || execution.ownership.kind !== 'workspace'
+        || execution.surface.readOnly || execution.surface.systemRead || execution.lifecycle.abortSignal.aborted) missing()
+      return transaction(authority, structuredClone(sources), 'retain', client => publish(client, false),
+        undefined, undefined, undefined, 'memory_create')
+    }
+    return writeRetainedContextFrame(authority, sources, client => publish(client, false))
+  }
   const { workspaceId, userId } = execution.security.access
   if (!ownerId || ownerId !== userId || sources.length || accumulator.evidence.sources?.length) missing()
   return transaction(authority, [], 'retain', async client => {
