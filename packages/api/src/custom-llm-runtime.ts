@@ -318,22 +318,24 @@ export async function probeCustomLlmVision(
 
 /**
  * Per-resolution record of whether this turn was actually served by the
- * endpoint or by the platform fallback.
+ * selected endpoint, a separate BYO quota backup, or the platform fallback.
  *
- * The wrapper lives in `packages/core` and has no user, assistant, or
+ * The wrapper lives in `packages/agent-runtime` and has no user, assistant, or
  * workspace identity, so it cannot log analytics or speak to a user. It
  * writes here instead, and the turn's owner (channel pipeline, chat route)
  * reads it AFTER the loop to do three things the spec requires of a
- * non-silent fallback: tell the user, log the event, and bill the turn as
- * platform usage rather than as the free BYO lane.
+ * non-silent fallback: tell the user, log the event, and bill platform
+ * usage only if a built-in model served a call.
  *
- * Mutable on purpose: one object per resolved turn, written at most once.
+ * Mutable on purpose: one object per resolved turn, tracking both routes.
  */
 export type CustomLlmFallbackState = {
-  /** The connection's admin opt-in (migration 491). False ⇒ never written. */
+  /** The connection's platform outage fallback opt-in (migration 491). */
   enabled: boolean
-  /** True once any provider call in this turn was served by the fallback. */
+  /** True once any call used the platform outage fallback (affects billing). */
   used: boolean
+  /** Separate BYO route: never promotes the turn to platform billing. */
+  quotaProfileId?: string
   reason: EndpointFallbackEvent['reason'] | null
   status: number | null
   /** Operator-facing. Never rendered to a user. */
@@ -563,17 +565,46 @@ export function createWorkspaceCustomLlmResolver(
     // already moved to a built-in model by `decideImageTurnRoute`, and a
     // replayed one is degraded to a note by the adapter (`supportsVision`
     // above), so distilling it would bill platform vision on every BYO turn.
-    const provider = wrapDocumentAdaptation(wrapProvider(providerFor({
-      profileId: selectedProfile.id,
-      baseUrl: selectedProfile.baseUrl,
-      apiKey: selectedProfile.apiKey,
-      modelId: selectedProfile.modelId,
-    }, fetchFn, selectedProfile.supportsVision)), {
-      nativePdf: false,
-      vision: true,
-      ...(options?.documentAdaptation?.distill ? { distill: options.documentAdaptation.distill } : {}),
-      ...(options?.documentAdaptation?.cache ? { cache: options.documentAdaptation.cache } : {}),
-    })
+    function buildProfileProvider(p: WorkspaceCustomLlmProfileRuntime): LLMProvider {
+      const provider = wrapDocumentAdaptation(wrapProvider(providerFor({
+        profileId: p.id, baseUrl: p.baseUrl, apiKey: p.apiKey, modelId: p.modelId,
+      }, fetchFn, p.supportsVision)), {
+        nativePdf: false,
+        vision: true,
+        ...(options?.documentAdaptation?.distill ? { distill: options.documentAdaptation.distill } : {}),
+        ...(options?.documentAdaptation?.cache ? { cache: options.documentAdaptation.cache } : {}),
+      })
+      return {
+        ...provider,
+        stream: request => provider.stream({
+          ...request,
+          maxTokens: Math.min(request.maxTokens ?? p.maxOutputTokens, p.maxOutputTokens),
+          inputTokenLimit: Math.min(request.inputTokenLimit ?? p.contextWindow, p.contextWindow),
+        }),
+        createSession: session => provider.createSession({
+          ...session,
+          maxTokens: Math.min(session.maxTokens ?? p.maxOutputTokens, p.maxOutputTokens),
+          inputTokenLimit: Math.min(session.inputTokenLimit ?? p.contextWindow, p.contextWindow),
+        }),
+      }
+    }
+    const limitedProvider = buildProfileProvider(selectedProfile)
+    // Recheck compatibility after profile edits. Never follow a target's own
+    // routing policy or hand its credentials to a background/browser tool.
+    let target: WorkspaceCustomLlmProfileRuntime | null = null
+    if (allowFailureFallback && selectedProfile.quotaFallbackProfileId) {
+      try {
+        target = await store.getRuntimeSystem({ workspaceId, profileId: selectedProfile.quotaFallbackProfileId })
+      } catch {
+        // An unreadable backup key must not disable a healthy subscription.
+        console.warn('[custom-llm] quota backup unavailable for profile', selectedProfile.id)
+      }
+    }
+    const quotaFallback = target && target.workspaceId === workspaceId &&
+      target.id === selectedProfile.quotaFallbackProfileId && target.endpointId !== selectedProfile.endpointId &&
+      target.supportsTools && target.verifiedAt &&
+      target.modelId === selectedProfile.modelId && (!selectedProfile.supportsVision || target.supportsVision)
+      ? buildProfileProvider(target) : undefined
     const fallbackState: CustomLlmFallbackState = {
       enabled: allowFailureFallback
         && selectedProfile.fallbackToDefaultOnFailure
@@ -584,27 +615,20 @@ export function createWorkspaceCustomLlmResolver(
       detail: null,
       endpointName: selectedProfile.endpointName,
     }
-    const limitedProvider: LLMProvider = {
-      ...provider,
-      stream: (request) => provider.stream({
-        ...request,
-        maxTokens: Math.min(request.maxTokens ?? selectedProfile.maxOutputTokens, selectedProfile.maxOutputTokens),
-        inputTokenLimit: Math.min(request.inputTokenLimit ?? selectedProfile.contextWindow, selectedProfile.contextWindow),
-      }),
-      createSession: (sessionOptions) => provider.createSession({
-        ...sessionOptions,
-        maxTokens: Math.min(sessionOptions.maxTokens ?? selectedProfile.maxOutputTokens, selectedProfile.maxOutputTokens),
-        inputTokenLimit: Math.min(sessionOptions.inputTokenLimit ?? selectedProfile.contextWindow, selectedProfile.contextWindow),
-      }),
-    }
     // The fallback wraps OUTSIDE the profile clamp on purpose: the clamp
     // narrows maxTokens / inputTokenLimit to the endpoint's declared window
     // (often a fraction of the platform model's), and a fallback turn should
     // be bounded by what the caller actually asked for, not by the window of
     // the endpoint that just failed.
-    const turnProvider = fallbackState.enabled && options?.managedProvider
-      ? wrapEndpointFallback(limitedProvider, options.managedProvider, {
+    const platformFallback = fallbackState.enabled ? options?.managedProvider : undefined
+    const turnProvider = platformFallback || quotaFallback
+      ? wrapEndpointFallback(limitedProvider, platformFallback, {
+          quotaFallback,
           onFallback: (event) => {
+            if (event.reason === 'quota' && target) {
+              fallbackState.quotaProfileId = target.id
+              return
+            }
             if (fallbackState.used) return
             fallbackState.used = true
             fallbackState.reason = event.reason

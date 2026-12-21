@@ -196,6 +196,7 @@ import { sanitizeDeliveryText, getToolDisplayName, stripFollowUps, stripCommentT
 import { loadDecisionPlaybookContext } from '../decision-learning/playbook-context.js'
 import {
   CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE,
+  CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_REJECTION,
   sourceProtocolErrorText,
@@ -8693,6 +8694,15 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
             // Announced, never silent (byo-llm-key.md -> "Endpoint failure
             // fallback"). Web has a real `notice` lane, so unlike the channel
             // pipeline this does not have to ride inside the reply text.
+            if (customLlmRuntime?.fallback.quotaProfileId) {
+              sendEvent('notice', { code: 'custom_model_quota_fallback', message: CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE })
+              options.analytics?.logEvent({
+                userId: user.id, assistantId: assistant.id, sessionId: session.id,
+                eventName: 'custom_llm_quota_fallback', channelType: 'web',
+                metadata: { endpoint_profile: sanitize(customLlmRuntime.selector),
+                  fallback_profile: sanitize(customLlmRuntime.fallback.quotaProfileId) },
+              })
+            }
             if (customLlmRuntime?.fallback.used) {
               sendEvent('notice', {
                 code: 'custom_model_endpoint_fallback',
