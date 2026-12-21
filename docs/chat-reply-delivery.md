@@ -112,6 +112,22 @@ change the history the tool actually read. Later reads check both sources again.
 A completed stream does not establish that a tool succeeded, and a source
 refusal is not permission to replay the turn or its tools.
 
+### Interrupted context reads
+
+Native web chat can silently reacquire history or prompt Memory **once per
+turn**, and only after a recognized read interruption. A successful read adds
+no refresh query. Statement and lock timeouts, an unavailable lock or pool
+checkout, and a packed Memory snapshot conflict share that one allowance.
+The original execution must still own the running turn. Check its credential,
+permissions and live turn token before and after reacquisition. Use the same
+history bounds and acquire fresh source evidence before returning the result.
+
+Never resend the message or rerun a classifier, model call or tool. Cancellation,
+revoked access, changed sources, pending or possible tool effects and uncertain
+commits are not refreshable. If recovery fails, stop and report the error.
+Separate conversations have separate allowances; shared Memory still requires
+current access in each conversation.
+
 A connector can allow reading an observation while forbidding storage of a
 derivative. For each direct or inherited governed observation, the writer binds
 fresh `derive` and `retain` decisions to the same transaction as the reply.

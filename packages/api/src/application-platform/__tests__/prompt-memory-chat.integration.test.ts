@@ -146,6 +146,7 @@ describe.sequential('private Chat with independent Memory index masks', () => {
       const originalQuery = pg.Client.prototype.query
       let catalogAvailable = true
       let interruptSelection = false
+      let interruptSelectionOnce = false
       let selectionSqlstate: unknown
       let packedPacket: unknown
       let scalarReads = 0
@@ -160,6 +161,7 @@ describe.sequential('private Chat with independent Memory index masks', () => {
         if (typeof sql === 'string' && sql.startsWith('SELECT value FROM read_native_memory_query_projection(')) scalarReads++
         if (interruptSelection && typeof sql === 'string' && sql.startsWith('WITH memory_viewer_rows AS MATERIALIZED')
           && sql.includes("AND scope = 'workspace'")) {
+          if (interruptSelectionOnce) interruptSelection = false
           return (async () => {
             await run(["SET LOCAL statement_timeout='25ms'"])
             try {
@@ -179,10 +181,12 @@ describe.sequential('private Chat with independent Memory index masks', () => {
         })
       } as typeof originalQuery)
       try {
-        const cases = reader === 'scalar' ? ['deliver', 'unverified', 'timeout'] : ['deliver', 'unverified']
+        const cases = reader === 'scalar' ? ['deliver', 'unverified', 'recover', 'timeout'] : ['deliver', 'unverified']
         for (const scenario of cases) {
           catalogAvailable = scenario !== 'unverified'
-          interruptSelection = scenario === 'timeout'
+          interruptSelectionOnce = scenario === 'recover'
+          interruptSelection = interruptSelectionOnce || scenario === 'timeout'
+          selectionSqlstate = undefined
           foreground.length = 0
           packedPacket = undefined
           scalarReads = catalogReads = 0
@@ -199,13 +203,14 @@ describe.sequential('private Chat with independent Memory index masks', () => {
             expect(scalarReads).toBe(0)
           } else {
             expect(packedPacket).toMatchObject({ kind: 'unsupported', reason: 'metadata_cohort_bound' })
-            expect(scalarReads).toBe(2)
+            expect(scalarReads).toBe(scenario === 'timeout' || scenario === 'recover' ? 3 : 2)
           }
           const reopened = await request(app).get('/api/sessions/'+session.id+'/messages')
             .set('Authorization', 'Bearer '+token).expect(200)
           expect(foreground.join('')).not.toContain(privateField)
           expect(foreground.join('')).not.toContain(privateSummary)
-          if (scenario === 'deliver') {
+          if (scenario === 'deliver' || scenario === 'recover') {
+            if (scenario === 'recover') expect(selectionSqlstate).toBe('57014')
             expect(foreground).toHaveLength(2)
             expect(foreground[1]).toContain('Team: ' + summary)
             expect(foreground[1]).not.toContain('## Memory Index')
