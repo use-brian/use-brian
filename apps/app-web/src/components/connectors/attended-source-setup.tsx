@@ -21,14 +21,17 @@ const fieldClass = 'min-h-8 max-sm:min-h-11 w-full rounded-md border border-bord
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 type Review = { result: ApplicationManagementResult; input: AttendedConnectorSetupInput; assistantId: string; expiresAt: number; reviewId: string };
 
-export function AttendedSourceSetup({ instanceId, onCredentialsSaved }: { instanceId: string; onCredentialsSaved: () => void }) {
+type SetupCallbacks = { instanceId: string; onCredentialsSaved: () => void; onSourceChanged: () => void };
+
+export function AttendedSourceSetup(props: SetupCallbacks) {
+  const { instanceId } = props;
   const { workspaceId, me, role } = useWorkspaceContext();
   const t = useT().attendedSourceSetup;
   if (role !== 'owner') return <p className="text-sm text-muted-foreground">{t.ownerOnly}</p>;
-  return <AssistantSelection key={`${workspaceId}:${me.id}:${instanceId}:${role}`} workspaceId={workspaceId} viewerId={me.id} instanceId={instanceId} onCredentialsSaved={onCredentialsSaved} />;
+  return <AssistantSelection key={`${workspaceId}:${me.id}:${instanceId}:${role}`} workspaceId={workspaceId} viewerId={me.id} {...props} />;
 }
 
-type SetupProps = { workspaceId: string; viewerId: string; instanceId: string; onCredentialsSaved: () => void };
+type SetupProps = SetupCallbacks & { workspaceId: string; viewerId: string };
 
 function AssistantSelection(props: SetupProps) {
   const t = useT().attendedSourceSetup;
@@ -62,11 +65,12 @@ function AssistantSelection(props: SetupProps) {
   return <OwnerSetup key={selected.id} {...props} assistantId={selected.id} assistantName={selected.name} options={options} picker={picker} />;
 }
 
-function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved, assistantId, assistantName, options, picker }: SetupProps & {
+function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved, onSourceChanged, assistantId, assistantName, options, picker }: SetupProps & {
   assistantId: string; assistantName: string; options: { id: string; name: string }[]; picker: (locked: boolean) => React.ReactNode;
 }) {
   const t = useT().attendedSourceSetup;
   const key = `${applicationManagementCacheKey(workspaceId, viewerId)}:connector:${instanceId}:assistant:${assistantId}`;
+  const [pairingKey, setPairingKey] = useState('');
   const [token, setToken] = useState(''), [busy, setBusy] = useState(false), [uncertain, setUncertain] = useState(false);
   const [message, setMessage] = useState(''), [identity, setIdentity] = useState<ApplicationManagementResult | null>(null), [review, setReview] = useState<Review | null>(null);
   const [tenant, setTenant] = useState(''), [audience, setAudience] = useState(''), [sourceBaseUrl, setSourceBaseUrl] = useState('');
@@ -74,7 +78,7 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved, ass
   const [actionTools, setActionTools] = useState(''), [idempotencyKey, setIdempotencyKey] = useState('');
   const preparedReview = useRef<Review | null>(null);
   const epoch = useRef(0), alive = useRef(true), pending = useRef(false), dialog = useRef<AbortController | null>(null);
-  const purge = useCallback(() => { epoch.current++; dialog.current?.abort(); pending.current = false; setBusy(false); setToken(''); setReview(null); setIdentity(null); setMessage(''); setTenant(''); setAudience(''); setSourceBaseUrl(''); setProbeTool(''); setProbeJson('{}'); setActionTools(''); setIdempotencyKey(''); }, []);
+  const purge = useCallback(() => { epoch.current++; dialog.current?.abort(); pending.current = false; setBusy(false); setPairingKey(''); setToken(''); setReview(null); setIdentity(null); setMessage(''); setTenant(''); setAudience(''); setSourceBaseUrl(''); setProbeTool(''); setProbeJson('{}'); setActionTools(''); setIdempotencyKey(''); }, []);
   const resource = useCachedResource(key, () => fetchApplicationManagement(workspaceId, viewerId, undefined, undefined, instanceId, assistantId), { expiresInMs: projectionRemainingMs });
   const data = useProtectedProjection(key, resource.data, purge, resource.refresh);
   useEffect(() => {
@@ -125,24 +129,42 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved, ass
     if (!alive.current || generation !== epoch.current) return null;
     return result;
   }
-  async function saveCredentials() {
+  async function saveCredentials(generateSigningSecret = false) {
     const generation = epoch.current;
+    if (generateSigningSecret) {
+      const controller = new AbortController();
+      dialog.current = controller;
+      const accepted = await confirmDialog({ signal: controller.signal, title: t.pair, description: t.pairHint, confirmLabel: t.pair, cancelLabel: t.cancel });
+      dialog.current = null;
+      if (!accepted || controller.signal.aborted || !alive.current || generation !== epoch.current) return;
+    }
+    setPairingKey('');
     let response: Response;
-    try { response = await authFetch(`${publicRuntimeConfig().apiUrl ?? 'http://localhost:4000'}/api/workspaces/${encodeURIComponent(workspaceId)}/connectors/${encodeURIComponent(instanceId)}/credentials`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ authType: 'bearer', bearerToken: token }), cache: 'no-store' }); }
+    try { response = await authFetch(`${publicRuntimeConfig().apiUrl ?? 'http://localhost:4000'}/api/workspaces/${encodeURIComponent(workspaceId)}/connectors/${encodeURIComponent(instanceId)}/credentials`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ authType: 'bearer', bearerToken: token, ...(generateSigningSecret ? { generateSigningSecret: true } : {}) }), cache: 'no-store' }); }
     catch { throw new ApplicationManagementError('effect_uncertain', true); }
     if (!alive.current || generation !== epoch.current) return;
     setToken(''); setReview(null);
     if (!response.ok) { if ([401,403,404].includes(response.status)) invalidateSurfaceCache(key); throw new ApplicationManagementError('access_unavailable', response.status >= 500); }
+    if (generateSigningSecret) {
+      const result = await response.json().catch(() => null);
+      if (!alive.current || generation !== epoch.current) return;
+      if (typeof result?.signingSecret !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(result.signingSecret)) {
+        throw new ApplicationManagementError('effect_uncertain', true);
+      }
+      setPairingKey(result.signingSecret);
+    }
     setMessage(t.credentialsSaved); onCredentialsSaved(); await resource.refresh();
   }
   async function prepareReview() {
     let probeInput: Record<string, unknown>;
     try { const value: unknown = JSON.parse(probeJson); if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(); probeInput = value as Record<string, unknown>; }
     catch { setMessage(t.invalidJson); return; }
+    setPairingKey('');
     const input: AttendedConnectorSetupInput = { instanceId, tenant: tenant.trim(), audience: audience.trim(), sourceBaseUrl: sourceBaseUrl.trim(), probeTool: probeTool.trim(), probeInput,
       ...(actionTools.trim() ? { actions: { tools: actionTools.split('\n').map(value => value.trim()).filter(Boolean), idempotencyMetadataKey: idempotencyKey.trim() } } : {}) };
     const result = await command({ kind: 'connector.source.review', assistantId, input });
     if (!result) return;
+    onSourceChanged();
     if (typeof result.reviewId !== 'string' || typeof result.expiresAt !== 'string' || result.connectorInstanceId !== instanceId || result.workspaceId !== workspaceId || result.userId !== viewerId || result.assistantId !== assistantId || !Number.isFinite(Date.parse(result.expiresAt))) throw new Error('Invalid review');
     preparedReview.current = { result, input, assistantId, reviewId: result.reviewId, expiresAt: Date.parse(result.expiresAt) };
     await resource.refresh();
@@ -155,7 +177,7 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved, ass
       content: <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs">{pretty({ ...selected.result, input: selected.input })}</pre> });
     dialog.current = null;
     if (!accepted || controller.signal.aborted || generation !== epoch.current || selected.expiresAt <= Date.now()) return;
-    await run(async () => { const result = await command({ kind: 'connector.source.apply', assistantId: selected.assistantId, reviewId: selected.reviewId }); if (!result) return; setReview(null); onCredentialsSaved(); setMessage(result.state === 'qualified' ? t.qualified : t.unavailable); await resource.refresh(); });
+    await run(async () => { const result = await command({ kind: 'connector.source.apply', assistantId: selected.assistantId, reviewId: selected.reviewId }); if (!result) return; setReview(null); onSourceChanged(); setMessage(result.state === 'qualified' ? t.qualified : t.unavailable); await resource.refresh(); });
   }
   async function revoke() {
     if (!activeProfileId || blocked) return;
@@ -164,7 +186,7 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved, ass
     const accepted = await confirmDialog({ signal: controller.signal, title: t.revoke, description: configured ? [configured.name, t.revokeHint].join(' — ') : t.revokeHint, confirmLabel: t.revoke, cancelLabel: t.cancel });
     dialog.current = null;
     if (!accepted || controller.signal.aborted || generation !== epoch.current) return;
-    await run(async () => { const result = await command({ kind: 'connector.source.revoke', profileId: activeProfileId }); if (!result) return; setReview(null); onCredentialsSaved(); await resource.refresh(); });
+    await run(async () => { const result = await command({ kind: 'connector.source.revoke', profileId: activeProfileId }); if (!result) return; setReview(null); onSourceChanged(); await resource.refresh(); });
   }
   async function refresh() { const generation = epoch.current; const refreshed = await resource.refresh(); if (alive.current && generation === epoch.current && refreshed) { setUncertain(false); setMessage(''); setReview(null); } }
   const fields = [[t.tenant, tenant, setTenant], [t.audience, audience, setAudience], [t.sourceBaseUrl, sourceBaseUrl, setSourceBaseUrl], [t.probeTool, probeTool, setProbeTool]] as const;
@@ -180,6 +202,13 @@ function OwnerSetup({ workspaceId, viewerId, instanceId, onCredentialsSaved, ass
       {!review && <>
       <label className="block">{t.bearer}<input className={fieldClass} type="password" autoComplete="new-password" value={token} disabled={blocked || !!review} onChange={event => setToken(event.target.value)} /></label>
       <Button className="max-sm:min-h-11" disabled={blocked || !!review || !token || /[\r\n]/.test(token)} onClick={() => void run(saveCredentials)}>{t.saveCredentials}</Button>
+      <Button variant="outline" className="max-sm:min-h-11 h-auto whitespace-normal" disabled={blocked || !token || /[\r\n]/.test(token)} onClick={() => void run(() => saveCredentials(true))}>{t.pair}</Button>
+      {pairingKey && <div className="space-y-2 rounded-md bg-muted p-3">
+        <p>{t.pairOnce}</p>
+        <code className="block break-all select-all text-xs">{instanceId}</code>
+        <input className={fieldClass} aria-label={t.pairKey} autoComplete="off" readOnly value={pairingKey} onFocus={event => event.currentTarget.select()} />
+        <Button variant="outline" className="max-sm:min-h-11" onClick={() => setPairingKey('')}>{t.hideKey}</Button>
+      </div>}
       <Button className="max-sm:min-h-11" disabled={blocked || !!review} onClick={() => void run(async () => { const result = await command({ kind: 'connector.identity.prepare', assistantId }); if (result) setIdentity(result); })}>{t.prepare}</Button>
       {identity && <div><p>{t.publicMaterial}</p><pre className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-xs">{pretty(identity)}</pre></div>}
       <fieldset disabled={blocked || !!review} className="space-y-3">

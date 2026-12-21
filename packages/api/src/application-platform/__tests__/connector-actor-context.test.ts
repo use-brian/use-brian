@@ -6,6 +6,9 @@ import { mintConnectorActorAssertion, type ConnectorActorMintingPorts } from '..
 import { createConnectorActorFetch } from '../connector-actor-transport.js'
 import { actorIdentityHeaders, buildConnectorAuthHeaders, mergeHostConnectorIdentityHeaders, mergeValidatedHeaders } from '../../mcp/auth-headers.js'
 
+const account = vi.hoisted(() => vi.fn())
+vi.mock('../../db/users.js', () => ({ findUserById: account }))
+
 describe('[COMP:api/connector-actor-context] host minting and dispatch', () => {
   const userId = randomUUID(), workspaceId = randomUUID(), assistantId = randomUUID(), instance = randomUUID()
   const binding = { issuer: 'https://installation.example', audience: 'https://source.example/mcp', workspaceId, connectorInstanceId: instance }
@@ -80,6 +83,34 @@ describe('[COMP:api/connector-actor-context] host minting and dispatch', () => {
     vi.mocked(context.security.authority.assertCurrent).mockImplementation(async () => { if (++checks === 2) keyActive = false })
     provider.keyCurrent = async () => keyActive
     await expect(mintConnectorActorAssertion(context, binding, request, provider)).rejects.toMatchObject({ code: 'access_unavailable' })
+  })
+  it('signs the final UTF-8 params and overwrites caller identity before actor signing', async () => {
+    account.mockResolvedValue({ id: userId, email: ' User@Example.test ', authProvider: 'email' })
+    const network = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      expect(headers.get('X-UseBrian-Timestamp')).toBe(String(now))
+      expect(headers.get('X-UseBrian-Signature')).toBe('3415ee5ab7b040ff2653cfce4aca3318d14b25cde11dbe62824b29f9ec157bbb')
+      const body = Buffer.from(init!.body as Uint8Array)
+      expect(JSON.parse(body.toString()).params).toEqual({ name: 'read', arguments: { q: '文' }, email: 'user@example.test' })
+      expect(body.toString()).not.toContain('A'.repeat(43))
+      const verify = createConnectorActorVerifier({ ...binding, connectorInstanceId: '12345678-1234-4abc-83de-123456789abc', now: () => now * 1000,
+        trustedKey: async () => ({ key: key.publicKey }), consumeReplay: createBoundedConnectorReplayConsumer() })
+      await verify(headers.get('X-UseBrian-Actor-Assertion')!, { ...request, body })
+      return new Response('{}')
+    })
+    const send = createConnectorActorFetch(execution(), binding.audience, { ...binding, connectorInstanceId: '12345678-1234-4abc-83de-123456789abc' },
+      ports(), { fetch: network, mcpSigningSecret: 'A'.repeat(43) })
+    const init = { method: 'POST', headers: { 'X-UseBrian-Signature': 'forged', 'X-UseBrian-Timestamp': '0' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'read', arguments: { q: '文' }, email: 'another@example.test' } }) }
+    await send(binding.audience, init)
+    expect(account).toHaveBeenCalledWith(userId)
+    for (const body of ['[]', '{', '{"jsonrpc":"2.0","method":"tools/list","params":[]}'])
+      await expect(send(binding.audience, { ...init, body })).rejects.toMatchObject({ code: 'access_unavailable' })
+    account.mockResolvedValue({ id: userId, email: 'owner@local', authProvider: 'local' })
+    await expect(send(binding.audience, init)).rejects.toMatchObject({ code: 'access_unavailable' })
+    account.mockResolvedValue(null)
+    await expect(send(binding.audience, init)).rejects.toMatchObject({ code: 'access_unavailable' })
+    expect(network).toHaveBeenCalledOnce()
   })
   it('signs the final serialized bytes after header merges and pins both actor and assistant readable IDs', async () => {
     const received: Array<{ init: RequestInit; assertion: string }> = [], verify = verifier()

@@ -37,7 +37,8 @@ export async function applyApplicationSourceSetup(client:PoolClient,execution:Ex
  if(row.retiredCommand)denied()
  const deployment=getSharedSourceDeployment();if(!deployment?.keys||deployment.issuer!==row.proposal.issuer)denied()
  const initial=await deployment.instances.getSystem(row.proposal.instanceId),credentials=await deployment.instances.getAuthCredentialsSystem(row.proposal.instanceId)
- if(!initial||initial.scope!=='workspace'||initial.workspaceId!==execution.security.access.workspaceId||initial.url!==row.proposal.mcpUrl||!credentials)denied()
+ if(!initial||initial.scope!=='workspace'||initial.workspaceId!==execution.security.access.workspaceId||initial.url!==row.proposal.mcpUrl||!credentials
+    ||credentials.type==='bearer'&&credentials.mcpSigningSecret)denied()
  const native=await createConnectorRuntimeAuthority({workspaceId:execution.security.access.workspaceId,initiatingUserId:execution.security.access.userId,assistantId:execution.assistant.id})
  const initialHash=hash([initial,credentials])
  const assertCurrent=async()=>{

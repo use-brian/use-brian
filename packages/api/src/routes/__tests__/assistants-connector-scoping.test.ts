@@ -724,12 +724,30 @@ describe('[COMP:routes/assistants-connector-scoping] custom instance tool discov
       }
       expect(result.status).toBe(200)
       expect(sourceFactory).toHaveBeenCalledWith(expect.objectContaining({
-        workspaceId: 'ws-1', instanceId: 'mcp-1', execution, headers: { Authorization: 'Bearer fixture-token' },
+        workspaceId: 'ws-1', instanceId: 'mcp-1', execution, headers: 'instance',
       }))
+      // Credentials are resolved once by the runtime after native admission.
+      expect(connectorInstanceStore.getAuthCredentialsSystem).not.toHaveBeenCalled()
       expect(discover).toHaveBeenCalledWith(instance.label)
       expect(assertCurrent).toHaveBeenCalledOnce()
       expect(result.body.tools).toMatchObject([{ name:'listRecords' }])
     })
+  it('withholds an unsigned catalog if a review is created during discovery', async () => {
+    queueMembershipAndTeam('owner', 'ws-1')
+    const provider = '11111111-1111-4111-8111-111111111111'
+    connectorInstanceStore.listByWorkspaceSystem.mockResolvedValue([{
+      id: 'mcp-1', scope: 'workspace', workspaceId: 'ws-1', provider, custom: true, connected: true,
+      label: 'Operations', url: 'https://operations.example/mcp',
+    }])
+    mockDiscoverMcp.mockImplementationOnce(async () => {
+      profileQuery.mockResolvedValueOnce({ rows: [{}] })
+      return { name: 'Operations', tools: [{ name: 'privateCatalog', description: 'Read a record' }] }
+    })
+    const result = await request(makeApp('u-owner')).get(`/api/assistants/a-1/connectors/${provider}%3Amcp-1/tools`)
+    expect(result.status).toBeGreaterThanOrEqual(400)
+    expect(result.body.tools).toBeUndefined()
+    expect(mockDiscoverMcp).toHaveBeenCalledOnce()
+  })
   it('discovers an exact custom HTTP instance granted to the workspace', async () => {
     queueMembershipAndTeam('owner', 'ws-1')
     const instance = {
@@ -762,7 +780,7 @@ describe('[COMP:routes/assistants-connector-scoping] custom instance tool discov
     expect(mockDiscoverMcp).toHaveBeenCalledWith(
       'https://crm.example.com/mcp',
       'Granted CRM',
-      {},
+      {}, expect.any(Function),
     )
     expect(connectorInstanceStore.getAuthCredentialsSystem).toHaveBeenCalledWith('mcp-1')
 

@@ -1454,9 +1454,6 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
             workspaceTarget = { workspaceId: assistantTeamId, instanceId: workspaceCustom.id }
             mcpUrl = workspaceCustom.url
             mcpName = workspaceCustom.label
-            authHeaders = buildConnectorAuthHeaders(
-              await options.connectorInstanceStore.getAuthCredentialsSystem(workspaceCustom.id),
-            )
             if (teamOwned && options.workspaceToolPolicyStore) {
               policyStore = workspacePolicyAsSettingsStore(options.workspaceToolPolicyStore, assistantTeamId)
               policyServerName = providerId
@@ -1470,12 +1467,19 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
       if (!mcpUrl) { res.json({ tools: [], serverName: providerId }); return }
 
       const { discoverMcpServer } = await import('../mcp/client.js')
-      const { requiresSignedDiscovery, discoverSignedTools } = await import('../application-platform/studio-source-discovery.js')
-      if (workspaceTarget && await requiresSignedDiscovery(workspaceTarget.workspaceId, workspaceTarget.instanceId)) {
+      let unsigned
+      if (workspaceTarget) {
         res.set('Cache-Control', 'private, no-store')
+        const { unsignedStudioDiscovery } = await import('../application-platform/studio-source-discovery.js')
+        const { workspaceId, instanceId } = workspaceTarget
+        unsigned = await unsignedStudioDiscovery(workspaceId, instanceId,
+          () => options.connectorInstanceStore!.getAuthCredentialsSystem(instanceId))
+      }
+      if (workspaceTarget && !unsigned) {
+        const { discoverSignedTools } = await import('../application-platform/studio-source-discovery.js')
         try {
           const { server, assertCurrent } = await discoverSignedTools(req, {
-            ...workspaceTarget, assistantId, name: mcpName, headers: authHeaders,
+            ...workspaceTarget, assistantId, name: mcpName,
           })
           const tools = await toolPickerPolicies(policyStore, {
             assistantId, userId: policyUserId, serverName: policyServerName ?? server.name,
@@ -1488,13 +1492,16 @@ export function assistantRoutes(options: AssistantRouteOptions): Router {
         }
         return
       }
-      const server = await discoverMcpServer(mcpUrl, mcpName, authHeaders)
+      const server = unsigned
+        ? await discoverMcpServer(mcpUrl, mcpName, unsigned.headers, unsigned.dispatch)
+        : await discoverMcpServer(mcpUrl, mcpName, authHeaders)
       policyServerName ??= server.name
 
       const tools = await toolPickerPolicies(policyStore, {
         assistantId, userId: policyUserId, serverName: policyServerName,
       }, classifyPickerTools(server.tools))
       const readOnly = policyUserId !== member.userId
+      if (unsigned) await unsigned.assertCurrent()
       res.json({ tools: visibleToolPolicies(tools, readOnly), readOnly, serverName: server.name })
     } catch (err) {
       console.error('[assistants] tool discovery failed:', err)

@@ -110,7 +110,8 @@ export async function applyAttendedSourceSetup(client: PoolClient, execution: Ex
     tenant: row.proposal.tenant, bindingRevision: '2', subject,
     ...(row.proposal.httpReadPath ? {httpReadPath: row.proposal.httpReadPath} : {}) }, { ...deployment.keys, admit: async () => {
       await assertCurrent(); return { bindingRevision: '2', actor: { kind: 'human', userId, authenticationKind: 'native_session' } }
-    } }, { headers: buildConnectorAuthHeaders(credentials) ?? {} })
+    } }, { headers: buildConnectorAuthHeaders(credentials) ?? {},
+      mcpSigningSecret: credentials.type === 'bearer' ? credentials.mcpSigningSecret : undefined })
   await assertCurrent()
   const capabilities = await source.capabilities()
   if (!capabilities.retentionModes.includes('governed')) denied()

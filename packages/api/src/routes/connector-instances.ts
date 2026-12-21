@@ -21,8 +21,7 @@ import {
 } from '../db/workspace-store.js'
 import type { WorkspaceAuditStore } from '../db/workspace-audit-store.js'
 import type { WorkspaceToolPolicyStore } from '../db/workspace-tool-policy-store.js'
-import { buildConnectorAuthHeaders } from '../mcp/auth-headers.js'
-import { createConnectorLifecycleService } from '../connectors/lifecycle-service.js'
+import { ConnectorLifecycleError, createConnectorLifecycleService } from '../connectors/lifecycle-service.js'
 
 type Membership = Awaited<ReturnType<typeof getWorkspaceMembershipWithClearanceSystem>>
 
@@ -182,8 +181,12 @@ export function workspaceConnectorInstanceRoutes(opts: ConnectorInstanceRouteOpt
         subjectId: req.params.instanceId,
         details: { provider: gate.instance.provider, label: gate.instance.label },
       })
-      res.json({ instance })
+      const signingSecret = 'type' in credentials && credentials.type === 'bearer' ? credentials.mcpSigningSecret : undefined
+      res.set('Cache-Control', 'private, no-store').json({ instance, ...(signingSecret ? { signingSecret } : {}) })
     } catch (error) {
+      if (error instanceof ConnectorLifecycleError && error.code === 'not_found') {
+        res.status(409).json({ error: 'Connector changed' }); return
+      }
       const message = error instanceof Error ? error.message : ''
       if (message.includes('CHANNEL_CREDENTIAL_KEY')) {
         res.status(503).json({ error: 'Credential encryption not configured on the server' })
@@ -250,23 +253,27 @@ export function workspaceConnectorInstanceRoutes(opts: ConnectorInstanceRouteOpt
         }, label)
         tools = await lifecycle.projectToolInventory({ userId: gate.userId, serverName: governanceId, tools: server.tools })
       } else if (gate.instance.custom && gate.instance.url && gate.instance.provider !== 'cli') {
-        const { requiresSignedDiscovery } = await import('../application-platform/studio-source-discovery.js')
-        if (await requiresSignedDiscovery(workspaceId, gate.instance.id)) {
-          res.set('Cache-Control', 'private, no-store').json({ policies, tools: [], signedDiscovery: true })
+        const { unsignedStudioDiscovery } = await import('../application-platform/studio-source-discovery.js')
+        res.set('Cache-Control', 'private, no-store')
+        const unsigned = await unsignedStudioDiscovery(workspaceId, gate.instance.id,
+          () => opts.connectorInstanceStore.getAuthCredentials(gate.userId, gate.instance.id))
+        if (!unsigned) {
+          res.json({ policies, tools: [], signedDiscovery: true })
           return
         }
-        const credentials = await opts.connectorInstanceStore.getAuthCredentials(gate.userId, gate.instance.id)
         const { discoverMcpServer } = await import('../mcp/client.js')
         const server = await discoverMcpServer(
           gate.instance.url,
           gate.instance.label,
-          buildConnectorAuthHeaders(credentials),
+          unsigned.headers,
+          unsigned.dispatch,
         )
         tools = await lifecycle.projectToolInventory({
           userId: gate.userId,
           serverName: gate.instance.label,
           tools: server.tools,
         })
+        await unsigned.assertCurrent()
       }
 
       res.json({ policies, tools })

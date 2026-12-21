@@ -57,7 +57,7 @@ function denied(): never { throw new SourceProtocolError('source_access_denied')
 function unavailable(): never { throw new SourceProtocolError('source_unavailable') }
 
 export function createSourceAccessClient(execution: ExecutionContext, rawProfile: SourceAccessProfile,
-  ports: ConnectorActorMintingPorts, options: { headers: Record<string, string>; fetch?: FetchLike; now?: () => number;
+  ports: ConnectorActorMintingPorts, options: { headers: Record<string, string>; mcpSigningSecret?: string; fetch?: FetchLike; now?: () => number;
     authorizeRequest?: (request: SourceAuthorizationRequest) => Promise<void>; verifyTool?: (descriptor?: McpToolInfo) => void }): SourceAccessClient {
   const profile = structuredClone(rawProfile), headers = { ...options.headers }, now = options.now ?? Date.now
   const destination = connectorReadLimit(execution)
@@ -77,7 +77,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
       executingAssistantId: context.assistant.id }
     return sourceSubjectKey(actual) === sourceSubjectKey(profile.subject) ? admission : null
   } }
-  async function boundary<T>(url: string, operation: (send: FetchLike) => Promise<T>): Promise<T> {
+  async function boundary<T>(url: string, operation: (send: FetchLike) => Promise<T>, isMcp = false): Promise<T> {
     await execution.security.authority.assertCurrent()
     if (execution.lifecycle.abortSignal.aborted) denied()
     const timeout = new AbortController(), timer = setTimeout(() => timeout.abort(), SOURCE_TIMEOUT_MS)
@@ -86,7 +86,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
       return await (options.fetch ?? globalThis.fetch)(target, { ...init, signal: AbortSignal.any(signals) })
     }
     try {
-      const value = await operation(createConnectorActorFetch(execution, url, profile, minting, { fetch: wire }))
+      const value = await operation(createConnectorActorFetch(execution, url, profile, minting, { fetch: wire, mcpSigningSecret: isMcp ? options.mcpSigningSecret : undefined }))
       await execution.security.authority.assertCurrent()
       // Re-admit after reading/parsing the complete response body as well as after header receipt.
       if (timeout.signal.aborted) unavailable()
@@ -162,7 +162,8 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
       return send(url,init)
     }
   }
-  const listTools = (name: string) => boundary(profile.mcpUrl, send => discoverMcpServer(profile.mcpUrl, name, headers, send))
+  const mcpBoundary = <T>(operation: (send: FetchLike) => Promise<T>) => boundary(profile.mcpUrl, operation, true)
+  const listTools = (name: string) => mcpBoundary(send => discoverMcpServer(profile.mcpUrl, name, headers, send))
   async function verifySelectedTool(name: string, readOnly: boolean) {
     const catalog = await listTools('Protected source operation')
     const selected = catalog.tools.find(candidate => candidate.name === name)
@@ -213,7 +214,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
     async readMcp(tool, input, retentionMode = 'governed') {
       const intent = readIntent(await client.capabilities(), retentionMode)
       await verifySelectedTool(tool, true)
-      const result = await boundary(profile.mcpUrl, send => callRemoteMcpToolEnvelope(profile.mcpUrl, tool, input, headers, intentFetch(send,intent)))
+      const result = await mcpBoundary(send => callRemoteMcpToolEnvelope(profile.mcpUrl, tool, input, headers, intentFetch(send,intent)))
       if (result.isError) unavailable()
       // Reserved evidence stays out of display/model input. The trusted binding survives only object identity.
       return admittedRead(result, result._meta?.[SOURCE_PROTOCOL_VERSION], retentionMode, intent)
@@ -227,7 +228,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
       if (!capabilities.reconciliation || capabilities.attendedActions?.idempotencyMetadataKey !== metadataKey
         || destination && !capabilities.attendedActions.receiptOnly) denied()
       await verifySelectedTool(tool, false)
-      const result = await boundary(profile.mcpUrl, send => callRemoteMcpToolEnvelope(profile.mcpUrl, tool, input, headers,
+      const result = await mcpBoundary(send => callRemoteMcpToolEnvelope(profile.mcpUrl, tool, input, headers,
         intentFetch(send,{intent:'attended_action', ...(destination && {receiptOnly: true})},{[metadataKey]:idempotencyKey})))
       if (result.isError) throw new SourceProtocolError('source_effect_uncertain')
       if (destination) return undefined

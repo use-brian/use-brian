@@ -289,12 +289,16 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
   const assertDestinationCurrent = async () => {
     if (executionContext?.security.destination) await executionContext.security.authority.assertCurrent()
   }
+  const requiresSignedMcp = new Set<string>()
   const sourceRuntimes = new Map<string, Promise<ConnectorSourceRuntime | null>>()
   const sourceRuntime = async (instanceId: string | null | undefined, headers: Record<string, string>) => {
     // Both protected and legacy remote routes pass here before discovery,
     // cache use, and dispatch, including activation before a tool executes.
     await assertDestinationCurrent()
-    if (!instanceId || !assistantTeamId || !connectorSourceRuntimeFactory) return null
+    if (!instanceId || !assistantTeamId || !connectorSourceRuntimeFactory) {
+      if (instanceId && requiresSignedMcp.has(instanceId)) throw new SourceProtocolError('source_unavailable')
+      return null
+    }
     if (executionContext && (executionContext.assistant.id !== assistantId || executionContext.security.access.userId !== runtimeActorId)) throw new AuthorityChangedError()
     let pending = sourceRuntimes.get(instanceId)
     if (!pending) {
@@ -306,7 +310,13 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
         })
       sourceRuntimes.set(instanceId, pending)
     }
-    return pending
+    const runtime = await pending
+    // A paired connector cannot fall back to ordinary MCP before its review.
+    if (!runtime && requiresSignedMcp.has(instanceId)) {
+      noteProtectedUnavailable()
+      throw new SourceProtocolError('source_unavailable')
+    }
+    return runtime
   }
   const pinnedBindings = new Map<string, { instanceId: string; instance: string; grant?: string }>()
   const pinnedAuth = new Map<string, string>()
@@ -324,7 +334,8 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
     if (prior && JSON.stringify(prior) !== JSON.stringify(pinned)) bindingsInvalid = true
     else pinnedBindings.set(key, pinned)
   }
-  function pinAuth(instanceId: string, headers: Record<string, string>) {
+  function pinAuth(instanceId: string, headers: Record<string, string>, signedMcp = false) {
+    if (signedMcp) requiresSignedMcp.add(instanceId)
     if (!runtimeActorId) return
     const current = authBindingFingerprint(headers), prior = pinnedAuth.get(instanceId)
     if (prior && prior !== current) bindingsInvalid = true
@@ -356,7 +367,10 @@ export async function createTurnAuthority(params: TurnAuthorityParams): Promise<
         }
       }))
       await Promise.all([...pinnedAuth].map(async ([id, expected]) => {
-        const headers = buildConnectorAuthHeaders(await connectorInstanceStore!.getAuthCredentialsSystem(id))
+        const credentials = await connectorInstanceStore!.getAuthCredentialsSystem(id)
+        const signedMcp = credentials?.type === 'bearer' && !!credentials.mcpSigningSecret
+        if (signedMcp !== requiresSignedMcp.has(id)) throw new AuthorityChangedError(mayHaveExecuted)
+        const headers = buildConnectorAuthHeaders(credentials)
         if (authBindingFingerprint(headers) !== expected) throw new AuthorityChangedError(mayHaveExecuted)
       }))
       await Promise.all([...legacySourceAuthorities].map(check => check()))

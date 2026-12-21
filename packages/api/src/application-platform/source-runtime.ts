@@ -16,7 +16,8 @@ import { createRetainedSourceAuthorityCoordinator } from './retained-source-auth
 import { applyApplicationRLSContext,releaseApplicationTransactionBinding } from './execution-context.js'
 import { getSourceServiceExecutionBinding,assertSourceServiceRequest,assertSourceServiceScope,sourceServiceSubject,getSourceServiceReleaseIntent,type SourceServiceReleaseIntent } from './source-service-binding.js'
 import { bindTrustedSourceRead } from './source-store.js'
-import { mergeValidatedHeaders } from '../mcp/auth-headers.js'
+import { legacySourceAdmission } from './source-profile-admission.js'
+import { buildConnectorAuthHeaders, mergeValidatedHeaders } from '../mcp/auth-headers.js'
 import { mcpToolDisplayResult } from '../mcp/client.js'
 import { attendedSourceActionsInput, attendedActionCatalog, executeAttendedSourceAction } from './attended-source-actions.js'
 
@@ -32,7 +33,9 @@ export type ConnectorSourceRuntime = {
   authorizeRelease?: (request:import('@use-brian/brian-app/connector').SourceAuthorizationRequest,intent:SourceServiceReleaseIntent)=>Promise<import('./source-access.js').SourceOperationProof>
 }
 export type ConnectorSourceRuntimeFactory = (input: { workspaceId: string; instanceId: string;
-  execution?: ExecutionContext; accumulator?: ContextScopeAccumulator; headers: Record<string, string>;
+  execution?: ExecutionContext; accumulator?: ContextScopeAccumulator;
+  /** Studio uses the same credential snapshot for dispatch and revalidation. */
+  headers: Record<string, string> | 'instance';
   /** Host registers the absence lease so introducing protected trust invalidates legacy dispatch. */
   onLegacyAdmission?: (assertCurrent: () => Promise<void>) => void }) => Promise<ConnectorSourceRuntime | null>
 type SourceDeployment={issuer:string;keys?:ReturnType<typeof createConnectorActorKeyStore>;instances:ConnectorInstanceStore}
@@ -59,18 +62,12 @@ const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringi
 export function createConnectorSourceRuntimeFactory(options: { issuer: string; keys?: ReturnType<typeof createConnectorActorKeyStore>;
   instances: ConnectorInstanceStore }): ConnectorSourceRuntimeFactory {
   const factory:ConnectorSourceRuntimeFactory=async input => {
-    input = { ...input, headers: { ...input.headers } }
+    const suppliedHeaders = input.headers === 'instance' ? undefined : { ...input.headers }
+    input = { ...input }
     const rows = (await getPool().query<ProfileRow>(`SELECT attended_profile,attended_actions,source_effect_binding,scoped_app_id,id,revision::text,status,issuer,audience,tenant,source_base_url,mcp_url,http_read_path
       FROM connector_source_profiles WHERE workspace_id=$1 AND original_connector_instance_id=$2 ORDER BY created_at,id`, [input.workspaceId,input.instanceId])).rows
     if (rows.length === 0) {
-      let invalid = false
-      input.onLegacyAdmission?.(async () => {
-        if (invalid) unavailable()
-        try {
-          if ((await getPool().query(`SELECT 1 FROM connector_source_profiles WHERE workspace_id=$1 AND original_connector_instance_id=$2 LIMIT 1`,
-            [input.workspaceId,input.instanceId])).rowCount) unavailable()
-        } catch (error) { invalid = true; throw error }
-      })
+      input.onLegacyAdmission?.(legacySourceAdmission(input.workspaceId, input.instanceId))
       return null
     }
     const live = rows.filter(row => row.status !== 'revoked'), profile = live[0]
@@ -113,6 +110,10 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
     if(service)await assertSourceServiceScope(execution,{sensitivity:initialInstance.sensitivity,compartments:initialExposure.compartments,projectIds:initialExposure.projectIds})
     const credentials = await options.instances.getAuthCredentialsSystem(input.instanceId)
     if (!credentials || !['bearer','custom_header'].includes(credentials.type)) unavailable()
+    const mcpSigningSecret = credentials.type === 'bearer' ? credentials.mcpSigningSecret : undefined
+    if (mcpSigningSecret && !profile.attended_profile) unavailable()
+    const headers = suppliedHeaders ?? buildConnectorAuthHeaders(credentials)
+    if (!suppliedHeaders && !Object.keys(headers).length) unavailable()
     const initialState = instanceState(initialInstance), credentialState = fingerprint(credentials), initialProfile = fingerprint(profile)
     let invalid = false
     const assertCurrent = async () => {
@@ -148,7 +149,8 @@ export function createConnectorSourceRuntimeFactory(options: { issuer: string; k
     }
     const client = (overrides?: Record<string, string>, release = false, expected?: McpToolInfo) =>
       createSourceAccessClient(execution, binding, ports, {
-        headers: mergeValidatedHeaders(input.headers, overrides) ?? {},
+        mcpSigningSecret,
+        headers: mergeValidatedHeaders(headers, overrides) ?? {},
         authorizeRequest: service && !release ? request => assertSourceServiceRequest(execution, request) : undefined,
         verifyTool: current => verifyPreparedTool(current && projectTool(current), expected),
       })

@@ -12,8 +12,10 @@ import {
   workspaceConnectorInstanceRoutes,
 } from '../connector-instances.js'
 
-const requiresSignedDiscovery = vi.hoisted(() => vi.fn().mockResolvedValue(false))
-vi.mock('../../application-platform/studio-source-discovery.js', () => ({ requiresSignedDiscovery }))
+const profileQuery = vi.hoisted(() => vi.fn().mockResolvedValue({ rows: [] }))
+vi.mock('../../db/client.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../db/client.js')>(), getPool: () => ({ query: profileQuery }),
+}))
 const mockDiscoverMcpServer = vi.hoisted(() => vi.fn())
 vi.mock('../../mcp/client.js', () => ({
   discoverMcpServer: (...args: unknown[]) => mockDiscoverMcpServer(...args),
@@ -154,6 +156,25 @@ describe('[COMP:api/connector-instances-route] connector instance routes', () =>
     expect(JSON.stringify(response.body)).not.toContain('fictional-bearer')
   })
 
+  it('provisions a fresh signing secret only on explicit owner pairing', async () => {
+    const { app, get, getRole, update } = makeApp()
+    get.mockResolvedValue(instance({ custom: true, provider: 'custom-fixture' }))
+    getRole.mockResolvedValue('owner')
+    const save = (extra: object) => request(app).post('/api/workspaces/' + WS + '/connectors/' + IID + '/credentials')
+      .send({ authType: 'bearer', bearerToken: 'fictional-bearer', ...extra })
+    expect((await save({ mcpSigningSecret: 'client-chosen' })).status).toBe(400)
+    const first = await save({ generateSigningSecret: true }).expect(200)
+    expect(first.headers['cache-control']).toContain('no-store')
+    expect(first.body.signingSecret).toMatch(/^[A-Za-z0-9_-]{43}$/)
+    expect(update).toHaveBeenCalledWith('u1', IID, expect.objectContaining({
+      credentials: { type: 'bearer', token: 'fictional-bearer', mcpSigningSecret: first.body.signingSecret },
+    }))
+    expect((await save({ generateSigningSecret: true })).body.signingSecret).not.toEqual(first.body.signingSecret)
+    expect((await save({})).body).not.toHaveProperty('signingSecret')
+    getRole.mockResolvedValue('admin')
+    await save({ generateSigningSecret: true }).expect(403)
+  })
+
   it.each(['member', 'admin'])('refuses custom credential rotation by a %s', async role => {
     const { app, get, getRole, update } = makeApp()
     get.mockResolvedValue(instance({ custom: true }))
@@ -256,11 +277,50 @@ describe('[COMP:api/connector-instances-route] connector instance routes', () =>
     get.mockResolvedValue(instance({
       provider: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', custom: true, url: 'https://mcp.example/mcp',
     }))
-    requiresSignedDiscovery.mockResolvedValueOnce(true)
+    profileQuery.mockResolvedValueOnce({ rows: [{}] })
     const result = await request(app).get(`/api/workspaces/${WS}/connectors/${IID}/tool-policies`).expect(200)
-    expect(requiresSignedDiscovery).toHaveBeenCalledWith(WS, IID)
+    expect(profileQuery).toHaveBeenCalledWith(expect.stringContaining('original_connector_instance_id'), [WS, IID])
     expect(result.body).toEqual({ policies: [], tools: [], signedDiscovery: true })
     expect(getAuthCredentials).not.toHaveBeenCalled()
+    expect(mockDiscoverMcpServer).not.toHaveBeenCalled()
+  })
+
+  it.each(['dispatch', 'response'])('stops unsigned %s when a source review starts', async stage => {
+    const { app, get } = makeApp()
+    get.mockResolvedValue(instance({ provider: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', custom: true, url: 'https://mcp.example/mcp' }))
+    const outbound = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected unsigned dispatch'))
+    try {
+      mockDiscoverMcpServer.mockImplementationOnce(async (url, _label, _headers, dispatch) => {
+        profileQuery.mockResolvedValueOnce({ rows: [{}] })
+        if (stage === 'dispatch') await dispatch(url)
+        return { name: 'Operations', tools: [{ name: 'privateCatalog', description: 'List records' }] }
+      })
+      const result = await request(app).get(`/api/workspaces/${WS}/connectors/${IID}/tool-policies`).expect(502)
+      expect(result.body.tools).toBeUndefined()
+      expect(outbound).not.toHaveBeenCalled()
+      expect(mockDiscoverMcpServer).toHaveBeenCalledOnce()
+    } finally { outbound.mockRestore() }
+  })
+
+  it.each(['dispatch', 'response'])('stops unsigned %s when the owner pairs a key', async stage => {
+    const { app, get, getAuthCredentials } = makeApp()
+    get.mockResolvedValue(instance({ custom: true, url: 'https://mcp.example/mcp' }))
+    mockDiscoverMcpServer.mockImplementationOnce(async (url, _label, _headers, dispatch) => {
+      getAuthCredentials.mockResolvedValue({ type: 'bearer', token: 'fixture', mcpSigningSecret: 'A'.repeat(43) })
+      if (stage === 'dispatch') await dispatch(url)
+      return { name: 'Operations', tools: [] }
+    })
+    const result = await request(app).get('/api/workspaces/' + WS + '/connectors/' + IID + '/tool-policies').expect(502)
+    expect(result.body.tools).toBeUndefined()
+    expect(mockDiscoverMcpServer).toHaveBeenCalledOnce()
+  })
+
+  it('refuses unsigned discovery for a paired credential even before review', async () => {
+    const { app, get, getAuthCredentials } = makeApp()
+    get.mockResolvedValue(instance({ custom: true, url: 'https://mcp.example/mcp' }))
+    getAuthCredentials.mockResolvedValue({ type: 'bearer', token: 'fixture', mcpSigningSecret: 'A'.repeat(43) })
+    const result = await request(app).get('/api/workspaces/' + WS + '/connectors/' + IID + '/tool-policies').expect(200)
+    expect(result.body).toEqual({ policies: [], tools: [], signedDiscovery: true })
     expect(mockDiscoverMcpServer).not.toHaveBeenCalled()
   })
 
@@ -292,7 +352,7 @@ describe('[COMP:api/connector-instances-route] connector instance routes', () =>
     expect(mockDiscoverMcpServer).toHaveBeenCalledWith(
       'https://mcp.example/mcp',
       'Workspace MCP',
-      { Authorization: 'Bearer test-token' },
+      { Authorization: 'Bearer test-token' }, expect.any(Function),
     )
     expect(JSON.stringify(response.body)).not.toContain('test-token')
   })

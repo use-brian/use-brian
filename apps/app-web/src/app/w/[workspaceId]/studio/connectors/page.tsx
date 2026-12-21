@@ -2,6 +2,7 @@
 
 
 import { usePrimaryAssistant } from "@/contexts/primary-assistant";
+import { useOptionalWorkspaceContext } from "@/lib/workspace-context";
 import { AttendedSourceSetup } from "@/components/connectors/attended-source-setup";
 import { publicRuntimeConfig } from "@/lib/runtime-public-config";
 /**
@@ -1461,16 +1462,15 @@ function ConnectorsList() {
 
   // The shared per-tool allow/ask/block for a workspace-owned connector, from
   // GET .../connectors/:instanceId/tool-policies. Unset policies use the tool catalog default.
+  const catalogRequests = useRef(new Map<string, symbol>());
   const loadWsToolPolicies = useCallback(async (instanceId: string) => {
     if (!workspaceId) return;
+    // An older catalog can still be in flight when an owner starts a review.
+    const request = Symbol();
+    catalogRequests.current.set(instanceId, request);
     setWsToolPolicies((prev) => ({
       ...prev,
-      [instanceId]: {
-        policies: prev[instanceId]?.policies ?? {},
-        tools: prev[instanceId]?.tools ?? [],
-        loading: true,
-        error: false,
-      },
+      [instanceId]: { policies: {}, tools: [], loading: true, error: false },
     }));
     try {
       const res = await authFetch(
@@ -1483,20 +1483,17 @@ function ConnectorsList() {
         tools?: WorkspaceToolCatalogItem[];
         signedDiscovery?: boolean;
       };
+      if (catalogRequests.current.get(instanceId) !== request) return;
       for (const p of data.policies ?? []) map[p.toolName] = p.policy;
       setWsToolPolicies((prev) => ({
         ...prev,
         [instanceId]: { policies: map, tools: data.tools ?? [], signedDiscovery: data.signedDiscovery, loading: false, error: false },
       }));
     } catch {
+      if (catalogRequests.current.get(instanceId) !== request) return;
       setWsToolPolicies((prev) => ({
         ...prev,
-        [instanceId]: {
-          policies: prev[instanceId]?.policies ?? {},
-          tools: prev[instanceId]?.tools ?? [],
-          loading: false,
-          error: true,
-        },
+        [instanceId]: { policies: {}, tools: [], loading: false, error: true },
       }));
     }
   }, [workspaceId]);
@@ -4071,7 +4068,7 @@ function ConnectorsList() {
                     )}
                   </div>
 
-                  {sel.custom && <AttendedSourceSetup instanceId={iid} onCredentialsSaved={() => { void fetchConnectors(); void loadWsToolPolicies(iid); }} />}
+                  {sel.custom && <AttendedSourceSetup instanceId={iid} onCredentialsSaved={fetchConnectors} onSourceChanged={() => void loadWsToolPolicies(iid)} />}
 
                   {wsManageError && (
                     <div className="text-[11px] text-destructive bg-destructive/10 border border-destructive/30 rounded-lg px-3 py-2">
@@ -5622,5 +5619,6 @@ function ConnectorsList() {
 // the Add menu render as the list's intro row.
 
 export default function ConnectorsPage() {
-  return <ConnectorsList />;
+  const context = useOptionalWorkspaceContext();
+  return <ConnectorsList key={`${context?.workspaceId}:${context?.me.id}:${context?.role}`} />;
 }

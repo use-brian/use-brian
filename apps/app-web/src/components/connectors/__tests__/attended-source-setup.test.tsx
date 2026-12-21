@@ -12,7 +12,7 @@ import { zhCN } from '@/lib/i18n/dictionaries/zh-cn';
 import { invalidateSurfaceCache } from '@/lib/surface-cache';
 import { WORKSPACE_IDENTITY_REFRESH_EVENT } from '@/lib/workspace-identity-events';
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ fetch: vi.fn(), confirm: vi.fn(), saved: vi.fn(), viewer: { workspaceId: 'workspace-fixture', me: { id: 'viewer-fixture' }, role: 'owner' }, source: null as null | { id:string; connectorInstanceId:string; status:string; attendedProfile:string; setupAssistantId?:string } }));
+const mocks = vi.hoisted(() => ({ fetch: vi.fn(), confirm: vi.fn(), saved: vi.fn(), changed: vi.fn(), viewer: { workspaceId: 'workspace-fixture', me: { id: 'viewer-fixture' }, role: 'owner' }, source: null as null | { id:string; connectorInstanceId:string; status:string; attendedProfile:string; setupAssistantId?:string } }));
 vi.mock('@/lib/auth-fetch', () => ({ authFetch: mocks.fetch }));
 vi.mock('@/lib/workspace-context', () => ({ useWorkspaceContext: () => mocks.viewer }));
 vi.mock('@/components/ui/confirm-dialog', () => ({ confirmDialog: mocks.confirm }));
@@ -33,10 +33,10 @@ async function selectAssistant(name: string) {
  });
 }
 let host: HTMLDivElement, root: Root;
-const overview = () => ({ workspaceId: mocks.viewer.workspaceId, actor: { userId: mocks.viewer.me.id, assistantId: 'assistant-fixture' }, validForMs: 30_000, sources: { state: 'unavailable', items: mocks.source ? [mocks.source] : [] } });
+const overview = () => ({ workspaceId: mocks.viewer.workspaceId, actor: { userId: mocks.viewer.me.id, assistantId: 'assistant-fixture' }, validForMs: 30_000, sources: { state: 'unavailable', items: mocks.source ? [{...mocks.source}] : [] } });
 const response = (body: unknown, status = 200) => ({ ok: status < 300, status, json: async () => body });
 const commands = () => mocks.fetch.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(init.body));
-async function render(dict: Dictionary = en, locale: 'en'|'ja'|'zh'|'zh-CN' = 'en', instanceId = 'instance-fixture') { await act(async () => { root.render(<I18nProvider locale={locale} dict={dict}><AttendedSourceSetup instanceId={instanceId} onCredentialsSaved={mocks.saved}/></I18nProvider>); }); }
+async function render(dict: Dictionary = en, locale: 'en'|'ja'|'zh'|'zh-CN' = 'en', instanceId = 'instance-fixture') { await act(async () => { root.render(<I18nProvider locale={locale} dict={dict}><AttendedSourceSetup instanceId={instanceId} onCredentialsSaved={mocks.saved} onSourceChanged={mocks.changed}/></I18nProvider>); }); }
 async function click(label: string) { const button = [...host.querySelectorAll('button')].find(item => item.textContent === label); expect(button).toBeDefined(); await act(async () => button!.click()); }
 async function input(label: string, value: string) { const wrapper = [...host.querySelectorAll('label')].find(item => item.firstChild?.textContent === label)!; const field = wrapper.querySelector('input,textarea')!; await act(async () => { Object.getOwnPropertyDescriptor(field.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype, 'value')!.set!.call(field,value); field.dispatchEvent(new Event('input', { bubbles: true })); }); }
 async function reviewed() {
@@ -48,7 +48,7 @@ beforeEach(() => {
  mocks.viewer = { workspaceId: 'workspace-fixture', me: { id: 'viewer-fixture' }, role: 'owner' };
  directory.splice(1);
  mocks.source = null;
- mocks.confirm.mockReset().mockResolvedValue(true); mocks.saved.mockReset();
+ mocks.confirm.mockReset().mockResolvedValue(true); mocks.saved.mockReset(); mocks.changed.mockReset();
  mocks.fetch.mockReset().mockImplementation(async (_url,init) => {
   if (init?.method !== 'POST') {
    const data = overview();
@@ -69,11 +69,23 @@ describe('[COMP:app-web/attended-source-setup] canonical owner setup', () => {
   await render(dict,locale); expect(host.textContent).toContain(dict.attendedSourceSetup.notConfigured); expect(host.querySelector('select')).toBeNull();
   mocks.viewer.role='admin'; await render(dict,locale); expect(host.textContent).toBe(dict.attendedSourceSetup.ownerOnly); expect(host.querySelector('input[type=password]')).toBeNull();
  });
+ it('requires consent, shows the signing secret once and clears it on identity changes', async () => {
+  await render(); await input(t.bearer,'fictional-secret');
+  mocks.confirm.mockResolvedValueOnce(false);
+  await click(t.pair); expect(commands()).toEqual([]);
+  mocks.fetch.mockResolvedValueOnce(response({ signingSecret: 'A'.repeat(43) }));
+  await click(t.pair);
+  expect(commands()).toEqual([{authType:'bearer', bearerToken:'fictional-secret', generateSigningSecret:true}]);
+  const field = () => host.querySelector<HTMLInputElement>('input[readonly]');
+  expect(field()?.value).toBe('A'.repeat(43));
+  await act(async () => { window.dispatchEvent(new CustomEvent(WORKSPACE_IDENTITY_REFRESH_EVENT)); });
+  expect(field()).toBeNull();
+ })
  it('writes bearer credentials to the exact workspace instance and clears the secret', async () => {
   await render(); await input(t.bearer,'fictional-secret'); await click(t.saveCredentials);
   expect(commands()).toEqual([{authType:'bearer',bearerToken:'fictional-secret'}]);
   expect(mocks.fetch.mock.calls.some(([url]) => url.endsWith('/workspaces/workspace-fixture/connectors/instance-fixture/credentials'))).toBe(true);
-  expect((host.querySelector('input[type=password]') as HTMLInputElement).value).toBe(''); expect(mocks.saved).toHaveBeenCalledOnce(); expect(host.textContent).toContain(t.credentialsSaved);
+  expect((host.querySelector('input[type=password]') as HTMLInputElement).value).toBe(''); expect(mocks.saved).toHaveBeenCalledOnce(); expect(mocks.changed).not.toHaveBeenCalled(); expect(host.textContent).toContain(t.credentialsSaved);
  });
  it('requires exact human confirmation and applies only the saved review with its assistant', async () => {
   await render(); await reviewed(); expect(commands().map(item=>item.kind)).toEqual(['connector.identity.prepare','connector.source.review']);
@@ -92,6 +104,8 @@ describe('[COMP:app-web/attended-source-setup] canonical owner setup', () => {
   await reviewed();
   expect(host.querySelector('[role=combobox]')?.hasAttribute('disabled')).toBe(true);
   await click(t.apply);
+  expect(mocks.changed).toHaveBeenCalledTimes(2);
+  expect(mocks.saved).not.toHaveBeenCalled();
   expect(commands().map(item=>item.assistantId)).toEqual([second.id,second.id,second.id]);
   expect(mocks.confirm.mock.calls[0][0].description).toContain(second.name);
  });
@@ -112,6 +126,7 @@ describe('[COMP:app-web/attended-source-setup] canonical owner setup', () => {
   await render(); await selectAssistant('Operations');
   expect(host.textContent).toContain(t.setupAssistant + ' Default');
   await click(t.revoke);
+  expect(mocks.changed).toHaveBeenCalledOnce();
   expect(mocks.confirm.mock.calls[0][0].description).toContain('Default');
   expect(commands()).toEqual([{kind:'connector.source.revoke',profileId:'pending-other'}]);
  });
