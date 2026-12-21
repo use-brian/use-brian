@@ -431,7 +431,7 @@ type PageNoticeCopy = {
     | "clearanceBelowSkippedRoom" | "clearanceBelowSkippedMessage">;
   chat: Pick<Dictionary["chat"],
     | "turnReconnectFailed" | "noticePostReplyAuthorityChanged" | "noticeCustomModelImageFallback"
-    | "noticeCustomModelEndpointFallback" | "noticeBudgetDowngraded">;
+    | "noticeCustomModelQuotaFallback" | "noticeCustomModelEndpointFallback" | "noticeBudgetDowngraded">;
 };
 export type PageNoticeSlot = "error" | "turnNotice" | "turnEnd" | "reconnect" | "queued";
 /** Server-authored `message` shows only for codes this build does not
@@ -482,6 +482,7 @@ export const pageNoticeCopy = (
         post_reply_authority_changed: copy.chat.noticePostReplyAuthorityChanged,
         custom_model_image_fallback: copy.chat.noticeCustomModelImageFallback,
         custom_model_endpoint_fallback: copy.chat.noticeCustomModelEndpointFallback,
+        custom_model_quota_fallback: copy.chat.noticeCustomModelQuotaFallback,
         budget_downgraded: copy.chat.noticeBudgetDowngraded,
       };
       if (notice.notice === "assistant_clearance_below_conversation") {

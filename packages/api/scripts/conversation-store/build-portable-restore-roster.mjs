@@ -26,6 +26,7 @@ import {publicationProjectionClassification} from './installation-authentication
 import {recordedProposalClassification} from './installation-authentication-8404.mjs'
 import {homeDepartmentPolicyClassification} from './installation-authentication-8405.mjs'
 import {privateMemoryRecordClassification} from './installation-authentication-8406.mjs'
+import {quotaFallbackClassification} from './installation-authentication-8407.mjs'
 import {pageProjectClassification,pageProjectRelease} from './installation-authentication-8408.mjs'
 
 import {
@@ -546,8 +547,8 @@ export function renderRosterMarkdown(roster){
 export async function currentHeadClassification(){
  const predecessor=homeClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8')))))
- const home=homeDepartmentPolicyClassification(recordedProposalClassification(publicationProjectionClassification(predecessor)))
- return pageProjectClassification(privateMemoryRecordClassification(home))
+ const memory=privateMemoryRecordClassification(homeDepartmentPolicyClassification(recordedProposalClassification(publicationProjectionClassification(predecessor))))
+ return pageProjectClassification(quotaFallbackClassification(memory))
 }
 
 async function main(){

@@ -2140,6 +2140,7 @@ export const en = {
       "You've used this month's credit allowance. Running on the standard model until it resets.",
     noticeCustomModelImageFallback:
       "This workspace's model endpoint can't read images, so a built-in Brian model answered this message.",
+    noticeCustomModelQuotaFallback: "The subscription quota ran out. This turn used the workspace’s backup endpoint, which may incur API charges.",
     noticeCustomModelEndpointFallback:
       "This workspace's model endpoint failed on this message, so a built-in Brian model answered instead.",
     noticeDismiss: "Dismiss",
@@ -4571,6 +4572,12 @@ export const en = {
         providerChatGpt: "ChatGPT subscription",
         providerGemini: "Gemini",
         providerOpenAiCompatible: "OpenAI-compatible provider",
+        quotaFallback: "Backup when Qwen subscription quota runs out",
+        quotaOff: "Off",
+        quotaUnavailable: "Connect another endpoint with the same model ID and compatible image support.",
+        quotaHint: "For chat, Brian tries the primary first on every call and switches back as soon as quota is available. Temporary rate limits do not trigger this backup.",
+        quotaConsent: "When the plan reports an exhausted 5-hour, weekly or monthly quota, Brian will send the conversation to the selected endpoint. Pay-as-you-go charges may apply. Enable only if your provider permits this use.",
+        quotaEnable: "Enable backup",
         customProfilesTitle: "Custom model profiles",
         customProfilesBlurb: "Create several verified models from one endpoint connection without entering its URL or bearer key again.",
         noCustomProfiles: "No custom profiles yet. Connect an endpoint to create the first profile.",

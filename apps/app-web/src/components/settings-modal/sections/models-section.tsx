@@ -58,6 +58,7 @@ import {
   deleteCustomLlmProfile,
   getCustomLlmConfiguration,
   updateCustomLlmProfile,
+  setCustomLlmQuotaFallback,
   type CustomLlmEndpoint,
   type CustomLlmProfile,
   type CustomLlmTier,
@@ -281,6 +282,26 @@ export function ModelsSection() {
       setCustomSaving(false);
     }
   }, [workspaceId, editingCustomProfile, reload, t]);
+
+  const onQuotaFallback = async (profile: CustomLlmProfile, target: string) => {
+    if (!workspaceId || customSaving) return;
+    const next = target === "off" ? null : target;
+    if (next && !await confirmDialog({
+      title: t.quotaFallback,
+      description: t.quotaConsent,
+      confirmLabel: t.quotaEnable,
+    })) return;
+    setCustomSaving(true);
+    setError(null);
+    try {
+      await setCustomLlmQuotaFallback(workspaceId, profile.endpointId, profile.id, next);
+      await reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t.saveError);
+    } finally {
+      setCustomSaving(false);
+    }
+  };
 
   const onModelRouteChange = useCallback(async (tier: CustomLlmTier, value: string) => {
     if (!workspaceId) return;
@@ -667,6 +688,9 @@ export function ModelsSection() {
 
               <ul className="divide-y divide-border/70">
                 {customProfiles.map(({ endpoint, profile }) => {
+                  const backups = customProfiles.filter(({ profile: candidate }) =>
+                    candidate.endpointId !== endpoint.id && candidate.modelId === profile.modelId &&
+                    candidate.supportsTools && candidate.verifiedAt && (!profile.supportsVision || candidate.supportsVision));
                   const assigned = customTierDefaults
                     .filter((setting) => setting.profileId === profile.id)
                     .map((setting) => setting.tier === "standard"
@@ -694,6 +718,22 @@ export function ModelsSection() {
                         <Button variant="ghost" size="icon" aria-label={t.deleteCta} onClick={() => void onDeleteCustomProfile(endpoint, profile)}>
                           <Trash2 className="size-3.5" aria-hidden />
                         </Button>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-xs font-medium">{t.quotaFallback}</div>
+                        <SearchableSelect
+                          aria-label={`${t.quotaFallback}: ${customProfileLabel(endpoint, profile)}`}
+                          disabled={customSaving || (!backups.length && !profile.quotaFallbackProfileId)}
+                          value={profile.quotaFallbackProfileId ?? "off"}
+                          placeholder={t.quotaUnavailable}
+                          items={[
+                            { value: "off", label: t.quotaOff },
+                            ...backups.map((b) => ({ value: b.profile.id, label: customProfileLabel(b.endpoint, b.profile) })),
+                          ]}
+                          onValueChange={(next) => void onQuotaFallback(profile, next)}
+                          className="min-h-11 w-full md:min-h-8"
+                        />
+                        <p className="text-[11.5px] text-muted-foreground">{backups.length ? t.quotaHint : t.quotaUnavailable}</p>
                       </div>
                       {editingCustomProfile?.profileId === profile.id ? (
                         <div className="space-y-3 border-t border-border/60 pt-3">

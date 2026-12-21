@@ -2096,6 +2096,7 @@ export const ja: Dictionary = {
       "今月のクレジット枠を使い切ったため、リセットまでスタンダードモデルで動作しています。",
     noticeCustomModelImageFallback:
       "このワークスペースのモデルエンドポイントは画像を読み取れないため、このメッセージには Brian の標準モデルが回答しました。",
+    noticeCustomModelQuotaFallback: "契約の利用枠を使い切ったため、今回の応答にワークスペースの予備エンドポイントを使用しました。API 料金が発生する場合があります。",
     noticeCustomModelEndpointFallback:
       "このワークスペースのモデルエンドポイントがこのメッセージで失敗したため、代わりに Brian の組み込みモデルが回答しました。",
     noticeDismiss: "閉じる",
@@ -4365,6 +4366,12 @@ export const ja: Dictionary = {
         providerChatGpt: "ChatGPT サブスクリプション",
         providerGemini: "Gemini",
         providerOpenAiCompatible: "OpenAI 互換プロバイダー",
+        quotaFallback: "Qwen の契約枠を使い切ったときの予備接続先",
+        quotaOff: "オフ",
+        quotaUnavailable: "同じモデル ID で画像対応に互換性のある別のエンドポイントを接続してください。",
+        quotaHint: "チャットでは呼び出しごとに主接続先を先に試し、枠が回復すると自動で戻ります。一時的なレート制限では切り替えません。",
+        quotaConsent: "5 時間、週間、月間の利用枠を使い切ると、選択した接続先に会話が送信されます。従量課金が発生する場合があります。プロバイダーが許可する場合のみ有効にしてください。",
+        quotaEnable: "予備接続を有効にする",
         customProfilesTitle: "カスタムモデルプロファイル",
         customProfilesBlurb: "URL や Bearer キーを再入力せず、1 つのエンドポイント接続から複数の検証済みモデルを作成できます。",
         noCustomProfiles: "カスタムプロファイルはまだありません。エンドポイントを接続すると最初のプロファイルが作成されます。",

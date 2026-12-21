@@ -8,6 +8,7 @@ export type CustomLlmTier = "standard" | "pro" | "max" | "research";
 export type CustomLlmProfile = {
   id: string;
   endpointId: string;
+  quotaFallbackProfileId?: string | null;
   workspaceId: string;
   selector: string;
   name: string;
@@ -150,6 +151,21 @@ export async function deleteCustomLlmEndpoint(workspaceId: string, endpointId: s
     method: "DELETE",
   });
   if (!res.ok && res.status !== 404) throw await responseError(res, `endpoint delete failed (${res.status})`);
+}
+
+export async function setCustomLlmQuotaFallback(
+  workspaceId: string,
+  endpointId: string,
+  profileId: string,
+  quotaFallbackProfileId: string | null,
+): Promise<CustomLlmProfile> {
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/profiles/${profileId}/quota-fallback`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ quotaFallbackProfileId }),
+  });
+  if (!res.ok) throw await responseError(res, `quota fallback update failed (${res.status})`);
+  return ((await res.json()) as { profile: CustomLlmProfile }).profile;
 }
 
 export async function setCustomLlmFallbackPolicy(

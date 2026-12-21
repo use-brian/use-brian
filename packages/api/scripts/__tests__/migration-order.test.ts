@@ -32,6 +32,7 @@ describe('[COMP:api/migration-order] Migration file ordering', () => {
       '8404_recorded_workflow_proposals.sql',
       '8405_workspace_home_department_policy.sql',
       '8406_private_memory_record_lineage.sql',
+      '8407_custom_llm_quota_fallback.sql',
       '8408_page_project_placement.sql',
     ]
     expect(orderMigrationFiles([{ dir: '/open', files: [...files].reverse() }]).map(row => row.file)).toEqual(files)

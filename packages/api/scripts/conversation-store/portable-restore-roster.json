@@ -2,7 +2,7 @@
   "format": 1,
   "status": "reviewed contract; fail closed on any unknown table, sequence, trigger, policy or reference",
   "inventory": {
-    "ledgerCount": 884,
+    "ledgerCount": 885,
     "ledgerHead": "8408_page_project_placement.sql"
   },
   "rules": {

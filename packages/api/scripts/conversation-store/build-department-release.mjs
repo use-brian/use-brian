@@ -8,7 +8,7 @@ import {migration as projection} from './installation-authentication-8403.mjs'
 import {recordedProposalRelease} from './installation-authentication-8404.mjs'
 import {homeDepartmentPolicyRelease} from './installation-authentication-8405.mjs'
 import {migration as privateMemoryRecordMigration} from './installation-authentication-8406.mjs'
-import {pageProjectRelease} from './installation-authentication-8408.mjs'
+import {quotaFallbackRelease} from './installation-authentication-8407.mjs'
 import {migration as cutoverMigration} from './installation-authentication-8401.mjs'
 import {readFile,writeFile} from 'node:fs/promises'
 import {createHash} from 'node:crypto'
@@ -16,10 +16,10 @@ import pg from 'pg'
 const sha = bytes => createHash('sha256').update(bytes).digest('hex')
 const pins = async () => Object.fromEntries(await Promise.all(migrations.map(async name=>[name,sha(await readFile(new URL('../../migrations/'+name,import.meta.url)))])))
 const before = await pins(), prior = await previous()
-// Capture the historical floor before Pages replaces the saved_views trigger.
+// Capture the historical floor at 8406, before quota routing and the Pages trigger change.
 let artifact
 const fixture = await createLocalFixture({pgBin:process.env.BRIAN_TEST_PG_BIN,
- beforeApplyFile:pageProjectRelease.migration, beforeApply:async({env,adminUrl})=>{
+ beforeApplyFile:quotaFallbackRelease.migration, beforeApply:async({env,adminUrl})=>{
  await assertLocalFixture(env)
  const client = new pg.Client({connectionString:adminUrl}); await client.connect()
  try {
