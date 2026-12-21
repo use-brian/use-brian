@@ -121,7 +121,7 @@ describe('[COMP:doc/page-tree-store] actual changed-row authority and atomicity 
     await pool.query("INSERT INTO project_shared_scopes(project_id,workspace_id,origin,status) VALUES($1,$2,'created','active')", [project, f.workspaceId])
     await pool.query('INSERT INTO project_shared_owners(workspace_id,project_id,user_id) VALUES($1,$2,$3)', [f.workspaceId, project, f.member])
     const root = await f.page(0), child = await f.page(0, root), privatePage = await f.page(7, null, null)
-    const move = (actor: string, body: object) => request(f.app(actor)).patch(`/api/views/${root}/reparent`)
+    const move = (actor: typeof f.member, body: object) => request(f.app(actor)).patch(`/api/views/${root}/reparent`)
       .send({ nestParentId: null, position: 0, ...body })
     const before = await f.snapshot()
     expect((await move(f.member, { sharedProjectId: project })).status).toBe(400)
