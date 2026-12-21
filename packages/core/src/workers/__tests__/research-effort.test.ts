@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { queryLoop } from '@use-brian/agent-runtime/engine/query-loop.js'
 import type { LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
 import type { ToolContext } from '@use-brian/agent-runtime/tools/types.js'
@@ -25,6 +25,16 @@ function manager() {
 
 describe('[COMP:workers/research-effort] automatic worker bounds', () => {
   beforeEach(() => vi.clearAllMocks())
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it.each([['focused', 2], ['standard', 3], ['deep', 5]] as const)('keeps %s guidance in sync with admission', (effort, defaultCap) => {
+    const key = `RESEARCH_${effort.toUpperCase()}_CONCURRENCY`
+    vi.stubEnv(key, undefined)
+    expect(RESEARCH_EFFORT_BUDGETS[effort].maxConcurrent).toBe(defaultCap)
+    vi.stubEnv(key, '7')
+    expect(RESEARCH_EFFORT_BUDGETS[effort].maxConcurrent).toBe(7)
+    expect(researchEffortInstruction(effort)).toContain('at most 7 concurrent workers')
+  })
 
   it.each(['focused', 'standard', 'deep'] as const)('applies %s limits and the stronger model to research workers', async (effort) => {
     const workers = manager()

@@ -33,6 +33,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createTurnLedger } from '../ledger/recorder.js'
 import { getLedgerPayloadStore } from '../ledger/runtime.js'
 import type { CapabilityStore } from '@use-brian/core/authorization/types.js'
+import { concurrencyLimit } from '@use-brian/core/concurrency.js'
 import type { ResearchDepthConfig } from '@use-brian/core/engine/research-depth.js'
 import type { SessionStateStore } from '@use-brian/core/memory/session-state-types.js'
 import type { MemoryStore } from '@use-brian/core/memory/types.js'
@@ -2166,7 +2167,7 @@ export function createCalleeExecutor(options: CalleeExecutorOptions): CalleeExec
               workspaceId: calleeAssistant.workspaceId!,
             },
             researchMode: true,
-            maxConcurrent: 5,
+            maxConcurrent: concurrencyLimit('WORKFLOW_RESEARCH_CONCURRENCY'),
             maxWorkerTurns: 4,
             forceResearch: true,
           })

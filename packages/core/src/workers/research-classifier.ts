@@ -56,9 +56,9 @@ Research mode is OFF for:
 - Requests to summarize or rewrite existing material without new evidence
 
 A short request can still need research. Choose effort according to scope, uncertainty and evidence needed:
-- focused: one bounded question or narrow comparison; two independent angles, one wave.
-- standard: several questions needing cross-source comparison; three workers, up to two waves.
-- deep: broad or explicitly exhaustive investigation, substantial uncertainty or conflicting evidence; five workers, up to four waves.
+- focused: one bounded question or narrow comparison; one wave.
+- standard: several questions needing cross-source comparison; up to two waves.
+- deep: broad or explicitly exhaustive investigation, substantial uncertainty or conflicting evidence; up to four waves.
 Use the smallest sufficient effort. Never choose deep merely because the user says research.
 
 Research mode is OFF — and this is a SITE OPERATION — when the user asks to open, browse,
@@ -345,9 +345,9 @@ async function classifyResearchIntentCurrent(
           prompt: (combined ? CLASSIFIER_SYSTEM_PROMPT.replace('Return JSON only. No explanation.', 'Answer the intent choice question; do not output a separate JSON object.') + '\n' : '') + 'Assess fresh evidence needs using recent dialogue. Existing-context explanation is ordinary; new evidence can require research even in a short follow-up. Choose the smallest sufficient research effort. One named site is a site operation.',
           options: [
             { value: 'ordinary', description: 'Normal request or contextual follow-up. ' + SINGLE_SOURCE_GUIDANCE },
-            { value: 'research_focused', description: 'Narrow multi-source investigation: two angles, one wave' },
-            { value: 'research', description: 'Standard multi-source comparison: three workers, two waves' },
-            { value: 'research_deep', description: 'Broad, exhaustive or conflicting evidence: five workers, four waves' },
+            { value: 'research_focused', description: 'Narrow multi-source investigation: one wave' },
+            { value: 'research', description: 'Standard multi-source comparison: two waves' },
+            { value: 'research_deep', description: 'Broad, exhaustive or conflicting evidence: four waves' },
             { value: 'operate_site', description: 'Open, browse, log into, or act on one named site' },
           ],
         }, ...(selection?.questions ?? [])],
