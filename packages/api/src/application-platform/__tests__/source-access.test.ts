@@ -1,4 +1,4 @@
-import { generateKeyPairSync, randomUUID } from 'node:crypto'
+import { createHmac, generateKeyPairSync, randomUUID } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { createExecutionContext, type CreateExecutionContextInput } from '@use-brian/agent-runtime/security/execution-context.js'
 import { CONNECTOR_ACTOR_HEADER, createBoundedConnectorReplayConsumer, createConnectorActorVerifier, SOURCE_PROTOCOL_VERSION,
@@ -7,22 +7,26 @@ import { createSourceAccessClient, trustedSourceOperationProof, trustedSourceRea
 import { connectorFloorFits } from '../../context-scope/connector-read-limit.js'
 import type { ConnectorActorMintingPorts } from '../connector-actor-context.js'
 
+const account = vi.hoisted(() => vi.fn())
+vi.mock('../../db/users.js', () => ({ findConnectorSigningAccount: account }))
+
 describe('[COMP:api/external-source-access] authenticated sidecar coordinator', () => {
   const key = generateKeyPairSync('ed25519'), userId = randomUUID(), workspaceId = randomUUID(), assistantId = randomUUID(), instanceId = randomUUID()
   const now = 1_800_000_000_000
-  function fixture(destination?: CreateExecutionContextInput['destination'], actorCompartments: string[] = [], departmentRead?: CreateExecutionContextInput['access']['departmentRead']) {
+  function fixture(destination?: CreateExecutionContextInput['destination'], actorCompartments: string[] = [], departmentRead?: CreateExecutionContextInput['access']['departmentRead'],
+    authenticationKind: 'native_session' | 'verified_channel' = 'native_session') {
     const assertCurrent = vi.fn(async () => {}), controller = new AbortController()
-    const execution = createExecutionContext({ identity: { kind: 'attended', principal: { kind: 'workspace_member', userId, authenticationKind: 'native_session' } },
+    const execution = createExecutionContext({ identity: { kind: 'attended', principal: { kind: 'workspace_member', userId, authenticationKind } },
       ownership: { kind: 'workspace', workspaceId }, access: { workspaceId, userId, assistantId, assistantKind: 'primary', clearance: 'internal',
         departmentRead, compartments: actorCompartments, mutationCompartments: [], projectIds: [], visibilityAssistantIds: [] },
       authority: { assertCurrent, execute: async operation => operation() }, writeDefaults: { compartments: [], projectIds: [] },
       destination,
-      lifecycle: { sessionId: randomUUID(), channelId: 'fixture', channelType: 'web', abortSignal: controller.signal } })
+      lifecycle: { sessionId: randomUUID(), channelId: 'fixture', channelType: authenticationKind === 'verified_channel' ? 'feishu' : 'web', abortSignal: controller.signal } })
     const profile: SourceAccessProfile = { issuer: 'https://brain.example', audience: 'https://source.example', workspaceId,
       connectorInstanceId: instanceId, mcpUrl: 'https://source.example/mcp', sourceBaseUrl: 'https://source.example', tenant: 'synthetic-tenant',
       bindingRevision: '3', subject: { kind: 'human', id: userId, executingAssistantId: assistantId } }
     const ports: ConnectorActorMintingPorts = { now: () => now, admit: vi.fn(async () => ({ bindingRevision: '3',
-      actor: { kind: 'human' as const, userId, authenticationKind: 'native_session' as const } })), loadActiveKey: async () => ({
+      actor: { kind: 'human' as const, userId, authenticationKind } })), loadActiveKey: async () => ({
       kid: 'source_key', privateKey: key.privateKey, notBefore: now / 1000 - 1 }), keyCurrent: async () => true }
     const verify = createConnectorActorVerifier({ issuer: profile.issuer, audience: profile.audience, workspaceId, connectorInstanceId: instanceId,
       now: () => now, consumeReplay: createBoundedConnectorReplayConsumer(), trustedKey: async () => ({ key: key.publicKey }) })
@@ -33,7 +37,7 @@ describe('[COMP:api/external-source-access] authenticated sidecar coordinator', 
     const fetch = vi.fn(async (target: string | URL, init?: RequestInit) => {
       const url = new URL(target), headers = new Headers(init?.headers), bytes = Buffer.from(init?.body as Uint8Array)
       const actor = await verify(headers.get(CONNECTOR_ACTOR_HEADER)!, { method: init!.method!, target: `${url.pathname}${url.search}`, body: bytes })
-      expect(actor.actor).toMatchObject({ userId }); expect(actor.executingAssistantId).toBe(assistantId)
+      expect(actor.actor).toMatchObject({ userId, authenticationKind }); expect(actor.executingAssistantId).toBe(assistantId)
       expect(headers.get('authorization')).toBe('Bearer synthetic-transport'); expect(init?.redirect).toBe('manual')
       received.push(actor.jti)
       const response = respond(JSON.parse(bytes.toString()) as SourceAuthorizationRequest)
@@ -57,15 +61,36 @@ describe('[COMP:api/external-source-access] authenticated sidecar coordinator', 
     expect(connectorFloorFits(f.execution, { sensitivity: 'confidential', compartments: [label], projectIds: [] })).toBe(true)
     expect(connectorFloorFits(f.execution, { sensitivity: 'internal', compartments: [], projectIds: [] })).toBe(false)
   })
-  it('requires fresh bounded-read capability before dispatch and signs the host destination with the exact input', async () => {
-    const team = `team:${randomUUID()}`, f = fixture({ clearance: 'confidential', compartments: [team, `team:${randomUUID()}`], projectIds: [] }, [team])
+  it.each(['native_session', 'verified_channel'] as const)('reaches tools/list and reauthorizes reads at an email-gated source for %s', async authenticationKind => {
+    const team = `team:${randomUUID()}`, f = fixture({ clearance: 'confidential', compartments: [team, `team:${randomUUID()}`], projectIds: [] }, [team], undefined, authenticationKind)
+    const secret = 'A'.repeat(43), email = 'member@example.test', received: string[] = []
+    account.mockResolvedValue({ id: userId, email: ' Member@EXAMPLE.test ' })
+    const upstream = f.fetch.getMockImplementation()!
+    f.fetch.mockImplementation(async (url, init) => {
+      const headers = new Headers(init?.headers), path = new URL(url).pathname
+      const body = JSON.parse(Buffer.from(init!.body as Uint8Array).toString())
+      const timestamp = headers.get('X-UseBrian-Timestamp'), assertion = headers.get(CONNECTOR_ACTOR_HEADER)
+      const payload = path === '/mcp' ? [instanceId, JSON.stringify(body.params), timestamp] : [instanceId, assertion, email, timestamp]
+      const signature = createHmac('sha256', secret).update(JSON.stringify(payload)).digest('hex')
+      if (headers.get('X-UseBrian-Actor-Email') !== email || timestamp !== String(now / 1000)
+        || headers.get('X-UseBrian-Signature') !== signature) return new Response(null, { status: 403 })
+      expect(headers.get('X-UseBrian-Actor-Channel')).toBe(authenticationKind === 'native_session' ? 'web' : 'feishu')
+      if (path === '/mcp') expect(body.params.email).toBe(email)
+      else expect(JSON.stringify(body)).not.toContain(email)
+      received.push(body.method ?? path)
+      return upstream(url, init)
+    })
+    const client = createSourceAccessClient(f.execution, f.profile, f.ports, { ...f.options, mcpSigningSecret: secret,
+      headers: { ...f.options.headers, 'x-usebrian-actor-email': 'forged@example.test', 'X-UseBrian-Signature': 'forged' } })
     const capabilities = { version: SOURCE_PROTOCOL_VERSION, tenant: f.profile.tenant, retentionModes: ['governed'], fieldEvidence: true, reconciliation: true }
     const authorize = f.respond.getMockImplementation()!
     f.respond.mockReturnValue(capabilities)
-    await expect(f.client.readMcp('readRecord', { id: 'fixture-1' })).rejects.toMatchObject({ code: 'source_access_denied' })
+    await expect(client.capabilities()).resolves.toEqual(capabilities)
+    f.fetch.mockClear()
+    await expect(client.readMcp('readRecord', { id: 'fixture-1' })).rejects.toMatchObject({ code: 'source_access_denied' })
     expect(f.fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/usebrian/source/capabilities'])
     f.fetch.mockClear()
-    await expect(f.client.discoverMcp('Fixture')).rejects.toMatchObject({ code: 'source_access_denied' })
+    await expect(client.discoverMcp('Fixture')).rejects.toMatchObject({ code: 'source_access_denied' })
     expect(f.fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(['/usebrian/source/capabilities'])
     const requests: Array<{ method: string; params: Record<string, unknown> }> = []
     f.respond.mockImplementation((value: SourceAuthorizationRequest) => {
@@ -87,13 +112,25 @@ describe('[COMP:api/external-source-access] authenticated sidecar coordinator', 
       return { jsonrpc: '2.0', id: body.id, result }
     })
     const argumentsFromModel = { id: 'fixture-1', clearance: 'confidential', compartments: null }
-    const read = await f.client.readMcp('readRecord', argumentsFromModel)
+    expect((await client.discoverMcp('Fixture')).tools.map(tool => tool.name)).toEqual(['readRecord'])
+    const read = await client.readMcp('readRecord', argumentsFromModel)
     expect(read.result).toEqual({ content: [{ type: 'text', text: 'Allowed detail' }] })
     expect(requests.filter(call => call.method === 'tools/call')).toMatchObject([{ params: { arguments: argumentsFromModel,
       _meta: { [SOURCE_PROTOCOL_VERSION]: { intent: 'read', bound: { clearance: 'internal', compartments: [team], projectIds: [], retentionMode: 'governed' } } } } }])
     const before = f.received.length
     await trustedSourceReadBinding(read, f.execution)!.reauthorize()
     expect(f.received).toHaveLength(before + 1)
+    f.respond.mockReturnValue({ version: SOURCE_PROTOCOL_VERSION, tenant: f.profile.tenant, state: 'not_applied' })
+    await client.reconcile({ version: SOURCE_PROTOCOL_VERSION, idempotencyKey: 'fixture-key' })
+    expect(received).toContain('tools/list')
+    expect(received.slice(-4)).toEqual(['tools/call', '/usebrian/source/authorize', '/usebrian/source/authorize', '/usebrian/source/reconcile'])
+    const count = f.fetch.mock.calls.length
+    account.mockResolvedValueOnce({ id: userId, email: 'denied@example.test' })
+    await expect(client.discoverMcp('Fixture')).rejects.toMatchObject({ code: 'source_access_denied' })
+    expect(f.fetch).toHaveBeenCalledTimes(count + 1)
+    account.mockResolvedValue(null)
+    await expect(client.discoverMcp('Fixture')).rejects.toMatchObject({ code: 'source_unavailable' })
+    expect(f.fetch).toHaveBeenCalledTimes(count + 1)
   })
   it.each(['mixed labels', 'wrong operation', 'missing operation', 'unknown retention'] as const)(
     'withholds the entire protected HTTP batch for %s before admitting any observations', async defect => {

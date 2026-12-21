@@ -1,5 +1,5 @@
 /** Node-only source identity verifier. Source business authority stays in its own callback. */
-import { createHash, verify, type KeyObject } from 'node:crypto'
+import { createHash, createHmac, timingSafeEqual, verify, type KeyObject } from 'node:crypto'
 export * from './source.js'
 
 export const CONNECTOR_ACTOR_HEADER = 'X-UseBrian-Actor-Assertion'
@@ -176,6 +176,54 @@ export function createConnectorActorVerifier(options: ConnectorActorVerifierOpti
     if (claims.exp <= currentTime() - skew || claims.iat > currentTime() + skew) return invalid()
     return frozen(claims)
   }
+}
+
+/** The source assertion already binds the actor, target, method, body and one-time replay ID. */
+export function connectorEmailSignature(secret: string, instanceId: string, timestamp: string,
+  input: { params: Record<string, unknown> } | { assertion: string; email: string }): string {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(secret)) invalid()
+  const values = 'params' in input
+    ? [instanceId, JSON.stringify(input.params), timestamp]
+    : [instanceId, input.assertion, input.email, timestamp]
+  return createHmac('sha256', secret).update(JSON.stringify(values)).digest('hex')
+}
+
+/** Call inside the source's transport-authenticated verifyActor callback.
+ * Choose protocol from the configured route. The source still owns account mapping and ACLs. */
+export async function verifySignedConnectorActor(input: {
+  verifyActor: ReturnType<typeof createConnectorActorVerifier>
+  assertion: string
+  request: ConnectorRequestBytes
+  protocol: 'mcp' | 'source'
+  headers: Pick<Headers, 'get'>
+  signingSecret: string
+  now?: () => number
+}) {
+  const { assertion, request, headers, signingSecret, protocol } = input
+  const timestamp = headers.get('X-UseBrian-Timestamp'), signature = headers.get('X-UseBrian-Signature')
+  const headerEmail = headers.get('X-UseBrian-Actor-Email')
+  if (request.method !== 'POST' || !timestamp || !/^[1-9]\d{0,12}$/.test(timestamp)
+    || !signature || !/^[a-f0-9]{64}$/.test(signature)) invalid()
+  let email = headerEmail, params: Record<string, unknown> | undefined
+  if (protocol === 'mcp') {
+    try {
+      const rpc = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(request.body))
+      if (rpc?.jsonrpc !== '2.0' || typeof rpc.method !== 'string' || typeof rpc.params?.email !== 'string'
+        || headerEmail !== null && headerEmail !== rpc.params.email) invalid()
+      email = rpc.params.email
+      params = rpc.params
+    } catch { return invalid() }
+  } else if (protocol !== 'source') invalid()
+  if (!email || email.length > 254 || email !== email.toLowerCase() || !/^[^\s@]+@[^\s@]+$/.test(email)) invalid()
+  const actor = await input.verifyActor(assertion, request)
+  if (actor.executionKind !== 'attended' || actor.actor.kind !== 'human'
+    || !['native_session', 'verified_channel'].includes(actor.actor.authenticationKind)) invalid()
+  const now = Math.floor((input.now?.() ?? Date.now()) / 1000)
+  if (!Number.isSafeInteger(now) || Number(timestamp) > now || now - Number(timestamp) > 600) invalid()
+  const expected = connectorEmailSignature(signingSecret, actor.connectorInstanceId, timestamp,
+    params ? { params } : { assertion, email })
+  if (!timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expected, 'hex'))) invalid()
+  return { actor, email }
 }
 
 /** Transport is authenticated before identity parsing. Valid Brian identity alone never authorizes source data. */

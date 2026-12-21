@@ -7,7 +7,7 @@ import express from 'express'
 import { z } from 'zod'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
-import { authorizeConnectorRequest, handleSourceSidecar, sourceSubjectFromActor, sourceSubjectKey, sourceResourceKey,
+import { authorizeConnectorRequest, handleSourceSidecar, sourceSubjectFromActor, sourceSubjectKey, sourceResourceKey, verifySignedConnectorActor,
   SOURCE_PROTOCOL_VERSION, parseSourceAuthorizationRequest, parseSourceReadIntent, sourceReadLabelsFit, sourceEffectDigest, ConnectorActorError, SourceProtocolError, type ConnectorReplayConsumer, type ConnectorActorClaims, type SourceSubject, type SourceResourceRef,
   type SourceEnvelope, type SourceRetention, type SourceRetentionMode, type SourceAction, type SourceAuthorizationRequest, type SourceAuthorizationResponse, type SourceCapabilities,
   type SourceReadBound, type createConnectorActorVerifier } from '@use-brian/brian-app/connector'
@@ -46,6 +46,7 @@ export function independentSourceReplayConsumer(pool: Pool, maximumEntries = 10_
 type Query = Pick<Pool | PoolClient, 'query'>
 type SourceRecord = { id: string; kind: string; content_version: number; policy_version: number; data: Record<string, unknown>; compartments: string[]; withdrawn: boolean }
 export async function startIndependentSource(input: { pool: Pool; tenant: string; transportToken: string;
+  signingSecret?: string
   verifyActor: ReturnType<typeof createConnectorActorVerifier>; uiSessions: Map<string, SourceSubject>; retentionModes?: SourceRetentionMode[]; pathPrefix?: '/api';
   attendedActions?: {idempotencyMetadataKey:string; receiptOnly?: true} }) {
   const { pool, tenant } = input
@@ -174,7 +175,15 @@ export async function startIndependentSource(input: { pool: Pool; tenant: string
   const app = express(); app.use(express.json({ limit: '512kb', verify: (req, _res, bytes) => { (req as typeof req & { sourceBytes: Buffer }).sourceBytes = Buffer.from(bytes) } }))
   const requestAuth = (req: express.Request) => ({ assertion: String(req.headers['x-usebrian-actor-assertion'] ?? ''),
     request: { method: req.method, target: req.originalUrl, body: (req as express.Request & { sourceBytes?: Buffer }).sourceBytes ?? new Uint8Array() },
-    authenticateTransport: async () => req.headers.authorization === `Bearer ${input.transportToken}`, verifyActor: input.verifyActor })
+    authenticateTransport: async () => req.headers.authorization === `Bearer ${input.transportToken}`,
+    verifyActor: (async (assertion, request) => {
+      if (!input.signingSecret) return input.verifyActor(assertion, request)
+      const { actor, email } = await verifySignedConnectorActor({ verifyActor: input.verifyActor, assertion, request,
+        signingSecret: input.signingSecret, protocol: req.path === `${input.pathPrefix ?? ''}/mcp` ? 'mcp' : 'source',
+        headers: { get: name => req.get(name) ?? null } })
+      if (actor.actor.kind !== 'human' || email !== actor.actor.userId + '@example.test') throw new ConnectorActorError('source_access_denied')
+      return actor
+    }) satisfies typeof input.verifyActor })
   app.post(`${input.pathPrefix ?? ''}/usebrian/source/:endpoint`, async (req, res) => {
     try {
       const endpoint = req.params.endpoint
