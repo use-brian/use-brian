@@ -34,7 +34,9 @@ beforeAll(async () => {
     INSERT INTO saved_views VALUES ('${parent}','${w}',null,'${native}'), ('${focusedParent}','${w}','${native}',null);
     CREATE TABLE project_shared_scopes(workspace_id uuid,project_id uuid,status text);
     ALTER TABLE workspaces ADD COLUMN project_shared_spaces boolean DEFAULT true;
-    INSERT INTO project_shared_scopes VALUES ('${w}','${legacy}','active');
+    ALTER TABLE workspace_projects ADD COLUMN status text DEFAULT 'active';
+    CREATE FUNCTION saved_view_operation_scope_allows(uuid,text,uuid,uuid,boolean,uuid) RETURNS boolean LANGUAGE sql AS 'SELECT $4=$6';
+    INSERT INTO project_shared_scopes VALUES ('${w}','${legacy}','active'), ('${w}','${native}','active');
     GRANT SELECT,UPDATE ON workspaces TO app_user; GRANT SELECT ON saved_views,project_shared_scopes TO app_user; SET ROLE app_user`)
 }, 30_000)
 afterAll(() => db.close())
@@ -46,10 +48,18 @@ it('does not classify a historic, seed, hidden or foreign-workspace Project as a
   expect((await db.query<{owner: boolean}>("SELECT current_user <> 'app_user' AS owner")).rows[0].owner).toBe(true)
   await db.exec('SET ROLE app_user')
 })
-it.each([{ sharedProjectId: native }, { projectId: native }, { nestParentId: parent }, { nestParentId: focusedParent }])('refuses scalar Page placement before the write callback', async input => {
+it.each([{ projectId: native }, { nestParentId: focusedParent }])('refuses scalar Page placement before the write callback', async input => {
   const write = vi.fn()
   await expect(withPagePlacement(w, user, input, write)).rejects.toMatchObject({ code: 'native_project_page_unsupported', status: 409 })
   expect(write).not.toHaveBeenCalled()
+})
+it('admits paired native collection placement, not a conflicting focus or hidden project', async () => {
+  const write = vi.fn(async () => 'written')
+  await expect(withPagePlacement(w, user, { sharedProjectId: native }, write)).resolves.toBe('written')
+  expect(write).toHaveBeenCalledWith(db, { projectId: native, teamspaceId: null, sharedProjectId: native }, undefined)
+  await expect(withPagePlacement(w, user, { sharedProjectId: hidden }, write)).rejects.toMatchObject({ status: 404 })
+  await expect(withPagePlacement(w, user, { nestParentId: parent }, write)).rejects.toMatchObject({ status: 409 })
+  expect(write).toHaveBeenCalledTimes(1)
 })
 it('still admits a historic shared collection through ordinary placement', async () => {
   const write = vi.fn(async () => 'written')

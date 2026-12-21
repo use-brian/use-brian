@@ -2102,6 +2102,7 @@ export const zh: Dictionary = {
     noticePostReplyAuthorityChanged: "回覆已儲存。由於存取權限變更，部分後續處理已停止。下一則訊息將使用目前的權限。",
     noticeBudgetDowngraded: "本月額度已用罄，重置前將以標準模型運作。",
     noticeCustomModelImageFallback: "此工作區的模型端點無法讀取圖片，因此本則訊息由 Brian 內建模型回答。",
+    noticeCustomModelQuotaFallback: "訂閱額度已用完，本次回覆使用了工作區的備用端點，可能產生 API 費用。",
     noticeCustomModelEndpointFallback: "此工作區的模型端點在本則訊息上失敗，因此改由 Brian 內建模型回答。",
     noticeDismiss: "關閉",
     pendingQuestion: {
@@ -2444,6 +2445,7 @@ export const zh: Dictionary = {
     sidebarRowMoveUp: "上移",
     sidebarRowMoveDown: "下移",
     sidebarRowMoveToRoot: "移至根層級",
+    sidebarRowMoveTo: "移至…",
     // 團隊空間 - 側邊欄區段 + 設定視窗
     // (docs/architecture/features/teamspaces.md)
     sidebarPrivate: "私人",
@@ -4362,6 +4364,12 @@ export const zh: Dictionary = {
         providerChatGpt: "ChatGPT 訂閱",
         providerGemini: "Gemini",
         providerOpenAiCompatible: "OpenAI 相容供應商",
+        quotaFallback: "Qwen 訂閱額度用完時的備用端點",
+        quotaOff: "關閉",
+        quotaUnavailable: "請連接另一個模型 ID 相同且圖片支援相容的端點。",
+        quotaHint: "聊天時每次都會先嘗試主要端點，額度恢復後即自動切回。暫時限流不會觸發備援。",
+        quotaConsent: "當方案回報 5 小時、每週或每月額度已用完時，Brian 會將對話傳送至所選端點，可能產生按量計費的費用。請僅在供應商允許此用途時啟用。",
+        quotaEnable: "啟用備援",
         customProfilesTitle: "自訂模型設定檔",
         customProfilesBlurb: "無需再次輸入 URL 或 Bearer 金鑰,即可從同一個端點連線建立多個已驗證模型。",
         noCustomProfiles: "尚無自訂設定檔。請連接端點以建立第一個設定檔。",
@@ -13332,7 +13340,8 @@ export const zh: Dictionary = {
     screenCaptureFailed: "無法啟動螢幕錄影。請重新選擇螢幕或視窗後重試。",
     streamToPage: "将逐字稿和会议笔记实时传送到页面",
     liveDestinationLabel: "会议页面目标位置",
-    liveDestinationSearch: "搜索页面...",
+    liveDestinationSearch: "搜尋專案和頁面...",
+    liveNewInProject: "在專案中新增頁面：{project}",
     liveMeetingNotesFolder: "在會議筆記資料夾中建立新頁面（預設）",
     meetingNotesFolderName: "會議筆記",
     liveNewRoot: "在工作區根目錄建立新頁面",

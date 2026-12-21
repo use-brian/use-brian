@@ -17,6 +17,8 @@
 export const PRIVATE_SECTION_KEY = "__private__";
 
 const SECTION_DROP_PREFIX = "section::";
+const PROJECT_DROP_PREFIX = "project::";
+export const projectDropId = (id: string) => `${PROJECT_DROP_PREFIX}${id}`;
 const TEAMSPACE_SORT_PREFIX = "teamspace::";
 
 /** Encode a section header's dnd-kit droppable id. `null` → Private. */
@@ -26,11 +28,13 @@ export function sectionDropId(teamspaceId: string | null): string {
 
 /**
  * Decode a section-header drop id, or `null` when `raw` is a row drop id (or
- * anything else). A decoded `teamspaceId` of `null` means the Private section.
+ * anything else). Project sections have a null Teamspace and their own id;
+ * a null Teamspace with no Project means Private.
  */
 export function parseSectionDropId(
   raw: string,
-): { teamspaceId: string | null } | null {
+): { teamspaceId: string | null; sharedProjectId?: string } | null {
+  if (raw.startsWith(PROJECT_DROP_PREFIX)) return { teamspaceId: null, sharedProjectId: raw.slice(PROJECT_DROP_PREFIX.length) };
   if (!raw.startsWith(SECTION_DROP_PREFIX)) return null;
   const key = raw.slice(SECTION_DROP_PREFIX.length);
   return { teamspaceId: key === PRIVATE_SECTION_KEY ? null : key };

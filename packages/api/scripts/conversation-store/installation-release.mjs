@@ -66,6 +66,8 @@ import * as release8403 from './installation-authentication-8403.mjs'
 import { recordedProposalRelease } from './installation-authentication-8404.mjs'
 import { homeDepartmentPolicyRelease } from './installation-authentication-8405.mjs'
 import * as release8406 from './installation-authentication-8406.mjs'
+import { quotaFallbackRelease } from './installation-authentication-8407.mjs'
+import { pageProjectRelease } from './installation-authentication-8408.mjs'
 import * as release8377 from './installation-authentication-8377.mjs'
 import * as release8376 from './installation-authentication-8376.mjs'
 import * as release8375 from './installation-authentication-8375.mjs'
@@ -155,6 +157,8 @@ const profiles=new Map([
  [recordedProposalRelease.migration,recordedProposalRelease],
  [homeDepartmentPolicyRelease.migration,homeDepartmentPolicyRelease],
  [release8406.migration,release8406],
+ [quotaFallbackRelease.migration,quotaFallbackRelease],
+ [pageProjectRelease.migration,pageProjectRelease],
 ])
 export const hasInstallationRelease=head=>profiles.has(head)
 function profileForRelease(head){

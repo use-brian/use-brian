@@ -69,14 +69,25 @@ describe("[COMP:app-web/sidebar-tree] reparent context preflight", () => {
   it("anchors a reorder to the selected sibling across sparse positions and root sections", () => {
     const nested = row("first", { nestParentId: "parent", position: 8 });
     expect(siblingMove("last", nested, "before")).toEqual({
-      viewId: "last", nestParentId: "parent", position: 8,
+      viewId: "last", nestParentId: "parent", sharedProjectId: null, position: 8,
       siblingAnchor: { id: "first", side: "before" },
     });
     const root = row("last", { teamspaceId: "general", position: 23 });
     expect(siblingMove("first", root, "after")).toEqual({
-      viewId: "first", nestParentId: null, teamspaceId: "general", position: 24,
+      viewId: "first", nestParentId: null, teamspaceId: "general", sharedProjectId: null, position: 24,
       siblingAnchor: { id: "last", side: "after" },
     });
+  });
+
+  it("confirms entering and leaving shared collections, even with matching focus", () => {
+    const shared = { ...row("shared", { projectId: "p" }), sharedProjectId: "p" };
+    const all = [...rows, shared, row("focused", { projectId: "p" })];
+    const into = siblingMove("moving", shared, "before");
+    expect(into.sharedProjectId).toBe("p");
+    expect(reparentChangesContext(all, into)).toBe(true);
+    expect(reparentChangesContext(all, { viewId: "shared", nestParentId: null, teamspaceId: "general", sharedProjectId: null })).toBe(true);
+    expect(reparentChangesContext(all, { viewId: "focused", nestParentId: "shared" })).toBe(true);
+    expect(reparentChangesContext(all, { viewId: "shared", nestParentId: null, sharedProjectId: "p" })).toBe(false);
   });
 
   it("does not confirm a same-context page reparent", () => {

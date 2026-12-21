@@ -99,9 +99,11 @@ export async function listContextTeams(workspaceId: string): Promise<ContextTeam
 export async function listContextProjects(
   workspaceId: string,
   includeArchived = false,
+  signal?: AbortSignal,
 ): Promise<ContextProject[]> {
   const body = await json<{ projects: ContextProject[] }>(
     `/api/workspaces/${encodeURIComponent(workspaceId)}/projects?includeArchived=${includeArchived}`,
+    signal ? { signal } : undefined,
   );
   return body.projects;
 }

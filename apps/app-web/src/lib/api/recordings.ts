@@ -93,7 +93,8 @@ export type LiveTranscriptWindowRow = {
 /** Prepare the collaborative page before opening the microphone. */
 export async function startLiveRecordingPage(params: {
   workspaceId: string;
-  destination: "existing" | "new" | "meeting-notes";
+  destination: "existing" | "new" | "meeting-notes" | "project";
+  sharedProjectId?: string;
   pageId?: string;
   parentPageId?: string | null;
   title?: string;

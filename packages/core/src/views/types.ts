@@ -795,6 +795,8 @@ export type SavedViewStore = {
     contextMoveConfirmed?: boolean,
     /** Resolve the insertion against this live destination sibling under the workspace lock. */
     siblingAnchor?: PageSiblingAnchor,
+    /** Root collection destination. Children always inherit their parent's collection. */
+    sharedProjectId?: string | null,
   ): Promise<boolean>
 
   /**

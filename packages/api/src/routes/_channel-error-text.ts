@@ -49,6 +49,9 @@ export const CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE =
  * a room whose members are not necessarily workspace admins; the operator
  * detail lives in the log line and the `custom_llm_endpoint_fallback` event.
  */
+export const CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE =
+  'The subscription quota ran out. This turn used the workspace’s backup endpoint, which may incur API charges.'
+
 export const CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE =
   'This workspace routes its models to a custom endpoint that failed on this message, so a built-in Brian model answered instead.'
 
