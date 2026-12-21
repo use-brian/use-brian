@@ -45,6 +45,7 @@ function setup(networkPolicy: CustomLlmNetworkPolicy = 'private-network') {
     deleteProfile: vi.fn().mockResolvedValue(true),
     setTierDefault: vi.fn().mockResolvedValue({ workspaceId, tier: 'max', profileId, updatedAt: new Date() }),
     clearTierDefault: vi.fn().mockResolvedValue(undefined),
+    setQuotaFallback: vi.fn().mockResolvedValue(profile),
     setFallbackPolicy: vi.fn().mockResolvedValue({ ...endpoint, fallbackToDefaultOnFailure: true }),
     getEndpointRuntimeSystem: vi.fn().mockResolvedValue({
       ...endpoint,
@@ -77,6 +78,25 @@ function setup(networkPolicy: CustomLlmNetworkPolicy = 'private-network') {
 
 describe('[COMP:api/custom-llm-endpoints] custom endpoint route', () => {
   beforeEach(() => vi.clearAllMocks())
+
+  it('requires an admin and an explicit backup id or null', async () => {
+    const { app, endpointStore, workspaceStore } = setup()
+    const url = `/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/profiles/${profileId}/quota-fallback`
+    await request(app).patch(url).send({}).expect(400)
+    await request(app).patch(url).send({ quotaFallbackProfileId: profileId }).expect(400)
+    vi.mocked(workspaceStore.getRole).mockResolvedValueOnce('member')
+    await request(app).patch(url).send({ quotaFallbackProfileId: null }).expect(403)
+    expect(endpointStore.setQuotaFallback).not.toHaveBeenCalled()
+    const target = '00000000-0000-4000-8000-000000000098'
+    for (const quotaFallbackProfileId of [target, null]) {
+      await request(app).patch(url).send({ quotaFallbackProfileId }).expect(200)
+      expect(endpointStore.setQuotaFallback).toHaveBeenLastCalledWith({
+        actingUserId: 'user-1', workspaceId, endpointId, profileId, quotaFallbackProfileId,
+      })
+    }
+    vi.mocked(endpointStore.setQuotaFallback).mockResolvedValueOnce(null)
+    await request(app).patch(url).send({ quotaFallbackProfileId: target }).expect(404)
+  })
 
   it('is available under the hosted public-endpoint policy', async () => {
     const { app, workspaceStore } = setup('public-only')

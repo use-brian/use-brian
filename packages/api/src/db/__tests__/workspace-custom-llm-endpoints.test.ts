@@ -1,4 +1,6 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { PGlite } from '@electric-sql/pglite'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../client.js', () => ({
@@ -73,6 +75,38 @@ describe('[COMP:api/custom-llm-endpoints] custom connection/profile store', () =
     mockQuery.mockResolvedValueOnce({ rows: [{ workspace_id: workspaceId, model_class: 'standard-pro', model_alias: oldAlias }] } as never)
     await expect(createWorkspaceModelDefaultsStore().list(workspaceId)).resolves.toMatchObject([{ modelAlias }])
   })
+
+  it('persists only compatible quota targets and clears the reference on deletion', async () => {
+    const db = new PGlite()
+    const store = createDbWorkspaceCustomLlmEndpointStore()
+    try {
+      await db.exec(`CREATE TABLE workspace_custom_llm_profiles (
+        id uuid PRIMARY KEY, workspace_id uuid NOT NULL, endpoint_id uuid NOT NULL,
+        model_id text, name text, context_window int, max_output_tokens int,
+        supports_tools boolean DEFAULT true, supports_vision boolean DEFAULT false,
+        verified_at timestamptz DEFAULT now(), created_at timestamptz, updated_at timestamptz,
+        UNIQUE (id, workspace_id))`)
+      await db.exec(await readFile(new URL('../../../migrations/8407_custom_llm_quota_fallback.sql', import.meta.url), 'utf8'))
+      const target = randomUUID()
+      const source = { actingUserId: 'admin', workspaceId, endpointId: endpointRow.id, profileId: profileRow.id }
+      const save = (quotaFallbackProfileId: string | null) => store.setQuotaFallback({ ...source, quotaFallbackProfileId })
+      await db.query(`INSERT INTO workspace_custom_llm_profiles (id, workspace_id, endpoint_id, model_id)
+        VALUES ($1, $2, $1, 'qwen'), ($3, $2, $3, 'other')`, [source.profileId, workspaceId, target])
+      mockQueryWithRLS.mockImplementation(async (_, sql, params) => await db.query(sql, params) as never)
+      expect(await save(source.profileId)).toBeNull()
+      expect(await save(target)).toBeNull()
+      await db.query(`UPDATE workspace_custom_llm_profiles SET model_id = 'qwen' WHERE id = $1`, [target])
+      expect(await save(target)).toMatchObject({ quotaFallbackProfileId: target })
+      expect(await save(null)).toMatchObject({ quotaFallbackProfileId: null })
+      await save(target)
+      await db.query('DELETE FROM workspace_custom_llm_profiles WHERE id = $1', [target])
+      expect((await db.query('SELECT workspace_id, quota_fallback_profile_id FROM workspace_custom_llm_profiles')).rows)
+        .toEqual([{ workspace_id: workspaceId, quota_fallback_profile_id: null }])
+    } finally {
+      mockQueryWithRLS.mockReset()
+      await db.close()
+    }
+  }, 20_000)
 
   it('stores the bearer key once on the connection and creates its first profile atomically', async () => {
     const key = randomBytes(32)

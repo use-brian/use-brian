@@ -37,6 +37,7 @@ const EndpointBody = ProfileBody.extend({
 
 const TierBody = z.object({ profileId: z.string().uuid() }).strict()
 
+const QuotaFallbackBody = z.object({ quotaFallbackProfileId: z.string().uuid().nullable() }).strict()
 const FallbackBody = z.object({ fallbackToDefaultOnFailure: z.boolean() }).strict()
 
 type Options = {
@@ -217,6 +218,31 @@ export function workspaceCustomLlmEndpointsRoutes(opts: Options): Router {
       res.json({ profile: serializeProfile(profile) })
     } catch (err) {
       sendError(res, err, 'Failed to update custom model profile')
+    }
+  })
+
+  router.patch('/:endpointId/profiles/:profileId/quota-fallback', async (req, res) => {
+    const workspaceId = await gate(req, res)
+    if (!workspaceId) return
+    const { endpointId, profileId } = req.params
+    const parsed = QuotaFallbackBody.safeParse(req.body)
+    if (!UUID_RE.test(endpointId) || !UUID_RE.test(profileId) || !parsed.success ||
+        parsed.data.quotaFallbackProfileId === profileId) {
+      res.status(400).json({ error: 'Invalid quota fallback', code: 'invalid_input' })
+      return
+    }
+    try {
+      const profile = await opts.endpointStore.setQuotaFallback({
+        actingUserId: req.userId!, workspaceId, endpointId, profileId,
+        quotaFallbackProfileId: parsed.data.quotaFallbackProfileId,
+      })
+      if (!profile) {
+        res.status(404).json({ error: 'Profile or compatible quota fallback not found' })
+        return
+      }
+      res.json({ profile: serializeProfile(profile) })
+    } catch (err) {
+      sendError(res, err, 'Failed to update quota fallback')
     }
   })
 
