@@ -5,7 +5,7 @@
  * frontier. The sequential semantics regression suite lives in
  * `executor.test.ts` — every test there runs on the same scheduler.
  */
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { advanceWorkflowRun, type ExecutorDeps } from '../executor.js'
 import type {
   WorkflowDefinition,
@@ -542,12 +542,15 @@ describe('[COMP:workflow/executor] Parallel fan-out', () => {
     expect(latched.started).toEqual(['a', 'b'])
   })
 
-  it('caps concurrent execution at the scheduler limit', async () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it.each([[undefined, 5], ['2', 2], ['1', 1]] as const)('drains the full graph with step concurrency %s', async (raw, expected) => {
+    vi.stubEnv('WORKFLOW_STEP_CONCURRENCY', raw)
     const stores = makeFakeStores()
     const latched = makeLatchedTransport()
     const deps = makeDeps(stores, latched.transport)
 
-    // Two chained fan-outs: 5 + 1 successors live at once, worst case.
+    // All five successors are ready at once.
     const definition: WorkflowDefinition = {
       startStepId: 'a',
       steps: [
@@ -563,7 +566,7 @@ describe('[COMP:workflow/executor] Parallel fan-out', () => {
     const outcome = await advanceWorkflowRun(deps, run.id)
 
     expect(outcome.kind).toBe('completed')
-    expect(latched.maxParallel()).toBeLessThanOrEqual(5)
+    expect(latched.maxParallel()).toBe(expected)
     expect(latched.started.sort()).toEqual(['a', 'b1', 'b2', 'b3', 'b4', 'b5'])
   })
 })

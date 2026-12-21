@@ -74,6 +74,16 @@ describe('[COMP:workers/preflight] runPreflight', () => {
     expect(res.type).toBe('researched')
   })
 
+  it('drains each wave before spawning excess tasks, without dropping any', async () => {
+    mockClassify.mockResolvedValue({ tasks: ['a', 'b', 'c'], usage: null, model: null })
+    const mgr = makeManager()
+    mockCreate.mockReturnValue(mgr)
+    await runPreflight({ ...base, context: ctx, maxConcurrent: 2 })
+    expect(mgr.spawn.mock.calls.map(([prompt]) => prompt)).toEqual(['a', 'b', 'c'])
+    expect(mgr.waitAll).toHaveBeenCalledTimes(2)
+    expect(mgr.waitAll.mock.invocationCallOrder[0]).toBeLessThan(mgr.spawn.mock.invocationCallOrder[2])
+  })
+
   it('wires persistence + research mode + maxConcurrent onto the manager', async () => {
     mockClassify.mockResolvedValue({ tasks: ['q1', 'q2'], usage: null, model: null })
     const mgr = makeManager()

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   TRIGGER_KEY,
   autoLayoutPositions,
@@ -34,6 +34,25 @@ const def = (
   startStepId: steps[0].id,
   steps,
   ...extra,
+});
+
+describe("[COMP:app-web/workflow-canvas] deployment width", () => {
+  it.each([["1", 1], ["6", 6], ["0", 5], ["51", 5], ["3x", 5]] as const)(
+    "uses the public setting %s for trigger connections",
+    async (raw, expected) => {
+      vi.stubEnv("NEXT_PUBLIC_WORKFLOW_MAX_FAN_OUT_WIDTH", raw);
+      vi.resetModules();
+      try {
+        const canvas = await import("../workflow-canvas");
+        expect(canvas.MAX_FAN_OUT_WIDTH).toBe(expected);
+        const graph = def([call("a", { nextStepId: null }), call("b", { nextStepId: null })]);
+        expect(canvas.connectEdge(graph, { kind: "trigger" }, "b").ok).toBe(expected > 1);
+      } finally {
+        vi.unstubAllEnvs();
+        vi.resetModules();
+      }
+    },
+  );
 });
 
 describe("[COMP:app-web/workflow-canvas] canvasEdges", () => {

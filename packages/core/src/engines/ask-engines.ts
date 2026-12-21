@@ -1,3 +1,4 @@
+import { concurrencyLimit } from '../concurrency.js'
 import { resolveGeminiThinkingLevel } from '@use-brian/agent-runtime/providers/gemini.js'
 /**
  * AI answer engines — the shared ask framework.
@@ -50,8 +51,6 @@ export const UPSTREAM_TIMEOUT_MS = 45_000
 /** Max questions per batch and samples per question — bounds one call's upstream fan-out. */
 export const MAX_BATCH_QUESTIONS = 25
 export const MAX_SAMPLES = 3
-/** Default concurrent upstream calls within one provider (politeness + latency balance). */
-const DEFAULT_ENGINE_CONCURRENCY = 4
 const MAX_UPSTREAM_ATTEMPTS = 3
 const MAX_RETRY_DELAY_MS = 5_000
 
@@ -227,7 +226,7 @@ type EnginePolicy = {
 }
 
 const DEFAULT_ENGINE_POLICY: EnginePolicy = {
-  concurrency: DEFAULT_ENGINE_CONCURRENCY,
+  get concurrency() { return concurrencyLimit('ENGINES_CONCURRENCY') },
   maxAttempts: MAX_UPSTREAM_ATTEMPTS,
   retryBaseDelayMs: 250,
   maxRetryDelayMs: MAX_RETRY_DELAY_MS,
@@ -239,7 +238,7 @@ const ENGINE_POLICIES: Record<EngineId, EnginePolicy> = {
   // Perplexity applies a comparatively tight account-level request limit.
   // This process-wide permit is shared across independent panels, so two
   // workflow branches cannot each believe they are the only serial caller.
-  perplexity: { ...DEFAULT_ENGINE_POLICY, concurrency: 1 },
+  perplexity: { ...DEFAULT_ENGINE_POLICY, get concurrency() { return concurrencyLimit('ENGINES_PERPLEXITY_CONCURRENCY') } },
   claude: DEFAULT_ENGINE_POLICY,
 }
 
@@ -373,7 +372,8 @@ function makeAsker(spec: AskerSpec): EngineAsker {
       const units = questions.flatMap((q, qi) =>
         Array.from({ length: samples }, (_, si) => ({ q, qi, si })),
       )
-      const unitResults = await mapPool(units, spec.policy.concurrency, async (unit) => {
+      const { concurrency } = spec.policy
+      const unitResults = await mapPool(units, concurrency, async (unit) => {
         if (ceilingNote) return { ...unit, error: 'skipped: daily ceiling reached' }
         const capMsg = takeBudget?.() ?? null
         if (capMsg) {
@@ -381,7 +381,7 @@ function makeAsker(spec: AskerSpec): EngineAsker {
           return { ...unit, error: 'skipped: daily ceiling reached' }
         }
         try {
-          const one = await withEnginePermit(spec.engine, spec.policy.concurrency, () =>
+          const one = await withEnginePermit(spec.engine, concurrency, () =>
             spec.callOnce(unit.q, opts),
           )
           return { ...unit, one }

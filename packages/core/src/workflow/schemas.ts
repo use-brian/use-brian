@@ -10,6 +10,7 @@ import { askQuestionSchema } from '@use-brian/agent-runtime/tools/base/ask-quest
  */
 
 import { z } from 'zod'
+import { WORKFLOW_MAX_STEPS, workflowFanOutWidth } from '@use-brian/shared'
 import { RoutineTaskIntakeSchema } from '../tasks/routine-intake.js'
 import { CrmDomainEventTypeSchema } from '../application-platform/operation-contract.js'
 import { WORKFLOW_STEP_TYPES } from './types.js'
@@ -30,7 +31,11 @@ const stepIdSchema = z
  * full assistant consult, so the width cap is a spend/concurrency guard,
  * not a parser limit.
  */
-export const MAX_FAN_OUT_WIDTH = 5
+export function maxFanOutWidth(): number {
+  return workflowFanOutWidth(process.env.NEXT_PUBLIC_WORKFLOW_MAX_FAN_OUT_WIDTH)
+}
+/** Startup snapshot for existing consumers. Validation reads the current environment. */
+export const MAX_FAN_OUT_WIDTH = maxFanOutWidth()
 
 const commonSchema = {
   id: stepIdSchema,
@@ -39,7 +44,7 @@ const commonSchema = {
   // when this one completes; a downstream step reachable from several live
   // paths is the implicit join). Null = terminal.
   nextStepId: z
-    .union([stepIdSchema, z.array(stepIdSchema).min(1).max(MAX_FAN_OUT_WIDTH)])
+    .union([stepIdSchema, z.array(stepIdSchema).min(1).max(WORKFLOW_MAX_STEPS)])
     .nullable()
     .optional(),
   storeOutputAs: z
@@ -507,8 +512,8 @@ const legacyWorkflowDefinitionSchema = z
     // starts in parallel when the trigger fires) — same shape and width cap
     // as a step's nextStepId array.
     startStepId: z
-      .union([stepIdSchema, z.array(stepIdSchema).min(1).max(MAX_FAN_OUT_WIDTH)]),
-    steps: z.array(tolerantStepSchema).min(1).max(50),
+      .union([stepIdSchema, z.array(stepIdSchema).min(1).max(WORKFLOW_MAX_STEPS)]),
+    steps: z.array(tolerantStepSchema).min(1).max(WORKFLOW_MAX_STEPS),
     failureDelivery: workflowDeliverySchema.optional(),
     principal: externalClientWorkflowPrincipalSchema.optional(),
     // Executor for root tasks a run creates (recurring work). A task-specific
@@ -962,11 +967,26 @@ const legacyWorkflowDefinitionSchema = z
   })
 
 /** Retired automatic failure notices must not survive an ordinary definition save. */
-export const WorkflowDefinitionSchema = z.preprocess(value => {
+export const SavedWorkflowDefinitionSchema = z.preprocess(value => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value
   const { failureDelivery: _retired, ...definition } = value as Record<string, unknown>
   return definition
 }, legacyWorkflowDefinitionSchema)
+
+// Apply deployment policy on authoring only. Lowering it must not invalidate
+// an already persisted definition, e.g. a run resuming from a wait checkpoint.
+export const WorkflowDefinitionSchema = SavedWorkflowDefinitionSchema.superRefine((definition, ctx) => {
+  const width = maxFanOutWidth()
+  function check(ids: unknown, path: (string | number)[]) {
+    if (Array.isArray(ids) && ids.length > width) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path, message: `Fan-out allows at most ${width} targets.` })
+    }
+  }
+  check(definition.startStepId, ['startStepId'])
+  definition.steps.forEach((step, i) => {
+    if ('nextStepId' in step) check(step.nextStepId, ['steps', i, 'nextStepId'])
+  })
+})
 
 // ── Step-type tag list ──────────────────────────────────────────────────
 

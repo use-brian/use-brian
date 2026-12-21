@@ -1,10 +1,12 @@
+import { concurrencyLimit } from '../concurrency.js'
+
 /** Automatic chat research limits. [COMP:workers/research-effort] */
 export type ResearchEffort = 'focused' | 'standard' | 'deep'
 
 export const RESEARCH_EFFORT_BUDGETS = {
-  focused: { maxConcurrent: 2, maxWaves: 1, maxTurns: 30, maxToolCalls: 16, workerTurns: 12, workerToolCalls: 16 },
-  standard: { maxConcurrent: 3, maxWaves: 2, maxTurns: 60, maxToolCalls: 28, workerTurns: 20, workerToolCalls: 28 },
-  deep: { maxConcurrent: 5, maxWaves: 4, maxTurns: 200, maxToolCalls: 200, workerTurns: 30, workerToolCalls: 40 },
+  focused: { get maxConcurrent() { return concurrencyLimit('RESEARCH_FOCUSED_CONCURRENCY') }, maxWaves: 1, maxTurns: 30, maxToolCalls: 16, workerTurns: 12, workerToolCalls: 16 },
+  standard: { get maxConcurrent() { return concurrencyLimit('RESEARCH_STANDARD_CONCURRENCY') }, maxWaves: 2, maxTurns: 60, maxToolCalls: 28, workerTurns: 20, workerToolCalls: 28 },
+  deep: { get maxConcurrent() { return concurrencyLimit('RESEARCH_DEEP_CONCURRENCY') }, maxWaves: 4, maxTurns: 200, maxToolCalls: 200, workerTurns: 30, workerToolCalls: 40 },
 } as const
 
 export function researchEffort(value: unknown): ResearchEffort {

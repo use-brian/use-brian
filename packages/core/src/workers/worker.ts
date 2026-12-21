@@ -322,10 +322,7 @@ export function createWorkerManager(options: WorkerOptions) {
   // model so it knows to wait for completions before spawning more. Null
   // means unlimited (the default). Reset to null in `reset()`.
   //
-  // Research mode sets this to 5 so the coordinator can fan out broadly
-  // on initial waves and refill the pool after a wave drains. Non-research
-  // paths (splitter-triggered parallel research) leave it null because
-  // their fan-outs are small (2-3 workers) and bounded by the classifier.
+  // Chat sets research caps per session. Preflight owns a separate manager.
   let maxConcurrent: number | null = null
 
   // Boot-time browse injection (computer-use.md §12 "Part 2"): the
@@ -1164,7 +1161,7 @@ EMPTY — the worker ran but returned no findings. Do not treat this as a negati
      * the model) when at capacity. Pass `null` for unlimited. Reset to null
      * in `reset()`.
      *
-     * Research mode sets this to 5 so the coordinator can fan out broadly
+     * Research mode sets this by effort so the coordinator can fan out
      * on the initial wave and refill the pool after Phase 4b drains workers
      * between waves.
      */

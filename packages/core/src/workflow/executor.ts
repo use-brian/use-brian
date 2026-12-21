@@ -1,3 +1,4 @@
+import { concurrencyLimit } from '../concurrency.js'
 import { workspaceCredentialDelegation } from '@use-brian/agent-runtime/security/workspace-delegation.js'
 /**
  * Workflow executor — advances a `workflow_runs` row through its definition.
@@ -561,13 +562,6 @@ export type ExecutorDeps = {
 // ── advanceWorkflowRun ──────────────────────────────────────────────────
 
 /**
- * Maximum steps executing concurrently within one advance pass. Fan-out
- * width is schema-capped at `MAX_FAN_OUT_WIDTH` per step; nested fan-outs
- * queue beyond this cap instead of stacking unbounded parallel consults.
- */
-const MAX_CONCURRENT_STEPS = 5
-
-/**
  * Hard cap on step executions in a single run — the runaway backstop for
  * legacy definitions that predate the DAG authoring check (a cycle used to
  * pass validation; it now fails typed instead of looping the run forever).
@@ -737,7 +731,7 @@ export type AdvanceOptions = {
  *
  * Steps execute as a frontier over the definition DAG: a scalar
  * `nextStepId` advances one cursor exactly as before; an array fans out and
- * runs every listed step concurrently (capped at `MAX_CONCURRENT_STEPS`).
+ * runs every listed step concurrently (capped at `WORKFLOW_STEP_CONCURRENCY`).
  * A step several live paths can reach is the implicit JOIN — it starts only
  * once every path that can still reach it has settled, and executes once.
  * A pause (`wait`, ask-policy approval) is honoured only when it holds the
@@ -1380,6 +1374,9 @@ export async function advanceWorkflowRun(
       : run.currentStepId
         ? [run.currentStepId]
         : startStepIds(workflow.definition))
+  // Keep the saved graph's fan-out width independent of runtime capacity.
+  // Excess ready steps stay pending, including those from nested fan-outs.
+  const maxConcurrentSteps = concurrencyLimit('WORKFLOW_STEP_CONCURRENCY')
   for (const id of seed) enqueue(id)
 
   // Drain the frontier.
@@ -1393,7 +1390,7 @@ export async function advanceWorkflowRun(
       !pausedOutcome &&
       !deps.abortSignal?.aborted &&
       pending.length > 0 &&
-      inFlight.size < MAX_CONCURRENT_STEPS
+      inFlight.size < maxConcurrentSteps
     ) {
       const id = pending.shift()!
       await startStep(id)
