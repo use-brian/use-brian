@@ -103,6 +103,15 @@ by `8385_admitted_native_reply_retention.sql` saves the full lineage and checks
 the turn lease, Stop state, structure and completion. Native membership changes
 alone do not block a native-only save.
 
+A `saveMemory` tool call is an independent write, not part of saving the
+reply. A native member saving their own private memory after `readChatHistory`
+uses the active turn lease and a non-owner transaction. Keep the exact dialogue
+records and Memory index observations. Include the current message but stop
+the topic window before its pending annotation: publishing the reply must not
+change the history the tool actually read. Later reads check both sources again.
+A completed stream does not establish that a tool succeeded, and a source
+refusal is not permission to replay the turn or its tools.
+
 A connector can allow reading an observation while forbidding storage of a
 derivative. For each direct or inherited governed observation, the writer binds
 fresh `derive` and `retain` decisions to the same transaction as the reply.
