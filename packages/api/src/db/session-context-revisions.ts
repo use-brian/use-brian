@@ -47,7 +47,7 @@ import {
 import { applyRLSGucs, getAppPool, getPool, rollbackAndRelease, runWithAgentAccess } from './client.js'
 import { recordDerivedResource, validateDerivedWriteInputs } from './derived-scope-store.js'
 import { assertPreparedConversationCohortEvidence, scopeEvidenceFailureOf, validateCallerScopeEvidence,readValidatedNativeTitleGroup,readValidatedNativePublicationCohorts } from '../context-scope/caller-evidence.js'
-import { ContextVerificationUnavailableError, contextVerificationUnavailable } from '../context-scope/delivery-failure.js'
+import { ContextVerificationUnavailableError, contextVerificationUnavailable, preventContextRefresh } from '../context-scope/delivery-failure.js'
 import type {NativeTitleHead} from '../application-platform/native-title-group-evidence.js'
 import { readConversationPreparation } from '../application-platform/conversation-evidence.js'
 import {captureConversationQuery,conversationCaptureSources,type ConversationSelection,type ConversationCaptures} from './conversation-store.js'
@@ -124,7 +124,7 @@ async function transaction<T>(authority: SessionContextAuthority, sources: reado
   const nativeMutation = mutation !== false
   const floor=scalarFloor===undefined?{}:structuredClone({sensitivity:scalarFloor.sensitivity,compartments:scalarFloor.compartments,projectIds:scalarFloor.projectIds})
   const pendingFloor=annotationFloor===undefined?undefined:structuredClone(annotationFloor)
-  let publicationAttempted=false
+  let publicationAttempted=false, contextCommitAttempted=false
   const publicationState:{outcome:'not_attempted'|'unknown'|'committed'|'rolled_back'}={outcome:'not_attempted'}
   try {
     const { execution, accumulator } = requireAuthority(authority), before = JSON.stringify(accumulator.evidence)
@@ -291,6 +291,7 @@ async function transaction<T>(authority: SessionContextAuthority, sources: reado
         if (execution.lifecycle.abortSignal.aborted&&!finalizing || JSON.stringify(accumulator.evidence) !== before
           || host !== retainedHosts.get(execution) || !host && wiring !== getSharedRetainedSourceAuthority()) changed()
         if(action==='retain'){publicationAttempted=true;publicationState.outcome='unknown'}
+        else contextCommitAttempted=true
         try {
           await time('publication_commit',()=>client.query('COMMIT'))
           committed=true;publicationState.outcome='committed'
@@ -341,6 +342,7 @@ async function transaction<T>(authority: SessionContextAuthority, sources: reado
     }
     if (action === 'context') {
       const unavailable = contextVerificationUnavailable(error, 'retained_context')
+      if (unavailable && contextCommitAttempted) preventContextRefresh(unavailable)
       if (unavailable) throw unavailable
     }
     if (typeof error === 'object' && error !== null && 'reason' in error

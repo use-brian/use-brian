@@ -100,7 +100,7 @@ export function deliveryFailureAnalytics(error: unknown): Record<string, string>
   }
 }
 
-type ContextVerificationFailure = 'statement_timeout' | 'statement_canceled' | 'lock_timeout' | 'lock_unavailable' | 'pool_timeout'
+type ContextVerificationFailure = 'serialization_conflict' | 'statement_timeout' | 'statement_canceled' | 'lock_timeout' | 'lock_unavailable' | 'pool_timeout'
 
 export const CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE = 'We couldn’t finish checking the context for this reply.'
 
@@ -137,6 +137,20 @@ export function deliveryVerificationReadFailure(error: unknown): ContextVerifica
   const diagnostic = (error as { diagnostic?: unknown }).diagnostic
   if (diagnostic !== undefined && diagnostic !== 'source_unverifiable' && diagnostic !== 'verification_error') return undefined
   return failure
+}
+
+// A context transaction may already have committed observation bookkeeping.
+// Keep its failure reportable, but never use it to open another snapshot.
+const committedOrUncertain = new WeakSet<ContextVerificationUnavailableError>()
+export function preventContextRefresh(error: ContextVerificationUnavailableError): void {
+  committedOrUncertain.add(error)
+}
+
+export function canRefreshContextRead(error: unknown): boolean {
+  const failure = deliveryVerificationReadFailure(error)
+  return !!failure && !committedOrUncertain.has(failure) && failure.verificationFailure !== 'statement_canceled'
+    && ['conversation_history_capture', 'prompt_memory_metadata', 'prompt_memory_capture', 'prompt_memory_projection',
+      'ancestry', 'native_proof', 'pool_checkout'].includes(failure.verificationPhase ?? '')
 }
 
 /** Call only at the failed read boundary. An authoritative refusal stays a refusal. */

@@ -366,10 +366,12 @@ class AssistantTurnOwner {
   get toolEffectMayHaveExecuted(): boolean { return this.potentialToolEffect || this.pendingToolEffects > 0 }
   bindModelPreparation(invocation: TurnModelInvocation, services: TurnModelServices): void {
     if (this.modelPreparation || this.ran || this.closed) throw new Error('Model preparation must bind once before running.')
-    this.disposeSessionTurnAuthority=bindSessionTurnAuthority(invocation.execution.security.authority,
-      {sessionId:this.params.sessionId,assistantId:invocation.execution.assistant.id,token:this.token})
-    const recovery = this.params.resumeRecovery
     const execution = invocation.execution
+    this.disposeSessionTurnAuthority = bindSessionTurnAuthority(execution.security.authority,
+      { sessionId: this.params.sessionId, assistantId: execution.assistant.id, token: this.token },
+      invocation.toolProfile === 'web' ? { execution, canRefresh: () => !this.didRelease && !this.closed && !this.runDrained
+        && !this.params.abortController.signal.aborted && !this.interactiveToolDispatchClosed && !this.toolEffectMayHaveExecuted } : undefined)
+    const recovery = this.params.resumeRecovery
     this.retainedPreparationAccumulator = invocation.scopeAccumulator
     if (recovery && invocation.toolProfile === 'resume' && execution.identity.kind === 'system'
       && execution.identity.purpose === 'session_resume' && execution.identity.jobId === recovery.approvalId

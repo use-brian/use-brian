@@ -14,7 +14,9 @@ import { operationCeilingsFromMembership } from '../db/workspace-store.js'
 import { query } from '../db/client.js'
 import { readWorkspaceConversationDestination } from '../db/conversation-visibility.js'
 import type { PolicyEpoch } from './policy-epoch.js'
-import { readSessionAuthorityFacts,readUnboundAuthorityFacts,decodeSessionAuthorityFacts,type SessionAuthorityFactsInput } from './session-authority-facts.js'
+import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { canRefreshContextRead } from './delivery-failure.js'
+import { readSessionAuthorityFacts,readUnboundAuthorityFacts,decodeSessionAuthorityFacts,sessionAuthorityFactsParameters,type SessionAuthorityFactsInput } from './session-authority-facts.js'
 import { resolveLiveAccessCeilingSystem, type ResolveTurnScopeDeps, type ResolveTurnScopeInput } from './resolve-turn-scope.js'
 
 /** A stale model context cannot be revived by granting access back later. */
@@ -93,12 +95,13 @@ function createAuthorityState(starting:AccessCeiling,resolveCurrent:()=>Promise<
       return result
     },
   }
-  return {lease,verify,assertValid,invalidate:()=>{invalid=true}}
+  return {lease,verify,assertValid,invalidate:()=>{invalid=true},uncertain:()=>operationMayHaveExecuted}
 }
 
-type SessionReadOwner={assertCurrent:CurrentAuthorityBoundary['assertCurrent'];input:SessionAuthorityFactsInput;assertValid():void;invalidate():void;verify(facts:unknown):Promise<void>}
+type SessionReadOwner={assertCurrent:CurrentAuthorityBoundary['assertCurrent'];input:SessionAuthorityFactsInput;assertValid():void;invalidate():void;uncertain():boolean;verify(facts:unknown):Promise<void>}
 const sessionReadOwners=new WeakMap<CurrentAuthorityBoundary,SessionReadOwner>()
-const sessionTurnOwners=new WeakMap<CurrentAuthorityBoundary,Readonly<{token:string}>>()
+type TurnReadGuard = { execution: ExecutionContext; canRefresh(): boolean }
+const sessionTurnOwners=new WeakMap<CurrentAuthorityBoundary,{token:string;guard?:TurnReadGuard;spent:boolean}>()
 /** Host-only capability, not an authorization receipt. Opaque callback leases
  * retain their existing bounded read owner and its fresh before/after fences. */
 export function supportsSessionAuthorityCapture(lease:CurrentAuthorityBoundary):boolean{
@@ -112,15 +115,63 @@ export function supportsSessionAuthorityCapture(lease:CurrentAuthorityBoundary):
 }
 /** Only the original kernel adoption binds this value. SQL still checks the
  * actual durable row and all principal/source facts at every record frame. */
-export function bindSessionTurnAuthority(lease:CurrentAuthorityBoundary,turn:{sessionId:string;assistantId:string;token:string}):()=>void{
+export function bindSessionTurnAuthority(lease:CurrentAuthorityBoundary,turn:{sessionId:string;assistantId:string;token:string},guard?:TurnReadGuard):()=>void{
  const owner=sessionReadOwners.get(lease)
  if(!owner)return()=>{}
  if(owner.assertCurrent!==lease.assertCurrent||owner.input.sessionId!==turn.sessionId||owner.input.assistantId!==turn.assistantId
   ||!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(turn.token)||sessionTurnOwners.has(lease))throw new AuthorityChangedError()
  owner.assertValid()
- const captured=Object.freeze({token:turn.token});sessionTurnOwners.set(lease,captured)
+ const captured={token:turn.token,guard,spent:false};sessionTurnOwners.set(lease,captured)
  return()=>{if(sessionTurnOwners.get(lease)===captured)sessionTurnOwners.delete(lease)}
 }
+/** Only wrap detached acquisition, never a tool, classifier, publication or
+ * provider invocation. The binding is captured before the first await. */
+export async function readTurnContext<T>(execution: ExecutionContext, acquire: () => Promise<T>): Promise<T> {
+  const { authority: lease, access } = execution.security
+  const turn = sessionTurnOwners.get(lease)
+  try { return await acquire() }
+  catch (error) {
+    if (!turn || turn.spent || !canRefreshContextRead(error)) throw error
+    const owner = sessionReadOwners.get(lease), guard = turn.guard
+    const { identity, lifecycle, surface, ownership } = execution
+    if (!owner || !guard || guard.execution !== execution || identity.kind !== 'attended'
+      || identity.principal.kind !== 'workspace_member' || identity.principal.authenticationKind !== 'native_session'
+      || identity.principal.userId !== access.userId || ownership.kind !== 'workspace' || ownership.workspaceId !== access.workspaceId
+      || access.systemRead || access.applicationBound || surface.systemRead || surface.clientSelfMemory
+      || lifecycle.channelType !== 'web' || lifecycle.sessionPersisted === false) throw error
+    const input = owner.input
+    if (!input.credential || input.credential.userId !== input.userId || input.userId !== access.userId
+      || input.sessionId !== lifecycle.sessionId || input.assistantId !== execution.assistant.id
+      || input.workspaceId !== access.workspaceId || access.assistantId !== input.assistantId) throw error
+    const check = () => {
+      lifecycle.abortSignal.throwIfAborted()
+      if (sessionTurnOwners.get(lease) !== turn || !supportsSessionAuthorityCapture(lease)) throw new AuthorityChangedError()
+      if (owner.uncertain() || !guard.canRefresh()) throw error
+    }
+    // Concurrent failures share one allowance. Never replenish it on denial.
+    turn.spent = true
+    check()
+    const reauthorize = async () => {
+      const result = await query<{facts:unknown}>(`SELECT public.read_session_authority_facts($1,$2,$3,$4,$5,$6,$7,$8,$9) AS facts
+        FROM public.sessions s WHERE s.id=$4 AND s.status='running' AND s.turn_lease_token=$10
+        AND s.last_turn_lease_token=$10 AND s.cancel_requested_at IS NULL
+        AND s.turn_heartbeat_at>clock_timestamp()-interval '90 seconds' AND coalesce(s.turn_assistant_id,s.assistant_id)=$3`,
+        [...sessionAuthorityFactsParameters(input), turn.token]).catch(() => { throw error })
+      check()
+      if (result.rows.length !== 1) { owner.invalidate(); throw new AuthorityChangedError() }
+      await owner.verify(result.rows[0].facts)
+    }
+    await reauthorize()
+    check()
+    const value = await acquire()
+    check()
+    // Scalar acquisitions don't themselves consume the durable turn token.
+    await reauthorize()
+    check()
+    return value
+  }
+}
+
 /** The lease consumes facts from this exact source-acquisition statement. This
  * is an operation-owned read, never a receipt available to a later effect. */
 export async function captureSessionAuthority<T>(lease:CurrentAuthorityBoundary,
@@ -129,7 +180,7 @@ export async function captureSessionAuthority<T>(lease:CurrentAuthorityBoundary,
  if(!owner||owner.assertCurrent!==lease.assertCurrent)return null
  owner.assertValid()
  const turn=sessionTurnOwners.get(lease)
- const captured=await read(structuredClone({...owner.input,...(turn?{turn}:{})}))
+ const captured=await read(structuredClone({...owner.input,...(turn?{turn:{token:turn.token}}:{})}))
  if(owner.assertCurrent!==lease.assertCurrent||sessionTurnOwners.get(lease)!==turn)throw new AuthorityChangedError()
  if(!captured)return null
  await owner.verify(captured.authority)
@@ -288,7 +339,7 @@ export function createSessionAuthorityLease(input: {
   })
   const lease=state.lease
   if(!input.credentialCurrent&&!input.maximumAccessCurrent)sessionReadOwners.set(lease,{
-    input:factsInput,assertCurrent:lease.assertCurrent,assertValid:state.assertValid,invalidate:state.invalidate,
+    input:factsInput,assertCurrent:lease.assertCurrent,assertValid:state.assertValid,invalidate:state.invalidate,uncertain:state.uncertain,
     verify:raw=>state.verify(()=>resolveFacts(decodeSessionAuthorityFacts(factsInput,raw))),
   })
   const invocation = lease.snapshotSource!()
