@@ -5,6 +5,8 @@ import {DerivedScopeError, type ScopeSource} from '@use-brian/agent-runtime/secu
 import type {ExecutionContext} from '@use-brian/agent-runtime/security/execution-context.js'
 import {bindScopeSources} from '@use-brian/agent-runtime/security/source-evidence.js'
 import {applyRLSGucs,getAppPool,runWithAgentAccess,rollbackAndRelease} from './client.js'
+import {readTurnContext} from '../context-scope/authority-lease.js'
+import {contextVerificationUnavailable} from '../context-scope/delivery-failure.js'
 import {privateHistoryText} from './session-legacy-history.js'
 import type {SessionMessage} from './sessions.js'
 
@@ -96,14 +98,14 @@ export async function readPrivateTranscript(authority:SessionContextAuthority,se
   :'SELECT capture_private_transcript($1,$2,$3,$4,$5) AS value'
  if(window)parameters.push(window.fromSequence-1)
  await security.authority.assertCurrent()
- return runWithAgentAccess(security.access,async()=>{
-  const client=await getAppPool().connect()
-  let captured:{source:ScopeSource;rows:SessionMessage[]}
+ const captured=await readTurnContext(execution,()=>runWithAgentAccess(security.access,async()=>{
+  const client=await getAppPool().connect().catch(error=>{throw contextVerificationUnavailable(error,'pool_checkout')??error})
   try{
    await client.query('BEGIN')
    await applyRLSGucs(client,security.access.userId)
    await client.query("SELECT set_config('app.v2_assistant_id',$1,true)",[execution.assistant.id])
-   const raw=(await client.query<{value:unknown}>(statement,parameters)).rows[0]?.value
+   const raw=(await client.query<{value:unknown}>(statement,parameters)
+    .catch(error=>{throw contextVerificationUnavailable(error,'conversation_history_capture')??error})).rows[0]?.value
    if(raw===null){await client.query('ROLLBACK');return null}
    const parsed=capture.parse(raw),source:ScopeSource=parsed.source
    if(source.workspaceId!==workspaceId||source.userId!==security.access.userId)throw new DerivedScopeError('scope_source_changed')
@@ -115,14 +117,12 @@ export async function readPrivateTranscript(authority:SessionContextAuthority,se
      channelMessageId:null,senderUserId:row.role==='user'?source.userId:null,senderAssistantId:null,attachments:[]},[source])]:[]
    })
    await client.query('COMMIT')
-   captured={source,rows}
-  }catch(error){await client.query('ROLLBACK');throw error}
-  finally{await rollbackAndRelease(client)}
-  // The observation is data, not an authority receipt. Resolve live authority
-  // only after releasing the app connection and transcript locks: that check
-  // may itself wait on the system pool. No dialogue enters context on denial.
-  await security.authority.assertCurrent()
-  accumulator.note({sources:[captured.source]})
-  return bindScopeSources(captured.rows,[captured.source])
- })
+   return {source,rows}
+  }finally{await rollbackAndRelease(client)}
+ }))
+ if(!captured)return null
+ // Release transcript locks before checking live authority or adding evidence.
+ await security.authority.assertCurrent()
+ accumulator.note({sources:[captured.source]})
+ return bindScopeSources(captured.rows,[captured.source])
 }

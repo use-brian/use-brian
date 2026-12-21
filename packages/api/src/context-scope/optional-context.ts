@@ -4,6 +4,7 @@
 import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
+import { deliveryVerificationReadFailure } from './delivery-failure.js'
 import type { DeliveryAudienceDecision } from './delivery-authority.js'
 
 export async function readOptionalContext<T>(input: {
@@ -30,9 +31,10 @@ export async function readOptionalContext<T>(input: {
     if (!decision.allowed) return input.fallback
     accumulator.note(decision.evidence)
     return value
-  } catch {
-    // Optional source failure is recoverable. Lost invocation authority is not.
+  } catch (error) {
+    // A verified omission is different from an interrupted verification.
     await execution.security.authority.assertCurrent()
+    if (deliveryVerificationReadFailure(error)) throw error
     return input.fallback
   }
 }
