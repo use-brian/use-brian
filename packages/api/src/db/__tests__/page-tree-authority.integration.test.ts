@@ -113,6 +113,35 @@ describe('[COMP:doc/page-tree-store] actual changed-row authority and atomicity 
     expect(f.lifecycle).not.toHaveBeenCalled()
   })
 
+  it('moves a confirmed editable subtree between General and a writable Project, isolating other roots', async () => {
+    const f = await fixture(), project = randomUUID()
+    await pool.query('UPDATE workspaces SET department_read_v2=true, project_shared_spaces=true WHERE id=$1', [f.workspaceId])
+    await pool.query(`INSERT INTO workspace_projects(id,workspace_id,name,normalized_name,created_by)
+      VALUES($1,$2,'Destination','destination',$3)`, [project, f.workspaceId, f.member])
+    await pool.query("INSERT INTO project_shared_scopes(project_id,workspace_id,origin,status) VALUES($1,$2,'created','active')", [project, f.workspaceId])
+    await pool.query('INSERT INTO project_shared_owners(workspace_id,project_id,user_id) VALUES($1,$2,$3)', [f.workspaceId, project, f.member])
+    const root = await f.page(0), child = await f.page(0, root), privatePage = await f.page(7, null, null)
+    const move = (actor: string, body: object) => request(f.app(actor)).patch(`/api/views/${root}/reparent`)
+      .send({ nestParentId: null, position: 0, ...body })
+    const before = await f.snapshot()
+    expect((await move(f.member, { sharedProjectId: project })).status).toBe(400)
+    expect([400, 409]).toContain((await move(f.owner, { sharedProjectId: project, contextMoveConfirmed: true })).status)
+    expect(await f.snapshot()).toEqual(before)
+    expect((await move(f.member, { sharedProjectId: project, contextMoveConfirmed: true })).status).toBe(200)
+    for (const id of [root, child]) expect(await f.store.getById(f.member, id)).toMatchObject({ teamspaceId: null, projectId: project, sharedProjectId: project })
+    expect(await f.store.getById(f.owner, privatePage)).toMatchObject({ position: 7 })
+    expect((await move(f.member, { teamspaceId: f.teamspaceId, sharedProjectId: null, contextMoveConfirmed: true })).status).toBe(200)
+    for (const id of [root, child]) expect(await f.store.getById(f.member, id)).toMatchObject({ teamspaceId: f.teamspaceId, projectId: null, sharedProjectId: null })
+    expect(await f.store.getById(f.member, child)).toMatchObject({ nestParentId: root })
+
+    const parent = await f.page(0, null, null, project)
+    const nested = { nestParentId: parent, sharedProjectId: project, contextMoveConfirmed: true }
+    expect((await move(f.member, { ...nested, sharedProjectId: null })).status).toBe(400)
+    expect((await move(f.member, nested)).status).toBe(200)
+    expect(await f.store.getById(f.member, root)).toMatchObject({ nestParentId: parent, sharedProjectId: project })
+    expect(await f.store.getById(f.member, child)).toMatchObject({ nestParentId: root, sharedProjectId: project })
+  })
+
   it('keeps a shared Project root separate from private roots in the same null Teamspace', async () => {
     const f = await fixture(), app = f.app(f.owner), project = randomUUID()
     await pool.query('UPDATE workspaces SET department_read_v2=true, project_shared_spaces=true WHERE id=$1', [f.workspaceId])

@@ -1843,6 +1843,7 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
     // child always adopts the parent's teamspace.
     teamspaceId: z.string().uuid().nullable().optional(),
     projectId: z.string().uuid().nullable().optional(),
+    sharedProjectId: z.string().uuid().nullable().optional(),
     contextMoveConfirmed: z.boolean().optional(),
   })
   router.patch('/views/:id/reparent', async (req, res) => {
@@ -1872,6 +1873,7 @@ export function viewsRoutes(opts: ViewsRouteOptions): Router {
         parsed.data.projectId,
         parsed.data.contextMoveConfirmed,
         parsed.data.siblingAnchor,
+        parsed.data.sharedProjectId,
       )
     } catch (error) {
       // A move into or out of a shared Project collection changes the audience.

@@ -682,7 +682,8 @@ export function createDbSavedViewStore(
            (workspace_id, created_by, name, name_origin, description, icon, entity, view_type, binding, page, state, nest_parent_id, position, origin_prompt, auto_prune_at, anchor_key, created_event_pending, teamspace_id, project_id, clearance, shared_project_id${id ? ', id' : ''})
          VALUES ($1, $2, $3, $4, NULL, $10, $5, $6, $7, $8, $17, $9,
            (SELECT COALESCE(MAX(position) + 1, 0) FROM saved_views
-              WHERE nest_parent_id IS NOT DISTINCT FROM $9 AND workspace_id = $1),
+              WHERE nest_parent_id IS NOT DISTINCT FROM $9 AND workspace_id = $1
+                AND shared_project_id IS NOT DISTINCT FROM $21::uuid),
            $11, $12, $13, $14,
            CASE
              WHEN $15::boolean THEN $16::uuid
@@ -847,7 +848,7 @@ export function createDbSavedViewStore(
 
     // ── Doc page-tree (migration 210) ──────────────────────────────
 
-    async reparent(userId, id, newNestParentId, position, writtenBy, teamspaceId, projectId, contextMoveConfirmed, siblingAnchor) {
+    async reparent(userId, id, newNestParentId, position, writtenBy, teamspaceId, projectId, contextMoveConfirmed, siblingAnchor, sharedProjectId) {
       const client = await getAppPool().connect()
       try {
         await client.query('BEGIN')
@@ -866,9 +867,20 @@ export function createDbSavedViewStore(
           const parent = newNestParentId === null ? undefined : (await client.query<TreeRow>(
             `SELECT ${TREE_SELECT} FROM saved_views WHERE id=$1 AND workspace_id=$2`, [newNestParentId, workspaceId])).rows[0]
           if (newNestParentId !== null && !parent) throw new Error(TREE_REFUSAL)
-          const destTeamspaceId = parent ? parent.teamspaceId : teamspaceId === undefined ? root.teamspaceId : teamspaceId
-          const destProjectId = parent ? parent.projectId : projectId === undefined ? root.projectId : projectId
-          const contextChanged = destTeamspaceId !== root.teamspaceId || destProjectId !== root.projectId
+          // A collection is an audience, unlike a legacy Project focus. Root
+          // promotion without a destination keeps both; leaving a collection
+          // must not carry its Project focus into the Teamspace.
+          const destShared = parent ? parent.sharedProjectId : sharedProjectId !== undefined
+            ? sharedProjectId : teamspaceId ? null : root.sharedProjectId
+          if (sharedProjectId !== undefined && sharedProjectId !== destShared) throw new Error(TREE_REFUSAL)
+          if (destShared && (teamspaceId || (projectId !== undefined && projectId !== destShared))) throw new Error(TREE_REFUSAL)
+          const destTeamspaceId = parent ? parent.teamspaceId : destShared ? null
+            : teamspaceId === undefined ? root.teamspaceId : teamspaceId
+          const collectionChanged = destShared !== root.sharedProjectId
+          const destProjectId = parent ? parent.projectId : collectionChanged ? destShared
+            : projectId === undefined ? root.projectId : projectId
+          if (collectionChanged && ((!root.teamspaceId && !root.sharedProjectId) || (!destTeamspaceId && !destShared))) throw new Error(TREE_REFUSAL)
+          const contextChanged = collectionChanged || destTeamspaceId !== root.teamspaceId || destProjectId !== root.projectId
           if (contextChanged && contextMoveConfirmed !== true) throw new Error(TREE_REFUSAL)
           // Visible structural set only; this does not certify hidden descendants.
           // UNION bounds corrupt cycles without inventing a new tree-size limit.
@@ -889,7 +901,7 @@ export function createDbSavedViewStore(
           const affected = new Set([id])
           const siblings = related.rows.filter(row => row.id !== id && row.nestParentId === newNestParentId
             && (newNestParentId !== null || row.teamspaceId === destTeamspaceId)
-            && (!siblingAnchor || row.sharedProjectId === root.sharedProjectId))
+            && row.sharedProjectId === destShared)
           const order = siblingAnchor ? anchoredOrder(siblings, root, siblingAnchor) : null
           if (order) {
             for (const row of order.shifts) affected.add(row.id)
@@ -911,7 +923,7 @@ export function createDbSavedViewStore(
             }
             for (const descendant of descendants) affected.add(descendant)
           }
-          return { root, destTeamspaceId, destProjectId, contextChanged, order, affected: [...affected] }
+          return { root, destTeamspaceId, destProjectId, destShared, collectionChanged, contextChanged, order, affected: [...affected] }
         }
 
         const before = await plan(), locked = await lockTreeChanges(client, before.affected)
@@ -924,21 +936,23 @@ export function createDbSavedViewStore(
           await client.query('COMMIT')
           return true
         }
-        await client.query("SELECT set_config('app.page_event_moved_id',$1,true)", [id])
+        await client.query(`SELECT set_config('app.page_event_moved_id',$1,true),
+          set_config('app.page_project_move',CASE WHEN $2::boolean THEN $1 ELSE '' END,true)`, [id, current.collectionChanged])
         if (order) {
           await writeSiblingPositions(client, order.shifts, locked)
         } else {
-          const gapParams = [newNestParentId, id, position, workspaceId, current.destTeamspaceId]
+          const gapParams = [newNestParentId, id, position, workspaceId, current.destTeamspaceId, current.destShared]
           const gapWhere = `nest_parent_id IS NOT DISTINCT FROM $1 AND id<>$2 AND position>=$3
-            AND workspace_id=$4 AND ($1::uuid IS NOT NULL OR teamspace_id IS NOT DISTINCT FROM $5::uuid)`
+            AND workspace_id=$4 AND ($1::uuid IS NOT NULL OR teamspace_id IS NOT DISTINCT FROM $5::uuid)
+            AND shared_project_id IS NOT DISTINCT FROM $6::uuid`
           const gap = (await client.query<{ id: string }>(`SELECT id FROM saved_views WHERE ${gapWhere}`, gapParams)).rows.map(row => row.id)
           requireTreeIds(gap, gap, locked)
           const shifted = await client.query<{ id: string }>(`UPDATE saved_views SET position=position+1 WHERE ${gapWhere} RETURNING id`, gapParams)
           requireTreeIds(gap, shifted.rows.map(row => row.id), locked)
         }
         const moved = await client.query<{ id: string }>(`UPDATE saved_views
-          SET nest_parent_id=$1,position=$2,teamspace_id=$4,project_id=$5 WHERE id=$3 RETURNING id`,
-        [newNestParentId, movedPosition, id, current.destTeamspaceId, current.destProjectId])
+          SET nest_parent_id=$1,position=$2,teamspace_id=$4,project_id=$5,shared_project_id=$6 WHERE id=$3 RETURNING id`,
+        [newNestParentId, movedPosition, id, current.destTeamspaceId, current.destProjectId, current.destShared])
         requireTreeIds([id], moved.rows.map(row => row.id), locked)
 
         if (current.contextChanged) {
@@ -949,8 +963,8 @@ export function createDbSavedViewStore(
           const expected = (await client.query<{ id: string }>(`${subtree} SELECT id FROM subtree`, [id])).rows.map(row => row.id)
           requireTreeIds(expected, expected, locked)
           const propagated = await client.query<{ id: string }>(`${subtree} UPDATE saved_views
-            SET teamspace_id=$2,project_id=$3 WHERE id IN(SELECT id FROM subtree) RETURNING id`,
-          [id, current.destTeamspaceId, current.destProjectId])
+            SET teamspace_id=$2,project_id=$3,shared_project_id=$4 WHERE id IN(SELECT id FROM subtree) RETURNING id`,
+          [id, current.destTeamspaceId, current.destProjectId, current.destShared])
           requireTreeIds(expected, propagated.rows.map(row => row.id), locked)
         }
 
@@ -959,8 +973,9 @@ export function createDbSavedViewStore(
             SELECT id,ROW_NUMBER() OVER(ORDER BY position ASC,id ASC)-1 AS rn FROM saved_views
             WHERE nest_parent_id IS NOT DISTINCT FROM $1 AND workspace_id=$2
               AND ($1::uuid IS NOT NULL OR teamspace_id IS NOT DISTINCT FROM $3::uuid)
+              AND shared_project_id IS NOT DISTINCT FROM $4::uuid
           )`
-          const orderParams = [newNestParentId, workspaceId, current.destTeamspaceId]
+          const orderParams = [newNestParentId, workspaceId, current.destTeamspaceId, current.destShared]
           const expectedOrder = (await client.query<{ id: string }>(`${ordered} SELECT sv.id FROM saved_views sv
             JOIN ordered ON sv.id=ordered.id WHERE sv.position<>ordered.rn`, orderParams)).rows.map(row => row.id)
           requireTreeIds(expectedOrder, expectedOrder, locked)
@@ -1196,7 +1211,7 @@ export async function getPageTreeNeighborhood(
   const result = await queryWithRLS<PageTreeNeighborRow>(
     userId,
     `WITH RECURSIVE self AS (
-       SELECT id, workspace_id, nest_parent_id, teamspace_id
+       SELECT id, workspace_id, nest_parent_id, teamspace_id, shared_project_id
          FROM saved_views WHERE id = $1
      ), anc AS (
        SELECT p.id, p.name, p.icon, p.state, p.nest_parent_id, 1 AS depth
@@ -1210,7 +1225,8 @@ export async function getPageTreeNeighborhood(
          FROM saved_views v JOIN self s ON v.workspace_id = s.workspace_id
         WHERE v.id <> s.id
           AND v.nest_parent_id IS NOT DISTINCT FROM s.nest_parent_id
-          AND (s.nest_parent_id IS NOT NULL OR v.teamspace_id IS NOT DISTINCT FROM s.teamspace_id)
+          AND (s.nest_parent_id IS NOT NULL OR (v.teamspace_id IS NOT DISTINCT FROM s.teamspace_id
+            AND v.shared_project_id IS NOT DISTINCT FROM s.shared_project_id))
         ORDER BY v.position ASC, v.updated_at DESC
         LIMIT $2
      ), kid AS (
