@@ -14,6 +14,8 @@
  */
 
 import { createMeetingTagsService } from '../recordings/meeting-tags-service.js'
+import { z } from 'zod'
+import { WorkspaceAccessError } from '../workspace-access/policy.js'
 import { ensureMeetingNotesFolder } from '../recordings/meeting-notes-folder.js'
 import { meetingTagRoutes } from './meeting-tags.js'
 import { randomUUID } from 'node:crypto'
@@ -351,16 +353,22 @@ export function recordingLiveRoutes(deps: RecordingLiveRouteDeps): Router {
     if (!deps.voiceTranscription.enabled) {
       return void res.status(503).json({ error: 'Live transcription is not available' })
     }
-    const { workspaceId, destination, pageId, parentPageId, title, folderName } = (req.body ?? {}) as {
+    const { workspaceId, destination, pageId, parentPageId, sharedProjectId, title, folderName } = (req.body ?? {}) as {
       workspaceId?: string
-      destination?: 'existing' | 'new' | 'meeting-notes'
+      destination?: 'existing' | 'new' | 'meeting-notes' | 'project'
+      sharedProjectId?: string
       pageId?: string
       parentPageId?: string | null
       title?: string
       folderName?: string
     }
-    if (!workspaceId || !['existing', 'new', 'meeting-notes'].includes(destination ?? '')) {
+    if (!workspaceId || !['existing', 'new', 'meeting-notes', 'project'].includes(destination ?? '')) {
       return void res.status(400).json({ error: 'workspaceId and a valid destination are required' })
+    }
+    if (destination === 'project'
+      ? !z.string().uuid().safeParse(sharedProjectId).success || pageId != null || parentPageId != null
+      : sharedProjectId !== undefined) {
+      return void res.status(400).json({ error: 'Invalid project destination' })
     }
     if (!(await deps.getRole(userId, workspaceId))) {
       return void res.status(403).json({ error: 'Not a member of this workspace' })
@@ -407,6 +415,7 @@ export function recordingLiveRoutes(deps: RecordingLiveRouteDeps): Router {
           binding: { entity: 'tasks', viewType: 'table' },
           page: seeded.page,
           nestParentId: resolvedParentId,
+          ...(destination === 'project' ? { sharedProjectId } : {}),
           state: 'saved',
           writtenBy: 'user',
         }, { provenance: { kind: 'human-authored', actorId: userId } })
@@ -423,6 +432,9 @@ export function recordingLiveRoutes(deps: RecordingLiveRouteDeps): Router {
         markerBlockId: seeded.markerBlockId,
       })
     } catch (error) {
+      if (destination === 'project' && error instanceof WorkspaceAccessError) {
+        return void res.status(error.status).json({ error: error.code })
+      }
       console.error('[recording-live] start failed:', error)
       res.status(503).json({ error: 'Could not prepare the live meeting page' })
     }

@@ -205,6 +205,20 @@ describe('[COMP:recordings/live-page-route]', () => {
     }), expect.anything())
   })
 
+  it('creates the meeting directly in a project without touching the default folder', async () => {
+    const h = harness(), sharedProjectId = '00000000-0000-4000-8000-000000000123'
+    const post = (body: object) => request(h.app).post('/api/recordings/live/start')
+      .send({ workspaceId: WORKSPACE_ID, destination: 'project', sharedProjectId, ...body })
+    for (const invalid of [{ sharedProjectId: '' }, { parentPageId: 'p' }, { destination: 'meeting-notes' }]) {
+      expect((await post(invalid)).status).toBe(400)
+    }
+    expect((await post({})).status).toBe(201)
+    expect(h.findIdByAnchorKey).not.toHaveBeenCalled()
+    expect(h.createDraft).toHaveBeenCalledTimes(1)
+    expect(h.createDraft).toHaveBeenCalledWith(expect.objectContaining({ sharedProjectId, nestParentId: null, state: 'saved' }),
+      { provenance: { kind: 'human-authored', actorId: USER_ID } })
+  })
+
   it('creates one localized folder, preserves a rename and nests later meetings under it', async () => {
     const h = harness()
     const start = () => request(h.app).post('/api/recordings/live/start')
