@@ -6,7 +6,10 @@ import {I18nProvider} from '@/lib/i18n/client'
 import {en} from '@/lib/i18n/dictionaries/en'
 const mocks=vi.hoisted(()=>({prepare:vi.fn(),apply:vi.fn(),confirm:vi.fn(),refresh:vi.fn(),patch:vi.fn(),fetch:vi.fn(),clearance:'internal'}))
 vi.mock('next/navigation',()=>({useRouter:()=>({push:vi.fn()}),useSearchParams:()=>new URLSearchParams(),useParams:()=>({workspaceId:'workspace-1'})}))
-vi.mock('@/lib/workspace-context',()=>({useWorkspaceContext:()=>({workspaceId:'workspace-1',me:{id:'fixture-owner'}})}))
+vi.mock('@/lib/workspace-context', () => {
+  const viewer = { workspaceId: 'workspace-1', me: { id: 'fixture-owner' }, role: 'owner' }
+  return { useWorkspaceContext: () => viewer, useOptionalWorkspaceContext: () => viewer }
+})
 vi.mock('@/lib/surface-cache',()=>({useCachedResource:()=>({data:{assistant:{id:'assistant-1',name:'Fixture assistant',role:'owner',workspaceId:'workspace-1',clearance:mocks.clearance},workspaceRole:'owner'},refresh:mocks.refresh}),mutateSurfaceCache:mocks.patch,invalidateSurfaceCache:vi.fn()}))
 vi.mock('@/lib/api/workspace-access',()=>({fetchWorkspaceAccess:async()=>({policyRevision:'7'}),prepareWorkspaceAccessCommand:mocks.prepare,saveWorkspaceAccessCommand:mocks.apply,ORGANIZATION_CHANGED_EVENT:'brian:organization-changed'}))
 vi.mock('@/components/ui/confirm-dialog',()=>({confirmDialog:mocks.confirm}))
