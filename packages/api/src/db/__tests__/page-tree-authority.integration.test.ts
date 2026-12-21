@@ -2,9 +2,8 @@ import { randomUUID } from 'node:crypto'
 import express from 'express'
 import request from 'supertest'
 import { afterAll, describe, expect, it, vi } from 'vitest'
-import { getAppPool, getPool } from '../client.js'
+import { getAppPool, getPool, withRLSTransaction } from '../client.js'
 import { createDbSavedViewStore } from '../saved-views-store.js'
-import { createDbPageGrantStore } from '../page-grant-store.js'
 import { createDbWorkspaceGroupStore } from '../workspace-group-store.js'
 import { createWorkspaceStore } from '../workspace-store.js'
 import { runWithAgentAccess } from '../agent-access-context.js'
@@ -23,7 +22,6 @@ async function fixture() {
   await pool.query("INSERT INTO teamspaces(id,workspace_id,name,sensitivity,is_default,created_by) VALUES($1,$2,'General','internal',true,$3)", [teamspaceId, workspaceId, owner])
   for (const actor of [owner, member]) await pool.query('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES($1,$2)', [teamspaceId, actor])
   const lifecycle = vi.fn(), store = createDbSavedViewStore({ onPageLifecycle: lifecycle })
-  const grants = createDbPageGrantStore()
   async function page(position: number, parent: string | null = null, team: string | null = teamspaceId, sharedProjectId: string | null = null) {
     const id = randomUUID()
     await pool.query(`INSERT INTO saved_views(id,workspace_id,created_by,name,name_origin,entity,view_type,binding,page,state,teamspace_id,nest_parent_id,position,clearance,shared_project_id,project_id)
@@ -53,7 +51,7 @@ async function fixture() {
     for (const actor of [owner, member]) await pool.query('INSERT INTO teamspace_members(teamspace_id,user_id) VALUES($1,$2)', [id, actor])
     return id
   }
-  return { workspaceId, owner, member, outsider, teamspaceId, lifecycle, store, grants, page, grant, snapshot, app, destination }
+  return { workspaceId, owner, member, outsider, teamspaceId, lifecycle, store, page, grant, snapshot, app, destination }
 }
 
 afterAll(async () => { await getAppPool().end(); await pool.end() })
@@ -238,28 +236,27 @@ describe('[COMP:doc/page-tree-store] actual changed-row authority and atomicity 
 
   it('rechecks existing-grant downgrade after a planned sibling row lock wait', async () => {
     const f = await fixture(), root = await f.page(0), sibling = await f.page(1)
-    const grantId = await f.grant(sibling, 'edit'), before = await f.snapshot(), blocker = await pool.connect()
+    const grantId = await f.grant(sibling, 'edit'), before = await f.snapshot()
     let pending: Promise<unknown> | undefined
     try {
-      await blocker.query('BEGIN')
-      await blocker.query('SELECT id FROM saved_views WHERE id=$1 FOR UPDATE', [sibling])
-      const pid = (await blocker.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
-      pending = f.store.reparent(f.member, root, null, 1).catch(error => error)
-      let waiting = false
-      for (let attempt = 0; attempt < 200; attempt++) {
-        waiting = (await pool.query('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS waiting', [pid])).rows[0].waiting
-        if (waiting) break
-        await new Promise(resolve => setTimeout(resolve, 10))
-      }
-      expect(waiting).toBe(true)
-      expect(await f.grants.updateGrantRole(f.owner, grantId, 'view')).toBe(true)
-      await blocker.query('COMMIT')
+      await withRLSTransaction(f.owner, async blocker => {
+        // The grant trigger locks the sibling. Keep the downgrade uncommitted
+        // until the move has planned against the old role and is waiting on it.
+        const changed = await blocker.query(`UPDATE page_grants SET role='view'
+          WHERE id=$1 AND revoked_at IS NULL RETURNING pg_backend_pid() AS pid`, [grantId])
+        expect(changed.rowCount).toBe(1)
+        pending = f.store.reparent(f.member, root, null, 1).catch(error => error)
+        for (let attempt = 0; attempt < 200; attempt++) {
+          const { rows } = await pool.query('SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS waiting', [changed.rows[0].pid])
+          if (rows[0].waiting) return
+          await new Promise(resolve => setTimeout(resolve, 10))
+        }
+        throw new Error('Page move did not wait for the grant downgrade')
+      })
       expect(await pending).toBe(false)
       expect(await f.snapshot()).toEqual(before)
       expect(f.lifecycle).not.toHaveBeenCalled()
     } finally {
-      await blocker.query('ROLLBACK')
-      blocker.release()
       await pending
     }
   }, 15000)
