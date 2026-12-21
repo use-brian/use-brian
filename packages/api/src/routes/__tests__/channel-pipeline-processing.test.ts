@@ -1,6 +1,6 @@
 import { createExecutionContext } from '@use-brian/agent-runtime/security/execution-context.js'
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mocks = vi.hoisted(() => ({
   persist: vi.fn(), history: vi.fn(),
@@ -100,6 +100,29 @@ beforeEach(() => {
 })
 
 describe('[COMP:api/channel-pipeline-audience-refusal] processing feedback lifetime', () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('keeps Stop live while another conversation holds the only channel slot', async () => {
+    vi.stubEnv('CHANNEL_MESSAGE_CONCURRENCY', '1')
+    let unblock!: () => void
+    const blocked = new Promise<void>(resolve => { unblock = resolve })
+    mocks.current.mockImplementationOnce(async () => { await blocked; throw new AuthorityChangedError(true) })
+    const first = processChannelMessage(turn().params)
+    try {
+      await vi.waitFor(() => expect(mocks.current).toHaveBeenCalledOnce())
+      const other = turn()
+      const otherScope = { ...scope, conversationId: 'other' }
+      const queued = processChannelMessage({ ...other.params, channelId: 'other', interactionScope: otherScope })
+      expect(channelConfirmations.handle(otherScope, { kind: 'text', text: 'stop' }).handled).toBe(true)
+      await queued
+      expect(other.hooks.onProcessingStart).not.toHaveBeenCalled()
+      expect(mocks.current).toHaveBeenCalledOnce()
+    } finally {
+      unblock()
+      await first
+    }
+  })
+
   it('reports a real authority refusal once without starting model context or a successful reply', async () => {
     const refusal = new AuthorityChangedError(true)
     refusal.message = 'PRIVATE connector state'

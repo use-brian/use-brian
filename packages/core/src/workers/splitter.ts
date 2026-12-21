@@ -20,12 +20,13 @@ import { captureClassifierDecisionRuntime, assertClassifierBookkeeping, register
 import { decisionCompletionInput } from '../decisions/invocation.js'
 import type { DecisionExecutionOperation } from '../decisions/index.js'
 import type { DecisionExecutionPort, DecisionResponse } from '../decisions/index.js'
+import { concurrencyLimit } from '../concurrency.js'
 
-const CLASSIFIER_SYSTEM_PROMPT = `You decide if a user message requires parallel independent research.
+const classifierSystemPrompt = (maxTasks: number) => `You decide if a user message requires parallel independent research.
 Return JSON only. No explanation.
 
 Split when ALL of these are true:
-1. The task requires 2-3 genuinely INDEPENDENT topics
+1. The task requires 2-${maxTasks} genuinely INDEPENDENT topics
 2. Each topic requires a separate search or lookup
 3. The topics do NOT depend on each other (can be researched simultaneously)
 
@@ -38,7 +39,7 @@ Do NOT split when:
 - A SINGLE broad search can cover the request (e.g. "best restaurants in Tokyo" = 1 search, not 10 individual restaurant searches)
 
 RULES:
-- Maximum 3 tasks. If you think of more, merge related ones.
+- Maximum ${maxTasks} tasks. If you think of more, merge related ones.
 - Each task prompt = 1 web search. Example: "Search for top rated restaurants in Osaka with price range info. Return top 5 with name, cuisine, and price range."
 - Do NOT enumerate individual items as separate tasks (e.g. do NOT create one task per restaurant or per attraction).
 - Do NOT write open-ended prompts like "research everything about X."
@@ -88,10 +89,10 @@ const SPLIT_OPERATION = {
   questionVersion: '1',
 } as const
 
-function validateSplitResult(result: SplitResult): SplitResult {
+function validateSplitResult(result: SplitResult, maxTasks: number): SplitResult {
   if (result.tasks === null) return result
   if (
-    result.tasks.length < 2 || result.tasks.length > 3 ||
+    result.tasks.length < 2 || result.tasks.length > maxTasks ||
     result.tasks.some((task) => typeof task !== 'string' || task.trim().length === 0)
   ) throw new Error('splitter returned an invalid task set')
   return result
@@ -110,6 +111,7 @@ function primaryNoSplit(response: DecisionResponse): SplitResult | null {
 }
 
 async function classifySplitWithLlm(params: {
+  maxTasks: number
   provider: LLMProvider
   model: string
   message: string
@@ -125,7 +127,7 @@ async function classifySplitWithLlm(params: {
     signal: params.signal,
     assertInputAuthority: params.assertInputAuthority,
     model: params.model,
-    systemPrompt: CLASSIFIER_SYSTEM_PROMPT,
+    systemPrompt: classifierSystemPrompt(params.maxTasks),
     messages,
     maxTokens: 512,
     temperature: 0,
@@ -145,7 +147,7 @@ async function classifySplitWithLlm(params: {
   const parsed = JSON.parse(jsonMatch[0]) as { split?: unknown; tasks?: unknown }
   if (
     parsed.split !== true || !Array.isArray(parsed.tasks) ||
-    parsed.tasks.length < 2 || parsed.tasks.length > 3 ||
+    parsed.tasks.length < 2 || parsed.tasks.length > params.maxTasks ||
     parsed.tasks.some((task) => typeof task !== 'string' || task.trim().length === 0)
   ) return { tasks: null, usage: response.usage, model: response.model || params.model }
 
@@ -167,8 +169,9 @@ async function classifySplitCurrent(options: SplitOptions): Promise<SplitResult>
   const model = options.model ?? CLASSIFIER_MODEL
   const { provider, message, minMessageLength = MIN_MESSAGE_LENGTH } = options
 
-  // Short messages never need splitting — short-circuit before the LLM call.
-  if (message.length <= minMessageLength) return { tasks: null, usage: null, model: null }
+  const maxTasks = concurrencyLimit('AUTO_SPLIT_MAX_TASKS')
+  // A single slot disables automatic splitting, not forced research.
+  if (maxTasks === 1 || message.length <= minMessageLength) return { tasks: null, usage: null, model: null }
 
   if (options.decisionRuntime) {
     const result = await options.decisionRuntime.run({
@@ -184,9 +187,9 @@ async function classifySplitCurrent(options: SplitOptions): Promise<SplitResult>
         questions: [{
           kind: 'boolean',
           id: 'split',
-          prompt: 'Does this request require two or three genuinely independent research searches?',
+          prompt: `Does this request require 2 to ${maxTasks} genuinely independent research searches?`,
           criteria: {
-            true: 'Two or three independent searches are required and can run concurrently',
+            true: `2 to ${maxTasks} independent searches are required and can run concurrently`,
             false: 'One search, a dependent sequence, a follow-up, or a casual request',
           },
         }],
@@ -217,11 +220,12 @@ async function classifySplitCurrent(options: SplitOptions): Promise<SplitResult>
             ? { kind: 'complete', result: terminal }
             : { kind: 'unavailable', reason: 'invalid_response' }
         },
-        validateResult: validateSplitResult,
+        validateResult: result => validateSplitResult(result, maxTasks),
         safeFailure: () => ({ tasks: null, usage: null, model: null }),
         async completeWithLlm(context) {
           const result = await classifySplitWithLlm({
             provider: context.llm.provider,
+            maxTasks,
             ...decisionCompletionInput(context, options),
             deadlineAt: options.deadlineAt,
             model: context.llm.modelId,
@@ -247,7 +251,7 @@ async function classifySplitCurrent(options: SplitOptions): Promise<SplitResult>
   }
 
   try {
-    return await classifySplitWithLlm({ provider, model, message, signal: options.signal, assertInputAuthority: options.assertInputAuthority, deadlineAt: options.deadlineAt })
+    return await classifySplitWithLlm({ provider, model, message, maxTasks, signal: options.signal, assertInputAuthority: options.assertInputAuthority, deadlineAt: options.deadlineAt })
   } catch (error) {
     if (isInputAuthorityError(error)) throw error
     options.signal?.throwIfAborted()

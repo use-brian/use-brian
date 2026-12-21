@@ -11,7 +11,7 @@ import {getAppPool,rlsGucSettings,runWithAgentAccess} from '../db/client.js'
 import {usesPrivateResponderTranscript} from '../db/private-transcript.js'
 import {conversationRecordSourceSchema,parseTurnConversationRecord,type ConversationRecord} from '../db/conversation-record.js'
 import {contextVerificationUnavailable} from './delivery-failure.js'
-import {captureSessionAuthority,supportsSessionAuthorityCapture} from './authority-lease.js'
+import {captureSessionAuthority,readTurnContext,supportsSessionAuthorityCapture} from './authority-lease.js'
 import {assertScopeEvidenceFitsCeiling} from './caller-evidence.js'
 import {sessionAuthorityFactsParameters,type SessionAuthorityFactsInput} from './session-authority-facts.js'
 
@@ -60,7 +60,7 @@ export async function tryReadTurnConversationRecord(execution:ExecutionContext,f
   enabledPools.add(pool)
  }
  const after=Math.max(0,(from??1)-1)
- return runWithAgentAccess(execution.security.access,async()=>{
+ return readTurnContext(execution,()=>runWithAgentAccess(execution.security.access,async()=>{
   const captured=await captureSessionAuthority(execution.security.authority,async input=>{
    const parameters=nativeTurnAuthorityParameters(execution,input)
    const settings=rlsGucSettings(input.userId,input.assistantId)
@@ -70,7 +70,8 @@ export async function tryReadTurnConversationRecord(execution:ExecutionContext,f
    const raw=(await pool.query<{value:unknown}>(`WITH context AS MATERIALIZED (
     SELECT count(set_config(setting.name,setting.value,true)) FROM unnest($14::text[],$15::text[]) AS setting(name,value)
    ) SELECT public.capture_native_turn_conversation_record(${placeholders}) AS value FROM context`,
-   [...parameters,after,through??null,topicThrough??null,settings.map(([name])=>name),settings.map(([,value])=>value)])).rows[0]?.value
+   [...parameters,after,through??null,topicThrough??null,settings.map(([name])=>name),settings.map(([,value])=>value)])
+    .catch(error=>{throw contextVerificationUnavailable(error,'conversation_history_capture')??error})).rows[0]?.value
    const result=historySchema.parse(raw)
    const record=parseTurnConversationRecord(result.record,input.workspaceId,input.sessionId,after,through,topicThrough)
    if(record.generation!==result.destination.generation)changed()
@@ -79,7 +80,7 @@ export async function tryReadTurnConversationRecord(execution:ExecutionContext,f
   })
   if(!captured)changed()
   return captured.value
- })
+ }))
 }
 
 /** The records are separated only for admission by their positive owner.

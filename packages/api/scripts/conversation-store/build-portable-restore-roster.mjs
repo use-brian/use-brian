@@ -25,7 +25,8 @@ import {admittedReplyRetentionClassification} from './installation-authenticatio
 import {publicationProjectionClassification} from './installation-authentication-8403.mjs'
 import {recordedProposalClassification} from './installation-authentication-8404.mjs'
 import {homeDepartmentPolicyClassification} from './installation-authentication-8405.mjs'
-import {pageProjectRelease} from './installation-authentication-8406.mjs'
+import {privateMemoryRecordClassification} from './installation-authentication-8406.mjs'
+import {pageProjectClassification,pageProjectRelease} from './installation-authentication-8408.mjs'
 
 import {
  crmSummaryAuthorityEpochs,crmSummaryCredentialRule,crmSummaryDerivedRules,crmSummaryOriginStamps,
@@ -429,7 +430,7 @@ export async function buildRoster(client,inventory){
   // The transfer projection passes NULL seal fields to the INSERT branch; no
   // origin transaction or destination is consulted when this guard fires.
   if(bodies.get(key).proname==='protect_configured_task_receipt'&&table==='episode_extraction_items')continue
-  // 8406 reads page_grants only on collection-changing UPDATE, never on
+  // 8408 reads page_grants only on collection-changing UPDATE, never on
   // INSERT. Ordering that branch before pages would introduce a false cycle.
   const branches=key==='saved_views.saved_views_shared_project_guard' && triggers['saved_views.page_collection_edges']
    ? {saved_views:['workspace_projects','project_shared_scopes']} : validatorBranchReads[bodies.get(key).proname]
@@ -546,8 +547,7 @@ export async function currentHeadClassification(){
  const predecessor=homeClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8')))))
  const home=homeDepartmentPolicyClassification(recordedProposalClassification(publicationProjectionClassification(predecessor)))
- // 8406 changes Page triggers, with no new tables.
- return {...home,ledgerCount:home.ledgerCount+1}
+ return pageProjectClassification(privateMemoryRecordClassification(home))
 }
 
 async function main(){

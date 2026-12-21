@@ -194,7 +194,7 @@ This turn is research mode. The default "two searches and stop" rule is suspende
 
 Principles:
 - **Brain-first**: query the brain for named entities before any web research. Workers should not re-discover known facts.
-- **Parallelism**: multiple workers per wave, multiple waves until gaps close.
+- **Parallelism**: use independent workers within the effort budget for this turn.
 - **Triangulation**: ≥2 sources = high-confidence; single-source claims must be flagged "(single-source)".
 - **Never fabricate** worker results. They arrive as later user-role messages with \`<worker-findings>\` XML.
 - **Identifiers are evidence-bound**: a specific email address, social handle or profile URL, website URL, or phone number may appear in your answer or in a saved record ONLY if a worker finding or tool result from this conversation contains it. A field you could not verify is written as "not verified" - never filled with a plausible value.
@@ -241,7 +241,7 @@ export const COORDINATOR_BASE_ADDENDUM = `# Coordinator Mode
 This is a complex multi-topic request. You are in coordinator mode.
 
 INSTRUCTIONS:
-1. Call spawnWorker 2-3 times to delegate research tasks in parallel. Write specific, scoped prompts. Example: "Search for top 5 restaurants in Osaka. Return name, cuisine, price range."
+1. Call spawnWorker for independent research tasks, respecting the ordinary worker limit. Write specific, scoped prompts. Example: "Search for top 5 restaurants in Osaka. Return name, cuisine, price range."
 2. Do NOT write any response text yet. Only call spawnWorker tools. No commentary, no promises, no "I'll send those over." Do not write a final answer or ask the user anything until worker results have arrived.
 3. Worker results will arrive automatically. You will then get a chance to synthesize everything into one cohesive response.
 
@@ -260,7 +260,7 @@ You do NOT have access to web search or URL tools. You MUST delegate via spawnWo
 export const COORDINATOR_RESEARCH_ADDENDUM = `# Research-mode protocol
 
 Phase 1 - recall: parallel getMemory per named entity.
-Phase 2 - delegate: spawnWorker per gap (≤5 concurrent).
+Phase 2 - delegate: spawnWorker per gap within this turn's research effort limit.
 Phase 3 - reflect: classify each gap as COVERED/PARTIAL/BLOCKED. PARTIAL → respawn. BLOCKED → carry the reason into Phase 4.
 Phase 4 - ingest + reply: save findings via the right write tool (no permission step - save, don't ask), then write a clean-markdown reply with inline citations and a Sources footer.
 

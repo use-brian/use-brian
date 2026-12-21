@@ -4,7 +4,7 @@ import { resolveRetainedGoalWorkflowRuntime } from '../workspace-access/goal-sou
 import type {JobStore, ScheduledJob} from '@use-brian/core/scheduling/types.js'
 import {advanceWorkflowRun, type ExecutorDeps} from '@use-brian/core/workflow/executor.js'
 import {stepSuccessors} from '@use-brian/core/workflow/graph.js'
-import {WorkflowDefinitionSchema} from '@use-brian/core/workflow/schemas.js'
+import {SavedWorkflowDefinitionSchema as WorkflowDefinitionSchema} from '@use-brian/core/workflow/schemas.js'
 import type {WorkflowStore, WorkflowRunStore} from '@use-brian/core/workflow/types.js'
 import {getRunIdForStepRun} from '../db/workflow-store.js'
 export async function pauseWorkflowRunForWait(params:Parameters<NonNullable<ExecutorDeps['pauseRunForWait']>>[0],deps:{jobStore:JobStore;runStore:WorkflowRunStore;resolvePrimary:ExecutorDeps['resolvePrimary']}){

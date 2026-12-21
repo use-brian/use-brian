@@ -14,6 +14,7 @@ import {commitTransaction,getPool,rollbackAndRelease} from './client.js'
 import {bufferedWebPublicationDescriptor,recordTurnCompletion,bindTurnCompletion,verifyTurnCompletionReceipt,type BufferedWebPublication,type TurnCompletionBinding} from './conversation-publication-recovery.js'
 import {bufferedTerminalCandidate,acceptCommittedTerminalPublication,type BoundBufferedTerminalCommand} from '../turn/terminal-publication.js'
 import {admitModelInput} from '../context-scope/admission.js'
+import {readTurnContext} from '../context-scope/authority-lease.js'
 import {contextVerificationUnavailable} from '../context-scope/delivery-failure.js'
 import {admitVerifiedSharedRoomResumeEvidence} from '../context-scope/native-invocation-evidence.js'
 import type {AccessCeiling} from '@use-brian/agent-runtime/security/access-ceiling.js'
@@ -285,8 +286,12 @@ export async function readAdmittedSessionQuery(input:{sessionId:string;throughSe
  }
  // Discover immutable identities only. Neither owner discovery nor metadata is
  // an authorization decision; the non-owner projection admits every candidate.
- const roots=await sessionQueryRootMetadata(workspaceId,sessionId,throughSequence,topicThrough)
- const captured=await readJointSessionQueryFrame(authority,roots,{sessionId,throughSequence,topicThroughSequence:topicThrough})
+ const {roots,captured}=await readTurnContext(execution,async()=>{
+  const roots=await sessionQueryRootMetadata(workspaceId,sessionId,throughSequence,topicThrough)
+   .catch(error=>{throw contextVerificationUnavailable(error,'conversation_history_capture')??error})
+  const captured=await readJointSessionQueryFrame(authority,roots,{sessionId,throughSequence,topicThroughSequence:topicThrough})
+  return {roots,captured}
+ })
  return projectConversationFrame(authority,{sessionId,throughSequence,topicThroughSequence:topicThrough},captured,roots,input.currentMessageId)
 }
 

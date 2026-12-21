@@ -83,6 +83,15 @@ describe('[COMP:workers/splitter] classifySplit', () => {
     expect(llm.stream).toHaveBeenCalledOnce()
   })
 
+  it('can widen the generated task list or disable splitting without a model call', async () => {
+    const provider = providerWith('{"split":true,"tasks":["A","B","C","D"]}')
+    vi.stubEnv('AUTO_SPLIT_MAX_TASKS', '4')
+    expect((await classifySplit({ provider, message: MESSAGE })).tasks).toHaveLength(4)
+    vi.stubEnv('AUTO_SPLIT_MAX_TASKS', '1')
+    expect((await classifySplit({ provider, message: MESSAGE })).tasks).toBeNull()
+    expect(provider.stream).toHaveBeenCalledOnce()
+  })
+
   it('rejects unbounded generated task lists', async () => {
     const provider = providerWith('{"split":true,"tasks":["A","B","C","D"]}')
     const result = await classifySplit({ provider, message: MESSAGE })
@@ -110,7 +119,7 @@ function hangingProvider() {
 }
 
 const refusal = () => Object.assign(new Error('source changed'), { reason: 'authority_changed', retrySafe: false })
-afterEach(() => vi.useRealTimers())
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs() })
 
 describe('splitter continuous authority and cancellation', () => {
   it('keeps the historical literal model and generation settings', async () => {

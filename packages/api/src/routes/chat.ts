@@ -115,6 +115,7 @@ import { isSensitivity, minSensitivity, SensitivityAccumulator } from '@use-bria
 import { filterToolsByCapabilities } from '@use-brian/agent-runtime/tools/capability-gate.js'
 import { buildTool } from '@use-brian/agent-runtime/tools/types.js'
 import { classifySession, isPersonalChat, isWebTransport, policyFor, sessionPolicy, usesStoredPrivateChat, usesWorkspacePromptIndexes } from '../session-kind.js'
+import { acquireChatSlot } from '../turn/concurrency.js'
 import { abortLocalTurn, waitForTurnSlot, TURN_SLOT_WAIT_TIMEOUT_MS, TurnStoppedError } from '../turn/lease.js'
 import { finalizedTurnOutput, openAssistantTurn, openTurnSqlScope, TurnRefusal, turnUsageIdentity, type AssistantTurn, type TurnSqlScope } from '../turn/kernel.js'
 import { createBufferedTurnOutput } from './buffered-turn-output.js'
@@ -2419,6 +2420,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       else publishToSession(event)
     }
     let turnOwner: AssistantTurn | undefined
+    let releaseChatSlot: (() => void) | undefined
     const writeEvent = (event: string, data: unknown) => {
       if (clientGone || res.writableEnded) return false
       const payload=['session','status','done','reply_complete','error'].includes(event)&&data&&typeof data==='object'
@@ -4648,6 +4650,13 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
         }
       }
 
+      // Keep room posting, mid-turn input and lease/Stop handling outside the
+      // queue. Nested programmatic calls must not wait on their own parent.
+      const slot = !programmatic && acquireChatSlot(abortController.signal)
+      if (slot) {
+        releaseChatSlot = await slot
+        abortController.signal.throwIfAborted()
+      }
       const preparedModel = await ownedTurn.prepareMainModel({ kind: 'web', requestedModel, plan: userPlan,
         budgetStatus, researchMode, metered: meteredTurn, hasImage: turnHasInlineImage(userContentBlocks) })
       const { logicalModel, logicalTier, model } = preparedModel
@@ -7203,8 +7212,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           const researchWorkerModel = route.research.entry === 'adaptive' && budgetStatus !== 'downgraded'
             ? resolveModel('research', 'max_5x', budgetStatus) : logicalModel
           options.workerManager?.setResearchModel(researchWorkerModel, session.id)
-          // The assessment bounds parallelism and each worker's effort. Five
-          // remains the absolute deep-research concurrency ceiling for memory.
+          // The assessment selects this session's worker cap and effort.
           options.workerManager?.setResearchEffort(assessedResearchEffort, session.id)
           options.workerManager?.setMaxConcurrent(RESEARCH_EFFORT_BUDGETS[assessedResearchEffort].maxConcurrent, session.id)
         }
@@ -7264,7 +7272,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
               splitterDecidedCoordinator = !!routedTasks
 
               // Auto-seed (Phase 3): the routed split decomposed this message
-              // into ≤3 sub-tasks — turn them into an execution plan so the
+              // into independent sub-tasks — turn them into an execution plan so the
               // completeness gate has something to enforce (and the # Active
               // plan block surfaces it from the next turn). No-ops if a plan is
               // already active or the store is absent. Reuses the split signal
@@ -7559,7 +7567,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
           for (const name of loopTools.keys()) if (!maximum.has(name)) loopTools.delete(name)
         }
 
-        // Coordinator-mode addendum. The base wording covers "spawn 2-3 workers,
+        // Coordinator-mode addendum. The base wording covers "spawn workers,
         // synthesize, done" — adequate for the splitter-triggered parallel-research
         // path. Research mode runs a structurally distinct 4-phase protocol
         // (Know → Delegate → Reflect → Ingest+Respond) because production traces
@@ -9501,6 +9509,7 @@ export function createNativeChatRuntime(baseOptions: WebChatOptions): { router: 
       res.end()
     } finally {
       requestPermissions?.dispose()
+      releaseChatSlot?.()
       presentation.dispose()
       // Include started turns that fail during preparation. Queued input and
       // requests refused before a turn starts have their own route telemetry.

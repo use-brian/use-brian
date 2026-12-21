@@ -1,28 +1,52 @@
-// [COMP:api/portable-restore] Page-specific Project floor and collection moves.
+// [COMP:api/portable-restore] Authenticate private Memory's record writer and both lineage walks.
 import { createHash } from 'node:crypto'
-import { reviewedTelegramRecoveryRelease } from './installation-authentication-8374.mjs'
+import { readFile } from 'node:fs/promises'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { authenticateCrmSuccessor } from './crm-release-catalog.mjs'
+import { assertAuthenticationReadOnly } from './installation-authentication-8315.mjs'
 import { homeDepartmentPolicyRelease } from './installation-authentication-8405.mjs'
 
-// The generic native floor is still required on every other table. Pin its
-// exact remaining trigger set as well as the replacement on saved_views.
-async function pageFloorPredecessor(options) {
-  const previous = await homeDepartmentPolicyRelease.currentInstallationAuthenticationSource(options)
-  const oldFloor = '764c80098b360111ad0998c55795021dd65a61c3090da0d1b62bd7fc9196a424'
-  const newFloor = '518d9b0798f09fd2240d114637dca0e0cf9be24c31d48afa9cf20c089313c1e0'
-  if (!previous.additionalCatalogs.some(entry => entry.sha256 === oldFloor)) throw Error('page_project_predecessor_changed')
-  return {
-    ...previous,
-    additionalCatalogs: previous.additionalCatalogs.map(entry => entry.sha256 === oldFloor ? { ...entry, sha256: newFloor } : entry),
-    sourceDigest: createHash('sha256').update(JSON.stringify([previous.sourceDigest, oldFloor, newFloor])).digest('hex'),
-  }
+export const migration = '8406_private_memory_record_lineage.sql'
+const migrationSha = 'c1f0a58840ffecd1f1d6fd8e12f566702ca6f96614a56d9769696c829bc312ea'
+const sha = value => createHash('sha256').update(value).digest('hex')
+
+export function privateMemoryRecordClassification(previous) {
+  return { ...previous, ledgerCount: previous.ledgerCount + 1 }
 }
 
-export const pageProjectRelease = reviewedTelegramRecoveryRelease(
-  pageFloorPredecessor, '8406_page_project_placement.sql',
-  '3509d6e51983499bfd0baeb5c69d6cb160f418478c5327e7768de52afb967797',
-  {
-    functions: ['saved_view_operation_scope_allows', 'guard_saved_view_shared_project', 'check_page_collection_edges'],
-    tables: [], types: [], triggers: ['saved_views_shared_project_guard', 'page_collection_edges'],
-  },
-  '02f82eaff8c208170f015a035545ea34c0049852f2f6a4bc088e113f54c968f9',
-)
+function replaceOnce(source, before, after) {
+  if (source.split(before).length !== 2) throw Error('private_memory_record_verifier_marker_changed')
+  return source.replace(before, () => after)
+}
+
+function memoryVerifier(source, numbered) {
+  // The writer contract pins prosrc by digest. Both lineage references compare
+  // complete functions; the first is embedded in an EXECUTE string literal.
+  const writer = numbered.match(/'record_admitted_application_field_derivation\([^)]*\)','([a-f0-9]{64})','([a-f0-9]{64})'/)
+  const edits = [...numbered.matchAll(/\$before\$([\s\S]*?)\$before\$,\s*\$after\$([\s\S]*?)\$after\$/g)]
+  if (!writer || edits.length !== 6) throw Error('private_memory_record_verifier_changed')
+  let sql = replaceOnce(source, writer[1], writer[2])
+  for (const [index, [, before, after]] of edits.entries()) {
+    if (index < 2) continue
+    const encode = value => index < 4 ? value.replaceAll("'", "''") : value
+    sql = replaceOnce(sql, encode(before), encode(after))
+  }
+  return sql
+}
+
+export async function currentInstallationAuthenticationSource({ sourceRoot = fileURLToPath(new URL('../../', import.meta.url)) } = {}) {
+  const [previous, numbered] = await Promise.all([
+    homeDepartmentPolicyRelease.currentInstallationAuthenticationSource({ sourceRoot }), readFile(resolve(sourceRoot, 'migrations', migration), 'utf8'),
+  ])
+  if (sha(numbered) !== migrationSha) throw Error('private_memory_record_migration_changed')
+  const sql = memoryVerifier(previous.sql, numbered)
+  assertAuthenticationReadOnly(sql)
+  return { ...previous, sql, migrationSha,
+    portableSuccessor: { ...previous.portableSuccessor, migrations: [...previous.portableSuccessor.migrations, migration] },
+    sourceDigest: sha(JSON.stringify({ predecessor: previous.sourceDigest, migrationSha, verifier: sha(sql) })) }
+}
+
+export async function authenticateConversationInstallation(owner, options) {
+  return authenticateCrmSuccessor(owner, await currentInstallationAuthenticationSource(options))
+}

@@ -1,6 +1,8 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { createWorkerTools } from '../tools.js'
 import type { WorkerManager, WorkerStatus, WorkerResult } from '../worker.js'
+
+afterEach(() => { vi.unstubAllEnvs() })
 
 type FakeManager = WorkerManager & {
   spawned: Array<{ prompt: string; description?: string }>
@@ -148,6 +150,19 @@ describe('[COMP:workers/tools] spawnWorker', () => {
     expect(spawnWorker.description).toContain('connector batch operation')
     expect(spawnWorker.description).toContain('not limited to web research')
     expect(spawnWorker.description).toContain('up to 4 active workers per parent session')
+  })
+
+  it('applies the ordinary override to guidance and admission, not a session research pool', async () => {
+    vi.stubEnv('ORDINARY_WORKER_CONCURRENCY', '1')
+    const manager = makeFakeManager()
+    const { spawnWorker } = createWorkerTools(manager)
+    expect(spawnWorker.description).toContain('up to 1 active')
+    const input = { description: 'topic', prompt: 'lookup' }
+    await spawnWorker.execute(input, ctx)
+    expect((await spawnWorker.execute(input, ctx)).data).toContain('1/1')
+    manager.capacityForSession = () => ({ active: 1, cap: 5 })
+    expect(manager.maxConcurrent).toBeNull()
+    expect((await spawnWorker.execute(input, ctx)).isError).toBeFalsy()
   })
 
   it('caps ordinary fan-out at four active workers in the same session', async () => {

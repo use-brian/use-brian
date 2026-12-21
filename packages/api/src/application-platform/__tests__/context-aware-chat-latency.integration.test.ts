@@ -170,7 +170,82 @@ it.each(['sparse', 'dense'] as const)('finishes two context-aware turns within f
   }
 }, 120_000)
 
-it.each(['native_proof','ancestry','prompt_memory_capture','prompt_memory_projection','paired_prompt_memory_projection'] as const)('reports a PostgreSQL read timeout in %s during prompt preparation', async phase => {
+it.each(['normal','once','persistent','then Memory','revoked'] as const)(
+  'checks the original turn only on history interruption: %s', async scenario => {
+  const f = await persistentContextFixture('internal')
+  try {
+    await f.pool.query("UPDATE workspaces SET plan='pro', department_read_v2=true WHERE id=$1", [f.workspaceId])
+    await f.memory('Fictional context for a history lookup', f.ownerId)
+    const { session, token, deviceId } = await openContextChatSession(f, secret)
+    const message = 'What was the fictional context for this lookup?'
+    answer = 'Fictional history recovered.'
+    providerInputs = []
+    const original = pg.Client.prototype.query
+    let checks = 0, memoryReads = 0
+    const captures: unknown[] = []
+    const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
+      const [sql, params] = args
+      const run = (values: unknown[]) => Reflect.apply(original, this, values)
+      if (typeof sql !== 'string') return run(args)
+      if (sql.includes('read_session_authority_facts(') && sql.includes('s.last_turn_lease_token=$10')) checks++
+      const history = sql.includes('SELECT public.capture_native_turn_conversation_record(')
+      const memory = sql.includes('THEN public.capture_native_prompt_memory_sections')
+      if (history) captures.push(params)
+      if (memory) memoryReads++
+      const interrupt = history && scenario !== 'normal' && (captures.length === 1 || scenario === 'persistent')
+        || memory && scenario === 'then Memory'
+      if (!interrupt) return run(args)
+      const fail = async () => {
+        if (scenario === 'revoked') expect(await authSessionStore.revokeForUser(f.ownerId,deviceId)).toBe(true)
+        throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })
+      }
+      const callback = args.at(-1)
+      if (typeof callback !== 'function') return fail()
+      void fail().catch(error => callback(error))
+      return undefined
+    } as typeof original)
+    let response
+    try {
+      response = await request(boot.app).post('/api/chat').set('Authorization', 'Bearer ' + token)
+        .send({ sessionId: session.id, assistantId: f.assistantId, workspaceId: f.workspaceId, appOrigin: 'chat', model: 'pro', message })
+        .expect(200)
+    } finally { spy.mockRestore() }
+    expect(captures.length).toBeGreaterThan(0)
+    expect(checks).toBe(scenario === 'normal' ? 0 : scenario === 'revoked' || scenario === 'persistent' ? 1 : 2)
+    if (scenario === 'revoked' || scenario === 'persistent') {
+      expect(captures).toHaveLength(scenario === 'revoked' ? 1 : 2)
+      expect(providerInputs).toHaveLength(0)
+      expect(memoryReads).toBe(0)
+    } else {
+      if (scenario !== 'normal') expect(captures[1]).toEqual(captures[0])
+      expect(memoryReads).toBe(1)
+      expect(providerInputs).toHaveLength(scenario === 'then Memory' ? 1 : 2)
+    }
+    if (scenario === 'once' || scenario === 'normal') {
+      expect(response.text).not.toMatch(/event: error|57014|statement_timeout/)
+      expect(response.text).toContain('event: done')
+      const messages = await request(boot.app).get('/api/sessions/' + session.id + '/messages')
+        .set('Authorization', 'Bearer ' + token).expect(200)
+      expect(messages.body).toMatchObject([
+        { role: 'user', content: [{ type: 'text', text: message }] },
+        { role: 'assistant', content: [{ type: 'tool_use', name: 'readChatHistory' }] },
+        { role: 'user', content: [{ type: 'tool_result' }] },
+        { role: 'assistant', content: [{ type: 'text', text: answer }] },
+      ])
+    } else {
+      expect(response.text).toContain('event: error')
+      expect(response.text).toContain(scenario === 'revoked' ? 'authority_changed' : 'context_verification_unavailable')
+      expect(response.text).not.toMatch(/event: done|event: text_delta|57014/)
+    }
+  } finally {
+    await boot.ctx.analytics.flush()
+    await f.cleanup()
+  }
+}, 120_000)
+
+const interruptions = ['native_proof','ancestry','prompt_memory_capture','prompt_memory_projection','paired_prompt_memory_projection'] as const
+it.each(interruptions.flatMap(phase => [true,false].map(persistent => ({phase,persistent}))))(
+  'PostgreSQL read timeout in $phase during prompt preparation (persistent: $persistent)', async ({phase,persistent}) => {
   const f = await persistentContextFixture('internal')
   try {
     await f.pool.query("UPDATE workspaces SET plan='pro', department_read_v2=true WHERE id=$1", [f.workspaceId])
@@ -178,6 +253,7 @@ it.each(['native_proof','ancestry','prompt_memory_capture','prompt_memory_projec
     const memoryCount = phase === 'prompt_memory_capture' || phase === 'prompt_memory_projection' ? 1 : 101
     for (let index = 0; index < memoryCount; index++) await f.memory(`Fictional retained context ${index}`, f.ownerId)
     const { session, token } = await openContextChatSession(f, secret)
+    answer = 'Fictional context recovered.'
     const requestText = 'What is the retained context for this request?'
     const originalQuery = pg.Client.prototype.query
     let pairedClient: pg.Client | undefined
@@ -188,7 +264,7 @@ it.each(['native_proof','ancestry','prompt_memory_capture','prompt_memory_projec
     const ancestryBatches: number[] = []
     providerInputs = []
     const spy = vi.spyOn(pg.Client.prototype, 'query').mockImplementation(function (this: pg.Client, ...args: unknown[]) {
-      // Interrupt one actual Memory acquisition. Storage and delivery run normally.
+      // Interrupt the acquisition only. Storage and delivery run normally.
       const run = (queryArgs: unknown[]) => Reflect.apply(originalQuery, this, queryArgs)
       const [sql, params] = args
       if (typeof sql !== 'string') return run(args)
@@ -224,7 +300,7 @@ it.each(['native_proof','ancestry','prompt_memory_capture','prompt_memory_projec
         case 'paired_prompt_memory_projection':
           interrupt = this === pairedClient && groupedSelector
       }
-      if (!interrupt || timedProofs) return run(args)
+      if (!interrupt || !persistent && timedProofs) return run(args)
       timedProofs++
       const interrupted = (async () => {
         await run([phase === 'ancestry' ? "SET statement_timeout='25ms'" : "SET LOCAL statement_timeout='25ms'"])
@@ -252,21 +328,36 @@ it.each(['native_proof','ancestry','prompt_memory_capture','prompt_memory_projec
         .expect(200)
     } finally { spy.mockRestore() }
     expect(observedSqlstate).toBe('57014')
-    expect(timedProofs).toBe(1)
-    if (phase === 'ancestry') expect(ancestryBatches).toEqual([100])
+    expect(timedProofs).toBe(persistent ? 2 : 1)
+    if (phase === 'ancestry') expect(ancestryBatches).toEqual(persistent ? [100,100] : [100,100,1])
     if (phase === 'prompt_memory_projection') {
-      expect(packedPackets).toEqual([expect.objectContaining({ kind: 'sections', indexes: {
+      expect(packedPackets).toHaveLength(2)
+      for (const packet of packedPackets) expect(packet).toEqual(expect.objectContaining({ kind: 'sections', indexes: {
         ranked: expect.objectContaining({ state: 'admitted' }), workspace: expect.objectContaining({ state: 'admitted' }),
-      } })])
+      } }))
       expect(pairedClient).toBeUndefined()
     }
     if (phase === 'paired_prompt_memory_projection') {
       expect(packedPackets).toEqual([expect.objectContaining({ kind: 'unsupported', reason: 'metadata_cohort_bound' })])
       expect(pairedClient).toBeDefined()
     }
-    expect(providerInputs).toHaveLength(1)
+    expect(providerInputs).toHaveLength(persistent ? 1 : 2)
     expect(providerInputs[0]).toContain(requestText)
     expect(providerInputs[0]).not.toContain('Fictional retained context')
+    if (!persistent) {
+      expect(providerInputs[1]).toContain('Fictional retained context')
+      expect(response.text).toContain('event: done')
+      expect(response.text).not.toMatch(/event: error|context_verification_unavailable|statement_timeout|57014/)
+      const messages = await request(boot.app).get('/api/sessions/' + session.id + '/messages')
+        .set('Authorization', 'Bearer ' + token).expect(200)
+      expect(messages.body).toMatchObject([
+        { role: 'user', content: [{ type: 'text', text: requestText }] },
+        { role: 'assistant', content: [{ type: 'tool_use', name: 'readChatHistory' }] },
+        { role: 'user', content: [{ type: 'tool_result' }] },
+        { role: 'assistant', content: [{ type: 'text', text: answer }] },
+      ])
+      return
+    }
     const errors = [...response.text.matchAll(/^event: error\r?\ndata: ([^\r\n]+)/gm)].map(frame => JSON.parse(frame[1]))
     expect(errors).toEqual([{ code: 'context_verification_unavailable',
       error: 'We couldn’t finish checking the context for this reply.', retrySafe: false, turnId: expect.stringMatching(/^[0-9a-f]{64}$/) }])
