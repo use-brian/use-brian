@@ -4,9 +4,11 @@ SET LOCAL search_path=pg_catalog,public,pg_temp;
 DO $memory_record$
 DECLARE
  member record; helper regprocedure; original pg_proc; changed text;
- owner_id oid; runtime_id oid:='app_user'::regrole;
+ owner_id oid; owner_grant aclitem; runtime_grant aclitem;
 BEGIN
  SELECT relowner INTO STRICT owner_id FROM pg_class WHERE oid='public.memories'::regclass;
+ owner_grant:=makeaclitem(owner_id,owner_id,'EXECUTE',false);
+ runtime_grant:=makeaclitem('app_user'::regrole,owner_id,'EXECUTE',false);
  IF EXISTS(SELECT 1 FROM pg_event_trigger WHERE evtenabled<>'D') THEN
   RAISE EXCEPTION 'memory_record_unreviewed_ddl_trigger';END IF;
  LOCK TABLE public.native_turn_contract_helpers IN SHARE ROW EXCLUSIVE MODE;
@@ -23,8 +25,11 @@ BEGIN
   IF encode(sha256(convert_to(original.prosrc,'UTF8')),'hex')<>member.predecessor
    OR original.proowner<>owner_id OR NOT original.prosecdef OR original.prolang<>(SELECT oid FROM pg_language WHERE lanname='plpgsql')
    OR original.proconfig IS DISTINCT FROM ARRAY['search_path=pg_catalog, public, pg_temp']
-   OR original.proacl IS DISTINCT FROM (ARRAY[makeaclitem(owner_id,owner_id,'EXECUTE',false)]||
-     CASE WHEN member.exposed THEN ARRAY[makeaclitem(runtime_id,owner_id,'EXECUTE',false)] ELSE '{}'::aclitem[] END)
+   -- As in the 8326 verifier, legacy default grants can put app_user first.
+   -- Accept only the two exact writer orders; private helpers remain owner-only.
+   OR (CASE WHEN member.exposed THEN original.proacl IS DISTINCT FROM ARRAY[owner_grant,runtime_grant]
+     AND original.proacl IS DISTINCT FROM ARRAY[runtime_grant,owner_grant]
+    ELSE original.proacl IS DISTINCT FROM ARRAY[owner_grant] END)
   THEN RAISE EXCEPTION 'memory_record_predecessor_changed: %',member.signature;END IF;
   changed:=original.prosrc;
   CASE original.proname

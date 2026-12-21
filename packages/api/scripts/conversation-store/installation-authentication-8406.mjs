@@ -8,7 +8,7 @@ import { assertAuthenticationReadOnly } from './installation-authentication-8315
 import { homeDepartmentPolicyRelease } from './installation-authentication-8405.mjs'
 
 export const migration = '8406_private_memory_record_lineage.sql'
-const migrationSha = '4cb1b8c5ac1eea08d64c1836dac668e662097958c2e0c4dbefa067fab45d8d7b'
+const migrationSha = 'c1f0a58840ffecd1f1d6fd8e12f566702ca6f96614a56d9769696c829bc312ea'
 const sha = value => createHash('sha256').update(value).digest('hex')
 
 export function privateMemoryRecordClassification(previous) {
