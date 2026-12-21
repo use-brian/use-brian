@@ -246,7 +246,7 @@ async function classificationQuery(input:ClassificationInput,topicThroughSequenc
 function copyBoundHistory(history:readonly SessionMessage[]):SessionMessage[]{
  return history.map(row=>inheritScopeSources(structuredClone(row),row))
 }
-type ClassifiedInput={classification:TopicClassification;reply:Awaited<ReturnType<typeof resolveReplyText>>;history:SessionMessage[];pendingAnnotation?:object;
+type ClassifiedInput={classification:TopicClassification;reply:Awaited<ReturnType<typeof resolveReplyText>>;history:SessionMessage[];pendingAnnotation?:object;topicThroughSequence?:number;
  readHistory:(authority:SessionContextAuthority,fromSequence?:number|null)=>Promise<PreparedAttendedSessionHistory>}
 type TopicAssessment = {
   /** A routing verdict; later topic-driven effects prove current source authority. */
@@ -412,6 +412,7 @@ export async function assessAttendedSessionMessage(input:{
    classification:selectedClassification,replyToText:selectedReply?.text??null,authority,expectedRevision:expected})
   assertBinding()
   return{classification:selectedClassification,reply:selectedReply,history:selectedHistory,pendingAnnotation,
+   topicThroughSequence:pendingAnnotation ? sequence-1 : undefined,
    readHistory:async(current:SessionContextAuthority,from?:number|null)=>{
     const frame=await query.current(current,current.execution===execution?sequence-1:undefined,{id:messageId,sequence})
     return prepareAdmittedSessionHistory(current,session.id,frame,from)
