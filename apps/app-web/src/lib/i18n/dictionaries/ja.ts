@@ -2439,6 +2439,7 @@ export const ja: Dictionary = {
     sidebarRowMoveUp: "上へ移動",
     sidebarRowMoveDown: "下へ移動",
     sidebarRowMoveToRoot: "ルートへ移動",
+    sidebarRowMoveTo: "移動先を選択…",
     // チームスペース - サイドバーのセクション + 設定モーダル
     // (docs/architecture/features/teamspaces.md)
     sidebarPrivate: "プライベート",

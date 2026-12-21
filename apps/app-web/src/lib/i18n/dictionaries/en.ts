@@ -2512,6 +2512,7 @@ export const en = {
     sidebarRowMoveUp: "Move up",
     sidebarRowMoveDown: "Move down",
     sidebarRowMoveToRoot: "Move to root",
+    sidebarRowMoveTo: "Move to…",
     // Teamspaces - sidebar sections + settings modal
     // (docs/architecture/features/teamspaces.md)
     sidebarPrivate: "Private",

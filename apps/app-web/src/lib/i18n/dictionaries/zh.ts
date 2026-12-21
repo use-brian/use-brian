@@ -2433,6 +2433,7 @@ export const zh: Dictionary = {
     sidebarRowMoveUp: "上移",
     sidebarRowMoveDown: "下移",
     sidebarRowMoveToRoot: "移至根層級",
+    sidebarRowMoveTo: "移至…",
     // 團隊空間 - 側邊欄區段 + 設定視窗
     // (docs/architecture/features/teamspaces.md)
     sidebarPrivate: "私人",

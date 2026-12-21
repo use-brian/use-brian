@@ -2432,6 +2432,7 @@ export const zhCN: Dictionary = {
     sidebarRowMoveUp: "上移",
     sidebarRowMoveDown: "下移",
     sidebarRowMoveToRoot: "移至根层级",
+    sidebarRowMoveTo: "移至…",
     sidebarPrivate: "私人",
     sidebarTeamspacesGroup: "团队空间",
     sidebarTeamspacesMenuAria: "团队空间选项",
