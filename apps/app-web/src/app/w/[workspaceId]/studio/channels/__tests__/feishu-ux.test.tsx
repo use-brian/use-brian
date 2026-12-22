@@ -170,20 +170,24 @@ describe("[COMP:app-web/studio-channels] Feishu/Lark UX", () => {
     });
 
     expect(host.textContent).toContain("Reply in thread");
-    expect(host.textContent).toContain("Allow assistant connector tools");
+    expect(host.textContent).toContain("Use connector tools");
     expect(host.textContent).toContain("Require @mention");
     expect(host.textContent).toContain("Acknowledgment reaction");
-    expect(host.textContent).toContain("Allowed users");
+    expect(host.textContent).toContain("Who can use this channel");
     expect(host.textContent).toContain("ou_example");
     expect(host.querySelector('input[placeholder="ou_..."]')).not.toBeNull();
-    const replyInThreadToggle = [...host.querySelectorAll("label")]
-      .find((label) => label.textContent?.includes("Reply in thread"))
-      ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
-    const assistantConnectorToggle = [...host.querySelectorAll("label")]
-      .find((label) => label.textContent?.includes("Allow assistant connector tools"))
-      ?.querySelector<HTMLInputElement>('input[type="checkbox"]');
-    expect(replyInThreadToggle?.checked).toBe(true);
-    expect(assistantConnectorToggle?.checked).toBe(true);
+    const findSwitch = (label: string) =>
+      Array.from(host.querySelectorAll<HTMLElement>('[role="switch"]')).find((control) =>
+        document.getElementById(control.getAttribute("aria-labelledby") ?? "")?.textContent === label
+      );
+    const replyInThreadToggle = findSwitch("Reply in thread");
+    const assistantConnectorToggle = findSwitch("Use connector tools");
+    expect(replyInThreadToggle?.getAttribute("aria-checked")).toBe("true");
+    expect(assistantConnectorToggle?.getAttribute("aria-checked")).toBe("true");
+    expect(document.body.textContent).not.toContain("Workspace memory and native data still require membership.");
+    const connectorHelp = host.querySelector<HTMLButtonElement>('[aria-label="About Use connector tools"]');
+    await act(async () => connectorHelp?.click());
+    expect(document.body.textContent).toContain("Workspace memory and native data still require membership.");
 
     await act(async () => {
       assistantConnectorToggle?.dispatchEvent(new MouseEvent("click", { bubbles: true }));

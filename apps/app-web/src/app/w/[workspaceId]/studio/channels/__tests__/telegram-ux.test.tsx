@@ -52,6 +52,12 @@ function localized(node: ReactNode): ReactNode {
   );
 }
 
+function findSwitch(container: HTMLElement, label: string) {
+  return Array.from(container.querySelectorAll<HTMLElement>('[role="switch"]')).find((control) =>
+    document.getElementById(control.getAttribute("aria-labelledby") ?? "")?.textContent === label
+  );
+}
+
 beforeEach(() => {
   host = document.createElement("div");
   document.body.appendChild(host);
@@ -101,7 +107,7 @@ describe("[COMP:app-web/studio-channels] Telegram UX", () => {
     expect(host.textContent).not.toContain("privacy mode enabled");
   });
 
-  it("separates DM, group-only, and all-chat controls", async () => {
+  it("separates sender access from group replies and reactions", async () => {
     const channel: Channel = {
       id: "channel_1",
       workspaceId: "workspace_1",
@@ -122,34 +128,30 @@ describe("[COMP:app-web/studio-channels] Telegram UX", () => {
       },
     };
 
+    const accessSlot = document.createElement("div");
+    document.body.appendChild(accessSlot);
     await act(async () => {
       root.render(
         localized(
           <ChannelConfigSection
             workspaceId="workspace_1"
             channel={channel}
+            accessSlot={accessSlot}
             onUpdated={vi.fn()}
           />,
         ),
       );
     });
 
-    const cards = [...host.querySelectorAll("section")];
-    expect(cards).toHaveLength(3);
-    expect(cards[0].textContent).toContain("Who can message Brian");
-    expect(cards[0].textContent).toContain("DMs + groups");
-    expect(cards[0].textContent).toContain("Allowed senders");
-    expect(cards[0].textContent).toContain("Owner + allowlist");
-    expect(cards[0].textContent).toContain("@friend");
-    expect(cards[0].textContent).toContain("Guest connected tools");
-    expect(cards[0].textContent).toContain("Trusted users have full access");
-    expect(
-      cards[0].querySelector<HTMLInputElement>('input[type="checkbox"]:checked'),
-    ).not.toBeNull();
-    expect(cards[1].textContent).toContain("Groups only");
-    expect(cards[1].textContent).toContain("Require @mention");
-    expect(cards[2].textContent).toContain("DMs + groups");
-    expect(cards[2].textContent).toContain("Working reaction");
+    expect(accessSlot.textContent).toContain("Allowed senders");
+    expect(accessSlot.textContent).toContain("Owner + allowlist");
+    expect(accessSlot.textContent).toContain("@friend");
+    expect(findSwitch(accessSlot, "Guest connected tools")?.getAttribute("aria-checked")).toBe("true");
+    expect(findSwitch(accessSlot, "Trusted users have full access")?.getAttribute("aria-disabled")).toBe("true");
+    expect(findSwitch(host, "Require @mention in groups")?.getAttribute("aria-checked")).toBe("true");
+    expect(host.textContent).toContain("Acknowledgment reaction");
+    expect(host.textContent).not.toContain("Allowed senders");
+    expect(accessSlot.textContent).not.toContain("Acknowledgment reaction");
   });
 
   it("confirms before enabling trusted full access", async () => {
@@ -176,14 +178,14 @@ describe("[COMP:app-web/studio-channels] Telegram UX", () => {
           <ChannelConfigSection
             workspaceId="workspace_1"
             channel={channel}
+            canManageAuthority
             onUpdated={vi.fn()}
           />,
         ),
       );
     });
 
-    const toggle = [...host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')]
-      .find((input) => input.parentElement?.textContent?.includes("Trusted users have full access"));
+    const toggle = findSwitch(host, "Trusted users have full access");
     expect(toggle).toBeDefined();
 
     await act(async () => {
@@ -272,7 +274,10 @@ describe("[COMP:app-web/studio-channels] WhatsApp Cloud access UX", () => {
     });
 
     expect(host.textContent).toContain("Who can message");
-    expect(host.textContent).toContain(
+    expect(document.body.textContent).not.toContain("Anyone who messages this WhatsApp Business number can interact.");
+    const help = host.querySelector<HTMLButtonElement>('[aria-label="About Who can message"]');
+    await act(async () => help?.click());
+    expect(document.body.textContent).toContain(
       "Anyone who messages this WhatsApp Business number can interact.",
     );
     expect(host.textContent).not.toContain("Linked Telegram users only.");
@@ -309,7 +314,7 @@ describe("[COMP:app-web/studio-channels] WhatsApp Cloud access UX", () => {
       );
     });
 
-    expect(host.textContent).toContain("Only the phone numbers listed below");
+    expect(host.textContent).toContain("Enter the sender's WhatsApp number in E.164 format");
     expect(host.textContent).not.toContain("Guest connected tools");
     expect(
       host.querySelector<HTMLInputElement>('input[placeholder="15551234567"]'),
@@ -346,15 +351,15 @@ describe("[COMP:app-web/studio-channels] WhatsApp Cloud access UX", () => {
     });
 
     expect(host.textContent).toContain("Allow all group participants");
-    expect(host.textContent).toContain("Direct messages still follow");
-    const checkbox = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
-    expect(checkbox?.checked).toBe(false);
+    expect(host.textContent).not.toContain("Direct messages still follow");
+    const toggle = findSwitch(host, "Allow all group participants");
+    expect(toggle?.getAttribute("aria-checked")).toBe("false");
 
     vi.mocked(updateChannelConfig).mockResolvedValueOnce({
       ...channel,
       config: { whatsappCloudAllowAllGroupMembers: true },
     });
-    await act(async () => checkbox?.click());
+    await act(async () => toggle?.click());
 
     expect(updateChannelConfig).toHaveBeenCalledWith(
       "workspace_1",

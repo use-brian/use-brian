@@ -3,7 +3,7 @@
 /** [COMP:app-web/channel-recordings] Owner-controlled recording destinations for each conversation. */
 import { useState } from "react";
 import Link from "next/link";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, NotebookPen } from "lucide-react";
 import { useT, format } from "@/lib/i18n/client";
 import { useCachedResource } from "@/lib/surface-cache";
 import { surfaceDataKey, channelRecordingsCacheKey } from "@/lib/surface-prefetch";
@@ -24,10 +24,12 @@ export function ChannelRecordingsPanel({ workspaceId, channelId }: { workspaceId
   const projects = useCachedResource(open && rows.length > 0 ? surfaceDataKey("projects", workspaceId) : null,
     () => listContextProjects(workspaceId, true));
 
-  return <section className="space-y-3">
-    <Button variant="outline" aria-expanded={open} className="max-md:min-h-11" onClick={() => setOpen(!open)}>
-      {t.title}<ChevronDown aria-hidden className={open ? "rotate-180" : ""} />
-    </Button>
+  return <section className="space-y-3 border-t border-border pt-1">
+    <button type="button" aria-expanded={open} className="flex min-h-11 w-full items-center gap-2 rounded-md py-2 text-start text-sm font-medium md:min-h-8 [@media(pointer:coarse)]:min-h-11" onClick={() => setOpen(!open)}>
+      <NotebookPen className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      {t.title}
+      <ChevronDown aria-hidden className={"ms-auto size-4 shrink-0" + (open ? " rotate-180" : "")} />
+    </button>
     {open && <>
       {state.loading && <Skeleton className="h-11 w-full" />}
       {state.error && <div className="flex flex-wrap items-center gap-2">

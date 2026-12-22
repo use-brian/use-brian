@@ -13,10 +13,9 @@ import { mergeShadowUser } from '../db/linked-accounts.js'
  * analytics row, not only a console line, so it is reachable from the
  * id-keyed SQL triage path.
  *
- * The reply names the assistant that RECEIVED the code - the one the person
- * is talking to - not the assistant the code was minted against (the
- * minting user's first-owned assistant, often an auto-created personal one,
- * which reads as "linked to another workspace").
+ * Feishu confirms only the link. The sender and other group readers may
+ * lack access to the assistant that would handle the next message.
+ * Slack and Telegram name the receiving assistant, never the minting one.
  *
  * Spec: docs/plans/channel-identity-binding.md §6 P0;
  * docs/architecture/platform/identity-healing.md.
@@ -55,7 +54,22 @@ export async function completeLinkClaim(params: {
       },
     })
   }
-  return { outcome, text: linkClaimReplyText(outcome, params.receivingAssistant?.name ?? null) }
+  const text = params.provider === 'feishu'
+    ? feishuLinkClaimReplyText(outcome)
+    : linkClaimReplyText(outcome, params.receivingAssistant?.name ?? null)
+  return { outcome, text }
+}
+
+function feishuLinkClaimReplyText(outcome: LinkClaimOutcome): string {
+  const base = 'Connected to your Use Brian account.'
+  switch (outcome) {
+    case 'merged':
+      return `${base} Your earlier conversations here moved with you.`
+    case 'nothing_to_merge':
+      return base
+    case 'merge_failed':
+      return `${base} Your earlier conversations here could not be moved over.`
+  }
 }
 
 export function linkClaimReplyText(outcome: LinkClaimOutcome, assistantName: string | null): string {

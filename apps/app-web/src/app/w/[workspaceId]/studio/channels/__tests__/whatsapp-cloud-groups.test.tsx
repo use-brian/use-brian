@@ -75,7 +75,11 @@ describe("[COMP:app-web/studio-channels] WhatsApp Cloud groups", () => {
     });
 
     expect(listWhatsAppCloudGroups).toHaveBeenCalledWith("workspace_1", "channel_1");
-    expect(host.textContent).toContain("Group creation is asynchronous");
+    expect(host.textContent).toContain("Everyone in the group can read replies.");
+    expect(host.textContent).not.toContain("Group creation is asynchronous");
+    const help = host.querySelector<HTMLButtonElement>('button[aria-label="About WhatsApp groups"]')!;
+    await act(async () => help.click());
+    expect(document.body.textContent).toContain("Group creation is asynchronous");
     expect(host.textContent).toContain("Creating");
     expect(host.textContent).toContain("Active");
     expect(host.textContent).toContain("Failed");
@@ -90,6 +94,9 @@ describe("[COMP:app-web/studio-channels] WhatsApp Cloud groups", () => {
       root.render(localized(<WhatsAppCloudGroupsSection workspaceId="workspace_1" channelId="channel_1" />));
     });
 
+    const create = host.querySelector<HTMLButtonElement>('button[aria-expanded="false"][aria-controls]')!;
+    await act(async () => create.click());
+    expect(create.getAttribute("aria-expanded")).toBe("true");
     const input = host.querySelector<HTMLInputElement>('input[aria-label="Group subject"]');
     expect(input).not.toBeNull();
     await type(input as HTMLInputElement, "  Product launch  ");
@@ -101,5 +108,7 @@ describe("[COMP:app-web/studio-channels] WhatsApp Cloud groups", () => {
     expect(host.textContent).toContain("Product launch");
     expect(host.textContent).toContain("Creating");
     expect(input?.value).toBe("");
+    expect(create.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(create);
   });
 });

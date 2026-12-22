@@ -8,7 +8,7 @@ vi.mock('../../db/channels-store.js', () => ({
   resolveRoutingForSurface: async () => ({ assistantId: 'assistant', modelAlias: 'pro' }),
 }))
 vi.mock('../../db/users.js', () => ({ findAssistantById: async () => ({ id: 'assistant', ownerUserId: 'owner', workspaceId: 'workspace' }) }))
-vi.mock('../../db/channel-user-store.js', () => ({ resolveChannelUser: mocks.resolveUser }))
+vi.mock('../../db/channel-user-store.js', () => ({ resolveChannelUser: mocks.resolveUser, feishuAssistantAllowed: async () => true }))
 vi.mock('../../billing-party.js', () => ({ billingPartyForAssistant: async () => 'owner' }))
 vi.mock('../../db/chat-lock.js', () => ({ withChatLock: (_key: string, fn: () => unknown) => fn() }))
 vi.mock('../../db/channel-event-dedup.js', () => ({ claimChannelEvent: async () => true }))

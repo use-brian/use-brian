@@ -63,6 +63,10 @@ function button(text: string, within: ParentNode = host) {
   expect(result, `button ${text}`).toBeDefined();
   return result!;
 }
+function approvalActions() {
+  const labels: string[] = [copy.edit, copy.add, copy.approve, copy.remove];
+  return [...host.querySelectorAll("button")].filter((node) => labels.includes(node.textContent?.trim() ?? ""));
+}
 async function click(text: string, within: ParentNode = host) {
   await act(async () => button(text, within).click());
 }
@@ -111,14 +115,30 @@ afterEach(async () => { await act(async () => root.unmount()); document.body.rep
 describe("[COMP:app-web/channel-delivery-audiences] Delivery audience", () => {
   it("shows member-readable policies and approval metadata without edit/add/remove", async () => {
     await render(channel(), false);
-    expect(host.textContent).toContain(copy.adminOnly);
+    expect(host.textContent).not.toContain(copy.adminOnly);
+    const helpTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="About Conversation access"]')!;
+    await act(async () => helpTrigger.click());
+    expect(document.body.textContent).toContain(copy.adminOnly);
     expect(host.textContent).toContain(first.channelId);
     expect(host.textContent).toContain(first.approvedByUserId);
     expect(host.querySelector("time")?.dateTime).toBe(first.approvedAt);
     expect(host.querySelector("details")?.open).toBe(false);
-    expect(host.querySelector("button")).toBeNull();
+    expect(approvalActions()).toHaveLength(0);
     expect(host.querySelector("form")).toBeNull();
     expect(updateChannelConfig).not.toHaveBeenCalled();
+  });
+  it("uses the name of the approved destination from the same integration and leaves its ID under details", async () => {
+    vi.mocked(listChannelDestinations).mockResolvedValue([
+      { channelType: "telegram", channelId: first.channelId, title: "Design discussions", channelIntegrationId: "integration_1", lastActiveAt: "" },
+      { channelType: "telegram", channelId: first.channelId, title: "Different workspace bot", channelIntegrationId: "integration_2", lastActiveAt: "" },
+    ]);
+    await render(channel([first]), false);
+    const card = host.querySelector("li")!;
+    expect(card.querySelector("p")?.textContent).toBe("Design discussions");
+    expect(card.textContent).not.toContain("Different workspace bot");
+    const details = card.querySelector("details")!;
+    expect(details.open).toBe(false);
+    expect(details.textContent).toContain(first.channelId);
   });
   it("adds a default group/public approval and preserves existing policy without server metadata", async () => {
     await render(); await add();
@@ -173,11 +193,15 @@ describe("[COMP:app-web/channel-delivery-audiences] Delivery audience", () => {
     const limits = host.querySelector("dl")!;
     expect(limits.children[0].textContent).toBe(copy.replyClearance + en.studioPage.channels.clearance.internal);
     expect(limits.children[1].textContent).toBe(copy.inputClearance + en.studioPage.channels.clearance.public);
-    expect(host.querySelector("button")).toBeNull();
+    expect(approvalActions()).toHaveLength(0);
     await render(channel([second])); await click(copy.edit);
     expect(host.textContent).not.toContain(copy.inputClearance);
     await click(copy.cancel);
-    await render({ ...channel([{ ...first, channelId: "C111" }]), channelType: "slack" }); await click(copy.edit);
+    await render({ ...channel([{ ...first, channelId: "C111" }]), channelType: "slack" });
+    expect(host.textContent).not.toContain(copy.groupWarning);
+    await click(copy.edit);
+    expect(host.querySelector("form")?.textContent).toContain(copy.groupWarning);
+    expect(host.textContent).not.toContain(copy.privateWarning);
     expect(host.textContent).not.toContain(copy.inputClearance);
   });
   it("removes only the targeted binding with removal-specific confirmation", async () => {
@@ -281,7 +305,7 @@ describe("[COMP:app-web/channel-delivery-audiences] Delivery audience", () => {
     expect(confirmDialog).toHaveBeenCalledOnce(); expect(updateChannelConfig).not.toHaveBeenCalled();
     if (change === "role revocation") {
       await render(channel(), false);
-      expect(host.querySelector("form")).toBeNull(); expect(host.querySelector("button")).toBeNull();
+      expect(host.querySelector("form")).toBeNull(); expect(approvalActions()).toHaveLength(0);
     } else await render(channel([second]));
     await act(async () => confirmation.resolve(true));
     expect(updateChannelConfig).not.toHaveBeenCalled(); expect(onUpdated).not.toHaveBeenCalled();
@@ -289,7 +313,7 @@ describe("[COMP:app-web/channel-delivery-audiences] Delivery audience", () => {
   });
   it("hides an open editor immediately when management permission is revoked", async () => {
     await render(); await add(); await render(channel(), false);
-    expect(host.querySelector("form")).toBeNull(); expect(host.querySelector("button")).toBeNull();
+    expect(host.querySelector("form")).toBeNull(); expect(approvalActions()).toHaveLength(0);
     expect(confirmDialog).not.toHaveBeenCalled(); expect(updateChannelConfig).not.toHaveBeenCalled();
   });
 });
@@ -434,7 +458,7 @@ describe("[COMP:app-web/channel-delivery-audiences] Conversation access UX", () 
     const value = channel([]); value.config!.seenChats = [seen("-100333")];
     await render(value, false);
     expect(host.textContent).toContain(copy.unapprovedHelp);
-    expect(host.querySelector("button")).toBeNull();
+    expect(approvalActions()).toHaveLength(0);
     expect(updateChannelConfig).not.toHaveBeenCalled();
   });
   it("shows names and keeps same-name groups distinguishable without duplicating approvals", async () => {

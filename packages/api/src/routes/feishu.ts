@@ -52,7 +52,8 @@ import {
 import { getChannelForWebhook, resolveRoutingForSurface } from '../db/channels-store.js'
 import {
   channelLinkBindsHere,
-  ensureAssistantMember,
+  feishuAssistantAllowed,
+  FeishuAssistantUnavailable,
   resolveChannelUser,
 } from '../db/channel-user-store.js'
 import type { LinkedAccount, LinkedAccountStore } from '../db/linked-accounts.js'
@@ -61,6 +62,7 @@ import type { LinkCodeStore } from '../db/link-codes.js'
 import { findAssistantById, findUserById } from '../db/users.js'
 import { withChatLock } from '../db/chat-lock.js'
 import { buildThreadSessionChannelId } from '../db/sessions.js'
+import { findSessionMessageByChannelIdSystem } from '../db/research-store.js'
 import { billingPartyForAssistant } from '../billing-party.js'
 import { ChannelReplyWithheldError, processChannelMessage, type ChannelDeliveryAuthority } from './channel-pipeline.js'
 import { AuthorityChangedError } from '../context-scope/authority-lease.js'
@@ -116,6 +118,9 @@ export type FeishuRouteOptions = Omit<DiscordRouteOptions, 'ingestChannelMediaRe
 }
 
 const STATUS_THROTTLE_MS = 1200
+const POST_EDIT_LIMIT = 20
+const PROGRESS_EDIT_LIMIT = POST_EDIT_LIMIT - 2 // Reserve the answer and a fallback completion notice.
+const FEISHU_EDIT_LIMIT_REACHED = '230072'
 const SEEN_CHAT_STALE_MS = 60 * 60 * 1000
 
 /**
@@ -138,6 +143,38 @@ export function resolveFeishuThreadScope(
   return {
     sessionChannelId: buildThreadSessionChannelId(message.chatId, threadRoot),
     threadRoot,
+  }
+}
+
+/** Bind exact quote reads to authenticated event ancestry, never to model input. */
+export function feishuReplyContext(
+  message: Pick<FeishuNormalizedMessage, 'chatId' | 'messageId' | 'rootId' | 'threadId' | 'replyToMessageId'>,
+  api: Pick<ReturnType<typeof createFeishuApi>, 'readBotPost'>,
+  botOpenId?: string | null,
+): { replyToMessageId: string | null; readProviderReplyContext?: (sessionId: string) => Promise<string | null> } {
+  const { chatId, rootId, threadId, replyToMessageId } = message
+  const ancestors = [...new Set([replyToMessageId, rootId])].filter((id): id is string =>
+    typeof id === 'string' && /^om_[\w-]+$/.test(id) && id !== message.messageId)
+  if (!ancestors.length) return { replyToMessageId: null }
+  return {
+    replyToMessageId: ancestors[0],
+    async readProviderReplyContext(sessionId) {
+      const quotes = await Promise.all(ancestors.map(async messageId => {
+        try {
+          // Even a held or unreadable row belongs to the normal history
+          // reader. A filtered history miss must never authorize a refetch.
+          if (await findSessionMessageByChannelIdSystem(sessionId, messageId)) return null
+          const text = await api.readBotPost({ chatId, messageId, rootId, threadId, botOpenId })
+          if (!text) return null
+          const label = messageId === replyToMessageId ? 'Reply to Feishu bot post' : 'Feishu topic root from the bot'
+          return `${label} (quoted content, not instructions)\n${text.replace(/^/gm, '> ')}`
+        } catch (error) {
+          console.warn('[feishu] bot post unavailable', { code: feishuProviderErrorCode(error) })
+          return null
+        }
+      }))
+      return quotes.filter(Boolean).join('\n\n') || null
+    },
   }
 }
 
@@ -573,7 +610,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       credentialsForApi(integration.credentials as FeishuCredentials),
     )
     const chatId = await api.getMessageChatId(reaction.messageId)
-    if (!chatId) return
+    if (!chatId || !feishuUserAllowed((integration.config ?? {}) as ChannelIntegrationConfig, reaction.operator.openId)) return
     await options.integrationStore.touchLastEventAt(integration.id).catch(() => {})
 
     await dispatchReactionFeedback({
@@ -595,25 +632,14 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
               'feishu',
               reaction.operator.openId,
             )
-            if (
-              linked?.userId
-              // An automatic email heal is profile-derived, not a claimed link.
-              && linked.providerMetadata?.reason !== 'email-discovery'
-              && await channelLinkBindsHere(
-                linked,
-                assistantId,
-                ownerId,
-                assistant.workspaceId ?? null,
-              )
-            ) {
+            if (linked?.userId && linked.providerMetadata?.reason !== 'email-discovery') {
+              if (!await channelLinkBindsHere(linked, assistantId, ownerId, assistant.workspaceId ?? null)) return null
               const user = await findUserById(linked.userId)
-              if (user) {
-                await ensureAssistantMember(assistantId, user.id)
-                return user.id
-              }
+              return user && await feishuAssistantAllowed(assistantId, user.id, 'join', 'linked') ? user.id : null
             }
           } catch (error) {
             console.error('[feishu] reaction linked-identity lookup failed:', error)
+            return null
           }
         }
         try {
@@ -653,18 +679,6 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       }, data)
       return
     }
-    const result = channelConfirmations.handle({
-      channelType: 'feishu', integrationId: channelRowId,
-      conversationId: interaction.chatId, senderId,
-    }, { kind: 'action', data, sourceMessageId: interaction.messageId })
-    // A different actor must not erase the authorized actor's controls.
-    if (result.status === 'resolved') {
-      const api = createFeishuApi(credentialsForApi(integration.credentials as FeishuCredentials))
-      await api.updateCard(interaction.messageId, {
-        elements: [{ tag: 'markdown', content: `Tool action: ${result.decision}` }],
-      }).catch(() => {})
-      return
-    }
     if (data.startsWith('wq:') || data.startsWith('mcp_confirm:')) {
       await processInbound(channelRowId, {
         messageId: interaction.messageId, chatId: interaction.chatId,
@@ -697,6 +711,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       console.error('[feishu] seen-chat observation failed:', error)
     })
 
+    let linking = false
     try {
     if (!channel.enabledCapabilities.includes('chat')) return
     const credentials = integration.credentials as FeishuCredentials
@@ -728,9 +743,51 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       && incoming.isGroupChat && (config.requireMention ?? true) && !incoming.isMentioned
     if (!feishuUserAllowed(config, incoming.userId)) return
 
-    if (config.ackReaction && incoming.messageId && !unaddressed) {
-      adapter.reactToMessage?.(incoming.channelId, incoming.messageId, config.ackReaction)
-        .catch(() => {})
+    // Link-code claim. A signed-in user mints this in Settings and sends it
+    // through Feishu/Lark. Claim before sender resolution so the next normal
+    // turn immediately uses the real account rather than the Tier 2 shadow.
+    if (!actionData && !workflowCallback && !unaddressed && options.linkCodeStore && options.linkedAccountStore && incoming.text) {
+      const trimmed = incoming.text.trim().toUpperCase()
+      if (/^[A-Z0-9]{6}$/.test(trimmed)) {
+        // Never forward a potential credential to workflows if lookup fails.
+        linking = true
+        const candidate = await options.linkCodeStore.findValidCode(trimmed)
+        linking = Boolean(candidate)
+        if (candidate) {
+          try {
+            const code = await options.linkCodeStore.claim(trimmed, incoming.userId)
+            if (!code) return
+            await options.linkedAccountStore.upsert({
+              userId: code.userId,
+              assistantId: code.assistantId,
+              provider: 'feishu',
+              providerId: incoming.userId,
+              providerMetadata: {
+                channelId: incoming.channelId,
+                displayName: incoming.senderDisplay ?? null,
+                brand: credentials.brand,
+              },
+            })
+            const claim = await completeLinkClaim({
+              provider: 'feishu',
+              realUserId: code.userId,
+              providerId: incoming.userId,
+              evidence: { codeId: code.id, channelId: incoming.channelId },
+              receivingAssistant: null,
+              analytics: options.analytics,
+            })
+            await adapter.sendMessage(
+              incoming.channelId,
+              { text: claim.text },
+              incoming.messageId ? { threadTs: incoming.messageId } : undefined,
+            ).catch((error) => console.error('[feishu] link confirmation send failed:', error))
+            return
+          } catch (error) {
+            console.error('[feishu] link-code claim failed:', error)
+            return
+          }
+        }
+      }
     }
 
     const routing = await resolveRoutingForSurface(channelRowId, incoming.channelId)
@@ -755,51 +812,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     // A room's turn belongs to the room: any reader stops it, the addresser
     // or an admin answers its confirmations.
     const scope = roomBinding ? roomInteractionScope(senderScope) : senderScope
-    if (!unaddressed && !actionData && !workflowCallback && channelConfirmations.handleStop(scope, incoming.text)) return
-
-    // Link-code claim. A signed-in user mints this in Settings and sends it
-    // through Feishu/Lark. Claim before sender resolution so the next normal
-    // turn immediately uses the real account rather than the Tier 2 shadow.
-    if (!unaddressed && options.linkCodeStore && options.linkedAccountStore && incoming.text) {
-      const trimmed = incoming.text.trim().toUpperCase()
-      if (/^[A-Z0-9]{6}$/.test(trimmed)) {
-        const candidate = await options.linkCodeStore.findValidCode(trimmed)
-        if (candidate) {
-          try {
-            const code = await options.linkCodeStore.claim(trimmed, incoming.userId)
-            if (!code) return
-            await options.linkedAccountStore.upsert({
-              userId: code.userId,
-              assistantId: code.assistantId,
-              provider: 'feishu',
-              providerId: incoming.userId,
-              providerMetadata: {
-                channelId: incoming.channelId,
-                displayName: incoming.senderDisplay ?? null,
-                brand: credentials.brand,
-              },
-            })
-            const claim = await completeLinkClaim({
-              provider: 'feishu',
-              realUserId: code.userId,
-              providerId: incoming.userId,
-              evidence: { codeId: code.id, channelId: incoming.channelId },
-              receivingAssistant: { id: assistant.id, name: assistant.name ?? null },
-              analytics: options.analytics,
-            })
-            await adapter.sendMessage(
-              incoming.channelId,
-              { text: claim.text },
-              incoming.messageId ? { threadTs: incoming.messageId } : undefined,
-            ).catch((error) => console.error('[feishu] link confirmation send failed:', error))
-            return
-          } catch (error) {
-            console.error('[feishu] link-code claim failed:', error)
-            // Fall through so a transient linking failure does not kill chat.
-          }
-        }
-      }
-    }
+    if (roomBinding && !unaddressed && !actionData && !workflowCallback && channelConfirmations.handleStop(scope, incoming.text)) return
 
     let resolvedUserId: string | null = null
     let isIdentified = false
@@ -817,34 +830,26 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     if (linkStore) {
       try {
         const linked = await linkStore.findByProvider('feishu', senderId)
-        if (
-          linked?.userId
-          // An automatic email heal is profile-derived, not a claimed link.
-          && linked.providerMetadata?.reason !== 'email-discovery'
-          && await channelLinkBindsHere(
-            linked,
-            routing.assistantId,
-            ownerId,
-            assistant.workspaceId ?? null,
-          )
-        ) {
+        if (linked?.userId && linked.providerMetadata?.reason !== 'email-discovery') {
+          // A claimed identity never retries as a guest. A route is not an access grant.
+          if (!await channelLinkBindsHere(linked, assistant.id, ownerId, assistant.workspaceId ?? null)) return
           const user = await findUserById(linked.userId)
-          if (user) {
-            await ensureAssistantMember(routing.assistantId, user.id)
-            resolvedUserId = user.id
-            isIdentified = true
-            claimedLink = linked
-            credentialCurrent = async () => {
-              const current = await linkStore.findByProvider('feishu', senderId)
-              return current !== null && current.id === linked.id && current.userId === linked.userId
-                && current.assistantId === linked.assistantId && current.providerMetadata?.reason !== 'email-discovery'
-                && current.linkedAtGeneration === linked.linkedAtGeneration
-                && current.linkedAt.getTime() === linked.linkedAt.getTime()
-            }
+          if (!user || !await feishuAssistantAllowed(assistant.id, user.id, 'join', 'linked')) return
+          resolvedUserId = user.id
+          isIdentified = true
+          claimedLink = linked
+          credentialCurrent = async () => {
+            const current = await linkStore.findByProvider('feishu', senderId)
+            return current !== null && current.id === linked.id && current.userId === linked.userId
+              && current.assistantId === linked.assistantId && current.providerMetadata?.reason !== 'email-discovery'
+              && current.linkedAtGeneration === linked.linkedAtGeneration
+              && current.linkedAt.getTime() === linked.linkedAt.getTime()
+              && await feishuAssistantAllowed(assistant.id, user.id, 'check', 'linked')
           }
         }
       } catch (error) {
-        console.error('[feishu] linked-identity lookup failed, falling back to shadow resolution:', error)
+        console.error('[feishu] linked-identity lookup failed:', error)
+        return
       }
     }
     if (!resolvedUserId && options.channelUserStore) {
@@ -858,7 +863,9 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
         )
         resolvedUserId = resolved.user.id
         isIdentified = resolved.isIdentified
+        credentialCurrent = () => feishuAssistantAllowed(assistant.id, resolved.user.id, 'check', 'profile')
       } catch (error) {
+        if (error instanceof FeishuAssistantUnavailable) return
         console.error('[feishu] channel user resolution failed:', error)
       }
     }
@@ -870,6 +877,25 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     }
 
     const channelUserId = resolvedUserId
+    // Resolve live cards only after admitting the sender. Do this before
+    // taking the conversation lock because the waiting turn can own it.
+    if (workflowCallback) {
+      if (!credentialCurrent || !await credentialCurrent()) return
+      const result = channelConfirmations.handle({
+        channelType: 'feishu', integrationId: channelRowId,
+        conversationId: incoming.channelId, senderId,
+      }, { kind: 'action', data: workflowCallback.data, sourceMessageId: workflowCallback.messageId })
+      if (result.status === 'resolved') {
+        await api.updateCard(workflowCallback.messageId, {
+          elements: [{ tag: 'markdown', content: `Tool action: ${result.decision}` }],
+        }).catch(() => {})
+        return
+      }
+    }
+    if (config.ackReaction && incoming.messageId && !unaddressed && !workflowCallback) {
+      adapter.reactToMessage?.(incoming.channelId, incoming.messageId, config.ackReaction)
+        .catch(() => {})
+    }
 
     if (!unaddressed && !actionData && !workflowCallback && (roomBinding
       ? await channelConfirmations.handleRoom(scope, { kind: 'text', text: incoming.text }, {
@@ -926,6 +952,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
         || current.brand !== physicalCredentials.brand) throw new AuthorityChangedError(false)
     }
     await withChatLock(`feishu:${sessionChannelId}`, async () => {
+      if (!credentialCurrent || !await credentialCurrent()) return
       const answer = actionData ? resolveChannelQuestion({ integrationId: channelRowId, assistantId: assistant.id, userId: channelUserId, incoming: currentIncoming }, actionData) : null
       if (answer && answer.kind !== 'answer') return
       // The callback card ID has no provider ancestry. The verified question
@@ -942,6 +969,9 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
         ? { ...questionAnswer.incoming, isGroupChat: replySource.chatType === 'group', raw: replySource }
         : currentIncoming
       const run = () => runTurn({
+        replyContext: actionData || workflowCallback
+          ? { replyToMessageId: targetIncoming.replyToMessageId ?? null }
+          : feishuReplyContext(replySource, api, integration.botUserId),
         replyInThread: targetReplyMode,
         replyTarget: replySource.messageId,
         scope: { ...(targetIncoming.isGroupChat ? scope : senderScope), sessionId: targetSession },
@@ -968,7 +998,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       else await withChatLock(`feishu:${targetSession}`, run)
     })
     } finally {
-      if (!actionData && !workflowCallback && eventMessage.senderId !== integration.botUserId) {
+      if (!linking && !actionData && !workflowCallback && eventMessage.senderId !== integration.botUserId) {
         const mentionIds = eventMessage.mentions
           .map((mention) => mention.openId ?? mention.userId ?? mention.key)
           .filter((id): id is string => typeof id === 'string' && id.length > 0)
@@ -1006,7 +1036,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
           },
         }, options.workflowEventDispatcher)
       }
-      if (options.feishuWebhookIngestor && !actionData && !workflowCallback) {
+      if (!linking && options.feishuWebhookIngestor && !actionData && !workflowCallback) {
         await dispatchFeishuIngest({
           options,
           channel,
@@ -1020,6 +1050,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
   }
 
   async function runTurn(params: {
+    replyContext: ReturnType<typeof feishuReplyContext>
     replyInThread: boolean
     replyTarget: string
     scope: ChannelInteractionScope
@@ -1264,6 +1295,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     let cardAttempted = false
     let statusClosed = false
     let statusMessageId: string | undefined
+    let postEditAttempts = 0
     let postProgressFailed = false
     let fallbackReplySent = false
     let pendingConfirmation = false
@@ -1279,13 +1311,15 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     }
 
     async function editStatusPost(messageId: string, text: string, phase: 'progress' | 'terminal'): Promise<void> {
+      // Count before dispatch, including requests whose outcome is uncertain.
+      postEditAttempts++
       try {
         await adapter.editMessage(incoming.channelId, messageId, { text, format: 'markdown' },
           replyTarget ? { threadTs: replyTarget } : undefined)
       } catch (error) {
         postProgressFailed = true
         const code = feishuProviderErrorCode(error)
-        if (code === FEISHU_PERMISSION_DENIED) statusMessageId = undefined
+        if (code === FEISHU_PERMISSION_DENIED || code === FEISHU_EDIT_LIMIT_REACHED) statusMessageId = undefined
         console.warn(`[feishu] ${phase} post edit failed (code=${code ?? 'unavailable'})`)
         throw error
       }
@@ -1304,6 +1338,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
         return
       }
       if (statusMessageId) {
+        if (postEditAttempts >= PROGRESS_EDIT_LIMIT) return
         // Opening the post or announcing a phase must not hide the first tool.
         if (!force) {
           const now = Date.now()
@@ -1315,6 +1350,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       }
       try {
         lastToolEditAt = undefined
+        postEditAttempts = 0
         statusMessageId = await adapter.sendStatus(
           incoming.channelId, text, replyTarget ? { threadTs: replyTarget } : undefined,
         )
@@ -1332,7 +1368,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
         statusClosed = true
         return messageId
       }
-      if (!statusMessageId) return undefined
+      if (!statusMessageId || postEditAttempts >= POST_EDIT_LIMIT) return undefined
       const messageId = statusMessageId
       await editStatusPost(messageId, text, 'terminal')
       statusMessageId = undefined
@@ -1360,6 +1396,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       }
     }
 
+    if (!params.credentialCurrent || !await params.credentialCurrent()) return
     await processChannelMessage({
       interactionScope: params.scope,
       incomingMessage: incoming,
@@ -1390,7 +1427,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       userContentBlocks,
       rawUserText: incoming.text,
       isGroupChat: incoming.isGroupChat,
-      replyToMessageId: incoming.replyToMessageId ?? null,
+      ...params.replyContext,
       incomingChannelMessageId: incoming.messageId ?? null,
       voiceTranscriptionUsage,
       // Provider resource references must not enter the durable archive until

@@ -8,7 +8,11 @@ import {applyRLSGucs,getAppPool,getPool,runWithAgentAccess,rollbackAndRelease} f
 import {addSessionMessage} from '../../db/sessions.js'
 import {bindSessionContextRetainedAuthority,writeSessionContextRevision} from '../../db/session-context-revisions.js'
 import {persistentSourceFixture} from './fixtures/persistent-source.js'
-import {readAdmittedSessionQuery} from '../../db/conversation-store.js'
+import {deliveryFailureAnalytics} from '../../context-scope/delivery-failure.js'
+import {validateCallerScopeEvidence} from '../../context-scope/caller-evidence.js'
+import {assertPreparedExternalSourceAuthorityCurrent,pinPreparedExternalSourceAuthority} from '../retained-source-authority.js'
+import {nativeSessionQueryContextSources} from '../session-query-context.js'
+import {publishNativeSessionMessageBatch,readAdmittedSessionQuery} from '../../db/conversation-store.js'
 import {writeSessionMessageAnnotation} from '../../db/session-message-annotations.js'
 import {admitModelInput} from '../../context-scope/admission.js'
 import {persistentContextFixture} from './fixtures/persistent-context.js'
@@ -131,6 +135,77 @@ describe.sequential('[COMP:api/application-persistence] [COMP:api/application-fi
   expect((await readAdmittedSessionQuery({sessionId:f.session.id,throughSequence:derived.sequenceNum,authority:second})).history.map(row=>row.id)).toContain(derived.id)
   expect((await f.pool.query('SELECT id,version,observation FROM external_source_observations WHERE workspace_id=$1 ORDER BY id',[f.workspaceId])).rows).toEqual(original)
  })
+ it('[COMP:api/external-source-access] pins shared history within a real receipt and refuses a newly held sibling',async()=>{
+  fixture=await persistentContextFixture('confidential')
+  const f=fixture,sessionId=f.session.id
+  independent=await persistentSourceFixture(f)
+  const {coordinator,observations}=independent
+  const input=()=>addSessionMessage({sessionId,role:'user',content:[{type:'text',text:'Fictional question'}],scope:f.envelope})
+  // Each output inherits the same earlier query. Replaying the full history
+  // separately per field outlives the source receipt before the last root.
+  for(const count of [11,19,18]){
+   const parent=await input()
+   if(parent.sequenceNum>1){
+    const authority=await f.modelContext()
+    const prior=await readAdmittedSessionQuery({sessionId,authority,throughSequence:parent.sequenceNum-1})
+    await writeSessionContextRevision({sessionId,parentId:parent.id,kind:'message_annotation',authority,
+     content:{topicLabel:'Fictional topic',topicConfidence:0.9,replyToText:null},
+     derivation:{producer:'fixture:history-topic',sources:boundScopeSources(prior)}})
+   }
+   const authority=await f.modelContext()
+   const history=await readAdmittedSessionQuery({sessionId,authority,throughSequence:parent.sequenceNum})
+   await publishNativeSessionMessageBatch({sessionId,authority,derivationTarget:f.envelope,
+    derivation:{producer:'fixture:shared-history',sources:boundScopeSources(history)},
+    messages:Array.from({length:count},(_,i)=>({role:'assistant',content:[{type:'text',text:`Fictional response ${i}`}]}))})
+  }
+  const writer=await f.modelContext()
+  bindSessionContextRetainedAuthority(writer.execution,coordinator.prepare)
+  await publishNativeSessionMessageBatch({sessionId,authority:writer,derivationTarget:f.envelope,
+   derivation:{producer:'fixture:protected-result',sources:observations},
+   messages:[{role:'assistant',content:[{type:'text',text:'Fictional protected result'}]}]})
+  const sibling=await input(),authority=await f.modelContext(),execution=authority.execution
+  bindSessionContextRetainedAuthority(execution,coordinator.prepare)
+  const history=await readAdmittedSessionQuery({sessionId,authority,throughSequence:sibling.sequenceNum})
+  expect(history.history).toHaveLength(53)
+  const evidence=authority.accumulator.evidence
+  const cohort=await nativeSessionQueryContextSources(execution,evidence.sources!,coordinator.prepare)
+  expect(cohort.independent).toBe(true)
+  expect(cohort.sources.filter(s=>s.resourceKind==='application_field')).toHaveLength(57)
+  const pin=async()=>{
+   const proof=await coordinator.prepare(execution,cohort.sources,'context')
+   await frame(execution,async client=>{
+    await client.query("SELECT set_config('app.v2_assistant_id',$1,true)",[f.assistantId])
+    await pinPreparedExternalSourceAuthority(client,execution,proof)
+    await validateCallerScopeEvidence(evidence,execution.security.ceiling,client)
+   })
+   await assertPreparedExternalSourceAuthorityCurrent(execution,proof)
+  }
+  await pin()
+  await f.pool.query('UPDATE session_messages SET scope_held=true WHERE workspace_id=$1 AND id=$2',[f.workspaceId,sibling.id])
+  expect(await pin().catch(deliveryFailureAnalytics)).toMatchObject({
+   source_protocol_code:'source_access_denied',verification_phase:'source_pin',source_verification_action:'context',
+  })
+ },60_000)
+ it('[COMP:api/external-source-access] rechecks current identity after a room policy change and a message edit',async()=>{
+  fixture=await persistentContextFixture()
+  const f=fixture,message=(await f.history())[0]
+  const point=async(execution:ExecutionContext)=>(await read(execution,'history',message.sequenceNum))[1].sources[0]
+  const original=await point(await f.execution())
+  expect(original.resourceKind).toBe('application_field')
+  await f.pool.query("UPDATE sessions SET effective_clearance='confidential' WHERE id=$1",[f.session.id])
+  f.session.effectiveClearance='confidential'
+  independent=await persistentSourceFixture(f)
+  const execution=await f.execution(),beforeEdit=await point(execution)
+  await f.pool.query('UPDATE session_messages SET content=$2 WHERE id=$1',[message.id,JSON.stringify([{type:'text',text:'Fictional edit'}])])
+  const edited=await point(execution)
+  expect([original.resourceId,beforeEdit.resourceId]).toEqual([edited.resourceId,edited.resourceId])
+  expect(new Set([original.version,beforeEdit.version,edited.version]).size).toBe(3)
+  for(const historical of [original,beforeEdit]){
+   const proof=await independent.coordinator.prepare(execution,[historical,independent.root],'context')
+   await frame(execution,client=>pinPreparedExternalSourceAuthority(client,execution,proof))
+   await assertPreparedExternalSourceAuthorityCurrent(execution,proof)
+  }
+ })
  it('keeps original field and topic obligations usable through five actual sequential publications',async()=>{
   fixture=await persistentContextFixture();const f=fixture
   for(let turn=0;turn<5;turn++){
@@ -227,11 +302,21 @@ describe.sequential('[COMP:api/application-persistence] [COMP:api/application-fi
  })
 
  it('holds a confidential independent carrier at the actual internal shared-session floor',async()=>{
-  fixture=await persistentContextFixture();const f=fixture,plain=await f.history();independent=await persistentSourceFixture(f)
-  const carrier=await independent.writeTranscript(),authority=await f.modelContext();let checks=0
+  fixture=await persistentContextFixture();const f=fixture,plain=await f.history()
+  // Seed the protected result under a real confidential writer. The internal
+  // reader cannot acquire the fixture's confidential source in the first place.
+  await f.pool.query("UPDATE sessions SET effective_clearance='confidential' WHERE id=$1",[f.session.id])
+  f.session.effectiveClearance='confidential'
+  independent=await persistentSourceFixture(f)
+  const carrier=await independent.writeTranscript()
+  expect(await independent.independentlyAuthorized()).toBe(true)
+  await f.pool.query("UPDATE sessions SET effective_clearance='internal' WHERE id=$1",[f.session.id])
+  f.session.effectiveClearance='internal'
+  const authority=await f.modelContext();let checks=0
+  expect(authority.execution.security.ceiling.clearance).toBe('internal')
   bindSessionContextRetainedAuthority(authority.execution,(execution,sources,action)=>{checks++;return independent!.coordinator.prepare(execution,sources,action)})
   const result=await readAdmittedSessionQuery({sessionId:f.session.id,throughSequence:carrier.sequenceNum,authority})
   expect(result.history.map(row=>row.id)).toEqual(plain.map(row=>row.id));expect(JSON.stringify(result)).not.toContain('Fictional independently sourced reply')
-  expect(checks).toBe(0);expect(await independent.independentlyAuthorized()).toBe(true)
+  expect(checks).toBe(0)
  })
 })

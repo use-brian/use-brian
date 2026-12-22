@@ -117,22 +117,38 @@ describe("[COMP:app-web/studio-channels] AgentMail Channel UX", () => {
       );
     });
 
-    expect(host.textContent).toContain("Handled by default");
-    expect(host.textContent).toContain("Who can receive replies?");
-    expect(host.textContent).toContain("Approved senders only");
-    expect(host.textContent).toContain("Sender routing");
-    expect(host.textContent).toContain("client@example.com");
-    expect(host.textContent).toContain("Accounts");
-    expect(host.textContent).toContain("External senders stay isolated");
-    expect(host.textContent).toContain("cannot access workspace memory");
-    expect(host.textContent).toContain("Feed this inbox into the brain");
-    expect(host.textContent).toContain("Outbound mailbox actions");
-    expect(host.textContent).toContain("Send email");
-    expect(host.textContent).toContain("Create or schedule drafts");
+    async function openTab(name: string) {
+      const tab = [...host.querySelectorAll<HTMLButtonElement>('[role="tab"]')]
+        .find((item) => item.textContent === name)!;
+      await act(async () => tab.click());
+      expect(tab.getAttribute("aria-selected")).toBe("true");
+      return document.getElementById(tab.getAttribute("aria-controls")!)!;
+    }
+    const inboxPanel = await openTab("Inbox");
+    expect(inboxPanel.textContent).toContain("Handled by default");
+    expect(inboxPanel.textContent).toContain("Feed this inbox into the brain");
+    const senders = await openTab("Sender rules");
+    expect(senders.textContent).toContain(en.studioPage.channels.email.senderRoutingLabel);
+    expect(senders.textContent).toContain("client@example.com");
+    expect(senders.textContent).toContain("Accounts");
+    const access = await openTab("Access");
+    expect(access.textContent).toContain("Who can receive replies?");
+    expect(access.textContent).toContain("Approved senders only");
+    expect(access.textContent).not.toContain("External senders stay isolated");
+    expect(access.textContent).not.toContain("cannot access workspace memory");
+    const help = access.querySelector<HTMLButtonElement>('button[aria-label="About Who can receive replies?"]')!;
+    await act(async () => help.click());
+    const explanation = document.getElementById(help.getAttribute("aria-controls")!);
+    expect(explanation?.textContent).toContain("External senders stay isolated");
+    expect(explanation?.textContent).toContain("cannot access workspace memory");
+    await act(async () => help.click());
+    expect(access.textContent).toContain("Outbound mailbox actions");
+    expect(access.textContent).toContain("Send email");
+    expect(access.textContent).toContain("Create or schedule drafts");
     expect(host.textContent).not.toContain("Assistant routing");
     expect(host.textContent).not.toContain("Specific channel or chat");
 
-    const row = host.querySelector('[data-tool-row="agentmailSendMessage"]')!;
+    const row = access.querySelector('[data-tool-row="agentmailSendMessage"]')!;
     const buttons = [...row.querySelectorAll("button")];
     expect(buttons.map(button => button.textContent)).toEqual(["Allow", "Ask", "Block"]);
     expect(buttons.find(button => button.getAttribute("aria-pressed") === "true")?.textContent).toBe("Block");

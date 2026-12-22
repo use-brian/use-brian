@@ -265,13 +265,14 @@ export async function admitLinkedFeishuSession<T extends Input>(client: PoolClie
   const link = (await client.query<{ channelId: string }>(`SELECT c.id AS "channelId"
     FROM linked_identities l CROSS JOIN channel_integrations ci JOIN channels c ON c.id=ci.channel_id
     WHERE l.id=$1 AND l.provider='feishu' AND l.provider_id=$2 AND l.user_id=$3
+      AND public.assistant_visible_to_member(l.user_id,$8::uuid)
       AND l.metadata->>'reason' IS DISTINCT FROM 'email-discovery'
       AND extract(epoch FROM l.linked_at)::text=$6
       AND (SELECT cr.assistant_id FROM channel_routes cr WHERE cr.provider=l.provider AND cr.provider_id=l.provider_id FOR SHARE)
         IS NOT DISTINCT FROM $7::uuid
       AND ci.id=$4 AND ci.channel_type='feishu' AND ci.status='active'
       AND c.workspace_id=$5 AND c.channel_type='feishu' AND c.status='active' FOR UPDATE OF c FOR SHARE OF l,ci`,
-  [principal.accountLinkId, principal.providerUserId, userId, principal.integrationId, workspaceId, principal.linkedAtGeneration, principal.linkedAssistantId])).rows[0]
+  [principal.accountLinkId, principal.providerUserId, userId, principal.integrationId, workspaceId, principal.linkedAtGeneration, principal.linkedAssistantId, assistantId])).rows[0]
   if (!link) throw new ContextNotAvailableError('workspace', 'not_a_member')
   const routing = await resolveRoutingForSurface(link.channelId, providerChannelIdFromSession('feishu', params.channelId), client)
   if (routing?.assistantId !== assistantId) throw new ContextNotAvailableError('workspace', 'not_found')
@@ -286,7 +287,7 @@ export async function admitLinkedFeishuSession<T extends Input>(client: PoolClie
   }
   const member = (await client.query<{ homeDepartmentId: string | null }>(
     'SELECT home_department_id AS "homeDepartmentId" FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 FOR SHARE', [workspaceId, userId])).rows[0]
-  if (!member) return { ...params, contextGroupId: null, contextProjectId: null, contextCompartments: [] }
+  if (!member) throw new ContextNotAvailableError('workspace', 'not_a_member')
   if (!workspace.departmentReadV2 || !member.homeDepartmentId) return params
   const binding = { contextGroupId: member.homeDepartmentId, contextProjectId: assistant.defaultProjectId ?? null }
   const execute: typeof query = (sql, values) => client.query(sql, values)

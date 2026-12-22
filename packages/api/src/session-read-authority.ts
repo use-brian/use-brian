@@ -8,7 +8,7 @@ import { query, queryWithRLS } from './db/client.js'
 import { getWorkspaceMembershipWithReadScopeSystem } from './db/workspace-store.js'
 import { decideSessionRead } from './session-read-access.js'
 import { findOfficeArtifactForSessionSystem } from './db/office-artifact-sessions.js'
-import { policyFor } from './session-kind.js'
+import { classifySession, policyFor, sessionKindSql } from './session-kind.js'
 import { conversationReadersActive, readConversationMemberTiers } from './db/conversation-visibility.js'
 
 /** A session whose read-access we gate (the subset of fields the gate reads). */
@@ -101,6 +101,17 @@ export async function gateSessionRead(
   jwtUserId: string,
   session: GatedSession,
 ): Promise<{ status: number; error: string } | null> {
+  // The envelope authenticates the conversation. A routed Feishu DM also
+  // needs its live assistant audience, including after a stream reconnect.
+  if (session.channelType && session.userId === jwtUserId) {
+    const kind = classifySession({ ...session, channelType: session.channelType })
+    if (kind.transport === 'feishu' && kind.audience === 'personal') {
+      const visible = session.id && (await query(
+        `SELECT 1 FROM sessions s WHERE s.id=$1 AND ${sessionKindSql.memberHistoryVisible('s', '$2')}`,
+        [session.id, jwtUserId])).rows.length
+      if (!visible) return { status: 404, error: 'Session not found' }
+    }
+  }
   if (conversationReadersActive()) {
     const allowed = session.id && (await readConversationMemberTiers(jwtUserId, [session.id])).get(session.id) === 'full'
     return allowed ? null : { status: 403, error: 'conversation_access_denied' }

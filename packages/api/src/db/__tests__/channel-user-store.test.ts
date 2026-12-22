@@ -12,6 +12,7 @@ vi.mock('../teamspace-store.js', () => ({ joinDefaultTeamspacesSystem: vi.fn(asy
 
 import {
   channelLinkBindsHere,
+  FeishuAssistantUnavailable,
   createDbChannelUserStore,
   ensureAssistantMember,
   ensureTrustedChannelWorkspaceMembership,
@@ -62,10 +63,21 @@ describe('[COMP:api/channel-user-store] channelLinkBindsHere', () => {
 })
 
 describe('[COMP:api/channel-user-store] provider email resolution', () => {
+  it('refuses an inaccessible email match before merging identity or caching the target', async () => {
+    vi.mocked(findUserByEmail).mockResolvedValueOnce({ id: 'member' } as never)
+    vi.mocked(query).mockResolvedValueOnce({ rows: [{ allowed: false }] } as never)
+    const cache = vi.fn()
+    await expect(resolveChannelUser({ cache } as never, 'feishu', 'sender', 'restricted',
+      async () => ({ email: 'member@company.example', displayName: null }))).rejects.toBeInstanceOf(FeishuAssistantUnavailable)
+    expect(mergeShadowUser).not.toHaveBeenCalled()
+    expect(cache).not.toHaveBeenCalled()
+    expect(query).toHaveBeenCalledOnce()
+  })
+
   it('matches a normalized Feishu email to an existing platform user', async () => {
     const member = { id: 'workspace-member-1', email: 'member@company.example' }
     vi.mocked(findUserByEmail).mockResolvedValueOnce(member as never)
-    vi.mocked(query).mockResolvedValue({ rows: [], rowCount: 0 } as never)
+    vi.mocked(query).mockResolvedValue({ rows: [{ allowed: true }], rowCount: 1 } as never)
     const identityStore = {
       resolve: vi.fn(async () => null),
       cache: vi.fn(async () => {}),
@@ -120,7 +132,7 @@ describe('[COMP:api/channel-user-store] provider email resolution', () => {
       sweepExpired: vi.fn(async () => 0),
       pruneAnonymousShadowUsers: vi.fn(async () => 0),
     }
-    vi.mocked(query).mockResolvedValue({ rows: [], rowCount: 0 } as never)
+    vi.mocked(query).mockResolvedValue({ rows: [{ allowed: true }], rowCount: 1 } as never)
     vi.mocked(findUserByEmail).mockResolvedValueOnce(member as never)
     const fetchProfile = vi.fn(async () => ({ email: member.email, displayName: 'Member' }))
 
@@ -172,7 +184,8 @@ describe('[COMP:api/channel-user-store] provider email resolution', () => {
       resolve: vi.fn(async () => ({ userId: 'registered-account', email: 'old@company.example' })),
       cache: vi.fn(async () => {}),
     } as unknown as ReturnType<typeof createDbChannelUserStore>
-    vi.mocked(query).mockResolvedValue({ rows: [shadow], rowCount: 1 } as never)
+    vi.mocked(query).mockResolvedValueOnce({ rows: [shadow], rowCount: 1 } as never)
+      .mockResolvedValueOnce({ rows: [{ allowed: true }], rowCount: 1 } as never)
 
     const resolved = await resolveChannelUser(identityStore, 'feishu', 'ou_sender', 'assistant-1',
       async () => ({ email: null, displayName: 'Sender' }))
@@ -187,7 +200,7 @@ describe('[COMP:api/channel-user-store] provider email resolution', () => {
 
   it('waits for canonical identity healing before recording and returning the fresh Feishu resolution', async () => {
     const member = { id: 'member-1', email: 'member@company.example' }
-    vi.mocked(query).mockResolvedValue({ rows: [], rowCount: 0 } as never)
+    vi.mocked(query).mockResolvedValue({ rows: [{ allowed: true }], rowCount: 1 } as never)
     vi.mocked(findUserByEmail).mockResolvedValueOnce(member as never)
     let finishMerge!: () => void
     vi.mocked(mergeShadowUser).mockImplementationOnce(() => new Promise<void>(resolve => { finishMerge = resolve }) as never)

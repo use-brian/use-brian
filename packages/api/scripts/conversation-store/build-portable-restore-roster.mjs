@@ -29,7 +29,8 @@ import {privateMemoryRecordClassification} from './installation-authentication-8
 import {quotaFallbackClassification} from './installation-authentication-8407.mjs'
 import {pageProjectClassification} from './installation-authentication-8408.mjs'
 import {personalPlanClassification} from './installation-authentication-8409.mjs'
-import {workspacePlanClassification,workspacePlanRelease} from './installation-authentication-8410.mjs'
+import {workspacePlanClassification} from './installation-authentication-8410.mjs'
+import {externalDependencyClassification,externalDependencyRelease} from './installation-authentication-8411.mjs'
 
 import {
  crmSummaryAuthorityEpochs,crmSummaryCredentialRule,crmSummaryDerivedRules,crmSummaryOriginStamps,
@@ -554,7 +555,7 @@ export async function currentHeadClassification(){
  const predecessor=homeClassification(admittedReplyRetentionClassification(nativeQueryClassification(harnessClassificationFrom8334(
   await readFile(here+'portable-restore-roster-8334.json','utf8')))))
  const memory=privateMemoryRecordClassification(homeDepartmentPolicyClassification(recordedProposalClassification(publicationProjectionClassification(predecessor))))
- return workspacePlanClassification(personalPlanClassification(pageProjectClassification(quotaFallbackClassification(memory))))
+ return externalDependencyClassification(workspacePlanClassification(personalPlanClassification(pageProjectClassification(quotaFallbackClassification(memory)))))
 }
 
 async function main(){
@@ -578,7 +579,7 @@ async function main(){
   const target=values.cohort===undefined?rosterPath:here+cohortRosters[values.cohort]
   const inventory=values['current-head']?await currentHeadClassification():JSON.parse(await readFile(values.inventory,'utf8'))
   const roster=await buildRoster(client,inventory)
-  if(values['current-head']&&roster.inventory.ledgerHead!==workspacePlanRelease.migration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
+  if(values['current-head']&&roster.inventory.ledgerHead!==externalDependencyRelease.migration)throw Error('portable_roster_current_head_mismatch: '+roster.inventory.ledgerHead)
   if(values.cohort!==undefined&&roster.inventory.ledgerHead!==values.cohort)throw Error('portable_roster_cohort_head_mismatch: '+roster.inventory.ledgerHead)
   const text=JSON.stringify(roster,null,values.cohort ? 1 : 2)+'\n'
   if(values.check){if(await readFile(target,'utf8')!==text)throw Error('portable_roster_stale');console.log('portable restore roster is current: '+target.slice(here.length))}

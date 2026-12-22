@@ -254,6 +254,33 @@ export async function fetchTelegramProfile(telegramUserId: string, botToken: str
   }
 }
 
+// Feishu routes are resolved with system authority. Authorize the actual sender
+// independently, including when there is already a direct membership. Only
+// public, unplaced assistants can serve unlinked guests outside the workspace.
+export async function feishuAssistantAllowed(
+  assistantId: string, userId: string, mode: 'check' | 'join', identity: 'linked' | 'profile',
+): Promise<boolean> {
+  const result = await query<{ allowed: boolean }>(`
+    WITH admitted AS (
+      SELECT a.id FROM assistants a JOIN users u ON u.id=$2 AND u.deleted_at IS NULL
+      WHERE a.id=$1 AND (
+        public.assistant_visible_to_member(u.id,a.id)
+        OR ($3::boolean AND a.clearance='public' AND a.placement_department_id IS NULL
+          AND NOT (u.id=ANY(a.blocked_user_ids))
+          AND NOT EXISTS (SELECT 1 FROM workspace_members m WHERE m.workspace_id=a.workspace_id AND m.user_id=u.id))
+      )
+    )
+    ${mode === 'join' ? `, joined AS (
+      INSERT INTO assistant_members (assistant_id,user_id,role)
+      SELECT id,$2,'member' FROM admitted
+      ON CONFLICT (assistant_id,user_id) DO NOTHING
+    )` : ''}
+    SELECT EXISTS(SELECT FROM admitted) AS allowed`, [assistantId, userId, identity === 'profile'])
+  return result.rows[0]?.allowed === true
+}
+
+export class FeishuAssistantUnavailable extends Error {}
+
 // ── Resolution helper ─────────────────────────────────────────
 
 /**
@@ -304,6 +331,9 @@ export async function resolveChannelUser(
   if (profileEmail) {
     const existing = await findUserByEmail(profileEmail)
     if (existing) {
+      if (provider === 'feishu' && !await feishuAssistantAllowed(assistantId, existing.id, 'check', 'profile')) {
+        throw new FeishuAssistantUnavailable()
+      }
       // Email discovery healing: an orphan shadow for this provider user
       // may pre-exist (e.g. created before the email scope was granted, or
       // before the user signed up via Google with the same address). Fold
@@ -370,7 +400,11 @@ export async function resolveChannelUser(
   }
 
   // 4. Ensure assistant_members row (so the user appears in the assistant's member list)
-  await ensureAssistantMember(assistantId, user.id)
+  if (provider === 'feishu') {
+    if (!await feishuAssistantAllowed(assistantId, user.id, 'join', 'profile')) throw new FeishuAssistantUnavailable()
+  } else {
+    await ensureAssistantMember(assistantId, user.id)
+  }
 
   // 5. Cache
   await store.cache({

@@ -411,6 +411,15 @@ describe('[COMP:api/portable-restore] finite portable restore roster',()=>{
   expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
   expect(current.additionalCatalogs.at(-1).scope.tables).toEqual(['workspace_aliyun_token_plan'])
  })
+ it('authenticates the batched external dependency reader after the workspace Token Plan', {timeout:pairedProfileTimeout}, async()=>{
+  const releases=await import(new URL('installation-release.mjs',directory).href)
+  const head='8411_batched_external_source_dependencies.sql'
+  const [previous,current]=await Promise.all([releases.currentReleaseSource('8410_workspace_aliyun_token_plan.sql'),releases.currentReleaseSource(head)])
+  expect(current.portableSuccessor.migrations).toEqual([...previous.portableSuccessor.migrations,head])
+  expect(current.additionalCatalogs).toEqual([...previous.additionalCatalogs,expect.objectContaining({
+   scope:{functions:['read_admitted_external_source_dependencies_before_fields'],tables:[],types:[],triggers:[]},
+  })])
+ })
  it('classifies every inventoried table exactly once with a reviewed rule',async()=>{
   const roster=await restore.loadPortableRoster()
   const entries=Object.entries(roster.tables) as [string,{class:string;rule:string;slots?:string[];forceRls?:unknown;generated?:string[];identity?:string[]}][]

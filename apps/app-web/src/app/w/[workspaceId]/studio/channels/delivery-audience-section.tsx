@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useId, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { Plus, X } from "lucide-react";
 import { useT, useLocale } from "@/lib/i18n/client";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -13,6 +13,7 @@ import { listContextProjects } from "@/lib/api/context-scopes";
 import { fetchDepartments } from "@/lib/api/departments";
 import { format } from "@/lib/i18n/format";
 import { listChannelDestinations, listWorkspaceMemberOptions } from "@/lib/api/workflow";
+import { ChannelSettingHelp } from "./channel-settings-controls";
 
 type Draft = {
   identity: string;
@@ -34,8 +35,9 @@ type Draft = {
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const clearanceLevels = ["public", "internal", "confidential"] as const;
 const list = (value: string) => [...new Set(value.split(",").map((v) => v.trim()).filter(Boolean))];
-const buttonClass = "min-h-8 max-sm:min-h-11 rounded-md border border-border px-3 text-sm disabled:opacity-50";
-const inputClass = "min-h-8 max-sm:min-h-11 w-full min-w-0 rounded-md border border-input bg-background px-3 text-base md:text-sm";
+const buttonClass = "min-h-11 rounded-md border border-border px-3 text-sm font-medium hover:bg-muted disabled:opacity-50 md:min-h-9";
+const inputClass = "min-h-11 w-full min-w-0 rounded-md border border-input bg-background px-3 text-base md:min-h-9 md:text-sm";
+const detailsClass = "min-h-11 cursor-pointer py-2 text-sm text-muted-foreground md:min-h-8";
 
 /** Strip server-owned metadata: the config endpoint validates entries strictly. */
 function toInput(binding: DeliveryAudienceBindingInput): DeliveryAudienceBindingInput {
@@ -69,7 +71,8 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
   const locked = useRef(false);
   const identity = JSON.stringify([workspaceId, channel.id, channel.integrationId, channel.channelType]);
   const session = useRef(0);
-  const [options, setOptions] = useState<{ destinations: SearchableSelectItem[]; projects: SearchableSelectItem[]; members: SearchableSelectItem[]; failed: boolean }>({ destinations: [], projects: [], members: [], failed: false });
+  const [options, setOptions] = useState<{ projects: SearchableSelectItem[]; members: SearchableSelectItem[]; failed: boolean }>({ projects: [], members: [], failed: false });
+  const [catalog, setCatalog] = useState<{ identity: string; items: SearchableSelectItem[]; failed: boolean } | null>(null);
   // Departments the viewer is in, keyed the way a binding stores them.
   const [departments, setDepartments] = useState<SearchableSelectItem[]>([]);
   useEffect(() => {
@@ -85,35 +88,50 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
   const departmentName = (departmentKey: string) => departments.find((item) => item.value === departmentKey)?.label ?? copy.unknownDepartment;
   const editorSession = draft?.session;
   const editorIdentity = draft?.identity;
+  const needsCatalog = bindings.length > 0 || (Boolean(editorSession) && editorIdentity === identity && canManage);
+  useEffect(() => {
+    if (!needsCatalog || !channel.integrationId) return;
+    let cancelled = false;
+    listChannelDestinations(workspaceId, { throwOnError: true }).then((matches) => {
+      if (cancelled) return;
+      const items = matches.filter((item) =>
+        item.channelIntegrationId === channel.integrationId && item.channelType === channel.channelType,
+      ).map((item) => ({ value: item.channelId, label: item.title || item.channelId, hint: item.channelId }));
+      setCatalog({ identity, items, failed: false });
+    }).catch(() => {
+      if (cancelled) return;
+      setCatalog((current) => ({ identity, items: current?.identity === identity ? current.items : [], failed: true }));
+    });
+    return () => { cancelled = true; };
+  }, [needsCatalog, identity, workspaceId, channel.integrationId, channel.channelType, editorSession]);
+
   useEffect(() => {
     if (!editorSession || editorIdentity !== identity || !canManage) return;
     let cancelled = false;
-    setOptions({ destinations: [], projects: [], members: [], failed: false });
+    setOptions({ projects: [], members: [], failed: false });
     const load = async () => {
-      const results = await Promise.allSettled([
-        listChannelDestinations(workspaceId, { throwOnError: true }), listContextProjects(workspaceId),
+      const [projects, members] = await Promise.allSettled([
+        listContextProjects(workspaceId),
         listWorkspaceMemberOptions(workspaceId, { throwOnError: true }),
       ]);
       if (cancelled) return;
-      const [destinations, projects, members] = results;
       setOptions({
-        destinations: destinations.status === "fulfilled" ? destinations.value
-          .filter((item) => Boolean(channel.integrationId) && item.channelIntegrationId === channel.integrationId && item.channelType === channel.channelType)
-          .map((item) => ({ value: item.channelId, label: item.title || item.channelId, hint: item.channelId })) : [],
         projects: projects.status === "fulfilled" ? projects.value.map((item) => ({ value: item.id, label: item.name, hint: item.id })) : [],
         members: members.status === "fulfilled" ? members.value.map((item) => ({ value: item.id, label: item.label, hint: item.id })) : [],
-        failed: results.some((result) => result.status === "rejected"),
+        failed: projects.status === "rejected" || members.status === "rejected",
       });
     };
     void load();
     return () => { cancelled = true; };
-  }, [editorSession, editorIdentity, identity, canManage, workspaceId, channel.integrationId, channel.channelType]);
-  const destinations = new Map(options.destinations.map((item) => [item.value, item]));
+  }, [editorSession, editorIdentity, identity, canManage, workspaceId]);
+  const currentCatalog = catalog?.identity === identity ? catalog : null;
+  const destinations = new Map((currentCatalog?.items ?? []).map((item) => [item.value, item]));
   for (const chat of channel.config?.seenChats ?? []) {
-    destinations.set(chat.chatId, { value: chat.chatId, label: chat.chatTitle || chat.chatId, hint: chat.chatId });
+    const chatName = chat.chatTitle || destinations.get(chat.chatId)?.label || chat.chatId;
+    destinations.set(chat.chatId, { value: chat.chatId, label: chatName, hint: chat.chatId });
     if (channel.channelType === "telegram") for (const topic of chat.topics ?? []) {
       const value = `${chat.chatId}:topic:${topic.topicId}`;
-      destinations.set(value, { value, label: `${chat.chatTitle || chat.chatId} / ${topic.name || topic.topicId}`, hint: value });
+      destinations.set(value, { value, label: `${chatName} / ${topic.name || topic.topicId}`, hint: value });
     }
   }
   // Recheck after confirmation, including role revocation and live refreshes.
@@ -243,12 +261,15 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
 
   const unapproved = channel.channelType === "telegram" ? (channel.config?.seenChats ?? []).filter((chat) =>
     (chat.chatType === "group" || chat.chatId.startsWith("-")) && !bindings.some((binding) => binding.channelId.split(":")[0] === chat.chatId)) : [];
-  const names = [...bindings.map((binding) => destinations.get(binding.channelId)?.label ?? binding.channelId), ...unapproved.map((chat) => chat.chatTitle || chat.chatId)];
+  const isTelegram = channel.channelType === "telegram";
+  const groupWarning = isTelegram ? copy.privateWarning : copy.groupWarning;
+  const destinationName = (destination: string) => destinations.get(destination)?.label ?? destination;
+  const names = [...bindings.map((binding) => destinationName(binding.channelId)), ...unapproved.map((chat) => destinationName(chat.chatId))];
   const duplicateNames = new Set(names.filter((name, index) => names.indexOf(name) !== index));
   const dateLabel = (value: string) => Number.isFinite(Date.parse(value))
     ? new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value)) : value;
   const editor = canManage && draft ? <form className="space-y-4 rounded-lg bg-muted/30 p-4" onSubmit={(event) => { event.preventDefault(); save(); }}>
-      {options.failed && <p role="status" className="text-sm text-muted-foreground">{copy.optionsError}</p>}
+      {(options.failed || currentCatalog?.failed) && <p role="status" className="text-sm text-muted-foreground">{copy.optionsError}</p>}
       {picker(copy.chooseDestination, draft.channelId, [...destinations.values()], (value) => {
         if (!value) return;
         const bare = value.split(":")[0];
@@ -257,7 +278,7 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
           : channel.channelType === "whatsapp" ? (value.endsWith("@g.us") ? "group" : "individual") : draft.audienceType;
         setDraft({ ...draft, channelId: value, audienceType, recipient: audienceType === "group" ? "" : draft.recipient, companyWide: audienceType === "group" && draft.companyWide });
       })}
-      <details className="text-sm"><summary className="min-h-8 max-sm:min-h-11 cursor-pointer py-2 text-muted-foreground">{copy.advanced}</summary>
+      <details className="text-sm"><summary className={detailsClass}>{copy.advanced}</summary>
         {field("channelId", copy.destination, copy.destinationHint)}
       </details>
       <div className="grid gap-4 sm:grid-cols-2">
@@ -281,6 +302,7 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
         </div>
       </div>
       <p className="text-sm text-muted-foreground">{copy.sensitivityHelp}</p>
+      {draft.audienceType === "group" && <p className="text-sm text-muted-foreground">{groupWarning}</p>}
       {telegramGroup && <div className="space-y-1">
         <label id={`${id}-input-clearance`} className="text-sm font-medium">{copy.inputClearance}</label>
         <Select value={draft.inputClearance} disabled={busy || stale} onValueChange={(value) => {
@@ -306,7 +328,7 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
         </div>
       </div>}
       {!(draft.companyWide && draft.audienceType === "group") && <details open={draft.compartments.length > 0 || Boolean(draft.projects)} className="space-y-3 text-sm">
-      <summary className="min-h-8 max-sm:min-h-11 cursor-pointer py-2">{copy.scopedLimits}</summary>
+      <summary className={detailsClass}>{copy.scopedLimits}</summary>
       <div className="space-y-2">
         <p id={`${id}-departments`} className="text-sm font-medium">{copy.compartments}</p>
         {draft.compartments.length > 0 ? <ul aria-labelledby={`${id}-departments`} className="flex flex-wrap gap-2">
@@ -315,7 +337,7 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
             return <li key={departmentKey} className="inline-flex min-h-8 max-sm:min-h-11 items-center gap-1 rounded-full border border-border bg-muted/40 pl-3 pr-1 text-sm">
               {name}
               <button type="button" aria-label={format(copy.removeDepartment, { name })} disabled={busy || stale}
-                className="inline-flex size-9 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50"
+                className="inline-flex size-11 items-center justify-center rounded-full text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 md:size-9"
                 onClick={() => setDraft({ ...draft, compartments: draft.compartments.filter((value) => value !== departmentKey) })}>
                 <X className="size-3.5" aria-hidden />
               </button>
@@ -330,41 +352,52 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
       {picker(copy.chooseProject, "", options.projects, (value) => {
         if (value) setDraft({ ...draft, projects: [...new Set([...list(draft.projects), value])].join(", ") });
       })}
-      {field("projects", copy.projects, copy.projectsHint)}
+      <details>
+        <summary className={detailsClass}>{copy.manualProjectIds}</summary>
+        {field("projects", copy.projects, copy.projectsHint)}
+      </details>
       </details>}
       {draft.audienceType === "individual" && picker(copy.chooseMember, draft.recipient, options.members, (value) => {
         if (value) setDraft({ ...draft, recipient: value });
       })}
-      {draft.audienceType === "individual" && field("recipient", copy.recipient, copy.recipientHint)}
-      <details className="text-sm"><summary className="min-h-8 max-sm:min-h-11 cursor-pointer py-2 text-muted-foreground">{copy.expirySettings}</summary>
+      {draft.audienceType === "individual" && <details>
+        <summary className={detailsClass}>{copy.manualMemberId}</summary>
+        {field("recipient", copy.recipient, copy.recipientHint)}
+      </details>}
+      <details className="text-sm"><summary className={detailsClass}>{copy.expirySettings}</summary>
         {field("expires", copy.expires, copy.expiresHint)}
       </details>
-      <div className="flex flex-wrap gap-2">
-        <button type="submit" className={buttonClass} disabled={busy || stale || invalidInput}>{busy ? copy.saving : copy.save}</button>
+      <div className="flex flex-wrap justify-end gap-2">
         <button type="button" className={buttonClass} disabled={busy} onClick={() => { setDraft(null); setError(null); }}>{copy.cancel}</button>
+        <button type="submit" className={`${buttonClass} border-transparent bg-action text-action-foreground hover:bg-action/85`} disabled={busy || stale || invalidInput}>{busy ? copy.saving : copy.save}</button>
       </div>
     </form> : null;
 
-  return <section aria-labelledby={`${id}-title`} className="space-y-4">
-    <div className="space-y-2">
+  return <section aria-labelledby={`${id}-title`} className="space-y-3">
+    <div className="flex min-h-11 items-center gap-1 md:min-h-8">
       <h3 id={`${id}-title`} className="text-sm font-medium">{copy.title}</h3>
-      <p className="text-sm text-muted-foreground">{copy.description}</p>
-      <p className="text-xs text-muted-foreground">{copy.privateWarning}</p>
-      {!canManage && <p className="text-sm text-muted-foreground">{copy.adminOnly}</p>}
+      <ChannelSettingHelp label={copy.title}>
+        <div className="space-y-2">
+          <p>{copy.description}</p>
+          <p>{groupWarning}</p>
+          {!canManage && <p>{copy.adminOnly}</p>}
+        </div>
+      </ChannelSettingHelp>
     </div>
-    {bindings.length === 0 && unapproved.length === 0 && <p className="text-sm text-muted-foreground">{copy.empty}</p>}
-    <ul className="grid gap-3">
+    {bindings.length === 0 && unapproved.length === 0 && <p className="text-sm text-muted-foreground">{isTelegram ? copy.telegramEmpty : copy.empty}</p>}
+    <ul className="grid gap-3 empty:hidden">
       {bindings.map((binding, index) => {
         const expired = Boolean(binding.expiresAt && Date.parse(binding.expiresAt) <= Date.now());
         const groupPolicy = channel.channelType === "telegram" && binding.audienceType === "group";
-        const name = destinations.get(binding.channelId)?.label ?? binding.channelId;
-        return <li key={`${binding.channelId}-${index}`} className="min-w-0 space-y-3 rounded-lg border border-border p-4">
+        const name = destinationName(binding.channelId);
+        return <li key={`${binding.channelId}-${index}`} className="min-w-0 space-y-3 rounded-lg border border-border px-4 py-3">
           <div className="flex flex-wrap items-start gap-3">
             <div className="min-w-0 flex-1">
               <p className="break-words text-sm font-semibold">{name}</p>
               {duplicateNames.has(name) && <p className="break-all text-xs text-muted-foreground">{binding.channelId}</p>}
               <p className="mt-1 text-xs text-muted-foreground">{binding.companyWide ? copy.wholeCompany : binding.compartments.some((value) => value.startsWith("team:")) ? binding.compartments.filter((value) => value.startsWith("team:")).map(departmentName).join(", ") : copy.generalOnly}</p>
             </div>
+            {canManage && <button type="button" className={buttonClass} disabled={busy || draft !== null} onClick={() => open(index)}>{copy.edit}</button>}
             {(expired || !groupPolicy) && <span className={`rounded-full px-2.5 py-1 text-xs font-medium ${expired ? "bg-amber-500/10 text-amber-700 dark:text-amber-300" : "bg-muted text-foreground"}`}>
               {expired ? copy.expired : t.studioPage.channels.clearance[binding.clearance]}
             </span>}
@@ -374,39 +407,44 @@ export function DeliveryAudienceSection({ workspaceId, channel, canManage, onUpd
             <div><dt className="text-muted-foreground">{copy.inputClearance}</dt><dd>{binding.inputClearance ? t.studioPage.channels.clearance[binding.inputClearance] : copy.automaticInput}</dd></div>
           </dl>}
           <p className="text-sm text-muted-foreground">{expired ? copy.expiredHelp : binding.audienceType === "individual" ? copy.individualHelp : binding.companyWide ? copy.connectedAvailable : copy.searchAvailable}</p>
-          {canManage && <div className="flex flex-wrap gap-2">
-            <button type="button" className={buttonClass} disabled={busy || draft !== null} onClick={() => open(index)}>{copy.edit}</button>
-            <button type="button" className={buttonClass} disabled={busy || draft !== null}
-              onClick={() => void persist(bindings.filter((_, i) => i !== index).map(toInput), fingerprint, true)}>{copy.remove}</button>
-          </div>}
           <details className="text-xs text-muted-foreground">
-            <summary className="min-h-8 max-sm:min-h-11 cursor-pointer py-2">{copy.details}</summary>
+            <summary className={detailsClass}>{copy.details}</summary>
             <dl className="grid gap-2 break-words sm:grid-cols-2">
               <div><dt>{copy.destination}</dt><dd className="break-all">{binding.channelId}</dd></div>
               <div><dt>{copy.audienceType}</dt><dd>{binding.audienceType === "group" ? copy.group : copy.individual}</dd></div>
-              {binding.projectIds.length > 0 && <div><dt>{copy.projects}</dt><dd>{binding.projectIds.join(", ")}</dd></div>}
-              {binding.recipientUserId && <div><dt>{copy.recipient}</dt><dd>{binding.recipientUserId}</dd></div>}
+              {binding.projectIds.length > 0 && <div><dt>{copy.projects}</dt><dd className="break-all">{binding.projectIds.join(", ")}</dd></div>}
+              {binding.recipientUserId && <div><dt>{copy.recipient}</dt><dd className="break-all">{binding.recipientUserId}</dd></div>}
               <div><dt>{copy.expires}</dt><dd>{binding.expiresAt ? dateLabel(binding.expiresAt) : copy.noExpiry}</dd></div>
               <div><dt>{copy.approvedBy}</dt><dd>{options.members.find((member) => member.value === binding.approvedByUserId)?.label ?? binding.approvedByUserId}</dd></div>
               <div><dt>{copy.approvedAt}</dt><dd><time dateTime={binding.approvedAt}>{dateLabel(binding.approvedAt)}</time></dd></div>
             </dl>
           </details>
+          {canManage && <button type="button" className={`${buttonClass} text-destructive`} disabled={busy || draft !== null}
+            onClick={() => void persist(bindings.filter((_, i) => i !== index).map(toInput), fingerprint, true)}>{copy.remove}</button>}
           {!stale && draft?.index === index && editor}
         </li>;
       })}
-      {unapproved.map((chat) => <li key={chat.chatId} className="min-w-0 space-y-3 rounded-lg border border-dashed border-border p-4">
+      {unapproved.map((chat) => <li key={chat.chatId} className="min-w-0 space-y-3 rounded-lg border border-border px-4 py-3">
         <div className="flex flex-wrap items-start gap-3">
-          <div className="min-w-0 flex-1"><p className="break-words text-sm font-semibold">{chat.chatTitle || chat.chatId}</p>
-            {duplicateNames.has(chat.chatTitle || chat.chatId) && <p className="break-all text-xs text-muted-foreground">{chat.chatId}</p>}
+          <div className="min-w-0 flex-1"><p className="break-words text-sm font-semibold">{destinationName(chat.chatId)}</p>
+            {duplicateNames.has(destinationName(chat.chatId)) && <p className="break-all text-xs text-muted-foreground">{chat.chatId}</p>}
+            <p className="mt-1 text-xs font-medium text-muted-foreground">{copy.conversationOnly}</p>
           </div>
-          <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium">{copy.conversationOnly}</span>
+          {canManage && <button type="button" className={buttonClass} disabled={busy || draft !== null} onClick={() => open(null, chat.chatId)}>{copy.approve}</button>}
         </div>
         <p className="text-sm text-muted-foreground">{copy.unapprovedHelp}</p>
-        {canManage && <button type="button" className={buttonClass} disabled={busy || draft !== null} onClick={() => open(null, chat.chatId)}>{copy.approve}</button>}
+        <details>
+          <summary className={detailsClass}>{copy.destinationDetails}</summary>
+          <code className="block break-all text-xs text-muted-foreground">{chat.chatId}</code>
+        </details>
         {!stale && draft?.index === null && draft.channelId === chat.chatId && editor}
       </li>)}
     </ul>
-    {canManage && <button type="button" className={buttonClass} disabled={busy || draft !== null || bindings.length >= 500} onClick={() => open(null)}>{copy.add}</button>}
+    {canManage && <button type="button"
+      className="inline-flex min-h-11 items-center gap-2 rounded-md px-1 text-sm font-medium hover:bg-muted disabled:opacity-50 md:min-h-8"
+      disabled={busy || draft !== null || bindings.length >= 500} onClick={() => open(null)}>
+      <Plus className="size-4" aria-hidden />{copy.add}
+    </button>}
     {(stale || (draft?.index === null && !unapproved.some((chat) => chat.chatId === draft.channelId))) && editor}
     {(error || stale) && <p role="alert" className="text-sm text-destructive">{copy[stale ? "changed" : error!]}{!stale && invalidFields.length > 0 ? ` (${invalidFields.join(", ")})` : ""}</p>}
     {saved && <p role="status" className="text-sm text-muted-foreground">{copy.saved}</p>}

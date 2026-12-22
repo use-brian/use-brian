@@ -1148,9 +1148,14 @@
           auto` hands the row's whole width to the text column (Notion
           behaviour) — the caret shows on an empty row and a click anywhere
           along the row lands in the text. */
+  /* Put the fixed checkbox inset inside each row's background. This also
+     overrides the generic [data-bg] padding without changing row height. */
   .doc-collab-editor .ProseMirror ul[data-type="taskList"] {
     list-style: none;
-    padding-left: 0.25rem;
+    padding: 0;
+  }
+  .doc-collab-editor .ProseMirror ul[data-type="taskList"] > li {
+    padding: 0 0 0 0.25rem;
   }
   .doc-collab-editor .ProseMirror ul[data-type="taskList"] li {
     display: flex;

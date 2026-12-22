@@ -116,6 +116,10 @@ describe("[COMP:app-web/studio-channels] Slash command sync", () => {
     );
     await renderDetail(channel("telegram"));
 
+    const disclosure = syncButton()?.closest("details");
+    expect(disclosure?.open).toBe(false);
+    await act(async () => disclosure?.querySelector("summary")?.click());
+    expect(disclosure?.open).toBe(true);
     const button = syncButton();
     await act(async () => {
       button?.dispatchEvent(new MouseEvent("click", { bubbles: true }));

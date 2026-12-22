@@ -34,6 +34,46 @@ function fakeFactory(response: unknown = {
   return { factory, channel }
 }
 
+describe('[COMP:channels/feishu] reply context', () => {
+  const target = { chatId: 'oc_chat', messageId: 'om_post', rootId: 'om_post', threadId: 'omt_thread', botOpenId: 'ou_bot' }
+  const post = {
+    chat_id: 'oc_chat', message_id: 'om_post', deleted: false,
+    sender: { id_type: 'app_id', sender_type: 'app', id: 'cli_app' },
+    msg_type: 'text', body: { content: JSON.stringify({ text: 'Moonstone' }) },
+  }
+
+  it('uses the receiving Lark app and reads only the named post through the real SDK', async () => {
+    const { factory, request } = sdkTransport()
+    request.mockResolvedValueOnce({ code: 0, data: { items: [post] } })
+    const api = createFeishuApi({ appId: 'cli_app', appSecret: 'secret', brand: 'lark' }, factory)
+    expect(await api.readBotPost(target)).toBe('Moonstone')
+    expect(request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      url: 'https://open.larksuite.com/open-apis/im/v1/messages/om_post',
+    }))
+  })
+
+  it('extracts a visible title and review link without image or action metadata', async () => {
+    const body = { content: JSON.stringify({ title: '月石 | 第八集', content: [[
+      { tag: 'a', text: 'Review', href: 'https://example.org/watch' }, { tag: 'img', image_key: 'private' },
+    ]] }) }
+    const { factory } = fakeFactory({ code: 0, data: { items: [{ ...post, msg_type: 'post', body,
+      sender: { id_type: 'open_id', sender_type: 'app', id: 'ou_bot' } }] } })
+    const api = createFeishuApi({ appId: 'cli_app', appSecret: 'secret', brand: 'feishu' }, factory)
+    expect(await api.readBotPost(target)).toBe('月石 | 第八集\n[Review](https://example.org/watch)')
+  })
+
+  it.each([
+    { chat_id: 'oc_unrelated' }, { message_id: 'om_wrong' }, { deleted: true },
+    { root_id: 'om_other' }, { thread_id: 'omt_other' }, { msg_type: 'interactive' },
+    { sender: { ...post.sender, id: 'cli_other' } }, { sender: { ...post.sender, sender_type: 'user' } },
+    { body: { content: 'malformed' } },
+  ])('rejects unverifiable or unsupported posts (%o)', async override => {
+    const { factory } = fakeFactory({ code: 0, data: { items: [{ ...post, ...override }] } })
+    const api = createFeishuApi({ appId: 'cli_app', appSecret: 'secret', brand: 'feishu' }, factory)
+    expect(await api.readBotPost(target)).toBeNull()
+  })
+})
+
 describe('[COMP:channels/feishu] protected REST dispatch', () => {
   const target = { replyTo: 'om_original', replyInThread: true }
   const credentials = { appId: 'cli_test', appSecret: 'test', brand: 'feishu' } as const

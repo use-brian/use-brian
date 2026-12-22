@@ -720,6 +720,13 @@ export const sessionKindSql = {
   /** Same initial human web-room rollout as sessionPolicy; never a grant. */
   durableBufferedPublication: (alias: string): string =>
     `(${sessionKindSql.webRoom(alias)} AND ${alias}.transient IS NOT TRUE)`,
+  /** A personal Feishu chat may predate routed assistant admission. The
+   * member's own history requires current assistant access even when its
+   * saved conversation cap is lower. Guest and room audiences stay separate. */
+  memberHistoryVisible: (alias: string, viewer: string): string =>
+    `(${alias}.channel_type <> 'feishu' OR ${alias}.visibility = 'workspace'
+      OR ${alias}.guest_session_token IS NOT NULL OR ${alias}.user_id <> ${viewer}
+      OR public.assistant_visible_to_member(${viewer}, ${alias}.assistant_id))`,
   /** A personal, unanchored web conversation (the chat history a person owns). */
   personalConversation: (alias: string): string =>
     `${alias}.visibility = 'personal' AND ${alias}.channel_type = 'web' AND ${alias}.anchor_kind = 'none'`,

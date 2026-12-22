@@ -193,6 +193,7 @@ export function AssistantDetail({
   const [tab, setTabRaw] = useState<Tab>(() => {
     // Priority: URL param > localStorage > default
     const t = searchParams.get("tab");
+    if (t === "connectors") return "tools";
     if (t && VALID_TABS.includes(t)) return t as Tab;
     if (typeof window !== "undefined") {
       try {
@@ -1467,12 +1468,20 @@ function ConnectorsTab({
   const params = useParams<{ workspaceId: string }>();
   const routeWs = params?.workspaceId ?? "";
   const studioHref = (segment: string) => `/w/${routeWs}/studio/${segment}`;
-  const [subTab, setSubTab] = useState<"home-apps" | "connectors" | "browser-identities" | "skills">("home-apps");
+  const query = useSearchParams();
+  const openConnectors = query.get("tab") === "connectors" ||
+    (query.get("tab") === "tools" && query.get("subTab") === "connectors");
+  const requestedInstance = openConnectors && query.get("assistant") === assistantId && routeWs === workspaceId
+    ? query.get("connectorInstanceId") : null;
+  const [subTab, setSubTab] = useState<"home-apps" | "connectors" | "browser-identities" | "skills">(openConnectors ? "connectors" : "home-apps");
+  const openedInstance = useRef<string | null>(null);
+  const linkedRow = useRef<HTMLButtonElement>(null);
+  const [listError, setListError] = useState(false);
   const [userConnectors, setUserConnectors] = useState<UserConnector[]>([]);
   const [loading, setLoading] = useState(true);
   const [toggling, setToggling] = useState<string | null>(null);
   const [expandedTools, setExpandedTools] = useState<string | null>(null);
-  const [toolsMap, setToolsMap] = useState<Record<string, { tools: ToolPerm[]; serverName: string; loading: boolean; readOnly?: boolean; unavailable?: boolean; signedUnavailable?: boolean }>>({});
+  const [toolsMap, setToolsMap] = useState<Record<string, { tools: ToolPerm[]; serverName: string; loading: boolean; readOnly?: boolean; failure?: "signed" | "denied" | "load" }>>({});
 
   // Skills state. Two groups, two tables, two routes - see WorkspaceSkillItem.
   const [skills, setSkills] = useState<SkillItem[]>([]);
@@ -1536,16 +1545,23 @@ function ConnectorsTab({
     }
   }
 
+  const rosterRequest = useRef(0);
   const fetchConnectors = useCallback(() => {
+    const request = ++rosterRequest.current;
     authFetch(`${API_URL}/api/assistants/${assistantId}/connectors`)
       .then((r) => (r.ok ? r.json() : null))
       .then((data: { connectors?: UserConnector[] } | null) => {
-        if (data?.connectors) {
-          setUserConnectors(data.connectors);
-        }
+        if (request !== rosterRequest.current) return;
+        if (!Array.isArray(data?.connectors)) throw new Error("Connector list unavailable");
+        setUserConnectors(data.connectors);
+        setListError(false);
       })
-      .catch(() => {})
-      .finally(() => setLoading(false));
+      .catch(() => {
+        if (request !== rosterRequest.current) return;
+        setListError(true);
+        setUserConnectors([]);
+      })
+      .finally(() => { if (request === rosterRequest.current) setLoading(false); });
   }, [assistantId]);
 
   useEffect(() => {
@@ -1634,7 +1650,7 @@ function ConnectorsTab({
     };
   }, [workspaceId, fetchConnectors]);
 
-  async function loadTools(connectorId: string) {
+  const loadTools = useCallback(async (connectorId: string) => {
     const version = authorityVersion.current;
     setToolsMap((prev) => ({ ...prev, [connectorId]: { tools: [], serverName: "", loading: true } }));
     try {
@@ -1643,17 +1659,44 @@ function ConnectorsTab({
       if (res.ok) {
         const data = await res.json();
         if (version !== authorityVersion.current) return;
-        setToolsMap((prev) => ({ ...prev, [connectorId]: { tools: data.tools ?? [], serverName: data.serverName ?? "", loading: false, readOnly: data.readOnly === true } }));
+        if (!Array.isArray(data.tools)) throw new Error("Tool list unavailable");
+        setToolsMap((prev) => ({ ...prev, [connectorId]: { tools: data.tools, serverName: data.serverName ?? "", loading: false, readOnly: data.readOnly === true } }));
       } else {
         const signedUnavailable = res.status === 403 && (await res.json().catch(() => null))?.signedDiscovery === true;
         if (version !== authorityVersion.current) return;
-        setToolsMap((prev) => ({ ...prev, [connectorId]: { serverName: "", loading: false, unavailable: true, signedUnavailable, tools: [] } }));
+        setToolsMap((prev) => ({ ...prev, [connectorId]: { serverName: "", loading: false, failure: signedUnavailable ? "signed" : res.status === 403 ? "denied" : "load", tools: [] } }));
       }
     } catch {
       if (version !== authorityVersion.current) return;
-      setToolsMap((prev) => ({ ...prev, [connectorId]: { ...prev[connectorId], loading: false, unavailable: true, tools: [] } }));
+      setToolsMap((prev) => ({ ...prev, [connectorId]: { ...prev[connectorId], loading: false, failure: "load", tools: [] } }));
     }
-  }
+  }, [assistantId]);
+
+  // The URL identifies a row, never a credential or a tool endpoint. Only the
+  // selected assistant's current roster supplies the exact governance key.
+  const target = requestedInstance ? userConnectors.find(c =>
+    c.scope === "team-native" && c.custom && c.instanceId === requestedInstance
+  ) : undefined;
+  useEffect(() => {
+    if (subTab !== "connectors" || loading || !requestedInstance || !target ||
+        openedInstance.current === requestedInstance) return;
+    openedInstance.current = requestedInstance;
+    linkedRow.current?.focus({ preventScroll: true });
+    linkedRow.current?.scrollIntoView?.({ block: "nearest" });
+    if (target.connected && target.enabled) {
+      setExpandedTools(target.id);
+      void loadTools(target.id);
+    }
+  }, [subTab, loading, requestedInstance, target, loadTools]);
+
+  // At the end of a long list the browser cannot scroll past the collapsed
+  // row. Reveal the first tools after layout, unless the user moved focus.
+  const linkedTools = target && expandedTools === target.id ? toolsMap[target.id] : undefined;
+  useEffect(() => {
+    if (linkedTools && !linkedTools.loading && linkedRow.current === document.activeElement) {
+      linkedRow.current?.scrollIntoView?.({ block: "center" });
+    }
+  }, [linkedTools]);
 
   const STRICTNESS: Record<string, number> = { allow: 0, ask: 1, block: 2 };
   function strictest(a: string, b: string): "allow" | "ask" | "block" {
@@ -1869,6 +1912,12 @@ function ConnectorsTab({
 
       <div className="space-y-2">
         {loading && <ListSkeleton rows={4} />}
+        {!loading && (listError || (requestedInstance && (!target?.connected || !target.enabled))) && (
+          <div role="status" className="text-sm text-muted-foreground">
+            {listError ? t.settings.connectors.wsToolLoadError : t.attendedSourceSetup.connectionUnavailable}
+            <Button variant="outline" className="ml-2 max-sm:min-h-11" onClick={fetchConnectors}>{t.settings.connectors.wsToolRetry}</Button>
+          </div>
+        )}
         {!loading && allConnectors.map((c) => {
           const isExpanded = expandedTools === c.id;
           const providerId = c.providerId ?? c.id;
@@ -1877,7 +1926,9 @@ function ConnectorsTab({
             <div key={c.id} className={`border rounded-xl overflow-hidden transition-colors duration-150 ${isExpanded ? "border-primary/30 bg-muted/20" : "border-border"}`}>
               {/* Row */}
               <div className="flex items-center justify-between gap-4 px-5 py-3">
-                <button onClick={() => c.connected ? toggleExpand(c) : undefined} className="flex items-center gap-3 min-w-0 flex-1 text-left">
+                <button ref={target === c ? linkedRow : undefined} aria-expanded={isExpanded && c.connected && c.enabled}
+                  onClick={() => c.connected && c.enabled && toggleExpand(c)}
+                  className="flex items-center gap-3 min-w-0 flex-1 text-left max-sm:min-h-11">
                   <div className="w-8 h-8 rounded-lg bg-muted flex items-center justify-center shrink-0">
                     <ConnectorIcon connectorId={providerId} iconUrl={c.icon_url} />
                   </div>
@@ -1956,17 +2007,20 @@ function ConnectorsTab({
               </div>
 
               {/* Expanded: tool permissions */}
-              <div className={`grid transition-[grid-template-rows] duration-200 ease-out ${isExpanded && c.connected && c.enabled ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
+              <div className={`grid ${target === c ? "" : "transition-[grid-template-rows] duration-200 ease-out"} ${isExpanded && c.connected && c.enabled ? "grid-rows-[1fr]" : "grid-rows-[0fr]"}`}>
                 <div className="overflow-hidden">
                   <div className="px-5 pb-4 pt-1">
-                    {isExpanded && c.connected && c.enabled && (toolsMap[c.id]?.signedUnavailable
-                      ? <p role="status" className="text-sm text-muted-foreground">{t.attendedSourceSetup.signedUnavailable}</p>
+                    {isExpanded && c.connected && c.enabled && (toolsMap[c.id]?.failure
+                      ? <div className="space-y-2 text-sm text-muted-foreground">
+                          <p role="status">{toolsMap[c.id].failure === "signed" ? t.attendedSourceSetup.signedUnavailable
+                            : toolsMap[c.id].failure === "denied" ? t.attendedSourceSetup.toolsDenied : t.settings.connectors.wsToolLoadError}</p>
+                          <Button variant="outline" className="max-sm:min-h-11" onClick={() => void loadTools(c.id)}>{t.settings.connectors.wsToolRetry}</Button>
+                        </div>
                       : <ConnectorToolGovernance
                       connectorId={providerId}
                       scope={c.scope}
                       loading={toolsMap[c.id]?.loading}
                       readOnly={toolsMap[c.id]?.readOnly}
-                      unavailable={toolsMap[c.id]?.unavailable}
                       tools={(toolsMap[c.id]?.tools ?? []).map((tool) => ({
                         name: tool.name,
                         description: tool.description,
