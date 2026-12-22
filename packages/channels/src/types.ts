@@ -31,9 +31,6 @@ export type IncomingMessage = {
   channelId: string
   messageId?: string
   text: string
-  /** Exact normalized text from a directly authored Telegram group post.
-   * Absent for forwards, quotes, interactive answers and media. */
-  telegramAuthoredText?: string
   /** The sender's own plain Telegram text, including explicit replies. Excludes any quoted body. */
   telegramDecisionText?: string
   mediaUrl?: string
