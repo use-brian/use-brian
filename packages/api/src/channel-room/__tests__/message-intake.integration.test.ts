@@ -91,9 +91,13 @@ suite('[COMP:api/channel-room] atomic provider message intake (PostgreSQL)', () 
     const capture = vi.fn()
     const publish = vi.fn()
     configureChannelRooms({ capturePost: capture, publishSessionEvent: publish })
-    const post = { room: { id: roomId, assistantId: botA, effectiveClearance: 'internal', contextCompartments: [], contextProjectId: null } as never,
-      workspaceId: randomUUID(), senderUserId: randomUUID(), senderName: 'Fish', text: 'Remember these courses', channelMessageId: '3606' }
+    const workspaceId = randomUUID()
+    const post = { room: { id: roomId, assistantId: botA, effectiveClearance: 'confidential', clearanceSource: 'anchor', contextCompartments: [], contextProjectId: null } as never,
+      audience: { workspaceId, userId: '', clearance: 'confidential' as const, compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: null },
+      assistantClearance: 'internal' as const, workspaceId, senderUserId: randomUUID(), senderName: 'Fish', text: 'Remember these courses', channelMessageId: '3606' }
     expect(await postToChannelRoom(post)).not.toBeNull()
+    expect((await pool.query('SELECT sensitivity FROM session_messages WHERE session_id=$1', [roomId])).rows)
+      .toEqual([{ sensitivity: 'internal' }])
     expect(await postToChannelRoom(post)).toBeNull()
     expect((await intake.appendChannelRoomMessage(input())).created).toBe(false)
     expect(capture).toHaveBeenCalledTimes(1)

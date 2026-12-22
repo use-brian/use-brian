@@ -241,8 +241,8 @@ export async function admitRoomInputScope(room: Session, scope: ResourceScope): 
  */
 export async function postToChannelRoom(params: {
   room: Session
-  audience?: AccessCeiling
-  assistantClearance?: AccessCeiling['clearance']
+  audience: AccessCeiling
+  assistantClearance: AccessCeiling['clearance']
   bindingRevision?: string
   workspaceId: string
   senderUserId: string
@@ -252,9 +252,8 @@ export async function postToChannelRoom(params: {
   replyToText?: string | null
 }): Promise<SessionMessage | null> {
   const { room, workspaceId, audience, assistantClearance } = params
-  if (audience) await admitRoomInputScope(room, roomInputScope(room, workspaceId, audience))
-  const inputScope = roomInputScope(room, workspaceId,
-    audience && assistantClearance ? groupInputCeiling(audience, assistantClearance) : audience)
+  await admitRoomInputScope(room, roomInputScope(room, workspaceId, audience))
+  const inputScope = roomInputScope(room, workspaceId, groupInputCeiling(audience, assistantClearance))
   const text = params.text.trim()
   if (!text) return null
   const result = await appendChannelRoomMessage({

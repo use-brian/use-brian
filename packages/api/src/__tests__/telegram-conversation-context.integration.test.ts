@@ -426,7 +426,8 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     const current=await Promise.all([renewChannelConversationGeneration(previous,generation),renewChannelConversationGeneration(previous,generation)])
     expect(current.map(room=>[room.id,room.providerContextGeneration])).toEqual([[previous.id,generation],[previous.id,generation]])
     await expect(postToChannelRoom({room:previous,workspaceId:s.f.workspaceId,senderUserId:s.f.ownerId,senderName:'Fictional sender',
-      text:'Stale passive input',channelMessageId:'stale-passive'})).rejects.toThrow('provider_context_unavailable')
+      audience:{workspaceId:s.f.workspaceId,userId:'',clearance:'confidential',compartments:[],mutationCompartments:[],projectIds:[],visibilityAssistantIds:null},
+      assistantClearance:'internal',text:'Stale passive input',channelMessageId:'stale-passive'})).rejects.toThrow('provider_context_unavailable')
     await expect(appendChannelRoomMessage({sessionId:previous.id,role:'user',content:[{type:'text',text:'Uncorrelated input'}],
       channelMessageId:'missing-provenance',scope:roomInputScope(current[0],s.f.workspaceId)})).rejects.toThrow('provider_context_unavailable')
     expect(await getSessionMessages(previous.id)).toHaveLength(0)
