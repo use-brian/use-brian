@@ -6,10 +6,10 @@ Both fallback options are **off by default**. Migration `8412_model_profile_fall
 
 Open **Settings → Models → Providers**. Configure the primary profile, not its connection or routing tier. A profile assigned to multiple tiers has one policy. Workspace owners and admins manage custom profiles, pinned managed models, workspace Gemini models and each Aliyun Token Plan model. The signed-in subscriber manages their own international Qwen Coding Plan policy.
 
-- **Fallback model**: choose another verified workspace profile, or **Off**. A different provider or model ID is fine. The backup must support tools and, if the primary supports images, images too. Subscription keys and plan endpoints are not backup destinations. Deleting the backup clears its selection.
+- **Fallback model**: choose another verified workspace profile, or **Off**. A different provider or model ID is fine. The backup must support tools and, if the primary supports images, images too. The configured provider authenticates the custom connection. A key prefix does not establish permission to share a subscription. Deleting the backup clears its selection.
 - **Use deployment provider as fallback**: independently enable the server's configured provider. This switch appears only with a registered environment provider: Gemini API key, Vertex project, DashScope API key or enabled Anthropic API key. A personal subscription, OAuth login, hosted credential pool alone or custom connection does not enable it. Only a compatible deployment model can serve the call.
 
-Each destination can receive conversation history, attachments and tool results and may charge for usage. Confirm only if sharing is appropriate and your provider permits this use. Set any spending limits with the provider. The destination uses its own credentials, never the primary's key.
+Each destination can receive conversation history, attachments and tool results and may charge for usage. Confirm only if sharing is appropriate and your provider permits this use. Set any spending limits with the provider. Brian uses the destination's configured credentials and does not forward the primary's key.
 
 **Alibaba Cloud:** follow the [subscription authorization requirements](qwen-coding-plan.md) before connecting either plan. Verification or a Brian configuration switch is not provider permission. For a PAYG backup, create a verified custom profile using a separate ordinary key and the compatible-mode URL for its region (for example `https://dashscope-intl.aliyuncs.com/compatible-mode/v1` for Singapore).
 

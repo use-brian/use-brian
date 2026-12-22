@@ -3,7 +3,6 @@ import { MODEL_REGISTRY, chatTierDefaults, isRegistryModelAvailable, registryRow
 import { bindExactModelProvider } from '@use-brian/agent-runtime/providers/routing.js'
 import type { LLMProvider } from '@use-brian/agent-runtime/providers/types.js'
 import { ensureServableModel } from './model-resolution.js'
-import { canReceiveFallback, isSubscriptionKey } from './qwen-plan-credentials.js'
 import type { WorkspaceCustomLlmProfileRuntime } from './db/workspace-custom-llm-endpoints.js'
 
 export const fallbackBody = z.object({ fallbackProfileId: z.string().uuid().nullable(), useDeployment: z.boolean() }).strict()
@@ -11,8 +10,7 @@ export const fallbackBody = z.object({ fallbackProfileId: z.string().uuid().null
 export function compatibleBackup(target: WorkspaceCustomLlmProfileRuntime | null, workspaceId: string,
   id: string, vision: boolean, sourceId?: string | null): target is WorkspaceCustomLlmProfileRuntime {
   return !!target && target.workspaceId === workspaceId && target.id === id && target.id !== sourceId &&
-    !!target.verifiedAt && target.supportsTools && (!vision || target.supportsVision) &&
-    !isSubscriptionKey(target.apiKey) && canReceiveFallback(target.baseUrl)
+    !!target.verifiedAt && target.supportsTools && (!vision || target.supportsVision)
 }
 
 /** A backup may have smaller limits than the profile that prepared the turn. */

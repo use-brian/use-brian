@@ -203,7 +203,7 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
         const [fallback, endpoints] = await Promise.all([opts.fallbackStore.read(owner),
           opts.customLlmEndpointStore.list({ workspaceId, actingUserId: subscriber.userId })])
         return { enabled: true, connected, fallback, hasDeploymentProvider: !!opts.hasDeploymentProvider,
-          candidates: endpoints.flatMap(e => e.profiles.filter(p => p.supportsTools && p.verifiedAt && p.canBeFallback)
+          candidates: endpoints.flatMap(e => e.profiles.filter(p => p.supportsTools && p.verifiedAt)
             .map(p => ({ id: p.id, name: `${e.name} / ${p.name}` }))) }
       }
       if (req.method === 'GET') return void res.json(await status(await plan.connected(subscriber)))

@@ -14,7 +14,7 @@ import {
 } from '@use-brian/agent-runtime/providers/wrap-endpoint-fallback.js'
 import { wrapProvider } from '@use-brian/agent-runtime/providers/wrappers.js'
 import { canRouteManagedModel, registryRow, type ChatTierKey } from '@use-brian/shared/model-registry'
-import { isSubscriptionKey, validWorkspaceCredential } from './qwen-plan-credentials.js'
+import { isSubscriptionKey } from './qwen-plan-credentials.js'
 import type { FallbackOwner, profileFallbackStore } from './db/model-profile-fallbacks.js'
 import { compatibleBackup, withProfileLimits, type deploymentFallback } from './model-profile-fallback.js'
 import { deploymentCapabilities } from './edition.js'
@@ -112,10 +112,8 @@ function providerFor(
   fetchFn: typeof fetch = fetch,
   supportsVision = false,
 ): LLMProvider {
-  if (!validWorkspaceCredential(profile.baseUrl, profile.apiKey)) {
-    throw new CustomLlmProbeError('endpoint_auth_failed', 'Invalid credential for this endpoint')
-  }
   const recordedModel = customLlmAlias(profile.profileId)
+  // The prefix only affects secret handling, not which custom URL or model can be used.
   const subscription = isSubscriptionKey(profile.apiKey)
   const usageCompatibleFetch: typeof fetch = async (input, init) => {
     if (subscription) init = { ...init, redirect: 'error' }
@@ -290,7 +288,6 @@ export async function probeCustomLlmVision(
   let baseUrl: string
   try {
     baseUrl = normalizeCustomLlmBaseUrl(input.baseUrl, networkPolicy)
-    if (!validWorkspaceCredential(baseUrl, input.apiKey)) return false
   } catch {
     return false
   }

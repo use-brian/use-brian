@@ -152,8 +152,8 @@ describe("[COMP:app-web/models-settings] workspace tier routing", () => {
 
   it("requires consent before saving a paid backup and lets admins turn it off", async () => {
     const paid = { ...endpoint, id: "endpoint-2", name: "PAYG", profiles: [
-      { ...profile, id: "paid", selector: "custom:paid", canBeFallback: true, endpointId: "endpoint-2", modelId: "different" },
-      { ...profile, id: "other", selector: "custom:other", canBeFallback: false, endpointId: "endpoint-2" },
+      { ...profile, id: "paid", selector: "custom:paid", endpointId: "endpoint-2", modelId: "different" },
+      { ...profile, id: "other", selector: "custom:other", supportsTools: false, endpointId: "endpoint-2" },
     ] };
     getCustomLlmConfiguration.mockResolvedValueOnce({ endpoints: [endpoint, paid], tierDefaults: [] })
       .mockResolvedValue({ endpoints: [endpoint, paid], tierDefaults: [], fallbacks: { [profile.selector]: { fallbackProfileId: "paid", useDeployment: false } } });

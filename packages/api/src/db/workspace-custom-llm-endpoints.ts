@@ -1,7 +1,6 @@
 /** Workspace-scoped OpenAI-compatible connections, profiles, and tier routing. */
 
 import { servingModelAlias } from '@use-brian/shared/model-registry'
-import { canReceiveFallback, validWorkspaceCredential } from '../qwen-plan-credentials.js'
 import { randomUUID } from 'node:crypto'
 import { applyRLSGucs, getAppPool, query, queryWithRLS, rollbackAndRelease } from './client.js'
 import { decryptApiKey, encryptApiKey } from './workspace-llm-provider-settings.js'
@@ -16,7 +15,6 @@ export function isCustomLlmTier(value: string): value is CustomLlmTier {
 export type WorkspaceCustomLlmProfile = {
   id: string
   endpointId: string
-  canBeFallback?: boolean
   workspaceId: string
   name: string
   modelId: string
@@ -170,18 +168,16 @@ export function createDbWorkspaceCustomLlmEndpointStore(
     return encryptApiKey(normalized, encryptionKey)
   }
 
-  const decryptOptional = (baseUrl: string, encrypted: Buffer | null): string | null => {
+  const decryptOptional = (encrypted: Buffer | null): string | null => {
     if (!encrypted) return null
     if (!encryptionKey) throw new CustomLlmEncryptionKeyRequiredError()
-    const key = decryptApiKey(encrypted, encryptionKey)
-    if (!validWorkspaceCredential(baseUrl, key)) throw new Error('Invalid credential for this endpoint')
-    return key
+    return decryptApiKey(encrypted, encryptionKey)
   }
 
   const runtimeProfileFromRow = (row: RuntimeProfileRow | undefined): WorkspaceCustomLlmProfileRuntime | null => {
     if (!row) return null
     const { apiKeyEncrypted, ...profile } = row
-    return { ...profile, apiKey: decryptOptional(profile.baseUrl, apiKeyEncrypted) }
+    return { ...profile, apiKey: decryptOptional(apiKeyEncrypted) }
   }
 
   const tierDefaultFromRow = (row: {
@@ -213,8 +209,7 @@ export function createDbWorkspaceCustomLlmEndpointStore(
       ])
       return endpoints.rows.map((endpoint) => ({
         ...endpoint,
-        profiles: profiles.rows.filter((profile) => profile.endpointId === endpoint.id)
-          .map(profile => ({ ...profile, canBeFallback: canReceiveFallback(endpoint.baseUrl) })),
+        profiles: profiles.rows.filter((profile) => profile.endpointId === endpoint.id),
       }))
     },
 
@@ -259,7 +254,6 @@ export function createDbWorkspaceCustomLlmEndpointStore(
 
     async create({ actingUserId, workspaceId, input }) {
       const id = randomUUID()
-      if (!validWorkspaceCredential(input.baseUrl, input.apiKey)) throw new Error('Invalid credential for this endpoint')
       const encrypted = encryptOptional(input.apiKey)
       const client = await getAppPool().connect()
       try {
@@ -398,7 +392,7 @@ export function createDbWorkspaceCustomLlmEndpointStore(
       const row = result.rows[0]
       if (!row) return null
       const { apiKeyEncrypted, ...endpoint } = row
-      return { ...endpoint, apiKey: decryptOptional(endpoint.baseUrl, apiKeyEncrypted) }
+      return { ...endpoint, apiKey: decryptOptional(apiKeyEncrypted) }
     },
 
     async getRuntimeSystem({ workspaceId, profileId }) {

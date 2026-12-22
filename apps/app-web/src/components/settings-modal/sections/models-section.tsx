@@ -287,7 +287,7 @@ export function ModelsSection() {
 
   function fallbackControls(selector: string, label: string, vision: boolean) {
     const config = bundle.data?.custom;
-    const candidates = customProfiles.filter(({ profile: p }) => p.selector !== selector && p.canBeFallback &&
+    const candidates = customProfiles.filter(({ profile: p }) => p.selector !== selector &&
       p.supportsTools && p.verifiedAt && (!vision || p.supportsVision))
       .map(({ endpoint, profile }) => ({ id: profile.id, name: customProfileLabel(endpoint, profile) }));
     return <ProfileFallbackControls key={selector} label={label} candidates={candidates} disabled={customSaving}

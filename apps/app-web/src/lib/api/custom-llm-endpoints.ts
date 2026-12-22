@@ -8,7 +8,6 @@ export type CustomLlmTier = "standard" | "pro" | "max" | "research";
 export type CustomLlmProfile = {
   id: string;
   endpointId: string;
-  canBeFallback?: boolean;
   workspaceId: string;
   selector: string;
   name: string;
