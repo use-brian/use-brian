@@ -8,7 +8,7 @@ export type CustomLlmTier = "standard" | "pro" | "max" | "research";
 export type CustomLlmProfile = {
   id: string;
   endpointId: string;
-  quotaFallbackProfileId?: string | null;
+  canBeFallback?: boolean;
   workspaceId: string;
   selector: string;
   name: string;
@@ -33,14 +33,6 @@ export type CustomLlmEndpoint = {
   name: string;
   baseUrl: string;
   hasApiKey: boolean;
-  /**
-   * Admin opt-in: when this endpoint fails, the turn is answered by the
-   * built-in model the tier would otherwise have used, and the reader is told
-   * it happened. Off by default, because turning it on sends workspace
-   * content to a provider the admin did not originally pick and bills the
-   * fallback turn as ordinary platform usage.
-   */
-  fallbackToDefaultOnFailure: boolean;
   createdAt: string;
   updatedAt: string;
   profiles: CustomLlmProfile[];
@@ -78,14 +70,19 @@ async function responseError(res: Response, fallback: string): Promise<Error> {
   return error;
 }
 
-export async function getCustomLlmConfiguration(workspaceId: string): Promise<{
+export type ProfileFallback = { fallbackProfileId: string | null; useDeployment: boolean };
+type Configuration = {
   endpoints: CustomLlmEndpoint[];
   tierDefaults: CustomLlmTierDefault[];
-}> {
+  fallbacks?: Record<string, ProfileFallback>;
+  hasDeploymentProvider?: boolean;
+  geminiModels?: { alias: string; name: string; vision: boolean }[];
+};
+export async function getCustomLlmConfiguration(workspaceId: string): Promise<Configuration> {
   const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints`);
   if (res.status === 404) throw new CustomLlmEndpointsUnavailableError();
   if (!res.ok) throw await responseError(res, `endpoint list failed (${res.status})`);
-  return (await res.json()) as { endpoints: CustomLlmEndpoint[]; tierDefaults: CustomLlmTierDefault[] };
+  return (await res.json()) as Configuration;
 }
 
 export async function listCustomLlmEndpoints(workspaceId: string): Promise<CustomLlmEndpoint[]> {
@@ -153,33 +150,13 @@ export async function deleteCustomLlmEndpoint(workspaceId: string, endpointId: s
   if (!res.ok && res.status !== 404) throw await responseError(res, `endpoint delete failed (${res.status})`);
 }
 
-export async function setCustomLlmQuotaFallback(
-  workspaceId: string,
-  endpointId: string,
-  profileId: string,
-  quotaFallbackProfileId: string | null,
-): Promise<CustomLlmProfile> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/profiles/${profileId}/quota-fallback`, {
-    method: "PATCH",
+export async function setProfileFallback(workspaceId: string, selector: string, policy: ProfileFallback): Promise<void> {
+  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/profile-fallback`, {
+    method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ quotaFallbackProfileId }),
-  });
-  if (!res.ok) throw await responseError(res, `quota fallback update failed (${res.status})`);
-  return ((await res.json()) as { profile: CustomLlmProfile }).profile;
-}
-
-export async function setCustomLlmFallbackPolicy(
-  workspaceId: string,
-  endpointId: string,
-  fallbackToDefaultOnFailure: boolean,
-): Promise<CustomLlmEndpoint> {
-  const res = await authFetch(`${API_URL}/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/fallback`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fallbackToDefaultOnFailure }),
+    body: JSON.stringify({ selector, ...policy }),
   });
   if (!res.ok) throw await responseError(res, `fallback update failed (${res.status})`);
-  return ((await res.json()) as { endpoint: CustomLlmEndpoint }).endpoint;
 }
 
 export async function setCustomLlmTierDefault(

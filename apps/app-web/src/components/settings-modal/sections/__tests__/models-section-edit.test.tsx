@@ -46,7 +46,7 @@ vi.mock("@/lib/api/custom-llm-endpoints", () => ({
   deleteCustomLlmProfile: vi.fn(),
   getCustomLlmConfiguration,
   setCustomLlmTierDefault: vi.fn(),
-  setCustomLlmQuotaFallback: vi.fn(),
+  setProfileFallback: vi.fn(),
   updateCustomLlmProfile,
 }));
 vi.mock("../custom-llm-endpoints-block", () => ({
@@ -61,7 +61,7 @@ import type { Dictionary } from "@/lib/i18n/dictionaries";
 import { en } from "@/lib/i18n/dictionaries/en";
 import { clearWorkspaceModelRoute, setWorkspaceModelRoute, type MenuModel } from "@/lib/api/models";
 import { confirmDialog } from "@/components/ui/confirm-dialog";
-import { setCustomLlmQuotaFallback } from "@/lib/api/custom-llm-endpoints";
+import { setProfileFallback } from "@/lib/api/custom-llm-endpoints";
 import { resetSurfaceCache } from "@/lib/surface-cache";
 import { ModelsSection } from "../models-section";
 
@@ -152,34 +152,52 @@ describe("[COMP:app-web/models-settings] workspace tier routing", () => {
 
   it("requires consent before saving a paid backup and lets admins turn it off", async () => {
     const paid = { ...endpoint, id: "endpoint-2", name: "PAYG", profiles: [
-      { ...profile, id: "paid", endpointId: "endpoint-2" },
-      { ...profile, id: "other", endpointId: "endpoint-2", modelId: "different" },
+      { ...profile, id: "paid", selector: "custom:paid", canBeFallback: true, endpointId: "endpoint-2", modelId: "different" },
+      { ...profile, id: "other", selector: "custom:other", canBeFallback: false, endpointId: "endpoint-2" },
     ] };
     getCustomLlmConfiguration.mockResolvedValueOnce({ endpoints: [endpoint, paid], tierDefaults: [] })
-      .mockResolvedValue({ endpoints: [{ ...endpoint, profiles: [{ ...profile, quotaFallbackProfileId: "paid" }] }, paid], tierDefaults: [] });
+      .mockResolvedValue({ endpoints: [endpoint, paid], tierDefaults: [], fallbacks: { [profile.selector]: { fallbackProfileId: "paid", useDeployment: false } } });
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
-    const open = () => openTier(container, `${t.quotaFallback}: hinson-pro / terra-high`);
+    const open = () => openTier(container, `${t.fallbackModel}: hinson-pro / terra-high`);
     try {
       await act(async () => root.render(<I18nProvider locale="en" dict={en}><ModelsSection /></I18nProvider>));
       await act(async () => click(container, button => button.textContent === t.viewProviders));
       const choices = await open();
-      expect(choices.map(option => option.textContent)).toEqual([t.quotaOff, "PAYG / terra-high"]);
+      expect(choices.map(option => option.textContent)).toEqual([t.fallbackOff, "PAYG / terra-high"]);
       await act(async () => choices[1].click());
-      expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ description: t.quotaConsent }));
-      expect(setCustomLlmQuotaFallback).not.toHaveBeenCalled();
+      expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ description: t.fallbackConsent }));
+      expect(setProfileFallback).not.toHaveBeenCalled();
+      expect(container.textContent).not.toContain(t.deploymentFallback);
       vi.mocked(confirmDialog).mockResolvedValueOnce(true);
       const retry = await open();
       await act(async () => retry[1].click());
-      expect(setCustomLlmQuotaFallback).toHaveBeenCalledWith("ws-1", endpoint.id, profile.id, "paid");
+      expect(setProfileFallback).toHaveBeenCalledWith("ws-1", profile.selector, { fallbackProfileId: "paid", useDeployment: false });
       const saved = await open();
       await act(async () => saved[0].click());
-      expect(setCustomLlmQuotaFallback).toHaveBeenLastCalledWith("ws-1", endpoint.id, profile.id, null);
+      expect(setProfileFallback).toHaveBeenLastCalledWith("ws-1", profile.selector, { fallbackProfileId: null, useDeployment: false });
       expect(confirmDialog).toHaveBeenCalledTimes(2);
     } finally {
       await act(async () => root.unmount());
       container.remove();
     }
+  });
+
+  it("shows an independent, opt-in deployment switch only on configured deployments", async () => {
+    getCustomLlmConfiguration.mockResolvedValue({ endpoints: [endpoint], tierDefaults: [], hasDeploymentProvider: true });
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<I18nProvider locale="en" dict={en}><ModelsSection /></I18nProvider>));
+      await act(async () => click(container, button => button.textContent === t.viewProviders));
+      const toggle = container.querySelector<HTMLElement>(`[aria-label="${t.deploymentFallback}: hinson-pro / terra-high"]`)!;
+      expect(toggle.getAttribute("aria-checked")).toBe("false");
+      vi.mocked(confirmDialog).mockResolvedValueOnce(true);
+      await act(async () => toggle.click());
+      expect(confirmDialog).toHaveBeenCalledWith(expect.objectContaining({ description: t.fallbackConsent }));
+      expect(t.fallbackConsent).toMatch(/receive the conversation.*charge.*notify/i);
+      expect(setProfileFallback).toHaveBeenCalledWith("ws-1", profile.selector, { fallbackProfileId: null, useDeployment: true });
+    } finally { await act(async () => root.unmount()); container.remove(); }
   });
 
   it("offers Aliyun in all tier dropdowns after connecting and saves the workspace alias", async () => {
