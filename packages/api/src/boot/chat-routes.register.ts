@@ -125,6 +125,8 @@ export function registerChatRoutes(scope: ChatRoutesScope) {
     llmProviderSettingsStore: llmProviderSettingsStore ?? undefined,
     resolveWorkspaceByoGeminiKey,
     buildWorkspaceProvider: (apiKey: string) => wrapProvider(createGeminiProvider(apiKey)),
+    resolveCodingPlan: scope.codingPlan?.resolve,
+    resolveTokenPlan: scope.tokenPlan?.resolve,
     resolveWorkspaceCustomLlm,
     systemPrompt: webChatSystemPrompt,
     tools: allTools,

@@ -40,10 +40,14 @@ const decisionEvaluationProfileStore = {
   listApproved: vi.fn(),
 }
 
-function makeApp(overrides?: Partial<ModelMenuRouteOptions>) {
+function makeApp(overrides?: Partial<ModelMenuRouteOptions>, native = false) {
   const app = express()
   app.use(express.json())
-  app.use((req, _res, next) => { (req as { userId?: string }).userId = 'u1'; next() })
+  app.use((req, _res, next) => {
+    req.userId = 'u1'
+    if (native) { req.authSessionId = 'browser'; req.authVersion = 1 }
+    next()
+  })
   app.use('/api', modelMenuRoutes({
     workspaceStore: { getRole } as never,
     meteredProfileStore: profiles as never,
@@ -65,6 +69,53 @@ beforeEach(() => {
   endpointStore.listModelRoutes.mockResolvedValue([])
   decisionRoutingStore.get.mockResolvedValue(null)
   decisionEvaluationProfileStore.listApproved.mockResolvedValue([])
+})
+
+describe('[COMP:api/model-menu] personal Coding Plan', () => {
+  const workspaceId = '00000000-0000-4000-8000-000000000001'
+  const path = `/api/workspaces/${workspaceId}/me/qwen-coding-plan?viewerId=u1`
+  const codingPlan = { connect: vi.fn(), remove: vi.fn(), connected: vi.fn().mockResolvedValue(true) }
+  const apiKey = 'sk-sp-fictional'
+
+  it('keeps Beijing opt-in and subscription mutations independent', async () => {
+    const tokenPlan = { ...codingPlan, connect: vi.fn() }
+    const beijing = path.replace('qwen-coding-plan', 'aliyun-token-plan')
+    await request(makeApp({ codingPlan }, true)).put(beijing).send({ apiKey }).expect(404)
+    const app = makeApp({ tokenPlan }, true)
+    await request(app).put(path).send({ apiKey }).expect(404)
+    await request(app).put(beijing).send({ apiKey }).expect(200, { enabled: true, connected: true })
+    expect(tokenPlan.connect).toHaveBeenCalledExactlyOnceWith({ userId: 'u1', workspaceId }, apiKey)
+    expect(codingPlan.connect).not.toHaveBeenCalled()
+  })
+
+  it('requires opt-in, membership and the same native viewer after token refresh', async () => {
+    await request(makeApp({}, true)).get(path).expect(200, { enabled: false, connected: false })
+    await request(makeApp({}, true)).put(path).send({ apiKey }).expect(404)
+    await request(makeApp({ codingPlan })).get(path).expect(401)
+    const app = makeApp({ codingPlan }, true)
+    await request(app).put(path.replace('u1', 'u2')).send({ apiKey }).expect(403)
+    getRole.mockResolvedValue(null)
+    await request(app).delete(path).expect(403)
+    expect(codingPlan.connected).not.toHaveBeenCalled()
+    expect(codingPlan.connect).not.toHaveBeenCalled()
+    expect(codingPlan.remove).not.toHaveBeenCalled()
+  })
+
+  it('rejects ordinary keys and extra fields, and returns only status or safe errors', async () => {
+    const app = makeApp({ codingPlan }, true)
+    const subscriber = { userId: 'u1', workspaceId }
+    for (const body of [{ apiKey: 'sk-ordinary' }, { apiKey, userId: 'u2' }, { apiKey, baseUrl: 'https://example.org' }]) {
+      await request(app).put(path).send(body).expect(400, { code: 'invalid_coding_plan_key' })
+    }
+    expect(codingPlan.connect).not.toHaveBeenCalled()
+    codingPlan.connect.mockRejectedValueOnce(new Error(apiKey))
+    await request(app).put(path).send({ apiKey }).expect(500, { code: 'coding_plan_unavailable' })
+    await request(app).put(path).send({ apiKey }).expect(200, { enabled: true, connected: true })
+    expect(codingPlan.connect).toHaveBeenCalledWith(subscriber, apiKey)
+    await request(app).get(path).expect('cache-control', /no-store/).expect(200, { enabled: true, connected: true })
+    await request(app).delete(path).expect(200, { enabled: true, connected: false })
+    expect(codingPlan.remove).toHaveBeenCalledExactlyOnceWith(subscriber)
+  })
 })
 
 describe('[COMP:api/model-menu] GET /models/menu', () => {

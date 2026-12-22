@@ -42,7 +42,8 @@ import type { MeteredProfileStore } from '../db/metered-profile-store.js'
 import { isDefaultableClass, type WorkspaceModelDefaultsStore } from '../db/workspace-model-defaults-store.js'
 import type { WorkspaceCustomLlmEndpointStore } from '../db/workspace-custom-llm-endpoints.js'
 import { CUSTOM_LLM_TIERS, isCustomLlmTier } from '../db/workspace-custom-llm-endpoints.js'
-import { customLlmAlias } from '../custom-llm-runtime.js'
+import type { CodingPlan } from '../qwen-coding-plan.js'
+import { CustomLlmProbeError, customLlmAlias } from '../custom-llm-runtime.js'
 import { deploymentCapabilities } from '../edition.js'
 import type { WorkspaceDecisionRoutingStore } from '../db/workspace-decision-routing.js'
 import type {
@@ -58,6 +59,8 @@ import {
 
 export type ModelMenuRouteOptions = {
   workspaceStore: WorkspaceStore
+  codingPlan?: Pick<CodingPlan, 'connected' | 'connect' | 'remove'>
+  tokenPlan?: Pick<CodingPlan, 'connected' | 'connect' | 'remove'>
   meteredProfileStore: MeteredProfileStore
   modelDefaultsStore: WorkspaceModelDefaultsStore
   customLlmEndpointStore?: WorkspaceCustomLlmEndpointStore
@@ -165,6 +168,42 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
     }
     return true
   }
+
+  // Never include a personal subscription in workspace model menus or defaults.
+  const planKey = z.object({ apiKey: z.string().trim().max(2048).regex(/^sk-sp-[A-Za-z0-9_-]+$/) }).strict()
+  for (const [path, plan] of [['qwen-coding-plan', opts.codingPlan], ['aliyun-token-plan', opts.tokenPlan]] as const)
+    router.all(`/workspaces/:workspaceId/me/${path}`, async (req, res) => {
+    res.set('Cache-Control', 'private, no-store')
+    if (!req.userId || !req.authSessionId || req.authVersion === undefined) {
+      return void res.status(401).json({ error: 'Sign in to manage a personal connection.' })
+    }
+    const { workspaceId } = req.params
+    if (!z.string().uuid().safeParse(workspaceId).success) return void res.sendStatus(400)
+    if (!['GET', 'PUT', 'DELETE'].includes(req.method)) return void res.sendStatus(405)
+    // A browser can refresh credentials into a different account mid-request.
+    // The expected viewer only narrows authority; never use it for a lookup.
+    if (req.query.viewerId !== req.userId) return void res.sendStatus(403)
+    if (!plan) {
+      if (req.method === 'GET') return void res.json({ enabled: false, connected: false })
+      return void res.sendStatus(404)
+    }
+    try {
+      if (!(await memberOr403(req, res, workspaceId))) return
+      const subscriber = { userId: req.userId, workspaceId }
+      if (req.method === 'GET') return void res.json({ enabled: true, connected: await plan.connected(subscriber) })
+      if (req.method === 'DELETE') {
+        await plan.remove(subscriber)
+        return void res.json({ enabled: true, connected: false })
+      }
+      const input = planKey.safeParse(req.body)
+      if (!input.success) return void res.status(400).json({ code: 'invalid_coding_plan_key' })
+      await plan.connect(subscriber, input.data.apiKey)
+      res.json({ enabled: true, connected: true })
+    } catch (error) {
+      if (error instanceof CustomLlmProbeError) return void res.status(error.httpStatus).json({ code: error.code })
+      res.status(500).json({ code: 'coding_plan_unavailable' })
+    }
+  })
 
   router.get('/models/menu', async (req, res) => {
     const workspaceId = typeof req.query.workspaceId === 'string' ? req.query.workspaceId : ''

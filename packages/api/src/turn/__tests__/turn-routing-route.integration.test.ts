@@ -168,6 +168,174 @@ describe.sequential('[COMP:api/turn-kernel] turn routing through the real routes
     await getAppPool().end(); await getPool().end()
   })
 
+  it('isolates encrypted personal Coding Plan credentials under app_user and cascades membership removal', async () => {
+    const { createCodingPlanStore } = await import('../../db/personal-qwen-coding-plan.js')
+    const { queryWithRLS } = await import('../../db/client.js')
+    const f = await persistentContextFixture('confidential')
+    const store = createCodingPlanStore(Buffer.alloc(32, 42))
+    const subscriber = { workspaceId: f.workspaceId, userId: f.firstId }
+    const key = 'sk-sp-fictional'
+    try {
+      await store.save(subscriber, key)
+      expect(await store.load(subscriber)).toBe(key)
+      expect(await store.load({ ...subscriber, workspaceId: randomUUID() })).toBeNull()
+      expect(await store.load({ ...subscriber, userId: f.ownerId })).toBeNull()
+      const sql = 'SELECT current_user,api_key_encrypted FROM personal_qwen_coding_plan WHERE workspace_id=$1'
+      const { rows: [row] } = await queryWithRLS(f.firstId, sql, [f.workspaceId])
+      expect(row.current_user).toBe('app_user')
+      expect(row.api_key_encrypted.includes(key)).toBe(false)
+      expect((await queryWithRLS(f.ownerId, sql, [f.workspaceId])).rows).toEqual([])
+      const token = createCodingPlanStore(Buffer.alloc(32, 42), 'aliyun-token-plan')
+      expect(await token.load(subscriber)).toBeNull()
+      await token.save(subscriber, key + '-beijing')
+      expect(await store.load(subscriber)).toBe(key)
+      await store.remove(subscriber)
+      expect(await token.load(subscriber)).toBe(key + '-beijing')
+      await expect(queryWithRLS(f.ownerId, 'INSERT INTO personal_qwen_coding_plan VALUES ($1,$2,$3,$4)',
+        [f.workspaceId, f.secondId, row.api_key_encrypted, token.plan])).rejects.toMatchObject({ code: '42501' })
+      await store.save(subscriber, key + '-new')
+      expect(await store.load(subscriber)).toBe(key + '-new')
+      await f.pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [f.workspaceId, f.firstId])
+      expect(await store.connected(subscriber)).toBe(false)
+      expect(await token.connected(subscriber)).toBe(false)
+    } finally { await f.cleanup() }
+  })
+
+  it('connects both Coding Plan products, serves private Chat from encrypted settings, then disconnects independently', async () => {
+    const { createCodingPlanStore } = await import('../../db/personal-qwen-coding-plan.js')
+    const { createCodingPlan } = await import('../../qwen-coding-plan.js')
+    const { modelMenuRoutes } = await import('../../routes/model-menu.js')
+    const { createWorkspaceStore } = await import('../../db/workspace-store.js')
+    const { createMeteredProfileStore } = await import('../../db/metered-profile-store.js')
+    const { createWorkspaceModelDefaultsStore } = await import('../../db/workspace-model-defaults-store.js')
+    const f = await persistentContextFixture('confidential')
+    try {
+      const device = (await authSessionStore.create(f.ownerId, { deviceLabel: 'Browser', userAgent: null, ipAddress: null }))!
+      const requests: Array<{ url: string; bearer: string | null; model: string }> = []
+      const fetchFn: typeof fetch = async (url, init) => {
+        const body = JSON.parse(String(init?.body))
+        const bearer = new Headers(init?.headers).get('authorization')
+        requests.push({ url: String(url), bearer, model: body.model })
+        const probe = body.tools?.[0]?.function?.name === 'connectionCheck'
+        const delta = probe ? { tool_calls: [{ index: 0, id: 'probe', function: { name: 'connectionCheck', arguments: '{"ok":true}' } }] }
+          : { content: 'Reply from the private subscription.' }
+        const frame = { choices: [{ delta, finish_reason: probe ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5 } }
+        return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+      }
+      const key = Buffer.alloc(32, 42)
+      const codingPlan = createCodingPlan(createCodingPlanStore(key), { fetchFn })
+      const tokenPlan = createCodingPlan(createCodingPlanStore(key, 'aliyun-token-plan'), { fetchFn })
+      const app = express(); app.use(express.json()); app.use((req, _res, next) => {
+        req.userId = f.ownerId; req.authSessionId = device.id; req.authVersion = device.authVersion; next()
+      })
+      app.use('/api', modelMenuRoutes({ codingPlan, tokenPlan, workspaceStore: createWorkspaceStore(),
+        meteredProfileStore: createMeteredProfileStore(), modelDefaultsStore: createWorkspaceModelDefaultsStore(), configuredProviders: new Set() }))
+      const calls = { research: 0, topic: 0, split: 0, other: 0, main: 0 }
+      app.use('/api/chat', chatRoutes({ provider: provider(FIXED[0]!, calls), systemPrompt: 'Answer.', tools: new Map(),
+        resolveCodingPlan: codingPlan.resolve, resolveTokenPlan: tokenPlan.resolve, memoryStore: createDbMemoryStore(),
+        capabilityStore: createDbCapabilityStore(), pendingApprovalsStore: createPendingApprovalsStore() }))
+      const products = [['qwen-coding-plan', 'https://coding-intl.dashscope.aliyuncs.com/v1'],
+        ['aliyun-token-plan', 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1']] as const
+      const path = (plan: string) => `/api/workspaces/${f.workspaceId}/me/${plan}?viewerId=${f.ownerId}`
+      for (const [plan] of products) {
+        await request(app).put(path(plan)).send({ apiKey: `sk-sp-fictional-${plan}` }).expect(200, { enabled: true, connected: true })
+      }
+      for (const [plan, url] of products) {
+        await request(app).get(path(plan)).expect(200, { enabled: true, connected: true })
+        const turn = await request(app).post('/api/chat').send({ workspaceId: f.workspaceId, assistantId: f.assistantId,
+          channelId: randomUUID(), sessionAudience: 'personal', appOrigin: 'chat', model: plan, codingPlanViewerId: f.ownerId, message: 'thanks' })
+          .buffer(true).parse((res, done) => { let text = ''; res.on('data', data => { text += data }); res.on('end', () => done(null, text)) })
+        expect(turn.body).toContain('Reply from the private subscription.')
+        expect(turn.body).not.toContain('sk-sp-')
+        expect(requests.at(-1)).toEqual({ url: `${url}/chat/completions`, bearer: `Bearer sk-sp-fictional-${plan}`, model: 'qwen3.7-plus' })
+        await request(app).delete(path(plan)).expect(200, { enabled: true, connected: false })
+        await request(app).get(path(plan)).expect(200, { enabled: true, connected: false })
+      }
+      expect(requests).toHaveLength(4)
+      expect(calls.main).toBe(0)
+    } finally { await f.cleanup() }
+  })
+
+  it.each(['qwen-coding-plan', 'aliyun-token-plan'])('allows only native personal Coding Plan turns (%s) and never substitutes the deployment provider', async (selector) => {
+    const f = await persistentContextFixture('confidential')
+    try {
+      const device = (await authSessionStore.create(f.ownerId, { deviceLabel: 'Fictional browser', userAgent: null, ipAddress: null }))!
+      const session = await createPersonalWebSession({ assistantId: f.assistantId, userId: f.ownerId,
+        workspaceId: f.workspaceId, channelType: 'web', channelId: randomUUID(), appOrigin: 'chat' },
+        { actorUserId: f.ownerId, authSessionId: device.id, authVersion: device.authVersion })
+      const calls = { research: 0, topic: 0, split: 0, other: 0, main: 0 }
+      const personal = { ...calls }
+      const { createDbFileStore } = await import('../../db/file-store.js')
+      const fileStore = createDbFileStore()
+      const personalLlm = provider(FIXED[0]!, personal)
+      const resolveCodingPlan = vi.fn(async (): Promise<LLMProvider | null> => personalLlm)
+      const workspace = vi.fn(async () => null)
+      const app = express(); app.use(express.json()); app.use((req, _res, next) => {
+        req.userId = f.ownerId; req.authSessionId = device.id; req.authVersion = device.authVersion; next()
+      })
+      const other = vi.fn(async () => null)
+      const capabilityStore = createDbCapabilityStore()
+      app.use('/chat', chatRoutes({ provider: provider(FIXED[0]!, calls),
+        resolveCodingPlan: selector === 'qwen-coding-plan' ? resolveCodingPlan : other,
+        resolveTokenPlan: selector === 'aliyun-token-plan' ? resolveCodingPlan : other,
+        resolveWorkspaceCustomLlm: workspace, fileStore,
+        systemPrompt: 'Answer the question.', tools: new Map(), memoryStore: createDbMemoryStore(),
+        capabilityStore, pendingApprovalsStore: createPendingApprovalsStore() }))
+      const send = async (overrides: object = {}) => request(app).post('/chat').send({ sessionId: session.id,
+        assistantId: f.assistantId, workspaceId: f.workspaceId, message: 'thanks', model: selector, appOrigin: 'chat',
+        codingPlanViewerId: f.ownerId, sessionAudience: 'personal', ...overrides }).buffer(true).parse((response, done) => {
+          let text = ''; response.on('data', (chunk: Buffer) => { text += chunk.toString() }); response.on('end', () => done(null, text))
+        })
+      for (const invalid of [{ mode: 'research' }, { midTurn: true }, { sessionAudience: undefined }, { codingPlanViewerId: f.firstId },
+        { appOrigin: 'doc' }, { roomResponseGroup: {} }, { retryOfTurnId: 'a'.repeat(64) }, { truncateFromMessageId: randomUUID() }]) {
+        expect((await send(invalid)).status).toBe(400)
+      }
+      expect((await send({ sessionId: f.session.id })).body).toContain('personal_session_required')
+      expect(resolveCodingPlan).not.toHaveBeenCalled()
+      resolveCodingPlan.mockResolvedValueOnce(null)
+      const missing = await send()
+      expect(missing.body).toContain('coding_plan_unavailable')
+      expect(missing.body).not.toContain('user_message_saved')
+      const scope = { sessionId: session.id, workspaceId: f.workspaceId, userId: f.ownerId }
+      const image = await fileStore.cache({ ...scope, fileName: 'image.png', mimeType: 'image/png', content: 'data:image/png;base64,YQ==', sizeBytes: 1 })
+      const text = await fileStore.cache({ ...scope, fileName: 'notes.txt', mimeType: 'text/plain', content: 'Fictional notes.', sizeBytes: 16 })
+      for (const [body, code] of [
+        [{ fileIds: [image.id] }, 'coding_plan_image_unsupported'],
+        [{ fileIds: [text.id, randomUUID()] }, 'retry_attachments_unavailable'],
+        [{ attachedRecordingIds: [randomUUID()] }, 'retry_attachments_unavailable'],
+      ] as const) {
+        const refused = await send(body)
+        expect(refused.body).toContain(code)
+        expect(refused.body).not.toContain('user_message_saved')
+      }
+      expect(personal.main).toBe(0)
+      const success = await send({ fileIds: [text.id] })
+      expect(success.body.match(/event: user_message_saved/g)).toHaveLength(1)
+      expect(success.body).toContain('Fictional routed reply.')
+      expect(resolveCodingPlan).toHaveBeenLastCalledWith({ userId: f.ownerId, workspaceId: f.workspaceId })
+      expect(personal.main).toBe(1)
+      resolveCodingPlan.mockResolvedValueOnce({ ...personalLlm, createSession() {
+        return { async *send() { throw Object.assign(new Error('Subscription quota exhausted'), { status: 403 }) } }
+      } })
+      const failure = await send()
+      expect(failure.body).not.toContain('Fictional routed reply.')
+      expect(failure.body).not.toContain('provider_retry_available')
+      expect(failure.body.match(/event: user_message_saved/g)).toHaveLength(1)
+      const prior = (await f.pool.query('SELECT id FROM session_messages WHERE session_id=$1 ORDER BY sequence_num LIMIT 1', [session.id])).rows[0]
+      vi.spyOn(capabilityStore, 'listActive').mockRejectedValueOnce(new Error('Fictional capability read failure'))
+      const interrupted = await send({ message: 'Follow-up', replyTo: { id: prior.id, text: 'Quoted excerpt' } })
+      expect(interrupted.body.match(/event: user_message_saved/g)).toHaveLength(1)
+      expect(interrupted.body.indexOf('event: user_message_saved')).toBeLessThan(interrupted.body.indexOf('event: error'))
+      const saved = (await f.pool.query('SELECT id FROM session_messages WHERE session_id=$1 AND reply_to_text=$2', [session.id, 'Quoted excerpt'])).rows
+      expect(saved).toHaveLength(1)
+      expect(interrupted.body).toContain(saved[0].id)
+      expect(personal.main).toBe(1)
+      expect(other).not.toHaveBeenCalled()
+      expect(calls.main).toBe(0)
+      expect(workspace).not.toHaveBeenCalledWith(expect.objectContaining({ allowFailureFallback: true }))
+    } finally { await f.cleanup() }
+  })
+
   it.each(FIXED)('$turn', async (fixed) => {
     const f = await persistentContextFixture('confidential')
     try {
