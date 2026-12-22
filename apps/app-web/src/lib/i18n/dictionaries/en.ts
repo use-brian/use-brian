@@ -12230,9 +12230,7 @@ export const en = {
       deliveryAudience: {
         replyClearance: "Maximum reply sensitivity",
         inputClearance: "New message sensitivity",
-        automaticInput: "Automatic",
-        inputClearanceHint: "For new text written directly in the group. Automatic uses the reply limit, except for restored conversations that used Internal. Those keep Internal.",
-        inputOverLimit: "Choose a message sensitivity at or below the reply limit, or raise the reply limit.",
+        inputClearanceHint: "New messages use the lower of the group’s reply limit and the assistant’s clearance. Brian doesn’t inspect the content to set sensitivity.",
         scopedLimits: "Limit to departments or projects (optional)",
         details: "Details & approval history",
         manualProjectIds: "Enter project IDs manually",

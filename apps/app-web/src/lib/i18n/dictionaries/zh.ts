@@ -11921,9 +11921,7 @@ export const zh: Dictionary = {
       deliveryAudience: {
         replyClearance: "回覆的最高敏感等級",
         inputClearance: "新訊息的敏感等級",
-        automaticInput: "自動",
-        inputClearanceHint: "適用於直接在群組中撰寫的新文字。自動模式沿用回覆上限；已還原且原先屬於內部等級的對話會保留內部等級。",
-        inputOverLimit: "請選擇不超過回覆上限的訊息敏感等級，或提高回覆上限。",
+        inputClearanceHint: "新訊息的敏感等級取群組回覆上限與助理權限等級中較低的一項。Brian 不會根據訊息內容判斷敏感等級。",
         scopedLimits: "限制部門或專案（可選）",
         details: "詳細資料及批准記錄",
         manualProjectIds: "手動輸入專案 ID",

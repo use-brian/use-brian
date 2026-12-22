@@ -166,33 +166,20 @@ describe("[COMP:app-web/channel-delivery-audiences] Delivery audience", () => {
     await click(copy.save);
     expectWrite([{ ...input(first), clearance: "confidential", compartments: ["team:dept-finance", "team:dept-ops"] }, input(second)]);
   });
-  it("saves a topic input level independently of its reply limit and keeps sibling policies", async () => {
-    const sibling = { ...first, inputClearance: "public" as const };
-    await render(channel([sibling, second])); await add(); await fill("channelId", "-100333:topic:7");
-    expect(host.querySelector("form")?.textContent).toContain(copy.automaticInput);
-    await select(1, en.studioPage.channels.clearance.confidential);
-    await select(2, en.studioPage.channels.clearance.internal);
-    await click(copy.save);
-    expectWrite([input(sibling), input(second), { channelId: "-100333:topic:7", audienceType: "group", clearance: "confidential",
-      inputClearance: "internal", compartments: [], projectIds: [], recipientUserId: null, expiresAt: null }]);
-  });
-  it("keeps the selected input level when lowering the reply limit and permits an explicit reset", async () => {
+  it("saves only the group limit, even when editing an old Telegram approval", async () => {
     const group = { ...first, clearance: "confidential" as const, inputClearance: "internal" as const };
     await render(channel([group])); await click(copy.edit);
+    expect(host.querySelector("form")?.textContent).toContain(copy.inputClearanceHint);
     await select(1, en.studioPage.channels.clearance.public);
-    expect(button(copy.save).disabled).toBe(true);
-    expect(host.querySelector('[aria-invalid="true"]')?.textContent).toContain(en.studioPage.channels.clearance.internal);
-    expect(host.textContent).toContain(copy.inputOverLimit);
-    expect(confirmDialog).not.toHaveBeenCalled();
-    await select(2, copy.automaticInput); await click(copy.save);
-    expectWrite([{ ...input(group), clearance: "public", inputClearance: null }]);
+    await click(copy.save);
+    expectWrite([{ ...input(first), clearance: "public" }]);
   });
-  it("shows both group levels to a member and limits the input control to Telegram groups", async () => {
+  it("explains automatic sensitivity on Telegram and Slack groups, not individual destinations", async () => {
     const group = { ...first, inputClearance: "public" as const };
     await render(channel([group]), false);
     const limits = host.querySelector("dl")!;
     expect(limits.children[0].textContent).toBe(copy.replyClearance + en.studioPage.channels.clearance.internal);
-    expect(limits.children[1].textContent).toBe(copy.inputClearance + en.studioPage.channels.clearance.public);
+    expect(limits.children[1].textContent).toBe(copy.inputClearance + copy.inputClearanceHint);
     expect(approvalActions()).toHaveLength(0);
     await render(channel([second])); await click(copy.edit);
     expect(host.textContent).not.toContain(copy.inputClearance);
@@ -202,7 +189,7 @@ describe("[COMP:app-web/channel-delivery-audiences] Delivery audience", () => {
     await click(copy.edit);
     expect(host.querySelector("form")?.textContent).toContain(copy.groupWarning);
     expect(host.textContent).not.toContain(copy.privateWarning);
-    expect(host.textContent).not.toContain(copy.inputClearance);
+    expect(host.querySelector("form")?.textContent).toContain(copy.inputClearanceHint);
   });
   it("removes only the targeted binding with removal-specific confirmation", async () => {
     await render(); await click(copy.remove, host.querySelectorAll("li")[1]);
