@@ -29,13 +29,13 @@ const endpoint = {
   name: 'Local gateway',
   baseUrl: 'http://model.example/v1',
   hasApiKey: false,
-  fallbackToDefaultOnFailure: false,
   createdAt: new Date('2026-08-10T00:00:00Z'),
   updatedAt: new Date('2026-08-10T00:00:00Z'),
   profiles: [profile],
 }
 
-function setup(networkPolicy: CustomLlmNetworkPolicy = 'private-network') {
+function setup(networkPolicy: CustomLlmNetworkPolicy = 'private-network', hasDeploymentProvider = false) {
+  const fallbackStore = { list: vi.fn().mockResolvedValue({}), read: vi.fn(), save: vi.fn(async (_, __, policy) => policy) }
   const endpointStore = {
     list: vi.fn().mockResolvedValue([endpoint]),
     listTierDefaults: vi.fn().mockResolvedValue([]),
@@ -46,8 +46,7 @@ function setup(networkPolicy: CustomLlmNetworkPolicy = 'private-network') {
     deleteProfile: vi.fn().mockResolvedValue(true),
     setTierDefault: vi.fn().mockResolvedValue({ workspaceId, tier: 'max', profileId, updatedAt: new Date() }),
     clearTierDefault: vi.fn().mockResolvedValue(undefined),
-    setQuotaFallback: vi.fn().mockResolvedValue(profile),
-    setFallbackPolicy: vi.fn().mockResolvedValue({ ...endpoint, fallbackToDefaultOnFailure: true }),
+    listProfiles: vi.fn().mockResolvedValue([profile]),
     getEndpointRuntimeSystem: vi.fn().mockResolvedValue({
       ...endpoint,
       profiles: undefined,
@@ -57,7 +56,6 @@ function setup(networkPolicy: CustomLlmNetworkPolicy = 'private-network') {
       ...profile,
       id: profileId,
       endpointId,
-      endpointName: endpoint.name,
       baseUrl: endpoint.baseUrl,
       apiKey: null,
     }),
@@ -72,31 +70,29 @@ function setup(networkPolicy: CustomLlmNetworkPolicy = 'private-network') {
   })
   app.use(
     '/api/workspaces/:workspaceId/custom-llm-endpoints',
-    workspaceCustomLlmEndpointsRoutes({ endpointStore, workspaceStore, networkPolicy, probe }),
+    workspaceCustomLlmEndpointsRoutes({ endpointStore, workspaceStore, networkPolicy, probe, fallbackStore, hasDeploymentProvider }),
   )
-  return { app, endpointStore, workspaceStore, probe }
+  return { app, endpointStore, workspaceStore, probe, fallbackStore }
 }
 
 describe('[COMP:api/custom-llm-endpoints] custom endpoint route', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('requires an admin and an explicit backup id or null', async () => {
-    const { app, endpointStore, workspaceStore } = setup()
-    const url = `/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/profiles/${profileId}/quota-fallback`
-    await request(app).patch(url).send({}).expect(400)
-    await request(app).patch(url).send({ quotaFallbackProfileId: profileId }).expect(400)
+    const { app, fallbackStore, workspaceStore } = setup()
+    const url = `/api/workspaces/${workspaceId}/custom-llm-endpoints/profile-fallback`
+    const selector = `custom:${profile.id}`
+    const body = { selector, fallbackProfileId: profileId, useDeployment: false }
+    await request(app).put(url).send({}).expect(400)
+    await request(app).put(url).send({ ...body, fallbackProfileId: profile.id }).expect(400)
+    await request(app).put(url).send({ ...body, useDeployment: true }).expect(400)
     vi.mocked(workspaceStore.getRole).mockResolvedValueOnce('member')
-    await request(app).patch(url).send({ quotaFallbackProfileId: null }).expect(403)
-    expect(endpointStore.setQuotaFallback).not.toHaveBeenCalled()
-    const target = '00000000-0000-4000-8000-000000000098'
-    for (const quotaFallbackProfileId of [target, null]) {
-      await request(app).patch(url).send({ quotaFallbackProfileId }).expect(200)
-      expect(endpointStore.setQuotaFallback).toHaveBeenLastCalledWith({
-        actingUserId: 'user-1', workspaceId, endpointId, profileId, quotaFallbackProfileId,
-      })
+    await request(app).put(url).send(body).expect(403)
+    expect(fallbackStore.save).not.toHaveBeenCalled()
+    for (const fallbackProfileId of [profileId, null]) {
+      await request(app).put(url).send({ ...body, fallbackProfileId }).expect(200)
+      expect(fallbackStore.save).toHaveBeenLastCalledWith({ workspaceId, selector }, 'user-1', { fallbackProfileId, useDeployment: false })
     }
-    vi.mocked(endpointStore.setQuotaFallback).mockResolvedValueOnce(null)
-    await request(app).patch(url).send({ quotaFallbackProfileId: target }).expect(404)
   })
 
   it('is available under the hosted public-endpoint policy', async () => {
@@ -178,7 +174,7 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint route', () => {
     const body = { name: 'Max', modelId: 'sol-max', contextWindow: 200000, maxOutputTokens: 32768 }
     vi.mocked(endpointStore.getEndpointRuntimeSystem).mockResolvedValueOnce({ ...endpoint, apiKey })
     vi.mocked(endpointStore.getRuntimeSystem).mockResolvedValueOnce({ ...profile, endpointId, baseUrl: endpoint.baseUrl,
-      endpointName: endpoint.name, apiKey, fallbackToDefaultOnFailure: false })
+      apiKey })
     for (const req of [request(app).post(path), request(app).patch(`${path}/${profileId}`)]) {
       const res = await req.send(body).expect(400)
       expect(res.text).not.toContain(apiKey)
@@ -269,48 +265,15 @@ describe('[COMP:api/custom-llm-endpoints] custom endpoint route', () => {
   })
 })
 
-// ── Endpoint failure fallback opt-in (migration 491) ───────────
-
-describe('[COMP:api/custom-llm-endpoints] endpoint failure fallback opt-in', () => {
-  beforeEach(() => vi.clearAllMocks())
-
-  it('turns the fallback on for one connection and echoes the stored row', async () => {
-    const { app, endpointStore } = setup()
-    const res = await request(app)
-      .patch(`/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/fallback`)
-      .send({ fallbackToDefaultOnFailure: true })
-      .expect(200)
-    expect(endpointStore.setFallbackPolicy).toHaveBeenCalledWith({
-      actingUserId: 'user-1', workspaceId, endpointId, fallbackToDefaultOnFailure: true,
-    })
-    expect(res.body.endpoint.fallbackToDefaultOnFailure).toBe(true)
-  })
-
-  it('rejects a non-boolean, so a typo cannot silently enable platform serving', async () => {
-    const { app, endpointStore } = setup()
-    await request(app)
-      .patch(`/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/fallback`)
-      .send({ fallbackToDefaultOnFailure: 'yes' })
-      .expect(400)
-    expect(endpointStore.setFallbackPolicy).not.toHaveBeenCalled()
-  })
-
-  it('is admin-only, like every other write on this router', async () => {
-    const { app, workspaceStore, endpointStore } = setup()
-    vi.mocked(workspaceStore.getRole).mockResolvedValueOnce('member')
-    await request(app)
-      .patch(`/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/fallback`)
-      .send({ fallbackToDefaultOnFailure: true })
-      .expect(403)
-    expect(endpointStore.setFallbackPolicy).not.toHaveBeenCalled()
-  })
-
-  it('404s for a connection outside the workspace', async () => {
-    const { app, endpointStore } = setup()
-    vi.mocked(endpointStore.setFallbackPolicy).mockResolvedValueOnce(null)
-    await request(app)
-      .patch(`/api/workspaces/${workspaceId}/custom-llm-endpoints/${endpointId}/fallback`)
-      .send({ fallbackToDefaultOnFailure: true })
-      .expect(404)
-  })
+it('[COMP:api/custom-llm-endpoints] checks source, destination capability and deployment consent separately', async () => {
+  const { app, endpointStore, fallbackStore } = setup('private-network', true)
+  const url = `/api/workspaces/${workspaceId}/custom-llm-endpoints`
+  expect((await request(app).get(url)).body.hasDeploymentProvider).toBe(true)
+  const body = { selector: `custom:${profile.id}`, fallbackProfileId: null, useDeployment: true }
+  await request(app).put(`${url}/profile-fallback`).send({ ...body, useDeployment: 'yes' }).expect(400)
+  await request(app).put(`${url}/profile-fallback`).send({ ...body, selector: `custom:${profileId}` }).expect(404)
+  vi.mocked(endpointStore.listProfiles).mockResolvedValueOnce([{ ...profile, supportsVision: true }])
+  await request(app).put(`${url}/profile-fallback`).send({ ...body, fallbackProfileId: profileId }).expect(400)
+  expect(fallbackStore.save).not.toHaveBeenCalled()
+  await request(app).put(`${url}/profile-fallback`).send(body).expect(200, { fallbackProfileId: null, useDeployment: true })
 })

@@ -1,7 +1,7 @@
 /** Workspace-scoped OpenAI-compatible connections, profiles, and tier routing. */
 
 import { servingModelAlias } from '@use-brian/shared/model-registry'
-import { validWorkspaceCredential } from '../qwen-plan-credentials.js'
+import { canReceiveFallback, validWorkspaceCredential } from '../qwen-plan-credentials.js'
 import { randomUUID } from 'node:crypto'
 import { applyRLSGucs, getAppPool, query, queryWithRLS, rollbackAndRelease } from './client.js'
 import { decryptApiKey, encryptApiKey } from './workspace-llm-provider-settings.js'
@@ -16,8 +16,7 @@ export function isCustomLlmTier(value: string): value is CustomLlmTier {
 export type WorkspaceCustomLlmProfile = {
   id: string
   endpointId: string
-  /** Explicit admin consent for a single, separately billed custom profile. */
-  quotaFallbackProfileId?: string | null
+  canBeFallback?: boolean
   workspaceId: string
   name: string
   modelId: string
@@ -42,26 +41,13 @@ export type WorkspaceCustomLlmEndpoint = {
   name: string
   baseUrl: string
   hasApiKey: boolean
-  /**
-   * Admin opt-in. False (the default, and the only behavior before migration
-   * 491) means a failed turn on this endpoint fails the turn. True re-answers
-   * it on the platform model the tier would otherwise have used - which sends
-   * the turn's content to a provider the admin did not originally select and
-   * bills it as platform usage, so it is a consent flag, never an inference.
-   * Spec: docs/architecture/platform/byo-llm-key.md -> "Endpoint failure
-   * fallback".
-   */
-  fallbackToDefaultOnFailure: boolean
   createdAt: Date
   updatedAt: Date
   profiles: WorkspaceCustomLlmProfile[]
 }
 
 export type WorkspaceCustomLlmProfileRuntime = WorkspaceCustomLlmProfile & {
-  endpointName: string
   baseUrl: string
-  /** Inherited from the owning connection - see `WorkspaceCustomLlmEndpoint`. */
-  fallbackToDefaultOnFailure: boolean
   apiKey: string | null
 }
 
@@ -116,22 +102,8 @@ export type WorkspaceCustomLlmEndpointStore = {
   setTierDefault(params: { actingUserId: string; workspaceId: string; tier: CustomLlmTier; profileId: string }): Promise<WorkspaceCustomLlmTierDefault | null>
   setManagedTierRoute(params: { actingUserId: string; workspaceId: string; tier: CustomLlmTier; modelAlias: string }): Promise<WorkspaceModelTierRoute>
   clearTierDefault(params: { actingUserId: string; workspaceId: string; tier: CustomLlmTier }): Promise<void>
-  setQuotaFallback(params: {
-    actingUserId: string
-    workspaceId: string
-    endpointId: string
-    profileId: string
-    quotaFallbackProfileId: string | null
-  }): Promise<WorkspaceCustomLlmProfile | null>
-  setFallbackPolicy(params: {
-    actingUserId: string
-    workspaceId: string
-    endpointId: string
-    fallbackToDefaultOnFailure: boolean
-  }): Promise<WorkspaceCustomLlmEndpoint | null>
   getEndpointRuntimeSystem(params: { workspaceId: string; endpointId: string }): Promise<WorkspaceCustomLlmEndpointRuntime | null>
   getRuntimeSystem(params: { workspaceId: string; profileId: string }): Promise<WorkspaceCustomLlmProfileRuntime | null>
-  getTierRuntimeSystem(params: { workspaceId: string; tier: CustomLlmTier }): Promise<WorkspaceCustomLlmProfileRuntime | null>
   getTierRouteSystem(params: { workspaceId: string; tier: CustomLlmTier }): Promise<WorkspaceModelTierRoute | null>
 }
 
@@ -141,7 +113,6 @@ const ENDPOINT_COLS = `
   name,
   base_url AS "baseUrl",
   (api_key_encrypted IS NOT NULL) AS "hasApiKey",
-  fallback_to_default_on_failure AS "fallbackToDefaultOnFailure",
   created_at AS "createdAt",
   updated_at AS "updatedAt"
 `
@@ -149,7 +120,6 @@ const ENDPOINT_COLS = `
 const PROFILE_COLS = `
   id,
   endpoint_id AS "endpointId",
-  quota_fallback_profile_id AS "quotaFallbackProfileId",
   workspace_id AS "workspaceId",
   name,
   model_id AS "modelId",
@@ -165,7 +135,6 @@ const PROFILE_COLS = `
 const RUNTIME_PROFILE_COLS = `
   p.id,
   p.endpoint_id AS "endpointId",
-  p.quota_fallback_profile_id AS "quotaFallbackProfileId",
   p.workspace_id AS "workspaceId",
   p.name,
   p.model_id AS "modelId",
@@ -176,9 +145,7 @@ const RUNTIME_PROFILE_COLS = `
   p.verified_at AS "verifiedAt",
   p.created_at AS "createdAt",
   p.updated_at AS "updatedAt",
-  e.name AS "endpointName",
   e.base_url AS "baseUrl",
-  e.fallback_to_default_on_failure AS "fallbackToDefaultOnFailure",
   e.api_key_encrypted AS "apiKeyEncrypted"
 `
 
@@ -246,7 +213,8 @@ export function createDbWorkspaceCustomLlmEndpointStore(
       ])
       return endpoints.rows.map((endpoint) => ({
         ...endpoint,
-        profiles: profiles.rows.filter((profile) => profile.endpointId === endpoint.id),
+        profiles: profiles.rows.filter((profile) => profile.endpointId === endpoint.id)
+          .map(profile => ({ ...profile, canBeFallback: canReceiveFallback(endpoint.baseUrl) })),
       }))
     },
 
@@ -339,7 +307,6 @@ export function createDbWorkspaceCustomLlmEndpointStore(
         actingUserId,
         `UPDATE workspace_custom_llm_profiles
             SET name = $4,
-                quota_fallback_profile_id = CASE WHEN model_id = $5 THEN quota_fallback_profile_id END,
                 model_id = $5,
                 context_window = $6,
                 max_output_tokens = $7,
@@ -412,48 +379,6 @@ export function createDbWorkspaceCustomLlmEndpointStore(
       return result.rows[0]!
     },
 
-    async setQuotaFallback({ actingUserId, workspaceId, endpointId, profileId, quotaFallbackProfileId }) {
-      const result = await queryWithRLS<WorkspaceCustomLlmProfile>(
-        actingUserId,
-        `UPDATE workspace_custom_llm_profiles AS src
-            SET quota_fallback_profile_id = $4, updated_at = now()
-          WHERE src.workspace_id = $1 AND src.endpoint_id = $2 AND src.id = $3
-            AND ($4::uuid IS NULL OR EXISTS (
-              SELECT 1 FROM workspace_custom_llm_profiles dst
-               WHERE dst.workspace_id = src.workspace_id AND dst.id = $4
-                 AND dst.endpoint_id <> src.endpoint_id AND dst.model_id = src.model_id
-                 AND dst.supports_tools AND dst.verified_at IS NOT NULL
-                 AND (NOT src.supports_vision OR dst.supports_vision)
-            ))
-          RETURNING ${PROFILE_COLS}`,
-        [workspaceId, endpointId, profileId, quotaFallbackProfileId],
-      )
-      return result.rows[0] ?? null
-    },
-
-    async setFallbackPolicy({ actingUserId, workspaceId, endpointId, fallbackToDefaultOnFailure }) {
-      const result = await queryWithRLS<EndpointRow>(
-        actingUserId,
-        `UPDATE workspace_custom_llm_endpoints
-            SET fallback_to_default_on_failure = $3,
-                updated_at = now()
-          WHERE workspace_id = $1 AND id = $2
-          RETURNING ${ENDPOINT_COLS}`,
-        [workspaceId, endpointId, fallbackToDefaultOnFailure],
-      )
-      const endpoint = result.rows[0]
-      if (!endpoint) return null
-      const profiles = await queryWithRLS<WorkspaceCustomLlmProfile>(
-        actingUserId,
-        `SELECT ${PROFILE_COLS}
-           FROM workspace_custom_llm_profiles
-          WHERE workspace_id = $1 AND endpoint_id = $2
-          ORDER BY lower(name), created_at`,
-        [workspaceId, endpointId],
-      )
-      return { ...endpoint, profiles: profiles.rows }
-    },
-
     async clearTierDefault({ actingUserId, workspaceId, tier }) {
       await queryWithRLS(
         actingUserId,
@@ -486,22 +411,6 @@ export function createDbWorkspaceCustomLlmEndpointStore(
             AND p.supports_tools AND p.verified_at IS NOT NULL
           LIMIT 1`,
         [workspaceId, profileId],
-      )
-      return runtimeProfileFromRow(result.rows[0])
-    },
-
-    async getTierRuntimeSystem({ workspaceId, tier }) {
-      const result = await query<RuntimeProfileRow>(
-        `SELECT ${RUNTIME_PROFILE_COLS}
-           FROM workspace_model_tier_routes d
-           JOIN workspace_custom_llm_profiles p
-             ON p.id = d.profile_id AND p.workspace_id = d.workspace_id
-           JOIN workspace_custom_llm_endpoints e
-             ON e.id = p.endpoint_id AND e.workspace_id = p.workspace_id
-          WHERE d.workspace_id = $1 AND d.tier = $2
-            AND p.supports_tools AND p.verified_at IS NOT NULL
-          LIMIT 1`,
-        [workspaceId, tier],
       )
       return runtimeProfileFromRow(result.rows[0])
     },

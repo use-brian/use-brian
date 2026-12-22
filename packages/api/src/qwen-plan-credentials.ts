@@ -26,6 +26,10 @@ export function deploymentCredentialPool(pool?: ExternalCredentialPool): Externa
   }
 }
 
+export function canReceiveFallback(baseUrl: string): boolean {
+  return baseUrl !== codingPlanBaseUrl && baseUrl !== 'https://coding.dashscope.aliyuncs.com/v1' && baseUrl !== tokenPlanBaseUrl
+}
+
 /** Keep the separately authorized workspace Coding Plan route. Don't send
  * likely subscription secrets to third-party probes, PAYG or shared Token Plan. */
 export function validWorkspaceCredential(baseUrl: string, key?: string | null): boolean {

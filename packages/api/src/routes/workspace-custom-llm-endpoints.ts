@@ -2,6 +2,12 @@
 
 import { Router, type Request, type Response } from 'express'
 import { z } from 'zod'
+import { registryRow, chatTierDefaults } from '@use-brian/shared/model-registry'
+import { tokenPlanModel } from '../aliyun-token-plan.js'
+import { compatibleBackup, fallbackBody } from '../model-profile-fallback.js'
+import type { profileFallbackStore } from '../db/model-profile-fallbacks.js'
+import type { WorkspaceLlmProviderSettingsStore } from '../db/workspace-llm-provider-settings.js'
+import type { CodingPlan } from '../qwen-coding-plan.js'
 import type { WorkspaceStore } from '../db/workspace-store.js'
 import {
   CUSTOM_LLM_TIERS,
@@ -13,7 +19,7 @@ import {
 } from '../db/workspace-custom-llm-endpoints.js'
 import {
   CustomLlmProbeError,
-  customLlmAlias,
+  customLlmAlias, customLlmEndpointIdFromAlias,
   normalizeCustomLlmBaseUrl,
   probeCustomLlmEndpoint,
   type CustomLlmConnectionInput,
@@ -38,10 +44,13 @@ const EndpointBody = ProfileBody.extend({
 
 const TierBody = z.object({ profileId: z.string().uuid() }).strict()
 
-const QuotaFallbackBody = z.object({ quotaFallbackProfileId: z.string().uuid().nullable() }).strict()
-const FallbackBody = z.object({ fallbackToDefaultOnFailure: z.boolean() }).strict()
+const ProfilePolicy = fallbackBody.extend({ selector: z.string().min(1).max(256) })
 
 type Options = {
+  fallbackStore?: typeof profileFallbackStore
+  hasDeploymentProvider?: boolean
+  tokenPlan?: Pick<CodingPlan, 'connected'>
+  gemini?: WorkspaceLlmProviderSettingsStore | null
   endpointStore: WorkspaceCustomLlmEndpointStore
   workspaceStore: WorkspaceStore
   networkPolicy?: CustomLlmNetworkPolicy
@@ -117,11 +126,16 @@ export function workspaceCustomLlmEndpointsRoutes(opts: Options): Router {
     const workspaceId = await gate(req, res)
     if (!workspaceId) return
     try {
-      const [endpoints, tierDefaults] = await Promise.all([
+      const [fallbacks, endpoints, tierDefaults] = await Promise.all([
+        opts.fallbackStore?.list(workspaceId, req.userId!) ?? {},
         opts.endpointStore.list({ actingUserId: req.userId!, workspaceId }),
         opts.endpointStore.listTierDefaults({ actingUserId: req.userId!, workspaceId }),
       ])
-      res.json({ endpoints: endpoints.map(serializeEndpoint), tierDefaults })
+      res.json({ endpoints: endpoints.map(serializeEndpoint), tierDefaults, fallbacks,
+        hasDeploymentProvider: opts.hasDeploymentProvider === true,
+        geminiModels: opts.gemini ? Object.values(chatTierDefaults()).map(alias => registryRow(alias)!)
+          .filter(row => row.provider === 'gemini').map(row => ({ alias: row.alias, name: row.displayName, vision: row.capabilities.vision })) : [],
+      })
     } catch (err) {
       sendError(res, err, 'Failed to list custom model endpoints')
     }
@@ -227,28 +241,40 @@ export function workspaceCustomLlmEndpointsRoutes(opts: Options): Router {
     }
   })
 
-  router.patch('/:endpointId/profiles/:profileId/quota-fallback', async (req, res) => {
+  router.put('/profile-fallback', async (req, res) => {
     const workspaceId = await gate(req, res)
     if (!workspaceId) return
-    const { endpointId, profileId } = req.params
-    const parsed = QuotaFallbackBody.safeParse(req.body)
-    if (!UUID_RE.test(endpointId) || !UUID_RE.test(profileId) || !parsed.success ||
-        parsed.data.quotaFallbackProfileId === profileId) {
-      res.status(400).json({ error: 'Invalid quota fallback', code: 'invalid_input' })
-      return
-    }
+    const parsed = ProfilePolicy.safeParse(req.body)
+    if (!parsed.success || (parsed.data.useDeployment && !opts.hasDeploymentProvider)) return void res.sendStatus(400)
+    if (!opts.fallbackStore) return void res.sendStatus(404)
+    const { selector, ...policy } = parsed.data
+    const userId = req.userId!
     try {
-      const profile = await opts.endpointStore.setQuotaFallback({
-        actingUserId: req.userId!, workspaceId, endpointId, profileId,
-        quotaFallbackProfileId: parsed.data.quotaFallbackProfileId,
-      })
-      if (!profile) {
-        res.status(404).json({ error: 'Profile or compatible quota fallback not found' })
-        return
-      }
-      res.json({ profile: serializeProfile(profile) })
+      const sourceId = customLlmEndpointIdFromAlias(selector)
+      let vision: boolean
+      if (sourceId) {
+        const source = (await opts.endpointStore.listProfiles({ actingUserId: userId, workspaceId })).find(p => p.id === sourceId)
+        if (!source) return void res.sendStatus(404)
+        vision = source.supportsVision
+      } else if (tokenPlanModel(selector) && await opts.tokenPlan?.connected({ workspaceId, userId })) {
+        vision = false
+      } else if (selector.startsWith('gemini:') && (await opts.gemini?.getMasked({ workspaceId, actingUserId: userId }))?.isSet) {
+        const row = registryRow(selector.slice(7))
+        if (row?.provider !== 'gemini' || !row.chatTierKey) return void res.sendStatus(400)
+        vision = row.capabilities.vision
+      } else if (selector.startsWith('managed:')) {
+        const alias = selector.slice(8)
+        const row = registryRow(alias)
+        const routes = await opts.endpointStore.listModelRoutes({ actingUserId: userId, workspaceId })
+        if (!row?.menu || !routes.some(r => r.modelAlias === alias)) return void res.sendStatus(404)
+        vision = row.capabilities.vision
+      } else return void res.sendStatus(404)
+      const id = policy.fallbackProfileId
+      if (id && !compatibleBackup(await opts.endpointStore.getRuntimeSystem({ workspaceId, profileId: id }),
+        workspaceId, id, vision, sourceId)) return void res.sendStatus(400)
+      res.json(await opts.fallbackStore.save({ workspaceId, selector }, userId, policy))
     } catch (err) {
-      sendError(res, err, 'Failed to update quota fallback')
+      sendError(res, err, 'Failed to update model fallback')
     }
   })
 
@@ -292,41 +318,6 @@ export function workspaceCustomLlmEndpointsRoutes(opts: Options): Router {
       res.status(204).end()
     } catch (err) {
       sendError(res, err, 'Failed to clear the custom model tier')
-    }
-  })
-
-  // Admin consent switch for endpoint-failure fallback. Kept a separate route
-  // from the endpoint PATCH surface because flipping it on is a decision about
-  // where workspace content may go and who pays for the turn, not a field of
-  // the connection's configuration - see byo-llm-key.md -> "Endpoint failure
-  // fallback".
-  router.patch('/:endpointId/fallback', async (req, res) => {
-    const workspaceId = await gate(req, res)
-    if (!workspaceId) return
-    const endpointId = typeof req.params.endpointId === 'string' ? req.params.endpointId : ''
-    if (!UUID_RE.test(endpointId)) {
-      res.status(400).json({ error: 'Invalid endpoint id', code: 'invalid_input' })
-      return
-    }
-    const parsed = FallbackBody.safeParse(req.body)
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid input', code: 'invalid_input', detail: parsed.error.message })
-      return
-    }
-    try {
-      const endpoint = await opts.endpointStore.setFallbackPolicy({
-        actingUserId: req.userId!,
-        workspaceId,
-        endpointId,
-        fallbackToDefaultOnFailure: parsed.data.fallbackToDefaultOnFailure,
-      })
-      if (!endpoint) {
-        res.status(404).json({ error: 'Endpoint not found' })
-        return
-      }
-      res.json({ endpoint: serializeEndpoint(endpoint) })
-    } catch (err) {
-      sendError(res, err, 'Failed to update the endpoint fallback setting')
     }
   })
 

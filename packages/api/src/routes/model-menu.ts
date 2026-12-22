@@ -26,7 +26,7 @@
 import { Router } from 'express'
 import { z } from 'zod'
 import {
-  MODEL_REGISTRY,
+  MODEL_REGISTRY, QWEN_CODING_PLAN,
   canRouteManagedModel,
   decisionModelRows,
   isRegistryModelAvailable,
@@ -42,6 +42,8 @@ import type { MeteredProfileStore } from '../db/metered-profile-store.js'
 import { isDefaultableClass, type WorkspaceModelDefaultsStore } from '../db/workspace-model-defaults-store.js'
 import type { WorkspaceCustomLlmEndpointStore } from '../db/workspace-custom-llm-endpoints.js'
 import { CUSTOM_LLM_TIERS, isCustomLlmTier } from '../db/workspace-custom-llm-endpoints.js'
+import { compatibleBackup, fallbackBody } from '../model-profile-fallback.js'
+import type { profileFallbackStore } from '../db/model-profile-fallbacks.js'
 import type { CodingPlan } from '../qwen-coding-plan.js'
 import { tokenPlanModel, tokenPlanModels } from '../aliyun-token-plan.js'
 import { CustomLlmProbeError, customLlmAlias } from '../custom-llm-runtime.js'
@@ -60,6 +62,8 @@ import {
 
 export type ModelMenuRouteOptions = {
   workspaceStore: WorkspaceStore
+  fallbackStore?: typeof profileFallbackStore
+  hasDeploymentProvider?: boolean
   codingPlan?: Pick<CodingPlan, 'connected' | 'connect' | 'remove'>
   tokenPlan?: Pick<CodingPlan, 'connected' | 'connect' | 'remove'>
   meteredProfileStore: MeteredProfileStore
@@ -181,7 +185,7 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
     }
     const { workspaceId } = req.params
     if (!z.string().uuid().safeParse(workspaceId).success) return void res.sendStatus(400)
-    if (!['GET', 'PUT', 'DELETE'].includes(req.method)) return void res.sendStatus(405)
+    if (!(req.method === 'PATCH' && path === 'me/qwen-coding-plan') && !['GET', 'PUT', 'DELETE'].includes(req.method)) return void res.sendStatus(405)
     // A browser can refresh credentials into a different account mid-request.
     // The expected viewer only narrows authority; never use it for a lookup.
     if (req.query.viewerId !== req.userId) return void res.sendStatus(403)
@@ -193,7 +197,26 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
       const gate = path === 'aliyun-token-plan' ? adminOr403 : memberOr403
       if (!(await gate(req, res, workspaceId))) return
       const subscriber = { userId: req.userId, workspaceId }
-      if (req.method === 'GET') return void res.json({ enabled: true, connected: await plan.connected(subscriber) })
+      const owner = { workspaceId, subscriberId: req.userId, selector: QWEN_CODING_PLAN.selector }
+      const status = async (connected: boolean) => {
+        if (!connected || path !== 'me/qwen-coding-plan' || !opts.fallbackStore || !opts.customLlmEndpointStore) return { enabled: true, connected }
+        const [fallback, endpoints] = await Promise.all([opts.fallbackStore.read(owner),
+          opts.customLlmEndpointStore.list({ workspaceId, actingUserId: subscriber.userId })])
+        return { enabled: true, connected, fallback, hasDeploymentProvider: !!opts.hasDeploymentProvider,
+          candidates: endpoints.flatMap(e => e.profiles.filter(p => p.supportsTools && p.verifiedAt && p.canBeFallback)
+            .map(p => ({ id: p.id, name: `${e.name} / ${p.name}` }))) }
+      }
+      if (req.method === 'GET') return void res.json(await status(await plan.connected(subscriber)))
+      if (req.method === 'PATCH') {
+        if (!opts.fallbackStore || !opts.customLlmEndpointStore || !await plan.connected(subscriber)) return void res.sendStatus(404)
+        const input = fallbackBody.safeParse(req.body)
+        if (!input.success || (input.data.useDeployment && !opts.hasDeploymentProvider)) return void res.sendStatus(400)
+        const id = input.data.fallbackProfileId
+        if (id && !compatibleBackup(await opts.customLlmEndpointStore.getRuntimeSystem({ workspaceId, profileId: id }),
+          workspaceId, id, false)) return void res.sendStatus(400)
+        await opts.fallbackStore.save(owner, req.userId, input.data)
+        return void res.json(await status(true))
+      }
       if (req.method === 'DELETE') {
         await plan.remove(subscriber)
         return void res.json({ enabled: true, connected: false })
@@ -201,7 +224,7 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
       const input = planKey.safeParse(req.body)
       if (!input.success) return void res.status(400).json({ code: 'invalid_coding_plan_key' })
       await plan.connect(subscriber, input.data.apiKey)
-      res.json({ enabled: true, connected: true })
+      res.json(await status(true))
     } catch (error) {
       if (error instanceof CustomLlmProbeError) return void res.status(error.httpStatus).json({ code: error.code })
       res.status(500).json({ code: 'coding_plan_unavailable' })

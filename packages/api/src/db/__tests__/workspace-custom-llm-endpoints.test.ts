@@ -16,6 +16,7 @@ import {
   createDbWorkspaceCustomLlmEndpointStore,
   CustomLlmEncryptionKeyRequiredError,
 } from '../workspace-custom-llm-endpoints.js'
+import { profileFallbackStore } from '../model-profile-fallbacks.js'
 import { createWorkspaceModelDefaultsStore } from '../workspace-model-defaults-store.js'
 import { decryptApiKey, encryptApiKey } from '../workspace-llm-provider-settings.js'
 
@@ -76,32 +77,60 @@ describe('[COMP:api/custom-llm-endpoints] custom connection/profile store', () =
     await expect(createWorkspaceModelDefaultsStore().list(workspaceId)).resolves.toMatchObject([{ modelAlias }])
   })
 
-  it('persists only compatible quota targets and clears the reference on deletion', async () => {
+  it('scopes consent by workspace, profile and member, and clears deleted targets', async () => {
     const db = new PGlite()
-    const store = createDbWorkspaceCustomLlmEndpointStore()
     try {
-      await db.exec(`CREATE TABLE workspace_custom_llm_profiles (
+      await db.exec(`CREATE ROLE app_user;
+        CREATE TABLE workspaces(id uuid PRIMARY KEY);
+        CREATE TABLE workspace_members(workspace_id uuid,user_id uuid,role text,PRIMARY KEY(workspace_id,user_id));
+        GRANT SELECT ON workspace_members TO app_user;
+        CREATE TABLE workspace_llm_provider_settings(workspace_id uuid,provider text,UNIQUE(workspace_id,provider));
+        CREATE TABLE workspace_custom_llm_endpoints (id uuid PRIMARY KEY);
+        CREATE TABLE workspace_custom_llm_profiles (
         id uuid PRIMARY KEY, workspace_id uuid NOT NULL, endpoint_id uuid NOT NULL,
         model_id text, name text, context_window int, max_output_tokens int,
         supports_tools boolean DEFAULT true, supports_vision boolean DEFAULT false,
         verified_at timestamptz DEFAULT now(), created_at timestamptz, updated_at timestamptz,
         UNIQUE (id, workspace_id))`)
-      await db.exec(await readFile(new URL('../../../migrations/8407_custom_llm_quota_fallback.sql', import.meta.url), 'utf8'))
-      const target = randomUUID()
-      const source = { actingUserId: 'admin', workspaceId, endpointId: endpointRow.id, profileId: profileRow.id }
-      const save = (quotaFallbackProfileId: string | null) => store.setQuotaFallback({ ...source, quotaFallbackProfileId })
+      for (const file of ['491_custom_llm_endpoint_fallback','8407_custom_llm_quota_fallback',
+        '8409_personal_qwen_coding_plan','8410_workspace_aliyun_token_plan']) {
+        await db.exec(await readFile(new URL(`../../../migrations/${file}.sql`, import.meta.url), 'utf8'))
+      }
+      const target = randomUUID(), admin = randomUUID(), member = randomUUID(), foreignId = randomUUID()
+      const source = { workspaceId, selector: 'custom:' + profileRow.id }
+      const personal = { workspaceId, selector: 'qwen-coding-plan', subscriberId: member }
+      const policy = { fallbackProfileId: target, useDeployment: true }
+      await db.query('INSERT INTO workspaces VALUES ($1)', [workspaceId])
+      await db.query(`INSERT INTO workspace_members VALUES ($1,$2,'admin'),($1,$3,'member')`, [workspaceId,admin,member])
+      await db.query(`INSERT INTO personal_qwen_coding_plan VALUES ($1,$2,'test','qwen-coding-plan')`, [workspaceId,member])
       await db.query(`INSERT INTO workspace_custom_llm_profiles (id, workspace_id, endpoint_id, model_id)
-        VALUES ($1, $2, $1, 'qwen'), ($3, $2, $3, 'other')`, [source.profileId, workspaceId, target])
-      mockQueryWithRLS.mockImplementation(async (_, sql, params) => await db.query(sql, params) as never)
-      expect(await save(source.profileId)).toBeNull()
-      expect(await save(target)).toBeNull()
-      await db.query(`UPDATE workspace_custom_llm_profiles SET model_id = 'qwen' WHERE id = $1`, [target])
-      expect(await save(target)).toMatchObject({ quotaFallbackProfileId: target })
-      expect(await save(null)).toMatchObject({ quotaFallbackProfileId: null })
-      await save(target)
+        VALUES ($1, $2, $1, 'qwen'), ($3, $2, $3, 'other'), ($4,$5,$4,'other')`, [profileRow.id, workspaceId, target, foreignId, randomUUID()])
+      await db.query('INSERT INTO workspace_custom_llm_endpoints VALUES ($1, true)', [profileRow.id])
+      await db.query('UPDATE workspace_custom_llm_profiles SET quota_fallback_profile_id=$1 WHERE id=$2', [target, profileRow.id])
+      await db.exec(await readFile(new URL('../../../migrations/8412_model_profile_fallback.sql', import.meta.url), 'utf8'))
+      expect((await db.query(`SELECT column_name FROM information_schema.columns WHERE table_schema='public'
+        AND column_name IN ('quota_fallback_profile_id', 'fallback_to_default_on_failure')`)).rows).toEqual([])
+      expect((await db.query('SELECT * FROM model_profile_fallbacks')).rows).toEqual([])
+      mockQueryWithRLS.mockImplementation(async (user, sql, params) => {
+        await db.exec('SET ROLE app_user')
+        await db.query(`SELECT set_config('app.current_user_id',$1,false)`, [user])
+        try { return await db.query(sql, params) as never } finally { await db.exec('RESET ROLE') }
+      })
+      expect(await profileFallbackStore.list(workspaceId, admin)).toEqual({})
+      await expect(profileFallbackStore.save(source, member, policy)).rejects.toThrow()
+      for (const fallbackProfileId of [profileRow.id, foreignId]) {
+        await expect(profileFallbackStore.save(source, admin, { ...policy, fallbackProfileId })).rejects.toThrow()
+      }
+      expect(await profileFallbackStore.save(source, admin, policy)).toEqual(policy)
+      expect(await profileFallbackStore.save(personal, member, policy)).toEqual(policy)
+      expect(await profileFallbackStore.read(personal)).toEqual(policy)
+      expect(await profileFallbackStore.list(workspaceId, admin)).toEqual({ [source.selector]: policy })
+      expect(await profileFallbackStore.list(workspaceId, member)).toEqual({})
+      await profileFallbackStore.save(source, admin, { ...policy, useDeployment: false })
       await db.query('DELETE FROM workspace_custom_llm_profiles WHERE id = $1', [target])
-      expect((await db.query('SELECT workspace_id, quota_fallback_profile_id FROM workspace_custom_llm_profiles')).rows)
-        .toEqual([{ workspace_id: workspaceId, quota_fallback_profile_id: null }])
+      expect(await profileFallbackStore.read(personal)).toEqual({ fallbackProfileId: null, useDeployment: true })
+      await db.exec('DELETE FROM personal_qwen_coding_plan; DELETE FROM workspace_custom_llm_profiles')
+      expect((await db.query('SELECT * FROM model_profile_fallbacks')).rows).toEqual([])
     } finally {
       mockQueryWithRLS.mockReset()
       await db.close()
@@ -179,7 +208,7 @@ describe('[COMP:api/custom-llm-endpoints] custom connection/profile store', () =
       .mockResolvedValueOnce({ rows: [endpointRow], rowCount: 1 } as never)
       .mockResolvedValueOnce({ rows: [profileRow], rowCount: 1 } as never)
     await expect(store.list({ actingUserId: 'user-1', workspaceId }))
-      .resolves.toEqual([{ ...endpointRow, profiles: [profileRow] }])
+      .resolves.toEqual([{ ...endpointRow, profiles: [{ ...profileRow, canBeFallback: true }] }])
   })
 
   it('updates a verified profile in place without changing its selector identity', async () => {
@@ -244,7 +273,7 @@ describe('[COMP:api/custom-llm-endpoints] custom connection/profile store', () =
     const realEncrypted = (clientQuery.mock.calls[1]![1] as unknown[])[4] as Buffer
     expect(encrypted).not.toEqual(realEncrypted)
     mockQuery.mockResolvedValueOnce({
-      rows: [{ ...profileRow, endpointName: endpointRow.name, baseUrl: endpointRow.baseUrl, apiKeyEncrypted: realEncrypted }],
+      rows: [{ ...profileRow, baseUrl: endpointRow.baseUrl, apiKeyEncrypted: realEncrypted }],
       rowCount: 1,
     } as never)
     await expect(store.getRuntimeSystem({ workspaceId, profileId: profileRow.id }))
