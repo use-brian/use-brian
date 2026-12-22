@@ -172,6 +172,8 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   await current.run()
   expect(current.errors).toEqual([])
   expect(current.responses).toEqual(['Fictional admitted channel response'])
+  expect((await current.f.pool.query('SELECT visibility,cap FROM conversation_envelopes WHERE session_id=$1',[current.sessionRef.id])).rows)
+   .toEqual([{visibility:'private_by_kind',cap:'internal'}])
  })
  async function linkFeishuMember(f: Awaited<ReturnType<typeof persistentContextFixture>>, actor: string) {
   const {pool,workspaceId,assistantId}=f
@@ -184,14 +186,18 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   return { actorChannelId: sender, channelIntegrationId: integration, linkedFeishuAccountId: link.id,
    linkedFeishuAccountGeneration: link.generation, linkedFeishuAccountAssistantId: null, credentialCurrent: async () => true }
  }
- it('delivers a linked Feishu member reply in their new Home Department thread at its receiving cap',async()=>{
+ it.each(['member','owner','admin'] as const)('delivers a linked Feishu %s reply at the lower of the department and bot clearances',async role=>{
   fixture=await persistentContextFixture()
-  const {pool,workspaceId,ownerId,assistantId,secondId:actor}=fixture
+  const {pool,workspaceId,ownerId,assistantId,secondId}=fixture
+  const actor=role==='owner'?ownerId:secondId
   const department=randomUUID(),compartment=`team:${department}`
   await pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1',[workspaceId])
+  if(role==='admin')await pool.query("UPDATE workspace_members SET role='admin' WHERE workspace_id=$1 AND user_id=$2",[workspaceId,actor])
+  if(role!=='member')await pool.query("UPDATE assistants SET clearance='internal' WHERE id=$1",[assistantId])
   await pool.query("INSERT INTO workspace_groups(id,workspace_id,name,created_by,kind,key,compartment_key) VALUES($1::uuid,$2,'Fixture Department',$3,'team',$1::text,$4)",[department,workspaceId,ownerId,compartment])
   await pool.query("INSERT INTO workspace_compartments(workspace_id,key,label,created_by,managed_by,managed_ref_id) VALUES($1,$2,'Fixture Department',$3,'team',$4)",[workspaceId,compartment,ownerId,department])
-  await pool.query("INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin) VALUES($1,$2,'user',$3,'internal','store')",[workspaceId,department,actor])
+  // Workspace owners already receive a Confidential department edge on creation.
+  if(role!=='owner')await pool.query("INSERT INTO department_edges(workspace_id,department_id,principal_kind,user_id,clearance,origin) VALUES($1,$2,'user',$3,$4,'store')",[workspaceId,department,actor,role==='member'?'internal':'confidential'])
   const tx=await pool.connect()
   try{
    await tx.query('BEGIN');await applyRLSGucs(tx,actor)
@@ -215,6 +221,8 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
     async sendResponse(text){responses.push(text);return{channelMessageId:'om_fixture_reply'}}}})
   expect(errors).toEqual([])
   expect(responses).toEqual([reply])
+  expect((await pool.query('SELECT visibility,cap FROM conversation_envelopes WHERE session_id=$1',[sessionRef.id])).rows)
+   .toEqual([{visibility:'private_by_kind',cap:'internal'}])
   expect((await pool.query('SELECT context_group_id,effective_clearance FROM sessions WHERE id=$1',[sessionRef.id])).rows)
    .toEqual([{context_group_id:department,effective_clearance:'internal'}])
   expect((await pool.query('SELECT role,sensitivity,compartments,channel_message_id FROM session_messages WHERE session_id=$1 ORDER BY sequence_num',[sessionRef.id])).rows)

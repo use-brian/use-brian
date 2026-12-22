@@ -8,7 +8,7 @@ import { publicConversationBindingValues, type PublicTurnConversationBinding } f
 import { exactTelegramQuoteSql, type TelegramTextWindow } from './verified-channel-record.js'
 import { hostObservationReplay } from '@use-brian/shared'
 import { readSessionContextRevisions, writeSessionContextRevision, type SessionContextRevision } from './session-context-revisions.js'
-import { classifySession, policyFor, sessionKindSql } from '../session-kind.js'
+import { classifySession, isExternalTransport, policyFor, sessionKindSql } from '../session-kind.js'
 import type pg from 'pg'
 import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import {
@@ -361,9 +361,8 @@ type CreateSessionParams = {
    */
   workspaceId?: string | null
   /**
-   * Denormalized read-clearance (migration 224) = the owning assistant's
-   * clearance. Set for `visibility:'workspace'` sessions so the clearance gate
-   * resolves; omit (→ NULL) otherwise. Fixed at insert.
+   * Admitted clearance for shared sessions or an additional limit for a
+   * connector DM (e.g. a linked Feishu home department). Fixed at insert.
    */
   effectiveClearance?: string | null
   /** Context is fixed on insert; the first message locks it in the database. */
@@ -496,11 +495,31 @@ function sessionIdentity(params: CreateSessionParams) {
   return [params.assistantId, params.userId, params.channelType, params.channelId, params.appId ?? 'Use Brian', params.visibility ?? 'personal']
 }
 
+// The envelope initializer uses this INSERT's effective_clearance before it
+// falls back to the member alone. Read both principals in the same snapshot,
+// preserving stricter destination and department tiers. Missing membership
+// leaves the guest/workspace-less classifier in charge. This grants no access:
+// department membership and live permissions are still checked on every turn.
+const MEMBER_DM_CLEARANCE_SQL = `(
+  SELECT limit_tier FROM workspace_members m JOIN workspaces w ON w.id=m.workspace_id
+  CROSS JOIN LATERAL (VALUES
+    (m.clearance), (a.clearance), ($9::text),
+    (CASE WHEN w.department_read_v2 AND g.id IS NOT NULL THEN department_clearance_in('user',m.user_id,g.id) END),
+    (CASE WHEN w.department_read_v2 AND g.id IS NOT NULL THEN department_clearance_in('assistant',a.id,g.id) END)
+  ) AS limits(limit_tier)
+  WHERE m.user_id=$2 AND m.workspace_id=a.workspace_id AND m.workspace_id=COALESCE($8::uuid,a.workspace_id)
+    AND limit_tier IS NOT NULL
+  ORDER BY sensitivity_rank(limit_tier) LIMIT 1
+)`
+
 async function insertSession(params: CreateSessionParams, execute: typeof query, resumeFirst = false, readAfterInsert = false): Promise<Session> {
   const appId = params.appId ?? 'Use Brian'
   const appOrigin = params.appOrigin ?? null
   const visibility = params.visibility ?? 'personal'
   const workspaceId = params.workspaceId ?? null
+  const kind = classifySession({ ...params, visibility, anchorKind: params.anchorKind ?? null }, { providerGroup: params.providerGroup })
+  const direct = kind.audience === 'personal' && kind.lane === 'conversation' && kind.anchor.kind === 'none'
+    && isExternalTransport(kind.transport)
   const effectiveClearance = params.effectiveClearance ?? null
   const inheritAssistantGroup = params.contextGroupId === undefined
   const inheritAssistantProject = params.contextProjectId === undefined
@@ -527,7 +546,7 @@ async function insertSession(params: CreateSessionParams, execute: typeof query,
        context_project_id, context_compartments, anchor_kind, anchor_ref
      )
      SELECT $1, $2, $3, $4, $5, $6, $7,
-            COALESCE($8::uuid, a.workspace_id), $9,
+            COALESCE($8::uuid, a.workspace_id), ${direct ? MEMBER_DM_CLEARANCE_SQL : '$9'},
             selected.context_group_id, selected.context_project_id,
             CASE
               WHEN $12::text[] IS NOT NULL THEN $12::text[]

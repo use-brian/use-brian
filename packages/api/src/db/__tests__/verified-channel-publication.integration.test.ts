@@ -65,8 +65,12 @@ describe('[COMP:api/conversation-visibility] verified provider publication pin',
     const f=await persistentContextFixture()
     try {
       await f.pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1',[f.workspaceId])
+      // Keep coverage for an existing Confidential DM after the bot's clearance drops.
+      const address={assistantId:f.assistantId,userId:f.ownerId,channelType:'telegram',channelId:'15550001332'}
+      const original=await findOrCreateSession(address)
       await f.pool.query("UPDATE assistants SET clearance='internal' WHERE id=$1",[f.assistantId])
-      const session=await findOrCreateSession({assistantId:f.assistantId,userId:f.ownerId,channelType:'telegram',channelId:'15550001332'})
+      const session=await findOrCreateSession(address)
+      expect(session.id).toBe(original.id)
       const token=(await claimTurnLease(session.id,f.assistantId))!
       const {version,cap}=(await f.pool.query<{version:string;cap:string}>(
         'SELECT version::text,cap FROM public.conversation_envelopes WHERE session_id=$1',[session.id])).rows[0]

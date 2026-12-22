@@ -184,6 +184,25 @@ describe('ordinary shared session admission (real PostgreSQL)', () => {
     expect((await findOrCreateChannelRoom(input)).room.id).toBe(room.id)
     await expect(findOrCreateChannelRoom({ ...input, channelId:randomUUID(),channelIntegrationId:randomUUID() })).rejects.toMatchObject({ code:'context_not_available' })
   })
+  it('caps new member DMs across providers without changing group or existing sessions', async () => {
+    const f = await fixture('departments')
+    await pool.query("UPDATE workspace_members SET clearance='confidential' WHERE workspace_id=$1 AND user_id=$2", [f.w, f.owner])
+    const create = (channelType: string, userId = f.owner, channelId: string = randomUUID(), providerGroup = false) =>
+      findOrCreateSession({ assistantId: f.assistant, userId, channelType, channelId, providerGroup })
+    const envelope = async (id: string) => (await pool.query('SELECT visibility,cap FROM conversation_envelopes WHERE session_id=$1', [id])).rows[0]
+    const dm = await create('slack')
+    expect(dm.effectiveClearance).toBe('internal')
+    expect(await envelope(dm.id)).toEqual({ visibility: 'private_by_kind', cap: 'internal' })
+    expect((await create('slack', f.owner, randomUUID(), true)).effectiveClearance).toBeNull()
+    await pool.query("UPDATE assistants SET clearance='confidential' WHERE id=$1", [f.assistant])
+    expect((await create('slack', f.owner, dm.channelId)).effectiveClearance).toBe('internal')
+    expect(await envelope((await create('discord')).id)).toMatchObject({ cap: 'confidential' })
+    await pool.query("UPDATE workspace_members SET clearance='public' WHERE workspace_id=$1 AND user_id=$2", [f.w, f.member])
+    expect(await envelope((await create('msteams', f.member)).id)).toMatchObject({ cap: 'public' })
+    await pool.query("UPDATE assistants SET clearance='public' WHERE id=$1", [f.assistant])
+    expect(await envelope((await create('whatsapp')).id)).toMatchObject({ cap: 'public' })
+  })
+
   it('[COMP:api/context-scope-resolver] binds new linked Feishu DMs to the member home under current authority', async () => {
     const f = await fixture('departments')
     await pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1', [f.w])
