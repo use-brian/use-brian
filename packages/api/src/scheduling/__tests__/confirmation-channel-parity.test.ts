@@ -53,7 +53,7 @@ describe('real scheduler prompt → shared inbound context', () => {
     expect(await f.deliver()).toMatchObject({ delivered: true })
     const params = ['telegram', 'feishu', 'msteams'].includes(channelType)
       ? { ...f.params, callback: { data: 'mcp_confirm:call:allow', messageId: 'prompt-id' } } : f.params
-    expect(await maybeHandleChannelWorkflowContext(params)).toBe('Allowed')
+    expect(await maybeHandleChannelWorkflowContext(params)).toBe(channelType === 'feishu' ? '' : 'Allowed')
     expect(f.resolver.resolve).toHaveBeenCalledExactlyOnceWith('call', 'allow')
     expect(f.store.markResolved).toHaveBeenCalledWith('call', 'allow')
     if (channelType === 'slack') expect(send).toHaveBeenCalledWith('peer', expect.any(Object), { threadTs: 'root' })
@@ -89,7 +89,7 @@ describe('real scheduler prompt → shared inbound context', () => {
     expect(await maybeHandleChannelWorkflowContext(params)).toBeNull()
     expect(await maybeHandleChannelWorkflowContext({ ...params, callback: { data: 'mcp_confirm:call:allow', messageId: 'other-card' } })).toContain('unavailable')
     expect(f.resolver.resolve).not.toHaveBeenCalled()
-    expect(await maybeHandleChannelWorkflowContext({ ...params, callback: { data: 'mcp_confirm:call:allow', messageId: 'prompt-id' } })).toBe('Allowed')
+    expect(await maybeHandleChannelWorkflowContext({ ...params, callback: { data: 'mcp_confirm:call:allow', messageId: 'prompt-id' } })).toBe('')
     expect(f.resolver.resolve).toHaveBeenCalledExactlyOnceWith('call', 'allow')
   })
   it('rechecks membership and refuses another prompt message', async () => {

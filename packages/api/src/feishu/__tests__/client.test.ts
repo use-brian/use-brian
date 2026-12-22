@@ -6,7 +6,7 @@ import {
   feishuDomainForBrand,
   validateFeishuCredentials,
 } from '../client.js'
-import { retirePermission } from '../permissions.js'
+import { sendPermission } from '../permissions.js'
 import { copy, toolActivity, toolTimeline } from '../presentation.js'
 import { FeishuTurnCard } from '../turn-card.js'
 import { sdkTransport } from './sdk-transport.js'
@@ -112,18 +112,42 @@ describe('[COMP:channels/feishu] protected REST dispatch', () => {
     expect(assertCurrent).toHaveBeenCalledTimes(2)
   })
 
+  const permission = { toolName: 'tool', toolCallId: 'call', serverName: 'server', description: 'details', input: {} }
+
+  it('keeps all large permission details in bounded posts and retires them with the one prompt', async () => {
+    const { factory, request } = sdkTransport()
+    const api = createFeishuApi(credentials, factory, { ...target, assertCurrent: async () => {} })
+    const body = '星'.repeat(2999) + '🌟\n' + '月'.repeat(9100)
+    for (let i = 0; i < 6; i++) request.mockResolvedValueOnce({ code: 0, data: { message_id: `om_${i}` } })
+    const prompt = await sendPermission(api, 'oc_chat', target, { ...permission, displayLines: [body] })
+    expect(prompt.messageId).toBe('om_5')
+    const messages = request.mock.calls.map(([call]) => call.data as { msg_type: string; content: string })
+    expect(messages.map(m => m.msg_type)).toEqual(['post', 'post', 'post', 'post', 'post', 'interactive'])
+    expect(messages.every(m => Buffer.byteLength(m.content) < 30_000)).toBe(true)
+    expect(messages.slice(0, -1).map(m => JSON.parse(m.content).zh_cn.content[0][0].text).join('')).toBe(body)
+    await prompt.retire()
+    expect(request.mock.calls.filter(([call]) => call.method.toUpperCase() === 'DELETE')
+      .map(([call]) => call.url.split('/').at(-1)).sort()).toEqual(['om_0', 'om_1', 'om_2', 'om_3', 'om_4', 'om_5'])
+  })
+
   it('checks the original recipient on recall and a provider-denied recall fallback', async () => {
     const { factory, request } = sdkTransport()
     const assertCurrent = vi.fn(async () => {})
-    request.mockResolvedValueOnce({ code: 99991672 })
     const api = createFeishuApi(credentials, factory, { ...target, assertCurrent })
-    await retirePermission(api, 'om_permission', true)
+    request.mockResolvedValueOnce({ code: 0, data: { message_id: 'om_permission' } })
+    const prompt = await sendPermission(api, 'oc_chat', target, permission)
+    request.mockResolvedValueOnce({ code: 99991672 })
+    await prompt.retire()
     expect(request.mock.calls.map(([call]) => [call.method.toUpperCase(), new URL(call.url).pathname])).toEqual([
+      ['POST', '/open-apis/im/v1/messages/om_original/reply'],
       ['DELETE', '/open-apis/im/v1/messages/om_permission'],
       ['PATCH', '/open-apis/im/v1/messages/om_permission'],
     ])
-    expect(assertCurrent).toHaveBeenCalledTimes(2)
-    const updated = JSON.parse((request.mock.calls[1][0].data as { content: string }).content)
+    expect(assertCurrent).toHaveBeenCalledTimes(3)
+    const sent = JSON.parse((request.mock.calls[0][0].data as { content: string }).content)
+    expect(sent.config.update_multi).toBe(true)
+    const updated = JSON.parse((request.mock.calls[2][0].data as { content: string }).content)
+    expect(updated.config.update_multi).toBe(true)
     expect(updated.elements).toEqual([{ tag: 'markdown', content: copy.closed.en_us, i18n_content: copy.closed }])
   })
 

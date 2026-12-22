@@ -1534,6 +1534,36 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     } finally { disposeConfirmation(); disposeTurn() }
   })
 
+  it.each([
+    ['ou_sender', 'member', true],
+    ['ou_other', 'member', false],
+    ['ou_other', 'current-admin', true],
+  ] as const)('checks the original room thread before retiring a card (addresser=%s, actor=%s)', async (addresser, actor, allowed) => {
+    vi.mocked(resolveRoomBinding).mockResolvedValue({ workspaceId: 'workspace-1', channelIntegrationId: 'integration-1' })
+    mocks.resolveChannelUser.mockResolvedValueOnce({ user: { id: actor }, isIdentified: true })
+    const { app } = setup()
+    const scope = roomInteractionScope({ channelType: 'feishu', integrationId: CHANNEL_ROW_ID,
+      conversationId: 'oc_chat', senderId: addresser, sessionId: 'oc_chat:thread:om_original' })
+    const resolve = vi.fn()
+    const retire = vi.fn(async () => {})
+    const end = channelConfirmations.registerTurn(scope, new AbortController(), { addresserId: addresser, onAbort: () => {} })
+    const dispose = channelConfirmations.register(scope, { toolCallId: 'room-call' } as never, { resolve } as never)
+    try {
+      expect(channelConfirmations.bindMessage(scope, 'room-call', 'om_card', retire)).toBe(true)
+      await request(app).post('/internal/feishu/interaction').set('X-Connector-Secret', 'shared-secret')
+        .send({ channelId: CHANNEL_ROW_ID, interaction: {
+          messageId: 'om_card', chatId: 'oc_chat', operator: { openId: 'ou_sender' },
+          action: { value: 'mcp_confirm:room-call:allow', tag: 'button' },
+        } }).expect(202)
+      await vi.waitFor(() => expect(mocks.resolveChannelUser).toHaveBeenCalled())
+      await new Promise(r => setImmediate(r))
+      if (addresser !== 'ou_sender') expect(isWorkspaceAdmin).toHaveBeenCalledWith(actor, 'workspace-1')
+      expect(resolve).toHaveBeenCalledTimes(allowed ? 1 : 0)
+      expect(retire).toHaveBeenCalledTimes(allowed ? 1 : 0)
+      expect(mocks.processChannelMessage).not.toHaveBeenCalled()
+    } finally { dispose(); end() }
+  })
+
   it.each(['missing', 'failed'])('keeps room cancel available when identity resolution is %s', async mode => {
     vi.mocked(resolveRoomBinding).mockResolvedValue({ workspaceId: 'workspace-1', channelIntegrationId: 'integration-1' })
     const { app } = setup({ config: { requireMention: false }, route: mode === 'missing' ? { channelUserStore: undefined } : {} })
@@ -1779,6 +1809,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
       .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
     await vi.waitFor(() => expect(mocks.api.updateCard).toHaveBeenCalledExactlyOnceWith('om_late', {
+      config: { update_multi: true },
       elements: [{ tag: 'markdown', content: 'Request closed.', i18n_content: copy.closed }],
     }))
     expect(resolve).toHaveBeenCalledExactlyOnceWith('late', 'deny', undefined)
@@ -1805,6 +1836,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
         .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
       await vi.waitFor(() => expect(mocks.api.send).toHaveBeenCalledOnce())
       const { card } = mocks.api.send.mock.calls[0][1]
+      expect(card.config.update_multi).toBe(true)
       expect(JSON.stringify(card)).not.toMatch(/always|never/i)
       expect(card.elements.at(-1).actions.map((button: { value: { data: string } }) => button.value.data))
         .toEqual(['mcp_confirm:tool-1:allow', 'mcp_confirm:tool-1:deny'])

@@ -34,7 +34,7 @@ import { bindSchedulerConfirmationDelivery, clearSchedulerConfirmationDelivery, 
 import { query } from '../db/client.js'
 import type { ChannelIntegrationStore } from '../db/channel-integrations.js'
 import type { CustomChannelStore } from '../db/custom-channel-store.js'
-import { retirePermission, sendPermission } from '../feishu/permissions.js'
+import { sendPermission } from '../feishu/permissions.js'
 import { createFeishuApi } from '../feishu/client.js'
 import type { FeishuCredentials } from '../db/channel-integrations.js'
 import type { AuthorizeDeliveryAudience } from '../context-scope/delivery-authority.js'
@@ -252,14 +252,11 @@ export async function sendConfirmationPrompt(
       await authorize(target.channelId, integration.id)
       const bound = bind(target.channelId, integration.id)
       const prompt = await sendPermission(api, target.channelId,
-        target.threadRef ? { replyTo: target.threadRef, replyInThread: true } : {}, req)
-      const retire = async () => {
-        await authorize(target.channelId, integration.id)
-        await retirePermission(api, prompt.messageId, prompt.card)
-      }
-      if (bound && !bind(target.channelId, integration.id, prompt.messageId, retire)) {
+        target.threadRef ? { replyTo: target.threadRef, replyInThread: true } : {}, req,
+        () => authorize(target.channelId, integration.id))
+      if (bound && !bind(target.channelId, integration.id, prompt.messageId, prompt.retire)) {
         // A typed decision can settle while the provider is still sending.
-        await retire().catch(() => console.warn('[feishu] scheduled permission cleanup failed'))
+        await prompt.retire().catch(() => console.warn('[feishu] scheduled permission cleanup failed'))
       }
     } else if (target.channelType === 'custom') {
       if (!deps.integrationStore || !deps.customChannelStore || !target.workspaceId) {

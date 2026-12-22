@@ -42,7 +42,7 @@ export async function admitChannelMessage(params: ChannelPipelineParams): Promis
       integrationId: scope.integrationId, assistantId: params.assistant.id,
       userId: params.userId, incoming, sessionId: scope.sessionId,
     } : undefined)
-    if (answer.kind === 'handled' && !params.abortController.signal.aborted) {
+    if (answer.kind === 'handled' && answer.reply && !params.abortController.signal.aborted) {
       await params.hooks.sendResponse(answer.reply)
     }
     return answer

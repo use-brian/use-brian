@@ -56,6 +56,8 @@ export async function maybeHandleChannelDeferredConfirmation(params: {
       return 'This confirmation is no longer active. No action was approved.'
     }
     await params.store?.markResolved(toolCallId, parsed.decision)
+    // Handled without a reply. The source card is already being recalled.
+    if (params.scope.channelType === 'feishu' && params.event.kind === 'action') return ''
     return confirmationDecisionLabel(parsed.decision)
   } catch {
     return 'The confirmation could not be processed. Check the action status before retrying.'

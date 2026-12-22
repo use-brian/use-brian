@@ -91,6 +91,14 @@ export class ChannelConfirmations {
     for (const item of this.pending) if (item.resolver === resolver) item.dispose()
   }
 
+  /** Resolve the original turn for an actor check before consuming a room
+   * callback. Each registration owns a distinct scope object, even on reuse. */
+  protected boundMessageScope(scope: ChannelInteractionScope, messageId: string): Readonly<ChannelInteractionScope> | undefined {
+    this.prune()
+    const matches = [...this.pending].filter(item => item.messageId === messageId && address(item.scope) === address(scope))
+    return matches.length === 1 ? matches[0]!.scope : undefined
+  }
+
   /** Deny suspended prompts before stopping their owning turn. */
   cancelScope(scope: ChannelInteractionScope): void {
     for (const item of this.pending) {

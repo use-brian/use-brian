@@ -99,6 +99,17 @@ export class ChannelInteractions extends ChannelConfirmations {
   async handleRoom(scope: ChannelInteractionScope, event: Parameters<ChannelConfirmations['handle']>[1],
     actor: { senderId: string; isAdmin: () => Promise<boolean> }): Promise<ReturnType<ChannelConfirmations['handle']>> {
     if (event.kind === 'text' && this.handleStop(scope, event.text)) return { handled: true, status: 'resolved', decision: 'deny' }
+    if (scope.channelType === 'feishu' && event.kind === 'action') {
+      const id = event.sourceMessageId
+      const original = id && this.boundMessageScope(scope, id)
+      if (!original) return { handled: false, status: 'message' }
+      const addresser = this.roomAddressers.get(scopeKey(original))
+      if (!addresser || (addresser !== actor.senderId && !await actor.isAdmin())
+        || this.boundMessageScope(scope, id) !== original || this.roomAddressers.get(scopeKey(original)) !== addresser) {
+        return { handled: true, status: 'unavailable' }
+      }
+      return this.handle(original, event)
+    }
     const addresser = this.roomAddressers.get(scopeKey(scope))
     if (addresser !== undefined && addresser !== actor.senderId && !(await actor.isAdmin())) {
       return { handled: false, status: 'message' }

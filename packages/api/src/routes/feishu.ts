@@ -880,27 +880,27 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     }
 
     const channelUserId = resolvedUserId
+    const roomActor = roomBinding && {
+      senderId: incoming.userId,
+      isAdmin: async () => isIdentified && isWorkspaceAdmin(channelUserId, roomBinding.workspaceId),
+    }
     // Resolve live cards only after admitting the sender. Do this before
     // taking the conversation lock because the waiting turn can own it.
     if (workflowCallback) {
       if (!credentialCurrent || !await credentialCurrent()) return
-      const result = channelConfirmations.handle({
-        channelType: 'feishu', integrationId: channelRowId,
-        conversationId: incoming.channelId, senderId,
-      }, { kind: 'action', data: workflowCallback.data, sourceMessageId: workflowCallback.messageId })
-      if (result.status === 'resolved') return
+      const click = { kind: 'action' as const, data: workflowCallback.data, sourceMessageId: workflowCallback.messageId }
+      // The callback envelope looks like a group even for DMs. Only an exact
+      // bound room card can switch to the original room's actor check.
+      if (roomActor && (await channelConfirmations.handleRoom(scope, click, roomActor)).handled) return
+      if (channelConfirmations.handle(senderScope, click).status === 'resolved') return
     }
     if (config.ackReaction && incoming.messageId && !unaddressed && !workflowCallback) {
       adapter.reactToMessage?.(incoming.channelId, incoming.messageId, config.ackReaction)
         .catch(() => {})
     }
 
-    if (!unaddressed && !actionData && !workflowCallback && (roomBinding
-      ? await channelConfirmations.handleRoom(scope, { kind: 'text', text: confirmationReply(incoming.text) }, {
-          senderId: incoming.userId,
-          // Use the same current actor as the turn, never a rejected link.
-          isAdmin: async () => isIdentified && isWorkspaceAdmin(channelUserId, roomBinding.workspaceId),
-        })
+    if (!unaddressed && !actionData && !workflowCallback && (roomActor
+      ? await channelConfirmations.handleRoom(scope, { kind: 'text', text: confirmationReply(incoming.text) }, roomActor)
       : channelConfirmations.handle(scope, { kind: 'text', text: confirmationReply(incoming.text) })).handled) return
 
     // Use the identity lookup's same profile snapshot for its display label,
@@ -1378,8 +1378,8 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
 
     // Only receipts captured by this turn can be retired. Provider callbacks
     // carry no authority to choose a message to recall.
-    async function retirePrompt(messageId: string, card: boolean | FeishuTurnCard): Promise<void> {
-      await deliveryScope.run('recipient', () => retirePermission(api, messageId, card))
+    async function retirePrompt(retire: () => Promise<void>): Promise<void> {
+      await deliveryScope.run('recipient', retire)
         .catch(error => console.warn(`[feishu] permission cleanup failed (code=${feishuProviderErrorCode(error) ?? 'unavailable'})`))
     }
 
@@ -1517,8 +1517,8 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
           const waitingId = card?.messageId ?? post
           const retire = async () => {
             await Promise.all([
-              retirePrompt(prompt.messageId, prompt.card),
-              waitingId && settled?.then(() => retirePrompt(waitingId, card ?? false)),
+              retirePrompt(prompt.retire),
+              waitingId && settled?.then(() => retirePrompt(() => retirePermission(api, waitingId, card ?? false))),
             ])
           }
           // A text reply, Stop or expiry can win while the send is in flight.

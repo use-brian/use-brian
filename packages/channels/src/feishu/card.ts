@@ -33,7 +33,7 @@ export function buildFeishuCard(text: string, actions: OutgoingAction[], transla
   })
 
   return {
-    config: { wide_screen_mode: true },
+    config: { wide_screen_mode: true, ...(translations && { update_multi: true }) },
     elements: [
       ...(text.trim() ? [{ tag: 'markdown', content: text }] : []),
       ...(translations ? [{ tag: 'markdown', content: translations.question.en_us, i18n_content: translations.question }] : []),
