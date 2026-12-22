@@ -460,6 +460,16 @@ describe('[COMP:api/channels-route] PATCH channel', () => {
 })
 
 describe('[COMP:api/channels-route] channel assistants', () => {
+  it('denies member routing changes before looking up a potentially hidden assignment', async () => {
+    const url = '/api/workspaces/ws-1/channels/chan-1/assistants'
+    const client = request(buildApp({ role: 'member' }))
+    await client.post(url).send({ assistantId: ASSISTANT_UUID, externalSurfaceId: null }).expect(403)
+    await client.patch(url + '/ca-1').send({ modelAlias: 'pro' }).expect(403)
+    await client.delete(url + '/ca-1').expect(403)
+    expect(attachAssistant).not.toHaveBeenCalled()
+    expect(listChannelAssistants).not.toHaveBeenCalled()
+  })
+
   it('attaches an assistant', async () => {
     vi.mocked(getChannelForUser).mockResolvedValue(makeChannel())
     vi.mocked(attachAssistant).mockResolvedValue({
@@ -484,6 +494,7 @@ describe('[COMP:api/channels-route] channel assistants', () => {
       .post('/api/workspaces/ws-1/channels/chan-1/assistants')
       .send({ assistantId: ASSISTANT_UUID })
     expect(res.status).toBe(409)
+    expect(res.body).toEqual({ error: 'Could not attach assistant' })
   })
 
   it('404s detach when the routing row is not on this channel', async () => {

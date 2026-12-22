@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => ({
   findAssistantById: vi.fn(),
   findUserById: vi.fn(),
   channelLinkBindsHere: vi.fn(),
-  ensureAssistantMember: vi.fn(),
+  feishuAssistantAllowed: vi.fn(),
   resolveChannelUser: vi.fn(),
   mergeShadowUser: vi.fn(),
   tryResolveSchedulerConfirmation: vi.fn(),
@@ -62,7 +62,8 @@ vi.mock('../../db/users.js', () => ({
 }))
 vi.mock('../../db/channel-user-store.js', () => ({
   channelLinkBindsHere: mocks.channelLinkBindsHere,
-  ensureAssistantMember: mocks.ensureAssistantMember,
+  feishuAssistantAllowed: mocks.feishuAssistantAllowed,
+  FeishuAssistantUnavailable: class extends Error {},
   resolveChannelUser: mocks.resolveChannelUser,
 }))
 vi.mock('../../db/linked-accounts.js', () => ({ mergeShadowUser: mocks.mergeShadowUser }))
@@ -237,8 +238,8 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     mocks.ensureFeishuConnectorInstance.mockResolvedValue('promoted-instance-1')
     mocks.findUserById.mockResolvedValue({ id: 'linked-user-1' })
     mocks.channelLinkBindsHere.mockResolvedValue(true)
-    mocks.ensureAssistantMember.mockResolvedValue(undefined)
-    mocks.mergeShadowUser.mockResolvedValue(undefined)
+    mocks.feishuAssistantAllowed.mockResolvedValue(true)
+    mocks.mergeShadowUser.mockResolvedValue({ merged: false })
     mocks.tryResolveSchedulerConfirmation.mockReturnValue(true)
     mocks.processChannelMessage.mockResolvedValue(undefined)
     mocks.cacheInboundImageTag.mockResolvedValue('')
@@ -759,7 +760,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
       rawEmoji: 'THUMBSDOWN',
     })
     await expect(input.resolveUserId(ASSISTANT_ID)).resolves.toBe('linked-user-1')
-    expect(mocks.ensureAssistantMember).toHaveBeenCalledWith(ASSISTANT_ID, 'linked-user-1')
+    expect(mocks.feishuAssistantAllowed).toHaveBeenCalledWith(ASSISTANT_ID, 'linked-user-1', 'join', 'linked')
   })
 
   it('rechecks an automatic email-discovery link when attributing reaction feedback', async () => {
@@ -1318,6 +1319,41 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(mocks.api.addReaction).toHaveBeenCalledWith('om_1', 'EYES')
   })
 
+  it.each(['hidden', 'unavailable', 'unbound', 'revoked while queued'])(
+    'withholds a %s route without a reply, guest fallback or session', async failure => {
+      const link = { id: 'link-private', userId: 'linked-user-1', assistantId: null,
+        linkedAt: new Date(0), linkedAtGeneration: '1', providerMetadata: { reason: 'link-code' } }
+      const linkedAccountStore = { findByProvider: vi.fn().mockResolvedValue(link) }
+      const { app } = setup({ config: { ackReaction: '👀' }, route: { linkedAccountStore } as never })
+      if (failure === 'unbound') mocks.channelLinkBindsHere.mockResolvedValueOnce(false)
+      if (failure === 'hidden') mocks.feishuAssistantAllowed.mockResolvedValueOnce(false)
+      if (failure === 'unavailable') mocks.feishuAssistantAllowed.mockRejectedValueOnce(new Error('lookup failed'))
+      if (failure === 'revoked while queued') mocks.feishuAssistantAllowed.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+      await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+        .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage() }).expect(202)
+      await vi.waitFor(() => expect(failure === 'unbound' ? mocks.channelLinkBindsHere : mocks.feishuAssistantAllowed)
+        .toHaveBeenCalledTimes(failure === 'revoked while queued' ? 2 : 1))
+      expect(mocks.resolveChannelUser).not.toHaveBeenCalled()
+      expect(mocks.processChannelMessage).not.toHaveBeenCalled()
+      expect(mocks.api.send).not.toHaveBeenCalled()
+      if (failure !== 'revoked while queued') expect(mocks.api.addReaction).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not dispatch a code when the link lookup is unavailable', async () => {
+    const dispatch = vi.fn()
+    const lookup = vi.fn().mockRejectedValue(new Error('unavailable'))
+    const { app } = setup({ route: {
+      linkCodeStore: { findValidCode: lookup }, linkedAccountStore: {}, workflowEventDispatcher: { dispatch },
+    } as never })
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage({ content: 'ABC123' }) }).expect(202)
+    await vi.waitFor(() => expect(lookup).toHaveBeenCalledOnce())
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(mocks.resolveRoutingForSurface).not.toHaveBeenCalled()
+    expect(mocks.processChannelMessage).not.toHaveBeenCalled()
+  })
+
   it('claims a code, merges the shadow and uses the linked member on the next message', async () => {
     const linkAssistantId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     const linkCodeStore = {
@@ -1342,7 +1378,11 @@ describe('[COMP:api/feishu-route] bridge route', () => {
       .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage({ content: 'ABC123' }) })
       .expect(202)
 
-    await vi.waitFor(() => expect(linkedAccountStore.upsert).toHaveBeenCalledOnce())
+    await vi.waitFor(() => expect(mocks.api.send).toHaveBeenCalledOnce())
+    expect(JSON.stringify(mocks.api.send.mock.calls)).toContain('Connected to your Use Brian account.')
+    expect(JSON.stringify(mocks.api.send.mock.calls)).not.toContain(linkAssistantId)
+    expect(mocks.resolveRoutingForSurface).not.toHaveBeenCalled()
+    expect(linkedAccountStore.upsert).toHaveBeenCalledOnce()
     expect(linkedAccountStore.upsert).toHaveBeenCalledWith(expect.objectContaining({
       userId: 'linked-user-1',
       assistantId: linkAssistantId,
@@ -1401,7 +1441,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
       'owner-1',
       'workspace-1',
     )
-    expect(mocks.ensureAssistantMember).toHaveBeenCalledWith(ASSISTANT_ID, 'linked-user-1')
+    expect(mocks.feishuAssistantAllowed).toHaveBeenCalledWith(ASSISTANT_ID, 'linked-user-1', 'join', 'linked')
     expect(mocks.resolveChannelUser).not.toHaveBeenCalled()
     expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
       userId: 'linked-user-1',
@@ -1414,6 +1454,8 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     }))
     const { credentialCurrent } = mocks.processChannelMessage.mock.calls[0][0]
     expect(await credentialCurrent()).toBe(true)
+    mocks.feishuAssistantAllowed.mockResolvedValueOnce(false)
+    expect(await credentialCurrent()).toBe(false)
     for (const changed of [null, { ...original, id: 'new-link' }, { ...original, linkedAtGeneration: '1738368000.000002' }, { ...original, userId: 'another-user' },
       { ...original, assistantId: 'another-assistant' }, { ...original, linkedAt: new Date('2025-02-02T00:00:00Z') },
       { ...original, providerMetadata: { reason: 'email-discovery' } }]) {
@@ -1440,7 +1482,7 @@ describe('[COMP:api/feishu-route] bridge route', () => {
     expect(mocks.api.getUserProfile).toHaveBeenCalledExactlyOnceWith('ou_sender')
     expect(mocks.processChannelMessage).toHaveBeenCalledWith(expect.objectContaining({
       userId: email ? 'current-user' : 'anonymous-shadow', isIdentified: email !== null, actorDisplayName: 'Current Name',
-      senderLinkedIdentity: false, linkedFeishuAccountId: undefined, credentialCurrent: undefined,
+      senderLinkedIdentity: false, linkedFeishuAccountId: undefined, credentialCurrent: expect.any(Function),
     }))
   })
 
@@ -1500,7 +1542,9 @@ describe('[COMP:api/feishu-route] bridge route', () => {
   it('enriches a linked nameless account with its exact Feishu sender profile', async () => {
     mocks.findUserById.mockResolvedValue({ id: 'linked-user-1', name: null, email: 'alex@example.com' })
     mocks.api.getUserProfile.mockResolvedValue({ email: 'other@example.com', displayName: 'Alex Example' })
-    const linkedAccountStore = { findByProvider: vi.fn(async () => ({ userId: 'linked-user-1', assistantId: ASSISTANT_ID })) }
+    const linkedAccountStore = { findByProvider: vi.fn(async () => ({
+      id: 'link-1', userId: 'linked-user-1', assistantId: ASSISTANT_ID, linkedAt: new Date(0), linkedAtGeneration: '1',
+    })) }
     const { app } = setup({ route: { linkedAccountStore } as never })
     await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
       .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage({ senderName: undefined }) }).expect(202)
@@ -1514,7 +1558,9 @@ describe('[COMP:api/feishu-route] bridge route', () => {
 
   it.each(['missing', 'denied'])('keeps linked identity when the provider name is %s', async failure => {
     if (failure === 'denied') mocks.api.getUserProfile.mockRejectedValueOnce(new Error('Access denied'))
-    const linkedAccountStore = { findByProvider: vi.fn(async () => ({ userId: 'linked-user-1', assistantId: ASSISTANT_ID })) }
+    const linkedAccountStore = { findByProvider: vi.fn(async () => ({
+      id: 'link-1', userId: 'linked-user-1', assistantId: ASSISTANT_ID, linkedAt: new Date(0), linkedAtGeneration: '1',
+    })) }
     const { app } = setup({ route: { linkedAccountStore } as never })
     await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
       .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage({ senderName: undefined }) }).expect(202)
@@ -1683,6 +1729,11 @@ describe('[COMP:api/feishu-route] bridge route', () => {
           messageId, chatId, operator: { openId: sender },
           action: { value: data, tag: 'button' },
         } })
+      mocks.feishuAssistantAllowed.mockClear().mockResolvedValueOnce(false)
+      await click().expect(202)
+      await vi.waitFor(() => expect(mocks.feishuAssistantAllowed).toHaveBeenCalledOnce())
+      expect(resolve).not.toHaveBeenCalled()
+      expect(mocks.api.updateCard).not.toHaveBeenCalled()
       await click('intruder').expect(202)
       await click('ou_sender', 'wrong-card').expect(202)
       await click('ou_sender', 'om_card', 'other-chat').expect(202)

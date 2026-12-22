@@ -944,9 +944,8 @@ export async function attachChannelAssistant(
 }
 
 /**
- * Patch a routing row's per-routing model alias. Today this is the only
- * mutable field on `channel_assistants` (assistant + surface assignments
- * are immutable — callers detach+attach to change them).
+ * Patch the per-routing model alias. To replace the assistant in place,
+ * call attachChannelAssistant for the same surface and omit the model.
  */
 export async function updateChannelAssistant(
   workspaceId: string,

@@ -29,17 +29,30 @@ describe('[COMP:api/link-claim] link-code claim completion', () => {
     const result = await completeLinkClaim(base)
     expect(merged).toBe(true)
     expect(result.outcome).toBe('merged')
-    expect(result.text).toBe(
-      'Connected. You now talk to "Ops Brian" as your Use Brian account, and your earlier conversations here moved with you.',
-    )
+    expect(result.text).toBe('Connected to your Use Brian account. Your earlier conversations here moved with you.')
   })
 
-  it('names the assistant that received the code, never the minting one', async () => {
+  it.each(['slack', 'telegram'] as const)('keeps the receiving assistant name for %s', async provider => {
     mergeShadowUser.mockResolvedValue({ merged: false })
-    const result = await completeLinkClaim(base)
+    const result = await completeLinkClaim({ ...base, provider })
     expect(result.outcome).toBe('nothing_to_merge')
     expect(result.text).toBe('Connected. You now talk to "Ops Brian" as your Use Brian account.')
   })
+
+  it.each(['merged', 'nothing_to_merge', 'merge_failed'] as const)(
+    'confirms Feishu linking identically with a hidden or absent assistant (%s)',
+    async outcome => {
+      if (outcome === 'merge_failed') mergeShadowUser.mockRejectedValue(new Error('merge unavailable'))
+      else mergeShadowUser.mockResolvedValue({ merged: outcome === 'merged' })
+      const hidden = await completeLinkClaim(base)
+      const absent = await completeLinkClaim({ ...base, receivingAssistant: null })
+      expect(hidden).toEqual(absent)
+      expect(hidden.outcome).toBe(outcome)
+      expect(hidden.text).not.toContain(base.receivingAssistant.name)
+      expect(hidden.text).not.toContain(base.receivingAssistant.id)
+      if (outcome === 'nothing_to_merge') expect(hidden.text).toBe('Connected to your Use Brian account.')
+    },
+  )
 
   it('reports a failed merge honestly and records identity_merge_failed', async () => {
     mergeShadowUser.mockRejectedValue(Object.assign(new Error('restrict'), { code: '23001' }))

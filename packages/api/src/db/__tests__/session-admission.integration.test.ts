@@ -18,6 +18,7 @@ const { assertLocalFixture } = await import(new URL('../../../../../scripts/crm/
 // receiving controls below exercise the current ready-workspace admission.
 await assertLocalFixture()
 const pool = getPool()
+afterAll(async () => { await getAppPool().end(); await pool.end() })
 async function fixture(mode: 'simple' | 'departments' = 'simple') {
   const w = randomUUID(), owner = randomUUID(), member = randomUUID(), assistant = randomUUID()
   for (const id of [owner, member]) await pool.query('INSERT INTO users(id,auth_provider_id) VALUES($1::uuid,$1::text)', [id])
@@ -86,8 +87,62 @@ async function pairedSharedInsert(f: Awaited<ReturnType<typeof fixture>>, patch:
   } finally { await client.query('ROLLBACK'); client.release() }
 }
 
+describe('[COMP:api/feishu-route] member access at the receiving session', () => {
+  it('changes the default in place and keeps a private exception out of the member directory', async () => {
+    const f = await fixture()
+    const { attachAssistant, listChannelAssistants, resolveRoutingForSurface } = await import('../channels-store.js')
+    const { feishuAssistantAllowed } = await import('../channel-user-store.js')
+    const restricted = randomUUID()
+    await pool.query("UPDATE workspace_members SET clearance=CASE WHEN user_id=$2 THEN 'confidential' ELSE 'internal' END WHERE workspace_id=$1", [f.w, f.owner])
+    await pool.query("INSERT INTO assistants(id,name,owner_user_id,workspace_id,kind,clearance) VALUES($1,'Private assistant',$2,$3,'standard','confidential')", [restricted, f.owner, f.w])
+    const channelId = (await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name,clearance) VALUES($1,'feishu','Fixture','internal') RETURNING id",[f.w])).rows[0].id
+    const original = await attachAssistant(f.owner, { channelId, assistantId: restricted, modelAlias: 'standard' })
+    const exception = await attachAssistant(f.owner, { channelId, assistantId: restricted, externalSurfaceId: 'oc_special' })
+    expect(await listChannelAssistants(f.member, channelId)).toEqual([])
+    for (const identity of ['profile', 'linked'] as const) {
+      expect(await feishuAssistantAllowed(restricted, f.member, 'join', identity)).toBe(false)
+    }
+    expect((await pool.query('SELECT 1 FROM assistant_members WHERE assistant_id=$1 AND user_id=$2',[restricted, f.member])).rows).toEqual([])
+    const saved = await attachAssistant(f.owner, { channelId, assistantId: f.assistant, externalSurfaceId: null })
+    expect(saved).toMatchObject({ id: original.id, assistantId: f.assistant, modelAlias: 'standard' })
+    expect(await resolveRoutingForSurface(channelId, 'oc_new')).toEqual(saved)
+    expect(await resolveRoutingForSurface(channelId, 'oc_special')).toEqual(exception)
+    expect(await listChannelAssistants(f.member, channelId)).toEqual([saved])
+  })
+
+  it('permits unlinked guest chat only on a public assistant and respects an explicit block', async () => {
+    const f = await fixture()
+    const { feishuAssistantAllowed } = await import('../channel-user-store.js')
+    const guest = randomUUID()
+    await pool.query("INSERT INTO users(id,auth_provider,auth_provider_id) VALUES($1::uuid,'channel',$1::text)", [guest])
+    expect(await feishuAssistantAllowed(f.assistant, guest, 'join', 'profile')).toBe(false)
+    await pool.query("UPDATE assistants SET clearance='public' WHERE id=$1", [f.assistant])
+    expect(await feishuAssistantAllowed(f.assistant, guest, 'join', 'profile')).toBe(true)
+    await pool.query("UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1", [f.assistant, guest])
+    expect(await feishuAssistantAllowed(f.assistant, guest, 'check', 'profile')).toBe(false)
+  })
+
+  it('denies a hidden assistant on both first use and resume despite direct membership and a valid route', async () => {
+    const f = await fixture()
+    const { feishuAssistantAllowed } = await import('../channel-user-store.js')
+    const start = await linkedFeishuTopic(f.w, f.assistant, f.member)
+    await pool.query("UPDATE workspace_members SET clearance='internal' WHERE workspace_id=$1 AND user_id=$2", [f.w, f.member])
+    expect(await feishuAssistantAllowed(f.assistant, f.member, 'join', 'linked')).toBe(true)
+    const session = await start('existing')
+    await pool.query("UPDATE assistants SET clearance='confidential' WHERE id=$1", [f.assistant])
+    expect(await feishuAssistantAllowed(f.assistant, f.member, 'join', 'linked')).toBe(false)
+    expect(await feishuAssistantAllowed(f.assistant, f.member, 'check', 'profile')).toBe(false)
+    await expect(start('existing')).rejects.toMatchObject({ axis: 'workspace' })
+    await expect(start('fresh')).rejects.toMatchObject({ axis: 'workspace' })
+    expect((await pool.query('SELECT id FROM sessions WHERE assistant_id=$1',[f.assistant])).rows).toEqual([{ id: session.id }])
+    await pool.query("UPDATE assistants SET clearance='internal',blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1", [f.assistant, f.member])
+    await expect(start('existing')).rejects.toMatchObject({ axis: 'workspace' })
+    await pool.query("UPDATE assistants SET blocked_user_ids='{}' WHERE id=$1", [f.assistant])
+    expect((await start('existing')).id).toBe(session.id)
+  })
+})
+
 describe('ordinary shared session admission (real PostgreSQL)', () => {
-  afterAll(async () => { await getAppPool().end(); await pool.end() })
   it('[COMP:api/context-scope-resolver] ready v2 shared Chat POST commits its authenticated receipt and exact destination', async () => {
     const f = await fixture('departments')
     await pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1', [f.w])
@@ -182,13 +237,11 @@ describe('ordinary shared session admission (real PostgreSQL)', () => {
       expect(await findOrCreateSession({ ...address, channelId: 'oc_fixture:thread:om_fresh_link' },
         { ...link, linkedAtGeneration: refreshed.generation })).toMatchObject({ contextGroupId: f.other.id })
       await pool.query('DELETE FROM workspace_members WHERE workspace_id=$1 AND user_id=$2', [f.w, f.member])
-      expect(await findOrCreateSession({ ...address, channelId: selected.channelId },
-        { ...link, linkedAtGeneration: refreshed.generation })).toMatchObject({ id: selected.id, contextGroupId: f.common.id })
-      const freshGuest = await findOrCreateSession({ ...address, channelId: 'oc_fixture:thread:om_former_member' },
-        { ...link, linkedAtGeneration: refreshed.generation })
-      expect(freshGuest).toMatchObject({ contextGroupId: null, contextProjectId: null, contextCompartments: [] })
-      expect((await pool.query('SELECT cap,compartments,classification FROM conversation_envelopes WHERE session_id=$1', [freshGuest.id])).rows[0])
-        .toEqual({ cap: 'public', compartments: [], classification: 'new_public' })
+      // Removal revokes the assistant itself, including a previously valid topic.
+      for (const channelId of [selected.channelId, 'oc_fixture:thread:om_former_member']) {
+        await expect(findOrCreateSession({ ...address, channelId },
+          { ...link, linkedAtGeneration: refreshed.generation })).rejects.toMatchObject({ code: 'context_not_available' })
+      }
       await pool.query('DELETE FROM linked_identities WHERE id=$1', [identity.id])
       await expect(start('unlinked')).rejects.toMatchObject({ code: 'context_not_available' })
       expect((await pool.query("SELECT 1 FROM sessions WHERE workspace_id=$1 AND channel_id IN ('oc_fixture:thread:om_denied','oc_fixture:thread:om_rerouted','oc_fixture:thread:om_relinked','oc_fixture:thread:om_unlinked')", [f.w])).rowCount).toBe(0)

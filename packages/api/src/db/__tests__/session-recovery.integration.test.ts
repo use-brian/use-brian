@@ -65,6 +65,32 @@ describe.sequential('[COMP:api/session-recovery] actual private continuation tra
   const summary=await request(c.app).get(`/sessions/${result.sessionId}`).set('Authorization','Bearer '+c.token).expect(200)
   expect(summary.body.recoveredFromSessionId).toBe(c.source.id)
  })
+ it('hides a private Feishu source after an assistant block even when the Department remains available',async()=>{
+  const c=await setup(true)
+  await c.f.pool.query("UPDATE sessions SET channel_type='feishu',channel_id=$2 WHERE id=$1",[c.source.id,'oc_fixture:thread:om_recovery'])
+  const get=(path:string)=>request(c.app).get('/sessions'+path).set('Authorization','Bearer '+c.token)
+  const source='/'+c.source.id+'/recovery', previewPath=source+'?workspaceId='+c.f.workspaceId
+  const preview=(await get(previewPath).expect(200)).body
+  expect(preview.contextGroupId).toBe(c.group)
+  const apply=()=>request(c.app).post('/sessions'+source).set('Authorization','Bearer '+c.token)
+   .send({workspaceId:c.f.workspaceId,expectedRevision:preview.revision})
+  const block=async(value:boolean)=>c.f.pool.query('UPDATE assistants SET blocked_user_ids=$2::uuid[] WHERE id=$1',
+   [c.f.assistantId,value?[c.f.ownerId]:[]])
+  await block(true)
+  await get(previewPath).expect(404,{error:'session_recovery_unavailable'})
+  await apply().expect(404,{error:'session_recovery_unavailable'})
+  expect((await c.f.pool.query('SELECT 1 FROM session_recoveries WHERE source_session_id=$1',[c.source.id])).rows).toEqual([])
+  await block(false)
+  const target=(await apply().expect(200)).body.sessionId
+  expect((await get('/'+target).expect(200)).body.recoveredFromSessionId).toBe(c.source.id)
+  await block(true)
+  await get(previewPath).expect(404,{error:'session_recovery_unavailable'})
+  await apply().expect(404,{error:'session_recovery_unavailable'})
+  expect((await get('/'+target).expect(200)).body).not.toHaveProperty('recoveredFromSessionId')
+  const list=await get('/?scope=workspace&channels=all&workspaceId='+c.f.workspaceId).expect(200)
+  expect(list.body).toMatchObject([{id:target}])
+  expect(list.text).not.toContain(c.source.id)
+ })
  it('serializes concurrent clicks and replays a lost response as the same private chat',async()=>{
   const c=await setup(),preview=await inspectSessionRecovery(c.input),command={...c.input,expectedRevision:preview.revision}
   const results=await Promise.all([recoverSession(command),recoverSession(command),recoverSession(command)])

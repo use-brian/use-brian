@@ -38,14 +38,21 @@ async function transaction<T>(input: Input, run: (client: PoolClient, parent: Pa
  try {
   await client.query('BEGIN')
   await applyRLSGucs(client, claims.userId)
-  const result = await client.query<{ value: unknown }>('SELECT read_native_session_recovery_parent($1,$2,$3,$4) AS value',
-   [command.workspaceId, command.sessionId, claims.sessionId, claims.authVersion])
-  const parent = parentShape.parse(result.rows[0]?.value)
-  const value = await run(client, parent)
-  // Locks preserve stored facts; clock-based device expiry still advances
-  // while a replay waits on its target. Recheck before committing any result.
-  await client.query('SELECT read_native_session_recovery_parent($1,$2,$3,$4)',
-   [command.workspaceId, command.sessionId, claims.sessionId, claims.authVersion])
+  const readParent = async () => {
+   const result = await client.query<{ value: unknown }>('SELECT read_native_session_recovery_parent($1,$2,$3,$4) AS value',
+    [command.workspaceId, command.sessionId, claims.sessionId, claims.authVersion])
+   const parent = parentShape.parse(result.rows[0]?.value)
+   // The locked parent verifies ownership, placement and context. A blocked
+   // sender can still meet all three checks in a private Feishu conversation.
+   if (parent.channelType === 'feishu' && !(await client.query(
+    'SELECT 1 WHERE public.assistant_visible_to_member($1,$2)', [claims.userId, parent.assistantId])).rows.length) {
+    throw new WorkspaceAccessError('session_recovery_unavailable', 404)
+   }
+   return parent
+  }
+  const value = await run(client, await readParent())
+  // Clock-based device and assistant grants can expire while replay waits.
+  await readParent()
   await client.query('COMMIT')
   return value
  } catch (error) {

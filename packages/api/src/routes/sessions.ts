@@ -184,6 +184,8 @@ async function sessionDetail(session: Session, viewer: string, titleClaims: Retu
       JOIN assistants a ON a.id=target.assistant_id
       LEFT JOIN session_recoveries r ON r.target_session_id=target.id AND r.user_id=$2
         AND r.workspace_id=target.workspace_id AND a.workspace_id=r.workspace_id
+        AND EXISTS (SELECT 1 FROM sessions source WHERE source.id=r.source_session_id
+          AND ${sessionKindSql.memberHistoryVisible('source', '$2')})
       WHERE target.id=$1`, [session.id, viewer]),
   ])
   const starter = profiles?.get(session.userId)
@@ -459,6 +461,8 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
                 s.context_compartments as "contextCompartments"
          FROM (SELECT * FROM sessions WHERE session_recording_read_allowed(id) AND feed_draft_audience_allowed(id)) s
          LEFT JOIN session_recoveries recovery ON recovery.target_session_id=s.id AND recovery.user_id=$2 AND recovery.workspace_id=s.workspace_id
+           AND EXISTS (SELECT 1 FROM sessions source WHERE source.id=recovery.source_session_id
+             AND ${sessionKindSql.memberHistoryVisible('source', '$2')})
          WHERE ${workspaceScope
            ? `s.assistant_id IN (SELECT a.id FROM assistants a WHERE a.workspace_id = $1)`
            : `s.assistant_id = $1`} AND s.user_id = $2
@@ -469,6 +473,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
            -- threads are stored on the web transport, so the audience and
            -- anchor predicate, not the channel type, is what excludes them.
            AND ${sessionKindSql.personalHistory('s')}
+           AND ${sessionKindSql.memberHistoryVisible('s', '$2')}
            AND s.id ${archived ? '= ANY' : '<> ALL'}($${archiveIndex}::uuid[])
            ${surfaceFilter}
            AND ($${cursorIndex}::timestamptz IS NULL OR (s.last_active_at,s.id)<($${cursorIndex}::timestamptz,$${cursorIndex + 1}::uuid))
@@ -917,7 +922,7 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
                 a.default_project_id AS "defaultProjectId"
            FROM (SELECT * FROM sessions WHERE feed_draft_audience_allowed(id)) s
            JOIN assistants a ON a.id = s.assistant_id
-          WHERE s.id = $1 AND s.user_id = $2`,
+          WHERE s.id = $1 AND s.user_id = $2 AND ${sessionKindSql.memberHistoryVisible('s', '$2')}`,
         [req.params.id, user.id],
       )
       const session = sessionResult.rows[0]
@@ -1078,6 +1083,12 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
       const id = z.string().uuid().safeParse(req.params.id)
       if (!id.success) { res.status(404).json({ error: 'Session not found' }); return }
       try {
+        // Settings return version receipts even when a change removes read
+        // access. Do not disclose or modify a hidden DM through that route.
+        const visible = await query(
+          `SELECT 1 FROM sessions s WHERE s.id=$1 AND ${sessionKindSql.memberHistoryVisible('s', '$2')}`,
+          [id.data, actor.userId])
+        if (!visible.rows.length) throw new ConversationVisibilityError('conversation_access_denied', 403)
         const result = await mutate(actor, id.data, req.body)
         if (result.version !== req.body.expectedVersion) {
           publishSessionEvent({ kind: 'conversation_access_changed', sessionId: id.data, payload: { version: result.version } })
@@ -1176,8 +1187,8 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
                 a.workspace_id as "workspaceId"
            FROM (SELECT * FROM sessions WHERE feed_draft_audience_allowed(id)) s
            LEFT JOIN assistants a ON a.id = s.assistant_id
-          WHERE s.id = $1`,
-        [sessionId],
+          WHERE s.id = $1 AND ${sessionKindSql.memberHistoryVisible('s', '$2')}`,
+        [sessionId, req.userId ?? null],
       )
       if (sessionResult.rows.length === 0) {
         res.status(404).json({ error: 'Session not found' })
@@ -1235,8 +1246,8 @@ export function sessionRoutes(opts: SessionRouteOptions = {}): Router {
                 a.workspace_id as "workspaceId"
            FROM (SELECT * FROM sessions WHERE feed_draft_audience_allowed(id)) s
            LEFT JOIN assistants a ON a.id = s.assistant_id
-          WHERE s.id = $1`,
-        [sessionId],
+          WHERE s.id = $1 AND ${sessionKindSql.memberHistoryVisible('s', '$2')}`,
+        [sessionId, req.userId ?? null],
       )
 
       if (sessionResult.rows.length === 0) {

@@ -101,6 +101,52 @@ settingsSuite('[COMP:api/conversation-visibility] native settings and legacy pro
     } finally { await f.cleanup() }
   })
 
+  it('withholds existing private Feishu sessions when the member cannot see the bound assistant', async () => {
+    const f = await persistentContextFixture('internal')
+    try {
+      const member = await nativeActor(f.firstId)
+      const secret = 'fictional-feishu-history-secret'
+      const bearer = 'Bearer ' + createTokens(member.userId, secret,
+        { id: member.authSessionId, authVersion: member.authVersion }).accessToken
+      const app = express()
+      app.use(express.json())
+      app.use('/api/sessions', requireAuth(secret), sessionRoutes())
+      const get = (path: string) => request(app).get('/api/sessions' + path).set('Authorization', bearer)
+      const list = '/?scope=workspace&channels=all&workspaceId=' + f.workspaceId
+      // Reproduce a historic personal DM with an internal envelope, including
+      // a stale assistant membership left by the link-first transport.
+      await f.pool.query(`INSERT INTO assistant_members(assistant_id,user_id,role)
+        VALUES ($1,$2,'member') ON CONFLICT DO NOTHING`, [f.assistantId, member.userId])
+      const dm = await findOrCreateSession({ assistantId: f.assistantId, userId: member.userId, workspaceId: f.workspaceId,
+        channelType: 'feishu', channelId: 'oc_fixture:thread:' + randomUUID(), effectiveClearance: 'internal' })
+      await addSessionMessage({ sessionId: dm.id, role: 'assistant',
+        content: [{ type: 'text', text: 'Private fictional response' }], scope: { ...f.envelope, userId: member.userId } })
+      const path = '/' + dm.id
+      const hidden = async () => {
+        expect((await get(list).expect(200)).body).toEqual([])
+        await get(path).expect(404)
+        await get(path + '/stream').expect(404)
+        await request(app).patch('/api/sessions' + path + '/cap').set('Authorization', bearer)
+          .send({ expectedVersion: 1, cap: 'confidential' }).expect(403)
+        expect((await get(list + '&archived=true').expect(200)).body).toEqual([])
+        const missing = await get('/' + randomUUID() + '/messages')
+        const denied = await get(path + '/messages').expect(missing.status)
+        expect(denied.body).toEqual(missing.body)
+        await expect(readNativeConversationHistory(member, dm.id)).rejects.toMatchObject({ status: 403 })
+      }
+      await hidden()
+      await f.pool.query("UPDATE assistants SET clearance='internal' WHERE id=$1", [f.assistantId])
+      expect((await get(list).expect(200)).body).toMatchObject([{ id: dm.id, assistantId: f.assistantId }])
+      await get(path).expect(200)
+      expect((await get(path + '/messages').expect(200)).text).toContain('Private fictional response')
+      await request(app).patch('/api/sessions' + path + '/archive').set('Authorization', bearer)
+        .send({ archived: true }).expect(200)
+      expect((await get(list + '&archived=true').expect(200)).body).toMatchObject([{ id: dm.id }])
+      await f.pool.query('UPDATE assistants SET blocked_user_ids=ARRAY[$2::uuid] WHERE id=$1', [f.assistantId, member.userId])
+      await hidden()
+    } finally { await f.cleanup() }
+  })
+
   it('classifies newly created native member, workspace and guest sessions before their first receiving read', async () => {
     const f = await persistentContextFixture('internal')
     const guestId = randomUUID()

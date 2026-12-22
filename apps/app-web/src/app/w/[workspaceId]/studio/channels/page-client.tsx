@@ -685,8 +685,21 @@ export default function StudioChannelsPage() {
                 myClearance={myClearance}
                 canRename={myRole === "owner" || myRole === "admin"}
                 canManageAudiences={myRole === "owner" || myRole === "admin"}
+                canManageRouting={myRole === "owner" || myRole === "admin"}
                 onUpdated={onChannelUpdated}
-                onRoutingChanged={() => refreshRouting(sel.channel.id)}
+                onRoutingChanged={(saved) => {
+                  if (!saved) return refreshRouting(sel.channel.id);
+                  // The write returns the actual routing row, including the retained model.
+                  updateRouting((prev) => ({
+                    ...prev,
+                    [saved.channelId]: [
+                      ...(prev[saved.channelId] ?? []).filter(
+                        (r) => r.externalSurfaceId !== saved.externalSurfaceId,
+                      ),
+                      saved,
+                    ],
+                  }));
+                }}
                 onDeleted={onChannelDeleted}
                 emailInbox={
                   sel.channel.channelType === "email"
@@ -807,6 +820,7 @@ export function ChannelDetail({
   myClearance,
   canRename,
   canManageAudiences = false,
+  canManageRouting = false,
   onUpdated,
   onRoutingChanged,
   onDeleted,
@@ -826,8 +840,9 @@ export function ChannelDetail({
   canRename: boolean;
   /** Explicit owner/admin gate for destination approval, fail closed while loading. */
   canManageAudiences?: boolean;
+  canManageRouting?: boolean;
   onUpdated: (c: Channel) => void;
-  onRoutingChanged: () => void;
+  onRoutingChanged: (saved?: ChannelAssistant) => void | Promise<void>;
   onDeleted: (channelId: string) => void;
   emailInbox?: EmailInbox | null;
   onEmailChanged?: () => void | Promise<void>;
@@ -849,8 +864,8 @@ export function ChannelDetail({
   const [nameDraft, setNameDraft] = useState("");
   const [attachAssistantId, setAttachAssistantId] = useState("");
   const [attachSurface, setAttachSurface] = useState("");
-  const [attaching, setAttaching] = useState(false);
-  const [attachError, setAttachError] = useState<string | null>(null);
+  const [routingBusy, setRoutingBusy] = useState(false);
+  const [routingError, setRoutingError] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState(false);
   const [webhookCopyState, setWebhookCopyState] = useState<"idle" | "copied" | "error">("idle");
@@ -892,16 +907,18 @@ export function ChannelDetail({
     }
   }
 
-  const assistantName = (id: string): string =>
-    assistants.find((a) => a.id === id)?.name ??
-    t.studioPage.channels.unknownAssistant;
-
-  // Base UI's <SelectValue> renders the raw value (here a UUID) unless the Root
-  // gets an items map; this id→name map makes the attach trigger show the name.
+  const tr = t.studioPage.channels;
   const assistantItems = useMemo(
-    () => Object.fromEntries(assistants.map((a) => [a.id, a.name])),
+    () => new Map(assistants.map((a) => [a.id, a.name])),
     [assistants],
   );
+  // The leased directory can change before the channel snapshot does.
+  const visibleRoutes = routing.filter((r) => assistantItems.has(r.assistantId));
+  const defaultRoute = visibleRoutes.find((r) => r.externalSurfaceId === null);
+  const overrides = visibleRoutes.filter((r) => r.externalSurfaceId !== null);
+  const canOverride = canManageRouting && (channel.channelType !== "whatsapp" || channel.integrationProvider === "cloud_api")
+    && channel.channelType !== "wechat" && channel.channelType !== "custom";
+  const selectedOverride = assistantItems.has(attachAssistantId) ? attachAssistantId : null;
 
   async function patch(
     p: Partial<Pick<Channel, "clearance" | "enabledCapabilities" | "displayName">>,
@@ -952,34 +969,81 @@ export function ChannelDetail({
     if (await patch({ displayName: next })) setRenaming(false);
   }
 
-  async function onAttach(): Promise<void> {
-    if (!attachAssistantId) return;
-    setAttaching(true);
-    setAttachError(null);
+  async function changeRouting(change: () => Promise<void>) {
+    if (!canManageRouting || routingBusy) return;
+    setRoutingBusy(true);
+    setRoutingError(false);
     try {
-      await attachChannelAssistant(
-        workspaceId,
-        channel.id,
-        attachAssistantId,
-        attachSurface.trim() || null,
-      );
-      setAttachAssistantId("");
-      setAttachSurface("");
-      onRoutingChanged();
-    } catch (e) {
-      setAttachError((e as Error).message);
+      await change();
+    } catch {
+      // A lost acknowledgement may follow a committed change. Read back once.
+      setRoutingError(true);
+      try {
+        await onRoutingChanged();
+      } catch {
+        // Keep the existing controls and the local error while offline.
+      }
     } finally {
-      setAttaching(false);
+      setRoutingBusy(false);
     }
   }
 
-  async function onDetach(channelAssistantId: string): Promise<void> {
-    try {
-      await detachChannelAssistant(workspaceId, channel.id, channelAssistantId);
-      onRoutingChanged();
-    } catch {
-      // Non-fatal — the routing list simply won't refresh.
-    }
+  function assign(assistantId: string | null, surface: string | null) {
+    if (!assistantId || !assistantItems.has(assistantId)) return;
+    if (surface === "" || (surface === null && assistantId === defaultRoute?.assistantId)) return;
+    void changeRouting(async () => {
+      const saved = await attachChannelAssistant(workspaceId, channel.id, assistantId, surface);
+      await onRoutingChanged(saved);
+      if (surface !== null) {
+        setAttachAssistantId("");
+        setAttachSurface("");
+      }
+    });
+  }
+
+  function assistantPicker(value: string | null, label: string, onSelect: (next: string | null) => void) {
+    return (
+      <Select
+        value={value}
+        items={Object.fromEntries(assistantItems)}
+        disabled={routingBusy || !assistants.length}
+        onValueChange={onSelect}
+      >
+        <SelectTrigger aria-label={label} size="sm" className="w-full min-w-0 text-[16px] md:text-sm">
+          <SelectValue className="truncate" placeholder={tr.attachAssistantPlaceholder} />
+        </SelectTrigger>
+        <SelectContent>
+          {assistants.map((a) => (
+            <SelectItem key={a.id} value={a.id}>{a.name}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    );
+  }
+
+  function routeActions(route: ChannelAssistant) {
+    return (
+      <div className="ml-auto flex items-center gap-2">
+        <RoutingModelPicker
+          key={route.id}
+          workspaceId={workspaceId}
+          channelId={channel.id}
+          routing={route}
+          onUpdated={onRoutingChanged}
+        />
+        <button
+          type="button"
+          disabled={routingBusy}
+          onClick={() => void changeRouting(async () => {
+            await detachChannelAssistant(workspaceId, channel.id, route.id);
+            await onRoutingChanged();
+          })}
+          className="inline-flex min-h-11 items-center rounded-md px-2 text-xs text-muted-foreground hover:bg-muted md:min-h-7"
+        >
+          {tr.detach}
+        </button>
+      </div>
+    );
   }
 
   async function onSyncSlashCommands(): Promise<void> {
@@ -1329,98 +1393,57 @@ export function ChannelDetail({
         />
       )}
 
-      {channel.channelType !== "email" && (
-      <div className="flex flex-col gap-2 rounded-lg border border-border px-4 py-3">
-        <div className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
-          {t.studioPage.channels.routingTitle}
-        </div>
-
-        {routing.length === 0 ? (
-          <p className="text-sm text-muted-foreground">
-            {t.studioPage.channels.routingEmpty}
-          </p>
-        ) : (
-          <ul className="flex flex-col gap-1.5">
-            {routing.map((r) => (
-              <li key={r.id} className="flex flex-wrap items-center gap-2 text-sm">
-                <span className="min-w-0 truncate font-medium">{assistantName(r.assistantId)}</span>
-                <span className="min-w-0 truncate text-xs text-muted-foreground">
-                  {r.externalSurfaceId
-                    ? channel.config?.seenChats?.flatMap((chat) => [
-                        { id: chat.chatId, name: chat.chatTitle || chat.chatId },
-                        ...(chat.topics ?? []).map((topic) => ({ id: `${chat.chatId}:topic:${topic.topicId}`, name: `${chat.chatTitle || chat.chatId} / ${topic.name || topic.topicId}` })),
-                      ]).find((surface) => surface.id === r.externalSurfaceId)?.name ?? r.externalSurfaceId
-                    : t.studioPage.channels.defaultSurface}
-                </span>
-                {/* The picker + Detach take a second line at 360px (M8):
-                    the row must never push the studio pane into horizontal
-                    scroll. */}
-                <span className="flex w-full items-center justify-end gap-2 sm:ml-auto sm:w-auto">
-                  <RoutingModelPicker
-                    workspaceId={workspaceId}
-                    channelId={channel.id}
-                    routing={r}
-                    onUpdated={onRoutingChanged}
-                  />
+      {channel.channelType !== "email" && (canManageRouting || visibleRoutes.length > 0) && (
+        <section className="flex min-w-0 flex-col gap-3 rounded-lg border border-border px-4 py-3" aria-busy={routingBusy}>
+          <h3 className="text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+            {tr.routingTitle}
+          </h3>
+          {(canManageRouting || defaultRoute) && (
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="flex min-w-0 flex-1 basis-44 flex-col gap-1">
+                <span className="text-xs font-medium">{tr.add.defaultAssistantLabel}</span>
+                {canManageRouting
+                  ? assistantPicker(defaultRoute?.assistantId ?? null, tr.add.defaultAssistantLabel, (id) => assign(id, null))
+                  : defaultRoute && <span className="truncate text-sm">{assistantItems.get(defaultRoute.assistantId)}</span>}
+              </div>
+              {canManageRouting && defaultRoute && routeActions(defaultRoute)}
+            </div>
+          )}
+          {(canOverride || overrides.length > 0) && (
+            <div className="flex flex-col gap-2 border-t border-border pt-3">
+              <h4 className="text-xs font-medium">{tr.chatOverrides}</h4>
+              {overrides.map((r) => (
+                <div key={r.id} className="flex flex-wrap items-center gap-2 text-sm">
+                  <span className="min-w-0 truncate font-medium">{assistantItems.get(r.assistantId)}</span>
+                  <span className="min-w-0 truncate text-xs text-muted-foreground">
+                    {channel.config?.seenChats?.flatMap((chat) => [
+                      { id: chat.chatId, name: chat.chatTitle || chat.chatId },
+                      ...(chat.topics ?? []).map((topic) => ({ id: chat.chatId + ":topic:" + topic.topicId, name: (chat.chatTitle || chat.chatId) + " / " + (topic.name || topic.topicId) })),
+                    ]).find((surface) => surface.id === r.externalSurfaceId)?.name ?? r.externalSurfaceId}
+                  </span>
+                  {canManageRouting && routeActions(r)}
+                </div>
+              ))}
+              {canOverride && (
+                <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+                  <div className="min-w-0 sm:flex-1 sm:basis-36">
+                    {assistantPicker(selectedOverride, tr.chatOverrides, (id) => setAttachAssistantId(id ?? ""))}
+                  </div>
+                  <SurfaceInput channel={channel} value={attachSurface} onChange={setAttachSurface} />
                   <button
                     type="button"
-                    onClick={() => void onDetach(r.id)}
-                    className="inline-flex h-9 items-center rounded-md px-1.5 text-xs text-muted-foreground hover:text-destructive transition-colors sm:h-6"
+                    onClick={() => assign(selectedOverride, attachSurface.trim())}
+                    disabled={!selectedOverride || !attachSurface.trim() || routingBusy}
+                    className="min-h-11 rounded-md bg-action px-3 py-1 text-sm font-medium text-action-foreground disabled:opacity-50 md:min-h-7"
                   >
-                    {t.studioPage.channels.detach}
+                    {tr.attachSubmit}
                   </button>
-                </span>
-              </li>
-            ))}
-          </ul>
-        )}
-
-        <div className="flex flex-wrap items-center gap-2 mt-1">
-          <Select
-            value={attachAssistantId || undefined}
-            onValueChange={(v) => setAttachAssistantId(v ?? "")}
-            items={assistantItems}
-          >
-            <SelectTrigger size="sm" className="text-[16px] md:text-sm">
-              <SelectValue
-                placeholder={t.studioPage.channels.attachAssistantPlaceholder}
-              />
-            </SelectTrigger>
-            <SelectContent>
-              {assistants.map((a) => (
-                <SelectItem key={a.id} value={a.id}>
-                  {a.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          {/* Official WhatsApp Cloud groups are addressable by Meta group id.
-              Linked-number WhatsApp, WeChat, and custom bridge peer ids are not
-              operator-discoverable here, so those transports use the default. */}
-          {(channel.channelType !== "whatsapp" || channel.integrationProvider === "cloud_api") &&
-            channel.channelType !== "wechat" &&
-            channel.channelType !== "custom" && (
-            <SurfaceInput
-              channel={channel}
-              value={attachSurface}
-              onChange={setAttachSurface}
-            />
+                </div>
+              )}
+            </div>
           )}
-          <button
-            type="button"
-            onClick={() => void onAttach()}
-            disabled={!attachAssistantId || attaching}
-            className="text-sm font-medium rounded-md bg-action text-action-foreground px-3 py-1 disabled:opacity-50"
-          >
-            {attaching
-              ? t.studioPage.channels.attaching
-              : t.studioPage.channels.attachSubmit}
-          </button>
-        </div>
-        {attachError && (
-          <p className="text-xs text-destructive">{attachError}</p>
-        )}
-      </div>
+          {canManageRouting && routingError && <p role="alert" className="text-xs text-destructive">{tr.routingSaveError}</p>}
+        </section>
       )}
 
       {/* Who the viewer is on this channel, and how to connect. */}
@@ -1654,7 +1677,7 @@ function RoutingModelPicker({
         if (v === "standard" || v === "pro" || v === "max") void save(v);
       }}
     >
-      <SelectTrigger size="sm" className="ml-auto text-[16px] md:text-xs h-7 w-auto min-w-24 gap-1.5">
+      <SelectTrigger aria-label={tr.routingModelLabel} size="sm" className="ml-auto text-[16px] md:text-xs h-7 w-auto min-w-24 gap-1.5">
         <SelectValue />
       </SelectTrigger>
       <SelectContent side="bottom" align="end">
@@ -1711,9 +1734,7 @@ function SurfaceInput({
     if (channel.channelType !== "telegram") return null;
     const seen = channel.config?.seenChats ?? [];
     if (seen.length === 0) return null;
-    const items: SearchableSelectItem[] = [
-      { value: "", label: tr.defaultSurface },
-    ];
+    const items: SearchableSelectItem[] = [];
     for (const chat of seen) {
       const chatTitle =
         chat.chatTitle ??
@@ -1748,7 +1769,9 @@ function SurfaceInput({
           value={value}
           onValueChange={onChange}
           items={surfaceItems}
-          placeholder={tr.defaultSurface}
+          className="max-md:min-h-11"
+          aria-label={tr.attachSurfacePlaceholder}
+          placeholder={tr.attachSurfacePlaceholder}
           searchPlaceholder={tr.attachSurfaceSearchPlaceholder}
         />
       </div>
@@ -1757,7 +1780,8 @@ function SurfaceInput({
 
   return (
     <input
-      className="text-[16px] md:text-sm rounded-md border border-border bg-background px-2 py-1 min-w-0 flex-1"
+      aria-label={tr.attachSurfacePlaceholder}
+      className="min-h-11 min-w-0 flex-1 rounded-md border border-border bg-background px-2 py-1 text-[16px] sm:basis-36 md:min-h-7 md:text-sm"
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder={tr.attachSurfacePlaceholder}
@@ -2576,7 +2600,8 @@ export function AddChannelForm({
   >(null);
   const [copied, setCopied] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
-  const [defaultAssistantId, setDefaultAssistantId] = useState("");
+  const [requestedDefault, setDefaultAssistantId] = useState("");
+  const defaultAssistantId = assistants.some((a) => a.id === requestedDefault) ? requestedDefault : "";
   const [slackBotToken, setSlackBotToken] = useState("");
   const [signingSecret, setSigningSecret] = useState("");
   const [tgBotToken, setTgBotToken] = useState("");
@@ -3665,7 +3690,8 @@ function WhatsappConnectTab({
   const [appSecret, setAppSecret] = useState("");
   const [phoneNumberId, setPhoneNumberId] = useState("");
   const [wabaId, setWabaId] = useState("");
-  const [assistantId, setAssistantId] = useState("");
+  const [requestedAssistant, setAssistantId] = useState("");
+  const assistantId = assistants.some((a) => a.id === requestedAssistant) ? requestedAssistant : "";
   const [cloudSubmitting, setCloudSubmitting] = useState(false);
   const [cloudError, setCloudError] = useState<string | null>(null);
   const [cloudResult, setCloudResult] = useState<{ webhookUrl: string; verifyToken: string } | null>(null);
@@ -5003,7 +5029,7 @@ function EmailInboxSection({
       <div className="flex flex-col gap-1.5 border-t border-border pt-3">
         <span className="text-xs font-medium">{em.handledByLabel}</span>
         <Select
-          value={selectedHandlerId}
+          value={Object.hasOwn(assistantItems, selectedHandlerId) ? selectedHandlerId : null}
           items={assistantItems}
           disabled={handlerSaving || assistants.length === 0}
           onValueChange={(value) => {
@@ -5105,7 +5131,7 @@ function EmailInboxSection({
                 >
                   <span className="min-w-52 flex-1 break-all font-mono text-xs">{entry}</span>
                   <Select
-                    value={route?.assistantId ?? "__default__"}
+                    value={route && Object.hasOwn(assistantItems, route.assistantId) ? route.assistantId : "__default__"}
                     items={senderRoutingItems}
                     disabled={saving}
                     onValueChange={(value) => {

@@ -2765,7 +2765,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
     const { workspaceId, channelId } = req.params
 
     const role = await opts.workspaceStore.getRole(userId, workspaceId)
-    if (!role) { res.status(403).json({ error: 'Not a member of this workspace' }); return }
+    if (role !== 'owner' && role !== 'admin') { res.status(403).json({ error: 'Administrator access required' }); return }
 
     const parsed = attachSchema.safeParse(req.body)
     if (!parsed.success) {
@@ -2785,10 +2785,9 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
       })
       res.json({ assistant: serializeChannelAssistant(attached) })
     } catch (err) {
-      // Same-workspace trigger, or a partial-unique-index conflict (a second
-      // default, or a surface already mapped).
+      // RLS, workspace and missing targets must not disclose a hidden route.
       console.error('[channels] attach assistant failed:', err)
-      res.status(409).json({ error: 'Could not attach assistant', detail: (err as Error).message })
+      res.status(409).json({ error: 'Could not attach assistant' })
     }
   })
 
@@ -2804,7 +2803,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
       const { workspaceId, channelId, channelAssistantId } = req.params
 
       const role = await opts.workspaceStore.getRole(userId, workspaceId)
-      if (!role) { res.status(403).json({ error: 'Not a member of this workspace' }); return }
+      if (role !== 'owner' && role !== 'admin') { res.status(403).json({ error: 'Administrator access required' }); return }
 
       const parsed = updateRoutingSchema.safeParse(req.body)
       if (!parsed.success) {
@@ -2840,7 +2839,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
       const { workspaceId, channelId, channelAssistantId } = req.params
 
       const role = await opts.workspaceStore.getRole(userId, workspaceId)
-      if (!role) { res.status(403).json({ error: 'Not a member of this workspace' }); return }
+      if (role !== 'owner' && role !== 'admin') { res.status(403).json({ error: 'Administrator access required' }); return }
 
       const channel = await loadChannel(userId, workspaceId, channelId, res)
       if (!channel) return

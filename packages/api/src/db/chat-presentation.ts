@@ -8,6 +8,7 @@ import { resolveSessionTitleAuthority } from '../routes/session-title-authority.
 import { WorkspaceAccessError } from '../workspace-access/policy.js'
 import { getUserProfilesByIds } from './users.js'
 import { guestSenderProfile } from './guest-comment-store.js'
+import { sessionKindSql } from '../session-kind.js'
 import type { ConversationVisibilityActor } from './conversation-visibility.js'
 
 const attachment = z.object({ fileId: z.string(), workspaceId: z.string().uuid(), path: z.string(), name: z.string(),
@@ -178,7 +179,10 @@ export async function readNativeConversationHistory(actor: ConversationVisibilit
     await client.query('BEGIN')
     await applyRLSGucs(client, actor.userId)
     const result = await client.query<{ value: unknown }>(
-      'SELECT read_native_conversation_history($1,$2,$3) AS value', [sessionId, actor.authSessionId, actor.authVersion])
+      `SELECT read_native_conversation_history(s.id,$2,$3) AS value
+         FROM sessions s WHERE s.id=$1 AND ${sessionKindSql.memberHistoryVisible('s', '$4')}`,
+      [sessionId, actor.authSessionId, actor.authVersion, actor.userId])
+    if (!result.rows.length) throw new WorkspaceAccessError('conversation_access_denied', 403)
     const history = nativeHistory.parse(result.rows[0]?.value)
     if (history.sessionId !== sessionId) throw new Error('conversation_history_identity_mismatch')
     const rows = history.rows.map(({ authoredByViewer, senderName: _name, senderAvatarUrl: _avatar, ...row }) => ({
