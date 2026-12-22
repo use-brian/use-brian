@@ -130,7 +130,7 @@ import {
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_REJECTION,
 } from './_channel-error-text.js'
-import { decideImageTurnRoute, turnHasInlineImage } from '../custom-llm-runtime.js'
+import { turnHasInlineImage } from '../custom-llm-runtime.js'
 import { resolveReplyText } from './_reply-context.js'
 import {
   buildSplitSystemPrompt,
@@ -175,7 +175,7 @@ import {
   coalesceConsecutiveUserMessages,
   markDowngradeNoticeSent, clearDowngradeNotice,
 } from '../db/sessions.js'
-import { resolveChatModelSelection, wouldBudgetDowngradeAffectModel, chatTierBudget, backgroundModelFor } from '../model-resolution.js'
+import { wouldBudgetDowngradeAffectModel, chatTierBudget } from '../model-resolution.js'
 import type { ConnectorStore } from '../db/connector-store.js'
 import type { AssistantConnectorStore } from '../db/assistant-connector-store.js'
 import type { SkillStore, WorkspaceSkillStore } from '../db/skill-store.js'
@@ -220,8 +220,7 @@ import {
 import { billingPartyForAssistant } from '../billing-party.js'
 import { promotePastedText, shouldPromotePaste } from '../files/paste-promotion.js'
 import type { ArtifactPromoter } from '../files/artifact-promote.js'
-import { appendInboundChatArchive, appendOutboundChatArchive, persistInboundChatArchive } from '../chat-archive/live-writer.js'
-import { isRegistryModelAvailable, registryRow } from '@use-brian/shared/model-registry'
+import { appendOutboundChatArchive, persistInboundChatArchive } from '../chat-archive/live-writer.js'
 import type { ProviderAvailability } from '@use-brian/shared/model-registry'
 import { buildWorkspaceNativeSlashCommands } from './native-slash-commands.js'
 import { beginResearchActivity, captureResearchFollowupForMessage, createResearchDeliveryDeps } from '../research/runtime.js'

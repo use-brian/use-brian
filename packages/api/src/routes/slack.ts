@@ -43,7 +43,6 @@ import type {
   SlackConversationMessage,
 } from '@use-brian/channels'
 import { findAssistantById, findUserById } from '../db/users.js'
-import { query } from '../db/client.js'
 import { withChatLock } from '../db/chat-lock.js'
 import { resolveChannelUser, fetchSlackProfile, ensureAssistantMember, channelLinkBindsHere, type ChannelUserStore } from '../db/channel-user-store.js'
 import type { LinkCodeStore } from '../db/link-codes.js'
@@ -244,10 +243,6 @@ type SlackRouteOptions = {
   slackWebhookIngestor?: SlackWebhookIngestor
 }
 
-/** The in-flight query loop for one Slack channel: its abort handle and the
- *  `ts` of the inbound message it is answering. */
-export type ActiveSlackTurn = { controller: AbortController; messageId?: string }
-
 /**
  * Resolve the Slack reply target and Brian conversation id together so they
  * cannot drift. Thread delivery uses Slack's separate `thread_ts`; session
@@ -289,20 +284,6 @@ export async function resolveSlackAddressing(input: {
     threadRef: input.incoming.replyToMessageId,
     targetStore: input.targetStore,
   })
-}
-
-/**
- * Edit-to-retry only cancels the running loop when the edited message IS
- * the one that loop is answering. Both ids must be known for that claim
- * to hold - an unknown id on either side is "some other message", never
- * "probably the same one", because the cost of a wrong abort is a dead
- * turn for an unrelated request.
- */
-export function shouldAbortForEdit(
-  active: ActiveSlackTurn,
-  editedMessageId: string | undefined,
-): boolean {
-  return !!active.messageId && !!editedMessageId && active.messageId === editedMessageId
 }
 
 export type SlackSenderResolution = {
