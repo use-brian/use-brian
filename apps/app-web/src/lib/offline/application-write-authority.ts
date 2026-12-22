@@ -1,5 +1,6 @@
 /** Native outbox isolation and live replay admission. [COMP:app-web/application-authority-cache] */
 import { getValidAccessToken } from "@/lib/auth-fetch";
+import { tokenSubject } from "@/lib/session-events";
 import { workspaceIdFromPath } from "@/lib/connector-auto-expose";
 import { isDesktopAuth, usesGatewayCredentials } from "@/lib/desktop-auth-source";
 import { getDictionary } from "@/lib/i18n/dictionaries";
@@ -52,13 +53,6 @@ export function sameOfflineWriteAuthority(a: OfflineWriteAuthority | undefined |
 export function offlineWriteQueueKey(authority: OfflineWriteAuthority): string {
   return `offline:write-queue:v2:${[authority.apiOrigin, authority.viewerId, authority.workspaceId,
     authority.applicationId].map(encodeURIComponent).join(":")}`;
-}
-
-function tokenSubject(token: string): string | null {
-  try {
-    const claims = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
-    return typeof claims.sub === "string" ? claims.sub : null;
-  } catch { return null; }
 }
 
 export class MetadataConflict extends Error {}
@@ -151,8 +145,13 @@ export async function pinOfflineWriteSession(raw: OfflineWriteAuthority): Promis
     bearer: () => { assertCurrent(); return token!; },
     request: async (path: string, init?: RequestInit) => {
       assertCurrent();
-      const url = new URL(`${authority.apiOrigin}${path}`);
-      if (!path.startsWith("/api/") || url.origin !== new URL(authority.apiOrigin).origin) throw offlineWriteUnavailable();
+      // Empty API URL means a same-origin deployment. Resolve only at dispatch
+      // so existing drafts and recovery journals retain their authority keys.
+      const base = authority.apiOrigin || window.location.origin;
+      const url = new URL(`${base}${path}`);
+      const root = new URL(`${base}/api/`);
+      if (!path.startsWith("/api/") || !["https:", "http:"].includes(url.protocol) ||
+          url.origin !== root.origin || !url.pathname.startsWith(root.pathname)) throw offlineWriteUnavailable();
       const headers = new Headers(init?.headers);
       headers.set("Authorization", `Bearer ${token}`);
       const response = await fetch(url.href, { ...init, signal: init?.signal ?? AbortSignal.timeout(15_000), headers, credentials, redirect: "error", cache: "no-store" });
