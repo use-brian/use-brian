@@ -7,17 +7,17 @@ import { createConnectorActorFetch } from '../connector-actor-transport.js'
 import { actorIdentityHeaders, buildConnectorAuthHeaders, mergeHostConnectorIdentityHeaders, mergeValidatedHeaders } from '../../mcp/auth-headers.js'
 
 const account = vi.hoisted(() => vi.fn())
-vi.mock('../../db/users.js', () => ({ findUserById: account }))
+vi.mock('../../db/users.js', () => ({ findConnectorSigningAccount: account }))
 
 describe('[COMP:api/connector-actor-context] host minting and dispatch', () => {
   const userId = randomUUID(), workspaceId = randomUUID(), assistantId = randomUUID(), instance = randomUUID()
   const binding = { issuer: 'https://installation.example', audience: 'https://source.example/mcp', workspaceId, connectorInstanceId: instance }
   const key = generateKeyPairSync('ed25519'), now = 1_800_000_000
   const request = { method: 'POST', target: '/mcp', body: Buffer.from('{"method":"tools/list"}') }
-  function execution(identity: CreateExecutionContextInput['identity'] = { kind: 'attended', principal: { kind: 'workspace_member', userId, authenticationKind: 'native_session' } }) {
+  function execution(identity: CreateExecutionContextInput['identity'] = { kind: 'attended', principal: { kind: 'workspace_member', userId, authenticationKind: 'native_session' } }, sharedAudience = false) {
     const assertCurrent = vi.fn().mockResolvedValue(undefined)
     return createExecutionContext({ identity, ownership: { kind: 'workspace', workspaceId },
-      access: { workspaceId, userId, assistantId, assistantKind: 'primary', clearance: 'internal', compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: [] },
+      access: { workspaceId, userId, assistantId, sharedAudience, assistantKind: 'primary', clearance: 'internal', compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: [] },
       authority: { assertCurrent, execute: async operation => operation() }, writeDefaults: { compartments: [], projectIds: [] },
       lifecycle: { sessionId: randomUUID(), channelId: 'fixture', channelType: 'web', abortSignal: new AbortController().signal } })
   }
@@ -85,7 +85,7 @@ describe('[COMP:api/connector-actor-context] host minting and dispatch', () => {
     await expect(mintConnectorActorAssertion(context, binding, request, provider)).rejects.toMatchObject({ code: 'access_unavailable' })
   })
   it('signs the final UTF-8 params and overwrites caller identity before actor signing', async () => {
-    account.mockResolvedValue({ id: userId, email: ' User@Example.test ', authProvider: 'email' })
+    account.mockResolvedValue({ id: userId, email: ' User@Example.test ' })
     const network = vi.fn(async (_url: unknown, init?: RequestInit) => {
       const headers = new Headers(init?.headers)
       expect(headers.get('X-UseBrian-Timestamp')).toBe(String(now))
@@ -106,11 +106,36 @@ describe('[COMP:api/connector-actor-context] host minting and dispatch', () => {
     expect(account).toHaveBeenCalledWith(userId)
     for (const body of ['[]', '{', '{"jsonrpc":"2.0","method":"tools/list","params":[]}'])
       await expect(send(binding.audience, { ...init, body })).rejects.toMatchObject({ code: 'access_unavailable' })
-    account.mockResolvedValue({ id: userId, email: 'owner@local', authProvider: 'local' })
+    account.mockResolvedValue({ id: userId, email: 'owner@local' })
     await expect(send(binding.audience, init)).rejects.toMatchObject({ code: 'access_unavailable' })
     account.mockResolvedValue(null)
     await expect(send(binding.audience, init)).rejects.toMatchObject({ code: 'access_unavailable' })
     expect(network).toHaveBeenCalledOnce()
+  })
+  it('denies shared, attributed and unattended source probes before looking up an email', async () => {
+    account.mockClear()
+    const fetch = vi.fn(), url = 'https://source.example/usebrian/source/capabilities'
+    for (const context of [execution(undefined, true), execution({ kind: 'system', purpose: 'workflow', jobId: randomUUID() }),
+      execution({ kind: 'attended', principal: { kind: 'workspace_member', userId, authenticationKind: 'credential_attribution' } })]) {
+      const send = createConnectorActorFetch(context, url, binding, ports(), { fetch, protocol: 'source', mcpSigningSecret: 'A'.repeat(43) })
+      await expect(send(url, { method: 'POST', body: '{}' })).rejects.toMatchObject({ code: 'access_unavailable' })
+    }
+    expect(account).not.toHaveBeenCalled()
+    expect(fetch).not.toHaveBeenCalled()
+  })
+  it('preserves unpaired source bytes and strips forged signing headers without reading the account', async () => {
+    account.mockClear()
+    const url = 'https://source.example/usebrian/source/capabilities', body = '{"version":"ub.source.v1"}'
+    const send = createConnectorActorFetch(execution(), url, binding, ports(), { protocol: 'source', fetch: async (_, init) => {
+      const headers = new Headers(init?.headers)
+      for (const name of ['X-UseBrian-Actor-Email', 'X-Sidanclaw-Actor-Email', 'X-UseBrian-Signature', 'X-UseBrian-Timestamp'])
+        expect(headers.has(name)).toBe(false)
+      expect(Buffer.from(init!.body as Uint8Array).toString()).toBe(body)
+      return new Response('{}')
+    } })
+    await send(url, { method: 'POST', body, headers: { 'X-UseBrian-Actor-Email': 'other@example.test',
+      'X-Sidanclaw-Actor-Email': 'other@example.test', 'X-UseBrian-Signature': 'forged', 'X-UseBrian-Timestamp': '1' } })
+    expect(account).not.toHaveBeenCalled()
   })
   it('signs the final serialized bytes after header merges and pins both actor and assistant readable IDs', async () => {
     const received: Array<{ init: RequestInit; assertion: string }> = [], verify = verifier()

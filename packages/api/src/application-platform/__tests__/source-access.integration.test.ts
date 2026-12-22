@@ -45,7 +45,7 @@ import { createDbConnectorStore } from '../../db/connector-store.js'
 import { createConnectorGrantStore } from '../../db/connector-grant-store.js'
 import { createDbMcpSettingsStore } from '../../db/mcp-settings-store.js'
 import { createConnectorInstanceStore } from '../../db/connector-instance-store.js'
-import { findAssistantById } from '../../db/users.js'
+import { findAssistantById, findConnectorSigningAccount } from '../../db/users.js'
 import { resolveExecutionContextSystem } from '../../context-scope/execution-context.js'
 import { createConnectorRuntimeAuthority } from '../connector-runtime-authority.js'
 import { createConnectorActorKeyStore } from '../connector-actor-keys.js'
@@ -64,6 +64,23 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
   const pool = getPool()
   let protocol: AsyncGenerator<string,string,void> | undefined
   afterAll(async () => { await protocol?.return('closed'); configureConnectorSourceRuntimeFactory(undefined); await getAppPool().end(); await pool.end() })
+  it('requires verified account provenance and rechecks Google mailbox evidence', async () => {
+    const id = randomUUID(), email = id + '@example.test'
+    try {
+      await pool.query("INSERT INTO users(id,auth_provider,auth_provider_id,email) VALUES($1,'channel',$2,$3)", [id,randomUUID(),email])
+      for (const provider of ['channel', 'dev', 'google']) {
+        await pool.query('UPDATE users SET auth_provider=$2 WHERE id=$1', [id,provider])
+        expect(await findConnectorSigningAccount(id)).toBeNull()
+      }
+      const device = await authSessionStore.create(id, { deviceLabel: 'Mailbox fixture', userAgent: null, ipAddress: null, verifiedMailbox: email })
+      expect(await findConnectorSigningAccount(id)).toEqual({ id, email })
+      await pool.query('UPDATE users SET email=$2 WHERE id=$1', [id,'changed@example.test'])
+      expect(await findConnectorSigningAccount(id)).toBeNull()
+      await pool.query('UPDATE users SET email=$2 WHERE id=$1', [id,email])
+      await authSessionStore.revokeForUser(id, device!.id)
+      expect(await findConnectorSigningAccount(id)).toBeNull()
+    } finally { await pool.query('DELETE FROM users WHERE id=$1', [id]) }
+  })
   it('lets a personal owner delete an exposed connector without workspace trust administration or losing observation identity', async () => {
     const workspace = randomUUID(), owner = randomUUID(), member = randomUUID(), assistant = randomUUID()
     for (const id of [owner,member]) await pool.query("INSERT INTO users(id,auth_provider,auth_provider_id) VALUES($1::uuid,'email',$1::text)", [id])
@@ -177,7 +194,7 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
       let verifiedAuthentication: string | undefined
       const catalogActors: string[] = []
       const invokedActors: string[] = []
-      source = await startIndependentSource({ pool: sourcePool, tenant: 'fixture-tenant', transportToken, pathPrefix: '/api', verifyActor: async (assertion, request) => {
+      source = await startIndependentSource({ pool: sourcePool, tenant: 'fixture-tenant', transportToken, signingSecret: mcpSigningSecret, pathPrefix: '/api', verifyActor: async (assertion, request) => {
         const actor = await verify(assertion, request)
         verifiedAuthentication = actor.actor.kind === 'human' ? actor.actor.authenticationKind : undefined
         if (actor.actor.kind === 'human' && request.target === '/api/mcp' && request.body.byteLength) {
@@ -283,7 +300,8 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
           identity: { kind: 'attended', principal: { kind: 'workspace_member', userId, ...(authenticationKind ? { authenticationKind } : {}) } }, ownership: { kind: 'workspace', workspaceId: workspace },
           destination,
           ...(session ? { session, sessionAuthority: session } : {}),
-          lifecycle: { sessionId: invocationSessionId, sessionPersisted: Boolean(session), channelId: invocationSessionId, channelType: 'test', abortSignal: new AbortController().signal } })).executionContext
+          lifecycle: { sessionId: invocationSessionId, sessionPersisted: Boolean(session), channelId: invocationSessionId,
+            channelType: authenticationKind === 'verified_channel' ? 'feishu' : 'test', abortSignal: new AbortController().signal } })).executionContext
         const native = await createConnectorRuntimeAuthority({ workspaceId: workspace, assistantId: assistant, initiatingUserId: userId })
         const ports = { ...keys, admit: async () => { await native.assertCurrent(); const current = await instances.getSystem(instance.id)
           return current?.connected && native.allows(current) ? { bindingRevision: '2', actor: { kind: 'human' as const, userId, authenticationKind: 'native_session' as const } } : null } }
@@ -1006,7 +1024,7 @@ describe.sequential('[COMP:api/external-source-access] independent persisted sou
       await expect(outsider.access.readMcp('readRecord', { id: 'order-1', fields: ['description'] })).rejects.toMatchObject({ code: 'source_unavailable' })
       expect(source.counters.reads).toBe(beforeForeign)
       // Non-MCP HTTP uses the same source function and a separately bound authenticated result envelope.
-      const http = createConnectorActorFetch(one.execution, `${source.url}/http/read`, one.profile, one.ports)
+      const http = createConnectorActorFetch(one.execution, `${source.url}/http/read`, one.profile, one.ports, { protocol: 'source', mcpSigningSecret })
       const response = await http(`${source.url}/http/read`, { method: 'POST', headers: { Authorization: `Bearer ${transportToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: 'order-1', fields: ['cost'] }) })
       expect(await response.json()).toMatchObject({ data: { cost: '37.25' } })

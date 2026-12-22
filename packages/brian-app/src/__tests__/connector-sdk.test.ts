@@ -1,7 +1,7 @@
-import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
+import { createHmac, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
 import { describe, expect, it, vi } from 'vitest'
 import { authorizeConnectorRequest, CONNECTOR_ACTOR_TYPE, connectorRequestBinding, createBoundedConnectorReplayConsumer,
-  createConnectorActorVerifier, parseConnectorActorClaims, type ConnectorActorClaims } from '../connector.js'
+  createConnectorActorVerifier, parseConnectorActorClaims, verifySignedConnectorActor, type ConnectorActorClaims } from '../connector.js'
 
 describe('[COMP:shared/brian-app-sdk] source actor verifier', () => {
   const key = generateKeyPairSync('ed25519'), workspaceId = randomUUID(), connectorInstanceId = randomUUID(), executingAssistantId = randomUUID()
@@ -27,6 +27,37 @@ describe('[COMP:shared/brian-app-sdk] source actor verifier', () => {
     expect(result).toEqual(payload); expect(Object.isFrozen(result.actor)).toBe(true)
     await expect(verify(signed, request)).rejects.toMatchObject({ code: 'assertion_replayed' })
     expect(() => { result.request.target = '/other' }).toThrow()
+  })
+  it('binds the source email to one assertion, including on identical capability probes', async () => {
+    const probe = { method: 'POST', target: '/api/usebrian/source/capabilities', body: Buffer.from('{"version":"ub.source.v1"}') }
+    const payload = claims({ request: connectorRequestBinding(probe) }), assertion = token(payload)
+    const signingSecret = 'A'.repeat(43), email = 'member@example.test'
+    const headers = (timestamp = String(now)) => new Headers({
+      'X-UseBrian-Actor-Email': email, 'X-UseBrian-Timestamp': timestamp,
+      'X-UseBrian-Signature': createHmac('sha256', signingSecret).update(JSON.stringify([connectorInstanceId, assertion, email, timestamp])).digest('hex'),
+    })
+    const input = { verifyActor: verifier(), protocol: 'source' as const, assertion, request: probe, headers: headers(), signingSecret, now: () => now * 1000 }
+    await expect(verifySignedConnectorActor(input)).resolves.toEqual({ actor: payload, email })
+    await expect(verifySignedConnectorActor(input)).rejects.toMatchObject({ code: 'assertion_replayed' })
+    const changed = headers()
+    changed.set('X-UseBrian-Actor-Email', 'other@example.test')
+    for (const patch of [{ headers: changed }, { headers: new Headers() }, { signingSecret: 'B'.repeat(43) },
+      { assertion: token({ ...payload, jti: randomBytes(24).toString('base64url') }) },
+      { request: { ...probe, target: '/api/usebrian/source/authorize' } },
+      { headers: headers(String(now + 1)) }, { headers: headers(String(now - 601)) }]) {
+      await expect(verifySignedConnectorActor({ ...input, verifyActor: verifier(), ...patch })).rejects.toMatchObject({ code: 'assertion_invalid' })
+    }
+  })
+  it('accepts legacy signed MCP params without an email header and rejects conflicting identities', async () => {
+    const signingSecret = 'A'.repeat(43), params = { arguments: { email: 'recipient@example.test' }, email: 'member@example.test' }
+    const rpc = { ...request, body: Buffer.from(JSON.stringify({ jsonrpc: '2.0', method: 'tools/call', params })) }
+    const headers = new Headers({ 'X-UseBrian-Timestamp': String(now),
+      'X-UseBrian-Signature': createHmac('sha256', signingSecret).update(JSON.stringify([connectorInstanceId, JSON.stringify(params), String(now)])).digest('hex') })
+    const input = { verifyActor: verifier(), protocol: 'mcp' as const, assertion: token(claims({ request: connectorRequestBinding(rpc) })),
+      request: rpc, headers, signingSecret, now: () => now * 1000 }
+    await expect(verifySignedConnectorActor(input)).resolves.toMatchObject({ email: params.email })
+    headers.set('X-UseBrian-Actor-Email', params.arguments.email)
+    await expect(verifySignedConnectorActor({ ...input, verifyActor: verifier() })).rejects.toMatchObject({ code: 'assertion_invalid' })
   })
   it.each([
     ['issuer', () => ({ iss: 'https://other.example' })], ['audience', () => ({ aud: 'https://other.example/mcp' })],

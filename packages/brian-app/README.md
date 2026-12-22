@@ -137,6 +137,34 @@ independent release receipts and expiry, and ephemeral output requires a lane
 that does not persist it. A valid Brian assertion proves identity, never business
 permission. Reconcile uncertain effects; never retry automatically.
 
+### Signed email for attended connectors
+
+For a paired connector, use `verifySignedConnectorActor` from
+`@use-brian/brian-app/connector` inside the request's `verifyActor` callback.
+Keep the existing transport check. Supply the deployment's pinned verifier
+with its shared replay store, the per-instance signing secret and the original
+HTTP headers. Select `protocol` from the route. Use `'mcp'` for JSON-RPC and
+`'source'` for capabilities, authorization, reconciliation and HTTP reads.
+
+```ts
+const verifyActor = async (assertion: string, request: ConnectorRequestBytes) => {
+  const { actor, email } = await verifySignedConnectorActor({
+    assertion, request, verifyActor: pinnedVerifier, headers, signingSecret, protocol,
+  })
+  await requirePermittedAccount(actor, email)
+  return actor
+}
+```
+
+Pass this callback to `handleSourceSidecar` or `authorizeConnectorRequest`.
+The source implements `requirePermittedAccount` and may resolve the verified
+address directly without a per-user linking step. Keep identity resolution
+request-local and enforce current assistant, record, field and recipient
+permissions. Never use tool arguments or an unverified header as identity.
+The verifier accepts older signed MCP requests with only `params.email`.
+Source requests carry `X-UseBrian-Actor-Email` signed together with the
+single-use actor assertion so strict JSON bodies stay unchanged.
+
 The dedicated spec is `docs/architecture/features/application-platform-sdk.md` in
 the platform repository; OSS guide: `docs/applications/sdk.md`. R2 runtime QA,
 R3 retained evidence/cache integration, R5b management, R5c real reference journeys,

@@ -60,6 +60,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
   ports: ConnectorActorMintingPorts, options: { headers: Record<string, string>; mcpSigningSecret?: string; fetch?: FetchLike; now?: () => number;
     authorizeRequest?: (request: SourceAuthorizationRequest) => Promise<void>; verifyTool?: (descriptor?: McpToolInfo) => void }): SourceAccessClient {
   const profile = structuredClone(rawProfile), headers = { ...options.headers }, now = options.now ?? Date.now
+  const { mcpSigningSecret } = options
   const destination = connectorReadLimit(execution)
   const base = new URL(profile.sourceBaseUrl), mcp = new URL(profile.mcpUrl)
   const protectedTransport = (url: URL) => url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1','[::1]'].includes(url.hostname)
@@ -77,7 +78,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
       executingAssistantId: context.assistant.id }
     return sourceSubjectKey(actual) === sourceSubjectKey(profile.subject) ? admission : null
   } }
-  async function boundary<T>(url: string, operation: (send: FetchLike) => Promise<T>, isMcp = false): Promise<T> {
+  async function boundary<T>(protocol: 'mcp' | 'source', url: string, operation: (send: FetchLike) => Promise<T>): Promise<T> {
     await execution.security.authority.assertCurrent()
     if (execution.lifecycle.abortSignal.aborted) denied()
     const timeout = new AbortController(), timer = setTimeout(() => timeout.abort(), SOURCE_TIMEOUT_MS)
@@ -86,7 +87,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
       return await (options.fetch ?? globalThis.fetch)(target, { ...init, signal: AbortSignal.any(signals) })
     }
     try {
-      const value = await operation(createConnectorActorFetch(execution, url, profile, minting, { fetch: wire, mcpSigningSecret: isMcp ? options.mcpSigningSecret : undefined }))
+      const value = await operation(createConnectorActorFetch(execution, url, profile, minting, { fetch: wire, protocol, mcpSigningSecret }))
       await execution.security.authority.assertCurrent()
       // Re-admit after reading/parsing the complete response body as well as after header receipt.
       if (timeout.signal.aborted) unavailable()
@@ -98,7 +99,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
     } finally { clearTimeout(timer) }
   }
   async function postJson(url: string, body: unknown): Promise<unknown> {
-    return boundary(url, async send => {
+    return boundary('source', url, async send => {
       const response = await send(url, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (!response.ok) { await response.body?.cancel().catch(() => {}); return response.status === 403 ? denied() : unavailable() }
       // Bound actual bytes; Content-Length alone is not authority for streamed responses.
@@ -162,7 +163,7 @@ export function createSourceAccessClient(execution: ExecutionContext, rawProfile
       return send(url,init)
     }
   }
-  const mcpBoundary = <T>(operation: (send: FetchLike) => Promise<T>) => boundary(profile.mcpUrl, operation, true)
+  const mcpBoundary = <T>(operation: (send: FetchLike) => Promise<T>) => boundary('mcp', profile.mcpUrl, operation)
   const listTools = (name: string) => mcpBoundary(send => discoverMcpServer(profile.mcpUrl, name, headers, send))
   async function verifySelectedTool(name: string, readOnly: boolean) {
     const catalog = await listTools('Protected source operation')

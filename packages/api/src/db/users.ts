@@ -366,6 +366,24 @@ export async function findUserById(id: string): Promise<User | null> {
   return result.rows[0] ?? null
 }
 
+/** Email and OIDC enrollment verify the address. A Google subject alone does
+ * not prove its current mailbox. Check login evidence without trusting any
+ * caller-supplied email or treating the login session as connector authority. */
+export async function findConnectorSigningAccount(id: string) {
+  const result = await query<{ id: string; email: string }>(
+    `SELECT u.id, u.email FROM users u
+     WHERE u.id = $1 AND u.email IS NOT NULL AND (
+       u.auth_provider IN ('email', 'oidc') OR
+       (u.auth_provider = 'google' AND EXISTS (
+         SELECT 1 FROM auth_sessions s
+         WHERE s.user_id = u.id AND s.auth_version = u.auth_version
+           AND s.verified_mailbox = lower(u.email) AND s.revoked_at IS NULL AND s.expires_at > now()
+       ))
+     )`, [id],
+  )
+  return result.rows[0] ?? null
+}
+
 /** Model attribution for already admitted speakers. Account emails are private
  * identifiers, including when a profile uses its email as a display name. */
 export async function getConversationSpeakerNames(ids: readonly string[]): Promise<Map<string, string>> {
