@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+const viewer = vi.hoisted(() => ({ id: "person" }));
+vi.mock("@/lib/user", () => ({ getUserInfo: () => viewer }));
 import {
   CHAT_HANDOFF_TTL_MS,
   isPendingChatHandoffFresh,
@@ -21,8 +23,30 @@ const base: PendingChatHandoff = {
 
 describe("[COMP:app-web/chat-handoff] Home to Personal chat handoff", () => {
   beforeEach(() => {
+    viewer.id = "person";
     window.sessionStorage.clear();
     takeChatHandoff(base.workspaceId, base.ts);
+  });
+
+  it("never consumes another account's prompt or unowned legacy media", () => {
+    const payload = { ...base, fileIds: ["file"], attachedRecordingIds: ["recording"] };
+    const requestId = stashChatHandoff(payload);
+    window.sessionStorage.setItem(`sidan:chat-handoff:${base.workspaceId}`, JSON.stringify(payload));
+    viewer.id = "other";
+    expect(takeChatHandoff(base.workspaceId, base.ts)).toBeNull();
+    viewer.id = "";
+    expect(stashChatHandoff(payload)).toBeNull();
+    viewer.id = "person";
+    expect(takeChatHandoff(base.workspaceId, base.ts)).toEqual({ ...payload, requestId });
+    expect(takeChatHandoff(base.workspaceId, base.ts)).toBeNull();
+  });
+
+  it("clears pending media and prompts on sign-out without clearing unrelated session data", () => {
+    sessionStorage.setItem("unrelated", "keep");
+    stashChatHandoff({ ...base, fileIds: ["file"] });
+    window.dispatchEvent(new Event("brian:local-data-cleared"));
+    expect(takeChatHandoff(base.workspaceId, base.ts)).toBeNull();
+    expect(sessionStorage.getItem("unrelated")).toBe("keep");
   });
 
   it("preserves a project-scoped editable draft through storage", () => {

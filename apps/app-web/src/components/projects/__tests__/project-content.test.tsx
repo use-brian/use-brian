@@ -6,7 +6,8 @@ const ports=vi.hoisted(()=>({get:vi.fn(),push:vi.fn(),stash:vi.fn(),assistants:v
 vi.mock('@/lib/api/views',async original=>({...await original<typeof import('@/lib/api/views')>(),listWorkspaceAssistants:ports.assistants}));
 vi.mock('next/navigation',()=>({useRouter:()=>({push:ports.push})}));
 vi.mock('@/lib/api/context-scopes',()=>({getProjectContent:ports.get}));
-vi.mock('@/lib/chat-handoff',()=>({stashChatHandoff:ports.stash,personalChatHandoffPath:()=>'/fresh-chat'}));
+let viewer='person';
+vi.mock('@/lib/chat-handoff',()=>({chatHandoffScope:()=>viewer,stashChatHandoff:ports.stash,personalChatHandoffPath:()=>'/fresh-chat'}));
 vi.mock('@/components/ui/searchable-select', () => ({
   SearchableSelect: ({items, onValueChange}: {items: {value:string;label:string}[]; onValueChange:(id:string)=>void}) =>
     <>{items.map(item => <button key={item.value} onClick={() => onValueChange(item.value)}>{item.label}</button>)}</>,
@@ -22,7 +23,7 @@ const mount=async(status:'active'|'archived'='active')=>{await act(async()=>root
 const click=async(label:string)=>{const button=Array.from(host.querySelectorAll('button')).find(row=>row.textContent===label)!;await act(async()=>button.click());};
 beforeEach(()=>{
  (globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
- ports.assistants.mockResolvedValue([{id:'assistant',name:'Brian'}]);
+ viewer='person';ports.assistants.mockResolvedValue([{id:'assistant',name:'Brian'}]);
  resetSurfaceCache();vi.clearAllMocks();ports.get.mockResolvedValue({items:[row],nextOffset:null});ports.stash.mockReturnValue('request');
  host=document.createElement('div');document.body.append(host);root=createRoot(host);
 });
@@ -45,6 +46,10 @@ describe('[COMP:app-web/project-content] project home',()=>{
    expect(knowledge.textContent).toBe('Knowledge');
    expect(knowledge.getAttribute('aria-controls')).toBe(panel?.id);
    expect(panel?.textContent).toContain('No knowledge linked yet');
+ });
+ it('does not transfer the rendered project prompt to a different viewer',async()=>{
+  await mount();viewer='other';await click('What should happen next?');
+  expect(ports.stash).not.toHaveBeenCalled();expect(ports.push).not.toHaveBeenCalled();
  });
  it('launches a fresh project-context draft without auto-sending',async()=>{
   await mount();await click('What should happen next?');

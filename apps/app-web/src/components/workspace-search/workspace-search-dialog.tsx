@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
+import { subscribeUserInfo } from '@/lib/user'
 import { Dialog } from '@base-ui/react/dialog'
 import { Button } from '@/components/ui/button'
 import { ArrowLeft, ArrowUpRight, Search, Send, X } from 'lucide-react'
@@ -16,9 +17,14 @@ import { SURFACE_CACHE_SPINE_EVENTS } from '@/lib/surface-cache-invalidation'
 import { searchWorkspace, previewWorkspaceSearchItem, type SearchItemPreview } from '@/lib/api/workspace-search'
 import { selectWorkspaceSearchAction, type SearchSelection } from '@/lib/workspace-search-selection'
 import { workspaceSearchHref } from '@/lib/workspace-search-navigation'
-import { personalChatHandoffPath, stashChatHandoff } from '@/lib/chat-handoff'
+import { chatHandoffScope, personalChatHandoffPath, stashChatHandoff } from '@/lib/chat-handoff'
 
-export function WorkspaceSearchDialog({workspaceId,open,onClose}:{workspaceId:string;open:boolean;onClose():void}) {
+type SearchDialogProps = {workspaceId:string;open:boolean;onClose():void}
+export function WorkspaceSearchDialog(props:SearchDialogProps) {
+  const owner=useSyncExternalStore(subscribeUserInfo,()=>chatHandoffScope(props.workspaceId),()=>null)
+  return <ViewerSearchDialog key={JSON.stringify([props.workspaceId,owner])} {...props} owner={owner}/>
+}
+function ViewerSearchDialog({workspaceId,open,onClose,owner}:SearchDialogProps & {owner:string|null}) {
   const copy=useT(),t=copy.workspaceSearch, workspace=useWorkspaceContext(), primary=usePrimaryAssistant(),router=useRouter()
   const [query,setQuery]=useState(''),[kind,setKind]=useState<WorkspaceSearchFamily|undefined>(),[revision,setRevision]=useState(0)
   const [result,setResult]=useState<WorkspaceSearchResponse|null>(null),[state,setState]=useState<'loading'|'error'|'partial'|'complete'>('complete')
@@ -77,10 +83,11 @@ export function WorkspaceSearchDialog({workspaceId,open,onClose}:{workspaceId:st
   const ask=async()=>{
     if(submission.current||!recipient||!query.trim()||state==='loading')return
     const identity=generation.current
+    if (!owner || owner!==chatHandoffScope(workspaceId)) return
     submission.current=true;setSending(true)
     try {
       const list=await roster.refresh()
-      if(!mounted.current || identity!==generation.current || !list)return
+      if(!mounted.current || identity!==generation.current || !list || owner!==chatHandoffScope(workspaceId))return
       const current=resolve(list)
       if(current?.id!==recipient.id)return // Show the repaired recipient before another explicit submission.
       const requestId=stashChatHandoff({workspaceId,assistantId:current.id,text:query,ts:Date.now()})
