@@ -625,6 +625,9 @@ export type ChannelPipelineParams = AdmittedChannelMessage & {
    * history by this pipeline.
    */
   providerVisibleContext?: string | null
+  /** Exact provider quotes missing from this session. Read once after audience
+   * admission and keep them on the user turn across context discovery. */
+  readProviderReplyContext?: (sessionId: string) => Promise<string | null>
   /**
    * Read the provider-visible history of this group conversation, once, when
    * the turn lands in a channel room that has not been hydrated yet
@@ -2494,6 +2497,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   // Seeded from the prepared run's grounding, which for channels is the
   // runtime context before user-visible placement (the channel ordering).
   const replyEvidence = new EvidenceAccumulator()
+  let providerReplyContext: string | null = null
 
   // Only user-visible context may prefix the newest user message. The
   // original turn owner's `prepareRun` places it exactly once, retaining the
@@ -2813,7 +2817,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       replyToMessageId: replyToMessageId ?? null,
       session,
       raw: replyRaw,
-      ...(room ? { readableHistory: legacyHistory } : {}),
+      // A retained Feishu parent or topic root may be held even in a DM.
+      ...(room || channelType === 'feishu' ? { readableHistory: legacyHistory } : {}),
     })) ?? (realtimeThreadTarget?.contextText
       ? { text: realtimeThreadTarget.contextText, fromAssistant: true }
       : null) : undefined
@@ -3148,6 +3153,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     }
     const userVisibleContext = [
       splitPrompt.userVisibleContext,
+      providerReplyContext ?? '',
       providerVisibleContext?.trim() ?? '',
       activeEmailDraftContext,
     ].filter((part) => part.length > 0).join('\n\n')
@@ -3569,7 +3575,14 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const currentMessage = bindScopeSources<Message>({ role: 'user', content: userContentBlocks },
       storedUserSource && enrollAuthoredSource ? [storedUserSource] : [])
     const runtimeSystemContext = formatPrivateRuntimeContext(initialContext.filter(Boolean).join('\n\n'))
-    const userVisibleContext = initialPrompt.userVisibleContext
+    if (params.readProviderReplyContext && !params.recording && !unapprovedGroup && !projectRoomHistory
+      && (!isGroupChat || audienceEnvelope?.allowed && audienceEnvelope.source === 'binding')
+      && (!room || (roomHistoryCeiling && await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), roomHistoryCeiling)))) {
+      await assertDeliveryAudience()
+      providerReplyContext = await params.readProviderReplyContext(session.id)
+      if (providerReplyContext) replyEvidence.note(providerReplyContext)
+    }
+    const userVisibleContext = [initialPrompt.userVisibleContext, providerReplyContext].filter(Boolean).join('\n\n')
     await turnOwner.prepareRun({
       systemPrompt: initialPrompt.stablePrompt,
       messages: [currentMessage],

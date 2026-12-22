@@ -13,6 +13,9 @@ import { createConnectorInstanceStore, connectorInstanceGovernanceId } from '../
 import { createDbConnectorStore } from '../../db/connector-store.js'
 import { createConnectorGrantStore } from '../../db/connector-grant-store.js'
 import { createDbMcpSettingsStore } from '../../db/mcp-settings-store.js'
+import { feishuReplyContext } from '../../routes/feishu.js'
+import { createFeishuApi } from '../../feishu/client.js'
+import { sdkTransport } from '../../feishu/__tests__/sdk-transport.js'
 import { processChannelMessage } from '../../routes/channel-pipeline.js'
 import * as mcpClient from '../../mcp/client.js'
 import { configureConnectorSourceRuntimeFactory, createConnectorSourceRuntimeFactory } from '../source-runtime.js'
@@ -26,7 +29,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
   afterAll(async () => { await getAppPool().end(); await getPool().end() })
 
   const scenarios = ['current', 'selected connector disabled', 'unrelated connector disabled', 'recipient unlinked', 'roster unavailable',
-    'connector outside chat department', 'matching chat department', 'referenced retry', 'listing unavailable'] as const
+    'connector outside chat department', 'matching chat department', 'referenced retry', 'notification reply', 'listing unavailable'] as const
   it.each(scenarios)('uses the selected source and requires the original recipient (%s)', async scenario => {
     const fixture = await persistentContextFixture('internal')
     const key = randomBytes(32)
@@ -40,7 +43,9 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
     const offeredCalls: string[] = []
     const delivered: string[] = []
     const notices: Error[] = []
-    const retry = scenario === 'referenced retry'
+    const notification = scenario === 'notification reply'
+    const referenced = scenario === 'referenced retry' || notification
+    const quote = 'Feishu bot post about the Moonstone exhibit archive'
     const listingUnavailable = scenario === 'listing unavailable'
     const discover = vi.spyOn(mcpClient, 'discoverMcpServer').mockImplementation(async (target, name) => {
       expect(target).toBe(url)
@@ -80,8 +85,15 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         [sender, fixture.assistantId])
 
       const question = 'How many exhibits are in the archive?'
-      const incoming = retry ? 'om_' + randomUUID() : root
-      if (retry) {
+      const incoming = referenced ? 'om_' + randomUUID() : root
+      const { request, factory } = sdkTransport()
+      const api = createFeishuApi({ appId: 'cli_fixture', appSecret: 'fixture', brand: 'feishu' }, factory)
+      request.mockResolvedValueOnce({ code: 0, data: { items: [{
+        message_id: root, chat_id: chat, deleted: false, msg_type: 'text',
+        sender: { id_type: 'app_id', sender_type: 'app', id: 'cli_fixture' },
+        body: { content: JSON.stringify({ text: quote }) },
+      }] } })
+      if (referenced && !notification) {
         const thread = await findOrCreateSession({ assistantId: fixture.assistantId, userId: fixture.ownerId,
           channelType: 'feishu', channelId: threadChannelId })
         await addSessionMessage({ sessionId: thread.id, senderUserId: fixture.ownerId, channelMessageId: root,
@@ -129,7 +141,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         connected: true, custom: true, url: 'https://posters.example.invalid/mcp', credentials: { type: 'none' },
       })
       const byTask = scenario === 'current'
-      const search = byTask || retry ? 'exhibits on display' : hasDepartment ? label.toLowerCase() : 'connector:' + archive.id + ' list exhibits'
+      const search = byTask || referenced ? 'exhibits on display' : hasDepartment ? label.toLowerCase() : 'connector:' + archive.id + ' list exhibits'
       const providerText = (text: string): StreamChunk[] => [
         { type: 'message_start', model: 'fixture' },
         { type: 'text_delta', text },
@@ -154,12 +166,16 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         createSession(options) {
           const offeredTools = options.tools?.map(tool => tool.name) ?? []
           return { async *send(messages) {
+            if (notification && (!offeredCalls.length || JSON.stringify(messages).includes(prompt))) {
+              expect(JSON.stringify(messages.filter(m => m.role === 'user')).split(quote)).toHaveLength(2)
+              expect(JSON.stringify(options)).not.toContain(quote)
+            }
             const result = messages.flatMap(message => Array.isArray(message.content) ? message.content : [])
               .filter((block): block is Extract<ContentBlock, { type: 'tool_result' }> =>
                 block.type === 'tool_result' && block.toolUseId.startsWith('fixture-call-')).at(-1)
             switch (offeredCalls.at(-1)) {
               case undefined:
-                if (!retry) expect(messages).toHaveLength(1)
+                if (!referenced) expect(messages).toHaveLength(1)
                 expect(listActive).toHaveBeenCalledOnce()
                 expect(discover).not.toHaveBeenCalled()
                 if (byTask || rosterUnavailable) {
@@ -168,7 +184,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
                 }
                 expect(fullCatalogReads()).toBe(1)
                 expect(offeredTools).toContain('discoverAvailableTools')
-                if (retry) expect(offeredTools).not.toContain('loadAvailableTools')
+                if (referenced) expect(offeredTools).not.toContain('loadAvailableTools')
                 yield* invoke('discoverAvailableTools', { query: search })
                 return
               case 'discoverAvailableTools': {
@@ -190,13 +206,13 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
                 }
                 expect(result?.isError).not.toBe(true)
                 const { matches, scope } = JSON.parse(result!.content)
-                expect(scope).toContain(retry ? 'readChatHistory with {}, then mcp_search' : 'loadAvailableTools with a query')
+                expect(scope).toContain(referenced ? 'readChatHistory with {}, then mcp_search' : 'loadAvailableTools with a query')
                 expect(matches).not.toHaveProperty('pendingConnectors')
                 expect(matches.operations).toContainEqual({
                   name: operation, source: 'connector:' + archive.id, description: 'List the exhibits on display.',
                 })
                 expect(offeredTools).not.toContain('mcp_call')
-                if (retry) {
+                if (referenced) {
                   expect(offeredTools).toContain('readChatHistory')
                   expect(options.tools?.find(t => t.name === 'readChatHistory')?.description).toContain('no arguments')
                   yield* invoke('readChatHistory', { limit: 5 })
@@ -233,7 +249,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
                 return
               }
               case 'readChatHistory':
-                if (retry && offeredCalls.length === 2) {
+                if (referenced && offeredCalls.length === 2) {
                   expect(result?.isError).toBe(true)
                   expect(result?.content).toContain('Retry readChatHistory with {}')
                   expect(offeredTools).not.toContain('mcp_call')
@@ -243,8 +259,8 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
                 }
                 expect(result?.isError).not.toBe(true)
                 expect(result?.content).toContain('permitted conversation context')
-                if (retry) {
-                  expect(JSON.stringify(messages)).toContain(question)
+                if (referenced) {
+                  expect(JSON.stringify(messages)).toContain(notification ? quote : question)
                   expect(discover).toHaveBeenCalledOnce()
                   expect(call).not.toHaveBeenCalled()
                   expect(offeredTools).toContain('mcp_search')
@@ -273,7 +289,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
           } }
         },
       }
-      const prompt = retry ? 'Please try the archive again.' : question
+      const prompt = notification ? 'How many exhibits are in this one?' : referenced ? 'Please try the archive again.' : question
       const assistant = (await findAssistantById(fixture.assistantId))!
       await processChannelMessage({
         userId: fixture.ownerId, ownerId: fixture.ownerId, assistant, isIdentified: true,
@@ -283,7 +299,8 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         credentialCurrent: async () => {
           const current = await accounts.findByProvider('feishu', sender)
           return current?.id === link.id && current?.linkedAtGeneration === link.generation
-        }, incomingChannelMessageId: incoming, replyToMessageId: retry ? root : null,
+        }, incomingChannelMessageId: incoming,
+        ...feishuReplyContext({ chatId: chat, messageId: incoming, rootId: referenced ? root : undefined }, api),
         messageText: prompt, userContentBlocks: [{ type: 'text', text: prompt }], abortController: new AbortController(),
         provider, modelAlias: 'max', systemPrompt: 'Fictional private channel.', tools: new Map(),
         memoryStore: createDbMemoryStore(), capabilityStore: capabilities, sessionRef: {},
@@ -299,16 +316,18 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
       expect(sessions).toHaveLength(1)
       const session = sessions[0]
       const { rows: messages } = await fixture.pool.query(
-        'SELECT id,role,sequence_num,channel_message_id FROM session_messages WHERE session_id=$1 ORDER BY sequence_num', [session.id],
+        'SELECT id,role,sequence_num,channel_message_id,content FROM session_messages WHERE session_id=$1 ORDER BY sequence_num', [session.id],
       )
-      expect(messages[0]).toMatchObject({ role: 'user', sequence_num: 1, channel_message_id: root })
+      expect(messages[0]).toMatchObject({ role: 'user', sequence_num: 1, channel_message_id: notification ? incoming : root })
+      expect(request).toHaveBeenCalledTimes(notification ? 1 : 0)
+      expect(JSON.stringify(messages[0].content)).not.toContain(quote)
       const input = messages.find(row => row.channel_message_id === incoming)
-      expect(input).toMatchObject({ role: 'user', sequence_num: retry ? 2 : 1 })
+      expect(input).toMatchObject({ role: 'user', sequence_num: referenced && !notification ? 2 : 1 })
       const { rows: completions } = await fixture.pool.query(
         "SELECT published_reply AS reply,stopped FROM native_turn_completions WHERE session_id=$1 AND input_kind='session_message' AND input_ref=$2",
         [session.id, input.id],
       )
-      const expectedTools = retry ? ['discoverAvailableTools', 'readChatHistory', 'readChatHistory', 'mcp_search', 'mcp_call']
+      const expectedTools = referenced ? ['discoverAvailableTools', 'readChatHistory', 'readChatHistory', 'mcp_search', 'mcp_call']
         : listingUnavailable ? ['discoverAvailableTools']
         : byTask ? ['loadAvailableTools', 'mcp_call'] : rosterUnavailable ? ['loadAvailableTools', 'readChatHistory']
         : outsideDestination ? ['discoverAvailableTools', 'loadAvailableTools'] : ['discoverAvailableTools', 'loadAvailableTools', 'mcp_call']
@@ -324,7 +343,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
            FROM turn_events WHERE session_id=$1 AND kind='tool_call' ORDER BY step_ordinal`, [session.id],
         )
         expect(rows).toEqual(expectedTools.map((name, i) => ({
-          name, has_result: true, is_error: (retry && i === 1) || listingUnavailable || (name === 'mcp_call' && scenario === 'selected connector disabled'),
+          name, has_result: true, is_error: (referenced && i === 1) || listingUnavailable || (name === 'mcp_call' && scenario === 'selected connector disabled'),
         })))
       })
       if (scenario !== 'recipient unlinked') {

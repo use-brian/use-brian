@@ -20,10 +20,12 @@ const mocks = vi.hoisted(() => ({
     addReaction: vi.fn(),
     removeReactionByEmoji: vi.fn(),
     getMessageChatId: vi.fn(),
+    readBotPost: vi.fn(),
     getUserProfile: vi.fn(),
     downloadResource: vi.fn(),
   },
   createFeishuApi: vi.fn(),
+  retainedMessage: vi.fn(),
   claimChannelEvent: vi.fn(),
   getChannelForWebhook: vi.fn(),
   resolveRoutingForSurface: vi.fn(),
@@ -46,6 +48,10 @@ vi.mock('../../feishu/client.js', async (importOriginal) => ({
   createFeishuApi: mocks.createFeishuApi,
 }))
 vi.mock('../../db/channel-event-dedup.js', () => ({ claimChannelEvent: mocks.claimChannelEvent }))
+vi.mock('../../db/research-store.js', async original => ({
+  ...(await original<typeof import('../../db/research-store.js')>()),
+  findSessionMessageByChannelIdSystem: mocks.retainedMessage,
+}))
 vi.mock('../../db/channels-store.js', () => ({
   getChannelForWebhook: mocks.getChannelForWebhook,
   resolveRoutingForSurface: mocks.resolveRoutingForSurface,
@@ -85,7 +91,7 @@ vi.mock('../../channel-room/room.js', async (importOriginal) => ({
 }))
 
 import { resolveRoomBinding, isWorkspaceAdmin } from '../../channel-room/room.js'
-import { feishuRoutes, resolveFeishuThreadScope, type FeishuRouteOptions } from '../feishu.js'
+import { feishuReplyContext, feishuRoutes, resolveFeishuThreadScope, type FeishuRouteOptions } from '../feishu.js'
 
 const CHANNEL_ROW_ID = '11111111-1111-4111-8111-111111111111'
 const ASSISTANT_ID = '22222222-2222-4222-8222-222222222222'
@@ -135,6 +141,26 @@ describe('[COMP:api/feishu-route] thread session identity', () => {
       .toEqual({ sessionChannelId: 'oc_chat:thread:omt_topic', threadRoot: 'omt_topic' })
     expect(resolveFeishuThreadScope(normalizedMessage(), false))
       .toEqual({ sessionChannelId: 'oc_chat', threadRoot: undefined })
+  })
+
+  it('never offers a topic ID or the incoming message as a quote', () => {
+    const context = feishuReplyContext(normalizedMessage({
+      messageId: 'om_current', rootId: 'om_current', replyToMessageId: 'omt_topic', threadId: 'omt_topic',
+    }), mocks.api)
+    expect(context).toEqual({ replyToMessageId: null })
+  })
+
+  it('keeps the direct quote distinct from the topic root and fails closed on an unknown retention state', async () => {
+    const { readProviderReplyContext } = feishuReplyContext(normalizedMessage({
+      rootId: 'om_root', replyToMessageId: 'om_parent',
+    }), mocks.api)
+    mocks.retainedMessage.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
+    mocks.api.readBotPost.mockResolvedValueOnce('A correction').mockResolvedValueOnce('Original review')
+    const quotes = await readProviderReplyContext!('session')
+    expect(quotes).toMatch(/Reply to Feishu bot post.*\n> A correction\n\nFeishu topic root.*\n> Original review/)
+    mocks.retainedMessage.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce('retained')
+    expect(await readProviderReplyContext!('session')).toBeNull()
+    expect(mocks.api.readBotPost).toHaveBeenCalledTimes(2)
   })
 })
 
@@ -1022,9 +1048,45 @@ describe('[COMP:api/feishu-route] bridge route', () => {
       sessionChannelId: 'oc_chat:thread:om_root',
       connectorAuthority: 'assistant',
       incomingChannelMessageId: 'om_1',
-      replyToMessageId: null,
+      replyToMessageId: 'om_root',
       modelAlias: 'pro',
     }))
+  })
+
+  it.each([undefined, 'om_root'])('quotes a proactive topic once with parent %s and preserves the authored turn', async parent => {
+    const { app } = setup()
+    const content = 'Can you summarize this?'
+    mocks.retainedMessage.mockResolvedValue(null)
+    mocks.api.readBotPost.mockResolvedValue('Moonstone | Episode 8\n[Review](https://example.org/review)')
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage({
+        rootId: 'om_root', threadId: 'omt_topic', replyToMessageId: parent, content,
+      }) }).expect(202)
+    await vi.waitFor(() => expect(mocks.processChannelMessage).toHaveBeenCalledOnce())
+    const turn = mocks.processChannelMessage.mock.calls[0][0]
+    expect(turn).toMatchObject({ messageText: content, rawUserText: content, archiveIncoming: { text: content },
+      replyToMessageId: 'om_root', sessionChannelId: 'oc_chat:thread:om_root' })
+    expect(mocks.api.readBotPost).not.toHaveBeenCalled()
+    expect(await turn.readProviderReplyContext('session')).toContain('> Moonstone | Episode 8\n> [Review]')
+    expect(mocks.retainedMessage).toHaveBeenCalledExactlyOnceWith('session', 'om_root')
+    expect(mocks.api.readBotPost).toHaveBeenCalledExactlyOnceWith({
+      chatId: 'oc_chat', messageId: 'om_root', rootId: 'om_root', threadId: 'omt_topic', botOpenId: 'ou_bot',
+    })
+  })
+
+  it('leaves retained parents under history policy and tolerates an inaccessible topic root', async () => {
+    const { app } = setup()
+    mocks.retainedMessage.mockResolvedValueOnce('held-row').mockResolvedValueOnce(null)
+    mocks.api.readBotPost.mockRejectedValueOnce(new Error('unavailable'))
+    await request(app).post('/internal/feishu/inbound').set('X-Connector-Secret', 'shared-secret')
+      .send({ channelId: CHANNEL_ROW_ID, message: normalizedMessage({
+        rootId: 'om_root', threadId: 'omt_topic', replyToMessageId: 'om_parent',
+      }) }).expect(202)
+    await vi.waitFor(() => expect(mocks.processChannelMessage).toHaveBeenCalledOnce())
+    const turn = mocks.processChannelMessage.mock.calls[0][0]
+    expect(turn.replyToMessageId).toBe('om_parent')
+    expect(await turn.readProviderReplyContext('session')).toBeNull()
+    expect(mocks.api.readBotPost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ messageId: 'om_root' }))
   })
 
   it('caches a topic image on the session the turn runs in', async () => {

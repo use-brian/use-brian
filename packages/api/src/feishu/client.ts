@@ -9,6 +9,7 @@
  */
 
 import { createLarkChannel, LarkChannelError } from '@larksuite/channel'
+import { z } from 'zod'
 import type {
   FeishuApi,
   FeishuBrand,
@@ -327,11 +328,48 @@ function turnCard(text: string, streaming: boolean): object {
   }
 }
 
+type BotPostTarget = {
+  messageId: string
+  chatId: string
+  rootId?: string
+  threadId?: string
+  botOpenId?: string | null
+}
+
+const botPost = z.object({
+  message_id: z.string(), chat_id: z.string(), deleted: z.literal(false),
+  root_id: z.string().optional(), thread_id: z.string().optional(),
+  msg_type: z.enum(['text', 'post']),
+  sender: z.object({ sender_type: z.literal('app'), id_type: z.enum(['app_id', 'open_id']), id: z.string().min(1) }),
+  body: z.object({ content: z.string().max(64 * 1024) }),
+})
+const richPost = z.object({
+  title: z.string().optional(),
+  content: z.array(z.array(z.object({
+    tag: z.string(), text: z.string().optional(), href: z.string().optional(),
+  }))),
+})
+
+/** Project only visible text and links. Never include resource keys or card actions. */
+function visibleBotPost(item: z.infer<typeof botPost>): string | null {
+  let body: unknown
+  try { body = JSON.parse(item.body.content) } catch { return null }
+  if (item.msg_type === 'text') return z.object({ text: z.string() }).safeParse(body).data?.text ?? null
+  const post = richPost.safeParse(body).data
+    ?? z.object({ zh_cn: richPost }).safeParse(body).data?.zh_cn
+    ?? z.object({ en_us: richPost }).safeParse(body).data?.en_us
+  if (!post) return null
+  return [post.title, ...post.content.map(line => line.map(part => {
+    if (part.tag === 'a' && part.href) return `[${part.text ?? part.href}](${part.href})`
+    return ['text', 'md', 'a', 'code_block'].includes(part.tag) ? part.text : ''
+  }).join(''))].join('\n')
+}
+
 export function createFeishuApi(
   credentials: FeishuAppCredentialsInput,
   factory: FeishuChannelFactory = defaultFactory,
   dispatch?: FeishuReplyDispatch,
-): FeishuApi {
+): FeishuApi & { readBotPost(target: BotPostTarget): Promise<string | null> } {
   const channel = makeChannel(credentials, factory)
   if (dispatch) guardReplyDispatch(channel, feishuDomainForBrand(credentials.brand), dispatch)
   async function cardRequest(operation: string, endpoint: string, url: string, method: 'POST' | 'PUT', data: unknown) {
@@ -429,6 +467,24 @@ export function createFeishuApi(
         '/open-apis/im/v1/messages/:message_id/reactions',
         () => channel.removeReactionByEmoji(messageId, emojiType),
       )
+    },
+    async readBotPost(target) {
+      // SDK fetchMessage() reconstructs an event with a blank chat ID and
+      // no sender type. Verify the original IM fields before reading the body.
+      const endpoint = '/open-apis/im/v1/messages/:message_id'
+      const response = await callFeishuSdk('fetch_bot_post', endpoint, () => channel.rawClient.request({
+        url: `/open-apis/im/v1/messages/${encodeURIComponent(target.messageId)}`, method: 'GET',
+      }))
+      const result = z.object({ code: z.number(), data: z.object({ items: z.array(z.unknown()) }).optional() }).parse(response)
+      if (result.code !== 0) throw new FeishuApiError({ response: { data: response } }, 'fetch_bot_post', endpoint)
+      const item = botPost.safeParse(result.data?.items.length === 1 ? result.data.items[0] : null).data
+      if (!item || item.message_id !== target.messageId || item.chat_id !== target.chatId
+        || item.sender.id !== (item.sender.id_type === 'app_id' ? credentials.appId : target.botOpenId)
+        || (target.rootId && item.root_id && item.root_id !== target.rootId)
+        || (target.threadId && item.thread_id && item.thread_id !== target.threadId)) return null
+      const text = visibleBotPost(item)?.trim()
+      // Leave room for the full notification title, body and trailing link.
+      return text ? (text.length > 4200 ? text.slice(0, 4200) + '…' : text) : null
     },
     async getMessageChatId(messageId) {
       const result = await callFeishuSdk(
