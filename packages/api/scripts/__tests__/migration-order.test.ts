@@ -34,6 +34,7 @@ describe('[COMP:api/migration-order] Migration file ordering', () => {
       '8406_private_memory_record_lineage.sql',
       '8407_custom_llm_quota_fallback.sql',
       '8408_page_project_placement.sql',
+      '8409_batched_external_source_dependencies.sql',
     ]
     expect(orderMigrationFiles([{ dir: '/open', files: [...files].reverse() }]).map(row => row.file)).toEqual(files)
   })
