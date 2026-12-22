@@ -6,11 +6,10 @@ import { sessionKindSql } from '../session-kind.js'
 import { addSessionMessage, type Session, type SessionMessage } from '../db/sessions.js'
 import { conversationAnchorWriteAdmissionActive } from '../db/conversation-visibility.js'
 import { resolveGroupAudienceSystem } from '../context-scope/delivery-authority.js'
-import { telegramInputClassificationCurrent, type TelegramInputClassification } from './turn.js'
 
 export type ProviderConversationExpectation = { identity: NonNullable<Session['providerContextIdentity']>; generation: number }
 type RoomMessageInput = Omit<Parameters<typeof addSessionMessage>[0], 'role' | 'derivation'> & {
-  role: 'user' | 'assistant'; providerContext?: ProviderConversationExpectation; inputClassification?: TelegramInputClassification
+  role: 'user' | 'assistant'; providerContext?: ProviderConversationExpectation; bindingRevision?: string
 }
 type Client = Pick<PoolClient, 'query'>
 
@@ -18,7 +17,7 @@ type Client = Pick<PoolClient, 'query'>
  * Expected provenance is checked while the session row is locked, so renewal
  * cannot turn a stale sender/receipt into current-authority content. */
 export async function assertChannelConversationCurrent(db: Client, sessionId: string, expected: ProviderConversationExpectation,
-  inputClassification?: TelegramInputClassification): Promise<void> {
+  bindingRevision?: string): Promise<void> {
   const previous=(await db.query<{value:string|null}>("SELECT current_setting('app.provider_conversation_context_check',true) AS value")).rows[0]?.value
   await db.query("SELECT set_config('app.provider_conversation_context_check',$1,true)",[sessionId])
   const result=await db.query<{ workspaceId: string; assistantId: string; userId: string; channelId: string }>(`UPDATE sessions s SET last_active_at=last_active_at WHERE s.id=$1
@@ -30,10 +29,10 @@ export async function assertChannelConversationCurrent(db: Client, sessionId: st
     RETURNING s.workspace_id AS "workspaceId",s.assistant_id AS "assistantId",s.user_id AS "userId",s.channel_id AS "channelId"`,
   [sessionId,expected.identity,expected.generation])
   if(!result.rows.length)throw new Error('provider_context_unavailable')
-  if (inputClassification) {
+  if (bindingRevision !== undefined) {
     const current = await resolveGroupAudienceSystem({ ...result.rows[0]!, channelType: 'telegram',
       channelIntegrationId: expected.identity.integrationId }, db, { lockApproval: true })
-    if (!telegramInputClassificationCurrent(inputClassification, current)) throw new Error('provider_context_unavailable')
+    if (!current.allowed || current.bindingRevision !== bindingRevision) throw new Error('provider_context_unavailable')
   }
   await db.query("SELECT set_config('app.provider_conversation_context_check',$1,true)",[previous??''])
 }
@@ -54,7 +53,7 @@ export async function appendChannelRoomMessage(
       // sequence allocation across concurrent installations and processes.
       const room = await db.query('SELECT id FROM sessions WHERE id=$1 FOR UPDATE', [input.sessionId])
       if (!room.rows.length) throw new Error('channel_room_not_found')
-      if(input.providerContext)await assertChannelConversationCurrent(db,input.sessionId,input.providerContext,input.inputClassification)
+      if(input.providerContext)await assertChannelConversationCurrent(db,input.sessionId,input.providerContext,input.bindingRevision)
       const existing = await db.query<SessionMessage>(
         `SELECT id,session_id AS "sessionId",role,content,sequence_num AS "sequenceNum",created_at AS "createdAt",
                 reply_to_text AS "replyToText",topic_label AS "topicLabel",topic_confidence AS "topicConfidence",

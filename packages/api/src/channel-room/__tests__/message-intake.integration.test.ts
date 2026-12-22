@@ -19,11 +19,12 @@ suite('[COMP:api/channel-room] atomic provider message intake (PostgreSQL)', () 
     await admin.query(`CREATE SCHEMA ${schema}`)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema},public` })
-    await pool.query(`CREATE TABLE sessions(id uuid PRIMARY KEY,room_capture boolean DEFAULT true);
+    await pool.query(`CREATE TABLE sessions(id uuid PRIMARY KEY,room_capture boolean DEFAULT true,
+        workspace_id uuid,recording_revision bigint,provider_conversation_context boolean DEFAULT false);
       CREATE TABLE assistants(id uuid PRIMARY KEY);
       CREATE TABLE session_messages(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),session_id uuid REFERENCES sessions,
         role text,content jsonb,sequence_num integer,created_at timestamptz DEFAULT now(),reply_to_text text,
-        topic_label text,topic_confidence real,channel_message_id text,sender_user_id uuid,sender_assistant_id uuid,
+        topic_label text,topic_confidence real,channel_message_id text,sender_user_id uuid,sender_assistant_id uuid,published_sender_name text,
         attachments jsonb,workspace_id uuid,user_id uuid,assistant_id uuid,sensitivity text,compartments text[],
         project_ids uuid[],scope_version bigint,scope_held boolean);
       INSERT INTO sessions VALUES('${roomId}'); INSERT INTO assistants VALUES('${botA}'),('${botB}');`)

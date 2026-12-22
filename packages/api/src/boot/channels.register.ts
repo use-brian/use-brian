@@ -171,7 +171,7 @@ export async function registerChannels(scope: ChannelsScope) {
             ),
           })
           await postPassiveChannelMessage({
-            assistant: { id: channel.assistantId, name: channel.assistantName, workspaceId: channel.workspaceId },
+            assistant: { id: channel.assistantId, clearance: channel.assistantClearance, workspaceId: channel.workspaceId },
             channelType: 'whatsapp',
             channelIntegrationId: integration.id,
             isGroupChat: true,

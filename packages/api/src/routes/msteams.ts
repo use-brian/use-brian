@@ -323,7 +323,7 @@ export function msteamsRoutes(options: MsTeamsRouteOptions): Router {
 
       if (unaddressed) {
         await postPassiveChannelMessage({
-          assistant: { id: assistant.id, name: assistant.name, workspaceId: assistant.workspaceId },
+          assistant,
           channelType: 'msteams',
           channelIntegrationId: integration.id,
           isGroupChat: true,

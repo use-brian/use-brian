@@ -25,7 +25,6 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { Router } from 'express'
 import type { Response } from 'express'
 import { z } from 'zod'
-import { canRead, maxSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import {
   validateSlackCredentials,
   validateTelegramCredentials,
@@ -112,6 +111,7 @@ export const deliveryAudienceBindingInputSchema = z.object({
   channelId: z.string().min(1).max(256),
   audienceType: z.enum(['individual', 'group']),
   clearance: z.enum(['public', 'internal', 'confidential']),
+  // Accepted from older clients, never used or persisted.
   inputClearance: z.enum(['public', 'internal', 'confidential']).nullable().optional(),
   compartments: z.array(z.string().min(1).max(128)).max(100),
   projectIds: z.array(z.string().uuid()).max(100),
@@ -126,12 +126,6 @@ export const deliveryAudienceBindingInputSchema = z.object({
     || (binding.compartments.length === 0 && binding.projectIds.length === 0
       && binding.audienceType === 'group' && !binding.recipientUserId),
   { message: 'companyWide requires a group binding with no Teams or Projects', path: ['companyWide'] },
-).refine(
-  (binding) => binding.inputClearance == null || (
-    binding.audienceType === 'group' && !binding.recipientUserId
-    && canRead(binding.clearance, binding.inputClearance)
-  ),
-  { message: 'The group input tier must fit the approved audience clearance', path: ['inputClearance'] },
 )
 
 export const channelConfigSchema = z.object({
@@ -1229,13 +1223,7 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
         return
       }
       const approvedAt = new Date().toISOString()
-      if (parsed.data.deliveryAudienceBindings.some((binding) => binding.inputClearance != null
-        && (integration.channelType !== 'telegram' || !binding.channelId.startsWith('-')))) {
-        res.status(400).json({ error: 'Input classification requires a Telegram group destination' })
-        return
-      }
-      const existing = integration.config.deliveryAudienceBindings ?? []
-      const unmatched = [...existing]
+      const unmatched = [...integration.config.deliveryAudienceBindings ?? []]
       patch = {
         ...patch,
         deliveryAudienceBindings: parsed.data.deliveryAudienceBindings.map((binding) => {
@@ -1244,7 +1232,6 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
             channelId: binding.channelId,
             audienceType: binding.audienceType,
             clearance: binding.clearance,
-            ...(binding.inputClearance != null ? { inputClearance: binding.inputClearance } : {}),
             compartments: [...new Set(binding.compartments)].sort(),
             projectIds: [...new Set(binding.projectIds)].sort(),
             recipientUserId: binding.recipientUserId ?? null,
@@ -1260,29 +1247,16 @@ export function channelsRoutes(opts: ChannelsRouteOptions): Router {
           const previousIndex = unmatched.findIndex((old) =>
             old.version === 1 && old.channelId === next.channelId
             && old.audienceType === next.audienceType && old.clearance === next.clearance
-            && (binding.inputClearance === undefined || old.inputClearance === (binding.inputClearance ?? undefined))
             && (old.recipientUserId ?? null) === next.recipientUserId
             && (old.expiresAt ?? null) === next.expiresAt
             && (old.companyWide === true) === (next.companyWide === true)
             && JSON.stringify([...new Set(old.compartments)].sort()) === JSON.stringify(next.compartments)
             && JSON.stringify([...new Set(old.projectIds)].sort()) === JSON.stringify(next.projectIds),
           )
-          if (previousIndex >= 0) return unmatched.splice(previousIndex, 1)[0]!
-          // Older clients omit an input tier even when editing the destination.
-          // Preserve its policy unless the admin explicitly resets it with null.
-          if (binding.inputClearance === undefined) {
-            const existingInputs = existing.flatMap((old) => old.version === 1
-              && old.channelId === binding.channelId && old.audienceType === binding.audienceType
-              && old.inputClearance !== undefined ? [old.inputClearance] : [])
-            if (existingInputs.length) next.inputClearance = maxSensitivity(...existingInputs)
-          }
-          return next
+          if (previousIndex < 0) return next
+          const previous = unmatched.splice(previousIndex, 1)[0]!
+          return { ...next, approvedByUserId: previous.approvedByUserId, approvedAt: previous.approvedAt }
         }),
-      }
-      if (patch.deliveryAudienceBindings?.some((binding) => binding.inputClearance !== undefined
-        && !canRead(binding.clearance, binding.inputClearance))) {
-        res.status(400).json({ error: 'Update the group input tier when lowering the audience below it' })
-        return
       }
     }
 

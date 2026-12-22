@@ -25,7 +25,7 @@ import { withTurnInference } from '../turn/runtime.js'
 import { PER_TURN_FILES_INDEX_CAP, PER_TURN_INDEX_CAP } from '../turn/index-caps.js'
 import { hasWorkspaceConversationAudience, policyFor } from '../session-kind.js'
 import { narrowConnectorTurnScope, resolveConnectorNativeTurnScopeSystem } from '../context-scope/connector-exposure.js'
-import { mayReadGroupContext, roomTurnShape, telegramInputClassificationCurrent, telegramRoomInput } from '../channel-room/turn.js'
+import { groupInputCeiling, mayReadGroupContext, roomTurnShape } from '../channel-room/turn.js'
 import { appendChannelRoomMessage, claimChannelRoomTurn } from '../channel-room/messages.js'
 import { admitRoomInputScope, captureChannelRoomInput, claimRoomHydration, findOrCreateChannelRoom, resolveRoomBinding, roomInputScope, roomSpeakerLabel } from '../channel-room/room.js'
 import { waitForTurnSlot } from '../turn/lease.js'
@@ -623,6 +623,8 @@ export type ChannelPipelineParams = AdmittedChannelMessage & ChannelAddress & {
    * transports whose bots cannot read history (Telegram, WhatsApp).
    */
   readProviderHistory?: () => Promise<string | null>
+  /** Like hydration, this tool reads unfiltered provider history, not individual admitted rows. */
+  providerHistoryTool?: Tool
   /**
    * The adapter's raw inbound message text (`incoming.text`) BEFORE any
    * attachment-context prefix or voice-transcript wrapper was prepended.
@@ -1258,7 +1260,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     analytics, connectorStore, mcpSettingsStore, assistantConnectorStore, connectorGrantStore, connectorInstanceStore, workspaceToolPolicyStore,
     knowledgeStore, knowledgeCaptureRuleStore, gdriveFilesStore, skillStore,
     workspaceSkillStore, workspaceSkillEnablementStore, workerManager,
-    episodicStore, sessionStateStore, workspaceFilesStore, filesApi, readCachedFile,
+    episodicStore, workspaceFilesStore, filesApi, readCachedFile,
     replyToMessageId, replyRaw, incomingChannelMessageId,
     voiceTranscriptionUsage,
     senderUserId,
@@ -1412,14 +1414,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   if (audienceEnvelope && !audienceEnvelope.allowed) {
     throw new DeliveryAudienceUnverifiedError(audienceEnvelope.detail, audienceEnvelope.diagnostic, audienceEnvelope)
   }
-  // Only the unchanged authored bytes of this provider delivery have independent
-  // input authority. A resolved question, attachment or thread context has its
-  // own provenance and cannot inherit the plain-text label.
-  const authoredTelegramText = channelType === 'telegram' && (params.conversationContext || privateRecording) && questionAnswer === undefined
-    && !params.workflowCallback && !params.conversationalAnswer && !params.providerVisibleContext && !params.realtimeThreadTarget
-    && incoming?.text === messageText && userContentBlocks.length === 1 && userContentBlocks[0]?.type === 'text'
-    && userContentBlocks[0].text === messageText ? incoming : undefined
-  const groupInput = audienceEnvelope?.allowed ? telegramRoomInput(audienceEnvelope, authoredTelegramText) : undefined
+  const groupInput = audienceEnvelope?.allowed
+    ? groupInputCeiling(audienceEnvelope.groupCeiling ?? audienceEnvelope.ceiling, assistant.clearance) : undefined
   const unapprovedGroup = audienceEnvelope?.allowed === true && audienceEnvelope.source === 'public'
   const realtimeThreadTarget = unapprovedGroup ? undefined : params.realtimeThreadTarget
   const taskAuthority = realtimeThreadTarget
@@ -1438,7 +1434,6 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   const currentAudienceMaximum = audienceEnvelope?.allowed
     ? async (): Promise<AccessCeiling | null> => {
         const current = await resolveDeliveryAudienceEnvelope(audienceInput)
-        if (groupInput?.classification && !telegramInputClassificationCurrent(groupInput.classification, current)) return null
         return current.allowed && current.source === audienceEnvelope.source
           && current.ceiling.userId === audienceEnvelope.ceiling.userId
           && current.bindingRevision === audienceEnvelope.bindingRevision ? { ...current.ceiling, userId } : null
@@ -1530,7 +1525,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     if (!(err instanceof ContextNotAvailableError)) throw err
     return refuseUnavailableContext(err, session.id)
   }
-  if (room && groupInput && !(await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), groupInput.ceiling))) {
+  const groupReader = groupInput ? pinAccessCeiling(dataTurnScope.access) : undefined
+  if (groupInput && groupReader && !await mayReadGroupContext(groupReader, groupInput)) {
     return refuseUnavailableContext('room_audience_mismatch', session.id)
   }
   const providerInputId = incomingChannelMessageId ?? params.incomingMessage?.messageId
@@ -1545,15 +1541,18 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     projectIds: dataTurnScope.writeProjectIds,
   })
   const authoredScope = params.recording ? recordingInputScope(params.recording) : room && assistant.workspaceId
-    ? roomInputScope(room, assistant.workspaceId, groupInput?.ceiling)
+    ? roomInputScope(room, assistant.workspaceId, groupInput)
     : sessionMessageInputScope({
         scope: dataTurnScope,
         workspaceId: assistant.workspaceId,
         userId,
         sharedAudience: hasWorkspaceConversationAudience(recordEnvelope?.visibility) || !turnPolicy.context.personalMemory,
       })
-  const inputMessageScope = recordAddress && !recordAddress.member && !room && authoredScope
-    ? {...authoredScope,userId:null,sensitivity:'public' as const,compartments:[],projectIds:[]} : authoredScope
+  // A per-sender group (e.g. Custom) keeps its session ownership and write
+  // compartments, but member or guest identity does not classify the post.
+  const inputMessageScope = !room && authoredScope && groupInput ? { ...authoredScope, sensitivity: groupInput.clearance }
+    : recordAddress && !recordAddress.member && !room && authoredScope
+      ? {...authoredScope,userId:null,sensitivity:'public' as const,compartments:[],projectIds:[]} : authoredScope
   const outputMessageScope = room && !params.recording && assistant.workspaceId && audienceEnvelope?.allowed && destination
     ? roomInputScope(room, assistant.workspaceId, { ...audienceEnvelope.ceiling, ...destination }) : inputMessageScope
   if (room && !params.recording && outputMessageScope) await admitRoomInputScope(room, outputMessageScope)
@@ -1572,12 +1571,18 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     ...audienceEnvelope.ceiling, clearance: (room.effectiveClearance ?? 'internal') as AccessCeiling['clearance'],
     compartments: room.contextCompartments, projectIds: room.contextProjectId ? [room.contextProjectId] : [],
   } : undefined
-  const textOnlyHistory = !!(roomHistoryCeiling && groupInput?.classification
-    && !await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), roomHistoryCeiling))
+  const textOnlyHistory = !!(roomHistoryCeiling && groupReader && !privateRecording && !await mayReadGroupContext(groupReader, roomHistoryCeiling))
   // Public conversation access admits the room's visible text. The native
   // classifier's body and annotation domains require separate workspace access.
   const projectRoomHistory = textOnlyHistory || Boolean(recordEnvelope && room && unapprovedGroup)
   const historyAuthority = projectRoomHistory ? undefined : nativeTranscriptAuthority
+  const sessionStateStore = projectRoomHistory ? undefined : params.sessionStateStore
+  // Provider snapshots, thread tools and cached reply bodies have no per-row labels.
+  const canReadProviderHistory = !unapprovedGroup && !params.recording && !projectRoomHistory
+    && (!approvedDestination || !!groupReader && await mayReadGroupContext(groupReader, approvedDestination))
+  if (params.providerHistoryTool && canReadProviderHistory) {
+    tools = new Map(tools).set(params.providerHistoryTool.name, params.providerHistoryTool)
+  }
   // The owner's publication takes the native authority separately from the write.
   const publicationWrite = () => turnOutputWrite({ producer: `turn:${channelType}`, accumulator: scopeAccumulator, envelope: outputMessageScope })
   if (nativeTranscriptAuthority) {
@@ -1766,7 +1771,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     group: turnPolicy.deliveryCeiling.recipientType === 'group',
     ceiling: audienceEnvelope?.allowed ? audienceEnvelope.ceiling : undefined,
     propagateVerificationFailures,
-    ...(room && audienceEnvelope?.allowed ? { readerCeiling: { ...pinAccessCeiling(dataTurnScope.access), userId: '',
+    ...(room && groupReader ? { readerCeiling: { ...groupReader, userId: '',
       ...(dataTurnScope.access.departmentRead ? { departmentRead: { ...dataTurnScope.access.departmentRead, userId: '' } } : {}) } } : {}),
   })
 
@@ -1929,7 +1934,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         ? String(room ? providerInputId : incomingChannelMessageId) : null,
       senderUserId: roomShape.attributeSenders ? userId : senderUserId ?? null,
       scope: inputMessageScope,
-      inputClassification: params.conversationContext ? groupInput?.classification : undefined,
+      bindingRevision: params.conversationContext && audienceEnvelope?.allowed ? audienceEnvelope.bindingRevision : undefined,
       ...(params.conversationContext?.providerContextIdentity && params.conversationContext.providerContextGeneration != null
         ? { providerContext: { identity: params.conversationContext.providerContextIdentity, generation: params.conversationContext.providerContextGeneration } } : {}),
     }
@@ -2763,15 +2768,14 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   const discoverContext = () => timing.time('context_discovery', async () => {
     const { backgroundLlmRuntime, backgroundProvider, backgroundLaneModel, backgroundUsageAttribution } = await getBackground()
     // D16: a room is hydrated once from what the provider still shows.
-    const roomHistory = !params.recording && room && roomHistoryCeiling && !projectRoomHistory
-      && await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), roomHistoryCeiling)
+    const roomHistory = room && roomHistoryCeiling && canReadProviderHistory
       && params.readProviderHistory && await claimRoomHydration(room.id)
       ? await params.readProviderHistory().catch((err: unknown) => {
           console.warn(`[${channelType}] room hydration failed; continuing without history:`, err)
           return null
         })
       : null
-    const providerVisibleContext = room ? roomHistory : unapprovedGroup ? undefined : params.providerVisibleContext
+    const providerVisibleContext = room ? roomHistory : canReadProviderHistory ? params.providerVisibleContext : undefined
     // One turn route decides research, topic and split over one captured input
     // (research.md "Adapter switch"): native lanes share admitted bytes while each
     // retains its fresh input-authority check; a legacy transcript routes over its
@@ -2793,7 +2797,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       raw: replyRaw,
       // A retained Feishu parent or topic root may be held even in a DM.
       ...(room || channelType === 'feishu' ? { readableHistory: legacyHistory } : {}),
-    })) ?? (realtimeThreadTarget?.contextText
+    })) ?? (canReadProviderHistory && realtimeThreadTarget?.contextText
       ? { text: realtimeThreadTarget.contextText, fromAssistant: true }
       : null) : undefined
     if(params.conversationContext)await assertTelegramConversationCurrent(params.conversationContext)
@@ -3354,7 +3358,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     // loads the previous reply's claim provenance so the model re-verifies
     // instead of re-asserting. One indexed read, only on the dispute shape.
     // See docs/architecture/engine/grounding-gate.md → "Dispute pre-pass".
-    if (messageText && matchesDisputedFigure(messageText)) {
+    if (canReadProviderHistory && messageText && matchesDisputedFigure(messageText)) {
       try {
         const { getClaimsForLatestAssistantMessage } = await import('../db/claim-provenance-store.js')
         const priorClaims = await getClaimsForLatestAssistantMessage(session.id, true)
@@ -3549,9 +3553,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const currentMessage = bindScopeSources<Message>({ role: 'user', content: userContentBlocks },
       storedUserSource && enrollAuthoredSource ? [storedUserSource] : [])
     const runtimeSystemContext = formatPrivateRuntimeContext(initialContext.filter(Boolean).join('\n\n'))
-    if (params.readProviderReplyContext && !params.recording && !unapprovedGroup && !projectRoomHistory
-      && (!isGroupChat || audienceEnvelope?.allowed && audienceEnvelope.source === 'binding')
-      && (!room || (roomHistoryCeiling && await mayReadGroupContext(pinAccessCeiling(dataTurnScope.access), roomHistoryCeiling)))) {
+    if (params.readProviderReplyContext && canReadProviderHistory
+      && (!isGroupChat || audienceEnvelope?.allowed && audienceEnvelope.source === 'binding')) {
       await assertDeliveryAudience()
       providerReplyContext = await params.readProviderReplyContext(session.id)
       if (providerReplyContext) replyEvidence.note(providerReplyContext)
@@ -3561,8 +3564,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       systemPrompt: initialPrompt.stablePrompt,
       messages: [currentMessage],
       recentConversation: channelType === 'telegram' || privateRecording || userMessageRow.sequenceNum === 1 ? undefined : async () => {
-        if (nativeTranscriptAuthority && !recordEnvelope) {
-          const rows = await readRecentTurnHistory(session.id, userMessageRow.sequenceNum, { native: nativeTranscriptAuthority, addressedOnly: isGroupChat })
+        if (historyAuthority && !recordEnvelope) {
+          const rows = await readRecentTurnHistory(session.id, userMessageRow.sequenceNum, { native: historyAuthority, addressedOnly: isGroupChat })
           const visible = rows.filter(row => !isGroupChat || row.channelMessageId !== null)
           if (!speakerLabels) return visible
           const labels = await speakerLabels(visible.flatMap(row => row.role === 'user' && row.senderUserId ? [row.senderUserId] : []))

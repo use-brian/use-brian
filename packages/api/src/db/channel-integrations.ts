@@ -229,19 +229,12 @@ export type SeenChat = {
   lastSeenAt: string
 }
 
-/** Read-only metadata projected by the system query, never accepted from configuration. */
-export const recoveredTelegramInputAt = Symbol('recoveredTelegramInputAt')
-type GroupInputOrigin = { assistantId: string; channelIntegrationId?: string }
-
 /** Server-approved output audience for one exact provider conversation. */
 export type DeliveryAudienceBinding = {
   version: 1
   channelId: string
   audienceType: 'individual' | 'group'
   clearance: Sensitivity
-  [recoveredTelegramInputAt]?: number
-  /** Optional classification for newly received Telegram group text. */
-  inputClearance?: Sensitivity
   compartments: string[]
   projectIds: string[]
   /**
@@ -517,7 +510,7 @@ export type ChannelIntegrationStore = {
   ): Promise<ChannelIntegrationWithCredentials | null>
 
   /** Current approvals for one shared provider audience, across active bot installations. */
-  getGroupAudienceBindingsSystem?(workspaceId: string, channelType: string, channelId: string, origin?: GroupInputOrigin): Promise<DeliveryAudienceBinding[]>
+  getGroupAudienceBindingsSystem?(workspaceId: string, channelType: string, channelId: string): Promise<DeliveryAudienceBinding[]>
 
   /** List integrations for a workspace's channels, RLS-gated via `channels`. */
   listForWorkspace(
@@ -711,27 +704,10 @@ export function pinTrustedTelegramUsernameInConfig(
 
 /** No credentials are read: a provider group has one audience across its bots. */
 export async function getGroupAudienceBindingsSystem(
-  workspaceId: string, channelType: string, channelId: string, origin?: GroupInputOrigin,
+  workspaceId: string, channelType: string, channelId: string,
   execute: typeof query = query,
 ): Promise<DeliveryAudienceBinding[]> {
   const parent = parseTopicChannelId(providerChannelIdFromSession(channelType,channelId)).chatId
-  if (channelType === 'telegram' && origin?.channelIntegrationId) {
-    const result = await execute<{ binding: DeliveryAudienceBinding; activatedAt: Date | null }>(
-      `WITH audience AS MATERIALIZED (SELECT public.telegram_group_input_approval_set($1,$2,$3) AS approvals)
-       SELECT item->3 AS binding, recovered.activated_at AS "activatedAt" FROM audience
-       CROSS JOIN LATERAL jsonb_array_elements(audience.approvals) item
-       LEFT JOIN public.telegram_group_input_continuity recovered ON recovered.workspace_id=$1
-         AND recovered.conversation_id=$2 AND recovered.assistant_id=$4 AND recovered.integration_id=$5
-         AND recovered.approvals=audience.approvals AND recovered.route_id=(
-           SELECT ca.id FROM channel_assistants ca JOIN channel_integrations ci ON ci.channel_id=ca.channel_id
-           JOIN channels c ON c.id=ca.channel_id AND c.channel_type='telegram' AND c.status='active' AND 'chat'=ANY(c.enabled_capabilities)
-           WHERE ci.id=recovered.integration_id AND (ca.external_surface_id IN ($2,$3) OR ca.external_surface_id IS NULL)
-           ORDER BY CASE WHEN ca.external_surface_id=$2 THEN 1 WHEN ca.external_surface_id=$3 THEN 2 ELSE 3 END LIMIT 1)
-         AND EXISTS(SELECT 1 FROM channel_assistants ca WHERE ca.id=recovered.route_id AND ca.assistant_id=$4)`,
-      [workspaceId, channelId, parent, origin.assistantId, origin.channelIntegrationId])
-    return result.rows.map(({ binding, activatedAt }) => activatedAt
-      ? { ...binding, [recoveredTelegramInputAt]: activatedAt.getTime() } : binding)
-  }
   const result = await execute<{ binding: DeliveryAudienceBinding }>(
     `SELECT b AS binding FROM channel_integrations ci JOIN channels c ON c.id=ci.channel_id
        CROSS JOIN LATERAL jsonb_array_elements(COALESCE(ci.config->'deliveryAudienceBindings','[]'::jsonb)) b

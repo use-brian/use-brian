@@ -724,7 +724,7 @@ export function slackRoutes(options: SlackRouteOptions): Router {
         const sender = await resolveSender()
         if (!sender) return
         await postPassiveChannelMessage({
-          assistant: { id: assistant.id, name: assistant.name, workspaceId: assistant.workspaceId },
+          assistant,
           channelType: 'slack',
           channelIntegrationId: integration.id,
           isGroupChat: true,
@@ -1758,6 +1758,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
   const extraTools = new Map(params.tools)
   let providerVisibleContext: string | null = null
   let readProviderHistory: (() => Promise<string | null>) | undefined
+  let providerHistoryTool: Tool | undefined
   if (params.room && !threadTs) {
     // A channel-level room hydrates once from the channel's recent history
     // (D16). Slack returns newest first.
@@ -1794,10 +1795,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
       return limitSlackThreadRead(await cachedThreadRead, limit)
     }
 
-    extraTools.set(
-      'readCurrentSlackThread',
-      createSlackReadCurrentThreadTool({ readThread }),
-    )
+    providerHistoryTool = createSlackReadCurrentThreadTool({ readThread })
 
     // A room hydrates once from the same thread read (D16), whatever its
     // transcript holds; the pipeline claims it.
@@ -1910,6 +1908,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     userContentBlocks,
     providerVisibleContext,
     readProviderHistory,
+    providerHistoryTool,
     // Raw paste for the large-paste intercept (Slack has no prefix wrapper).
     rawUserText: incoming.text ?? '',
     replyToMessageId: incoming.replyToMessageId ?? null,

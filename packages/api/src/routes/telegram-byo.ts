@@ -1,11 +1,11 @@
 import { findTelegramConversationContext, assertTelegramConversationCurrent } from '../telegram-conversation-context.js'
-import { admitRoomInputScope, postToChannelRoom, roomInputScope } from '../channel-room/room.js'
+import { postToChannelRoom } from '../channel-room/room.js'
 import { telegramRecordingEnabled, admitTelegramRecording } from '../channel-recording.js'
 import { hasTelegramWorkspaceConversationBinding, telegramConfiguredConversation } from '../telegram-conversation-admission.js'
 import { runChannelMediaReceipt, type ChannelMediaReceiptStore } from '../ingest/channel-media-receipt.js'
 import { createDeliveryAudienceEnvelopeResolver } from '../context-scope/delivery-authority.js'
 import { resolveLiveAccessCeilingSystem } from '../context-scope/resolve-turn-scope.js'
-import { mayReadGroupContext, telegramInputClassificationCurrent, telegramRoomInput } from '../channel-room/turn.js'
+import { groupInputCeiling, mayReadGroupContext } from '../channel-room/turn.js'
 import type { ChannelMediaScope } from '../ingest/channel-media-intake.js'
 import { dispatchIncomingMessageEvent } from '../message-events.js'
 import { channelConfirmations, confirmationMessage, roomInteractionScope, type ChannelInteractionScope } from './channel-interactions.js'
@@ -1782,18 +1782,16 @@ async function replyWithoutRecording(params: ProcessMessageParams): Promise<void
   if (!assistant.workspaceId) return
   const workspaceId = assistant.workspaceId
   const audience = await resolveTelegramGroupAudience(params, workspaceId)
-  const authoredInput = params.conversationalAnswer || params.workflowCallback ? undefined : incoming
-  const input = audience.allowed ? telegramRoomInput(audience, authoredInput) : null
+  const input = audience.allowed ? groupInputCeiling(audience.ceiling, assistant.clearance) : null
   const readable = async (current: typeof audience) => {
     if (!audience.allowed || !current.allowed || !input || current.source !== audience.source) return false
-    if (input.classification && (!params.providerIdentity || !telegramInputClassificationCurrent(input.classification, current))) return false
+    if (current.bindingRevision !== audience.bindingRevision) return false
     if (current.source === 'public') return true
     const live = await findAssistantById(assistant.id)
     if (!live || live.workspaceId !== assistant.workspaceId) return false
     const access = await resolveLiveAccessCeilingSystem({ userId: params.channelUserId, assistant: live,
       workspaceId: live.workspaceId, memberMode: 'assistant', ignoreSessionBinding: true })
-    return await mayReadGroupContext(access, telegramRoomInput(current, authoredInput).ceiling)
-      && await mayReadGroupContext(access, input.ceiling) && await mayReadGroupContext(current.ceiling, input.ceiling)
+    return await mayReadGroupContext(access, input) && await mayReadGroupContext(current.ceiling, input)
   }
   if (!await readable(audience)) {
     await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
@@ -1816,7 +1814,7 @@ async function replyWithoutRecording(params: ProcessMessageParams): Promise<void
   let reply = '', toolUse = false
   let usage: TokenUsage | undefined
   const checkRetainedInput = async () => {
-    if (input?.classification && !await readable(await resolveTelegramGroupAudience(params, workspaceId))) {
+    if (!await readable(await resolveTelegramGroupAudience(params, workspaceId))) {
       throw new AuthorityChangedError()
     }
   }
@@ -1880,23 +1878,13 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
   const groupAudience = (params.groupRoom || conversationContext || recording) && incoming.isGroupChat && assistant.workspaceId
     ? await resolveTelegramGroupAudience(params, assistant.workspaceId) : null
   if (groupAudience && !groupAudience.allowed) throw new Error('context_not_available')
-  const groupInput = groupAudience?.allowed
-    ? telegramRoomInput(groupAudience, (conversationContext || recording?.policy.destination === 'personal')
-      && !params.workflowCallback && !params.conversationalAnswer ? incoming : undefined)
-    : undefined
-  if (groupInput && groupAudience?.allowed && !await mayReadGroupContext(groupAudience.ceiling, groupInput.ceiling)) {
-    if (!incoming.captureOnly) await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
-    return
-  }
-  if (conversationContext && incoming.captureOnly) {
+  const groupInput = groupAudience?.allowed ? groupInputCeiling(groupAudience.ceiling, assistant.clearance) : undefined
+  if (conversationContext && incoming.captureOnly && groupAudience?.allowed) {
     await assertTelegramConversationCurrent(conversationContext)
-    if (groupInput?.classification && groupAudience?.allowed) {
-      await admitRoomInputScope(conversationContext, roomInputScope(conversationContext, assistant.workspaceId!, groupAudience.ceiling))
-    }
     await postToChannelRoom({ room: conversationContext, workspaceId: assistant.workspaceId!, senderUserId: channelUserId,
       senderName: incoming.senderDisplay ?? null, text: incoming.text ?? (incoming.mediaType ? `[${incoming.mediaType}]` : ''),
-      channelMessageId: incoming.messageId ?? null, inputScope: roomInputScope(conversationContext,assistant.workspaceId!, groupInput?.ceiling),
-      inputClassification: groupInput?.classification })
+      channelMessageId: incoming.messageId ?? null, audience: groupAudience.ceiling,
+      assistantClearance: assistant.clearance, bindingRevision: groupAudience.bindingRevision })
     return
   }
   if (recording) {
@@ -1909,12 +1897,12 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
   if (groupInput && assistant.workspaceId) {
     const access = await resolveLiveAccessCeilingSystem({ userId: channelUserId, assistant: { ...assistant, compartments: assistant.compartments ?? null },
       workspaceId: assistant.workspaceId, memberMode: 'assistant', ignoreSessionBinding: true })
-    if (!(await mayReadGroupContext(access, groupInput.ceiling))) {
+    if (!(await mayReadGroupContext(access, groupInput))) {
       if (!incoming.captureOnly) await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
       return
     }
-    groupScope = { sensitivity: groupInput.ceiling.clearance,
-      compartments: groupInput.ceiling.compartments ?? [], projectIds: groupInput.ceiling.projectIds ?? [] }
+    groupScope = { sensitivity: groupInput.clearance,
+      compartments: groupInput.compartments ?? [], projectIds: groupInput.projectIds ?? [] }
   }
 
   // Admission must precede brain-intake media side effects, including the hosted audio
@@ -2131,7 +2119,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     // D4: in a converged room an un-addressed message is a room post.
     if (incoming.isGroupChat && incoming.text) {
       await postPassiveChannelMessage({
-        assistant: { id: assistant.id, name: assistant.name, workspaceId: assistant.workspaceId },
+        assistant,
         channelType: 'telegram',
         channelIntegrationId: params.integrationId,
         isGroupChat: true,
@@ -2485,14 +2473,14 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     ...address,
     channelIntegrationStore: params.integrationStore,
     telegramProviderIdentity: params.providerIdentity,
-    credentialCurrent: !conversationContext && recording?.policy.destination === 'personal' && groupInput?.classification
+    credentialCurrent: !conversationContext && recording?.policy.destination === 'personal' && groupInput
       ? async () => {
         if (!params.providerIdentity || !await telegramInputRouteCurrent(params)) return false
         const live = await findAssistantById(assistant.id)
         if (!live || live.workspaceId !== assistant.workspaceId) return false
         const access = await resolveLiveAccessCeilingSystem({ userId: channelUserId, assistant: live,
           workspaceId: live.workspaceId, memberMode: 'assistant', ignoreSessionBinding: true })
-        return mayReadGroupContext(access, groupInput.ceiling)
+        return mayReadGroupContext(access, groupInput)
       } : undefined,
     initialChatArchiveRecipientCurrent: directRecipientCurrent,
     telegramHistoryRecipientCurrent: directRecipientCurrent,

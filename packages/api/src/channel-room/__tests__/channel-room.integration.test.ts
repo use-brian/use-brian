@@ -57,6 +57,21 @@ describeIf('[COMP:api/channel-room] converged rooms (database)', () => {
   })
 
   for (const transport of ['slack', 'telegram', 'discord', 'feishu', 'msteams', 'whatsapp']) {
+    it(`${transport}: caps new posts at assistant clearance, preserving the audience and prior receipts`, async () => {
+      const channelId = `group-${randomUUID()}`
+      const integration = integrations.get(transport)!
+      const binding = { version: 1, channelId, audienceType: 'group', clearance: 'confidential', compartments: [],
+        projectIds: [], recipientUserId: null, expiresAt: null, approvedByUserId: OWNER, approvedAt: new Date().toISOString() }
+      await db.query('UPDATE channel_integrations SET config=$2 WHERE id=$1', [integration, JSON.stringify({ deliveryAudienceBindings: [binding] })])
+      const post = { channelType: transport, channelIntegrationId: integration, isGroupChat: true, sessionChannelId: channelId,
+        senderUserId: OWNER, senderName: 'Owner', text: 'Status?', assistant: { id: ASSISTANT, workspaceId: W, clearance: 'internal' as const } }
+      await room.postPassiveChannelMessage({ ...post, channelMessageId: 'first' })
+      await room.postPassiveChannelMessage({ ...post, channelMessageId: 'first', assistant: { ...post.assistant, clearance: 'public' } })
+      const rows = await db.query(`SELECT s.effective_clearance, m.sensitivity FROM sessions s JOIN session_messages m ON m.session_id=s.id
+        WHERE s.workspace_id=$1 AND s.channel_type=$2 AND s.channel_id=$3`, [W, transport, channelId])
+      expect(rows.rows).toEqual([{ effective_clearance: 'confidential', sensitivity: 'internal' }])
+    })
+
     it(`${transport}: two senders share one room; un-addressed posts persist; the legacy row is archived`, async () => {
       const groupId = `group-${randomUUID()}`
       // A per-user group session from before convergence.
@@ -71,7 +86,7 @@ describeIf('[COMP:api/channel-room] converged rooms (database)', () => {
       expect(binding).toEqual({ workspaceId: W, channelIntegrationId: integrations.get(transport) })
 
       const base = {
-        assistant: { id: ASSISTANT, name: 'Brian', workspaceId: W },
+        assistant: { id: ASSISTANT, clearance: 'internal' as const, workspaceId: W },
         channelType: transport, channelIntegrationId: integrations.get(transport),
         isGroupChat: true, sessionChannelId: groupId,
       }

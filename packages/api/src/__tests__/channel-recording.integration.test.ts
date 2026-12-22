@@ -22,6 +22,7 @@ describe('[COMP:api/channel-recording] native recording ownership and cutover', 
     await query("INSERT INTO channel_integrations(id,channel_id,channel_type,credentials,bot_user_id) VALUES($1,$2,'telegram','\\x00'::bytea,'987654321')",[integration,channel])
   })
   afterAll(async () => {
+    await query('DELETE FROM project_shared_scopes WHERE workspace_id=$1',[workspace])
     await query('DELETE FROM workspaces WHERE id=$1',[workspace])
     await query('DELETE FROM users WHERE id=ANY($1::uuid[])',[[owner,speaker]])
     await getPool().end(); await getAppPool().end()
@@ -31,6 +32,16 @@ describe('[COMP:api/channel-recording] native recording ownership and cutover', 
     await expect(confirmChannelRecordingOwner(integration,speaker)).rejects.toThrow()
     await confirmChannelRecordingOwner(integration,owner)
     expect(await telegramRecordingEnabled(integration,conversationId)).toBe(true)
+  })
+  it('classifies recorded user messages below the group ceiling without changing the recording destination', async () => {
+    const group = '-100884433'
+    const binding = { version: 1, channelId: group, audienceType: 'group', clearance: 'confidential', compartments: [],
+      projectIds: [], recipientUserId: null, expiresAt: null, approvedByUserId: owner, approvedAt: new Date().toISOString() }
+    await query('UPDATE channel_integrations SET config=$2 WHERE id=$1', [integration, JSON.stringify({ deliveryAudienceBindings: [binding] })])
+    const recorded = await admitTelegramRecording({ ...incoming('100'), conversationId: group })
+    expect(recorded?.session.effectiveClearance).toBe('confidential')
+    expect((await query('SELECT sensitivity FROM session_messages WHERE session_id=$1', [recorded!.session.id])).rows)
+      .toEqual([{ sensitivity: 'internal' }])
   })
   it('records every speaker privately for the connector owner, blocks system transcript leakage and replays',async()=>{
     const first=await admitTelegramRecording(incoming('1'))

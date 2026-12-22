@@ -12,6 +12,7 @@ import * as attendedAudience from '../../context-scope/attended-audience.js'
 import {applyRLSGucs,getAppPool,getPool,queryWithRLS} from '../../db/client.js'
 import {conversationAnchorWriteAdmissionActive,initializeConversationVisibility} from '../../db/conversation-visibility.js'
 import {findAssistantById} from '../../db/users.js'
+import {createDbChannelIntegrationStore,encryptCredentials} from '../../db/channel-integrations.js'
 import {createDbCapabilityStore} from '../../db/capability-store.js'
 import {createDbMemoryStore} from '../../db/memory-store.js'
 import {updateSelfEntityAttributes} from '../../db/entities-store.js'
@@ -177,6 +178,54 @@ describe.sequential('[COMP:api/application-persistence] actual attended channel 
   expect((await current.f.pool.query("SELECT sensitivity FROM session_messages WHERE session_id=$1 AND role='user'",[current.sessionRef.id])).rows)
    .toEqual([{sensitivity:'internal'}])
  })
+ it.each(['feishu','custom','slack'] as const)('answers a Confidential %s group as an Internal assistant without loading Confidential history',async channelType=>{
+  fixture=await persistentContextFixture()
+  const {pool,workspaceId,ownerId,assistantId}=fixture
+  const key=Buffer.alloc(32,9),channelId=channelType==='slack'?'C12345':'oc_group_fixture'
+  const binding={version:1,channelId,audienceType:'group',clearance:'confidential',compartments:[],projectIds:[],
+   recipientUserId:null,expiresAt:null,approvedByUserId:ownerId,approvedAt:new Date().toISOString()}
+  const channel=(await pool.query('INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,$2,$2) RETURNING id',[workspaceId,channelType])).rows[0].id
+  const credentials=encryptCredentials(channelType==='feishu'?{app_id:'fixture',app_secret:'fixture',brand:'feishu'}
+   :channelType==='slack'?{bot_token:'fixture',signing_secret:'fixture'}:{bridge_token_hash:'fixture'},key)
+  const integration=(await pool.query('INSERT INTO channel_integrations(channel_id,channel_type,credentials,config) VALUES($1,$2,$3,$4) RETURNING id',
+   [channel,channelType,credentials,JSON.stringify({deliveryAudienceBindings:[binding]})])).rows[0].id
+  await pool.query('INSERT INTO channel_assistants(channel_id,assistant_id) VALUES($1,$2)',[channel,assistantId])
+  await pool.query('UPDATE workspaces SET department_read_v2=true WHERE id=$1',[workspaceId])
+  const responses:string[]=[],errors:Error[]=[],seen:string[]=[],sessionRef:{id?:string}={}
+  const readHistory=vi.fn(async()=> 'Restricted provider history')
+  const historyTool=buildTool({name:'readCurrentSlackThread',description:'Read thread',inputSchema:z.object({}),isReadOnly:true,
+   execute:async()=>({data:await readHistory()})})
+  async function turn(id:string,text:string){
+   const assistant=(await findAssistantById(assistantId))!
+   async function* stream():AsyncGenerator<StreamChunk>{
+    yield{type:'message_start',model:'fixture'};yield{type:'text_delta',text:`Answer ${id}`}
+    yield{type:'message_end',stopReason:'end_turn',usage:{inputTokens:3,outputTokens:2}}
+   }
+   await processChannelMessage({userId:ownerId,ownerId,assistant,isIdentified:true,channelType,channelId,isGroupChat:true,
+    channelIntegrationId:integration,channelIntegrationStore:createDbChannelIntegrationStore(key),actorChannelId:'sender',
+    incomingChannelMessageId:id,messageText:text,userContentBlocks:[{type:'text',text}],abortController:new AbortController(),
+    ...(id==='second'?{readProviderHistory:readHistory,readProviderReplyContext:readHistory,providerHistoryTool:historyTool}:{}),
+    provider:{name:'fixture',models:['fixture'],stream,createSession(options){
+     seen.push(JSON.stringify(options.tools))
+     return {send(messages){seen.push(JSON.stringify(messages));return stream()}}
+    }},
+    systemPrompt:'Fictional group',tools:new Map(),memoryStore:createDbMemoryStore(),capabilityStore:createDbCapabilityStore(),sessionRef,modelAlias:undefined,
+    hooks:{async onConfirmationRequired(){throw new Error('Unexpected confirmation')},async sendError(error){errors.push(error)},
+     async sendResponse(answer){responses.push(answer);return{channelMessageId:`reply_${id}`}}}})
+  }
+  await turn('first','Restricted earlier budget discussion')
+  expect(errors).toEqual([])
+  await pool.query("UPDATE assistants SET clearance='internal' WHERE id=$1",[assistantId])
+  seen.length=0
+  await turn('second','New message')
+  expect(errors).toEqual([])
+  expect(responses).toEqual(['Answer first','Answer second'])
+  expect(readHistory).not.toHaveBeenCalled()
+  expect(seen.join(' ')).not.toContain('readCurrentSlackThread')
+  expect(seen.join(' ')).not.toContain('Restricted earlier budget discussion')
+  expect((await pool.query("SELECT sensitivity FROM session_messages WHERE session_id=$1 AND role='user' ORDER BY sequence_num",[sessionRef.id])).rows)
+   .toEqual([{sensitivity:'confidential'},{sensitivity:'internal'}])
+ },60_000)
  async function linkFeishuMember(f: Awaited<ReturnType<typeof persistentContextFixture>>, actor: string) {
   const {pool,workspaceId,assistantId}=f
   const channel=(await pool.query("INSERT INTO channels(workspace_id,channel_type,display_name) VALUES($1,'feishu','Fixture bot') RETURNING id",[workspaceId])).rows[0].id

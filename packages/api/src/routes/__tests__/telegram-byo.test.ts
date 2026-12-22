@@ -4011,7 +4011,7 @@ describe('[COMP:api/telegram-byo-route] original media archive', () => {
 })
 
 describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
-  it.each(['shared', 'paused', 'personal'])('admits approved new text and refuses forwarded text before inference (%s)', async mode => {
+  it.each(['shared', 'paused', 'personal'])('uses the same automatic group tier for plain and forwarded input and rechecks approval (%s)', async mode => {
     const { findAssistantById } = await import('../../db/users.js')
     const previous = await findAssistantById('assistant_1')
     vi.mocked(findAssistantById).mockResolvedValue({ ...previous, workspaceId: 'ws_1', clearance: 'internal' } as never)
@@ -4022,7 +4022,7 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
     let approvalActive = true
     vi.mocked(createDeliveryAudienceEnvelopeResolver).mockReturnValue(async () => ({
       allowed: true, source: 'binding', ceiling: { ...inputCeiling, clearance: 'confidential' },
-      ...(approvalActive ? { inputCeiling, inputApprovedAt: 1000 } : {}),
+      bindingRevision: approvalActive ? 'approved' : 'changed',
     }))
     vi.mocked(resolveLiveAccessCeilingSystem).mockResolvedValue({ ...inputCeiling, userId: 'owner_1' })
     let revokeDuringInference = false
@@ -4046,15 +4046,14 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
         expect(pipelineCalls[0]?.conversationContext).toBeUndefined()
       }
       await postUpdate(instance, { message: message({ date: 3, message_id: 6601, text: 'Forwarded contents', forward_date: 1 }) })
-      await vi.waitFor(() => expect(adapterSendCalls.some(c => c.text === 'This assistant cannot read this group context.')).toBe(true))
-      expect(mode === 'paused' ? stream.mock.calls : pipelineCalls).toHaveLength(1)
+      await vi.waitFor(() => expect(mode === 'paused' ? stream.mock.calls : pipelineCalls).toHaveLength(2))
       expect(mediaDownloadCalls).toHaveLength(0)
       if (mode === 'paused') {
         revokeDuringInference = true
         const before = adapterSendCalls.length
         await postUpdate(instance, { message: message({ date: 4, message_id: 6602, text: 'Check again' }) })
         await vi.waitFor(() => expect(adapterSendCalls.length).toBeGreaterThan(before))
-        expect(stream).toHaveBeenCalledTimes(2)
+        expect(stream).toHaveBeenCalledTimes(3)
         expect(adapterSendCalls.some(c => c.text === 'Withheld after revocation')).toBe(false)
         approvalActive = true
         revokeDuringInference = false
@@ -4062,7 +4061,7 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
         const previousWrites = adapterSendCalls.length
         await postUpdate(instance, { message: message({ date: 5, message_id: 6603, text: 'Check new classification' }) })
         await vi.waitFor(() => expect(adapterSendCalls.length).toBeGreaterThan(previousWrites))
-        expect(stream).toHaveBeenCalledTimes(2)
+        expect(stream).toHaveBeenCalledTimes(3)
       }
     } finally {
       vi.mocked(findAssistantById).mockResolvedValue(previous)

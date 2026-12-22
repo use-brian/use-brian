@@ -917,7 +917,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       const passive = resolveFeishuThreadScope(eventMessage, false)
       if (passive.threadRoot || !replyInThread) {
         await postPassiveChannelMessage({
-          assistant: { id: assistant.id, name: assistant.name, workspaceId: assistant.workspaceId },
+          assistant,
           channelType: 'feishu',
           channelIntegrationId: integration.id,
           isGroupChat: true,

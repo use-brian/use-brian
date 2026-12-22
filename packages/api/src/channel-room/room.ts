@@ -28,7 +28,7 @@ import { admitChannelRoom } from '../workspace-access/session-create-admission.j
 import { getWorkspaceRoleSystem } from '../db/workspace-store.js'
 import { noopPublishSessionEvent, type PublishSessionEvent } from '../session-event-port.js'
 import { appendChannelRoomMessage, assertChannelConversationCurrent } from './messages.js'
-import type { TelegramInputClassification } from './turn.js'
+import { groupInputCeiling } from './turn.js'
 
 /** The workspace that owns a group's room, through its channel integration (D15). */
 export type ChannelRoomBinding = {
@@ -241,8 +241,9 @@ export async function admitRoomInputScope(room: Session, scope: ResourceScope): 
  */
 export async function postToChannelRoom(params: {
   room: Session
-  inputScope?: ResourceScope
-  inputClassification?: TelegramInputClassification
+  audience?: AccessCeiling
+  assistantClearance?: AccessCeiling['clearance']
+  bindingRevision?: string
   workspaceId: string
   senderUserId: string
   senderName: string | null
@@ -250,7 +251,10 @@ export async function postToChannelRoom(params: {
   channelMessageId?: string | null
   replyToText?: string | null
 }): Promise<SessionMessage | null> {
-  if (params.inputScope) await admitRoomInputScope(params.room, params.inputScope)
+  const { room, workspaceId, audience, assistantClearance } = params
+  if (audience) await admitRoomInputScope(room, roomInputScope(room, workspaceId, audience))
+  const inputScope = roomInputScope(room, workspaceId,
+    audience && assistantClearance ? groupInputCeiling(audience, assistantClearance) : audience)
   const text = params.text.trim()
   if (!text) return null
   const result = await appendChannelRoomMessage({
@@ -260,8 +264,8 @@ export async function postToChannelRoom(params: {
     replyToText: params.replyToText ?? null,
     channelMessageId: params.channelMessageId ?? null,
     senderUserId: params.senderUserId,
-    scope: params.inputScope ?? roomInputScope(params.room, params.workspaceId),
-    inputClassification: params.inputClassification,
+    scope: inputScope,
+    bindingRevision: params.bindingRevision,
     ...(params.room.providerContextIdentity && params.room.providerContextGeneration != null
       ? { providerContext: { identity: params.room.providerContextIdentity, generation: params.room.providerContextGeneration } } : {}),
   })
@@ -277,7 +281,7 @@ export async function postToChannelRoom(params: {
       content: stored.content,
     },
   })
-  await captureChannelRoomInput(params)
+  await captureChannelRoomInput({ ...params, inputScope })
   return stored
 }
 
@@ -358,7 +362,7 @@ export function roomSpeakerLabel(name: string | null | undefined, handle: string
  * false and the route drops the message as before. Never runs a turn.
  */
 export async function postPassiveChannelMessage(params: {
-  assistant: { id: string; name: string; workspaceId?: string | null }
+  assistant: { id: string; clearance: AccessCeiling['clearance']; workspaceId?: string | null }
   channelType: string
   channelIntegrationId?: string | null
   isGroupChat: boolean
@@ -390,7 +394,8 @@ export async function postPassiveChannelMessage(params: {
   if (!audience.allowed) throw new DeliveryAudienceUnverifiedError(audience.detail, audience.diagnostic)
   await postToChannelRoom({
     room,
-    inputScope: roomInputScope(room, binding.workspaceId, audience.ceiling),
+    audience: audience.ceiling,
+    assistantClearance: params.assistant.clearance,
     workspaceId: binding.workspaceId,
     senderUserId: params.senderUserId,
     senderName: params.senderName,

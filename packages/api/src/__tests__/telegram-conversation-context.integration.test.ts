@@ -49,10 +49,7 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     return {f,channelId,integrationId,botId,conversationId,key,binding,input}
   }
 
-  async function enableInternalText(s: Awaited<ReturnType<typeof setup>>) {
-    const binding = {...s.binding,inputClearance:'internal',approvedAt:new Date(Date.now()-60_000).toISOString()}
-    await s.f.pool.query("UPDATE channel_integrations SET config=jsonb_set(config,'{deliveryAudienceBindings}',$2::jsonb) WHERE id=$1",
-      [s.integrationId,JSON.stringify([binding])])
+  async function useInternalAssistant(s: Awaited<ReturnType<typeof setup>>) {
     await s.f.pool.query("UPDATE assistants SET clearance='internal' WHERE id=$1",[s.f.assistantId])
   }
 
@@ -177,7 +174,7 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     await expect(readVerifiedChannelRecordIds(address, version, [])).resolves.toBeNull()
   })
 
-  it.each(['legacy', 'split', 'recovered'] as const)('sends only readable topic messages to the provider and delivers the reply after reconstruction (%s)',async(policy)=>{
+  it.each(['legacy', 'internal', 'recovered'] as const)('sends only readable topic messages to the provider and delivers the reply after reconstruction (%s)',async(policy)=>{
     const s=await setup(), room=await findTelegramConversationContext(s.input)
     expect(room).not.toBeNull()
     if (policy !== 'legacy') {
@@ -187,7 +184,7 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
         providerContext:{identity:room!.providerContextIdentity!,generation:room!.providerContextGeneration!},
       })
       if (policy === 'recovered') await recoverLegacyTopic(s)
-      else await enableInternalText(s)
+      else await useInternalAssistant(s)
     }
     const sibling=(await findTelegramConversationContext({...s.input,conversationId:'-1000000019:topic:8'}))!
     const siblingRow=await appendChannelRoomMessage({
@@ -280,11 +277,11 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     expect(restored).toEqual({id:room!.id,roles:policy !== 'legacy' ? ['user','user','assistant'] : ['user','assistant']})
     if (policy !== 'recovered') await s.f.pool.query('UPDATE channel_integrations SET identity_generation=identity_generation+1 WHERE id=$1',[s.integrationId])
     reply='Yes, that schedule makes sense.'
-    await turn('Does this make sense?',s.f.secondId,policy === 'legacy')
+    await turn('Does this make sense?',s.f.secondId,true)
     expect(errors).toEqual([])
     expect(requests).toHaveLength(2)
     expect(requests[1]).toContain('Does this make sense?')
-    if (policy === 'legacy') expect(requests[1]).toContain('RklDVElPTkFMX0lNQUdF')
+    expect(requests[1]).toContain('RklDVElPTkFMX0lNQUdF')
     expect(requests.join(' ')).not.toContain('Restricted earlier budget discussion')
     expect(requests.join(' ')).not.toContain('Earlier held')
     expect(requests[1]).toContain('I run four times a week')
@@ -305,38 +302,7 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
       const rows = await s.f.pool.query("SELECT sensitivity FROM session_messages WHERE session_id=$1 AND role='user' ORDER BY sequence_num",[room!.id])
       expect(rows.rows.map(row=>row.sensitivity)).toEqual(['confidential','internal','internal'])
     }
-    if (policy === 'recovered') {
-      const integrationStore = createDbChannelIntegrationStore(s.key)
-      const { createDeliveryAudienceEnvelopeResolver } = await import('../context-scope/delivery-authority.js')
-      const resolve = createDeliveryAudienceEnvelopeResolver({integrationStore})
-      const input = {workspaceId:s.f.workspaceId,assistantId:s.f.assistantId,userId:s.f.ownerId,channelType:'telegram',
-        channelId:s.conversationId,channelIntegrationId:s.integrationId,recipientType:'group' as const}
-      expect(await resolve({...input,channelId:sibling.channelId})).not.toHaveProperty('inputCeiling')
-      expect(await resolve({...input,channelId:'-1000000019'})).not.toHaveProperty('inputCeiling')
-      const recovered = await resolve(input)
-      expect(recovered).toMatchObject({inputCeiling:{clearance:'internal'}})
-      if (!recovered.allowed || !recovered.inputApprovedAt) throw new Error('Expected the recovered approval time')
-      const adapter = createTelegramAdapter({token:s.botId+':fictional',botUsername:'fictional_bot',config:{requireMention:false}})
-      const update = {message_id:300,date:Math.floor(recovered.inputApprovedAt/1000)-1,chat:{id:-1000000019,type:'supergroup'},
-        from:{id:91000082731,is_bot:false},message_thread_id:7,is_topic_message:true,text:'Delayed'}
-      const { telegramRoomInput } = await import('../channel-room/turn.js')
-      for (const message of [update,{...update,date:Math.ceil(Date.now()/1000),forward_date:update.date}]) {
-        const incoming = adapter.parseIncoming({update_id:300,message})!
-        expect(telegramRoomInput(recovered,incoming)).toMatchObject({ceiling:{clearance:'confidential'}})
-      }
-      await s.f.pool.query("UPDATE channels SET enabled_capabilities='{}' WHERE id=$1",[s.channelId])
-      expect(await resolve(input)).not.toHaveProperty('inputCeiling')
-      await s.f.pool.query("UPDATE channels SET enabled_capabilities=ARRAY['chat'] WHERE id=$1",[s.channelId])
-      await s.f.pool.query('INSERT INTO channel_assistants(channel_id,assistant_id,external_surface_id) VALUES ($1,$2,$3)',[s.channelId,s.f.assistantId,s.conversationId])
-      expect(await resolve(input)).not.toHaveProperty('inputCeiling')
-      await s.f.pool.query('DELETE FROM channel_assistants WHERE channel_id=$1 AND external_surface_id=$2',[s.channelId,s.conversationId])
-      expect(await resolve(input)).toMatchObject({inputCeiling:{clearance:'internal'}})
-      const original = (await s.f.pool.query('SELECT config FROM channel_integrations WHERE id=$1',[s.integrationId])).rows[0].config
-      await s.f.pool.query("UPDATE channel_integrations SET config=jsonb_set(config,'{deliveryAudienceBindings,0,approvedAt}',to_jsonb(now())) WHERE id=$1",[s.integrationId])
-      expect(await resolve(input)).not.toHaveProperty('inputCeiling')
-      await s.f.pool.query('UPDATE channel_integrations SET config=$2,identity_generation=identity_generation+1 WHERE id=$1',[s.integrationId,original])
-      expect(await resolve(input)).not.toHaveProperty('inputCeiling')
-    }
+    expect((await findTelegramConversationContext(s.input))?.effectiveClearance).toBe('confidential')
     expect((await s.f.pool.query("SELECT 1 FROM memories WHERE workspace_id=$1 AND summary<>'Private fixture fact must never reach the group'",[s.f.workspaceId])).rows).toHaveLength(0)
   },90_000)
 
@@ -355,7 +321,7 @@ run('[COMP:api/telegram-conversation-context] normal topic continuity', () => {
     if (change !== 'stop recording') {
       await appendChannelRoomMessage({ sessionId:room.id,role:'user',content:[{type:'text',text:'Restricted instrument calibration notes'}],
         channelMessageId:'719529',senderUserId:s.f.ownerId,scope:roomScope,providerContext })
-      await enableInternalText(s)
+      await useInternalAssistant(s)
     }
     const {message: prior} = await appendChannelRoomMessage({
       sessionId: room.id, role: 'user', content: [{type:'text', text:change === 'stop recording' ? retainedText

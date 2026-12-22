@@ -438,7 +438,7 @@ export function discordRoutes(options: DiscordRouteOptions): Router {
       if (unaddressed) {
         const author = (incoming.raw as { author?: { username?: string; global_name?: string | null } })?.author
         await postPassiveChannelMessage({
-          assistant: { id: assistant.id, name: assistant.name, workspaceId: assistant.workspaceId },
+          assistant,
           channelType: 'discord',
           channelIntegrationId: integration.id,
           isGroupChat: true,
