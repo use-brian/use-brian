@@ -19,11 +19,12 @@ suite('[COMP:api/channel-room] atomic provider message intake (PostgreSQL)', () 
     await admin.query(`CREATE SCHEMA ${schema}`)
     await admin.end()
     pool = new pg.Pool({ connectionString: url, options: `-c search_path=${schema},public` })
-    await pool.query(`CREATE TABLE sessions(id uuid PRIMARY KEY,room_capture boolean DEFAULT true);
+    await pool.query(`CREATE TABLE sessions(id uuid PRIMARY KEY,room_capture boolean DEFAULT true,
+        workspace_id uuid,recording_revision bigint,provider_conversation_context boolean DEFAULT false);
       CREATE TABLE assistants(id uuid PRIMARY KEY);
       CREATE TABLE session_messages(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),session_id uuid REFERENCES sessions,
         role text,content jsonb,sequence_num integer,created_at timestamptz DEFAULT now(),reply_to_text text,
-        topic_label text,topic_confidence real,channel_message_id text,sender_user_id uuid,sender_assistant_id uuid,
+        topic_label text,topic_confidence real,channel_message_id text,sender_user_id uuid,sender_assistant_id uuid,published_sender_name text,
         attachments jsonb,workspace_id uuid,user_id uuid,assistant_id uuid,sensitivity text,compartments text[],
         project_ids uuid[],scope_version bigint,scope_held boolean);
       INSERT INTO sessions VALUES('${roomId}'); INSERT INTO assistants VALUES('${botA}'),('${botB}');`)
@@ -90,9 +91,13 @@ suite('[COMP:api/channel-room] atomic provider message intake (PostgreSQL)', () 
     const capture = vi.fn()
     const publish = vi.fn()
     configureChannelRooms({ capturePost: capture, publishSessionEvent: publish })
-    const post = { room: { id: roomId, assistantId: botA, effectiveClearance: 'internal', contextCompartments: [], contextProjectId: null } as never,
-      workspaceId: randomUUID(), senderUserId: randomUUID(), senderName: 'Fish', text: 'Remember these courses', channelMessageId: '3606' }
+    const workspaceId = randomUUID()
+    const post = { room: { id: roomId, assistantId: botA, effectiveClearance: 'confidential', clearanceSource: 'anchor', contextCompartments: [], contextProjectId: null } as never,
+      audience: { workspaceId, userId: '', clearance: 'confidential' as const, compartments: [], mutationCompartments: [], projectIds: [], visibilityAssistantIds: null },
+      assistantClearance: 'internal' as const, workspaceId, senderUserId: randomUUID(), senderName: 'Fish', text: 'Remember these courses', channelMessageId: '3606' }
     expect(await postToChannelRoom(post)).not.toBeNull()
+    expect((await pool.query('SELECT sensitivity FROM session_messages WHERE session_id=$1', [roomId])).rows)
+      .toEqual([{ sensitivity: 'internal' }])
     expect(await postToChannelRoom(post)).toBeNull()
     expect((await intake.appendChannelRoomMessage(input())).created).toBe(false)
     expect(capture).toHaveBeenCalledTimes(1)

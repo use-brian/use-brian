@@ -3,7 +3,7 @@ import type { AccessCeiling } from '@use-brian/agent-runtime/security/access-cei
 import { ContextScopeAccumulator, createdRowEvidence, scopeEvidenceFromRows, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { ScopeSource } from '@use-brian/agent-runtime/security/derived-scope.js'
 import { bindScopeSource } from '@use-brian/agent-runtime/security/source-evidence.js'
-import { recoveredTelegramInputAt, type ChannelIntegrationStore, type DeliveryAudienceBinding } from '../../db/channel-integrations.js'
+import type { ChannelIntegrationStore, DeliveryAudienceBinding } from '../../db/channel-integrations.js'
 import type { Session } from '../../db/sessions.js'
 import {
   admitCurrentDeliveryEvidence,
@@ -628,8 +628,9 @@ describe('[COMP:api/delivery-authority] a linked member speaking in an approved 
     await expect(createDeliveryAudienceEnvelopeResolver(deps)(speakerInput)).resolves.toMatchObject({
       allowed: true,
       source: 'binding',
-      // Capped by both the binding (confidential) and live access (internal).
+      // Speaker access restricts delivery, not the original input classification.
       ceiling: { userId: USER, clearance: 'internal' },
+      groupCeiling: { userId: '', clearance: 'confidential' },
     })
     // Current source-backed delivery is enforced in attended-audience.integration.test.ts.
   })
@@ -934,53 +935,17 @@ describe('[COMP:api/delivery-authority] one audience across group bots', () => {
       channelId: topic.channelId, channelIntegrationId: 'installation', recipientType: 'group' })
   }
 
-  it('classifies incoming text independently from the maximum permitted reply', async () => {
-    const result = await resolveGroup([{ ...parent, inputClearance: 'internal' }])
-    expect(result).toMatchObject({
-      allowed: true, ceiling: { clearance: 'confidential' },
-      inputCeiling: { clearance: 'internal', userId: '', compartments: ['finance'], projectIds: [PROJECT] },
-      inputApprovedAt: Date.parse(parent.approvedAt),
-    })
-    expect(await resolveGroup([parent, topic])).not.toHaveProperty('inputCeiling')
-    expect(await resolveGroup([])).toMatchObject({ allowed: true, source: 'public', ceiling: { clearance: 'public' } })
-  })
-
-  it('restores only the input of an attested legacy conversation and keeps its audience grants', async () => {
-    const activated = Date.parse('2026-12-01T00:00:00Z')
-    const restored = { ...parent, [recoveredTelegramInputAt]: activated }
-    expect(await resolveGroup([restored])).toMatchObject({
-      allowed: true, ceiling: { clearance: 'confidential' },
-      inputCeiling: { clearance: 'internal', userId: '', compartments: ['finance'], projectIds: [PROJECT] },
-      inputApprovedAt: activated,
-    })
-    expect(await resolveGroup([parent])).not.toHaveProperty('inputCeiling')
-    expect(await resolveGroup([restored, { ...parent, channelId: topic.channelId }])).not.toHaveProperty('inputCeiling')
-    expect(await resolveGroup([{ ...restored, inputClearance: 'confidential' }])).toMatchObject({
-      inputCeiling: { clearance: 'confidential' }, inputApprovedAt: Date.parse(parent.approvedAt),
-    })
-  })
-
-  it('requires every active approval to permit a lower classification, irrespective of order', async () => {
-    const lowerTopic = { ...topic, inputClearance: 'public' as const, approvedAt: '2026-10-18T00:00:00Z' }
-    for (const bindings of [[parent, lowerTopic], [lowerTopic, parent]]) {
-      expect(await resolveGroup(bindings)).toMatchObject({
-        allowed: true, ceiling: { clearance: 'internal', compartments: [] },
-        inputCeiling: { clearance: 'confidential', compartments: [] },
-        inputApprovedAt: Date.parse(lowerTopic.approvedAt),
-      })
+  it('ignores obsolete Telegram input tiers while intersecting all audience approvals', async () => {
+    const legacy = { ...parent, inputClearance: 'public' }
+    expect(await resolveGroup([legacy])).toEqual(await resolveGroup([parent]))
+    expect(await resolveGroup([legacy])).toMatchObject({ allowed: true, ceiling: { clearance: 'confidential' } })
+    for (const bindings of [[legacy, topic], [topic, legacy]]) {
+      expect(await resolveGroup(bindings)).toMatchObject({ allowed: true, ceiling: { clearance: 'internal', compartments: [] } })
     }
-  })
-
-  it('refuses expired, demoted or invalid approval of lower-tier text', async () => {
-    const approved = { ...parent, inputClearance: 'internal' as const }
-    expect(await resolveGroup([{ ...approved, expiresAt: '2000-01-01T00:00:00Z' }]))
+    expect(await resolveGroup([])).toMatchObject({ allowed: true, source: 'public', ceiling: { clearance: 'public' } })
+    expect(await resolveGroup([{ ...parent, expiresAt: '2000-01-01T00:00:00Z' }]))
       .toMatchObject({ allowed: false, diagnostic: 'binding_expired' })
-    expect(await resolveGroup([approved], 'member'))
-      .toMatchObject({ allowed: false, diagnostic: 'binding_approver_not_admin' })
-    expect(await resolveGroup([{ ...topic, inputClearance: 'confidential' }]))
-      .toMatchObject({ allowed: false, diagnostic: 'binding_audience_mismatch' })
-    expect(await resolveGroup([{ ...approved, approvedAt: 'invalid' }]))
-      .toMatchObject({ allowed: false, diagnostic: 'binding_audience_mismatch' })
+    expect(await resolveGroup([parent], 'member')).toMatchObject({ allowed: false, diagnostic: 'binding_approver_not_admin' })
   })
 
   it('uses the same restrictive group approval whichever installed bot receives it', async () => {

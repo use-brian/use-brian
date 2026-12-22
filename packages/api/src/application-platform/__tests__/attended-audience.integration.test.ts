@@ -30,19 +30,19 @@ describe.sequential('[COMP:api/application-persistence] [COMP:api/delivery-autho
   const target = { actingUserId: fixture.ownerId, id: installation.id }
   const previous = await integrations.updateConfig({ ...target, replaceDeliveryAudienceBindings: true, config: {
     deliveryAudienceBindings: [{
-      version: 1, channelId: '-100123', audienceType: 'group', clearance: 'confidential', inputClearance: 'internal',
+      version: 1, channelId: '-100123', audienceType: 'group', clearance: 'confidential',
       compartments: [], projectIds: [], recipientUserId: null, expiresAt: null,
       approvedByUserId: fixture.ownerId, approvedAt: new Date().toISOString(),
     }],
   } })
-  expect(previous.config.deliveryAudienceBindings?.[0]?.inputClearance).toBe('internal')
+  expect(previous.config.deliveryAudienceBindings?.[0]?.clearance).toBe('confidential')
   const reader = await getPool().connect()
   const writer = await getPool().connect()
   try {
     await reader.query('BEGIN')
     const proof = await resolveGroupAudienceSystem({ workspaceId: fixture.workspaceId, assistantId: fixture.assistantId,
       userId: fixture.ownerId, channelType: 'telegram', channelId: '-100123' }, reader, { lockApproval: true })
-    expect(proof).toMatchObject({ allowed: true, inputCeiling: { clearance: 'internal' } })
+    expect(proof).toMatchObject({ allowed: true, ceiling: { clearance: 'confidential' } })
     await writer.query('BEGIN')
     await writer.query("SET LOCAL lock_timeout='80ms'")
     await expect(writer.query("UPDATE channel_integrations SET config=config-'deliveryAudienceBindings' WHERE id=$1", [installation.id]))

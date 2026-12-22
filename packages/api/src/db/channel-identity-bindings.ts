@@ -396,20 +396,27 @@ export async function isWechatReceiptCurrentSystem(receipt: WechatIdentityReceip
  * version. Anything else - an old session, a raw peer id, a revoked or
  * re-paired binding - is not an authorized recipient.
  */
-export async function isWechatRecipientCurrentSystem(input: {
+type WechatRecipient = {
   workspaceId: string
   accountId: string
   peerId: string
   sessionChannelId?: string
   channelIntegrationId?: string
-}): Promise<boolean> {
+}
+
+export async function isWechatRecipientCurrentSystem(input: WechatRecipient): Promise<boolean> {
+  return (await verifiedWechatChannelId(input)) !== null
+}
+
+export async function verifiedWechatChannelId(input: WechatRecipient, transaction?: Tx): Promise<string | null> {
   const key = parseWechatSessionChannelId(input.sessionChannelId)
-  if (!key) return false
-  const row = await query(RECEIPT_SQL, [
+  if (!key) return null
+  const execute: typeof query = transaction ? (sql, values) => transaction.query(sql, values) : query
+  const row = await execute(transaction ? `${RECEIPT_SQL} FOR SHARE OF b,i,ci,c` : RECEIPT_SQL, [
     key.bindingId, key.version, input.accountId, input.workspaceId, key.channelId,
     key.transportGeneration, input.peerId, null, input.channelIntegrationId ?? null,
   ])
-  return (row.rowCount ?? 0) > 0
+  return row.rowCount ? key.channelId : null
 }
 
 export function createChannelIdentityBindingStore(credentialKey: Buffer) {

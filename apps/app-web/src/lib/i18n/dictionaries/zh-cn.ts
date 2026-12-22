@@ -12045,9 +12045,7 @@ export const zhCN: Dictionary = {
       deliveryAudience: {
         replyClearance: "回复的最高敏感级别",
         inputClearance: "新消息的敏感级别",
-        automaticInput: "自动",
-        inputClearanceHint: "适用于直接在群组中撰写的新文本。自动模式沿用回复上限；已恢复且原先属于内部级别的对话会保留内部级别。",
-        inputOverLimit: "请选择不超过回复上限的消息敏感级别，或提高回复上限。",
+        inputClearanceHint: "新消息的敏感级别取群组回复上限与助手权限级别中较低的一项。Brian 不会根据消息内容判断敏感级别。",
         scopedLimits: "限制部门或项目（可选）",
         details: "详情及批准记录",
         manualProjectIds: "手动输入项目 ID",

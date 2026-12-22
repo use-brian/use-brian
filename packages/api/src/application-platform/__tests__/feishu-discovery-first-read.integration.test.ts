@@ -295,7 +295,7 @@ describe.sequential('[COMP:api/turn-kernel] first connector read in a linked Fei
         userId: fixture.ownerId, ownerId: fixture.ownerId, assistant, isIdentified: true,
         channelType: 'feishu', channelId: chat, sessionChannelId: threadChannelId, isGroupChat: false,
         senderUserId: fixture.ownerId, senderLinkedIdentity: true, actorChannelId: sender, channelIntegrationId: integration,
-        linkedFeishuAccountId: link.id, linkedFeishuAccountGeneration: link.generation, linkedFeishuAccountAssistantId: fixture.assistantId,
+        dmPrincipal: { accountLinkId: link.id, linkedAtGeneration: link.generation, linkedAssistantId: fixture.assistantId, providerUserId: sender, integrationId: integration },
         credentialCurrent: async () => {
           const current = await accounts.findByProvider('feishu', sender)
           return current?.id === link.id && current?.linkedAtGeneration === link.generation

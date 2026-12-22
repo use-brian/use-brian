@@ -31,9 +31,6 @@ export type IncomingMessage = {
   channelId: string
   messageId?: string
   text: string
-  /** Exact normalized text from a directly authored Telegram group post.
-   * Absent for forwards, quotes, interactive answers and media. */
-  telegramAuthoredText?: string
   /** The sender's own plain Telegram text, including explicit replies. Excludes any quoted body. */
   telegramDecisionText?: string
   mediaUrl?: string
@@ -66,18 +63,9 @@ export type IncomingMessage = {
   isGroupChat: boolean
   isMentioned?: boolean
   /**
-   * The bot was NOT addressed in this group message, but the message carried
-   * media the brain can file (document / audio / video — photos are outside
-   * the intake's scope and keep the historical drop). Routes must capture that
-   * media and must NOT run a query-loop turn or answer conversationally.
-   *
-   * Why this exists: the group mention gate used to `return null` here, which
-   * made "someone else's chit-chat, ignore" and "a user handed me four files
-   * with no caption" the same outcome — a silent drop with no log, no counter,
-   * and no way for the user to tell a lost file from one never sent. Media
-   * presence is now resolved BEFORE the gate so the two cases can take
-   * different exits. See docs/architecture/channels/adapter-pattern.md →
-   * "Unaddressed group media".
+   * The bot was not addressed. The route may record a passive message under
+   * the conversation's policy, but must not start a conversational turn.
+   * This flag does not authorize filing attachments.
    */
   captureOnly?: boolean
   timestamp: number

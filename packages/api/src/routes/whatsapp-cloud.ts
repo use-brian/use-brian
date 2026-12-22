@@ -30,6 +30,7 @@ import { findAssistantById } from '../db/users.js'
 import { withChatLock } from '../db/chat-lock.js'
 import { billingPartyForAssistant } from '../billing-party.js'
 import { cacheInboundImageTag } from './channel-file-cache.js'
+import { channelAddress } from './channel-session.js'
 import { processChannelMessage } from './channel-pipeline.js'
 import { channelConfirmations, confirmationMessage, type ChannelInteractionScope } from './channel-interactions.js'
 import { channelUserErrorText } from './_channel-error-text.js'
@@ -345,6 +346,7 @@ export function whatsappCloudRoutes(options: WhatsAppCloudRouteOptions): Router 
       credentials, incoming, assistant, ownerId, channelUserId, isIdentified,
       externalConnectorToolsAllowed, routing,
     } = params
+    const address = channelAddress('whatsapp', incoming, { channelIntegrationId: params.channelIntegrationId })
     const apiOptions = {
       accessToken: credentials.access_token,
       phoneNumberId: credentials.phone_number_id,
@@ -364,8 +366,7 @@ export function whatsappCloudRoutes(options: WhatsAppCloudRouteOptions): Router 
           if (media.mimeType.startsWith('image/') && options.fileStore) {
             const tag = await cacheInboundImageTag({
               fileStore: options.fileStore,
-              channelType: 'whatsapp',
-              channelId: incoming.channelId,
+              ...address,
               userId: channelUserId,
               assistant,
               file: { buffer: Buffer.from(media.data), mime: media.mimeType, fileName: incoming.mediaName ?? 'image' },
@@ -403,15 +404,12 @@ export function whatsappCloudRoutes(options: WhatsAppCloudRouteOptions): Router 
       isIdentified,
       externalGuest: !isIdentified,
       externalGuestConnectorTools: externalConnectorToolsAllowed,
-      channelType: 'whatsapp',
-      channelId: incoming.channelId,
-      channelIntegrationId: params.channelIntegrationId,
+      ...address,
       channelIntegrationStore: options.integrationStore,
       actorChannelId: incoming.userId,
       messageText: incoming.text,
       rawUserText: incoming.text,
       userContentBlocks,
-      isGroupChat: incoming.isGroupChat,
       replyToMessageId: incoming.replyToMessageId ?? null,
       incomingChannelMessageId: incoming.messageId ?? null,
       archiveIncoming: incoming,

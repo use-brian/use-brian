@@ -11983,9 +11983,7 @@ export const ja: Dictionary = {
       deliveryAudience: {
         replyClearance: "返信に含められる機密度の上限",
         inputClearance: "新しいメッセージの機密度",
-        automaticInput: "自動",
-        inputClearanceHint: "グループに直接書き込む新しいテキストに適用されます。自動では返信の上限を使います。以前の機密度が「社内」だった会話を復元した場合は「社内」を維持します。",
-        inputOverLimit: "メッセージの機密度を返信の上限以下にするか、返信の上限を引き上げてください。",
+        inputClearanceHint: "新しいメッセージには、グループの返信上限とアシスタントのアクセス許可レベルのうち、低い方が適用されます。Brian は内容から機密度を判定しません。",
         scopedLimits: "部門やプロジェクトで制限（任意）",
         details: "詳細と承認履歴",
         manualProjectIds: "プロジェクト ID を手入力",

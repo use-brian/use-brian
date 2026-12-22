@@ -8,7 +8,7 @@ import { publicConversationBindingValues, type PublicTurnConversationBinding } f
 import { exactTelegramQuoteSql, type TelegramTextWindow } from './verified-channel-record.js'
 import { hostObservationReplay } from '@use-brian/shared'
 import { readSessionContextRevisions, writeSessionContextRevision, type SessionContextRevision } from './session-context-revisions.js'
-import { classifySession, policyFor, sessionKindSql } from '../session-kind.js'
+import { classifySession, isExternalTransport, policyFor, sessionKindSql } from '../session-kind.js'
 import type pg from 'pg'
 import type { SessionContextAuthority } from '@use-brian/core/memory/session-state-types.js'
 import {
@@ -29,7 +29,7 @@ import {
 } from '@use-brian/agent-runtime/security/source-evidence.js'
 import { getPool, getAppPool, applyRLSGucs, query } from './client.js'
 import { readCurrentScopeSources, recordDerivedResource, validateDerivedMemoryInputs, validateDerivedWriteInputs } from './derived-scope-store.js'
-import { admitAnchoredSession, admitLinkedFeishuSession, admitSessionCreate, admitPersonalWebSession, type LinkedFeishuSessionPrincipal, type PersonalWebSessionPrincipal } from '../workspace-access/session-create-admission.js'
+import { admitAnchoredSession, admitLinkedChannelSession, admitSessionCreate, admitPersonalWebSession, type LinkedChannelPrincipal, type PersonalWebSessionPrincipal } from '../workspace-access/session-create-admission.js'
 import { notifyWorkspaceChange } from '../brain-stream/notify.js'
 
 /**
@@ -324,6 +324,8 @@ type CreateSessionParams = {
   userId: string
   channelType: string
   channelId: string
+  /** Unconverged provider groups also have personal rows, but are not DMs. */
+  providerGroup?: boolean
   appId?: string
   /**
    * UI surface the session was created from. Persisted on first
@@ -359,9 +361,8 @@ type CreateSessionParams = {
    */
   workspaceId?: string | null
   /**
-   * Denormalized read-clearance (migration 224) = the owning assistant's
-   * clearance. Set for `visibility:'workspace'` sessions so the clearance gate
-   * resolves; omit (→ NULL) otherwise. Fixed at insert.
+   * Admitted clearance for shared sessions or an additional limit for a
+   * connector DM. Fixed at insert.
    */
   effectiveClearance?: string | null
   /** Context is fixed on insert; the first message locks it in the database. */
@@ -406,12 +407,19 @@ export async function findOrCreateWorkspaceMcpSession(scope: Omit<CreateSessionP
   finally { client.release() }
 }
 
-export async function findOrCreateSession(params: CreateSessionParams, linkedFeishu?: LinkedFeishuSessionPrincipal): Promise<Session> {
-  if (!linkedFeishu) return findOrCreateSessionInternal(params, false)
+function isConnectorDm(params: CreateSessionParams) {
+  const kind = classifySession({ ...params, anchorKind: params.anchorKind ?? null }, { providerGroup: params.providerGroup })
+  return kind.audience === 'personal' && kind.lane === 'conversation' && kind.anchor.kind === 'none'
+    && isExternalTransport(kind.transport)
+}
+
+export async function findOrCreateSession(params: CreateSessionParams, principal?: LinkedChannelPrincipal): Promise<Session> {
+  if (!principal) return findOrCreateSessionInternal(params, false)
+  if (!isConnectorDm(params)) throw new Error('A linked channel principal requires a direct conversation')
   const client = await getPool().connect()
   try {
     await client.query('BEGIN')
-    const admitted = await admitLinkedFeishuSession(client, params, linkedFeishu)
+    const admitted = await admitLinkedChannelSession(client, params, principal)
     const session = await insertSession({ ...admitted, visibility: 'personal' }, (sql, values) => client.query(sql, values))
     await client.query('COMMIT')
     return session
@@ -494,6 +502,23 @@ function sessionIdentity(params: CreateSessionParams) {
   return [params.assistantId, params.userId, params.channelType, params.channelId, params.appId ?? 'Use Brian', params.visibility ?? 'personal']
 }
 
+// The envelope initializer uses this INSERT's effective_clearance before it
+// falls back to the member alone. Read both principals in the same snapshot,
+// preserving stricter destination and department tiers. Missing membership
+// leaves the guest/workspace-less classifier in charge. This grants no access:
+// department membership and live permissions are still checked on every turn.
+const MEMBER_DM_CLEARANCE_SQL = `(
+  SELECT limit_tier FROM workspace_members m JOIN workspaces w ON w.id=m.workspace_id
+  CROSS JOIN LATERAL (VALUES
+    (CASE WHEN m.role IN ('owner','admin') THEN 'confidential' ELSE m.clearance END), (a.clearance), ($9::text),
+    (CASE WHEN w.department_read_v2 AND g.id IS NOT NULL THEN department_clearance_in('user',m.user_id,g.id) END),
+    (CASE WHEN w.department_read_v2 AND g.id IS NOT NULL THEN department_clearance_in('assistant',a.id,g.id) END)
+  ) AS limits(limit_tier)
+  WHERE m.user_id=$2 AND m.workspace_id=a.workspace_id AND m.workspace_id=COALESCE($8::uuid,a.workspace_id)
+    AND limit_tier IS NOT NULL
+  ORDER BY sensitivity_rank(limit_tier) LIMIT 1
+)`
+
 async function insertSession(params: CreateSessionParams, execute: typeof query, resumeFirst = false, readAfterInsert = false): Promise<Session> {
   const appId = params.appId ?? 'Use Brian'
   const appOrigin = params.appOrigin ?? null
@@ -525,7 +550,7 @@ async function insertSession(params: CreateSessionParams, execute: typeof query,
        context_project_id, context_compartments, anchor_kind, anchor_ref
      )
      SELECT $1, $2, $3, $4, $5, $6, $7,
-            COALESCE($8::uuid, a.workspace_id), $9,
+            COALESCE($8::uuid, a.workspace_id), ${isConnectorDm(params) ? MEMBER_DM_CLEARANCE_SQL : '$9'},
             selected.context_group_id, selected.context_project_id,
             CASE
               WHEN $12::text[] IS NOT NULL THEN $12::text[]

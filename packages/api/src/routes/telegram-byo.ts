@@ -1,17 +1,13 @@
 import { findTelegramConversationContext, assertTelegramConversationCurrent } from '../telegram-conversation-context.js'
-import { admitRoomInputScope, postToChannelRoom, roomInputScope } from '../channel-room/room.js'
 import { telegramRecordingEnabled, admitTelegramRecording } from '../channel-recording.js'
 import { hasTelegramWorkspaceConversationBinding, telegramConfiguredConversation } from '../telegram-conversation-admission.js'
-import { runChannelMediaReceipt, type ChannelMediaReceiptStore } from '../ingest/channel-media-receipt.js'
 import { createDeliveryAudienceEnvelopeResolver } from '../context-scope/delivery-authority.js'
 import { resolveLiveAccessCeilingSystem } from '../context-scope/resolve-turn-scope.js'
-import { mayReadGroupContext, telegramInputClassificationCurrent, telegramRoomInput } from '../channel-room/turn.js'
-import type { ChannelMediaScope } from '../ingest/channel-media-intake.js'
+import { groupInputCeiling, mayReadGroupContext } from '../channel-room/turn.js'
 import { dispatchIncomingMessageEvent } from '../message-events.js'
 import { channelConfirmations, confirmationMessage, roomInteractionScope, type ChannelInteractionScope } from './channel-interactions.js'
-import { isWorkspaceAdmin, postPassiveChannelMessage, resolveRoomBinding } from '../channel-room/room.js'
+import { isWorkspaceAdmin, postToChannelRoom, resolveRoomBinding } from '../channel-room/room.js'
 import { channelQuestions, resolveChannelQuestion } from './channel-questions.js'
-import { createTelegramDiscussionStore, observeTelegramDiscussion, telegramDiscussionContext, type TelegramDiscussionStore, type DiscussionMessage } from '../telegram-discussion-context.js'
 import type { ChannelQuestionStore } from '../workflow/channel-questions.js'
 /**
  * Telegram BYO webhook route — per-channel BYO credentials.
@@ -92,6 +88,7 @@ import { isDeliveryAudienceUnverifiedError } from '../context-scope/delivery-aut
 import { AuthorityChangedError, isAuthorityChangedError } from '../context-scope/authority-lease.js'
 import { deliveryAudienceFailureKind, deliveryFailureAnalytics } from '../context-scope/delivery-failure.js'
 import { cacheInboundImage } from './channel-file-cache.js'
+import { channelAddress } from './channel-session.js'
 import { mediaByteLimit, type ChatArchiveLiveMedia } from '../chat-archive/live-media.js'
 import { archiveUnroutedInbound, resolveChatArchiveInstanceId } from '../chat-archive/live-writer.js'
 import { archiveProviderMessageId } from '../chat-archive/normalize.js'
@@ -146,7 +143,6 @@ type TelegramMediaDownload = Awaited<ReturnType<ReturnType<typeof createTelegram
 type TelegramMediaDownloads = Map<string, Promise<TelegramMediaDownload>>
 
 type TelegramByoRouteOptions = {
-  discussionStore?: TelegramDiscussionStore
   /** Original media is staged before provider-message archive capture, independently of reply routing. */
   archiveMedia?: ChatArchiveLiveMedia
   questionStore?: ChannelQuestionStore
@@ -241,12 +237,10 @@ type TelegramByoRouteOptions = {
    */
   recordingIngest?: ChannelRecordingIngest
   /**
-   * Route inbound document / video through universal intake. Audio uses this
+   * Route DM documents and videos through universal intake. Audio uses this
    * path when the hosted inline recording hook is absent (the OSS default).
    */
-  mediaReceiptStore?: ChannelMediaReceiptStore
   ingestChannelMediaRef?: (input: {
-    scope?: ChannelMediaScope
     source: { url: string }
     mime?: string
     fileName: string | null
@@ -507,7 +501,8 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
     // warm-process history or stale link cache is required. On lookup failure
     // drop rather than merge an unknown thread into the room session.
     const threadUpdate = req.body as { message?: RawTelegramGroupMessage; channel_post?: RawTelegramGroupMessage; callback_query?: { message?: RawTelegramGroupMessage } }
-    const threadMessage = threadUpdate.message ?? threadUpdate.channel_post ?? threadUpdate.callback_query?.message
+    const incomingMsg = threadUpdate.message ?? threadUpdate.channel_post
+    const threadMessage = incomingMsg ?? threadUpdate.callback_query?.message
     const discussionChatIds: string[] = []
     if (threadMessage?.chat?.type === 'supergroup' && !threadMessage.chat.is_forum && threadMessage.message_thread_id != null) {
       try {
@@ -522,7 +517,6 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
     // One ingress decision protects every content sink, including events-only
     // installations. Explicit invocation admits this message, never ambient
     // traffic or a quoted root from an unowned conversation.
-    const providerMessage = threadUpdate.message ?? threadUpdate.channel_post
     const explicitAdapter = createTelegramAdapter({ token: credentials.bot_token,
       ...(integration.identityGeneration != null ? { deliveryOrigin: { integrationId: integration.id, generation: integration.identityGeneration } } : {}),
       botUsername: botUsername ?? undefined, config: { requireMention: true, normalizePassive: true, discussionChatIds } })
@@ -563,7 +557,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
       updateAdmitted = conversationOwned || !!threadUpdate.callback_query || explicitlyAddressed(threadMessage)
       // Albums can carry their sole mention on a later member. Until then
       // retain only the ephemeral bot/conversation/sender-scoped buffer.
-      if (!updateAdmitted && !providerMessage?.media_group_id) return
+      if (!updateAdmitted && !incomingMsg?.media_group_id) return
     }
 
     // Workflow events observe provider messages, not conversational callbacks
@@ -743,15 +737,6 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
     })
 
     // 4. Build the per-request chat adapter after workspace admission.
-    const discussionStore = options.discussionStore ?? createTelegramDiscussionStore()
-    // Only owned conversations may import surrounding discussion snapshots.
-    // A storage failure drops the update, never silently fabricates source context.
-    try {
-      if (conversationOwned && updateAdmitted && threadMessage?.chat?.type === 'private') await observeTelegramDiscussion(discussionStore, integration.id, req.body)
-    } catch (err) {
-      console.error('[telegram-byo] discussion context persistence failed:', err)
-      return
-    }
     // A group bound to this workspace converges into one room (§4.4): its
     // un-mentioned messages arrive as passive posts instead of being dropped.
     const roomBinding = await resolveRoomBinding({
@@ -1271,7 +1256,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
       // cause Step 2 to re-run and (in a private chat) incorrectly redirect
       // the owner to the shared @use_brian_bot.
       let foundLinked = false
-      let linkedIdentity: Pick<LinkedAccount, 'id' | 'assistantId' | 'linkedAtGeneration' | 'linkedAt'> | undefined
+      let linkedIdentity: LinkedAccount | undefined
       let foundLinkedOwner = false
       const telegramUserId = incoming.userId
 
@@ -1312,7 +1297,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
               channelUserId = found.id
               isIdentified = true
               foundLinked = true
-              linkedIdentity = { id: linked.id, assistantId: linked.assistantId, linkedAt: linked.linkedAt, linkedAtGeneration: linked.linkedAtGeneration }
+              linkedIdentity = linked
               foundLinkedOwner = found.id === ownerId
             }
           }
@@ -1474,7 +1459,6 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
           incoming = answer.incoming
         }
         return processMessage({
-          groupRoom: roomBinding !== null,
           backgroundModel: options.backgroundModel,
           decisionRuntime: options.decisionRuntime,
           adapter,
@@ -1507,7 +1491,6 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
           integrationId: boundIntegration.id,
           ...(boundIntegration.identityGeneration != null && boundIntegration.botUserId != null
             ? { providerIdentity: { integrationId: boundIntegration.id, botId: boundIntegration.botUserId, generation: boundIntegration.identityGeneration }, providerWorkspaceId: chatChannel?.workspaceId } : {}),
-          discussionStore: !incoming.isGroupChat && conversationOwned ? discussionStore : { ...discussionStore, read: async () => null, saveRoot: async () => {}, savePost: async () => {} },
         })
       })
     }
@@ -1517,8 +1500,6 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
     // can't merge them in BYO (fresh adapter per request). Bypass the
     // adapter for media-group photos and accumulate them in a route-level
     // buffer so we can download in parallel and emit ONE turn.
-    const rawUpdate = req.body as { message?: RawTelegramGroupMessage; channel_post?: RawTelegramGroupMessage }
-    const incomingMsg = rawUpdate.message ?? rawUpdate.channel_post
     if (incomingMsg?.is_automatic_forward) return
     const groupId = incomingMsg?.media_group_id
     if (groupId && incomingMsg) {
@@ -1655,9 +1636,7 @@ export function telegramByoRoutes(options: TelegramByoRouteOptions): Router {
 
 type ProcessMessageParams = {
   recordingMembers?: IncomingMessage[]
-  groupRoom?: boolean
   recordingIntake?: () => Promise<void>
-  discussionStore: TelegramDiscussionStore
   interactionScope: ChannelInteractionScope
   workflowCallback?: { data: string; messageId: string }
   conversationalAnswer?: boolean
@@ -1677,7 +1656,7 @@ type ProcessMessageParams = {
   isIdentified: boolean
   /** Sender came in through their own linked Telegram account (`foundLinked`). */
   senderLinkedIdentity: boolean
-  linkedIdentity?: Pick<LinkedAccount, 'id' | 'assistantId' | 'linkedAtGeneration' | 'linkedAt'>
+  linkedIdentity?: LinkedAccount
   /** Explicitly allowlisted, unlinked private sender: conversation-only lane. */
   externalGuest: boolean
   /** Explicit per-integration opt-in for connector tools on that guest lane. */
@@ -1737,8 +1716,6 @@ type ProcessMessageParams = {
     backend?: MediaBackend
     model?: string
   }
-  /** Universal channel-media intake for document/video (large-content-artifacts §Phase 0.3). */
-  mediaReceiptStore?: ChannelMediaReceiptStore
   ingestChannelMediaRef?: TelegramByoRouteOptions['ingestChannelMediaRef']
   recordingIngest?: ChannelRecordingIngest
   /** Web app origin for the oversize-document handoff copy. */
@@ -1781,18 +1758,16 @@ async function replyWithoutRecording(params: ProcessMessageParams): Promise<void
   if (!assistant.workspaceId) return
   const workspaceId = assistant.workspaceId
   const audience = await resolveTelegramGroupAudience(params, workspaceId)
-  const authoredInput = params.conversationalAnswer || params.workflowCallback ? undefined : incoming
-  const input = audience.allowed ? telegramRoomInput(audience, authoredInput) : null
+  const input = audience.allowed ? groupInputCeiling(audience.ceiling, assistant.clearance) : null
   const readable = async (current: typeof audience) => {
     if (!audience.allowed || !current.allowed || !input || current.source !== audience.source) return false
-    if (input.classification && (!params.providerIdentity || !telegramInputClassificationCurrent(input.classification, current))) return false
+    if (current.bindingRevision !== audience.bindingRevision) return false
     if (current.source === 'public') return true
     const live = await findAssistantById(assistant.id)
     if (!live || live.workspaceId !== assistant.workspaceId) return false
     const access = await resolveLiveAccessCeilingSystem({ userId: params.channelUserId, assistant: live,
       workspaceId: live.workspaceId, memberMode: 'assistant', ignoreSessionBinding: true })
-    return await mayReadGroupContext(access, telegramRoomInput(current, authoredInput).ceiling)
-      && await mayReadGroupContext(access, input.ceiling) && await mayReadGroupContext(current.ceiling, input.ceiling)
+    return await mayReadGroupContext(access, input) && await mayReadGroupContext(current.ceiling, input)
   }
   if (!await readable(audience)) {
     await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
@@ -1815,7 +1790,7 @@ async function replyWithoutRecording(params: ProcessMessageParams): Promise<void
   let reply = '', toolUse = false
   let usage: TokenUsage | undefined
   const checkRetainedInput = async () => {
-    if (input?.classification && !await readable(await resolveTelegramGroupAudience(params, workspaceId))) {
+    if (!await readable(await resolveTelegramGroupAudience(params, workspaceId))) {
       throw new AuthorityChangedError()
     }
   }
@@ -1856,17 +1831,20 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     externalGuestConnectorTools,
   } = params
 
-  const conversationContext = incoming.isGroupChat && assistant.workspaceId
+  const address = channelAddress('telegram', incoming, {
+    channelIntegrationId: params.integrationId, link: params.linkedIdentity,
+  })
+  const { isGroupChat } = address
+  const conversationContext = isGroupChat && assistant.workspaceId
     ? await findTelegramConversationContext({ integrationId: params.integrationId, workspaceId: assistant.workspaceId,
       assistantId: assistant.id, conversationId: incoming.channelId, userId: channelUserId, expectedIdentity: params.providerIdentity }) : null
-  const recordingEnabled = incoming.isGroupChat
-    ? await telegramRecordingEnabled(params.integrationId,incoming.channelId) : false
-  if (incoming.isGroupChat && !recordingEnabled && !conversationContext) {
+  const recordingEnabled = isGroupChat && await telegramRecordingEnabled(params.integrationId, incoming.channelId)
+  if (isGroupChat && !recordingEnabled && !conversationContext) {
     if (!incoming.captureOnly) await replyWithoutRecording(params)
     return
   }
   let recording: Awaited<ReturnType<typeof admitTelegramRecording>> | undefined
-  if (incoming.isGroupChat && recordingEnabled) {
+  if (recordingEnabled) {
     for (const member of params.recordingMembers ?? [incoming]) {
       if (!member.messageId) continue
       const admitted = await admitTelegramRecording({ integrationId: params.integrationId,conversationId: member.channelId,
@@ -1875,45 +1853,30 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
       if (admitted && member.messageId === incoming.messageId) recording = admitted
     }
   }
-  if (incoming.isGroupChat && !recording && !conversationContext) return
-  const groupAudience = (params.groupRoom || conversationContext || recording) && incoming.isGroupChat && assistant.workspaceId
+  if (isGroupChat && !recording && !conversationContext) return
+  const groupAudience = isGroupChat && assistant.workspaceId
     ? await resolveTelegramGroupAudience(params, assistant.workspaceId) : null
   if (groupAudience && !groupAudience.allowed) throw new Error('context_not_available')
-  const groupInput = groupAudience?.allowed
-    ? telegramRoomInput(groupAudience, (conversationContext || recording?.policy.destination === 'personal')
-      && !params.workflowCallback && !params.conversationalAnswer ? incoming : undefined)
-    : undefined
-  if (groupInput && groupAudience?.allowed && !await mayReadGroupContext(groupAudience.ceiling, groupInput.ceiling)) {
-    if (!incoming.captureOnly) await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
-    return
-  }
-  if (conversationContext && incoming.captureOnly) {
-    await assertTelegramConversationCurrent(conversationContext)
-    if (groupInput?.classification && groupAudience?.allowed) {
-      await admitRoomInputScope(conversationContext, roomInputScope(conversationContext, assistant.workspaceId!, groupAudience.ceiling))
+  // Passive group input belongs only to its recording and/or approved room.
+  if (isGroupChat && incoming.captureOnly) {
+    if (conversationContext && groupAudience) {
+      await assertTelegramConversationCurrent(conversationContext)
+      await postToChannelRoom({ room: conversationContext, workspaceId: groupAudience.ceiling.workspaceId, senderUserId: channelUserId,
+        senderName: incoming.senderDisplay ?? null, text: incoming.text,
+        channelMessageId: incoming.messageId ?? null, audience: groupAudience.ceiling,
+        assistantClearance: assistant.clearance, bindingRevision: groupAudience.bindingRevision })
     }
-    await postToChannelRoom({ room: conversationContext, workspaceId: assistant.workspaceId!, senderUserId: channelUserId,
-      senderName: incoming.senderDisplay ?? null, text: incoming.text ?? (incoming.mediaType ? `[${incoming.mediaType}]` : ''),
-      channelMessageId: incoming.messageId ?? null, inputScope: roomInputScope(conversationContext,assistant.workspaceId!, groupInput?.ceiling),
-      inputClassification: groupInput?.classification })
     return
-  }
-  if (recording) {
-    if (incoming.captureOnly) return
-    // Addressed attachments can be read for this turn. Their bytes must not
-    // enter the legacy workspace-wide intake or file cache below.
   }
 
-  let groupScope: ChannelMediaScope | undefined
+  const groupInput = groupAudience ? groupInputCeiling(groupAudience.ceiling, assistant.clearance) : undefined
   if (groupInput && assistant.workspaceId) {
     const access = await resolveLiveAccessCeilingSystem({ userId: channelUserId, assistant: { ...assistant, compartments: assistant.compartments ?? null },
       workspaceId: assistant.workspaceId, memberMode: 'assistant', ignoreSessionBinding: true })
-    if (!(await mayReadGroupContext(access, groupInput.ceiling))) {
-      if (!incoming.captureOnly) await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
+    if (!(await mayReadGroupContext(access, groupInput))) {
+      await adapter.sendMessage(incoming.channelId, { text: unreadableGroupContext, telegramDispatch: {} })
       return
     }
-    groupScope = { sensitivity: groupInput.ceiling.clearance,
-      compartments: groupInput.ceiling.compartments ?? [], projectIds: groupInput.ceiling.projectIds ?? [] }
   }
 
   // Admission must precede brain-intake media side effects, including the hosted audio
@@ -1926,13 +1889,11 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     ...params,
     assistant: { ...assistant, ownerUserId: ownerId },
     userId: channelUserId,
-    channelType: 'telegram',
-    channelId: incoming.channelId,
+    ...address,
     incomingMessage: incoming,
     questionIntegrationId: params.integrationId,
-    messageText: incoming.text ?? '',
+    messageText: incoming.text,
     userContentBlocks: [],
-    isGroupChat: incoming.isGroupChat,
     modelAlias: assistant.defaultModelAlias,
     abortController,
     hooks: {
@@ -1942,7 +1903,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     },
   })
   if (admission?.kind === 'handled' || abortController.signal.aborted) return
-  if (params.recordingIntake && !recording && !conversationContext) {
+  if (!isGroupChat && params.recordingIntake) {
     await params.recordingIntake()
     return
   }
@@ -1986,9 +1947,11 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     }
   }
 
-  const intakeAttachments = async () => {
-    if (recording || conversationContext) return
-    // ── Channel-media intake (large-content-artifacts §Phase 0.3) ──
+  // Addressed group attachments can be read for this turn, but their bytes
+  // must not enter workspace-wide intake or the DM image cache.
+  if (!isGroupChat && !externalGuest && params.ingestChannelMediaRef && assistant.workspaceId) {
+    const ingest = params.ingestChannelMediaRef
+    const workspaceId = assistant.workspaceId
     // Route documents/video through universal intake. In OSS, where the hosted
     // billing-aware inline hook is absent, audio falls through here as well and
     // is queued for the open recording worker.
@@ -2036,16 +1999,8 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
       }
     }
 
-    if (
-      !externalGuest &&
-      incoming.mediaUrl &&
-      shouldUseUniversalTelegramIntake(incoming.mediaType, Boolean(params.recordingIngest)) &&
-      params.ingestChannelMediaRef &&
-      assistant.workspaceId
-    ) {
-      const ingest = params.ingestChannelMediaRef
-      const workspaceId = assistant.workspaceId
-      const singleIngest = adapter
+    if (incoming.mediaUrl && shouldUseUniversalTelegramIntake(incoming.mediaType, Boolean(params.recordingIngest))) {
+      await adapter
         .resolveFileUrl(incoming.mediaUrl)
         .then((url) =>
           ingest({
@@ -2058,13 +2013,9 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
             workspaceId,
             assistantId: assistant.id,
             actingUserId: ownerId,
-            ...(groupScope ? { scope: groupScope } : {}),
           }),
         )
         .then(handleUniversalResult)
-
-      // Keep the durable claim around both the file write and receipt send.
-      await singleIngest
     }
 
     // Albums use `incoming.files` rather than the single-media fields. Persist
@@ -2072,18 +2023,11 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     // Results are folded into ONE reply (`summarizeAlbumIntake`) rather than one
     // per file, and a member that throws is counted as `failed` rather than
     // vanishing — a partially-filed album must never read as a whole one.
-    if (
-      !externalGuest
-      && incoming.files?.length
-      && params.ingestChannelMediaRef
-      && assistant.workspaceId
-    ) {
-      const ingest = params.ingestChannelMediaRef
-      const workspaceId = assistant.workspaceId
+    if (incoming.files?.length) {
       const ingestable = incoming.files.filter(
         (f) => classifyMedia(f.mimeType, f.name) !== 'unsupported',
       )
-      const albumIngest = Promise.all(
+      const results = await Promise.all(
         ingestable.map((file) =>
           adapter.resolveFileUrl(file.url)
             .then((url) => ingest({
@@ -2096,63 +2040,18 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
               workspaceId,
               assistantId: assistant.id,
               actingUserId: ownerId,
-              ...(groupScope ? { scope: groupScope } : {}),
             }))
             .catch((err) => {
               console.error('[telegram-byo] album media→brain ingest failed:', err)
               return null
             }),
         ),
-      ).then((results) => replyForAlbum(results))
-
-      // Complete the aggregate receipt before completing the durable claim.
-      await albumIngest
-    }
-
-  }
-  const attachmentUpdate = incoming.raw as { media_group_id?: string } | undefined
-  const operationKey = attachmentUpdate?.media_group_id
-    ? `album:${attachmentUpdate.media_group_id}` : incoming.messageId ? `message:${incoming.messageId}` : null
-  if (!recording && !conversationContext && params.groupRoom && incoming.isGroupChat && assistant.workspaceId && operationKey && params.ingestChannelMediaRef
-      && (incoming.mediaType === 'document' || incoming.files?.some(f => classifyMedia(f.mimeType, f.name) === 'document'))) {
-    await runChannelMediaReceipt({ workspaceId: assistant.workspaceId, channelType: 'telegram',
-      conversationId: incoming.channelId, operationKey }, intakeAttachments, params.mediaReceiptStore)
-  } else {
-    await intakeAttachments()
-  }
-
-  // ── Capture-only: media arrived in a group without addressing the bot ──
-  // The files are filed above; no turn runs and no conversational answer is
-  // produced. Returning here is what keeps an unaddressed drop from waking the
-  // model for every file shared between humans in a group.
-  // See docs/architecture/channels/adapter-pattern.md → "Unaddressed group media".
-  if (incoming.captureOnly) {
-    // D4: in a converged room an un-addressed message is a room post.
-    if (incoming.isGroupChat && incoming.text) {
-      await postPassiveChannelMessage({
-        assistant: { id: assistant.id, name: assistant.name, workspaceId: assistant.workspaceId },
-        channelType: 'telegram',
-        channelIntegrationId: params.integrationId,
-        isGroupChat: true,
-        sessionChannelId: incoming.channelId,
-        senderUserId: channelUserId,
-        senderName: incoming.senderDisplay ?? null,
-        text: incoming.text,
-        channelMessageId: incoming.messageId ?? null,
-      }).catch((err: unknown) => console.error('[telegram-byo] room post failed:', err))
-    }
-    // If the intake seam is unwired there was nothing to file, and returning
-    // silently would recreate the exact drop this flag exists to end. Say so
-    // rather than letting an unconfigured deployment look like a working one.
-    if (incoming.mediaType && (!params.ingestChannelMediaRef || !assistant.workspaceId)) {
-      console.warn(
-        `[telegram-byo] capture-only media in chat ${incoming.channelId} was not filed: ${
-          !params.ingestChannelMediaRef ? 'ingestChannelMediaRef is unwired' : 'assistant has no workspaceId'
-        }`,
       )
+      await replyForAlbum(results)
     }
-    return
   }
+  // A DM command addressed to another bot must not start a turn either.
+  if (incoming.captureOnly) return
 
   // Voice preflight — mirror the official telegram route. Transcribe the
   // voice note via Gemini and rewrite `incoming.text` so the rest of the
@@ -2265,11 +2164,10 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
   // channelUserId). Null (non-image / no store / failure) keeps the
   // block-only turn. See docs/architecture/engine/file-handling.md.
   const cacheImage = (file: { buffer: Buffer; mime: string; fileName: string }) =>
-    params.fileStore && !externalGuest && !recording && !conversationContext
+    params.fileStore && !externalGuest && !isGroupChat
       ? cacheInboundImage({
           fileStore: params.fileStore,
-          channelType: 'telegram',
-          channelId: incoming.channelId,
+          ...address,
           userId: channelUserId,
           assistant,
           file,
@@ -2415,15 +2313,11 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
 
   // Telegram @handle from the inbound update → X-UseBrian-Actor-Id (absent for
   // users with no @username). Same raw access as the allowlist check above.
-  const sender = incoming.raw as { from?: { username?: string }; sender_chat?: unknown; chat?: { type?: string } }
-  const byoUsername = sender.sender_chat || sender.chat?.type === 'channel' ? undefined : sender.from?.username
-  const providerVisibleContext = recording || conversationContext ? null : await telegramDiscussionContext(params.discussionStore, params.integrationId, incoming.channelId)
-  const rawReply = incoming.raw as DiscussionMessage
-  // The generic quote resolver treats bot-authored quotes as assistant replies.
-  // An automatic forward is neither a human comment nor our assistant answer;
-  // supply it only through the source-labelled provider context, once per turn.
-  const replyRaw = (providerVisibleContext || recording) && rawReply.reply_to_message?.is_automatic_forward
-    ? { ...rawReply, reply_to_message: undefined } : incoming.raw
+  const raw = incoming.raw as { from?: { username?: string }; sender_chat?: unknown; chat?: { type?: string }; reply_to_message?: { is_automatic_forward?: boolean } }
+  const byoUsername = raw.sender_chat || raw.chat?.type === 'channel' ? undefined : raw.from?.username
+  // An automatic forward identifies the discussion root, not an assistant reply.
+  const replyRaw = recording && raw.reply_to_message?.is_automatic_forward
+    ? { ...raw, reply_to_message: undefined } : incoming.raw
   const linkedAccountStore = params.linkedAccountStore
   const linkedIdentity = params.linkedIdentity
   const speakerAddress = incoming.userId
@@ -2443,7 +2337,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
         return role && await readOriginalLink() ? role : null
       })
     } : undefined
-  const directRecipientCurrent = !incoming.isGroupChat && speakerAddress === incoming.channelId ? speakerLinkCurrent : undefined
+  const directRecipientCurrent = !isGroupChat && speakerAddress === incoming.channelId ? speakerLinkCurrent : undefined
   // The captured bot and linked account can be revoked independently of
   // the admitted chat. Never select a replacement route on a physical write.
   const replyDispatch = (scope?: TelegramDispatchScope, terminal = false): TelegramDispatchScope => {
@@ -2479,38 +2373,32 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     senderLinkedIdentity,
     externalGuest,
     externalGuestConnectorTools,
-    channelType: 'telegram',
-    channelId: incoming.channelId,
-    channelIntegrationId: params.integrationId,
+    ...address,
     channelIntegrationStore: params.integrationStore,
     telegramProviderIdentity: params.providerIdentity,
-    credentialCurrent: !conversationContext && recording?.policy.destination === 'personal' && groupInput?.classification
+    credentialCurrent: !conversationContext && recording?.policy.destination === 'personal' && groupInput
       ? async () => {
         if (!params.providerIdentity || !await telegramInputRouteCurrent(params)) return false
         const live = await findAssistantById(assistant.id)
         if (!live || live.workspaceId !== assistant.workspaceId) return false
         const access = await resolveLiveAccessCeilingSystem({ userId: channelUserId, assistant: live,
           workspaceId: live.workspaceId, memberMode: 'assistant', ignoreSessionBinding: true })
-        return mayReadGroupContext(access, groupInput.ceiling)
+        return mayReadGroupContext(access, groupInput)
       } : undefined,
     initialChatArchiveRecipientCurrent: directRecipientCurrent,
     telegramHistoryRecipientCurrent: directRecipientCurrent,
-    groupSpeakerLinkCurrent: incoming.isGroupChat ? speakerLinkCurrent : undefined,
+    groupSpeakerLinkCurrent: isGroupChat ? speakerLinkCurrent : undefined,
     actorChannelId: byoUsername ? `@${byoUsername}` : null,
     messageText: combinedText,
     userContentBlocks,
-    // Rebuilt once per invocation, not stored as a human message or consumed by
-    // an injection marker. Retries and compacted sessions retain the context.
-    providerVisibleContext,
     // Raw paste (pre-attachment-context) for the large-paste intercept.
-    rawUserText: incoming.text ?? '',
-    isGroupChat: incoming.isGroupChat,
+    rawUserText: incoming.text,
     replyToMessageId: incoming.replyToMessageId ?? null,
     replyRaw,
     incomingChannelMessageId: incoming.messageId ?? null,
     recording: conversationContext ? undefined : recording ?? undefined,
     conversationContext: conversationContext ?? undefined,
-    archiveIncoming: recording || conversationContext ? undefined : incoming,
+    archiveIncoming: isGroupChat ? undefined : incoming,
     archiveInboundAlreadyPersisted: params.archiveInboundAlreadyPersisted,
     archiveConnectorInstanceId: params.archiveConnectorInstanceId,
     modelAlias: assistant.defaultModelAlias,

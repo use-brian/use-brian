@@ -84,6 +84,15 @@ describe('shared channel controls', () => {
     } finally { disposeConfirmation(); disposeTurn() }
   })
 
+  it('cannot abort an unidentified turn on edit', () => {
+    const service = new ChannelInteractions()
+    const controller = new AbortController()
+    service.registerTurn(scope, controller, { onAbort: vi.fn() })
+    expect(service.abortForEdit(scope, undefined)).toBe(false)
+    expect(service.abortForEdit(scope, 'next')).toBe(false)
+    expect(controller.signal.aborted).toBe(false)
+  })
+
   it('edits only the original message and never sends a stop acknowledgement', () => {
     const service = new ChannelInteractions()
     const controller = new AbortController()

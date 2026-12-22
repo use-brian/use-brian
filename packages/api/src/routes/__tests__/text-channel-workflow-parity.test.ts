@@ -72,7 +72,7 @@ function setup(provider: 'wechat' | 'whatsapp', identified: boolean) {
   app.use('/channel', provider === 'wechat' ? wechatRoutes(options as never) : whatsappCloudRoutes(options as never))
   const send = async (sender: string) => {
     if (provider === 'wechat') return request(app).post('/channel/inbound').set('X-Connector-Secret', 'secret').send({
-      channelId: 'platform-channel', message: { userId: sender, channelId: 'conversation', messageId: `answer:${sender}`,
+      channelId: 'platform-channel', message: { userId: sender, channelId: sender, messageId: `answer:${sender}`,
         replyToMessageId: 'question-message', text: '1', isGroupChat: false, timestamp: 1, raw: {} },
     })
     const body = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
@@ -111,7 +111,7 @@ describe.each(['wechat', 'whatsapp'] as const)('%s workflow input parity', provi
     expect((await send('15550000001')).status).toBe(200)
     if (provider === 'wechat') {
       // No identity store: a fixed refusal, never a turn as the owner.
-      await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledWith('conversation', { text: WECHAT_IDENTITY_NOTICES.unverified }))
+      await vi.waitFor(() => expect(mocks.sendMessage).toHaveBeenCalledWith(WECHAT_SENDER, { text: WECHAT_IDENTITY_NOTICES.unverified }))
       expect(mocks.pipeline).not.toHaveBeenCalled()
       return
     }

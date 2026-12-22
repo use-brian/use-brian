@@ -36,20 +36,13 @@ type TelegramMessage = {
   caption_entities?: Array<{ type: string; offset: number; length: number }>
 }
 
-// Unknown provider content keeps the ordinary room classification. A forum's
-// thread marker is addressing metadata, even when Telegram serializes it as
-// a reply. Never certify a real quote, forward, bot or attachment as new text.
+// Workflow decisions require the sender's own text, never a forward or bot post.
 const authoredTextFields = new Set(['message_id', 'message_thread_id', 'from', 'date', 'chat', 'is_topic_message',
   'text', 'entities', 'reply_to_message', 'has_protected_content', 'link_preview_options', 'message_effect_id'])
 function isAuthoredTelegramText(message: TelegramMessage): boolean {
   return !!message.from?.id && !message.from.is_bot && typeof message.text === 'string'
     && Number.isSafeInteger(message.date) && message.date > 0
     && Object.keys(message).every(key => authoredTextFields.has(key))
-}
-function isAuthoredGroupText(message: TelegramMessage): boolean {
-  const reply = message.reply_to_message
-  return (message.chat.type === 'group' || message.chat.type === 'supergroup') && isAuthoredTelegramText(message)
-    && (!reply || message.is_topic_message === true && message.message_thread_id === reply.message_id && 'forum_topic_created' in reply)
 }
 
 // ── Telegram conversation encoding ───────────────────────────────────────
@@ -564,38 +557,15 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): ChannelA
     // In groups, answer when @mentioned, replying to this bot, or explicitly
     // invoked through a bot command. Exact identity checks prevent co-resident bots
     // from answering each other's commands or reply threads.
-    //
-    // An unaddressed message that carried media is NOT dropped — it returns
-    // with `captureOnly` so routes file the attachment and skip the turn.
-    // Dropping it here is what made four uncaptioned .md files vanish without
-    // a trace on 2026-08-07: the bot then answered a follow-up mention from an
-    // empty context and invented upload instructions for a thing the user had
-    // already done. See docs/architecture/channels/adapter-pattern.md →
-    // "Unaddressed group media".
     const addressedToAnotherBot = botCommand?.rejected === true
     const unaddressed =
       addressedToAnotherBot ||
       (isGroup && requireMention && !mentioned && !repliedToBot && !invokedByCommand)
-    // Only media a route can actually persist earns the capture-only exit.
-    // Photos are outside the brain intake's scope (images are not filed), so a
-    // capture-only photo would run no turn AND file nothing — a no-op dressed
-    // up as a capture, which is the very failure this flag exists to end.
-    // Anything not capturable keeps the historical drop.
+    // Without passive normalization, retain the adapter's media-only fallback.
     const capturable =
       mediaType === 'document' || mediaType === 'audio' || mediaType === 'video'
-    // A capture is a write plus a "Filed X" reply, so it must only be taken by
-    // a bot that is party to this conversation. Telegram delivers every group
-    // message to every bot in the group, and a workspace that runs one BYO bot
-    // per assistant in one topic-organized supergroup therefore had EVERY bot
-    // take the capture exit: on 2026-08-11 a single CSV dropped in one topic
-    // produced eight workspace-file copies and seven stray "Filed" replies from
-    // assistants that were never addressed. The per-topic `requireMention`
-    // overrides are the user's own statement of which topics a bot owns, so a
-    // topic-bound bot outside its topics keeps the historical drop.
-    // The drop holds under `normalizePassive` too: a passive room post is the
-    // same write (a stored room message, a one-time disclosure, a brain
-    // capture), so a sibling bot that skipped it joined, announced itself in
-    // and captured every topic it did not own.
+    // Multiple bots can receive the same update. Even a passive room post
+    // is a write, so topic ownership applies before either capture path.
     if (unaddressed && isBoundToOtherTopics(chatIdStr, topicId)) return null
     if (!options.config?.normalizePassive && unaddressed && !capturable) return null
 
@@ -624,7 +594,6 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): ChannelA
       messageId: String(msg.message_id),
       text: cleanText,
       ...(isAuthoredTelegramText(msg) ? { telegramDecisionText: cleanText } : {}),
-      ...(isAuthoredGroupText(msg) ? { telegramAuthoredText: cleanText } : {}),
       mediaUrl,
       mediaType,
       mediaMime,
@@ -791,7 +760,7 @@ export function createTelegramAdapter(options: TelegramAdapterOptions): ChannelA
     const merged: TelegramMessage = { ...first, text: mergedText }
 
     const parsed = parseMessage(merged)
-    if (parsed && !frag.messages.every(isAuthoredGroupText)) delete parsed.telegramAuthoredText
+    if (parsed && !frag.messages.every(isAuthoredTelegramText)) delete parsed.telegramDecisionText
     if (parsed && options.onMessage) {
       options.onMessage(parsed)
     }

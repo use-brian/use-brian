@@ -11,17 +11,10 @@
 import type { FileStore } from '@use-brian/core/files/types.js'
 import type { ContentBlock } from '@use-brian/agent-runtime/providers/types.js'
 import type { IncomingFile } from '@use-brian/channels'
-import { findOrCreateSession } from '../db/sessions.js'
+import { openChannelSession, type ChannelSessionInput } from './channel-session.js'
 
-export type CacheInboundImageInput = {
+export type CacheInboundImageInput = ChannelSessionInput & {
   fileStore: FileStore
-  /** Session key — MUST match what the channel pipeline passes to
-   *  `findOrCreateSession` for this turn (telegram official: the linked
-   *  user id; telegram BYO: the channel user id). */
-  channelType: string
-  channelId: string
-  userId: string
-  assistant: { id: string; workspaceId?: string | null }
   file: { buffer: Buffer; mime: string; fileName: string }
 }
 
@@ -43,12 +36,7 @@ export async function cacheInboundImage(input: CacheInboundImageInput): Promise<
   try {
     // Idempotent pre-resolve of the turn's own session (same key the pipeline
     // uses) — `file_cache.session_id` is NOT NULL.
-    const session = await findOrCreateSession({
-      assistantId: input.assistant.id,
-      userId: input.userId,
-      channelType: input.channelType,
-      channelId: input.channelId,
-    })
+    const session = await openChannelSession(input)
     const cached = await input.fileStore.cache({
       sessionId: session.id,
       fileName: input.file.fileName,

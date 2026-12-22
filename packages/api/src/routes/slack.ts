@@ -43,7 +43,6 @@ import type {
   SlackConversationMessage,
 } from '@use-brian/channels'
 import { findAssistantById, findUserById } from '../db/users.js'
-import { query } from '../db/client.js'
 import { withChatLock } from '../db/chat-lock.js'
 import { resolveChannelUser, fetchSlackProfile, ensureAssistantMember, channelLinkBindsHere, type ChannelUserStore } from '../db/channel-user-store.js'
 import type { LinkCodeStore } from '../db/link-codes.js'
@@ -72,6 +71,7 @@ import { billingPartyForAssistant } from '../billing-party.js'
 import type { DeferredConfirmationStore } from '../db/deferred-confirmation-store.js'
 import { ensureSlackConnectorInstance } from '../ingest/slack-connector-instance.js'
 import { cacheInboundImageTag } from './channel-file-cache.js'
+import { channelAddress, type ChannelLink } from './channel-session.js'
 import { classifyMedia, buildDocumentFiledReply, buildOversizeDocReply } from '../ingest/channel-media-intake.js'
 import { dispatchReactionFeedback } from '../feedback/reaction-dispatch.js'
 import {
@@ -243,10 +243,6 @@ type SlackRouteOptions = {
   slackWebhookIngestor?: SlackWebhookIngestor
 }
 
-/** The in-flight query loop for one Slack channel: its abort handle and the
- *  `ts` of the inbound message it is answering. */
-export type ActiveSlackTurn = { controller: AbortController; messageId?: string }
-
 /**
  * Resolve the Slack reply target and Brian conversation id together so they
  * cannot drift. Thread delivery uses Slack's separate `thread_ts`; session
@@ -290,25 +286,11 @@ export async function resolveSlackAddressing(input: {
   })
 }
 
-/**
- * Edit-to-retry only cancels the running loop when the edited message IS
- * the one that loop is answering. Both ids must be known for that claim
- * to hold - an unknown id on either side is "some other message", never
- * "probably the same one", because the cost of a wrong abort is a dead
- * turn for an unrelated request.
- */
-export function shouldAbortForEdit(
-  active: ActiveSlackTurn,
-  editedMessageId: string | undefined,
-): boolean {
-  return !!active.messageId && !!editedMessageId && active.messageId === editedMessageId
-}
-
 export type SlackSenderResolution = {
   userId: string
   isIdentified: boolean
-  /** true when a link-code binding decided the identity (email path skipped). */
-  viaLink: boolean
+  /** Only set when an account link decided the identity (email path skipped). */
+  link?: ChannelLink
 }
 
 /**
@@ -366,7 +348,7 @@ export async function resolveSlackSender(params: {
         const found = await findUser(linked.userId)
         if (found) {
           await ensureMember(assistantId, found.id)
-          return { userId: found.id, isIdentified: true, viaLink: true }
+          return { userId: found.id, isIdentified: true, link: linked }
         }
       }
     } catch (err) {
@@ -384,7 +366,7 @@ export async function resolveSlackSender(params: {
         assistantId,
         params.fetchProfile,
       )
-      return { userId: resolved.user.id, isIdentified: resolved.isIdentified, viaLink: false }
+      return { userId: resolved.user.id, isIdentified: resolved.isIdentified }
     } catch (err) {
       console.error('[slack] channel user resolution failed:', err)
     }
@@ -723,7 +705,7 @@ export function slackRoutes(options: SlackRouteOptions): Router {
         const sender = await resolveSender()
         if (!sender) return
         await postPassiveChannelMessage({
-          assistant: { id: assistant.id, name: assistant.name, workspaceId: assistant.workspaceId },
+          assistant,
           channelType: 'slack',
           channelIntegrationId: integration.id,
           isGroupChat: true,
@@ -844,6 +826,7 @@ export function slackRoutes(options: SlackRouteOptions): Router {
           channelUserId,
           ownerId,
           isIdentified,
+          link: sender.link,
           integrationId: integration.id,
           archiveConnectorInstanceId: integration.connectorInstanceId,
           threadTs,
@@ -1242,6 +1225,7 @@ type ProcessMessageParams = {
   channelUserId: string
   ownerId: string
   isIdentified: boolean
+  link?: ChannelLink
   integrationId: string
   archiveConnectorInstanceId?: string | null
   threadTs?: string
@@ -1607,6 +1591,9 @@ export async function loadSlackThreadBootstrapContext(args: {
 
 async function processMessage(params: ProcessMessageParams): Promise<void> {
   const { adapter, incoming, assistant, channelUserId, ownerId, isIdentified, threadTs, botToken, ingestChannelMediaRef } = params
+  const address = channelAddress('slack', incoming, {
+    channelIntegrationId: params.integrationId, sessionChannelId: params.sessionChannelId, link: params.link,
+  })
   const threadOpts = threadTs ? { threadTs } : undefined
 
   const statusThreadTs = incoming.replyToMessageId ?? incoming.messageId
@@ -1717,12 +1704,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
         const tag = params.fileStore
           ? await cacheInboundImageTag({
               fileStore: params.fileStore,
-              channelType: 'slack',
-              channelId: params.sessionChannelId,
-              // MUST match what processChannelMessage below passes as
-              // `userId` — the cache row's session is an idempotent
-              // find of the turn's own session, and a mismatch would
-              // create a second session and an unreadable cache row.
+              ...address,
               userId: channelUserId,
               assistant,
               file: { buffer: dl.buffer, mime: dl.mimeType, fileName: dl.name },
@@ -1757,6 +1739,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
   const extraTools = new Map(params.tools)
   let providerVisibleContext: string | null = null
   let readProviderHistory: (() => Promise<string | null>) | undefined
+  let providerHistoryTool: Tool | undefined
   if (params.room && !threadTs) {
     // A channel-level room hydrates once from the channel's recent history
     // (D16). Slack returns newest first.
@@ -1793,10 +1776,7 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
       return limitSlackThreadRead(await cachedThreadRead, limit)
     }
 
-    extraTools.set(
-      'readCurrentSlackThread',
-      createSlackReadCurrentThreadTool({ readThread }),
-    )
+    providerHistoryTool = createSlackReadCurrentThreadTool({ readThread })
 
     // A room hydrates once from the same thread read (D16), whatever its
     // transcript holds; the pipeline claims it.
@@ -1901,20 +1881,17 @@ async function processMessage(params: ProcessMessageParams): Promise<void> {
     ownerId,
     assistant: { ...assistant, ownerUserId: ownerId },
     isIdentified,
-    channelType: 'slack',
-    channelId: incoming.channelId,
-    channelIntegrationId: params.integrationId,
+    ...address,
     channelIntegrationStore: params.integrationStore,
-    sessionChannelId: params.sessionChannelId,
     realtimeThreadTarget: params.realtimeThreadTarget,
     actorChannelId: incoming.userId, // Slack user id (e.g. U0123) → X-UseBrian-Actor-Id
     messageText: incoming.text,
     userContentBlocks,
     providerVisibleContext,
     readProviderHistory,
+    providerHistoryTool,
     // Raw paste for the large-paste intercept (Slack has no prefix wrapper).
     rawUserText: incoming.text ?? '',
-    isGroupChat: incoming.isGroupChat,
     replyToMessageId: incoming.replyToMessageId ?? null,
     incomingChannelMessageId: incoming.messageId ?? null,
     archiveIncoming: incoming,

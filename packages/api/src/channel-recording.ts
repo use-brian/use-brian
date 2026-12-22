@@ -6,7 +6,7 @@ import { sessionKindSql } from './session-kind.js'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import type { ResourceScope } from '@use-brian/agent-runtime/security/derived-scope.js'
-import { maxSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
+import { maxSensitivity, minSensitivity, type Sensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { parseTopicChannelId, type TelegramTextDelivery } from '@use-brian/channels'
 import { getPool, query } from './db/client.js'
 import { conversationAnchorWriteAdmissionActive } from './db/conversation-visibility.js'
@@ -42,13 +42,13 @@ async function lockWorkspace(db: PoolClient, integrationId: string) {
 
 export async function recordingDestinationScope(db: PoolClient, input: { integrationId: string; conversationId: string; assistantId: string },
   owner: { ownerUserId: string; workspaceId: string }, policy: RecordingPolicy) {
-  const assistant = (await db.query<{ clearance: string }>('SELECT clearance FROM assistants WHERE id=$1 AND workspace_id=$2 FOR SHARE', [input.assistantId,owner.workspaceId])).rows[0]
+  const assistant = (await db.query<{ clearance: Sensitivity }>('SELECT clearance FROM assistants WHERE id=$1 AND workspace_id=$2 FOR SHARE', [input.assistantId,owner.workspaceId])).rows[0]
   if (!assistant) throw unavailable()
   if (policy.destination === 'personal') {
     const source = await admitChannelRoom(db, { assistantId: input.assistantId, userId: owner.ownerUserId,
       workspaceId: owner.workspaceId, channelType: 'telegram', channelId: input.conversationId, channelIntegrationId: input.integrationId })
     await db.query("SELECT set_config('app.session_creation_admission','',true)")
-    return source
+    return { ...source, inputSensitivity: minSensitivity(source.effectiveClearance as Sensitivity, assistant.clearance) }
   }
   if (policy.projectId) {
     const grant = await db.query(`SELECT 1 FROM project_shared_scopes ps JOIN workspace_projects p ON p.id=ps.project_id
@@ -72,7 +72,8 @@ export async function recordingDestinationScope(db: PoolClient, input: { integra
   await db.query(`SELECT set_config('app.session_creation_admission',
     CASE WHEN nullif(current_setting('app.session_creation_admission',true),'') IS NULL THEN ''
     ELSE (current_setting('app.session_creation_admission',true)::jsonb || jsonb_build_object('sensitivity',$1::text))::text END,true)`, [effectiveClearance])
-  return { effectiveClearance, contextGroupId: chosen.contextGroupId ?? null,
+  return { effectiveClearance, inputSensitivity: minSensitivity(group.effectiveClearance as Sensitivity, assistant.clearance),
+    contextGroupId: chosen.contextGroupId ?? null,
     contextProjectId: policy.projectId, contextCompartments: [...new Set([
       ...chosen.contextCompartments ?? [], ...(policy.projectId ? [`project:${policy.projectId}`] : []),
     ])] }
@@ -128,7 +129,7 @@ async function appendTelegramRecording(input: RecordingMessage): Promise<Recordi
     await db.query('UPDATE channel_recording_policies SET integration_id=$2 WHERE id=$1', [policy.id,input.integrationId])
     const prior = (await db.query<{ sessionId: string | null }>(`SELECT session_id AS "sessionId" FROM channel_recording_messages WHERE policy_id=$1 AND provider_message_id=$2`, [policy.id, input.providerMessageId])).rows[0]
     if (prior) { await db.query('COMMIT'); return null }
-    const scope = await recordingDestinationScope(db,input,owner,policy)
+    const { inputSensitivity, ...scope } = await recordingDestinationScope(db,input,owner,policy)
     if (policy.sessionId) {
       const current = (await db.query<{ clearance: string; compartments: string[]; assistantId: string; projectId: string | null; groupId: string | null }>(
         'SELECT effective_clearance AS clearance,context_compartments AS compartments,assistant_id AS "assistantId",context_project_id AS "projectId",context_group_id AS "groupId" FROM sessions WHERE id=$1 FOR SHARE', [policy.sessionId])).rows[0]
@@ -175,7 +176,8 @@ async function appendTelegramRecording(input: RecordingMessage): Promise<Recordi
     const appended = await appendChannelRoomMessage({ sessionId: policy.sessionId!, role: input.role ?? 'user', content: [{ type: 'text', text: input.text }],
       senderUserId: input.senderUserId, publishedSenderName: input.publishedSenderName, channelMessageId: input.providerMessageId, scope: {
         workspaceId: owner.workspaceId, userId: policy.destination === 'personal' ? owner.ownerUserId : null,
-        assistantId: null, sensitivity: stored.clearance, compartments: stored.compartments, projectIds: stored.projectId ? [stored.projectId] : [],
+        assistantId: null, sensitivity: input.role === 'assistant' ? stored.clearance : inputSensitivity,
+        compartments: stored.compartments, projectIds: stored.projectId ? [stored.projectId] : [],
       } }, db)
     if (nativeRecord && (await db.query('SELECT 1 FROM public.conversation_message_quarantine WHERE message_id=$1',[appended.message.id])).rows.length)
       throw unavailable()

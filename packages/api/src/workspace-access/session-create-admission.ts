@@ -5,7 +5,8 @@ import { classifySession, sessionKindSql } from '../session-kind.js'
 import type { PoolClient } from 'pg'
 import { scopeGrantContains } from '@use-brian/agent-runtime/security/context-scope.js'
 import type { query } from '../db/client.js'
-import { resolveRoutingForSurface } from '../db/channels-store.js'
+import { resolveRoutingForSurface, resolveTelegramRoutingForSurface } from '../db/channels-store.js'
+import { verifiedWechatChannelId } from '../db/channel-identity-bindings.js'
 import { providerChannelIdFromSession } from '../db/session-channel-id.js'
 import { createDbContextScopeStore } from '../db/context-scope-store.js'
 import { resolveOperationCeilingsSystem } from '../db/workspace-store.js'
@@ -246,48 +247,73 @@ export type PersonalWebSessionPrincipal = {
   actorUserId: string; authSessionId: string; authVersion: number
 }
 
-/** Only the verified Feishu DM adapter supplies this receipt. */
-export type LinkedFeishuSessionPrincipal = {
-  accountLinkId: string; linkedAtGeneration: string; linkedAssistantId: string | null; providerUserId: string; integrationId: string
+/** The account link captured at ingress, or a WeChat binding keyed by the session address. */
+export type LinkedChannelPrincipal = { providerUserId: string; integrationId: string } & (
+  | { accountLinkId: string; linkedAtGeneration: string; linkedAssistantId: string | null }
+  | { accountLinkId?: never }
+)
+
+async function verifyDmRoute(client: PoolClient, params: Input & { workspaceId: string }, principal: LinkedChannelPrincipal) {
+  const { channelType, workspaceId, assistantId, userId, channelId } = params
+  let surface: string | null = providerChannelIdFromSession(channelType, channelId)
+  let channel: string | null | undefined
+  if (channelType === 'wechat') {
+    surface = principal.providerUserId
+    channel = await verifiedWechatChannelId({ workspaceId, accountId: userId, peerId: surface,
+      sessionChannelId: channelId, channelIntegrationId: principal.integrationId }, client)
+  } else if (principal.accountLinkId) {
+    // A link is global, but the receiving installation and its route are not.
+    channel = (await client.query<{ channelId: string }>(`SELECT c.id AS "channelId"
+      FROM linked_identities l CROSS JOIN channel_integrations ci JOIN channels c ON c.id=ci.channel_id
+      WHERE l.id=$1 AND l.provider=$8 AND l.provider_id=$2 AND l.user_id=$3
+        AND l.metadata->>'reason' IS DISTINCT FROM 'email-discovery'
+        AND extract(epoch FROM l.linked_at)::text=$6
+        AND (SELECT cr.assistant_id FROM channel_routes cr WHERE cr.provider=l.provider AND cr.provider_id=l.provider_id FOR SHARE)
+          IS NOT DISTINCT FROM $7::uuid
+        AND ci.id=$4 AND ci.channel_type=l.provider AND ci.status='active'
+        AND c.workspace_id=$5 AND c.channel_type=l.provider AND c.status='active' FOR UPDATE OF c FOR SHARE OF l,ci`,
+    [principal.accountLinkId, principal.providerUserId, userId, principal.integrationId, workspaceId,
+      principal.linkedAtGeneration, principal.linkedAssistantId, channelType])).rows[0]?.channelId
+    // BYON uses the installation's default route, not a per-JID override.
+    if (channelType === 'whatsapp') surface = null
+  }
+  if (!channel) throw new ContextNotAvailableError('workspace', 'not_a_member')
+  const resolveRoute = channelType === 'telegram' ? resolveTelegramRoutingForSurface : resolveRoutingForSurface
+  const routing = await resolveRoute(channel, surface, client)
+  if (routing?.assistantId !== assistantId) throw new ContextNotAvailableError('workspace', 'not_found')
 }
 
 /** Choose the linked member's existing Home Department for a fresh DM. The
  * caller writes the personal session in this same transaction. */
-export async function admitLinkedFeishuSession<T extends Input>(client: PoolClient, params: T, principal: LinkedFeishuSessionPrincipal): Promise<T> {
+export async function admitLinkedChannelSession<T extends Input>(client: PoolClient, params: T, principal: LinkedChannelPrincipal): Promise<T> {
   const { workspaceId, userId, assistantId } = params
-  if (params.channelType !== 'feishu' || !workspaceId) throw new ContextNotAvailableError('workspace', 'not_found')
+  if (!workspaceId) throw new ContextNotAvailableError('workspace', 'not_found')
   const workspace = (await client.query<{ departmentReadV2: boolean }>(
     'SELECT department_read_v2 AS "departmentReadV2" FROM workspaces WHERE id=$1 FOR SHARE', [workspaceId])).rows[0]
   const assistant = (await client.query<TurnScopeAssistant>(`SELECT id,workspace_id AS "workspaceId",kind,clearance,compartments,
     default_compartments AS "defaultCompartments",team_scope_mode AS "teamScopeMode",project_scope_mode AS "projectScopeMode",
     default_project_id AS "defaultProjectId" FROM assistants WHERE id=$1 AND workspace_id=$2 FOR SHARE`, [assistantId, workspaceId])).rows[0]
   if (!workspace || !assistant) throw new ContextNotAvailableError('workspace', 'not_found')
-  const link = (await client.query<{ channelId: string }>(`SELECT c.id AS "channelId"
-    FROM linked_identities l CROSS JOIN channel_integrations ci JOIN channels c ON c.id=ci.channel_id
-    WHERE l.id=$1 AND l.provider='feishu' AND l.provider_id=$2 AND l.user_id=$3
-      AND public.assistant_visible_to_member(l.user_id,$8::uuid)
-      AND l.metadata->>'reason' IS DISTINCT FROM 'email-discovery'
-      AND extract(epoch FROM l.linked_at)::text=$6
-      AND (SELECT cr.assistant_id FROM channel_routes cr WHERE cr.provider=l.provider AND cr.provider_id=l.provider_id FOR SHARE)
-        IS NOT DISTINCT FROM $7::uuid
-      AND ci.id=$4 AND ci.channel_type='feishu' AND ci.status='active'
-      AND c.workspace_id=$5 AND c.channel_type='feishu' AND c.status='active' FOR UPDATE OF c FOR SHARE OF l,ci`,
-  [principal.accountLinkId, principal.providerUserId, userId, principal.integrationId, workspaceId, principal.linkedAtGeneration, principal.linkedAssistantId, assistantId])).rows[0]
-  if (!link) throw new ContextNotAvailableError('workspace', 'not_a_member')
-  const routing = await resolveRoutingForSurface(link.channelId, providerChannelIdFromSession('feishu', params.channelId), client)
-  if (routing?.assistantId !== assistantId) throw new ContextNotAvailableError('workspace', 'not_found')
+  await verifyDmRoute(client, { ...params, workspaceId }, principal)
+  // Feishu requires directory visibility even on resume. Other routed bots
+  // can serve a member below the bot's tier, but never past a block or placement.
+  const member = (await client.query<{ homeDepartmentId: string | null }>(
+    `SELECT m.home_department_id AS "homeDepartmentId" FROM workspace_members m
+     JOIN assistants a ON a.workspace_id=m.workspace_id AND a.id=$3
+     WHERE m.workspace_id=$1 AND m.user_id=$2 AND CASE WHEN $4='feishu'
+       THEN public.assistant_visible_to_member(m.user_id,a.id)
+       ELSE NOT (m.user_id=ANY(a.blocked_user_ids)) AND public.assistant_placement_visible(m.user_id,a.id)
+     END FOR SHARE OF m`, [workspaceId, userId, assistantId, params.channelType])).rows[0]
+  if (!member) throw new ContextNotAvailableError('workspace', 'not_a_member')
   const existing = (await client.query(`SELECT workspace_id AS "workspaceId",effective_clearance AS "effectiveClearance",
     context_group_id AS "contextGroupId",context_project_id AS "contextProjectId",context_compartments AS "contextCompartments"
-    FROM sessions s WHERE assistant_id=$1 AND user_id=$2 AND channel_type='feishu' AND channel_id=$3 AND app_id=$4
+    FROM sessions s WHERE assistant_id=$1 AND user_id=$2 AND channel_type=$5 AND channel_id=$3 AND app_id=$4
       AND ${sessionKindSql.privateEnvelope('s')} FOR UPDATE`,
-  [assistantId, userId, params.channelId, params.appId ?? 'Use Brian'])).rows[0]
+  [assistantId, userId, params.channelId, params.appId ?? 'Use Brian', params.channelType])).rows[0]
   if (existing) {
     if (existing.workspaceId && existing.workspaceId !== workspaceId) throw new ContextNotAvailableError('workspace', 'not_found')
     return { ...params, ...existing, workspaceId }
   }
-  const member = (await client.query<{ homeDepartmentId: string | null }>(
-    'SELECT home_department_id AS "homeDepartmentId" FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 FOR SHARE', [workspaceId, userId])).rows[0]
-  if (!member) throw new ContextNotAvailableError('workspace', 'not_a_member')
   if (!workspace.departmentReadV2 || !member.homeDepartmentId) return params
   const binding = { contextGroupId: member.homeDepartmentId, contextProjectId: assistant.defaultProjectId ?? null }
   const execute: typeof query = (sql, values) => client.query(sql, values)
@@ -295,15 +321,16 @@ export async function admitLinkedFeishuSession<T extends Input>(client: PoolClie
     store: createDbContextScopeStore(client),
     resolveReadCeilings: (uid, wid, clearance, compartments) => resolveOperationCeilingsSystem(uid, wid, clearance, compartments, true, execute),
   })
-  const clearance = scope.access.departmentRead?.departments[member.homeDepartmentId]
-  if (!scope.activeTeam || !clearance) throw new ContextNotAvailableError('team', 'outside_grant')
+  if (!scope.activeTeam || !scope.access.departmentRead?.departments[member.homeDepartmentId]) throw new ContextNotAvailableError('team', 'outside_grant')
   const selectedProject = scope.activeProjectId
   // The receiving record includes readable labels. Live mutation authority
   // still comes from the turn resolver, whose write labels exclude oversight.
   const contextCompartments = selectedProject && scope.access.departmentRead?.projects?.[selectedProject] === 'oversight'
     ? [...scope.writeCompartments, `project:${selectedProject}`].sort()
     : scope.writeCompartments
-  return { ...params, ...binding, effectiveClearance: clearance, contextCompartments }
+  // Admission selects the binding only. The session INSERT applies the same
+  // member, assistant and department limits as for every other connector DM.
+  return { ...params, ...binding, contextCompartments }
 }
 
 /** Personal web roots are private, not ordinary shared work. No mode or

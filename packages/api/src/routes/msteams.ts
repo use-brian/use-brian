@@ -49,6 +49,7 @@ import { channelConfirmations, confirmationMessage, roomInteractionScope, type C
 import { isWorkspaceAdmin, postPassiveChannelMessage, resolveRoomBinding } from '../channel-room/room.js'
 import { channelUserErrorText } from './_channel-error-text.js'
 import { buildDownloadedChannelContent } from './channel-file-cache.js'
+import { channelAddress } from './channel-session.js'
 import { createEditableChannelStatus } from './channel-editable-status.js'
 import { billingPartyForAssistant } from '../billing-party.js'
 
@@ -322,7 +323,7 @@ export function msteamsRoutes(options: MsTeamsRouteOptions): Router {
 
       if (unaddressed) {
         await postPassiveChannelMessage({
-          assistant: { id: assistant.id, name: assistant.name, workspaceId: assistant.workspaceId },
+          assistant,
           channelType: 'msteams',
           channelIntegrationId: integration.id,
           isGroupChat: true,
@@ -378,6 +379,7 @@ export function msteamsRoutes(options: MsTeamsRouteOptions): Router {
   }): Promise<void> {
     const { adapter, incoming, assistant, channelUserId, ownerId, isIdentified, routing } = params
     const channelId = incoming.channelId
+    const address = channelAddress('msteams', incoming, { channelIntegrationId: params.integrationId })
 
     // Teams file.download.info provides pre-authorized URLs. Fetch directly without credentials.
     const downloads = await Promise.all((incoming.files ?? []).map(async (file) => {
@@ -394,7 +396,7 @@ export function msteamsRoutes(options: MsTeamsRouteOptions): Router {
       }
     }))
     const userContentBlocks = await buildDownloadedChannelContent(incoming.text, downloads, {
-      fileStore: options.fileStore, channelType: 'msteams', channelId, userId: channelUserId, assistant,
+      fileStore: options.fileStore, ...address, userId: channelUserId, assistant,
     })
     if (!userContentBlocks.length) return
 
@@ -412,14 +414,11 @@ export function msteamsRoutes(options: MsTeamsRouteOptions): Router {
       ownerId,
       assistant: { ...assistant, ownerUserId: ownerId },
       isIdentified,
-      channelType: 'msteams',
-      channelId,
-      channelIntegrationId: params.integrationId,
+      ...address,
       channelIntegrationStore: options.integrationStore,
       messageText: incoming.text,
       userContentBlocks,
       rawUserText: incoming.text ?? '',
-      isGroupChat: incoming.isGroupChat,
       replyToMessageId: incoming.replyToMessageId ?? null,
       incomingChannelMessageId: incoming.messageId ?? null,
       archiveIncoming: incoming,

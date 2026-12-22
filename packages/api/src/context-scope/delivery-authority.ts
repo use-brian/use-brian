@@ -9,9 +9,8 @@ import {
   type AccessCeiling,
 } from '@use-brian/agent-runtime/security/access-ceiling.js'
 import { ContextScopeAccumulator, type ScopeEvidence } from '@use-brian/agent-runtime/security/context-scope.js'
-import { canRead, isSensitivity, maxSensitivity } from '@use-brian/agent-runtime/security/sensitivity.js'
 import { parseTopicChannelId } from '@use-brian/channels'
-import { getGroupAudienceBindingsSystem, recoveredTelegramInputAt, type ChannelIntegrationStore, type DeliveryAudienceBinding } from '../db/channel-integrations.js'
+import { getGroupAudienceBindingsSystem, type ChannelIntegrationStore, type DeliveryAudienceBinding } from '../db/channel-integrations.js'
 import { findSessionByChannel, readSessionById, type Session } from '../db/sessions.js'
 import { providerChannelIdFromSession } from '../db/session-channel-id.js'
 import { policyFor } from '../session-kind.js'
@@ -104,10 +103,8 @@ export type DeliveryAudienceEnvelopeDecision =
   | {
       allowed: true
       ceiling: AccessCeiling
-      /** Shared scope for incoming Telegram text under an explicit or recovered input policy. */
-      inputCeiling?: AccessCeiling
-      /** Latest applicable approval, in milliseconds since the epoch. */
-      inputApprovedAt?: number
+      /** Original group policy when personal access further restricts the speaker. */
+      groupCeiling?: AccessCeiling
       /** Fingerprint of the applicable approved bindings, for in-flight rechecks. */
       bindingRevision?: string
       source: 'member' | 'binding' | 'public'
@@ -213,7 +210,9 @@ function envelopeDenied(detail?: DeliveryAudienceDenialDetail, diagnostic?: Deli
   return denial(detail, diagnostic)
 }
 
-function externalAudienceType(channelType: string, channelId: string): 'individual' | 'group' | null {
+/** Stored workflows may lack a provider event. Infer only known address formats. */
+export function externalAudienceType({ channelType, channelId, recipientType }: DeliveryAudienceInput): 'individual' | 'group' | null {
+  if (recipientType) return recipientType
   const bare = parseTopicChannelId(channelId).chatId
   if (channelType === 'telegram') return bare.startsWith('-') ? 'group' : 'individual'
   if (channelType === 'slack') return bare.startsWith('D') ? 'individual' : /^[CG]/.test(bare) ? 'group' : null
@@ -372,7 +371,7 @@ async function resolveEnvelope(
       : envelopeDenied(undefined, member.diagnostic)
   }
 
-  const inferredType = input.recipientType ?? externalAudienceType(input.channelType, input.channelId)
+  const inferredType = externalAudienceType(input)
   const loadBindings = async () => {
     const integration = await integrationForTarget(input, deps.integrationStore)
     const addressedGroup = inferredType==='group' && input.sessionChannelId
@@ -380,7 +379,7 @@ async function resolveEnvelope(
       ? input.sessionChannelId : input.channelId
     const parent = parseTopicChannelId(providerChannelIdFromSession(input.channelType,addressedGroup)).chatId
     const candidates = integration && inferredType === 'group' && deps.integrationStore?.getGroupAudienceBindingsSystem
-      ? await deps.integrationStore.getGroupAudienceBindingsSystem(input.workspaceId, input.channelType, addressedGroup, input)
+      ? await deps.integrationStore.getGroupAudienceBindingsSystem(input.workspaceId, input.channelType, addressedGroup)
       : integration?.config?.deliveryAudienceBindings
     return candidates?.filter(candidate => candidate.version === 1
       && (candidate.channelId === addressedGroup || candidate.channelId === parent)) ?? []
@@ -389,7 +388,7 @@ async function resolveEnvelope(
   // creates its record. A new row cannot replace the approved recipient.
   const workflowBindings = deps.verifyStoredWorkflowRecipient && inferredType === 'individual' ? await loadBindings() : undefined
   if (workflowBindings?.length) return resolveApprovedBindings(input, deps, workflowBindings)
-  if (inferredType === 'individual' && input.recipientType !== 'group') {
+  if (inferredType === 'individual') {
     const personalSession = await deps.findChannelSession({
       assistantId: input.assistantId,
       userId: input.userId,
@@ -424,7 +423,7 @@ export async function resolveGroupAudienceSystem(
     if (!locked.rows.length) return envelopeDenied(undefined, 'verification_error')
   }
   const execute: typeof query | undefined = client ? (sql, values) => client.query(sql, values) : undefined
-  const bindings = await getGroupAudienceBindingsSystem(input.workspaceId, input.channelType, input.channelId, input, execute)
+  const bindings = await getGroupAudienceBindingsSystem(input.workspaceId, input.channelType, input.channelId, execute)
   const deps = resolvedDependencies(client ? { getWorkspaceRole: async (userId, workspaceId) =>
     (await client.query<{ role: 'owner' | 'admin' | 'member' }>(
       `SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2${options?.lockApproval ? ' FOR SHARE NOWAIT' : ''}`,
@@ -434,7 +433,7 @@ export async function resolveGroupAudienceSystem(
 }
 
 async function resolveApprovedBindings(input: DeliveryAudienceInput, deps: ReturnType<typeof resolvedDependencies>, bindings: DeliveryAudienceBinding[]): Promise<DeliveryAudienceEnvelopeDecision> {
-  const inferredType = input.recipientType ?? externalAudienceType(input.channelType, input.channelId)
+  const inferredType = externalAudienceType(input)
   if (bindings.length === 0) {
     return {
       allowed: true,
@@ -456,10 +455,6 @@ async function resolveApprovedBindings(input: DeliveryAudienceInput, deps: Retur
   let ceiling: AccessCeiling | null = null
   for (const binding of bindings) {
     if (inferredType && binding.audienceType !== inferredType) return envelopeDenied(undefined, 'binding_audience_mismatch')
-    if (binding.inputClearance !== undefined && (
-      input.channelType !== 'telegram' || binding.audienceType !== 'group' || !binding.channelId.startsWith('-')
-      || !isSensitivity(binding.inputClearance) || !canRead(binding.clearance, binding.inputClearance)
-    )) return envelopeDenied(undefined, 'binding_audience_mismatch')
     if (binding.expiresAt) {
       const expiresAt = Date.parse(binding.expiresAt)
       if (!Number.isFinite(expiresAt) || expiresAt <= deps.now()) return envelopeDenied(undefined, 'binding_expired')
@@ -486,29 +481,13 @@ async function resolveApprovedBindings(input: DeliveryAudienceInput, deps: Retur
   }
   if (!ceiling) return envelopeDenied(undefined, 'no_binding_ceiling')
   const revisions = bindings.map(binding => JSON.stringify([binding.version, binding.channelId, binding.audienceType,
-    binding.clearance, binding.inputClearance, [...binding.compartments].sort(), [...binding.projectIds].sort(),
+    binding.clearance, null, // Preserve the former input-tier slot in existing workflow fingerprints.
+    [...binding.compartments].sort(), [...binding.projectIds].sort(),
     binding.companyWide ?? false, binding.recipientUserId, binding.expiresAt, binding.approvedByUserId, binding.approvedAt])).sort()
   const bindingRevision = createHash('sha256').update(JSON.stringify(revisions)).digest('hex')
   if (inferredType === 'group' && !ceiling.userId) {
-    // Every bot sees the same provider message. A lower input tier on one
-    // approval cannot relax the sensitivity required by another approval.
-    let inputScope
-    if (bindings.some((binding) => binding.inputClearance !== undefined)) {
-      const inputApprovedAt = Math.max(...bindings.map((binding) => Date.parse(binding.approvedAt)))
-      if (!Number.isFinite(inputApprovedAt)) return envelopeDenied(undefined, 'binding_audience_mismatch')
-      const clearance = maxSensitivity(...bindings.map((binding) => binding.inputClearance ?? binding.clearance))
-      inputScope = { inputCeiling: { ...ceiling, clearance }, inputApprovedAt }
-    }
-    if (!inputScope && input.channelType === 'telegram' && ceiling.clearance === 'confidential'
-      && bindings.every(binding => Number.isFinite(binding[recoveredTelegramInputAt]))) {
-      // The store attests the complete original approval set, assistant,
-      // installation and exact provider address. The activation time excludes
-      // old deliveries, even when first observed after the upgrade.
-      const inputApprovedAt = Math.max(...bindings.map(binding => binding[recoveredTelegramInputAt]!))
-      inputScope = { inputCeiling: { ...ceiling, clearance: 'internal' as const }, inputApprovedAt }
-    }
     const speaker = await groupSpeakerCeiling(input, ceiling, deps)
-    return { allowed: true, ceiling: speaker ?? ceiling, ...inputScope, source: 'binding', bindingRevision }
+    if (speaker) return { allowed: true, ceiling: speaker, groupCeiling: ceiling, source: 'binding', bindingRevision }
   }
   return { allowed: true, ceiling, source: 'binding', bindingRevision }
 }

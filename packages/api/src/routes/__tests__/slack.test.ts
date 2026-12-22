@@ -91,7 +91,6 @@ vi.mock('../../billing/credit-gate.js', () => ({
 
 import {
   slackRoutes,
-  shouldAbortForEdit,
   resolveSlackSender,
   resolveSlackAddressing,
   resolveSlackThreadScope,
@@ -561,32 +560,6 @@ describe('[COMP:api/slack-route] Slack webhook route', () => {
   })
 })
 
-// ── Edit-to-retry targets the message being answered, never the channel ──
-//
-// `activeAbortControllers` is keyed by channel, so an `isEdit` inbound used
-// to abort WHATEVER turn was running there. On 2026-08-18 a link-unfurl
-// `message_changed` on the user's next message killed an in-flight "yes"
-// confirmation ("Something went wrong. Please try again."). The adapter now
-// drops non-edit `message_changed` events, and the route only aborts when
-// the edited message IS the one the loop is answering.
-describe('[COMP:api/slack-route] shouldAbortForEdit', () => {
-  const running = (messageId?: string) => ({ controller: new AbortController(), messageId })
-
-  it('aborts when the edited message is the one being answered', () => {
-    expect(shouldAbortForEdit(running('1.100'), '1.100')).toBe(true)
-  })
-
-  it('does NOT abort an unrelated running turn', () => {
-    expect(shouldAbortForEdit(running('1.100'), '1.200')).toBe(false)
-  })
-
-  it('never aborts on an unknown id on either side', () => {
-    expect(shouldAbortForEdit(running(undefined), '1.100')).toBe(false)
-    expect(shouldAbortForEdit(running('1.100'), undefined)).toBe(false)
-    expect(shouldAbortForEdit(running(undefined), undefined)).toBe(false)
-  })
-})
-
 describe('[COMP:api/slack-route] Slack thread session scope', () => {
   const incoming = (over: Partial<{
     channelId: string
@@ -717,7 +690,7 @@ describe('[COMP:api/slack-route] resolveSlackSender', () => {
         resolveByEmail: resolveByEmail as never,
       },
     })
-    expect(out).toEqual({ userId: 'u_gmail', isIdentified: true, viaLink: true })
+    expect(out).toEqual({ userId: 'u_gmail', isIdentified: true, link: { userId: 'u_gmail', assistantId: null } })
     expect(ensureMember).toHaveBeenCalledWith('asst_1', 'u_gmail')
     expect(resolveByEmail).not.toHaveBeenCalled()
   })
@@ -735,7 +708,7 @@ describe('[COMP:api/slack-route] resolveSlackSender', () => {
         resolveByEmail: resolveByEmail as never,
       },
     })
-    expect(out).toEqual({ userId: 'u_company_email', isIdentified: true, viaLink: false })
+    expect(out).toEqual({ userId: 'u_company_email', isIdentified: true })
     expect(resolveByEmail).toHaveBeenCalledTimes(1)
   })
 
@@ -748,7 +721,7 @@ describe('[COMP:api/slack-route] resolveSlackSender', () => {
       deps: { resolveByEmail: resolveByEmail as never, ensureMember: vi.fn(async () => undefined) },
     })
     expect(out?.userId).toBe('u_company_email')
-    expect(out?.viaLink).toBe(false)
+    expect(out?.link).toBeUndefined()
   })
 
   it('a failing link lookup degrades to the email path, never to a dropped turn', async () => {
@@ -765,7 +738,7 @@ describe('[COMP:api/slack-route] resolveSlackSender', () => {
   it('retains a successfully resolved shadow as the actual actor', async () => {
     const out = await resolveSlackSender({ ...base, channelUserStore: {} as never,
       deps: { resolveByEmail: vi.fn(async () => ({ user: { id: 'shadow-actor' }, isIdentified: false })) as never } })
-    expect(out).toEqual({ userId: 'shadow-actor', isIdentified: false, viaLink: false })
+    expect(out).toEqual({ userId: 'shadow-actor', isIdentified: false })
   })
 
   it('returns no execution identity when both identity lookup paths fail', async () => {

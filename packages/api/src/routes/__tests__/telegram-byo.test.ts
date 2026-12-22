@@ -32,13 +32,13 @@ vi.mock('../../context-scope/resolve-turn-scope.js', async (original) => ({ ...(
 vi.mock('../../channel-room/room.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../channel-room/room.js')>()),
   resolveRoomBinding: vi.fn(async () => null),
-  postPassiveChannelMessage: vi.fn(async () => false),
+  postToChannelRoom: vi.fn(async () => null),
 }))
 import type { ChannelQuestionStore } from '../../workflow/channel-questions.js'
 import { channelQuestionActions, resolveChannelQuestion } from '../channel-questions.js'
 import { channelConfirmations, type ChannelInteractionScope } from '../channel-interactions.js'
 import type { IncomingMessage, OutgoingAction } from '@use-brian/channels'
-import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import request from 'supertest'
 import { createTestApp } from './helpers.js'
 import { TelegramApiError } from '@use-brian/channels'
@@ -47,7 +47,7 @@ import { resolveLiveAccessCeilingSystem } from '../../context-scope/resolve-turn
 import { CUSTOM_MODEL_IMAGE_REJECTION } from '../_channel-error-text.js'
 import { channelUserErrorText } from '../_channel-error-text.js'
 import { AuthorityChangedError } from '../../context-scope/authority-lease.js'
-import type { ChannelHooks } from '../channel-pipeline.js'
+import { processChannelMessage, type ChannelHooks } from '../channel-pipeline.js'
 import type { OutgoingMessage } from '@use-brian/channels'
 import type { ToolConfirmationRequest, ConfirmationResolver } from '@use-brian/agent-runtime/mcp/types.js'
 
@@ -75,14 +75,10 @@ vi.mock('../../workflow/channel-questions.js', async (importOriginal) => ({
   createChannelQuestionStore: () => ({ find: async () => [], isQuestionMessage: async () => false }),
 }))
 
-const { discussionStore } = vi.hoisted(() => ({ discussionStore: {
-  savePost: vi.fn(async () => {}), saveRoot: vi.fn(async () => {}),
-  read: vi.fn<() => Promise<string | null>>(async () => null),
-} }))
-vi.mock('../../telegram-discussion-context.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('../../telegram-discussion-context.js')>(),
-  createTelegramDiscussionStore: () => discussionStore,
-}))
+// Neither discussion routing nor group media intake may use legacy stores.
+afterEach(() => {
+  expect(archiveOwnerQuery.mock.calls.flat().join(' ')).not.toMatch(/telegram_channel_posts|telegram_discussion_roots|channel_media_receipts/i)
+})
 
 // ── Mocks ───────────────────────────────────────────────────────
 
@@ -516,9 +512,6 @@ beforeEach(() => {
   resolveChatArchiveInstanceId.mockReset().mockResolvedValue('archive_instance_1')
   archiveOwnerQuery.mockReset().mockResolvedValue({ rows: [{ ownerUserId: 'archive_owner_1' }] })
   vi.mocked(hasTelegramWorkspaceConversationBinding).mockReset().mockResolvedValue(true)
-  discussionStore.savePost.mockClear()
-  discussionStore.saveRoot.mockClear()
-  discussionStore.read.mockReset().mockResolvedValue(null)
   chatLookupFails = false
   linkedDiscussionChatId = undefined
   chatLockCalls.length = 0
@@ -1729,7 +1722,8 @@ describe('[COMP:api/telegram-byo-route] media-group buffering', () => {
           capabilityStore: {} as never,
           apiUrl: 'http://test',
           fileStore: fileStore as never,
-          linkedAccountStore: { findByProvider: vi.fn(async () => ({ userId: 'owner_1', assistantId: 'assistant_1' })) } as never,
+          linkedAccountStore: { findByProvider: vi.fn(async () => ({ userId: 'owner_1', assistantId: 'assistant_1',
+            id: 'link', linkedAtGeneration: '100.000001' })) } as never,
           channelUserStore: {} as never,
         }),
       )
@@ -1753,12 +1747,12 @@ describe('[COMP:api/telegram-byo-route] media-group buffering', () => {
       // Both photos cached, keyed to this route's own pipeline session key
       // (userId = the CHANNEL user, not the owner-as-such — same value the
       // pipeline passes) and stamped workspace-shared.
+      const dmPrincipal = { accountLinkId: 'link', linkedAtGeneration: '100.000001', linkedAssistantId: 'assistant_1',
+        providerUserId: '42', integrationId: 'integ_1' }
+      expect(processChannelMessage).toHaveBeenLastCalledWith(expect.objectContaining({ dmPrincipal }))
       expect(mockFindOrCreateSession).toHaveBeenCalledWith({
-        assistantId: 'assistant_1',
-        userId: 'owner_1',
-        channelType: 'telegram',
-        channelId: '9001',
-      })
+        assistantId: 'assistant_1', workspaceId: 'ws_1', userId: 'owner_1', channelType: 'telegram', channelId: '9001',
+      }, dmPrincipal)
       expect(fileStore.cache).toHaveBeenCalledTimes(2)
       expect(fileStore.cache).toHaveBeenCalledWith(expect.objectContaining({
         sessionId: 'byo_sess_1',
@@ -2121,10 +2115,9 @@ describe('[COMP:api/telegram-byo-route] allowlisted Telegram guests', () => {
       forward_origin: { type: 'channel', chat: { id: -10010 }, message_id: 7 }, caption: 'Broadcast caption',
     } })
     await flushMicrotasks(); await flushMicrotasks()
-    expect(discussionStore.saveRoot).not.toHaveBeenCalled()
+    expect(admitTelegramRecording).not.toHaveBeenCalled()
     expect(pipelineCalls).toHaveLength(0)
     expect(adapterSendCalls).toHaveLength(0)
-    discussionStore.read.mockResolvedValue('Broadcast caption')
     await postUpdate(makeGuestApp([], null, false, 'allow_all'), { message: {
       message_id: 32, chat: { id: -10020, type: 'supergroup' }, message_thread_id: 30,
       from: { id: 42 }, reply_to_message: { message_id: 31, text: 'Not the original' },
@@ -2132,14 +2125,12 @@ describe('[COMP:api/telegram-byo-route] allowlisted Telegram guests', () => {
     } })
     await flushMicrotasks(); await flushMicrotasks()
     expect(pipelineCalls).toHaveLength(1)
-    expect(pipelineCalls[0].providerVisibleContext).toBeNull()
+    expect(pipelineCalls[0].providerVisibleContext).toBeUndefined()
     expect(pipelineCalls[0].messageText).not.toContain('Broadcast caption')
-    expect(discussionStore.read).not.toHaveBeenCalled()
   })
 
   it('keeps the exact discussion destination without persisting a quoted automatic forward', async () => {
     const app = makeGuestApp([], null, false, 'allow_all')
-    discussionStore.read.mockResolvedValue('Old post')
     await postUpdate(app, { message: {
       message_id: 32, chat: { id: -10020, type: 'supergroup' }, from: { id: 42 },
       reply_to_message: { message_id: 30, is_automatic_forward: true,
@@ -2147,8 +2138,7 @@ describe('[COMP:api/telegram-byo-route] allowlisted Telegram guests', () => {
       text: '@testbot explain', entities: [{ type: 'mention', offset: 0, length: 8 }],
     } })
     await flushMicrotasks(); await flushMicrotasks()
-    expect(discussionStore.saveRoot).not.toHaveBeenCalled()
-    expect(pipelineCalls[0].providerVisibleContext).toBeNull()
+    expect(pipelineCalls[0].providerVisibleContext).toBeUndefined()
     expect(pipelineCalls[0].channelId).toBe('-10020:discussion:30')
     expect(pipelineCalls[0].replyRaw).toHaveProperty('reply_to_message', undefined)
   })
@@ -2160,8 +2150,8 @@ describe('[COMP:api/telegram-byo-route] allowlisted Telegram guests', () => {
       message_id: 7, chat: { id: -10010, type: 'channel' }, text: 'Do not store',
     } })
     await flushMicrotasks()
-    expect(discussionStore.savePost).not.toHaveBeenCalled()
-    expect(discussionStore.saveRoot).not.toHaveBeenCalled()
+    expect(admitTelegramRecording).not.toHaveBeenCalled()
+    expect(pipelineCalls).toHaveLength(0)
   })
 
   it('does not persist context for an inactive channel', async () => {
@@ -2171,12 +2161,12 @@ describe('[COMP:api/telegram-byo-route] allowlisted Telegram guests', () => {
       message_id: 7, chat: { id: -10010, type: 'channel' }, text: 'Do not store',
     } })
     await flushMicrotasks(); await flushMicrotasks()
-    expect(discussionStore.savePost).not.toHaveBeenCalled()
+    expect(admitTelegramRecording).not.toHaveBeenCalled()
+    expect(pipelineCalls).toHaveLength(0)
   })
 
-  it('does not read the legacy discussion store even when it fails or contains retained originals', async () => {
+  it('keeps nested comment quotes without importing the original broadcast', async () => {
     linkedDiscussionChatId = -10010
-    discussionStore.read.mockRejectedValueOnce(new Error('context DB offline')).mockResolvedValue('Retained original')
     const app = makeGuestApp([], null, false, 'allow_all')
     const message = { message_id: 32, chat: { id: -10020, type: 'supergroup' }, from: { id: 42 },
       message_thread_id: 30, reply_to_message: { message_id: 31, text: 'Nested comment' },
@@ -2187,8 +2177,7 @@ describe('[COMP:api/telegram-byo-route] allowlisted Telegram guests', () => {
     await postUpdate(app, { message: { ...message, message_id: 33 } })
     await flushMicrotasks(); await flushMicrotasks()
     expect(pipelineCalls).toHaveLength(2)
-    expect(discussionStore.read).not.toHaveBeenCalled()
-    expect(pipelineCalls[0].providerVisibleContext).toBeNull()
+    expect(pipelineCalls[0].providerVisibleContext).toBeUndefined()
     expect(pipelineCalls[0].replyRaw).toMatchObject({ reply_to_message: { text: 'Nested comment' } })
   })
 
@@ -3675,8 +3664,6 @@ describe('[COMP:api/telegram-byo-route] group upload recording boundary', () => 
     vi.mocked(resolveLiveAccessCeilingSystem).mockResolvedValue({ ...grants, clearance: 'confidential' })
     vi.mocked(findAssistantById).mockResolvedValue({ id: 'assistant_1', name: 'First', ownerUserId: 'owner_1',
       workspaceId: 'ws_1', defaultModelAlias: 'standard', kind: 'standard', clearance: 'confidential', compartments: [] } as never)
-    const claimed = new Set<string>()
-    const mediaReceiptStore = { async claim(key: unknown) { const id=JSON.stringify(key); if(claimed.has(id))return false; claimed.add(id);return true }, async finish() {} }
     const ingest = vi.fn(async () => ({ status: 'ingested', kind: 'document', episodeId: null, fileName: 'report.pdf', fileId: 'shared-file' } as const))
     const integrationStore = makeIntegrationStore({ requireMention: false })
     const app = createTestApp('/webhook/telegram-byo', telegramByoRoutes({ provider: {} as never,
@@ -3684,7 +3671,7 @@ describe('[COMP:api/telegram-byo-route] group upload recording boundary', () => 
       integrationStore: integrationStore as never, apiUrl: 'http://test',
       linkedAccountStore: { findByProvider: async () => ({ userId: 'owner_1' }) } as never,
       channelUserStore: {} as never,
-      ingestChannelMediaRef: ingest, mediaReceiptStore,
+      ingestChannelMediaRef: ingest,
     }))
     const update = { update_id: 9901, message: { message_id: 9901, date: 1700000000,
       from: { id: 42, first_name: 'Example' }, chat: { id: -100123, type: 'supergroup' },
@@ -3717,12 +3704,12 @@ describe('[COMP:api/telegram-byo-route] group upload recording boundary', () => 
       expect(adapterSendCalls.filter(c => c.text?.startsWith('Saved 2 files'))).toHaveLength(0)
       await postUpdate(app, album(9911))
       await postUpdate(app, album(9910))
-      // Wait for the second buffered album to reach the receipt store.
+      // Wait for the replayed album to reach recording admission.
       await vi.waitFor(() => expect(chatLockCalls.filter(c => c === 'tg-byo:-100123')).toHaveLength(4), { timeout: 2000 })
       await flushMicrotasks(); await flushMicrotasks()
       expect(admitTelegramRecording).toHaveBeenCalledTimes(6)
       expect(ingest).not.toHaveBeenCalled()
-      expect(claimed.size).toBe(0)
+      expect(adapterSendCalls.some(c => c.text?.startsWith('Saved '))).toBe(false)
       expect(adapterSendCalls.filter(c => c.text?.startsWith('Saved 2 files'))).toHaveLength(0)
       vi.mocked(resolveLiveAccessCeilingSystem).mockResolvedValue({ ...grants, clearance: 'public' })
       const resolvedBeforeRefusal = mediaResolveCalls.length
@@ -4010,7 +3997,7 @@ describe('[COMP:api/telegram-byo-route] original media archive', () => {
 })
 
 describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
-  it.each(['shared', 'paused', 'personal'])('admits approved new text and refuses forwarded text before inference (%s)', async mode => {
+  it.each(['shared', 'paused', 'personal'])('uses the same automatic group tier for plain and forwarded input and rechecks approval (%s)', async mode => {
     const { findAssistantById } = await import('../../db/users.js')
     const previous = await findAssistantById('assistant_1')
     vi.mocked(findAssistantById).mockResolvedValue({ ...previous, workspaceId: 'ws_1', clearance: 'internal' } as never)
@@ -4021,7 +4008,7 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
     let approvalActive = true
     vi.mocked(createDeliveryAudienceEnvelopeResolver).mockReturnValue(async () => ({
       allowed: true, source: 'binding', ceiling: { ...inputCeiling, clearance: 'confidential' },
-      ...(approvalActive ? { inputCeiling, inputApprovedAt: 1000 } : {}),
+      bindingRevision: approvalActive ? 'approved' : 'changed',
     }))
     vi.mocked(resolveLiveAccessCeilingSystem).mockResolvedValue({ ...inputCeiling, userId: 'owner_1' })
     let revokeDuringInference = false
@@ -4045,15 +4032,14 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
         expect(pipelineCalls[0]?.conversationContext).toBeUndefined()
       }
       await postUpdate(instance, { message: message({ date: 3, message_id: 6601, text: 'Forwarded contents', forward_date: 1 }) })
-      await vi.waitFor(() => expect(adapterSendCalls.some(c => c.text === 'This assistant cannot read this group context.')).toBe(true))
-      expect(mode === 'paused' ? stream.mock.calls : pipelineCalls).toHaveLength(1)
+      await vi.waitFor(() => expect(mode === 'paused' ? stream.mock.calls : pipelineCalls).toHaveLength(2))
       expect(mediaDownloadCalls).toHaveLength(0)
       if (mode === 'paused') {
         revokeDuringInference = true
         const before = adapterSendCalls.length
         await postUpdate(instance, { message: message({ date: 4, message_id: 6602, text: 'Check again' }) })
         await vi.waitFor(() => expect(adapterSendCalls.length).toBeGreaterThan(before))
-        expect(stream).toHaveBeenCalledTimes(2)
+        expect(stream).toHaveBeenCalledTimes(3)
         expect(adapterSendCalls.some(c => c.text === 'Withheld after revocation')).toBe(false)
         approvalActive = true
         revokeDuringInference = false
@@ -4061,8 +4047,38 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
         const previousWrites = adapterSendCalls.length
         await postUpdate(instance, { message: message({ date: 5, message_id: 6603, text: 'Check new classification' }) })
         await vi.waitFor(() => expect(adapterSendCalls.length).toBeGreaterThan(previousWrites))
-        expect(stream).toHaveBeenCalledTimes(2)
+        expect(stream).toHaveBeenCalledTimes(3)
       }
+    } finally {
+      vi.mocked(findAssistantById).mockResolvedValue(previous)
+      vi.mocked(telegramRecordingEnabled).mockResolvedValue(true)
+    }
+  })
+
+  it('posts only the caption of a passive group attachment to the approved room, with both clearances', async () => {
+    const { findAssistantById } = await import('../../db/users.js')
+    const { postToChannelRoom } = await import('../../channel-room/room.js')
+    const previous = await findAssistantById('assistant_1')
+    vi.mocked(findAssistantById).mockResolvedValue({ ...previous, workspaceId: 'ws_1', clearance: 'internal' } as never)
+    vi.mocked(telegramRecordingEnabled).mockResolvedValue(false)
+    const room = { id: 'topic', workspaceId: 'ws_1' }
+    vi.mocked(findTelegramConversationContext).mockResolvedValue(room as never)
+    const ceiling = { workspaceId: 'ws_1', userId: '', clearance: 'confidential' as const, compartments: [],
+      mutationCompartments: [], projectIds: [], visibilityAssistantIds: null }
+    vi.mocked(createDeliveryAudienceEnvelopeResolver).mockReturnValue(async () => ({ allowed: true, source: 'binding', ceiling, bindingRevision: 'approved' }))
+    const ingest = vi.fn()
+    const instance = createTestApp('/webhook/telegram-byo', telegramByoRoutes({ provider: {} as never,
+      systemPrompt: '', tools: new Map(), memoryStore: {} as never, capabilityStore: {} as never,
+      integrationStore: makeIntegrationStore({ requireMention: true }) as never, ingestChannelMediaRef: ingest, apiUrl: 'http://test' }))
+    try {
+      await postUpdate(instance, { message: message({ text: undefined, caption: 'Meeting notes', document: { file_id: 'doc', file_name: 'notes.pdf' } }) })
+      await vi.waitFor(() => expect(postToChannelRoom).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        room, audience: ceiling, assistantClearance: 'internal', bindingRevision: 'approved', text: 'Meeting notes',
+      })))
+      expect(ingest).not.toHaveBeenCalled()
+      expect(admitTelegramRecording).not.toHaveBeenCalled()
+      expect(pipelineCalls).toHaveLength(0)
+      expect(adapterSendCalls).toHaveLength(0)
     } finally {
       vi.mocked(findAssistantById).mockResolvedValue(previous)
       vi.mocked(telegramRecordingEnabled).mockResolvedValue(true)
@@ -4178,7 +4194,6 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
       expect(admitTelegramRecording).not.toHaveBeenCalled()
       expect(dispatchIncomingMessageEvent).not.toHaveBeenCalled()
       expect(archiveUnroutedInbound).not.toHaveBeenCalled()
-      expect(discussionStore.saveRoot).not.toHaveBeenCalled()
       expect(pipelineCalls).toHaveLength(0)
       expect(mediaDownloadCalls).toHaveLength(0)
     } finally {
@@ -4212,8 +4227,6 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
     text: 'private room chatter', ...fields })
   function expectNoCapture() {
     expect(dispatchIncomingMessageEvent).not.toHaveBeenCalled()
-    expect(discussionStore.saveRoot).not.toHaveBeenCalled()
-    expect(discussionStore.savePost).not.toHaveBeenCalled()
     expect(pipelineCalls).toHaveLength(0)
     expect(mediaDownloadCalls).toHaveLength(0)
     expect(mediaResolveCalls).toHaveLength(0)
@@ -4266,7 +4279,7 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
     expect(admitTelegramRecording).toHaveBeenCalledOnce()
     expect(pipelineCalls).toHaveLength(1)
     expect((pipelineCalls[0].replyRaw as { reply_to_message?: unknown })?.reply_to_message).toBeUndefined()
-    expect(discussionStore.saveRoot).not.toHaveBeenCalled()
+    expect(pipelineCalls[0].providerVisibleContext).toBeUndefined()
     vi.mocked(dispatchIncomingMessageEvent).mockClear(); pipelineCalls.length = 0; adapterSendCalls.length = 0
     await postUpdate(instance, { message: message() }); await flushMicrotasks(); expectNoCapture()
   })
@@ -4319,8 +4332,7 @@ describe('[COMP:api/telegram-byo-route] workspace ingress admission', () => {
     expect(hasTelegramWorkspaceConversationBinding).toHaveBeenLastCalledWith('ws_1', '-100', '-100:discussion:30', undefined)
     expect(pipelineCalls).toHaveLength(2)
     expect(pipelineCalls.at(-1)?.messageText).toBe('A')
-    expect(discussionStore.read).not.toHaveBeenCalled()
-    expect(discussionStore.saveRoot).not.toHaveBeenCalled()
+    expect(pipelineCalls.at(-1)?.providerVisibleContext).toBeUndefined()
   })
 
 })
