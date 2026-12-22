@@ -592,7 +592,8 @@ class AssistantTurnOwner {
         : 'Choose attachment for a needed file or media.'
       const attachmentGuidance = currentPdfDeferred ? `${attachmentLimit} With need attachment, use attachmentSource: current for the PDF in this message and attachmentSource: previous for an earlier file.` : attachmentLimit
       const discoveryInput = telegramHistory ? telegramHistoryInput(
-        paged && recentPages ? cursor => recentPages.has(cursor) : undefined, currentPdfDeferred) : z.object({}).strict()
+        paged && recentPages ? cursor => recentPages.has(cursor) : undefined, currentPdfDeferred) : z.object({}).strict(
+          `${CONVERSATION_CONTEXT_TOOL} accepts no arguments. Retry ${CONVERSATION_CONTEXT_TOOL} with {}.`)
       this.takeDiscoveredContext = ({ failedDuringPreparationOnly, failedHistoryAfterReads }) => {
         const error = failure?.error
         if (failure?.optional && failedHistoryAfterReads && !this.toolEffectMayHaveExecuted
@@ -743,7 +744,7 @@ class AssistantTurnOwner {
         name: CONVERSATION_CONTEXT_TOOL,
         description: telegramHistory
           ? `Read retained conversation text and the available quoted message, or prepare specific additional material required for the task.${pastAttachmentUnavailable ? ` ${attachmentGuidance}` : ''}${paged ? ` ${CONTINUE_TELEGRAM_TEXT}` : ''} Use available lookup tools for public links in the returned text.`
-          : 'Load permitted conversation history, referenced material, and native tools that need additional context. Use when the request depends on earlier work. For a missing connected service, use loadAvailableTools when offered.',
+          : 'Load permitted conversation history, referenced material, and native tools that need additional context. Call with {} (no arguments) when the request depends on earlier work.',
         inputSchema: discoveryInput,
         isReadOnly: true, isConcurrencySafe: false, requiresConfirmation: false,
         timeoutMs: NO_TOOL_TIMEOUT,
@@ -871,15 +872,19 @@ class AssistantTurnOwner {
         preparation.assertLoopContext(context)
         if (context.scopeAccumulator !== this.retainedPreparationAccumulator) throw new AuthorityChangedError()
         return capabilityDiscovery()
-      }, preparation.assertCurrent, preparation.tools)
+      }, preparation.assertCurrent, preparation.tools, () => {
+        if (searchConnectors) return 'search'
+        const loader = this.initialToolLoader
+        if (loader && this.preparedRun?.tools.get(loader.name) === loader) return loadTools ? 'query' : 'empty'
+      })
       if (loadAvailableTools || (loadTools && telegramHistory && !input.conversationReference)) {
         initialToolLoader = { ...discoveryTool, name: 'loadAvailableTools', inputSchema: loadTools
           ? z.object({ query: z.string().trim().min(1).max(500).optional().describe('Service, operation and account keywords, or an exact tool name.') }).strict()
-          : z.object({}).strict(),
+          : z.object({}).strict('loadAvailableTools accepts no arguments. Retry loadAvailableTools with {}.'),
           ...(loadTools ? { execute: ({ query }, context) => loadTools(context, query) } : {}),
           description: loadTools
             ? 'For a requested action or data read in a connected service, search by operation and account. Returns parameter schemas and invocation routes and loads the permitted tools. Match the requested account to its listed route. If the intended account is ambiguous, ask which one to use.'
-            : 'Load the permitted tools for this request. Then search them for the operation and its invocation route.' }
+            : 'Call with {} (no arguments) to load permitted tools. Then search them for the operation and its invocation route.' }
       }
       preparationTools = [discoveryTool, ...(initialToolLoader ? [initialToolLoader] : []), ...(capabilityTool ? [capabilityTool] : [])]
       const ownerTools = [...preparationTools,
@@ -902,18 +907,18 @@ class AssistantTurnOwner {
       const referenceHint = input.conversationReference === 'message' && telegramHistory
         ? `This message replies to a retained message. Call ${CONVERSATION_CONTEXT_TOOL} with need conversation_text to resolve the quote. Use available lookup tools for public links in the quoted text.`
         : input.conversationReference === 'context'
-          ? `This message has a conversation reference that needs separate context. Call ${CONVERSATION_CONTEXT_TOOL}${telegramHistory ? ' with need referenced_material and identify the reference in target' : ''} before answering.`
+          ? `This message has a conversation reference that needs separate context. Call ${CONVERSATION_CONTEXT_TOOL}${telegramHistory ? ' with need referenced_material and identify the reference in target' : ' with {}'} before answering.`
           : ''
       initial = { ...input, candidateTools: tools,
         trustedContributions: [...input.trustedContributions ?? [], { name: 'context_discovery',
           content: [
-            `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL} when the messages already supplied do not resolve a reference or you need more conversation history, referenced material or a native tool.`,
+            `For a self-contained request, answer using the current message and any available tools. You can use tool results in subsequent calls. Call ${CONVERSATION_CONTEXT_TOOL}${telegramHistory ? '' : ' with {}'} when the messages already supplied do not resolve a reference or you need more conversation history, referenced material or a native tool.`,
             telegramHistory ? TELEGRAM_CONTEXT_NEEDS : '',
             telegramHistory ? attachmentGuidance : '',
             paged ? CONTINUE_TELEGRAM_TEXT : '',
             referenceHint,
             browserDiscoveryHint,
-            initialToolLoader ? `For a requested action or data read in a connected service, use ${initialToolLoader.name}${loadTools ? ' with the operation and account in query' : ''}. Earlier dialogue may identify the source. Use the invocation route returned by tool search.` : '',
+            initialToolLoader ? `For a requested action or data read in a connected service, if offered, use ${initialToolLoader.name}${loadTools ? ' with the operation and account in query' : ' with {}'}. Earlier dialogue may identify the source. Once loaded, follow the returned invocation route or use mcp_search if available.` : '',
             capabilityTool ? `When the user asks whether you can see, read, or search a source, explain any explicit audience limit that applies to that request. Otherwise check this chat's access with ${capabilityTool.name} using the source and requested operation, unless the operation is already available to use. Your initial tool list is partial. Describe the access you verified. Read the source itself when the user asks for its contents.` : '',
           ].filter(Boolean).join(' ') }] }
     }
