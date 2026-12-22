@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 import { calculateCost } from '@use-brian/agent-runtime/billing/cost-tracker.js'
 import { describe, expect, it, vi } from 'vitest'
+import { logProfileFallbacks } from '../../turn/prepare.js'
 import { createTurnTiming } from '../turn-timings.js'
 
 const pipelineSource = readFileSync(new URL('../channel-pipeline.ts', import.meta.url), 'utf8')
@@ -16,6 +17,19 @@ visit(tree)
 if (!telemetry) throw new Error('Missing actual channel terminal telemetry')
 
 describe('[COMP:api/codex-provider] channel model telemetry', () => {
+  it('retains the deployment model even if the last call returned to primary', () => {
+    const logEvent = vi.fn()
+    logProfileFallbacks({ logEvent }, { userId: 'actor', channelType: 'fixture' }, {
+      customLlm: null, model: 'primary', logicalTier: 'standard', profileFallback: {
+        serving: 'primary', customProfileId: 'backup', deployment: { model: 'deployed', reason: 'http_status', status: 503 },
+      },
+    })
+    expect(logEvent.mock.calls.map(([event]) => event.metadata)).toEqual([
+      { endpoint_profile: 'primary', fallback_profile: 'backup' },
+      { endpoint_profile: 'primary', served_model: 'deployed', model_tier: 'standard', reason: 'http_status', status: 503 },
+    ])
+  })
+
   it.each(['platform', 'user'] as const)('records actual %s served model without an optional usage store', keySource => {
     let elapsed = 0
     const timing = createTurnTiming(() => elapsed)
@@ -24,7 +38,7 @@ describe('[COMP:api/codex-provider] channel model telemetry', () => {
     const logEvent = vi.fn(), scope = {
       timing,
       usageStore: undefined, analytics: { logEvent }, userId: 'actor', assistant: { id: 'assistant' }, session: { id: 'session' },
-      channelType: 'fixture', logicalTier: 'pro', customLlmRuntime: { providerKeySource: keySource, fallback: { used: false } },
+      channelType: 'fixture', preparedModel: { providerKeySource: keySource },
       usage: { inputTokens: 2, outputTokens: 3, calculatedCostUsd: 0.1 },
       event: { response: { model: 'actual-served-model', stopReason: 'end_turn' } },
       calculateCost, sanitizeAnalytics: (value: unknown) => value,

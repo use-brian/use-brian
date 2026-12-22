@@ -7,9 +7,24 @@ import {
   CONTEXT_NOT_AVAILABLE_MESSAGE,
   CUSTOM_MODEL_IMAGE_REJECTION,
   channelUserErrorText,
+  createFallbackNotices,
 } from '../_channel-error-text.js'
 
 describe('[COMP:api/channel-error-text] channel sendError text', () => {
+  it('announces each serving destination once without exposing profile identifiers', () => {
+    const state: import('../../custom-llm-runtime.js').ProfileFallbackState = {}
+    const take = createFallbackNotices(state)
+    expect(take()).toEqual([])
+    state.customProfileId = 'private-id'
+    const custom = take()
+    expect(custom.map(n => n.code)).toEqual(['custom_model_quota_fallback'])
+    expect(custom[0].message).not.toContain('private-id')
+    expect(take()).toEqual([])
+    state.deployment = { reason: 'http_status', status: 503, model: 'fixture' }
+    expect(take().map(n => n.code)).toEqual(['custom_model_endpoint_fallback'])
+    expect(take()).toEqual([])
+  })
+
   it.each([false, true])('uses the fixed access notice when authority changes (possible effects: %s)', possibleEffects => {
     const error = new AuthorityChangedError(possibleEffects)
     error.message = 'PRIVATE provider payload; usage limit'

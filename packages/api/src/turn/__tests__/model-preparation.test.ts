@@ -19,7 +19,7 @@ vi.mock('../../application-platform/model-source-authority.js', () => ({
 }))
 import { openAssistantTurn, type AssistantTurn } from '../kernel.js'
 import { abortLocalTurn, releaseTurn } from '../lease.js'
-import { createWorkspaceCustomLlmResolver, customLlmAlias, type ResolvedWorkspaceCustomLlm } from '../../custom-llm-runtime.js'
+import { createProfileFallbackResolver, createWorkspaceCustomLlmResolver, customLlmAlias, type ResolvedWorkspaceCustomLlm } from '../../custom-llm-runtime.js'
 import type { WorkspaceCustomLlmEndpointStore } from '../../db/workspace-custom-llm-endpoints.js'
 import type { TurnUsageBilling, TurnUsageRow } from '../billing.js'
 
@@ -210,9 +210,9 @@ it('[COMP:api/assistant-run-preparation] refuses exact saved legacy and metered 
 })
 
 function endpoint() { return { id: '00000000-0000-4000-8000-000000000031', endpointId: '00000000-0000-4000-8000-000000000031',
-  workspaceId: identity.workspace, name: 'Fictional route', endpointName: 'fixture-gateway', baseUrl: 'https://model.example/v1', apiKey: null,
+  workspaceId: identity.workspace, name: 'Fictional route', baseUrl: 'https://model.example/v1', apiKey: null,
   modelId: 'fixture-wire-model', contextWindow: 32768, maxOutputTokens: 4096, supportsTools: true, supportsVision: true,
-  fallbackToDefaultOnFailure: true, verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date() } }
+  verifiedAt: new Date(), createdAt: new Date(), updatedAt: new Date() } }
 function textSse() { return new Response([
   { choices: [{ delta: { content: 'Fictional BYO answer.' }, finish_reason: null }] },
   { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 7, completion_tokens: 3 } }, '[DONE]',
@@ -222,20 +222,20 @@ it('[COMP:api/assistant-run-preparation] refuses an actual background endpoint f
   const f = await fixture(), managedDispatch = vi.fn(() => { throw new Error('Background must never substitute a managed provider') })
   const managed: LLMProvider = { name: 'fictional-platform', models: [], stream: managedDispatch, createSession: managedDispatch }
   const record = endpoint(), store = { getRuntimeSystem: vi.fn(async () => record),
-    getTierRuntimeSystem: vi.fn(async () => record), getTierRouteSystem: vi.fn(async () => ({ profileId: record.id })) } as unknown as WorkspaceCustomLlmEndpointStore
+    getTierRouteSystem: vi.fn(async () => ({ profileId: record.id })) } as unknown as WorkspaceCustomLlmEndpointStore
   const resolver = createWorkspaceCustomLlmResolver(store, { managedProvider: managed,
     fetchFn: vi.fn(async () => new Response('Fictional endpoint failure', { status: 530 })) })
   const resolve = vi.fn(resolver)
   f.owner.bindModelPreparation(f.invocation, { ...services(), provider: managed, resolveWorkspaceCustomLlm: resolve })
   const background = await f.owner.prepareBackgroundModel({ configuredDefault: true })
-  expect(background.customLlm).not.toBeNull(); expect(background.customLlm!.fallback.enabled).toBe(false)
+  expect(background.customLlm).not.toBeNull()
   expect(resolve).toHaveBeenCalledWith(expect.objectContaining({ allowDefault: true, allowAnyDefault: true }))
   const request = async () => { for await (const _ of background.provider.stream({ model: background.model!,
     systemPrompt: 'Fictional background work', messages: [{ role: 'user', content: 'Classify this fictional input.' }],
     signal: f.abort.signal })) { /* real endpoint provider dispatch */ } }
   await expect(request()).rejects.toThrow('530')
   expect(managedDispatch).not.toHaveBeenCalled(); expect(background.providerKeySource).toBe('user')
-  expect(background.customLlm!.fallback.used).toBe(false)
+  expect(background.customLlm!.fallback).toEqual({})
 })
 
 describe('[COMP:api/assistant-run-preparation] personal Coding Plan', () => {
@@ -279,6 +279,30 @@ describe('[COMP:api/assistant-run-preparation] personal Coding Plan', () => {
     await expect(saved.owner.prepareMainModel({ kind: 'resume', selectedCustomModel: requestedModel, fallbackModel: proModel })).rejects.toThrow('cannot be resumed')
     expect(workspace).not.toHaveBeenCalled()
     expect(personal).toHaveBeenCalledTimes(1)
+  })
+  it('reads only the original subscriber policy and attributes a deployment response to its actual key', async () => {
+    const f = await fixture()
+    const { createCodingPlan } = await import('../../qwen-coding-plan.js')
+    const fetchFn = vi.fn(async () => new Response('Busy', { status: 503 }))
+    const plan = createCodingPlan({ plan: requestedModel, load: vi.fn(async () => 'sk-sp-test'), connected: vi.fn(), save: vi.fn(), remove: vi.fn() }, { fetchFn })
+    const readFallback = vi.fn(async () => ({ useDeployment: true, fallbackProfileId: null }))
+    const resolveProfileFallback = createProfileFallbackResolver({} as WorkspaceCustomLlmEndpointStore, {
+      readFallback, resolveDeployment: () => ({ ...provider, createSession: () => ({ async *send() {
+        yield { type: 'message_start', model: proModel }
+        yield { type: 'text_delta', text: 'Fictional deployment response.' }
+        yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 5, outputTokens: 6 } }
+      } }) }),
+    })
+    f.owner.bindModelPreparation(f.invocation, { ...services(), resolveCodingPlan: plan.resolve, resolveProfileFallback })
+    const selected = await f.owner.prepareMainModel({ ...web(), requestedModel })
+    expect(readFallback).toHaveBeenCalledExactlyOnceWith({ workspaceId: identity.workspace, selector: requestedModel, subscriberId: identity.user })
+    const recordUsage = vi.fn(async (_row: TurnUsageRow) => {})
+    f.owner.registerUsageBilling({ metadata: { userId: identity.user, assistantId: identity.assistant, sessionId: identity.session,
+      source: 'included', providerKeySource: selected.providerKeySource }, costPolicy: 'calculate', recordUsage })
+    await runPrepared(f.owner, f.context, { kind: 'sse' })
+    await f.owner.finish()
+    expect(selected.profileFallback?.deployment?.status).toBe(503)
+    expect(recordUsage).toHaveBeenCalledWith(expect.objectContaining({ model: proModel, providerKeySource: 'platform', outputTokens: 6 }))
   })
   it('revalidates the original viewer authority after the key lookup', async () => {
     let revoked = false
@@ -349,9 +373,10 @@ describe('[COMP:api/assistant-run-preparation] actual endpoint fallback spend', 
       },
       createSession(config) { return { send(messages) { return managed.stream({ ...config, messages }) } } },
     }
-    const store = { getRuntimeSystem: vi.fn(async () => originalEndpoint), getTierRuntimeSystem: vi.fn(), getTierRouteSystem: vi.fn() } as unknown as WorkspaceCustomLlmEndpointStore
-    const fetchFn = vi.fn(async () => mode === 'byo' ? textSse() : new Response('fixture endpoint unavailable', { status: 530 }))
-    const resolver = createWorkspaceCustomLlmResolver(store, { fetchFn, managedProvider: managed })
+    const store = { getRuntimeSystem: vi.fn(async () => originalEndpoint), getTierRouteSystem: vi.fn() } as unknown as WorkspaceCustomLlmEndpointStore
+    const fetchFn = vi.fn(async () => mode === 'byo' ? textSse() : new Response('fixture endpoint unavailable', { status: 503 }))
+    const resolver = createWorkspaceCustomLlmResolver(store, { fetchFn, managedProvider: managed,
+      readFallback: async () => ({ fallbackProfileId: null, useDeployment: true }), resolveDeployment: () => managed })
     let originalRuntime: ResolvedWorkspaceCustomLlm | null = null
     f.owner.bindModelPreparation(f.invocation, { ...services(), provider: managed,
       resolveWorkspaceCustomLlm: async request => { originalRuntime = await resolver(request); return originalRuntime } })
@@ -376,11 +401,11 @@ describe('[COMP:api/assistant-run-preparation] actual endpoint fallback spend', 
 it.each(['own', 'prototype'] as const)('[COMP:api/assistant-run-preparation] pins finite %s metadata and the original private-state getter receiver', async placement => {
   const f = await fixture(), facts = new WeakMap<object, 'user' | 'platform'>(), rows: TurnUsageRow[] = []
   let runtime!: ResolvedWorkspaceCustomLlm
-  const fallback = { enabled: true, used: false, reason: null, status: null, detail: null, endpointName: 'fictional-receiver' }
+  const fallback: ResolvedWorkspaceCustomLlm['fallback'] = {}
   const producer: LLMProvider = { name: 'fictional-original-producer', models: [], async *stream() {
     yield { type: 'message_start', model: proModel }; yield { type: 'text_delta', text: 'Fictional receiver-bound answer.' }
     yield { type: 'message_end', stopReason: 'end_turn', usage: { inputTokens: 7, outputTokens: 3 } }
-    facts.set(runtime, 'platform'); fallback.used = true
+    facts.set(runtime, 'platform'); fallback.deployment = { reason: 'http_status', status: 503, model: 'fixture' }
   }, createSession(options) { return { send(messages) { return producer.stream({ ...options, messages }) } } } }
   const browser = Object.create({ apiKeyEnvName: 'OPENAI_API_KEY', apiKey: 'fictional-key', model: 'fictional-wire', baseUrl: 'https://original.example/v1' })
   const fields = { provider: producer, selector: 'custom:receiver', fallback, profileId: 'original-profile', modelTier: 'pro',
@@ -403,5 +428,5 @@ it.each(['own', 'prototype'] as const)('[COMP:api/assistant-run-preparation] pin
   await runPrepared(f.owner, f.context, { kind: 'none' }); await f.owner.finish()
   expect(rows).toHaveLength(1); expect(rows[0].providerKeySource).toBe('platform'); expect(rows[0].actualCostUsd).toBeGreaterThan(0)
   expect(replacement).not.toHaveBeenCalled(); expect(selected.customLlm!.profileId).toBe('original-profile')
-  expect(selected.customLlm!.browserUse!.baseUrl).toBe('https://original.example/v1'); expect(selected.customLlm!.fallback.used).toBe(true)
+  expect(selected.customLlm!.browserUse!.baseUrl).toBe('https://original.example/v1'); expect(selected.profileFallback?.deployment?.status).toBe(503)
 })

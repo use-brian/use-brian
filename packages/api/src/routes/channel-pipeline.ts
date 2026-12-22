@@ -14,7 +14,7 @@ import { bindScopeSources } from '@use-brian/agent-runtime/security/source-evide
 import { resourceScopeKey } from '@use-brian/agent-runtime/security/derived-scope.js'
 import type { InitialReadRequest, TurnCapabilityRequest } from '../turn/capabilities.js'
 import { captureProjectedGroupText, readAutomaticChannelDialogue, readRecentChannelText, readRecentTurnHistory, recentChannelTextSelectionsCurrent, type RecentChannelTextWitness, type TelegramHistorySource } from '../turn/history.js'
-import type { BoundTelegramHistorySelection, TurnRunPreparationInput } from '../turn/prepare.js'
+import { logProfileFallbacks, type BoundTelegramHistorySelection, type TurnRunPreparationInput } from '../turn/prepare.js'
 import { channelConnectorDisplayName } from '../db/channel-connector-provider.js'
 import { CONNECTOR_PREPARATION_UNAVAILABLE } from '../mcp/discovery-diagnostics.js'
 import type { SurfaceCapabilities, SurfaceCapabilityOptions } from '../mcp/surface.js'
@@ -125,12 +125,11 @@ import {
   ChannelPlanRequiredError,
   ChannelTurnIncompleteError,
   CONTEXT_NOT_AVAILABLE_MESSAGE,
-  CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE,
-  CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE,
+  createFallbackNotices,
   CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE,
   CUSTOM_MODEL_IMAGE_REJECTION,
 } from './_channel-error-text.js'
-import { decideImageTurnRoute, turnHasInlineImage } from '../custom-llm-runtime.js'
+import { primaryWorkerRuntime, turnHasInlineImage } from '../custom-llm-runtime.js'
 import { resolveReplyText } from './_reply-context.js'
 import {
   buildSplitSystemPrompt,
@@ -2074,7 +2073,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
       userId: billingUserId, actorUserId: userId, assistantId: assistant.id, sessionId: session.id,
       modelTier: logicalTier, userMessageId: userMessageRow.id,
       source: workspacePlan === 'free' ? 'free' : 'included', triggerKey: 'main_response',
-      providerKeySource: customLlmRuntime?.providerKeySource ?? 'platform',
+      providerKeySource: preparedModel.providerKeySource,
     },
     costPolicy: 'calculate', recordUsage: usageStore.recordUsage.bind(usageStore),
     onError: error => console.error(`[${channelType}] Usage tracking failed:`, error),
@@ -2387,8 +2386,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
   // assistant row, so its receipt must never attach to an intermediate tool call.
   // Errors during the stamp are logged after delivery has already happened.
   let terminalQuestion: ChannelQuestion | undefined
-  let endpointFallbackAnnounced = false
-  let quotaFallbackAnnounced = false
+  const takeFallbackNotices = createFallbackNotices(preparedModel.profileFallback)
   let terminalDeliveryStarted = false
   let terminalDeliveryFailed = false
   const sendResponseAndStampChannelId = async (text: string, documents?: OutgoingDocument[], attachReceipt = true, workflowPreview = false): Promise<void> => {
@@ -2399,26 +2397,8 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
     const telegram = telegramDispatch()
     if (!telegram?.assertCurrent) await assertDeliveryAudience()
     abortController.signal.throwIfAborted()
-    // A channel has no `notice` lane, so an announced fallback has to travel
-    // in the message itself - once, on the first thing the user sees, then
-    // cleared so a multi-part reply does not repeat it.
-    //
-    // The endpoint-failure fallback is announced from HERE rather than at the
-    // one happy-path send, because the two are decided at different times:
-    // the image fallback is known before the turn starts, while an endpoint
-    // failure is only known once the provider has already been called. Every
-    // exit that speaks to the user goes through this helper, so announcing
-    // here is what keeps the recovery and empty-delivery paths honest too.
-    // The two are mutually exclusive by construction - an image fallback
-    // clears `customLlmRuntime` outright.
-    const endpointNotice = customLlmRuntime?.fallback.used && !endpointFallbackAnnounced
-      ? CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE
-      : null
-    if (endpointNotice) endpointFallbackAnnounced = true
-    const quotaNotice = customLlmRuntime?.fallback.quotaProfileId && !quotaFallbackAnnounced
-      ? CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE : null
-    if (quotaNotice) quotaFallbackAnnounced = true
-    const pendingNotice = imageFallbackNotice ?? ([quotaNotice, endpointNotice].filter(Boolean).join('\n') || null)
+    // Channels carry notices inline, including on recovery and multipart replies.
+    const pendingNotice = imageFallbackNotice ?? (takeFallbackNotices().map(n => n.message).join('\n') || null)
     imageFallbackNotice = null
     const actions = questionBinding ? channelQuestionActions(questionBinding, terminalQuestion) : undefined
     // A later chunk's refusal may follow a successful first send. Only a
@@ -3666,16 +3646,7 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
         channelSessionId: sessionChannelId,
         taskAuthority,
         ordinaryWebSearchBudget,
-        workerRuntime: customLlmRuntime
-          ? {
-              provider: customLlmRuntime.provider,
-              model: customLlmRuntime.selector,
-              modelTier: customLlmRuntime.modelTier,
-              providerKeySource: customLlmRuntime.providerKeySource,
-              inputTokenLimit: customLlmRuntime.inputTokenLimit,
-              maxTokens: customLlmRuntime.maxTokens,
-            }
-          : undefined,
+        workerRuntime: primaryWorkerRuntime(customLlmRuntime),
         userTimezone,
         sessionStateStore,
         workerManager,
@@ -4030,39 +4001,12 @@ async function processChannelMessageTurn(params: ChannelPipelineParams, channelS
           // per-user activity remains visible in the monitor. See
           // docs/architecture/integrations/mcp.md and
           // docs/architecture/channels/channel-user-identity.md → "Billing split".
+          logProfileFallbacks(analytics, { userId, assistantId: assistant.id, sessionId: session.id, channelType }, preparedModel)
           const usage = event.totalUsage
           if (usage) {
-            // `providerKeySource` is DERIVED on the resolved runtime and
-            // already reads 'platform' for a turn the endpoint failed to
-            // serve, because that turn ran on platform capacity. Read it
-            // here, at usage time, rather than caching it earlier.
-            const turnKeySource: 'user' | 'platform' = customLlmRuntime?.providerKeySource ?? 'platform'
-            const cost = turnKeySource === 'user'
+            const cost = preparedModel.providerKeySource === 'user'
               ? 0
               : calculateCost(event.response.model, usage)
-
-
-            if (customLlmRuntime?.fallback.quotaProfileId) {
-              analytics?.logEvent({
-                userId, assistantId: assistant.id, sessionId: session.id,
-                eventName: 'custom_llm_quota_fallback', channelType,
-                metadata: { endpoint_profile: sanitizeAnalytics(customLlmRuntime.selector),
-                  fallback_profile: sanitizeAnalytics(customLlmRuntime.fallback.quotaProfileId) },
-              })
-            }
-            if (customLlmRuntime?.fallback.used) {
-              analytics?.logEvent({
-                userId, assistantId: assistant.id, sessionId: session.id,
-                eventName: 'custom_llm_endpoint_fallback', channelType,
-                metadata: {
-                  reason: sanitizeAnalytics(customLlmRuntime.fallback.reason ?? 'unknown'),
-                  status: customLlmRuntime.fallback.status ?? 0,
-                  endpoint_profile: sanitizeAnalytics(customLlmRuntime.selector),
-                  served_model: sanitizeAnalytics(event.response.model),
-                  model_tier: sanitizeAnalytics(logicalTier),
-                },
-              })
-            }
 
             analytics?.logEvent({
               userId, assistantId: assistant.id, sessionId: session.id,

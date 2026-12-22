@@ -83,7 +83,7 @@ function followingUsage(total: TokenUsage, prior: TokenUsage): TokenUsage {
 export function captureTurnUsageBilling(registration: TurnUsageBilling, producerKeySource?: () => 'user' | 'platform' | undefined) {
   const metadata = Object.freeze({ ...registration.metadata })
   const { costPolicy, recordUsage, onError, afterSettlement } = registration
-  return async (spend: QueryUsageSnapshot | null, prior?: PriorTurnSpend): Promise<TurnUsageSettlement> => {
+  return async (spend: QueryUsageSnapshot | null, boundaries: readonly PriorTurnSpend[] = []): Promise<TurnUsageSettlement> => {
     if (!spend) return { status: 'no_usage' }
     const currentKey = producerKeySource?.() ?? metadata.providerKeySource
     const rowFor = ({ model, totalUsage: usage }: QueryUsageSnapshot, providerKeySource = currentKey, modelTier = metadata.modelTier): TurnUsageRow => ({
@@ -94,12 +94,17 @@ export function captureTurnUsageBilling(registration: TurnUsageBilling, producer
         : costPolicy === 'reported_or_calculated' ? usage.calculatedCostUsd ?? calculateCost(model, usage)
           : calculateCost(model, usage),
     })
-    const rows = prior ? [rowFor(prior.spend, prior.keySource)] : [rowFor(spend)]
-    if (prior) {
-      const usage = followingUsage(spend.totalUsage, prior.spend.totalUsage)
-      if (usage.inputTokens || usage.outputTokens || usage.cacheReadTokens || usage.cacheWriteTokens) {
-        rows.push(rowFor({ model: spend.model, totalUsage: usage }, currentKey, prior.nextTier))
+    // A fallback can last just one tool round. Attribute each cumulative
+    // delta to the actual model and credential, not the last answer's key.
+    const rows: TurnUsageRow[] = []
+    let prior: { spend: QueryUsageSnapshot; nextTier?: string } | undefined
+    for (const segment of [...boundaries, { spend, keySource: currentKey, nextTier: metadata.modelTier }]) {
+      const { model, totalUsage } = segment.spend
+      const usage = prior ? followingUsage(totalUsage, prior.spend.totalUsage) : totalUsage
+      if (!prior || usage.inputTokens || usage.outputTokens || usage.cacheReadTokens || usage.cacheWriteTokens) {
+        rows.push(rowFor({ model, totalUsage: usage }, segment.keySource, prior?.nextTier ?? metadata.modelTier))
       }
+      prior = segment
     }
     let outcome: TurnUsageSettlement = { status: 'recorded' }
     for (const row of rows) {

@@ -53,7 +53,9 @@ import { isSelfManagedProviderEnv } from '../edition.js'
 import { createWorkspaceTokenPlanStore } from '../db/workspace-aliyun-token-plan.js'
 import { createCodingPlan, createWorkspaceTokenPlan } from '../qwen-coding-plan.js'
 import { createCodingPlanStore } from '../db/personal-qwen-coding-plan.js'
-import { createWorkspaceCustomLlmResolver } from '../custom-llm-runtime.js'
+import { profileFallbackStore } from '../db/model-profile-fallbacks.js'
+import { deploymentFallback } from '../model-profile-fallback.js'
+import { createProfileFallbackResolver, createWorkspaceCustomLlmResolver } from '../custom-llm-runtime.js'
 import { query } from '../db/client.js'
 import type { ConnectorsScope } from './scope.js'
 
@@ -178,17 +180,21 @@ export function registerConnectors(scope: ConnectorsScope) {
   }
   const customLlmNetworkPolicy = isSelfHostedOssEnv() ? 'private-network' : 'public-only'
   const customLlmEndpointStore = createDbWorkspaceCustomLlmEndpointStore(llmProviderEncryptionKey ?? undefined)
-  const resolveWorkspaceCustomLlm = createWorkspaceCustomLlmResolver(customLlmEndpointStore, {
-    networkPolicy: customLlmNetworkPolicy,
-    managedProvider: provider,
-    resolveTokenPlan: tokenPlan?.resolve,
+  const resolveDeployment = deploymentFallback(env, scope.configuredProviders, scope.deploymentProvider)
+  const profileOptions = {
+    networkPolicy: customLlmNetworkPolicy as 'private-network' | 'public-only',
+    managedProvider: provider, resolveTokenPlan: tokenPlan?.resolve,
     documentAdaptation: { distill: documentDistill, cache: distillateCache },
-  })
+    readFallback: profileFallbackStore.read, resolveDeployment,
+  }
+  const resolveWorkspaceCustomLlm = createWorkspaceCustomLlmResolver(customLlmEndpointStore, profileOptions)
+  const resolveProfileFallback = createProfileFallbackResolver(customLlmEndpointStore, profileOptions)
 
   return {
     integrationStore, credKey, connectorInstanceStore, connectorSourceRuntimeFactory, workspaceSkillStore,
     workspaceSkillFilesStore, skillStore, llmProviderSettingsStore, customLlmEndpointStore, codingPlan, tokenPlan,
-    customLlmNetworkPolicy, resolveWorkspaceCustomLlm, jobStore, channelQuestionStore, customChannelStore,
+    customLlmNetworkPolicy, resolveWorkspaceCustomLlm, resolveProfileFallback, profileFallbackStore,
+    hasDeploymentProvider: !!resolveDeployment, jobStore, channelQuestionStore, customChannelStore,
     mcpSettingsStore, programmaticCaptureStore, workerRunsStore, connectorStore, assistantConnectorStore,
     workspaceToolPolicyStore, capabilityStore, apiKeyStore,
     workspaceSkillEnablementStore, docPageStore, brainKeyStore, resolveWorkspaceByoGeminiKey,

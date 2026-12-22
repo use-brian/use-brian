@@ -1,3 +1,4 @@
+import type { ProfileFallbackState } from '../custom-llm-runtime.js'
 import { SourceProtocolError } from '@use-brian/brian-app/connector'
 import { isDeliveryAudienceUnverifiedError } from '../context-scope/delivery-authority.js'
 import { CONTEXT_VERIFICATION_UNAVAILABLE_MESSAGE, deliveryVerificationReadFailure, isAudienceCheckoutUnavailable } from '../context-scope/delivery-failure.js'
@@ -34,26 +35,25 @@ export const CUSTOM_MODEL_IMAGE_FALLBACK_NOTICE =
   'This workspace routes its models to an endpoint that cannot read images, so a built-in Brian model answered this message.'
 
 /**
- * Said when a custom endpoint FAILED and a built-in model answered instead
- * (migration 491's per-connection opt-in). Sibling of the image notice above
- * and it exists for the same reason: byo-llm-key.md forbids a SILENT
- * fallback, not a fallback.
- *
- * It differs from the image case in what it tells the reader to DO. An image
- * refusal is a permanent capability limit, so its wording points at Settings.
- * This one reports a transient outage the admin has already pre-authorised
- * Brian to route around, so it stays short: the person reading it needs to
- * know the answer came from a different model (it may not match the
- * endpoint's usual voice or knowledge), not to go change a setting. Naming
- * the endpoint or the upstream error here would leak connection detail into
- * a room whose members are not necessarily workspace admins; the operator
- * detail lives in the log line and the `custom_llm_endpoint_fallback` event.
+ * Report each destination without disclosing endpoint names or provider
+ * diagnostics to channel participants. Keep the legacy notice codes so
+ * existing web clients can still localize the announcement.
  */
-export const CUSTOM_MODEL_QUOTA_FALLBACK_NOTICE =
-  'The subscription quota ran out. This turn used the workspace’s backup endpoint, which may incur API charges.'
-
-export const CUSTOM_MODEL_ENDPOINT_FALLBACK_NOTICE =
-  'This workspace routes its models to a custom endpoint that failed on this message, so a built-in Brian model answered instead.'
+export function createFallbackNotices(state?: ProfileFallbackState) {
+  let customAnnounced = false, deploymentAnnounced = false
+  return () => {
+    const notices: { code: string; message: string }[] = []
+    if (state?.customProfileId && !customAnnounced) {
+      customAnnounced = true
+      notices.push({ code: 'custom_model_quota_fallback', message: 'This turn used a custom fallback model. API charges may apply.' })
+    }
+    if (state?.deployment && !deploymentAnnounced) {
+      deploymentAnnounced = true
+      notices.push({ code: 'custom_model_endpoint_fallback', message: 'This turn used the deployment provider as a fallback. Normal usage charges apply.' })
+    }
+    return notices
+  }
+}
 
 /**
  * Safe refusal for an immutable channel session whose Team or Project is no

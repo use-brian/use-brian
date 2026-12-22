@@ -230,6 +230,7 @@ export function registerApiRoutes(scope: ApiRoutesScope) {
   app.use('/api', requireAuth(env.JWT_SECRET), modelMenuRoutes({
     workspaceStore,
     codingPlan: scope.codingPlan,
+    fallbackStore: scope.profileFallbackStore, hasDeploymentProvider: scope.hasDeploymentProvider,
     tokenPlan: scope.tokenPlan,
     meteredProfileStore,
     modelDefaultsStore,

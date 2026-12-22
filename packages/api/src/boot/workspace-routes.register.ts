@@ -307,6 +307,8 @@ export function registerWorkspaceRoutes(scope: WorkspaceRoutesScope) {
     requireAuth(env.JWT_SECRET),
     workspaceCustomLlmEndpointsRoutes({
       endpointStore: customLlmEndpointStore,
+      fallbackStore: scope.profileFallbackStore, hasDeploymentProvider: scope.hasDeploymentProvider,
+      tokenPlan: scope.tokenPlan, gemini: llmProviderSettingsStore,
       workspaceStore,
       networkPolicy: customLlmNetworkPolicy,
     }),

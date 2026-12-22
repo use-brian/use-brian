@@ -237,6 +237,19 @@ export async function registerProviders(scope: ProvidersScope) {
     return !!rates && rates.brackets.every((b) => b.inPerMTok === 0 && b.outPerMTok === 0)
   }
 
+  // The opt-in final hop is specifically the environment deployment.
+  // The usual hosted router can lease a different key from the pool, so
+  // bind a separate exact-only router in that case. Never include OAuth.
+  const envInstances: Record<string, LLMProvider> = {}
+  if (externalCredentialPool) {
+    if (vertexTx || env.GEMINI_API_KEY) envInstances.gemini = wrapProvider(createGeminiProvider(vertexTx ?? env.GEMINI_API_KEY!))
+    if (env.FALLBACK_PROVIDER_ENABLED && env.ANTHROPIC_API_KEY) {
+      envInstances.anthropic = wrapProvider(createAnthropicProvider({ apiKey: env.ANTHROPIC_API_KEY }))
+    }
+    if (env.DASHSCOPE_API_KEY) envInstances[`openai-compat:${DASHSCOPE_INTL_LABEL}`] = wrapProvider(createOpenAICompatProvider({
+      apiKey: env.DASHSCOPE_API_KEY, baseURL: dashscopeBaseUrl, label: DASHSCOPE_INTL_LABEL, supportsVision: false,
+    }))
+  }
   const provider: LLMProvider = createRoutingProvider(providerInstances, {
     availability: configuredProviders,
     documentAdaptation: { distill: documentDistill, cache: distillateCache },
@@ -346,6 +359,9 @@ export async function registerProviders(scope: ProvidersScope) {
 
   return {
     configuredProviders, provider, codexProviderManager, extractionModel, documentDistill, distillateCache,
+    deploymentProvider: externalCredentialPool ? createRoutingProvider(envInstances, {
+      documentAdaptation: { distill: documentDistill, cache: distillateCache },
+    }) : provider,
     workspaceDecisionRoutingStore, decisionEvaluationProfileStore, decisionRuntime, operatorDecisionDefault,
     backgroundModel, synthesisModel, meteredModelsAvailable, mediaBackendIsFreeRated,
     providerMediaBackend: late.providerMediaBackend,
