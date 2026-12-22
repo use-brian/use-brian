@@ -79,6 +79,8 @@ export type CustomLlmProbeErrorCode =
   | 'endpoint_public_address_required'
   | 'endpoint_unreachable'
   | 'endpoint_auth_failed'
+  | 'endpoint_access_denied'
+  | 'endpoint_limited'
   | 'endpoint_model_missing'
   | 'endpoint_tools_unsupported'
   | 'endpoint_invalid_response'
@@ -180,6 +182,7 @@ export async function probeStreamingTools(provider: LLMProvider, timeoutMs = 30_
   let toolInput = ''
   let ended = false
   let calls = 0
+  let responseStarted = false
 
   try {
     for await (const chunk of provider.stream({
@@ -199,6 +202,7 @@ export async function probeStreamingTools(provider: LLMProvider, timeoutMs = 30_
       ...(disableThinking ? { thinkingLevel: 'low' as const } : {}),
       signal: controller.signal,
     })) {
+      responseStarted = true
       if (chunk.type === 'tool_use_start') { toolName = chunk.name; calls++ }
       if (chunk.type === 'tool_use_delta') toolInput += chunk.input
       if (chunk.type === 'tool_use_end') ended = true
@@ -213,11 +217,16 @@ export async function probeStreamingTools(provider: LLMProvider, timeoutMs = 30_
     const status = typeof err === 'object' && err !== null && 'status' in err
       ? Number((err as { status?: unknown }).status)
       : undefined
-    if (status === 401 || status === 403) {
+    if (status === 429) throw new CustomLlmProbeError('endpoint_limited', 'The provider limited the verification request')
+    if (status === 403) throw new CustomLlmProbeError('endpoint_access_denied', 'The provider denied access to this model')
+    if (status === 401) {
       throw new CustomLlmProbeError('endpoint_auth_failed', 'The endpoint rejected the bearer credential', 422, { cause: err })
     }
     if (status === 404) {
       throw new CustomLlmProbeError('endpoint_model_missing', 'The endpoint or configured model was not found', 422, { cause: err })
+    }
+    if (responseStarted && status === undefined) {
+      throw new CustomLlmProbeError('endpoint_invalid_response', 'The provider returned an invalid verification stream')
     }
     if (status !== undefined) {
       throw new CustomLlmProbeError('endpoint_invalid_response', `The endpoint rejected the verification request (HTTP ${status})`, 422, { cause: err })

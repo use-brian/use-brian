@@ -170,7 +170,8 @@ export function modelMenuRoutes(opts: ModelMenuRouteOptions): Router {
   }
 
   // Never include a personal subscription in workspace model menus or defaults.
-  const planKey = z.object({ apiKey: z.string().trim().max(2048).regex(/^sk-sp-[A-Za-z0-9_-]+$/) }).strict()
+  // The suffix is an opaque bearer token (RFC 6750), not an identifier.
+  const planKey = z.object({ apiKey: z.string().trim().max(2048).regex(/^sk-sp-[A-Za-z0-9._~+/-]+=*$/) }).strict()
   for (const [path, plan] of [['qwen-coding-plan', opts.codingPlan], ['aliyun-token-plan', opts.tokenPlan]] as const)
     router.all(`/workspaces/:workspaceId/me/${path}`, async (req, res) => {
     res.set('Cache-Control', 'private, no-store')

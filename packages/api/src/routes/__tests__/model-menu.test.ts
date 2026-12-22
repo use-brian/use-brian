@@ -85,6 +85,9 @@ describe('[COMP:api/model-menu] personal Coding Plan', () => {
     await request(app).put(path).send({ apiKey }).expect(404)
     await request(app).put(beijing).send({ apiKey }).expect(200, { enabled: true, connected: true })
     expect(tokenPlan.connect).toHaveBeenCalledExactlyOnceWith({ userId: 'u1', workspaceId }, apiKey)
+    const opaqueKey = 'sk-sp-fictional.a~b+c/d=='
+    await request(app).put(beijing).send({ apiKey: ` ${opaqueKey} ` }).expect(200)
+    expect(tokenPlan.connect).toHaveBeenLastCalledWith({ userId: 'u1', workspaceId }, opaqueKey)
     expect(codingPlan.connect).not.toHaveBeenCalled()
   })
 
@@ -104,7 +107,8 @@ describe('[COMP:api/model-menu] personal Coding Plan', () => {
   it('rejects ordinary keys and extra fields, and returns only status or safe errors', async () => {
     const app = makeApp({ codingPlan }, true)
     const subscriber = { userId: 'u1', workspaceId }
-    for (const body of [{ apiKey: 'sk-ordinary' }, { apiKey, userId: 'u2' }, { apiKey, baseUrl: 'https://example.org' }]) {
+    for (const body of [{ apiKey: 'sk-ordinary' }, { apiKey: 'sk-sp-' }, { apiKey: 'sk-sp-a b' }, { apiKey: 'sk-sp-a\r\nb' },
+      { apiKey: 'sk-sp-****' }, { apiKey, userId: 'u2' }, { apiKey, baseUrl: 'https://example.org' }]) {
       await request(app).put(path).send(body).expect(400, { code: 'invalid_coding_plan_key' })
     }
     expect(codingPlan.connect).not.toHaveBeenCalled()

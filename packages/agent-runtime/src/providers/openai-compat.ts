@@ -500,18 +500,21 @@ async function* streamCompat(
       sawToolCalls = true
       sawContent = true
       let call = openCalls.get(tc.index)
+      // DashScope uses id: '' for argument-only continuations. An empty
+      // placeholder does not replace the ID or claim it in another slot.
+      const fragmentId = tc.id === '' && call ? undefined : tc.id
       // A second header in the same slot must not be folded into a valid
       // first call, nor may arguments from an unnamed slot join the probe.
       if (cfg.redactDiagnostics && (!Number.isSafeInteger(tc.index) || tc.index < 0 ||
-        (tc.id != null && (typeof tc.id !== 'string' || (call && tc.id !== call.id))) ||
+        (fragmentId != null && (typeof fragmentId !== 'string' || !fragmentId || (call && fragmentId !== call.id))) ||
         (tc.function?.name != null && (typeof tc.function.name !== 'string' || (call?.started && tc.function.name))) ||
         (tc.function?.arguments != null && typeof tc.function.arguments !== 'string'))) {
         throw new Error(`[openai-compat:${cfg.label}] invalid tool call fragment`)
       }
       // Some endpoints supply the ID after the first fragment. Keep our
       // original pairing stable and reject an ID claimed by two stream slots.
-      const id = tc.id ?? call?.id ?? `call_${tc.index}`
-      if (!call || tc.id !== undefined) {
+      const id = fragmentId ?? call?.id ?? `call_${tc.index}`
+      if (!call || fragmentId != null) {
         const previousIndex = callIndexById.get(id)
         if (previousIndex !== undefined && previousIndex !== tc.index) {
           throw new Error(`[openai-compat:${cfg.label}] duplicate tool call ID`)

@@ -19,7 +19,8 @@ import { resolveChatModelSelection } from '../model-resolution.js'
 function toolSse(): Response {
   const events = [
     { choices: [{ delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'connectionCheck', arguments: '{"ok":' } }] } }] },
-    { choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: 'true}' } }] } }] },
+    // DashScope sends an empty ID on argument continuations, not a new call.
+    { choices: [{ delta: { tool_calls: [{ index: 0, id: '', function: { name: null, arguments: 'true}' } }] } }] },
     { choices: [{ delta: {}, finish_reason: 'tool_calls' }] },
     '[DONE]',
   ]
@@ -652,6 +653,16 @@ describe('[COMP:api/custom-llm-endpoints] personal Coding Plan', () => {
     expect(new Headers(fetchFn.mock.calls[2]![1]?.headers).get('authorization')).toBe(`Bearer ${key}`)
   })
 
+  it.each([[401, 'endpoint_auth_failed'], [403, 'endpoint_access_denied'], [404, 'endpoint_model_missing'],
+    [429, 'endpoint_limited'], [200, 'endpoint_invalid_response']] as const)('reports a safe reason for Beijing verification failure (%s)', async (status, code) => {
+    const { fetchFn, store, plan } = setup(ALIYUN_TOKEN_PLAN.selector)
+    fetchFn.mockResolvedValueOnce(new Response(`data: ${key}\n\n`, { status }))
+    const error = await plan.connect(owner, key).catch((err: Error) => err)
+    expect(error).toMatchObject({ code })
+    expect(String(error)).not.toContain(key)
+    expect(store.save).not.toHaveBeenCalled()
+  })
+
   it('does not replace a key after an interrupted, duplicated or malformed verification call', async () => {
     const { fetchFn, store, plan } = setup()
     const call = { index: 0, id: 'probe', function: { name: 'connectionCheck', arguments: '{"ok":true}' } }
@@ -659,6 +670,7 @@ describe('[COMP:api/custom-llm-endpoints] personal Coding Plan', () => {
       `data: ${JSON.stringify({ choices: [{ delta: { tool_calls: calls }, finish_reason }] })}\n\n`
     for (const data of [frame([call]), frame([call], 'length'), frame([call]) + `data: {"error":"${key}"}\n\n`,
       frame([call, { ...call, index: 1, id: 'duplicate', function: { ...call.function, arguments: '' } }], 'tool_calls'),
+      frame([call]) + frame([{ index: 0, id: 'changed', function: { arguments: '' } }], 'tool_calls'),
       frame([call]) + `data: ${key}\n\n` + frame([], 'tool_calls'),
       frame([call], 'tool_calls') + `data: ${key}`,
       frame([call], 'tool_calls') + frame([call], 'tool_calls'),
