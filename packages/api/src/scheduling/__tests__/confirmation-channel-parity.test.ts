@@ -1,13 +1,17 @@
 import { createWhatsAppAdapter } from '@use-brian/channels'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-const { send, role } = vi.hoisted(() => ({ send: vi.fn(async () => 'prompt-id'), role: vi.fn(async () => 'member') }))
+const { send, role } = vi.hoisted(() => ({ send: vi.fn(async (..._args: unknown[]) => 'prompt-id'), role: vi.fn(async () => 'member') }))
 vi.mock('@use-brian/channels', async (original) => ({ ...(await original<typeof import('@use-brian/channels')>()),
   createTelegramAdapter: vi.fn(() => ({ sendMessage: send })), createSlackAdapter: vi.fn(() => ({ sendMessage: send })),
-  createFeishuAdapter: vi.fn(() => ({ sendMessage: send })), createMsTeamsAdapter: vi.fn(() => ({ sendMessage: send })),
+  createMsTeamsAdapter: vi.fn(() => ({ sendMessage: send })),
   createCustomAdapter: vi.fn(() => ({ sendMessage: send })), createWhatsAppAdapter: vi.fn(() => ({ sendMessage: send })),
 }))
 vi.mock('../../db/workspace-store.js', () => ({ getWorkspaceRoleSystem: role }))
-vi.mock('../../feishu/client.js', () => ({ createFeishuApi: vi.fn(() => ({})) }))
+const recall = vi.hoisted(() => vi.fn())
+vi.mock('../../feishu/client.js', () => ({ createFeishuApi: vi.fn(() => ({
+  send: async (chat: string, input: unknown, options: unknown) => ({ messageId: await send(chat, input, options) }),
+  recallMessage: recall,
+})) }))
 vi.mock('../../db/client.js', () => ({ query: vi.fn(async () => ({ rows: [{ channel_id: 'peer@s.whatsapp.net' }] })) }))
 import { query } from '../../db/client.js'
 import { createDeliveryAudienceAuthorizer, type AuthorizeDeliveryAudience } from '../../context-scope/delivery-authority.js'
@@ -52,7 +56,18 @@ describe('real scheduler prompt → shared inbound context', () => {
     expect(await maybeHandleChannelWorkflowContext(params)).toBe('Allowed')
     expect(f.resolver.resolve).toHaveBeenCalledExactlyOnceWith('call', 'allow')
     expect(f.store.markResolved).toHaveBeenCalledWith('call', 'allow')
-    if (channelType === 'slack' || channelType === 'feishu') expect(send).toHaveBeenCalledWith('peer', expect.any(Object), { threadTs: 'root' })
+    if (channelType === 'slack') expect(send).toHaveBeenCalledWith('peer', expect.any(Object), { threadTs: 'root' })
+    if (channelType === 'feishu') {
+      expect(send).toHaveBeenCalledWith('peer', expect.any(Object), { replyTo: 'root', replyInThread: true })
+      expect(recall).toHaveBeenCalledExactlyOnceWith('prompt-id')
+    }
+  })
+  it('accepts translated Feishu replies and retires the prompt once', async () => {
+    const f = fixture('feishu')
+    await f.deliver()
+    expect(await maybeHandleChannelWorkflowContext({ ...f.params, messageText: '拒绝' })).toBe('Denied')
+    expect(f.resolver.resolve).toHaveBeenCalledExactlyOnceWith('call', 'deny')
+    expect(recall).toHaveBeenCalledExactlyOnceWith('prompt-id')
   })
   it('supports shared-bot Telegram callbacks using the trusted transport sentinel', async () => {
     const f = fixture('telegram', true)

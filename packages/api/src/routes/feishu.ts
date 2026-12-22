@@ -1,6 +1,8 @@
+import { retirePermission, sendPermission } from '../feishu/permissions.js'
+import { confirmationReply, copy, goalAccepted, phase, richPost, toolActivity, toolTimeline, usageLimit } from '../feishu/presentation.js'
 import { FeishuTurnCard } from '../feishu/turn-card.js'
 import { dispatchIncomingMessageEvent } from '../message-events.js'
-import { channelConfirmations, confirmationMessage, roomInteractionScope, type ChannelInteractionScope } from './channel-interactions.js'
+import { channelConfirmations, roomInteractionScope, type ChannelInteractionScope } from './channel-interactions.js'
 import { isWorkspaceAdmin, postPassiveChannelMessage, resolveRoomBinding } from '../channel-room/room.js'
 import { resolveChannelQuestion } from './channel-questions.js'
 /**
@@ -21,6 +23,8 @@ import {
   createFeishuAdapter,
   parseFeishuResourceRef,
   type FeishuCardAction,
+  type FeishuText,
+  type FeishuTranslations,
   type FeishuNormalizedMessage,
   type FeishuRestoreChannel,
   type IncomingMessage,
@@ -37,10 +41,6 @@ import {
 import type { WorkflowEventDispatcher } from '@use-brian/core/workflow/event-trigger.js'
 import type { ContentBlock, TokenUsage } from '@use-brian/agent-runtime/providers/types.js'
 import { buildTool, type Tool } from '@use-brian/agent-runtime/tools/types.js'
-import {
-  describeToolInput,
-  humanizeToolName,
-} from '@use-brian/shared'
 import type { DiscordRouteOptions } from './discord.js'
 import { FEISHU_PERMISSION_DENIED, createFeishuApi, feishuProviderErrorCode, type FeishuAppCredentialsInput } from '../feishu/client.js'
 import { claimChannelEvent } from '../db/channel-event-dedup.js'
@@ -888,12 +888,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
         channelType: 'feishu', integrationId: channelRowId,
         conversationId: incoming.channelId, senderId,
       }, { kind: 'action', data: workflowCallback.data, sourceMessageId: workflowCallback.messageId })
-      if (result.status === 'resolved') {
-        await api.updateCard(workflowCallback.messageId, {
-          elements: [{ tag: 'markdown', content: `Tool action: ${result.decision}` }],
-        }).catch(() => {})
-        return
-      }
+      if (result.status === 'resolved') return
     }
     if (config.ackReaction && incoming.messageId && !unaddressed && !workflowCallback) {
       adapter.reactToMessage?.(incoming.channelId, incoming.messageId, config.ackReaction)
@@ -901,12 +896,12 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     }
 
     if (!unaddressed && !actionData && !workflowCallback && (roomBinding
-      ? await channelConfirmations.handleRoom(scope, { kind: 'text', text: incoming.text }, {
+      ? await channelConfirmations.handleRoom(scope, { kind: 'text', text: confirmationReply(incoming.text) }, {
           senderId: incoming.userId,
           // Use the same current actor as the turn, never a rejected link.
           isAdmin: async () => isIdentified && isWorkspaceAdmin(channelUserId, roomBinding.workspaceId),
         })
-      : channelConfirmations.handle(scope, { kind: 'text', text: incoming.text })).handled) return
+      : channelConfirmations.handle(scope, { kind: 'text', text: confirmationReply(incoming.text) })).handled) return
 
     // Use the identity lookup's same profile snapshot for its display label,
     // even when the bridge supplied a cached roster name. Explicit links only
@@ -1301,22 +1296,15 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
     let postEditAttempts = 0
     let postProgressFailed = false
     let fallbackReplySent = false
-    let pendingConfirmation = false
+    const nativeReply = { replyTo: replyTarget, replyInThread: params.replyInThread, resolveMentionsInText: true }
     let lastToolEditAt: number | undefined
-    const timeline: Array<{ id: string; name: string; description?: string; done: boolean; failed?: boolean }> = []
+    const timeline: Array<{ id: string; label: FeishuTranslations; done: boolean; failed?: boolean }> = []
 
-    function statusText(): string {
-      if (!timeline.length) return 'Thinking...'
-      return timeline.slice(-6).map((entry) => {
-        const label = entry.description ?? humanizeToolName(entry.name)
-        return `${entry.failed ? '✗' : entry.done ? '✓' : '⏳'} ${label}`
-      }).join('\n\n')
-    }
-
-    async function editStatusPost(messageId: string, text: string, phase: 'progress' | 'terminal'): Promise<void> {
+    async function editStatusPost(messageId: string, text: FeishuText, phase: 'progress' | 'terminal'): Promise<void> {
       // Count before dispatch, including requests whose outcome is uncertain.
       postEditAttempts++
       try {
+        if (typeof text !== 'string') return await api.editPost(messageId, text)
         await adapter.editMessage(incoming.channelId, messageId, { text, format: 'markdown' },
           replyTarget ? { threadTs: replyTarget } : undefined)
       } catch (error) {
@@ -1328,7 +1316,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       }
     }
 
-    async function setStatus(text: string, force = false): Promise<void> {
+    async function setStatus(text: FeishuText, force = false): Promise<void> {
       if (statusClosed || postProgressFailed) return
       if (!cardAttempted && !statusMessageId && !turnCard) {
         cardAttempted = true
@@ -1354,9 +1342,9 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       try {
         lastToolEditAt = undefined
         postEditAttempts = 0
-        statusMessageId = await adapter.sendStatus(
-          incoming.channelId, text, replyTarget ? { threadTs: replyTarget } : undefined,
-        )
+        statusMessageId = typeof text === 'string'
+          ? await adapter.sendStatus(incoming.channelId, text, replyOptions)
+          : (await api.send(incoming.channelId, { post: richPost(text) }, nativeReply)).messageId
       } catch (error) {
         postProgressFailed = true
         const code = feishuProviderErrorCode(error) ?? 'unavailable'
@@ -1364,7 +1352,7 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       }
     }
 
-    async function replaceStatus(text: string): Promise<string | undefined> {
+    async function replaceStatus(text: FeishuText): Promise<string | undefined> {
       if (turnCard) {
         const messageId = await turnCard.finish(text)
         turnCard = undefined
@@ -1379,12 +1367,20 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       return messageId
     }
 
-    async function sendNotice(text: string): Promise<void> {
+    async function sendNotice(text: FeishuText): Promise<void> {
       await deliveryScope.run('recipient', async () => {
         if (await replaceStatus(text).catch(() => undefined)) return
-        await adapter.sendMessage(incoming.channelId, { text }, replyOptions)
+        if (typeof text === 'string') await adapter.sendMessage(incoming.channelId, { text }, replyOptions)
+        else await api.send(incoming.channelId, { post: richPost(text) }, nativeReply)
         fallbackReplySent = true
       })
+    }
+
+    // Only receipts captured by this turn can be retired. Provider callbacks
+    // carry no authority to choose a message to recall.
+    async function retirePrompt(messageId: string, card: boolean | FeishuTurnCard): Promise<void> {
+      await deliveryScope.run('recipient', () => retirePermission(api, messageId, card))
+        .catch(error => console.warn(`[feishu] permission cleanup failed (code=${feishuProviderErrorCode(error) ?? 'unavailable'})`))
     }
 
     async function sendTrackedResponse<T>(send: () => Promise<T>): Promise<T> {
@@ -1477,23 +1473,22 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
       hooks: {
         admitOriginalReplyTransport,
         bindDeliveryAuthority(authority) { deliveryAuthority = authority },
-        sendStopped: () => sendNotice('Stopped.'),
+        sendStopped: () => sendNotice(copy.stopped),
         async onProcessingStart() {
           statusClosed = false
           cardAttempted = false
-          pendingConfirmation = false
-          await setStatus('Thinking...', true)
+          await setStatus(copy.thinking, true)
         },
-        async onStatus(message) { await setStatus(message, true) },
+        async onStatus(message) { await setStatus(phase(message), true) },
         async onToolStart(id, name) {
-          timeline.push({ id, name, done: false })
-          await setStatus(statusText())
+          timeline.push({ id, label: toolActivity(name), done: false })
+          if (timeline.length > 6) timeline.shift()
+          await setStatus(toolTimeline(timeline))
         },
         async onToolInput(id, name, input) {
-          const description = describeToolInput(name, input)
           const entry = timeline.find((item) => item.id === id)
-          if (entry && description) entry.description = description
-          await setStatus(statusText())
+          if (entry) entry.label = toolActivity(name, input)
+          await setStatus(toolTimeline(timeline))
         },
         async onToolResult(results) {
           for (const block of results) {
@@ -1501,26 +1496,42 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
             const entry = timeline.find((item) => item.id === block.toolUseId)
             if (entry) { entry.done = true; entry.failed = block.isError ?? false }
           }
-          await setStatus(statusText())
+          await setStatus(toolTimeline(timeline))
         },
         async onGoalAccepted(message) {
-          await adapter.sendMessage(
-            incoming.channelId,
-            { text: message },
-            replyTarget ? { threadTs: replyTarget } : undefined,
-          )
+          await api.send(incoming.channelId, { post: richPost(goalAccepted(message)) }, nativeReply)
         },
         onConfirmationRequired: request => deliveryScope.run('action', async () => {
-          const messageId = await adapter.sendMessage(incoming.channelId, confirmationMessage(request), replyTarget ? { threadTs: replyTarget } : undefined)
-          channelConfirmations.bindMessage(params.scope, request.toolCallId, messageId)
-          pendingConfirmation = true
-          await replaceStatus('Waiting for your decision below.').catch(() => {})
+          const prompt = await sendPermission(api, incoming.channelId, nativeReply, request)
+          // Detach the old status before resuming. Even if finalization fails,
+          // it must never become the answer and then be recalled as a prompt.
+          const card = turnCard
+          const post = statusMessageId
+          turnCard = undefined
+          statusMessageId = undefined
           cardAttempted = false
           statusClosed = false
+          const waiting = card ? card.finish(copy.waiting)
+            : post ? editStatusPost(post, copy.waiting, 'terminal') : undefined
+          const settled = waiting?.catch(() => {})
+          const waitingId = card?.messageId ?? post
+          const retire = async () => {
+            await Promise.all([
+              retirePrompt(prompt.messageId, prompt.card),
+              waitingId && settled?.then(() => retirePrompt(waitingId, card ?? false)),
+            ])
+          }
+          // A text reply, Stop or expiry can win while the send is in flight.
+          if (!channelConfirmations.bindMessage(params.scope, request.toolCallId, prompt.messageId, retire)) await retire()
+          await settled
         }),
         sendResponse: (text, documents, _question, actions) => sendTrackedResponse(async () => {
           const reply = text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()
-            || (documents?.length || actions?.length ? '' : "I couldn't generate a reply. Please rephrase or try again.")
+          if (!reply && !documents?.length && !actions?.length) {
+            const id = await replaceStatus(copy.empty).catch(() => undefined)
+              ?? (await api.send(incoming.channelId, { post: richPost(copy.empty) }, nativeReply)).messageId
+            return { channelMessageId: id }
+          }
           let editedMessageId: string | undefined
           if (reply && (statusMessageId || (turnCard && reply.length <= 4000))) {
             // Finalize the card, or replace the rich-text fallback in place.
@@ -1540,33 +1551,27 @@ export function feishuRoutes(options: FeishuRouteOptions): Router {
             replyOptions,
           )
           fallbackReplySent = true
-          await deliveryScope.run('recipient', () => replaceStatus('Response sent below.')).catch(() => {})
+          await deliveryScope.run('recipient', () => replaceStatus(copy.sent)).catch(() => {})
           return { channelMessageId }
         }),
         async onDowngraded(resetsAt) {
-          const reset = resetsAt ? ` Resets ${new Date(resetsAt).toLocaleString()}.` : ''
-          await adapter.sendMessage(incoming.channelId, {
-            text: `Running on the standard model: usage limit reached.${reset}`,
-          }, replyTarget ? { threadTs: replyTarget } : undefined)
+          await api.send(incoming.channelId, { post: richPost(usageLimit(resetsAt)) }, nativeReply)
           return null
         },
-        sendError: (error) => sendNotice(channelUserErrorText(error)),
+        sendError: (error) => {
+          const message = channelUserErrorText(error, copy.error.en_us)
+          return sendNotice(message === copy.error.en_us ? copy.error : message)
+        },
         async onCleanup() {
           if (turnCard || statusMessageId) {
-            const text = pendingConfirmation
-              ? 'Waiting for your decision below.'
-              : fallbackReplySent
-                ? 'Response sent below.'
-                : "I couldn't complete this reply. Please try again."
+            const text = fallbackReplySent ? copy.sent : copy.failed
             await deliveryScope.run('recipient', () => replaceStatus(text)).catch(() => {})
           }
         },
       },
     }).finally(async () => {
       if (turnCard) {
-        const notice = fallbackReplySent ? 'Response sent below.'
-          : pendingConfirmation ? 'Waiting for your decision below.'
-            : "I couldn't complete this reply. Please try again."
+        const notice = fallbackReplySent ? copy.sent : copy.failed
         await deliveryScope.run('recipient', () => replaceStatus(notice)).catch(() => {})
       }
     })

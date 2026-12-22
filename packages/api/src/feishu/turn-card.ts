@@ -1,12 +1,12 @@
-import type { FeishuApi, FeishuSendOptions } from '@use-brian/channels'
+import type { FeishuApi, FeishuSendOptions, FeishuText } from '@use-brian/channels'
 import { FEISHU_PERMISSION_DENIED, FeishuApiError, feishuProviderErrorCode } from './client.js'
 
 /** One turn owns one card, timer and queue. Finalization always drains progress. */
 export class FeishuTurnCard {
   private timer?: ReturnType<typeof setTimeout>
   private queue: Promise<void> = Promise.resolve()
-  private latest = ''
-  private sent = ''
+  private latest: FeishuText = ''
+  private sent: FeishuText = ''
   private sequence = 0
   private terminal = false
   private progressFailed = false
@@ -18,7 +18,7 @@ export class FeishuTurnCard {
   ) {}
 
   static async open(
-    api: FeishuApi, chatId: string, text: string, opts?: FeishuSendOptions,
+    api: FeishuApi, chatId: string, text: FeishuText, opts?: FeishuSendOptions,
   ): Promise<FeishuTurnCard | undefined> {
     if (!api.streamingCards) return undefined
     try {
@@ -34,9 +34,9 @@ export class FeishuTurnCard {
   }
 
   /** Never wait for provider I/O on the model's tool-event path. */
-  status(text: string): void {
+  status(text: FeishuText): void {
     if (this.terminal || this.progressFailed) return
-    this.latest = text.slice(0, 4000)
+    this.latest = typeof text === 'string' ? text.slice(0, 4000) : text
     if (this.timer) return
     this.timer = setTimeout(() => {
       this.timer = undefined
@@ -56,13 +56,13 @@ export class FeishuTurnCard {
   }
 
   /** A failure is propagated: the caller must deliver a complete fallback. */
-  async finish(text: string): Promise<string> {
+  async finish(text: FeishuText): Promise<string> {
     this.terminal = true
     if (this.timer) clearTimeout(this.timer)
     this.timer = undefined
     const completion = this.queue.then(async () => {
       // Only pipeline-approved text reaches this boundary, never raw deltas.
-      if (!this.progressFailed) {
+      if (!this.progressFailed && typeof text === 'string') {
         try {
           await this.api.update(this.cardId, text, ++this.sequence)
         } catch (error) {

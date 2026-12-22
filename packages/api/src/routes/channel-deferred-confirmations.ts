@@ -1,6 +1,7 @@
 import { confirmationDecisionLabel, interpretConfirmationEvent, type NormalizedConfirmationEvent } from '@use-brian/core/mcp/confirmation-events.js'
 import type { DeferredConfirmationStore } from '../db/deferred-confirmation-store.js'
 import { schedulerCallbackDeliveryScope, findSchedulerChannelConfirmations, tryResolveSchedulerConfirmation, type SchedulerChannelScope } from '../scheduling/confirmation-registry.js'
+import { confirmationReply } from '../feishu/presentation.js'
 import { isInboxSentinel } from '../session-kind.js'
 export type DeferredChannelScope = SchedulerChannelScope
 
@@ -19,7 +20,8 @@ export async function maybeHandleChannelDeferredConfirmation(params: {
   const explicit = params.event.kind !== 'text'
   if (params.event.kind === 'action'
     && (typeof params.event.data !== 'string' || !params.event.data.startsWith('mcp_confirm:'))) return null
-  const parsed = interpretConfirmationEvent(params.event)
+  const parsed = interpretConfirmationEvent(params.scope.channelType === 'feishu' && params.event.kind === 'text'
+    ? { kind: 'text', text: confirmationReply(params.event.text) } : params.event)
   if (parsed.status !== 'decision') return explicit ? 'This confirmation is unavailable.' : null
   // Only recognized decision keywords, never arbitrary text/implicit rejection.
   const resolutionScope = params.event.kind === 'action' && parsed.toolCallId && params.messageId

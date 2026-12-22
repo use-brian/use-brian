@@ -21,7 +21,6 @@ import { buildConfirmationActions } from '@use-brian/core/mcp/confirmation-event
 import type { ToolConfirmationRequest } from '@use-brian/agent-runtime/mcp/types.js'
 import {
   createSlackAdapter,
-  createFeishuAdapter,
   createTelegramAdapter,
   createWhatsAppAdapter,
   createCustomAdapter,
@@ -35,6 +34,7 @@ import { bindSchedulerConfirmationDelivery, clearSchedulerConfirmationDelivery, 
 import { query } from '../db/client.js'
 import type { ChannelIntegrationStore } from '../db/channel-integrations.js'
 import type { CustomChannelStore } from '../db/custom-channel-store.js'
+import { retirePermission, sendPermission } from '../feishu/permissions.js'
 import { createFeishuApi } from '../feishu/client.js'
 import type { FeishuCredentials } from '../db/channel-integrations.js'
 import type { AuthorizeDeliveryAudience } from '../context-scope/delivery-authority.js'
@@ -147,7 +147,7 @@ export async function sendConfirmationPrompt(
     ? req.displayLines
     : formatConfirmationInput(req.input)
   const inputSummary = lines.length > 0 ? '\n\n' + lines.join('\n') : ''
-  const allowPersist = req.allowPersistentApproval ?? false
+  const allowPersist = target.channelType !== 'feishu' && req.allowPersistentApproval === true
 
   // Authorize the resolved provider destination before binding a usable reply.
   // WhatsApp's notifications placeholder is not the audience that receives it.
@@ -171,21 +171,22 @@ export async function sendConfirmationPrompt(
       : null
     return deps.integrationStore.getCredentialsForAssistantSystem(target.assistantId, channelType)
   }
+  const bind = (channelId: string, integrationId: string, messageId?: string, onDispose?: () => Promise<void>) => {
+    if (!target.workspaceId || !integrationId) return false
+    return bindSchedulerConfirmationDelivery(req.toolCallId, {
+      workspaceId: target.workspaceId, assistantId: target.assistantId, integrationId,
+      channelType: target.channelType, channelId, threadId: target.threadRef, messageId,
+    }, allowPersist, onDispose)
+  }
   const push = async (adapter: Pick<ReturnType<typeof createTelegramAdapter>, 'sendMessage'>,
     channelId: string, message: Parameters<typeof adapter.sendMessage>[1], integrationId: string,
   ) => {
     await authorize(channelId, integrationId)
-    const bind = (messageId?: string) => {
-      if (target.workspaceId && integrationId) bindSchedulerConfirmationDelivery(req.toolCallId, {
-        workspaceId: target.workspaceId, assistantId: target.assistantId, integrationId,
-        channelType: target.channelType, channelId, threadId: target.threadRef, messageId,
-      }, allowPersist)
-    }
-    bind()
+    bind(channelId, integrationId)
     const messageId = target.threadRef
       ? await adapter.sendMessage(channelId, message, { threadTs: target.threadRef })
       : await adapter.sendMessage(channelId, message)
-    if (typeof messageId === 'string' && messageId) bind(messageId)
+    if (typeof messageId === 'string' && messageId) bind(channelId, integrationId, messageId)
   }
 
   try {
@@ -245,19 +246,21 @@ export async function sendConfirmationPrompt(
         }
       }
       const credentials = integration.credentials as FeishuCredentials
-      const adapter = createFeishuAdapter({
-        api: createFeishuApi({
-          appId: credentials.app_id,
-          appSecret: credentials.app_secret,
-          brand: credentials.brand,
-        }),
-        botOpenId: integration.botUserId ?? undefined,
+      const api = createFeishuApi({
+        appId: credentials.app_id, appSecret: credentials.app_secret, brand: credentials.brand,
       })
-      const actions = buildConfirmationActions(req.toolCallId, allowPersist)
-      await push(adapter, target.channelId, {
-        text: `${displayName}${inputSummary}\n\nAllow this action?`,
-        actions,
-      }, integration.id)
+      await authorize(target.channelId, integration.id)
+      const bound = bind(target.channelId, integration.id)
+      const prompt = await sendPermission(api, target.channelId,
+        target.threadRef ? { replyTo: target.threadRef, replyInThread: true } : {}, req)
+      const retire = async () => {
+        await authorize(target.channelId, integration.id)
+        await retirePermission(api, prompt.messageId, prompt.card)
+      }
+      if (bound && !bind(target.channelId, integration.id, prompt.messageId, retire)) {
+        // A typed decision can settle while the provider is still sending.
+        await retire().catch(() => console.warn('[feishu] scheduled permission cleanup failed'))
+      }
     } else if (target.channelType === 'custom') {
       if (!deps.integrationStore || !deps.customChannelStore || !target.workspaceId) {
         return {

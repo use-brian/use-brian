@@ -31,6 +31,12 @@ export class ChannelInteractions extends ChannelConfirmations {
   /** Room turn key -> the provider sender id of the person who addressed it. */
   private readonly roomAddressers = new Map<string, string>()
 
+  override register(...[scope, request, resolver, signal]: Parameters<ChannelConfirmations['register']>) {
+    // Restrict both typed and native replies before the prompt goes on the wire.
+    return super.register(scope, scope.channelType === 'feishu'
+      ? { ...request, allowPersistentApproval: false } : request, resolver, signal)
+  }
+
   registerTurn(scope: ChannelInteractionScope, controller: AbortController,
     options: { messageId?: string; onAbort: () => unknown; addresserId?: string }): () => void {
     const key = scopeKey(scope)
@@ -104,10 +110,14 @@ export class ChannelInteractions extends ChannelConfirmations {
 export const channelConfirmations = new ChannelInteractions()
 export type { ChannelInteractionScope }
 
+export function confirmationDetails(request: Omit<ToolConfirmationRequest, 'classification'>): string {
+  return request.displayLines?.join('\n') || formatConfirmationInput(request.input).join('\n') || request.description || ''
+}
+
 /** Business content is shared; adapters choose native actions or readable replies. */
 export function confirmationMessage(request: Omit<ToolConfirmationRequest, 'classification'>,
   options?: { compactDetails?: boolean }): OutgoingMessage {
-  const details = request.displayLines?.join('\n') || formatConfirmationInput(request.input).join('\n') || request.description || ''
+  const details = confirmationDetails(request)
   const title = getToolDisplayName(request.toolName)
   const question = `Allow this action?\nReply: approve / deny${request.allowPersistentApproval ? ' / always allow / always deny' : ''}`
   return {

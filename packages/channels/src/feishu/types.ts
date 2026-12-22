@@ -68,7 +68,11 @@ export type FeishuCardAction = {
   }
 }
 
+export type FeishuTranslations = Record<'en_us' | 'zh_cn' | 'zh_tw' | 'zh_hk' | 'ja_jp', string>
+export type FeishuText = string | FeishuTranslations
+
 export type FeishuSendInput =
+  | { post: object }
   | { text: string }
   | { markdown: string }
   | { card: object }
@@ -87,14 +91,14 @@ export type FeishuSendOptions = {
 export type FeishuApi = {
   /** Optional for older integrations; the route retains rich-text fallback. */
   streamingCards?: {
-    open(to: string, text: string, opts?: FeishuSendOptions): Promise<{ cardId: string; messageId: string }>
-    update(cardId: string, text: string, sequence: number): Promise<void>
-    finish(cardId: string, text: string, sequence: number): Promise<void>
+    open(to: string, text: FeishuText, opts?: FeishuSendOptions): Promise<{ cardId: string; messageId: string }>
+    update(cardId: string, text: FeishuText, sequence: number): Promise<void>
+    finish(cardId: string, text: FeishuText, sequence: number): Promise<void>
   }
 
   send(to: string, input: FeishuSendInput, opts?: FeishuSendOptions): Promise<{ messageId: string }>
   editMessage(messageId: string, text: string): Promise<void>
-  editPost(messageId: string, markdown: string): Promise<void>
+  editPost(messageId: string, markdown: FeishuText): Promise<void>
   updateCard(messageId: string, card: object): Promise<void>
   recallMessage(messageId: string): Promise<void>
   addReaction(messageId: string, emojiType: string): Promise<string>

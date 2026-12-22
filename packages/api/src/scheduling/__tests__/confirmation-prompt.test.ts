@@ -17,14 +17,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 vi.mock('@use-brian/channels', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@use-brian/channels')>()),
   createSlackAdapter: vi.fn(),
-  createFeishuAdapter: vi.fn(),
   createTelegramAdapter: vi.fn(),
   createWhatsAppAdapter: vi.fn(),
   createCustomAdapter: vi.fn(),
 }))
-vi.mock('../../feishu/client.js', () => ({ createFeishuApi: vi.fn(() => ({})) }))
+const sendFeishu = vi.hoisted(() => vi.fn().mockResolvedValue({ messageId: 'om_prompt' }))
+vi.mock('../../feishu/client.js', () => ({ createFeishuApi: vi.fn(() => ({ send: sendFeishu })) }))
 
-import { createCustomAdapter, createFeishuAdapter, createSlackAdapter, createTelegramAdapter, SlackApiError } from '@use-brian/channels'
+import { createCustomAdapter, createSlackAdapter, createTelegramAdapter, SlackApiError } from '@use-brian/channels'
 import type { ToolConfirmationRequest } from '@use-brian/agent-runtime/mcp/types.js'
 
 import { resolveTelegramBotToken, sendConfirmationPrompt } from '../confirmation-prompt.js'
@@ -32,7 +32,6 @@ import type { ChannelIntegrationStore } from '../../db/channel-integrations.js'
 
 const mockCreateTelegramAdapter = vi.mocked(createTelegramAdapter)
 const mockCreateSlackAdapter = vi.mocked(createSlackAdapter)
-const mockCreateFeishuAdapter = vi.mocked(createFeishuAdapter)
 const mockCreateCustomAdapter = vi.mocked(createCustomAdapter)
 
 /** The slice of the channel adapter's `sendMessage` this module exercises. */
@@ -169,8 +168,6 @@ describe('[COMP:scheduling/confirmation-prompt] sendConfirmationPrompt', () => {
   })
 
   it('sends a Feishu confirmation as an interactive card action set', async () => {
-    const sendMessage = vi.fn<SendMessage>(async () => {})
-    mockCreateFeishuAdapter.mockReturnValue({ sendMessage } as never)
     const integrationStore = {
       getCredentialsForAssistantSystem: vi.fn(async () => ({
         credentials: { app_id: 'cli_a', app_secret: 'secret', brand: 'feishu' },
@@ -185,19 +182,14 @@ describe('[COMP:scheduling/confirmation-prompt] sendConfirmationPrompt', () => {
     )
 
     expect(result).toEqual({ delivered: true, channelType: 'feishu' })
-    expect(sendMessage).toHaveBeenCalledWith('oc_chat', expect.objectContaining({
-      actions: [
-        expect.objectContaining({ data: 'mcp_confirm:tc_1:allow' }),
-        expect.objectContaining({ data: 'mcp_confirm:tc_1:deny' }),
-        expect.objectContaining({ data: 'mcp_confirm:tc_1:always_allow' }),
-        expect.objectContaining({ data: 'mcp_confirm:tc_1:always_deny' }),
-      ],
-    }))
+    const [chat, { card }] = sendFeishu.mock.calls[0]
+    expect(chat).toBe('oc_chat')
+    expect(card.elements.at(-1).actions.map((button: { value: { data: string } }) => button.value.data))
+      .toEqual(['mcp_confirm:tc_1:allow', 'mcp_confirm:tc_1:deny'])
+    expect(JSON.stringify(card)).not.toMatch(/always|never/i)
   })
 
   it('sends a Feishu confirmation through the explicitly selected integration', async () => {
-    const sendMessage = vi.fn<SendMessage>(async () => {})
-    mockCreateFeishuAdapter.mockReturnValue({ sendMessage } as never)
     const integrationStore = {
       getCredentialsForAssistantSystem: vi.fn(async () => {
         throw new Error('default integration must not be used')

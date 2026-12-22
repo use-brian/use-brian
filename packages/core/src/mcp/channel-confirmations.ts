@@ -17,6 +17,7 @@ type Pending = {
   resolver: ConfirmationResolver
   expires: number
   messageId?: string
+  onDispose?: () => Promise<void>
   dispose: () => void
   cancel: () => void
 }
@@ -50,6 +51,8 @@ export class ChannelConfirmations {
       this.pending.delete(item)
       clearTimeout(timer)
       signal?.removeEventListener('abort', cancel)
+      // Presentation cleanup must never delay or undo a decision.
+      if (item.onDispose) void Promise.resolve().then(item.onDispose).catch(() => {})
     }
     const cancel = () => {
       if (!active) return
@@ -70,7 +73,8 @@ export class ChannelConfirmations {
   /** Bind only a unique live prompt in its original session after delivery.
    * A delayed send must not overwrite an existing delivery binding.
    */
-  bindMessage(scope: ChannelInteractionScope, toolCallId: string, messageId: string): boolean {
+  bindMessage(scope: ChannelInteractionScope, toolCallId: string, messageId: string,
+    onDispose?: () => Promise<void>): boolean {
     this.prune()
     if (!messageId.trim()) return false
     const candidates = [...this.pending].filter(item => address(item.scope) === address(scope)
@@ -79,6 +83,7 @@ export class ChannelConfirmations {
     const item = candidates[0]!
     if (item.messageId !== undefined && item.messageId !== messageId) return false
     item.messageId = messageId
+    item.onDispose ??= onDispose
     return true
   }
 
